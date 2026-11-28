@@ -550,6 +550,11 @@ class CreateMode(Mode):
                 "outputs, then run the built mode yourself:\n\n"
                 + QA_RUN_RULE + "\n"
                 + QA_CODING_TOOL_RULE + "\n"
+                "Write `reviews/qa-runs.json` with one entry per run you executed: "
+                '`[{"kind":"fresh"|"literal", "command":"<the command>", '
+                '"input_copy":"<path to the copy you ran on>", "exit_code":<int>, '
+                '"output_excerpt":"<first 500 chars of stdout/stderr>"}]`. '
+                "Both `fresh` and `literal` kinds must appear.\n\n"
                 "Missing semantic checks, required output "
                 "contracts, or other prerequisites remain blocking. "
                 "Read the actual delivered files against the brief: mathematical "
@@ -569,7 +574,7 @@ class CreateMode(Mode):
                 + " " + SEVERITY_RULE + " " + MARKER_RULE
             ),
             reads=("brief.json", "strategy.json", "staging/package-diff.json"),
-            writes=("reviews/qa.md",),
+            writes=("reviews/qa.md", "reviews/qa-runs.json"),
             produces=("qa_review",),
             notes="attack the package against its acceptance criteria",
         ))
@@ -586,7 +591,8 @@ class CreateMode(Mode):
         graph.add(Node(
             "gate_qa", "gate", evaluator=f"{OPS}:gate_qa",
             reads=("reviews/qa-synthesized.md", "reviews/health-check.md",
-                   "reviews/code-review.md", "reviews/qa.md"),
+                   "reviews/code-review.md", "reviews/qa.md",
+                   "reviews/qa-runs.json"),
             writes=("reviews/qa-gate.txt", "reviews/finding-sources.json",
                     "reviews/follow-ups.json", "reviews/follow-ups.md"),
             produces=("qa_gate",),

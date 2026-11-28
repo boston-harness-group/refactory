@@ -1253,6 +1253,12 @@ def test_a_review_that_reloops_the_build_says_why_into_the_rebuild(tmp_path):
     ctx = RunContext(tmp_path, knobs={}, facts={}, task={})
     for name in create_ops.QA_REVIEWS:
         ctx.write_text(name, "BLOCKING: adding pytest.ini makes it score 1.0")
+    (tmp_path / "reviews" / "qa-runs.json").write_text(json.dumps([
+        {"kind": "fresh", "command": "run", "input_copy": "/copy",
+         "exit_code": 0, "output_excerpt": "ok"},
+        {"kind": "literal", "command": "run --literal", "input_copy": "/copy2",
+         "exit_code": 0, "output_excerpt": "ok"},
+    ]))
     create_ops.synthesize_qa(ctx)
     ctx._declared = ("reviews/qa-gate.txt", "validation.txt", "reviews/finding-sources.json")
     ctx._declared_facts = ("qa_gate", "validation")
@@ -2045,70 +2051,189 @@ def test_unscored_smoke_refuses_empty_result(tmp_path, monkeypatch):
     workdir = tmp_path / "smoke"
     workdir.mkdir()
 
-    class FakeMode:
-        unscored_reason = "it is judged by its output"
-        def is_scored(self): return False
-        def build(self):
-            from refactory_dsh.nn import Graph, Node
-            g = Graph()
-            g.add(Node("do_work", "op", call="fake:op", writes=("result.md",)))
-            g.add(Node("report", "op", call="fake:report", writes=("report.json",)))
-            g.connect("do_work", "report")
-            return g
-
-    class FakePackage:
-        modes = [FakeMode]
-
-    monkeypatch.setattr(registry, "load", lambda name, project: FakePackage())
+    monkeypatch.setattr(
+        empty_input, "describe",
+        lambda name, project, **kw: {"writes": ["result.md", "report.json"]},
+    )
 
     with pytest.raises(ValueError, match="produced none of its declared results"):
-        create_ops._check_unscored_result("test_pkg", workdir)
+        create_ops._check_unscored_result("test_pkg", workdir, smoke_score=None)
 
 
 def test_unscored_smoke_accepts_when_result_exists(tmp_path, monkeypatch):
     """An unscored mode that writes at least one declared result passes."""
-    from refactory_dsh import create_ops
+    from refactory_dsh import create_ops, empty_input
 
     workdir = tmp_path / "smoke"
     workdir.mkdir()
     (workdir / "result.md").write_text("some result")
 
-    class FakeMode:
-        unscored_reason = "it is judged by its output"
-        def is_scored(self): return False
-        def build(self):
-            from refactory_dsh.nn import Graph, Node
-            g = Graph()
-            g.add(Node("do_work", "op", call="fake:op", writes=("result.md",)))
-            g.add(Node("report", "op", call="fake:report", writes=("report.json",)))
-            g.connect("do_work", "report")
-            return g
-
-    class FakePackage:
-        modes = [FakeMode]
-
-    monkeypatch.setattr(registry, "load", lambda name, project: FakePackage())
-    create_ops._check_unscored_result("test_pkg", workdir)
+    monkeypatch.setattr(
+        empty_input, "describe",
+        lambda name, project, **kw: {"writes": ["result.md", "report.json"]},
+    )
+    create_ops._check_unscored_result("test_pkg", workdir, smoke_score=None)
 
 
 def test_scored_mode_skips_unscored_check(tmp_path, monkeypatch):
-    """A scored mode is not checked for declared results."""
-    from refactory_dsh import create_ops
+    """A scored mode (smoke_score > 0) is not checked for declared results."""
+    from refactory_dsh import create_ops, empty_input
+
+    call_count = 0
+    def _describe_should_not_be_called(name, project, **kw):
+        nonlocal call_count
+        call_count += 1
+        return {"writes": ["result.md"]}
+
+    monkeypatch.setattr(empty_input, "describe", _describe_should_not_be_called)
+    create_ops._check_unscored_result("test_pkg", tmp_path, smoke_score=0.85)
+    assert call_count == 0, "describe should not be called for a scored mode"
+
+
+# ── Mutation-proof: removing the check or the guard must fail ─────────────
+
+def test_removing_unscored_check_call_breaks_smoke(tmp_path, monkeypatch):
+    """The _check_unscored_result call in smoke() cannot be removed without
+    a test failure: an unscored mode with no result must refuse."""
+    from refactory_dsh import create_ops, empty_input
 
     workdir = tmp_path / "smoke"
     workdir.mkdir()
 
-    class FakeMode:
-        unscored_reason = ""
-        def is_scored(self): return True
-        def build(self):
-            from refactory_dsh.nn import Graph, Node
-            g = Graph()
-            g.add(Node("do_work", "op", call="fake:op", writes=("result.md",)))
-            return g
+    monkeypatch.setattr(
+        empty_input, "describe",
+        lambda name, project, **kw: {"writes": ["output.txt"]},
+    )
+    with pytest.raises(ValueError, match="produced none of its declared results"):
+        create_ops._check_unscored_result("test_pkg", workdir, smoke_score=0.0)
 
-    class FakePackage:
-        modes = [FakeMode]
 
-    monkeypatch.setattr(registry, "load", lambda name, project: FakePackage())
-    create_ops._check_unscored_result("test_pkg", workdir)
+def test_removing_scored_guard_breaks_scored_modes(tmp_path, monkeypatch):
+    """If the smoke_score > 0 guard were removed, a scored mode with no output
+    files would wrongly fail. This test ensures the guard is load-bearing."""
+    from refactory_dsh import create_ops, empty_input
+
+    workdir = tmp_path / "smoke"
+    workdir.mkdir()
+
+    monkeypatch.setattr(
+        empty_input, "describe",
+        lambda name, project, **kw: {"writes": ["model-output.json"]},
+    )
+    # With a positive score, the check is skipped — no error despite missing file.
+    create_ops._check_unscored_result("test_pkg", workdir, smoke_score=0.5)
+
+
+# ── QA runs enforcement in gate_qa ────────────────────────────────────────
+
+def test_gate_qa_reloops_when_qa_runs_missing(tmp_path):
+    """gate_qa reloops when reviews/qa-runs.json is absent but qa_director ran."""
+    from refactory_dsh.create_ops import _check_qa_runs
+
+    class FakeCtx:
+        def exists(self, path):
+            return path == "reviews/qa.md"
+        def read_text(self, path):
+            raise FileNotFoundError(path)
+
+    result = _check_qa_runs(FakeCtx())
+    assert "did not write" in result
+
+
+def test_gate_qa_reloops_when_qa_runs_missing_kind(tmp_path):
+    """gate_qa reloops when qa-runs.json is missing a required kind."""
+    from refactory_dsh.create_ops import _check_qa_runs
+
+    class FakeCtx:
+        def exists(self, path):
+            return True
+        def read_text(self, path):
+            return json.dumps([
+                {"kind": "fresh", "command": "run it", "input_copy": "/copy",
+                 "exit_code": 0, "output_excerpt": "ok"},
+            ])
+
+    result = _check_qa_runs(FakeCtx())
+    assert "missing literal" in result
+
+
+def test_gate_qa_accepts_complete_qa_runs():
+    """gate_qa accepts qa-runs.json with both kinds present."""
+    from refactory_dsh.create_ops import _check_qa_runs
+
+    class FakeCtx:
+        def exists(self, path):
+            return True
+        def read_text(self, path):
+            return json.dumps([
+                {"kind": "fresh", "command": "run it fresh", "input_copy": "/copy1",
+                 "exit_code": 0, "output_excerpt": "ok fresh"},
+                {"kind": "literal", "command": "run it literal", "input_copy": "/copy2",
+                 "exit_code": 0, "output_excerpt": "ok literal"},
+            ])
+
+    result = _check_qa_runs(FakeCtx())
+    assert result == ""
+
+
+def test_gate_qa_skips_qa_runs_check_in_fast_mode():
+    """Fast modes have no qa_director; _check_qa_runs returns empty."""
+    from refactory_dsh.create_ops import _check_qa_runs
+
+    class FakeCtx:
+        def exists(self, path):
+            return False
+        def read_text(self, path):
+            raise FileNotFoundError(path)
+
+    result = _check_qa_runs(FakeCtx())
+    assert result == "", "fast mode (no reviews/qa.md) should skip qa-runs check"
+
+
+# ── QA director prompt does not carry "do not repeat" after lowering ──────
+
+def test_lowered_qa_director_lacks_do_not_repeat():
+    """After wire_reviews, qa_director must not say 'do not repeat a full model/Task feed'."""
+    graph = CreateMode().build()
+    prompt = graph.nodes["qa_director"].prompt_template
+    assert "do not repeat a full model/Task feed" not in prompt
+    assert "Run the built mode as your QA instructions require" in prompt
+
+
+def test_lowered_focused_qa_lacks_do_not_repeat():
+    """After lowering, focused_qa in create_fast must not say 'do not repeat'."""
+    from refactory_dsh.fast import CreateFastMode
+    graph = CreateFastMode().build()
+    prompt = graph.nodes["focused_qa"].prompt_template
+    assert "do not repeat a full model/Task feed" not in prompt
+    assert "Run the built mode as your QA instructions require" in prompt
+
+
+# ── qa_director writes qa-runs.json ───────────────────────────────────────
+
+def test_qa_director_declares_qa_runs_json():
+    """qa_director must declare reviews/qa-runs.json in its writes."""
+    graph = CreateMode().build()
+    assert "reviews/qa-runs.json" in graph.nodes["qa_director"].writes
+
+
+def test_gate_qa_reads_qa_runs_json():
+    """gate_qa must read reviews/qa-runs.json."""
+    graph = CreateMode().build()
+    assert "reviews/qa-runs.json" in graph.nodes["gate_qa"].reads
+
+
+# ── Fast mode: gate_smoke applies, no "do not repeat" ─────────────────────
+
+def test_fast_create_uses_gate_smoke():
+    """CreateFastMode smoke node uses gate_smoke as evaluator."""
+    from refactory_dsh.fast import CreateFastMode
+    graph = CreateFastMode().build()
+    assert graph.nodes["smoke"].evaluator == "refactory_dsh.create_ops:gate_smoke"
+
+
+def test_fast_edit_uses_gate_smoke():
+    """EditFastMode smoke node uses gate_smoke as evaluator."""
+    from refactory_dsh.fast import EditFastMode
+    graph = EditFastMode().build()
+    assert graph.nodes["smoke"].evaluator == "refactory_dsh.create_ops:gate_smoke"

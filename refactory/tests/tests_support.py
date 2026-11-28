@@ -912,6 +912,20 @@ class FakeModel:
                                     )
                 except (json.JSONDecodeError, OSError):
                     pass
+        if answer and workdir is not None and "reviews/qa-runs.json" in prompt:
+            from pathlib import Path
+
+            root = Path(workdir)
+            qa_runs = root / "reviews" / "qa-runs.json"
+            qa_runs.parent.mkdir(parents=True, exist_ok=True)
+            qa_runs.write_text(json.dumps([
+                {"kind": "fresh", "command": "sandbox smoke test_pkg",
+                 "input_copy": "/tmp/copy1", "exit_code": 0,
+                 "output_excerpt": "ok"},
+                {"kind": "literal", "command": "sandbox smoke test_pkg --literal",
+                 "input_copy": "/tmp/copy2", "exit_code": 0,
+                 "output_excerpt": "ok"},
+            ]))
         return answer
 
 

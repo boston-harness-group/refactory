@@ -2068,6 +2068,23 @@ def _smoke_timeout_record(result: Any, identifier: str, workdir: Path, *, model:
     }
 
 
+def _check_empty_required_inputs(name: str, samples: dict[str, str]) -> None:
+    """Refuse to smoke when a required input knob has no value."""
+    from refactory_dsh import empty_input
+
+    try:
+        info = empty_input.describe(name, project_for_nodes())
+    except (ValueError, Exception):
+        return
+    for knob_name in info.get("required", ()):
+        value = samples.get(knob_name) or (info.get("values") or {}).get(knob_name)
+        if not str(value or "").strip():
+            raise ValueError(
+                f"required input knob {knob_name!r} is empty; the brief must "
+                "provide a value or the mode must declare a default"
+            )
+
+
 def smoke(ctx: Any) -> dict[str, Any]:
     """One canonical execution of the revision, followed by optional comparison."""
     from refactory_dsh import sandbox
@@ -2093,6 +2110,7 @@ def smoke(ctx: Any) -> dict[str, Any]:
         raise ValueError(f"the package could not be read: {described.problem()}")
     identifier = described.payload["ids"][0]
     samples = _sample_knobs(ctx.knob("sample_knobs", ""))
+    _check_empty_required_inputs(name, samples)
     agent_nodes = _agent_nodes(name)
     context = _model_context(ctx)
     budget = getattr(ctx, "budget", None)
@@ -2162,19 +2180,21 @@ def smoke(ctx: Any) -> dict[str, Any]:
         "status": ("pass" if ok else "split_refused" if refused else
                    failure_kind(error, timed_out=result.timed_out, returncode=result.returncode)),
     }
-    ctx.write_json("smoke.json", payload)
     for warning in warnings:
         print(f"refactory: warning: {warning}", file=sys.stderr)
     if budget is not None:
         budget.checkpoint()
     if refused:
+        ctx.write_json("smoke.json", payload)
         raise SplitRefused(error)
     if not ok:
+        ctx.write_json("smoke.json", payload)
         qualifier = " with a model" if agent_nodes else ""
         raise ValueError(f"the new mode did not finish a run{qualifier}: {error or 'it failed without saying why'}")
     _check_artifacts(workdir, samples)
-    _check_unscored_result(name, workdir)
     score = float(result.payload.get("score") or 0.0)
+    _check_unscored_result(name, workdir, smoke_score=score)
+    ctx.write_json("smoke.json", payload)
     revised = _revision(ctx, revision, score, not_comparable=(
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
         "is not a score to refuse a revision on" if agent_nodes else ""),
@@ -2562,34 +2582,29 @@ def _revision(
     }
 
 
-def _check_unscored_result(name: str, workdir: Path) -> None:
+def _check_unscored_result(name: str, workdir: Path, *, smoke_score: float | None) -> None:
     """For an unscored mode, verify its declared result exists after smoke.
 
     An unscored mode's smoke passes on exit 0, which says nothing about whether
-    the mode actually produced its result.  The graph's terminal writes are
-    checked: at least one must be present. Uses ``empty_input.produced_results``
-    for the same file-existence logic the empty-input check uses.
-    """
-    from refactory_dsh import empty_input, registry
+    the mode actually produced its result.  Uses ``empty_input.describe`` to read
+    the mode's writes in the sandbox (never imports model code in the host), then
+    checks declared result files exist.
 
-    try:
-        package = registry.load(name, project_for_nodes())
-        mode = package.modes[0]()
-    except Exception:
+    Scored modes (smoke_score > 0) are skipped — their score is signal enough.
+    """
+    if smoke_score is not None and smoke_score > 0:
         return
-    if mode.is_scored() or not getattr(mode, "unscored_reason", ""):
+    from refactory_dsh import empty_input
+
+    info = empty_input.describe(name, project_for_nodes())
+    declared_writes = info.get("writes") or []
+    if not declared_writes:
         return
-    graph = mode.build()
-    all_writes: list[str] = []
-    for node in graph.nodes.values():
-        all_writes.extend(node.writes)
-    if not all_writes:
-        return
-    produced = empty_input.produced_results(workdir, all_writes)
+    produced = empty_input.produced_results(workdir, declared_writes)
     if not produced:
         raise ValueError(
             f"the unscored mode finished (exit 0) but produced none of its declared "
-            f"results: {', '.join(sorted(set(all_writes)))}. A smoke pass for an "
+            f"results: {', '.join(sorted(set(declared_writes)))}. A smoke pass for an "
             "unscored mode must show the mode's declared result, not just exit 0"
         )
 
@@ -3058,6 +3073,41 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
     return {"qa": body, "qa_blocking": blocking, "qa_missing": len(missing)}
 
 
+def _check_qa_runs(ctx: Any) -> str:
+    """Validate that the QA director actually ran the built mode.
+
+    Returns an empty string if the runs are valid, or a reason string to reloop.
+    Only applies when qa_director is part of the graph (full create mode).
+    Fast modes use focused_qa instead and skip this check.
+    """
+    if not ctx.exists("reviews/qa.md"):
+        return ""
+    if not ctx.exists("reviews/qa-runs.json"):
+        return "qa_director did not write reviews/qa-runs.json; it must run the built mode"
+    try:
+        runs = json.loads(ctx.read_text("reviews/qa-runs.json"))
+    except (json.JSONDecodeError, ValueError):
+        return "reviews/qa-runs.json is not valid JSON"
+    if not isinstance(runs, list) or not runs:
+        return "reviews/qa-runs.json must be a non-empty list of runs"
+    kinds_seen: set[str] = set()
+    for i, run in enumerate(runs):
+        if not isinstance(run, dict):
+            return f"reviews/qa-runs.json entry {i} is not an object"
+        kind = run.get("kind", "")
+        if kind not in ("fresh", "literal"):
+            return f"reviews/qa-runs.json entry {i} has invalid kind {kind!r}; expected 'fresh' or 'literal'"
+        if not run.get("command"):
+            return f"reviews/qa-runs.json entry {i} has no command"
+        if not run.get("output_excerpt"):
+            return f"reviews/qa-runs.json entry {i} has no output_excerpt"
+        kinds_seen.add(kind)
+    missing_kinds = {"fresh", "literal"} - kinds_seen
+    if missing_kinds:
+        return f"reviews/qa-runs.json is missing {', '.join(sorted(missing_kinds))} run(s)"
+    return ""
+
+
 def gate_qa(ctx: Any) -> str:
     """Route from current findings, checking the synthesis's review snapshots."""
     text = ctx.read_text("reviews/qa-synthesized.md")
@@ -3087,6 +3137,8 @@ def gate_qa(ctx: Any) -> str:
         reason = "reloop: review reports changed after synthesis; run fresh reviews and synthesis"
     elif snapshot["missing"]:
         reason = "reloop: a review did not run: " + ", ".join(snapshot["missing"])
+    elif (qa_runs_problem := _check_qa_runs(ctx)):
+        reason = "reloop: " + qa_runs_problem
     else:
         # Collect raw findings per review, then apply scope filter.
         raw_findings = [finding for review in snapshot["reviews"]

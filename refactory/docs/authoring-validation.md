@@ -120,8 +120,14 @@ default. The repair bound controls attempts, not a fabricated token quota.
 The common agent-delivery path supplies the latest ledger and captures the
 artifact/context identity at dispatch. Health, code and adversarial QA remain
 independent full-mode roles. They inspect canonical receipts and delivered output,
-then use targeted checks for uncovered requirements. They do not each repeat the
-whole model/Task feed.
+then use targeted checks for uncovered requirements.
+
+The **qa_director** runs the built mode at least twice beyond smoke: once on a
+fresh input it constructs, and once on the brief's literal input form. Each run
+uses a copy of the inputs (never the person's originals). It records its runs in
+`reviews/qa-runs.json`; `gate_qa` validates this file exists, is well-formed, and
+contains both `fresh` and `literal` run kinds. An unscored mode that exits 0 must
+produce at least one of its declared results, verified via `empty_input.describe`.
 
 ### Repository questions (design and design_fast only)
 
