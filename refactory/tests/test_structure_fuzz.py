@@ -260,6 +260,28 @@ def test_long_tier_every_accepted_edit_is_sound(tmp_path):
         for f in findings[:10])
 
 
+# ── what the long tier found once (#690): _downstream_ids on ungated cycles ──
+
+
+def test_downstream_ids_does_not_crash_on_a_graph_with_an_ungated_cycle():
+    """A compound proposal may apply edits that produce an ungated cycle as an
+    intermediate state.  The edit generator calls ``_downstream_ids`` on that
+    state to pick targets for the next edit in the bundle; it must not crash.
+    The validator rejects the cycle when the bundle is submitted."""
+    from refactory_dsh import nn
+
+    graph = nn.Graph()
+    graph.add(nn.Node("a", "op", call=sf.fg.STEP, writes=("a.txt",)))
+    graph.add(nn.Node("b", "op", call=sf.fg.STEP, reads=("a.txt",), writes=("b.txt",)))
+    graph.add(nn.Node("check", "op", call=sf.fg.STEP, reads=("b.txt",), writes=("c.txt",)))
+    graph.connect("a", "b")
+    graph.connect("b", "check")
+    graph.connect("check", "a")
+
+    result = sf._downstream_ids(graph, "a")
+    assert result == {"a", "b", "check"}
+
+
 # ── what the long tier found once (#674), at the harness's level ──────────
 
 

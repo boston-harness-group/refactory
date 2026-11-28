@@ -977,8 +977,12 @@ def _task(seed: Seed, ref: str) -> Any:
 
 
 def spine_eligible(state: dict[str, Any]) -> bool:
-    """The spine drain answers no user or agent gate, so those graphs are walker-only."""
-    return not _verdicts(_graph_of(state))
+    """The spine drain answers no user or agent gate and dispatches no step routes,
+    so those graphs are walker-only."""
+    graph = _graph_of(state)
+    if _verdicts(graph):
+        return False
+    return not any(n.route for n in graph.nodes.values())
 
 
 def _judged_labels(graph: Graph) -> dict[str, str]:
@@ -1518,9 +1522,13 @@ def _rendered_copy(state: dict[str, Any], node_id: str, limit: int = 100_000) ->
 
 def _downstream_ids(graph: Any, start: str) -> set[str]:
     """``start`` and every step its edges lead to (no reloop back)."""
+    from refactory_dsh.nn.graph import GraphError
     from refactory_dsh.nn.loops import loop_edges
 
-    back = {(a, b) for a, b, _c in loop_edges(graph)}
+    try:
+        back = {(a, b) for a, b, _c in loop_edges(graph)}
+    except GraphError:
+        back = set()
     out, queue = {start}, [start]
     while queue:
         for edge in graph.out_edges(queue.pop()):
