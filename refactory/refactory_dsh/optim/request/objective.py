@@ -61,7 +61,7 @@ _GATE_RULE = ("The validation gate decides on the task's score on the validation
               "is rejected.")
 
 
-#: How ``selection`` ``checkpoint`` decides (``_LatestSelector.round``), said in its place.
+#: How ``selection`` ``checkpoint`` decides (``Loop._apply_round``), said in its place.
 _CHECKPOINT_RULE = ("Each round's change is applied unless its train run fails (of several, "
                     "the one with the highest train score{train}); the validation score of "
                     "each applied pipeline{none} only picks the winner, the best of them, and "
