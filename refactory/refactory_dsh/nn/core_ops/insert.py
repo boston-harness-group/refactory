@@ -107,6 +107,28 @@ def _successors(graph: Graph, node_id: str, back: set[tuple[str, str]]) -> list[
     return out
 
 
+def _takes_over_hint(graph: Graph, target_id: str,
+                     keys: set[tuple[str, str]]) -> str:
+    """Hint for a takes_over whose target does not run first: one missing edge
+    and the placements where the target's outputs are there AND the target runs
+    first (not just where another producer makes the same output available)."""
+    from .visibility import _missing_edge_hint, _placement_anchors
+
+    _SHOWN = 5
+    parts: list[str] = []
+    edge = _missing_edge_hint(graph, target_id, keys=keys)
+    if edge:
+        parts.append(f"missing on the {edge} path")
+    candidates = _placement_anchors(graph, target_id, keys=keys)
+    anchors = [a for a in candidates
+               if _runs_first_on_every_path(graph, target_id, [a])]
+    if anchors:
+        shown = anchors[:_SHOWN]
+        more = f" (+{len(anchors) - _SHOWN} more)" if len(anchors) > _SHOWN else ""
+        parts.append(f"\"after\" one of [{', '.join(shown)}{more}] would reach it")
+    return "; ".join(parts)
+
+
 def _runs_first_on_every_path(graph: Graph, target_id: str, before: Sequence[str]) -> bool:
     """Whether ``target_id`` has run whenever a step placed after each of ``before`` runs:
     no step of ``before`` can be reached once ``target_id`` is taken out. A fork runs every
@@ -276,7 +298,9 @@ def _take_over_plan(graph: Graph, state: Mapping[str, Any], target_id: Any, side
                    if (n.kind == "fork" and anchor.id in n.targets)
                    or (n.kind == "data" and n.subgraph_entry == anchor.id)]
     if not _runs_first_on_every_path(graph, target_id, before):
-        hint = _not_on_every_path_hint(graph, target_id)
+        target_keys = ({("file", f) for f in target.writes}
+                       | {("fact", f) for f in target.produces})
+        hint = _takes_over_hint(graph, target_id, target_keys)
         raise _Refused(f"{target_id!r} does not run before the new step on every path to it "
                        f"({hint}); "
                        "'takes_over' names a step every run passes before the new one (not a "

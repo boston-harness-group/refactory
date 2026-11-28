@@ -307,6 +307,50 @@ def test_rendered_copy_excludes_internal_node_fields():
         assert not leaked, f"node {nid!r} rendered copy leaks {leaked}"
 
 
+def test_takes_over_anchor_suggestions_satisfy_the_precedence_check():
+    """The takes_over precondition requires the target step to run before the
+    new step on every path.  When it fails, the hint must suggest only anchors
+    where the target actually runs first — not anchors where the target's
+    *output* merely happens to be available from another producer."""
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.optim import Candidate
+    from refactory_dsh.nn.core_ops.insert import _runs_first_on_every_path
+
+    seed = sf.seeds()["fuzz_fork_join"]
+    applier = sf.Applier(seed)
+    parent = Candidate.from_state(applier.seed_state)
+    result = applier.attempt(parent,
+        {"op": "insert", "after": "right_b", "kind": "agent",
+         "takes_over": "right_b"}, set())
+    assert isinstance(result, sf.Candidate)
+    edit = {"op": "insert", "after": "right_b", "kind": "code",
+            "sees": ["done"], "takes_over": "right_b_next_inputs"}
+    outcome = applier.attempt(result, edit, {parent.id})
+    assert isinstance(outcome, list)
+    m = sf._RE_AFTER_ANCHORS.search(outcome[0])
+    assert m, "the refusal should suggest anchors"
+    graph = sf._graph_of(result.state)
+    for anchor in sf._parse_name_list(m.group(1)):
+        assert _runs_first_on_every_path(graph, "right_b_next_inputs", [anchor]), \
+            f"suggested anchor {anchor!r} does not satisfy _runs_first_on_every_path"
+
+
+def test_sees_step_refusal_is_recognised_by_the_harness():
+    """The 'sees' refusal for a step name uses repr (``step 'X''s``).
+    ``_refusal_sees_name`` must match the double-quote form."""
+    from refactory_dsh.optim import Candidate
+
+    seed = sf.seeds()["fuzz_data_pass"]
+    applier = sf.Applier(seed)
+    parent = Candidate.from_state(applier.seed_state)
+    edit = {"op": "insert", "before": "check", "kind": "agent",
+            "sees": ["report"], "takes_over": "solve"}
+    outcome = applier.attempt(parent, edit, set())
+    assert isinstance(outcome, list)
+    name = sf._refusal_sees_name(outcome)
+    assert name == "report", f"expected 'report', got {name!r}"
+
+
 # ── what the long tier found once (#674), at the harness's level ──────────
 
 
@@ -1305,7 +1349,7 @@ class TestRefusalSuggestionCheckers:
         parent = Candidate.from_state(seed.state())
         edit = {"op": "insert", "after": "draft", "kind": "agent",
                 "sees": ["draft"]}
-        outcome = ["step 'draft's outputs are not there on every path; "
+        outcome = ["step 'draft''s outputs are not there on every path; "
                     '"after" one of [polish] would reach it']
 
         # TRUE: suggested anchor fixes it (attempt accepts)
@@ -1315,7 +1359,7 @@ class TestRefusalSuggestionCheckers:
             assert did and not vio
 
         # FALSE: suggested anchor still refuses for the same name
-        still = ["step 'draft's outputs are not there on every path"]
+        still = ["step 'draft''s outputs are not there on every path"]
         with mock.patch.object(applier, "attempt", return_value=still):
             vio, did = sf.check_refusal_suggestion(
                 applier, parent, edit, outcome, set())
