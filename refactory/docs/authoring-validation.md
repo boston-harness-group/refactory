@@ -68,7 +68,21 @@ applicable when the mode declares no input. Both are run warnings and appear in
 `empty-input.json` holds the receipt, and `create.json` carries it beside a
 `readme` entry. A new package must carry a `README.md` with sections covering
 what it does, how to run it, its outputs and its limits (C13); an edit of an
-existing package only warns when these are missing.
+existing package only warns when these are missing. The title heading counts as
+"what it does" only when body text appears under it before the next heading.
+"Scope", "constraints" and "non-goals" count toward limits; "files written" and
+"writes" count toward outputs. Code blocks (triple-backtick and tilde fences)
+are stripped before the heading search.
+
+Every agent node must cap its output tokens (C17): either via `route.max_completion_tokens`
+or via a frozen field binding to `route.max_completion_tokens`. A binding to an
+unfrozen knob, a cap of 0, or a binding whose knob is not in the node's `knobs` tuple
+are errors on new creates and warnings on edits (via `target_guard.warn`).
+
+The smoke runs on **copies** of the person's input files (C18): declared inputs are
+resolved via the describe payload, copied into `run_dir/input-copies/`, and the knob
+overrides point the smoke at the copies. The originals are hashed before and after;
+any change raises `InputChanged`, which is a repairable finding routed to the builder.
 
 An edit starts from the package it revises: the emission's `===FILE:` blocks
 replace or add files, a `===DELETE: <path>===` block removes one, and every

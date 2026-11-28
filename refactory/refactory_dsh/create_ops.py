@@ -61,9 +61,12 @@ REQUIRED_FILES = ("__init__.py",)
 #: Markdown heading (``#`` … ``####``) in the file.
 README_REQUIRED_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("what it does", ("what", "overview", "description", "about", "purpose", "introduction", "summary")),
-    ("how to run it", ("run", "usage", "getting started", "quick start", "how to", "example", "scope", "files")),
-    ("its outputs", ("output", "result", "produce", "deliverable")),
-    ("its limits", ("limit", "caveat", "known issue", "constraint", "assumption", "limitation")),
+    ("how to run it", ("run", "usage", "getting started", "quick start", "how to", "example")),
+    ("its outputs", ("output", "result", "produce", "deliverable", "write", "file")),
+    ("its limits", (
+        "limit", "caveat", "known issue", "constraint", "assumption", "limitation",
+        "scope", "non-goal", "restriction",
+    )),
 )
 
 #: The node field that would bake a data node's items into the graph. The loader reads
@@ -1367,13 +1370,22 @@ def readme_problems(root: Path) -> list[str]:
     except OSError as exc:
         return [f"the README at {readme_path} could not be read: {exc}"]
     stripped = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+    stripped = re.sub(r"~~~.*?~~~", "", stripped, flags=re.DOTALL)
     lowered = stripped.lower()
     headings = re.findall(r"^#{1,4}\s+(.+)", lowered, re.MULTILINE)
-    title = headings[0] if headings else ""
+    title = headings[0].strip() if headings else ""
+    has_body_after_title = False
+    if title:
+        title_match = re.search(r"^#{1,4}\s+.+", stripped, re.MULTILINE)
+        if title_match:
+            rest = stripped[title_match.end():]
+            next_heading = re.search(r"^#{1,4}\s+", rest, re.MULTILINE)
+            between = rest[:next_heading.start()] if next_heading else rest
+            has_body_after_title = len(between.strip()) > 0
     missing: list[str] = []
     for label, patterns in README_REQUIRED_SECTIONS:
         matched = any(any(pat in h for pat in patterns) for h in headings)
-        if not matched and label == "what it does" and title:
+        if not matched and label == "what it does" and title and has_body_after_title:
             matched = True
         if not matched:
             missing.append(label)
@@ -1460,6 +1472,9 @@ def check_package(
         is_new=is_new,
     )
     problems.extend(checked.payload.get("problems") or [])
+    for cap_warning in checked.payload.get("warnings") or []:
+        from refactory_dsh import target_guard
+        target_guard.warn(f"cap (non-blocking): {cap_warning}")
     if not checked.ok and not problems:
         return [checked.problem() or "the structural check could not be run"]
     return problems
@@ -2186,23 +2201,83 @@ def _hash_path(path: Path) -> dict[str, str]:
 
 
 def _resolve_declared_inputs(
-    declared: tuple[str, ...], project: Path, samples: dict[str, str] | None = None,
+    declared: tuple[str, ...], project: Path,
+    samples: dict[str, str] | None = None,
+    described: dict[str, Any] | None = None,
 ) -> list[Path]:
     """Resolve declared input names to actual filesystem paths.
 
     Uses :func:`empty_input._as_path` for the same resolution the empty-input
-    check applies.
+    check applies.  The knob's sample value is preferred; when absent, the
+    describe payload's default is used — never the knob name itself.
     """
     from refactory_dsh.empty_input import _as_path
 
     samples = samples or {}
+    values = dict((described or {}).get("values") or {})
     paths: list[Path] = []
     for name in dict.fromkeys(declared):
-        value = samples.get(name, name)
+        value = samples.get(name) or values.get(name) or ""
         real = _as_path(value, project)
         if real is not None:
             paths.append(real.resolve())
     return paths
+
+
+def _copy_inputs(
+    input_paths: list[Path], run_dir: Path,
+    samples: dict[str, str], declared: tuple[str, ...], project: Path,
+    described: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    """Copy each declared input into *run_dir*/input-copies and return knob overrides.
+
+    The smoke then runs on the copies instead of the person's real files (C18).
+    Data-node sources listed in ``described`` are copied the same way.
+    """
+    import shutil
+    from refactory_dsh.empty_input import _as_path
+
+    copies_root = run_dir / "input-copies"
+    copies_root.mkdir(parents=True, exist_ok=True)
+    overrides: dict[str, str] = {}
+    values = dict((described or {}).get("values") or {})
+    seen: set[str] = set()
+
+    for name in dict.fromkeys(declared):
+        value = samples.get(name) or values.get(name) or ""
+        real = _as_path(value, project)
+        if real is None:
+            continue
+        real = real.resolve()
+        if str(real) in seen:
+            continue
+        seen.add(str(real))
+        dest = copies_root / f"knob-{name}"
+        if real.is_dir():
+            shutil.copytree(real, dest, symlinks=False, dirs_exist_ok=True)
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(real, dest / real.name)
+            dest = dest / real.name
+        overrides[name] = str(dest)
+
+    for node in (described or {}).get("data_nodes") or ():
+        source_path = node.get("source_path")
+        if not source_path or node.get("task_ref"):
+            continue
+        node_id = str(node["node"])
+        real = _as_path(source_path, project)
+        if real is None or str(real.resolve()) in seen:
+            continue
+        real = real.resolve()
+        seen.add(str(real))
+        dest = copies_root / f"data-{node_id}"
+        if real.is_dir():
+            shutil.copytree(real, dest, symlinks=False, dirs_exist_ok=True)
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(real, dest / real.name)
+    return overrides
 
 
 def _snapshot_inputs(paths: list[Path]) -> dict[str, str]:
@@ -2259,10 +2334,10 @@ def smoke(ctx: Any) -> dict[str, Any]:
         ctx.write_json("smoke.json", {"ok": False, "score": None, "status": "split_refused",
                                       "error": str(exc), "sandboxed": False})
         raise
-    described = sandbox.describe_package(name, project=project_for_nodes())
-    if not described.ok:
-        raise ValueError(f"the package could not be read: {described.problem()}")
-    identifier = described.payload["ids"][0]
+    described_result = sandbox.describe_package(name, project=project_for_nodes())
+    if not described_result.ok:
+        raise ValueError(f"the package could not be read: {described_result.problem()}")
+    identifier = described_result.payload["ids"][0]
     samples = _sample_knobs(ctx.knob("sample_knobs", ""))
     agent_nodes = _agent_nodes(name)
     context = _model_context(ctx)
@@ -2272,11 +2347,20 @@ def smoke(ctx: Any) -> dict[str, Any]:
         context["budget_ledger"] = str(budget.path)
     project = project_for_nodes()
     declared = declared_inputs(ctx.knob("requires_input", ""))
-    input_paths = _resolve_declared_inputs(declared, project, samples)
+    brief = ctx.read_json("brief.json", {}) or {}
+    declared = tuple(brief.get("requires_input") or declared)
+    from refactory_dsh import empty_input as _ei
+    try:
+        ei_described = _ei.describe(identifier, project, timeout_s=min(timeout_s, _ei.DESCRIBE_TIMEOUT_S))
+    except (ValueError, OSError):
+        ei_described = None
+    input_paths = _resolve_declared_inputs(declared, project, samples, ei_described)
     input_before = _snapshot_inputs(input_paths)
+    copy_overrides = _copy_inputs(input_paths, workdir, samples, declared, project, ei_described)
+    smoke_knobs = {**(samples or {}), **copy_overrides}
     result = sandbox.smoke(
         identifier, workdir, project=project, model=bool(agent_nodes),
-        knobs=samples or None, model_context=context, timeout_s=timeout_s,
+        knobs=smoke_knobs or None, model_context=context, timeout_s=timeout_s,
         smoke_items=smoke_items, **split,
     )
     input_after = _snapshot_inputs(input_paths)
@@ -2485,6 +2569,16 @@ def gate_smoke(ctx: Any) -> str:
         evidence.record(ctx, {"status": "code_failure", "detail": detail,
                               "smoke": ctx.read_json("smoke.json", {}),
                               "empty_input": exc.receipt,
+                              "revision": ctx.read_json("revision.json", None)})
+        from refactory_dsh.fast_ops import _repair
+        return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
+    except InputChanged as exc:
+        detail = (
+            f"the smoke run modified the person's input: {'; '.join(exc.changes[:3])}. "
+            "A created mode must never write into its input folders"
+        )
+        evidence.record(ctx, {"status": "code_failure", "detail": detail,
+                              "smoke": ctx.read_json("smoke.json", {}),
                               "revision": ctx.read_json("revision.json", None)})
         from refactory_dsh.fast_ops import _repair
         return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])

@@ -2205,3 +2205,151 @@ def test_hash_path_detects_removed_file():
         after = create_ops._hash_path(root)
         changes = create_ops._input_changes(before, after)
         assert any("removed" in c for c in changes)
+
+
+# ── README check improvements (item 7) ─────────────────────────────────
+
+
+def _readme_root(tmp_path, text):
+    root = tmp_path / "pkg"
+    root.mkdir(exist_ok=True)
+    (root / "README.md").write_text(text)
+    return root
+
+
+def test_readme_scope_counts_as_limits(tmp_path):
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Scope\nSome scope info.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
+
+
+def test_readme_constraints_counts_as_limits(tmp_path):
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Constraints\nSome constraint info.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
+
+
+def test_readme_writes_counts_as_outputs(tmp_path):
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "## Files Written\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
+
+
+def test_readme_title_without_body_does_not_count(tmp_path):
+    root = _readme_root(tmp_path, (
+        "# My Package\n\n"
+        "## Usage\nRun it.\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    problems = create_ops.readme_problems(root)
+    assert any("what it does" in p for p in problems)
+
+
+def test_readme_title_with_body_counts_as_what_it_does(tmp_path):
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis package does something useful.\n\n"
+        "## Usage\nRun it.\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
+
+
+def test_readme_tilde_fences_stripped(tmp_path):
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "~~~python\n# Outputs\n# This heading is inside a fence\n~~~\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
+
+
+def test_readme_missing_file(tmp_path):
+    root = tmp_path / "pkg"
+    root.mkdir(exist_ok=True)
+    problems = create_ops.readme_problems(root)
+    assert any("no README.md" in p for p in problems)
+
+
+# ── C18 input copy tests ───────────────────────────────────────────────
+
+
+def test_resolve_declared_inputs_uses_values_not_name(tmp_path):
+    """_resolve_declared_inputs should use the describe payload's value
+    for a knob, not the knob name itself."""
+    data_dir = tmp_path / "real-data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("hello")
+    described = {"values": {"input_path": str(data_dir)}}
+    result = create_ops._resolve_declared_inputs(
+        ("input_path",), tmp_path, samples=None, described=described,
+    )
+    assert len(result) == 1
+    assert result[0] == data_dir.resolve()
+
+
+def test_resolve_declared_inputs_prefers_sample_over_value(tmp_path):
+    """When both samples and described values exist, samples win."""
+    sample_dir = tmp_path / "sample-data"
+    sample_dir.mkdir()
+    value_dir = tmp_path / "value-data"
+    value_dir.mkdir()
+    described = {"values": {"input_path": str(value_dir)}}
+    result = create_ops._resolve_declared_inputs(
+        ("input_path",), tmp_path,
+        samples={"input_path": str(sample_dir)}, described=described,
+    )
+    assert len(result) == 1
+    assert result[0] == sample_dir.resolve()
+
+
+def test_copy_inputs_creates_copies(tmp_path):
+    """_copy_inputs should create copies of input files in run_dir."""
+    data_dir = tmp_path / "real-data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("hello")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    overrides = create_ops._copy_inputs(
+        [data_dir.resolve()], run_dir,
+        samples={"input_path": str(data_dir)},
+        declared=("input_path",), project=tmp_path,
+    )
+    assert "input_path" in overrides
+    copied = Path(overrides["input_path"])
+    assert copied.exists()
+    assert (copied / "file.txt").read_text() == "hello"
+
+
+def test_copy_inputs_does_not_modify_originals(tmp_path):
+    """After _copy_inputs, modifying the copy must not change the original."""
+    data_dir = tmp_path / "real-data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("hello")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    before = create_ops._hash_path(data_dir)
+    overrides = create_ops._copy_inputs(
+        [data_dir.resolve()], run_dir,
+        samples={"input_path": str(data_dir)},
+        declared=("input_path",), project=tmp_path,
+    )
+    copied = Path(overrides["input_path"])
+    (copied / "file.txt").write_text("modified")
+    after = create_ops._hash_path(data_dir)
+    assert before == after
