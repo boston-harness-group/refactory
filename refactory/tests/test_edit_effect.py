@@ -29,26 +29,10 @@ def _judge():
 
 
 def _patch_loop_global(monkeypatch, name, value):
-    """Patch a name on ``refactory_dsh.loop`` and every submodule that has it.
+    """Patch a name on ``refactory_dsh.loop`` and every submodule that has it."""
+    from conftest import patch_in_package
 
-    After the loop-package split, callers import names from their submodule
-    (e.g. ``context.py`` imports ``_new_steps`` from ``config.py``).  A bare
-    ``monkeypatch.setattr("refactory_dsh.loop.<name>", ...)`` only patches
-    the re-export in ``__init__``; the actual call site's reference is
-    unchanged.  This helper patches every submodule that carries the name."""
-    import importlib
-    import refactory_dsh.loop as loop_pkg
-
-    monkeypatch.setattr(loop_pkg, name, value)
-    pkg_path = loop_pkg.__path__[0]
-    for child in Path(pkg_path).glob("*.py"):
-        mod_name = child.stem
-        if mod_name.startswith("__"):
-            continue
-        fqn = f"refactory_dsh.loop.{mod_name}"
-        mod = importlib.import_module(fqn)
-        if hasattr(mod, name):
-            monkeypatch.setattr(mod, name, value)
+    patch_in_package(monkeypatch, "refactory_dsh.loop", name, value)
 
 
 def test_the_real_s1_s45_loop_broke_five_items_whose_first_solve_was_right():
