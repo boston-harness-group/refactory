@@ -145,7 +145,8 @@ Your time budget is """ + str(DESIGN_VERIFIER_TIMEOUT_S) + """ s (~20 min), with
 retry at 2× (""" + str(DESIGN_VERIFIER_TIMEOUT_S * 2) + """ s) for a total of
 """ + str(DESIGN_VERIFIER_TIMEOUT_S * 3) + """ s.  If you run out of time before
 checking every requirement, report the unchecked ones as **UNCHECKED** (advisory) —
-they do not block.
+they do not block, except on a runtime the brief names: there the judge treats an
+UNCHECKED requirement as not shown built, so check those first.
 
 ### Edge-case sweep
 After the hunk-revert checks, sweep the edge cases. For each requirement in the brief,
@@ -167,7 +168,10 @@ probe every class below that applies, and say which classes do not apply and why
   change touches shared runtime code, run the same probe on the walker AND on the
   spine (through lowering + the TS drain, where the repo has a harness for it) and
   compare the results; a difference is a defect. A runtime you could not run the
-  probe on is UNCHECKED for that runtime.
+  probe on is UNCHECKED for that runtime. A design's "already works" or "no change
+  needed" for a requirement is probed the same way, on every runtime the brief names;
+  reading the code there is not enough. An UNCHECKED or "READ, not probed" line on a
+  runtime the brief names leaves that requirement not shown built.
 
 A probe is new code you write and run. Running the builder's existing tests does
 not count as a probe (you may run them in addition). PROBED means executed, with its

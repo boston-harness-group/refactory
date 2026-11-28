@@ -750,6 +750,12 @@ def test_the_judge_prompts_state_the_bar_and_ask_for_each_items_kind():
         assert "reverted the ask's code and its test still passed" in flat
         assert "supplies the behaviour itself" in flat
         assert "report it with `kind` `ask`, not `test`" in flat
+        # measure11: the verifier left two pinned asks "UNCHECKED on spine" and "READ, not
+        # probed", and the judge passed both.
+        assert "Nor is an ask on a runtime the brief names" in flat
+        assert "the only word on that runtime is a review's UNCHECKED or \"READ, not probed\"" in flat
+        assert "a design's \"already works\" no review ran there" in flat
+        assert "unless a test or probe that runs on that runtime shows it" in flat
 
 
 def test_the_overwatch_is_told_a_judged_brief_conflict_is_the_persons_to_settle():
