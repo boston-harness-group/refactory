@@ -305,22 +305,30 @@ def missing_init(root: Path) -> str:
 
 
 def ast_check(name: str, project: Path | None = None) -> list[str]:
-    """Everything wrong with a package that can be seen without importing it."""
+    """Everything wrong with a package that can be seen without importing it.
+
+    Scans all ``*.py`` files recursively (C12 fix: subdirectories were missed).
+    Uses :func:`snippet.has_dangerous_calls` for the exec/eval/compile walk so the
+    detection is shared with the per-code-node static check (V18).
+    """
+    from refactory_dsh.snippet import has_dangerous_calls
+
     project = Path(project or project_for_nodes())
     root = registry.where(name, project)
     problems: list[str] = []
     if root is None:
         return [f"no package {name!r} in either root"]
-    files = sorted(root.glob("*.py"))
+    files = sorted(root.rglob("*.py"))
     if not (root / "__init__.py").exists():
         return [missing_init(root)]
 
     parsed: dict[str, ast.Module] = {}
     for path in files:
+        relative = path.relative_to(root)
         try:
-            parsed[path.name] = ast.parse(path.read_text(), filename=str(path))
+            parsed[str(relative)] = ast.parse(path.read_text(), filename=str(path))
         except SyntaxError as exc:
-            problems.append(f"{path.name} does not parse: line {exc.lineno}: {exc.msg}")
+            problems.append(f"{relative} does not parse: line {exc.lineno}: {exc.msg}")
     if problems:
         return problems
 
@@ -363,14 +371,16 @@ def ast_check(name: str, project: Path | None = None) -> list[str]:
                 "produces no signal"
             )
 
-    for module in parsed.values():
+    for rel_path, module in sorted(parsed.items()):
+        for issue in has_dangerous_calls(module):
+            problems.append(f"{rel_path}: {issue}; a generated package is not run with that reach")
         for node in ast.walk(module):
             if isinstance(node, ast.Call):
                 called = ast.unparse(node.func)
-                if called in ("eval", "exec", "compile", "__import__"):
+                if called == "__import__":
                     problems.append(
-                        f"the package calls {called}(); a generated package is not run "
-                        "with that reach"
+                        f"{rel_path}: the package calls __import__(); a generated package "
+                        "is not run with that reach"
                     )
     return sorted(set(problems))
 
