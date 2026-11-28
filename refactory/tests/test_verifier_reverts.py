@@ -414,13 +414,18 @@ def test_replay_verifier_refuses_half_a_route(tmp_path, monkeypatch, capsys):
 
 
 def test_unchecked_on_a_named_runtime_is_not_shown_built():
-    """measure11: a design's "already works" was left UNCHECKED on the spine and a
-    fallback was only read; the verifier must probe both, and say they block if not."""
+    """measure11: an unchanged requirement was left UNCHECKED on the spine and a fallback
+    was only read; the verifier must probe both on each runtime the brief names."""
     from refactory_dsh.verification import DESIGN_VERIFIER_PROMPT as prompt
     flat = " ".join(prompt.split())
-    assert "they do not block, except on a runtime the brief names" in flat
-    assert "the judge treats an UNCHECKED requirement as not shown built" in flat
-    assert ('A design\'s "already works" or "no change needed" for a requirement is probed '
-            "the same way, on every runtime the brief names") in flat
-    assert ('An UNCHECKED or "READ, not probed" line on a runtime the brief names leaves '
-            "that requirement not shown built") in flat
+    assert ("On a runtime the brief names, though, the judge treats an UNCHECKED "
+            "requirement as not shown built") in flat
+    assert "still write it as UNCHECKED (not a blocking line), name the runtime" in flat
+    assert "check those requirements first" in flat
+    assert ("A requirement the diff leaves unchanged on a runtime the brief names (no "
+            "implementing hunk there) is probed on that runtime the same way") in flat
+    assert "reading the code there is not enough" in flat
+    assert ("A requirement with no CAUGHT or PROBED line covering it on a runtime the brief "
+            "names is not shown built there") in flat
+    # Design-blind: the verifier is never pointed at the design's claims.
+    assert "A design's \"already works\"" not in flat
