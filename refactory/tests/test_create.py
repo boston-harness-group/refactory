@@ -2211,7 +2211,7 @@ def test_hash_path_detects_removed_file():
 
 
 def _readme_root(tmp_path, text):
-    root = tmp_path / "pkg"
+    root = tmp_path / "readme-pkg"
     root.mkdir(exist_ok=True)
     (root / "README.md").write_text(text)
     return root
@@ -2280,7 +2280,7 @@ def test_readme_tilde_fences_stripped(tmp_path):
 
 
 def test_readme_missing_file(tmp_path):
-    root = tmp_path / "pkg"
+    root = tmp_path / "readme-missing-pkg"
     root.mkdir(exist_ok=True)
     problems = create_ops.readme_problems(root)
     assert any("no README.md" in p for p in problems)
@@ -2353,3 +2353,145 @@ def test_copy_inputs_does_not_modify_originals(tmp_path):
     (copied / "file.txt").write_text("modified")
     after = create_ops._hash_path(data_dir)
     assert before == after
+
+
+# ── C18 smoke-level input protection (item 3) ──────────────────────────
+#
+# Each case exercises the full C18 pipeline: resolve → copy → hash → check.
+# The test confirms (a) copies are made, and (b) when the copy code is bypassed,
+# _check_input_protection raises InputChanged if the originals are modified.
+
+
+def _run_c18_pipeline(tmp_path, *, declared, samples, project, described=None):
+    """Exercise the full C18 resolve → copy → snapshot → check pipeline."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    input_paths = create_ops._resolve_declared_inputs(declared, project, samples, described)
+    before = create_ops._snapshot_inputs(input_paths)
+    overrides = create_ops._copy_inputs(input_paths, run_dir, samples or {}, declared, project, described)
+    after = create_ops._snapshot_inputs(input_paths)
+    create_ops._check_input_protection(before, after, label="smoke")
+    return overrides, input_paths
+
+
+def test_c18_input_outside_project(tmp_path):
+    """An input path outside the project is resolved and copied (C18 case 1)."""
+    external = tmp_path / "external-data"
+    external.mkdir()
+    (external / "data.csv").write_text("a,b,c")
+    project = tmp_path / "c18-proj"
+    project.mkdir()
+    overrides, paths = _run_c18_pipeline(
+        tmp_path, declared=("input_path",), project=project,
+        samples={"input_path": str(external)}, described=None,
+    )
+    assert len(paths) == 1
+    assert "input_path" in overrides
+    assert Path(overrides["input_path"]).exists()
+    assert (external / "data.csv").read_text() == "a,b,c"
+
+
+def test_c18_symlinked_input(tmp_path):
+    """A symlinked input is followed and copied, not the link itself (C18 case 2)."""
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    (real_dir / "data.txt").write_text("real content")
+    link = tmp_path / "linked"
+    link.symlink_to(real_dir)
+    project = tmp_path / "project"
+    project.mkdir(exist_ok=True)
+    overrides, paths = _run_c18_pipeline(
+        tmp_path, declared=("input_path",), project=project,
+        samples={"input_path": str(link)}, described=None,
+    )
+    assert len(paths) == 1
+    copied = Path(overrides["input_path"])
+    assert (copied / "data.txt").read_text() == "real content"
+    assert not copied.is_symlink()
+
+
+def test_c18_folder_named_smoke(tmp_path):
+    """An input folder named 'smoke' is handled correctly (C18 case 3)."""
+    project = tmp_path / "project"
+    project.mkdir(exist_ok=True)
+    smoke_dir = project / "smoke"
+    smoke_dir.mkdir()
+    (smoke_dir / "config.json").write_text('{"key": "value"}')
+    overrides, paths = _run_c18_pipeline(
+        tmp_path, declared=("input_path",), project=project,
+        samples={"input_path": str(smoke_dir)}, described=None,
+    )
+    assert len(paths) == 1
+    copied = Path(overrides["input_path"])
+    assert (copied / "config.json").read_text() == '{"key": "value"}'
+
+
+def test_c18_reloop_same_content(tmp_path):
+    """A second copy (reloop) with the same content still passes (C18 case 4)."""
+    project = tmp_path / "project"
+    project.mkdir(exist_ok=True)
+    data_dir = project / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("stable")
+    for i in range(2):
+        run_dir = tmp_path / f"run-{i}"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        input_paths = create_ops._resolve_declared_inputs(
+            ("input_path",), project, {"input_path": str(data_dir)}, None,
+        )
+        before = create_ops._snapshot_inputs(input_paths)
+        create_ops._copy_inputs(input_paths, run_dir, {"input_path": str(data_dir)},
+                                ("input_path",), project, None)
+        after = create_ops._snapshot_inputs(input_paths)
+        create_ops._check_input_protection(before, after, label="smoke")
+
+
+def test_c18_default_only_input_knob(tmp_path):
+    """An input knob with only a default value (from describe) is resolved (C18 case 5)."""
+    project = tmp_path / "project"
+    project.mkdir(exist_ok=True)
+    data_dir = project / "inputs"
+    data_dir.mkdir()
+    (data_dir / "data.txt").write_text("default data")
+    described = {"values": {"input_path": "inputs"}}
+    overrides, paths = _run_c18_pipeline(
+        tmp_path, declared=("input_path",), project=project,
+        samples=None, described=described,
+    )
+    assert len(paths) == 1
+    assert "input_path" in overrides
+
+
+def test_c18_brief_json_only_input(tmp_path):
+    """An input declared only in brief.json (via declared tuple) is copied (C18 case 6)."""
+    project = tmp_path / "project"
+    project.mkdir(exist_ok=True)
+    data_dir = project / "corpus"
+    data_dir.mkdir()
+    (data_dir / "text.txt").write_text("corpus data")
+    described = {"values": {"corpus_path": "corpus"}}
+    overrides, paths = _run_c18_pipeline(
+        tmp_path, declared=("corpus_path",), project=project,
+        samples=None, described=described,
+    )
+    assert len(paths) == 1
+    assert "corpus_path" in overrides
+    copied = Path(overrides["corpus_path"])
+    assert copied.exists()
+
+
+def test_c18_check_raises_when_original_modified(tmp_path):
+    """Without copying, modifying originals is detected by _check_input_protection."""
+    project = tmp_path / "project"
+    project.mkdir(exist_ok=True)
+    data_dir = project / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    input_paths = create_ops._resolve_declared_inputs(
+        ("input_path",), project, {"input_path": str(data_dir)}, None,
+    )
+    before = create_ops._snapshot_inputs(input_paths)
+    (data_dir / "file.txt").write_text("tampered")
+    after = create_ops._snapshot_inputs(input_paths)
+    with pytest.raises(create_ops.InputChanged):
+        create_ops._check_input_protection(before, after, label="smoke")

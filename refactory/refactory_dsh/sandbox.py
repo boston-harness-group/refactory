@@ -1540,7 +1540,7 @@ def verify_sandboxed(
         "            msg = (\n"
         "                f'{identifier}: agent node {anode.id!r} has no output-token cap; '\n"
         "                'declare a frozen max_completion_tokens knob '\n"
-        "                '(nn.Knob(16384, \"int\", frozen=True)), list it in the node\\'s '\n"
+        "                '(nn.Knob(64000, \"int\", frozen=True)), list it in the node\\'s '\n"
         "                'knobs=(...), and bind it with '\n"
         "                'field_bindings=((\"route.max_completion_tokens\", '\n"
         "                '\"max_completion_tokens\"),), or set route={\"max_completion_tokens\": N}'\n"

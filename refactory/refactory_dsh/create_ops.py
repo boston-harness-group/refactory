@@ -217,7 +217,7 @@ Rules the validator enforces on every candidate, so a violation is a refusal:
 - every `call`/`evaluator` is a real importable ``module:function``
 - score() is a method and is never in the state, so nothing can move it
 - every agent node must cap its output tokens: declare a ``max_completion_tokens``
-  knob (``nn.Knob(16384, "int", frozen=True, description="per-call output cap")``
+  knob (``nn.Knob(64000, "int", frozen=True, description="per-call output cap")``
   — frozen, because the outer loop refuses route-field bindings on unfrozen knobs)
   and bind it to the node with
   ``field_bindings=(("route.max_completion_tokens", "max_completion_tokens"),)``.
