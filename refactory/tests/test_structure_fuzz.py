@@ -351,6 +351,34 @@ def test_sees_step_refusal_is_recognised_by_the_harness():
     assert name == "report", f"expected 'report', got {name!r}"
 
 
+def test_map_over_empty_there_says_nothing_not_none():
+    """The map refusal for an unknown 'over' name must say 'there: nothing',
+    not 'there: none' — 'none' trips the refusal_names invariant because
+    it looks like a step/fact/file name."""
+    from refactory_dsh.optim import Candidate
+
+    seed = sf.seeds()["fuzz_data_pass"]
+    applier = sf.Applier(seed)
+    parent = Candidate.from_state(applier.seed_state)
+    e1 = {"op": "loop", "step": "report",
+          "judge": "structure_fuzz_graphs:proceed"}
+    r1 = applier.attempt(parent, e1, set())
+    assert isinstance(r1, Candidate)
+    e2 = {"op": "add_node",
+          "node": {"id": "report_done_c5", "kind": "op",
+                   "call": "refactory_dsh.nn.loops:loop_end",
+                   "reads": [], "writes": [], "produces": []},
+          "position": {"start": True}}
+    r2 = applier.attempt(r1, e2, {parent.id})
+    assert isinstance(r2, Candidate)
+    e3 = {"op": "map", "after": "report_done_c5",
+          "over": "report_done_c5", "text": "Work on this element."}
+    outcome = applier.attempt(r2, e3, {parent.id, r1.id})
+    assert isinstance(outcome, list)
+    assert "there: none" not in outcome[0], \
+        f"must not say 'there: none' (harness reads 'none' as a name): {outcome[0][:200]}"
+
+
 # ── what the long tier found once (#674), at the harness's level ──────────
 
 
