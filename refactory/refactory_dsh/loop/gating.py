@@ -55,6 +55,111 @@ from refactory_dsh.loop.config import EpochSummary, NOT_APPLIED, NO_VALIDATION, 
 from refactory_dsh.loop.report import _codes, _edit_record, _yield
 
 
+# ---------------------------------------------------------------------------
+# Pluggable selectors — one per ``selection`` value
+# ---------------------------------------------------------------------------
+
+class _Selector:
+    """How the validation gate accepts or rejects a round of candidates.
+
+    Three selectors map one-to-one to the user-facing ``selection`` values:
+    ``latest`` (checkpoint), ``val-better`` (single), ``val-gated`` (pool).
+    ``_gate_population`` calls the selector; parent selection reads it.
+    """
+
+    name: str
+
+    def prefetch(self, loop: Any, run: Run, gate: ValidationGate,
+                 pending: Sequence[Candidate]) -> None: ...
+
+    def start(self, loop: Any, run: Run, gate: ValidationGate,
+              seed: Candidate) -> None:
+        gate.start(run, seed)
+
+    def round(self, loop: Any, run: Run, gate: ValidationGate,
+              pending: Sequence[Candidate]) -> tuple[list[Candidate], list[Candidate]]:
+        raise NotImplementedError
+
+    def parents(self, loop: Any, gate: ValidationGate) -> list[Candidate]:
+        board = loop.leaderboard()
+        current = next((c for c in board if c.id == gate.current_id), None)
+        first = [current] if current is not None else board[:1]
+        return first + [c for c in board if c.id in loop.kept and c not in first]
+
+
+class _LatestSelector(_Selector):
+    """``checkpoint``: apply the highest-train, always make it current."""
+
+    name = "latest"
+
+    def start(self, loop: Any, run: Run, gate: ValidationGate,
+              seed: Candidate) -> None:
+        loop._journaled_val(run, gate, seed)
+        gate.start(run, seed)
+
+    def round(self, loop: Any, run: Run, gate: ValidationGate,
+              pending: Sequence[Candidate]) -> tuple[list[Candidate], list[Candidate]]:
+        parent = gate.current_id
+        order = {c.id: index for index, c in enumerate(pending)}
+        trained = [c for c in pending if c.exit_ok and c.score is not None]
+        chosen = (max(trained, key=lambda c: (float(c.score or 0.0), -order[c.id]))
+                  if trained else None)
+        best = False
+        if chosen is not None:
+            loop._journaled_val(run, gate, chosen)
+            score, _cached = gate.score(run, chosen)
+            gate.current_id, gate.current_score = chosen.id, score
+            best = gate.offer_best(chosen.id, score, run=run)
+        applied = [chosen] if chosen is not None else []
+        others = [c for c in pending if c is not chosen]
+        loop._journal("checkpoint", epoch=loop.epoch, parent=parent,
+                      applied=chosen.id if chosen is not None else None,
+                      not_applied=[c.id for c in others],
+                      val=gate.cache.get(chosen.id) if chosen is not None else None,
+                      new_best=best, best=gate.best_id, best_val=gate.best_score)
+        loop._progress("checkpoint", applied=chosen.id if chosen is not None else None,
+                       not_applied=len(others),
+                       val=gate.cache.get(chosen.id) if chosen is not None else None,
+                       new_best=best, best_val=gate.best_score)
+        return applied, others
+
+
+class _ValSelector(_Selector):
+    """``single`` / ``pool``: pre-roll on val, use ``judge_round``."""
+    name = "val-better"
+
+    def prefetch(self, loop: Any, run: Run, gate: ValidationGate,
+                 pending: Sequence[Candidate]) -> None:
+        loop._prefetch_val(run, gate, pending)
+
+    def round(self, loop: Any, run: Run, gate: ValidationGate,
+              pending: Sequence[Candidate]) -> tuple[list[Candidate], list[Candidate]]:
+        from refactory_dsh.outerloop import RoundStopped
+        try:
+            accepted, rejected = gate.judge_round(run, pending)
+        except RoundStopped as stop:
+            accepted, rejected = stop.accepted, stop.rejected
+            run.log(f"val gate stopped: {stop.error}")
+        return list(accepted), list(rejected)
+
+
+class _ValGatedSelector(_ValSelector):
+    """``pool``: same gating as single, parents are the pool."""
+    name = "val-gated"
+
+    def parents(self, loop: Any, gate: ValidationGate) -> list[Candidate]:
+        pool = loop._judged_ranked() if loop._population_policy() else loop._pool()
+        judged = set(loop._gate_accepted) | set(loop._gate_rejected)
+        return pool + [c for c in loop._evaluated() if c.id in loop.kept and c.id in judged
+                       and c not in pool and c.id not in loop.rejected]
+
+
+_SELECTORS: dict[str, _Selector] = {
+    "checkpoint": _LatestSelector(),
+    "single": _ValSelector(),
+    "pool": _ValGatedSelector(),
+}
+
 
 class _GatingMixin:
 
@@ -357,45 +462,27 @@ class _GatingMixin:
             self._val_gate = gate
         return self._val_gate
 
+    def _selector(self) -> _Selector:
+        return _SELECTORS.get(self.selection_mode(), _ValGatedSelector())
+
     def _gate_population(self, run: Run) -> None:
         """Judge each candidate evaluated on train that the gate has not judged.
 
-        The seed is rolled out on val and accepted. Every later candidate the gate has
-        not judged is one round (``ValidationGate.judge_round``): each is judged against
-        the same bar, the gate's current candidate as the round starts, so the order
-        siblings were proposed in decides nothing. Of those whose val score strictly
-        beats it, the highest is accepted and becomes current; a tie goes to the higher
-        train score, then to the one proposed first. The rest are rejected, one that
-        beat the bar but lost to a sibling included (the report marks it shadowed). A
-        candidate whose train run failed is rolled out on val too and judged the same
-        way. A refused rollout (a spent rollout budget) judges what was scored before
-        it and leaves the rest unjudged; an unjudged candidate is not a parent or a
-        winner. SkillOpt gates one candidate per epoch, where both rules agree.
-
-        The val rollouts are rolled out first, up to ``max_concurrent_evaluations`` at
-        once (``_prefetch_val``), and the decisions are then taken from the gate's cache.
-
-        Under ``checkpoint`` the seed starts the gate the same way, and every later round
-        is applied instead (``_apply_round``): only the applied candidate is rolled out.
+        Delegates prefetching, seed start, round decisions and parent selection
+        to the pluggable ``_Selector`` for the current ``selection_mode``.
         """
-        from refactory_dsh.outerloop import RoundStopped
-
         gate = self._gate()
+        selector = self._selector()
         judged = set(self._gate_accepted) | set(self._gate_rejected)
         pending = [c for c in self.population if c.evaluated and c.id not in judged]
-        checkpoint = self.selection_mode() == "checkpoint"
         cached = len(gate.cache)
-        if not checkpoint:
-            self._prefetch_val(run, gate, pending)
+        selector.prefetch(self, run, gate, pending)
         if len(gate.cache) != cached:
-            # Journaled now, so a run killed before the decisions rolls none again.
             self._store_gate_state()
             self._save_strategy_state()
         if pending and gate.best_id is None:
             try:
-                if checkpoint:
-                    self._journaled_val(run, gate, pending[0])
-                gate.start(run, pending[0])
+                selector.start(self, run, gate, pending[0])
             except OuterLoopError as error:
                 run.log(f"val gate stopped: {error}")
                 return
@@ -407,14 +494,11 @@ class _GatingMixin:
             pending = pending[1:]
         if not pending:
             return
-        if checkpoint:
-            self._apply_round(run, pending)
-            return
         try:
-            accepted, rejected = gate.judge_round(run, pending)
-        except RoundStopped as stop:
-            accepted, rejected = stop.accepted, stop.rejected
-            run.log(f"val gate stopped: {stop.error}")
+            accepted, rejected = selector.round(self, run, gate, pending)
+        except OuterLoopError as error:
+            run.log(f"val gate stopped: {error}")
+            return
         decided = {c.id for c in accepted} | {c.id for c in rejected}
         for candidate in pending:
             if candidate.id in decided:
@@ -422,47 +506,6 @@ class _GatingMixin:
                     candidate.id)
         if decided:
             self._gate_rounds.append([c.id for c in pending if c.id in decided])
-        self._store_gate_state()
-        self._save_strategy_state()
-
-    def _apply_round(self, run: Run, pending: Sequence[Candidate]) -> None:
-        """One ``checkpoint`` round: apply the change. Of the candidates whose train run
-        succeeded, the one with the highest train score (the earlier on a tie) is
-        applied: it alone is rolled out on val, once, becomes current, and becomes the
-        best when its val score beats the best's (``ValidationGate.offer_best``: a tie
-        keeps the earlier). The rest are not applied, a failed train run included, and
-        get no val run. A val rollout the harness refuses (a spent budget) leaves the
-        round unjudged, as under ``single``. Journaled (``checkpoint``)."""
-        gate = self._gate()
-        parent = gate.current_id
-        order = {c.id: index for index, c in enumerate(pending)}
-        trained = [c for c in pending if c.exit_ok and c.score is not None]
-        chosen = (max(trained, key=lambda c: (float(c.score or 0.0), -order[c.id]))
-                  if trained else None)
-        best = False
-        if chosen is not None:
-            try:
-                self._journaled_val(run, gate, chosen)
-                score, _cached = gate.score(run, chosen)
-            except OuterLoopError as error:
-                run.log(f"val gate stopped: {error}")
-                return
-            gate.current_id, gate.current_score = chosen.id, score
-            best = gate.offer_best(chosen.id, score, run=run)
-        applied = [chosen] if chosen is not None else []
-        others = [c for c in pending if c is not chosen]
-        self._gate_accepted.extend(c.id for c in applied)
-        self._gate_rejected.extend(c.id for c in others)
-        self._gate_rounds.append([c.id for c in pending])
-        self._journal("checkpoint", epoch=self.epoch, parent=parent,
-                      applied=chosen.id if chosen is not None else None,
-                      not_applied=[c.id for c in others],
-                      val=gate.cache.get(chosen.id) if chosen is not None else None,
-                      new_best=best, best=gate.best_id, best_val=gate.best_score)
-        self._progress("checkpoint", applied=chosen.id if chosen is not None else None,
-                       not_applied=len(others),
-                       val=gate.cache.get(chosen.id) if chosen is not None else None,
-                       new_best=best, best_val=gate.best_score)
         self._store_gate_state()
         self._save_strategy_state()
 
@@ -517,30 +560,8 @@ class _GatingMixin:
                 "best_train_score": winner.score}
 
     def _gated_parents(self) -> list[Candidate]:
-        """The parents under ``val_gate``, for every optimizer and strategy.
-
-        ``single`` (SkillOpt's rule): the gate's current candidate (the last one
-        accepted, which is also the best on val), whether or not its train run
-        succeeded, with any accepted candidate a person kept. ``pool``: the pool
-        (``_pool``, the incumbent first), with any judged candidate a person kept; a
-        population optimizer or parent picker (``archive``, ``evolutionary``,
-        ``islands``, ``map_elites``: ``ParentSelector.population``) gets every judged
-        candidate instead (``_judged_ranked``) and applies its own rule to them (niche
-        champions, island bests, its archive's own limit, tournaments), so a new
-        structure ranked below the pool keeps its niche. The optimizer chooses by val
-        (``ProposalContext.val_scores``), so which candidate is edited never depends on
-        a train score from another round's seed or sample.
-        """
-        gate = self._gate()
-        if self.selection_mode() == "pool":
-            pool = self._judged_ranked() if self._population_policy() else self._pool()
-            judged = set(self._gate_accepted) | set(self._gate_rejected)
-            return pool + [c for c in self._evaluated() if c.id in self.kept and c.id in judged
-                           and c not in pool and c.id not in self.rejected]
-        board = self.leaderboard()
-        current = next((c for c in board if c.id == gate.current_id), None)
-        first = [current] if current is not None else board[:1]
-        return first + [c for c in board if c.id in self.kept and c not in first]
+        """The parents under ``val_gate``, delegated to the current selector."""
+        return self._selector().parents(self, self._gate())
 
     def _population_policy(self) -> bool:
         """Whether this run's parents are picked by a population policy (the optimizer
