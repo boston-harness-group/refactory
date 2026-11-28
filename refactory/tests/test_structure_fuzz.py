@@ -282,6 +282,31 @@ def test_downstream_ids_does_not_crash_on_a_graph_with_an_ungated_cycle():
     assert result == {"a", "b", "check"}
 
 
+def test_rendered_copy_excludes_internal_node_fields():
+    """When a ``takes_over`` insert makes the edit layer set ``renames`` on a node,
+    ``_rendered_copy`` must not include that field: the product's
+    ``proposal_refusal`` would refuse any proposal that carries it, so a compound
+    proposal whose rendered copy includes it is refused for the wrong edit."""
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.node_schema import INTERNAL_FIELDS
+
+    seed = sf.seeds()["fuzz_fork_join"]
+    applier = sf.Applier(seed)
+    state = applier.seed_state
+    graph = sf._graph_of(state)
+    target = sorted(n for n, nd in graph.nodes.items() if nd.kind == "op" and nd.writes)[0]
+    state2 = nn_edits.apply(
+        {"op": "insert", "after": target, "kind": "op",
+         "call": sf.fg.STEP, "takes_over": target}, state)
+    has_internal = any("renames" in state2["graph"]["nodes"][n]
+                       for n in state2["graph"]["nodes"])
+    assert has_internal, "setup: takes_over should set renames on a node"
+    for nid in state2["graph"]["nodes"]:
+        copy = sf._rendered_copy(state2, nid)
+        leaked = [k for k in copy if k in INTERNAL_FIELDS]
+        assert not leaked, f"node {nid!r} rendered copy leaks {leaked}"
+
+
 # ── what the long tier found once (#674), at the harness's level ──────────
 
 
