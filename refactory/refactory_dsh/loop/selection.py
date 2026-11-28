@@ -7,5 +7,4 @@ from refactory_dsh.loop.gating import _GatingMixin  # noqa: F401
 
 
 class _SelectionMixin(_AnalysisMixin, _ProposeMixin, _GatingMixin):
-    normal_ends: tuple[str, ...] = ("epochs",)
-    _TRAINED = ("epochs", "perfect_val", "patience_exhausted")
+    pass

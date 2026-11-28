@@ -217,7 +217,7 @@ def _item_sources(state: Mapping[str, Any]) -> dict[str, tuple[Any, ...]]:
 #: ``pool`` keeps the best candidates on validation as parents.
 SELECTIONS = ("", "single", "pool", "checkpoint")
 
-#: Why a change is not applied under ``checkpoint`` (``Loop._apply_round``), short for a
+#: Why a change is not applied under ``checkpoint`` (``_LatestSelector.round``), short for a
 #: request's gate column: its train run failed, or a sibling scored higher on train.
 NOT_APPLIED = "not applied"
 

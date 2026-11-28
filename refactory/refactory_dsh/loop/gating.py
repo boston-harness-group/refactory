@@ -67,8 +67,6 @@ class _Selector:
     ``_gate_population`` calls the selector; parent selection reads it.
     """
 
-    name: str
-
     def prefetch(self, loop: Any, run: Run, gate: ValidationGate,
                  pending: Sequence[Candidate]) -> None: ...
 
@@ -89,8 +87,6 @@ class _Selector:
 
 class _LatestSelector(_Selector):
     """``checkpoint``: apply the highest-train, always make it current."""
-
-    name = "latest"
 
     def start(self, loop: Any, run: Run, gate: ValidationGate,
               seed: Candidate) -> None:
@@ -126,8 +122,6 @@ class _LatestSelector(_Selector):
 
 class _ValSelector(_Selector):
     """``single`` / ``pool``: pre-roll on val, use ``judge_round``."""
-    name = "val-better"
-
     def prefetch(self, loop: Any, run: Run, gate: ValidationGate,
                  pending: Sequence[Candidate]) -> None:
         loop._prefetch_val(run, gate, pending)
@@ -145,8 +139,6 @@ class _ValSelector(_Selector):
 
 class _ValGatedSelector(_ValSelector):
     """``pool``: same gating as single, parents are the pool."""
-    name = "val-gated"
-
     def parents(self, loop: Any, gate: ValidationGate) -> list[Candidate]:
         pool = loop._judged_ranked() if loop._population_policy() else loop._pool()
         judged = set(loop._gate_accepted) | set(loop._gate_rejected)
@@ -162,6 +154,9 @@ _SELECTORS: dict[str, _Selector] = {
 
 
 class _GatingMixin:
+
+    normal_ends: tuple[str, ...] = ("epochs",)
+    _TRAINED = ("epochs", "perfect_val", "patience_exhausted")
 
     def strategy(self, run: Run) -> None:
         """The default control flow: repeated epochs, each one step of the loop.

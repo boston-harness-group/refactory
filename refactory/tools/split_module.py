@@ -751,8 +751,6 @@ def split_mixin_module(
     -> module).  Each target module gets its top-level items and a mixin class with its
     methods; ``__init__.py`` gets the main class inheriting all mixins.
     """
-    import textwrap
-
     source_text = source_path.read_text()
     source_lines = source_text.splitlines()
     tree = ast.parse(source_text)

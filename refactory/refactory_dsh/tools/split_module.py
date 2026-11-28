@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import sys
+import importlib.util
 from pathlib import Path
 
-# Re-export the mixin-split function so existing callers still work.
-_TOOLS = Path(__file__).resolve().parents[2] / "tools"
-if str(_TOOLS) not in sys.path:
-    sys.path.insert(0, str(_TOOLS))
-
-from split_module import split_mixin_module as split_module  # noqa: E402, F401
+_TOOLS_MODULE = Path(__file__).resolve().parents[2] / "tools" / "split_module.py"
+_spec = importlib.util.spec_from_file_location("split_module", _TOOLS_MODULE)
+_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_mod)
+split_module = _mod.split_mixin_module  # noqa: F811
 
 
 def main(argv: list[str] | None = None) -> int:

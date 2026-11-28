@@ -246,7 +246,8 @@ def test_a_resume_after_a_kill_rolls_no_val_or_smoke_again(tmp_path, monkeypatch
     and smokes nothing it smoked."""
     _scores(monkeypatch, {0: 0.5, 1: 0.6, 2: 0.7}, {0: 0.5, 1: 0.6, 2: 0.7})
     if where == "before the apply":
-        target, name = Loop, "_apply_round"
+        from refactory_dsh.loop.gating import _SELECTORS
+        target, name = type(_SELECTORS["checkpoint"]), "round"
     else:
         target, name = ValidationGate, "offer_best"
     original = getattr(target, name)
