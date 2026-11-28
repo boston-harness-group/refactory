@@ -5,7 +5,7 @@ selection mode x picker x batch size and diffs against the committed record.  A
 refactor that changes any single decision is caught.
 
 The harness drives REAL Loop objects — the same ``Loop._gate_population``,
-``Loop.select_parents``, ``Loop._apply_round``, ``Loop.leaderboard``, and
+``Loop.select_parents``, ``_LatestSelector.round``, ``Loop.leaderboard``, and
 ``Loop._early_stop_reason`` that production runs use.  The only stubs are the
 evaluator (scripted train scores via ``ScenarioProbe``) and
 ``ValidationGate.val_score`` (scripted val scores by level).
@@ -144,20 +144,22 @@ def test_sabotage_select_parents_reversed():
 
 
 def test_sabotage_checkpoint_apply_keeps_best():
-    """Monkeypatch ``Loop._apply_round`` so that checkpoint keeps the best on
-    val as current instead of the latest applied candidate."""
+    """Monkeypatch the checkpoint selector's ``round`` so that checkpoint keeps
+    the best on val as current instead of the latest applied candidate."""
+    from refactory_dsh.loop.gating import _SELECTORS
     expected = load_record()
     target = {"val_drop|checkpoint|none|batch1"}
-    original = Loop._apply_round
+    selector = _SELECTORS["checkpoint"]
+    original = type(selector).round
 
-    def sabotaged_apply(self, run, pending):  # type: ignore[no-untyped-def]
-        original(self, run, pending)
-        gate = self._gate()
+    def sabotaged_round(self, loop, run, gate, pending):  # type: ignore[no-untyped-def]
+        applied, others = original(self, loop, run, gate, pending)
         if gate.best_id and gate.best_score > gate.current_score:
             gate.current_id = gate.best_id
             gate.current_score = gate.best_score
+        return applied, others
 
-    with patch.object(Loop, "_apply_round", sabotaged_apply):
+    with patch.object(type(selector), "round", sabotaged_round):
         actual = generate_record(keys=target)
 
     assert not _slice_matches(actual, expected), (
@@ -265,18 +267,20 @@ def test_sabotage_islands_max_min():
 
 
 def test_sabotage_exit_ok_guard_removed():
-    """Remove the ``exit_ok`` guard in ``_apply_round``: a partial-failure
-    candidate (exit_ok=False, non-None score) gets applied."""
+    """Remove the ``exit_ok`` guard in the checkpoint selector's ``round``:
+    a partial-failure candidate (exit_ok=False, non-None score) gets applied."""
+    from refactory_dsh.loop.gating import _SELECTORS
     expected = load_record()
     target = {"partial_fail|checkpoint|none|batch1"}
-    original = Loop._apply_round
+    selector = _SELECTORS["checkpoint"]
+    original = type(selector).round
 
-    def sabotaged_apply(self, run, pending):  # type: ignore[no-untyped-def]
+    def sabotaged_round(self, loop, run, gate, pending):  # type: ignore[no-untyped-def]
         for c in pending:
             c.exit_ok = True
-        original(self, run, pending)
+        return original(self, loop, run, gate, pending)
 
-    with patch.object(Loop, "_apply_round", sabotaged_apply):
+    with patch.object(type(selector), "round", sabotaged_round):
         actual = generate_record(keys=target)
 
     assert not _slice_matches(actual, expected), (
