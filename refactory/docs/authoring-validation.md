@@ -66,7 +66,9 @@ default is resolved against the project on both runtimes. It is not
 applicable when the mode declares no input. Both are run warnings and appear in
 `create.json`'s `warnings`. Describing the mode and the run share one smoke's wall clock (`smoke_wall_s`), and the run uses the canonical smoke's sample, so it never runs a val or test item.
 `empty-input.json` holds the receipt, and `create.json` carries it beside a
-`readme` entry that warns when the package has no README.
+`readme` entry. A new package must carry a `README.md` with sections covering
+what it does, how to run it, its outputs and its limits (C13); an edit of an
+existing package only warns when these are missing.
 
 An edit starts from the package it revises: the emission's `===FILE:` blocks
 replace or add files, a `===DELETE: <path>===` block removes one, and every

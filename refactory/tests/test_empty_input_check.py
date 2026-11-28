@@ -116,6 +116,23 @@ def summarise(ctx):
 '''
 
 
+_PLATE_README = """\
+# {name}
+
+## Overview
+Summarise a folder of plate CSVs.
+
+## Usage
+Run via the factory CLI with an input_dir sample.
+
+## Outputs
+Produces a summary JSON with plate statistics.
+
+## Limitations
+Test-only; not for production use.
+"""
+
+
 def plate_files(name: str, ops: str, *, knobs: str = "", writes: str = "summary.json"
                 ) -> dict[str, str]:
     """The plate package; ``knobs`` adds declarations, ``writes`` renames its result."""
@@ -125,7 +142,8 @@ def plate_files(name: str, ops: str, *, knobs: str = "", writes: str = "summary.
         mode = mode.replace('knobs=("input_dir",)', 'knobs=("input_dir", "config", "reference")')
     return {"__init__.py": _INIT.format(name=name),
             "mode.py": mode.replace("summary.json", writes),
-            "ops.py": ops.replace("summary.json", writes)}
+            "ops.py": ops.replace("summary.json", writes),
+            "README.md": _PLATE_README.format(name=name)}
 
 
 #: A plate mode with a configuration file beside its input, which it must read.

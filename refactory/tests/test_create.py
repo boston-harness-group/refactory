@@ -2126,7 +2126,7 @@ def test_verify_sandboxed_passes_capped_agent_node(tmp_path):
             "    @classmethod\n"
             "    def declare(cls):\n"
             "        return {'max_completion_tokens': nn.Knob(16384, 'int',"
-            " lo=1024, hi=65536)}\n"
+            " frozen=True)}\n"
             "    def build(self):\n"
             "        g = nn.Graph()\n"
             "        g.add(nn.Node('solve', 'agent',"
@@ -2156,51 +2156,52 @@ def test_verify_sandboxed_passes_capped_agent_node(tmp_path):
 # ── C18: input folder protection ──────────────────────────────────────────
 
 
-def test_checksum_dir_detects_added_file():
-    """_checksum_dir returns different hashes when a file is added."""
+def test_hash_path_detects_added_file():
+    """_hash_path returns different hashes when a file is added to a directory."""
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "a.txt").write_text("hello")
-        before = create_ops._checksum_dir(root)
+        before = create_ops._hash_path(root)
         (root / "b.txt").write_text("world")
-        after = create_ops._checksum_dir(root)
+        after = create_ops._hash_path(root)
         changes = create_ops._input_changes(before, after)
-        assert any("added: b.txt" in c for c in changes)
+        assert any("added" in c for c in changes)
 
 
-def test_checksum_dir_detects_modified_file():
-    """_checksum_dir returns different hashes when a file is modified."""
+def test_hash_path_detects_modified_file():
+    """_hash_path returns different hashes when a file is modified."""
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "a.txt").write_text("hello")
-        before = create_ops._checksum_dir(root)
+        before = create_ops._hash_path(root)
         (root / "a.txt").write_text("changed")
-        after = create_ops._checksum_dir(root)
+        after = create_ops._hash_path(root)
         changes = create_ops._input_changes(before, after)
-        assert any("modified: a.txt" in c for c in changes)
+        assert any("modified" in c for c in changes)
 
 
-def test_checksum_dir_excludes_factory():
-    """_checksum_dir skips .factory by default."""
+def test_hash_path_follows_symlinks():
+    """_hash_path follows symlinks to hash the target file."""
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
-        (root / ".factory").mkdir()
-        (root / ".factory" / "state.json").write_text("{}")
-        before = create_ops._checksum_dir(root)
-        (root / ".factory" / "state.json").write_text('{"new": true}')
-        after = create_ops._checksum_dir(root)
-        changes = create_ops._input_changes(before, after)
-        assert changes == []
+        real = root / "real"
+        real.mkdir()
+        (real / "data.txt").write_text("hello")
+        link = root / "linked"
+        link.symlink_to(real)
+        hashes = create_ops._hash_path(link)
+        assert len(hashes) == 1
+        assert any("data.txt" in k for k in hashes)
 
 
-def test_checksum_dir_detects_removed_file():
-    """_checksum_dir returns different hashes when a file is removed."""
+def test_hash_path_detects_removed_file():
+    """_hash_path returns different hashes when a file is removed."""
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "a.txt").write_text("hello")
         (root / "b.txt").write_text("world")
-        before = create_ops._checksum_dir(root)
+        before = create_ops._hash_path(root)
         (root / "b.txt").unlink()
-        after = create_ops._checksum_dir(root)
+        after = create_ops._hash_path(root)
         changes = create_ops._input_changes(before, after)
-        assert any("removed: b.txt" in c for c in changes)
+        assert any("removed" in c for c in changes)

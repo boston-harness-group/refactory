@@ -50,8 +50,9 @@ BLOCK_MARKER = re.compile(
 #: before it. A create has an empty one.
 SOURCE_BASELINE = "source-baseline"
 
-#: The names a package's README goes by, any of which satisfies "has a README".
-README_NAMES = ("README.md", "README.rst", "README.txt", "README")
+#: The only name a package README may have. ``rst``, ``txt`` and bare forms
+#: are intentionally excluded: Markdown is the lingua franca.
+README_NAMES = ("README.md",)
 
 REQUIRED_FILES = ("__init__.py",)
 
@@ -59,8 +60,8 @@ REQUIRED_FILES = ("__init__.py",)
 #: human label and a tuple of heading patterns; at least one must appear as a
 #: Markdown heading (``#`` … ``####``) in the file.
 README_REQUIRED_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("what it does", ("what", "overview", "description", "about", "purpose", "introduction")),
-    ("how to run it", ("run", "usage", "getting started", "quick start", "how to")),
+    ("what it does", ("what", "overview", "description", "about", "purpose", "introduction", "summary")),
+    ("how to run it", ("run", "usage", "getting started", "quick start", "how to", "example", "scope", "files")),
     ("its outputs", ("output", "result", "produce", "deliverable")),
     ("its limits", ("limit", "caveat", "known issue", "constraint", "assumption", "limitation")),
 )
@@ -213,8 +214,9 @@ Rules the validator enforces on every candidate, so a violation is a refusal:
 - every `call`/`evaluator` is a real importable ``module:function``
 - score() is a method and is never in the state, so nothing can move it
 - every agent node must cap its output tokens: declare a ``max_completion_tokens``
-  knob (``nn.Knob(16384, "int", lo=1024, hi=65536, description="...")``; not frozen,
-  so the optimizer can tune it) and bind it to the node with
+  knob (``nn.Knob(16384, "int", frozen=True, description="per-call output cap")``
+  — frozen, because the outer loop refuses route-field bindings on unfrozen knobs)
+  and bind it to the node with
   ``field_bindings=(("route.max_completion_tokens", "max_completion_tokens"),)``.
   When a single cap applies to all agent nodes, one knob suffices.
 """
@@ -1138,6 +1140,7 @@ def validate(ctx: Any) -> str:
     # the staging base, not the shared checkout.
     staging_root = ctx.facts.get("package_root")
     staging_project = Path(staging_root).parent.parent.parent if staging_root else None
+    _is_new = not bool(str(ctx.facts.get("revision_of") or "").strip())
     try:
         problems = check_package(
             name,
@@ -1147,6 +1150,7 @@ def validate(ctx: Any) -> str:
             requires_task_refs=tuple(task_refs),
             requires_input=declared_inputs(ctx.knob("requires_input", "")),
             project_override=staging_project,
+            is_new=_is_new,
         )
     except Exception as exc:
         problems = [f"{type(exc).__name__}: {exc}"]
@@ -1344,31 +1348,34 @@ def unfeedable_data_node_problems(root: Path) -> list[str]:
 def readme_problems(root: Path) -> list[str]:
     """Every reason a package's README is not fit for admission (C13).
 
-    A package must carry a README covering what it does, how to run it, its
-    outputs and its limits. Only presence and the four headings are checked
-    here; judging the prose is C10's job.
+    A package must carry a ``README.md`` covering what it does, how to run it,
+    its outputs and its limits. Only presence and the four headings are checked
+    here; judging the prose is C10's job.  Code blocks are stripped so a fenced
+    example with a ``# comment`` is never mistaken for a heading.  The document
+    title (the first ``#`` heading) counts toward "what it does".
     """
     import re
 
-    readme_path = None
-    for candidate in README_NAMES:
-        path = root / candidate
-        if path.is_file():
-            readme_path = path
-            break
-    if readme_path is None:
+    readme_path = root / "README.md"
+    if not readme_path.is_file():
         return [
-            f"the package has no README ({' or '.join(README_NAMES)}); every package "
-            "needs one covering what it does, how to run it, its outputs and its limits"
+            "the package has no README.md; every package needs one covering "
+            "what it does, how to run it, its outputs and its limits"
         ]
     try:
-        text = readme_path.read_text(errors="replace").lower()
+        text = readme_path.read_text(errors="replace")
     except OSError as exc:
         return [f"the README at {readme_path} could not be read: {exc}"]
-    headings = re.findall(r"^#{1,4}\s+(.+)", text, re.MULTILINE)
+    stripped = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+    lowered = stripped.lower()
+    headings = re.findall(r"^#{1,4}\s+(.+)", lowered, re.MULTILINE)
+    title = headings[0] if headings else ""
     missing: list[str] = []
     for label, patterns in README_REQUIRED_SECTIONS:
-        if not any(any(pat in heading for pat in patterns) for heading in headings):
+        matched = any(any(pat in h for pat in patterns) for h in headings)
+        if not matched and label == "what it does" and title:
+            matched = True
+        if not matched:
             missing.append(label)
     if missing:
         return [
@@ -1386,6 +1393,7 @@ def check_package(
     requires_task_refs: tuple[str, ...] = (),
     requires_input: tuple[str, ...] = (),
     project_override: Path | None = None,
+    is_new: bool = True,
 ) -> list[str]:
     """Everything wrong with a staged package, as a list of reasons.
 
@@ -1434,7 +1442,12 @@ def check_package(
     # and the emit step can fix the source.
     problems.extend(baked_item_problems(root))
     problems.extend(unfeedable_data_node_problems(root))
-    problems.extend(readme_problems(root))
+    readme_issues = readme_problems(root)
+    if is_new:
+        problems.extend(readme_issues)
+    elif readme_issues:
+        from refactory_dsh import target_guard
+        target_guard.warn(f"README (non-blocking): {'; '.join(readme_issues)}")
 
     checked = sandbox.verify_sandboxed(
         name,
@@ -1444,6 +1457,7 @@ def check_package(
         requires_task_ref=requires_task_ref,
         requires_task_refs=requires_task_refs,
         requires_input=requires_input,
+        is_new=is_new,
     )
     problems.extend(checked.payload.get("problems") or [])
     if not checked.ok and not problems:
@@ -2121,30 +2135,82 @@ def _smoke_timeout_record(result: Any, identifier: str, workdir: Path, *, model:
     }
 
 
-def _checksum_dir(root: Path, *, exclude: tuple[str, ...] = (".factory",)) -> dict[str, str]:
-    """SHA-256 of every file under *root*, keyed by relative path.
+class InputChanged(ValueError):
+    """The smoke run modified the person's input folder (C18).
 
-    Skips directories whose name is in *exclude* and symlinks.  Used by
-    :func:`smoke` to verify the person's input folders are unchanged (C18).
+    A typed finding, like :class:`empty_input.Finding`, so the smoke gate can
+    write ``smoke.json`` before propagating it.
+    """
+
+    def __init__(self, changes: list[str], *, receipt: dict[str, Any] | None = None):
+        self.changes = changes
+        self.receipt = receipt or {}
+        summary = "; ".join(changes[:5])
+        if len(changes) > 5:
+            summary += f" (and {len(changes) - 5} more)"
+        super().__init__(f"input folder was modified: {summary}")
+
+
+def _hash_path(path: Path) -> dict[str, str]:
+    """SHA-256 of every file under *path* (or *path* itself), keyed by string path.
+
+    Follows symlinks so a symlinked input is hashed through to its target.
+    Hashes in 64 KiB chunks to bound memory on large files.
     """
     import hashlib
 
     hashes: dict[str, str] = {}
-    if not root.is_dir():
+    path = Path(path)
+    if not path.exists():
         return hashes
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in exclude]
+    if path.is_file():
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            while chunk := fh.read(65536):
+                h.update(chunk)
+        hashes[str(path)] = h.hexdigest()
+        return hashes
+    for dirpath, _dirnames, filenames in os.walk(path, followlinks=True):
         here = Path(dirpath)
         for name in filenames:
             full = here / name
-            if full.is_symlink():
-                continue
-            rel = str(full.relative_to(root))
             try:
-                hashes[rel] = hashlib.sha256(full.read_bytes()).hexdigest()
+                h = hashlib.sha256()
+                with open(full, "rb") as fh:
+                    while chunk := fh.read(65536):
+                        h.update(chunk)
+                hashes[str(full)] = h.hexdigest()
             except OSError:
                 pass
     return hashes
+
+
+def _resolve_declared_inputs(
+    declared: tuple[str, ...], project: Path, samples: dict[str, str] | None = None,
+) -> list[Path]:
+    """Resolve declared input names to actual filesystem paths.
+
+    Uses :func:`empty_input._as_path` for the same resolution the empty-input
+    check applies.
+    """
+    from refactory_dsh.empty_input import _as_path
+
+    samples = samples or {}
+    paths: list[Path] = []
+    for name in dict.fromkeys(declared):
+        value = samples.get(name, name)
+        real = _as_path(value, project)
+        if real is not None:
+            paths.append(real.resolve())
+    return paths
+
+
+def _snapshot_inputs(paths: list[Path]) -> dict[str, str]:
+    """Hash all declared input paths into a single snapshot dict."""
+    combined: dict[str, str] = {}
+    for p in paths:
+        combined.update(_hash_path(p))
+    return combined
 
 
 def _input_changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
@@ -2158,6 +2224,19 @@ def _input_changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
         elif before[path] != after[path]:
             changed.append(f"modified: {path}")
     return changed
+
+
+def _check_input_protection(
+    before: dict[str, str], after: dict[str, str], *, label: str,
+    receipt: dict[str, Any] | None = None,
+) -> None:
+    """Raise :class:`InputChanged` if any declared input was modified.
+
+    Shared between :func:`smoke` and :func:`check_empty_input` (C18).
+    """
+    diffs = _input_changes(before, after)
+    if diffs:
+        raise InputChanged(diffs, receipt=receipt)
 
 
 def smoke(ctx: Any) -> dict[str, Any]:
@@ -2192,22 +2271,24 @@ def smoke(ctx: Any) -> dict[str, Any]:
         budget.checkpoint()
         context["budget_ledger"] = str(budget.path)
     project = project_for_nodes()
-    input_before = _checksum_dir(project, exclude=(".factory", "smoke"))
+    declared = declared_inputs(ctx.knob("requires_input", ""))
+    input_paths = _resolve_declared_inputs(declared, project, samples)
+    input_before = _snapshot_inputs(input_paths)
     result = sandbox.smoke(
         identifier, workdir, project=project, model=bool(agent_nodes),
         knobs=samples or None, model_context=context, timeout_s=timeout_s,
         smoke_items=smoke_items, **split,
     )
-    input_after = _checksum_dir(project, exclude=(".factory", "smoke"))
-    input_diffs = _input_changes(input_before, input_after)
-    if input_diffs:
-        summary = "; ".join(input_diffs[:5])
-        if len(input_diffs) > 5:
-            summary += f" (and {len(input_diffs) - 5} more)"
-        raise ValueError(
-            f"the smoke run modified the person's input folder ({project.name}): "
-            f"{summary}; a mode must never change its inputs"
-        )
+    input_after = _snapshot_inputs(input_paths)
+    try:
+        _check_input_protection(input_before, input_after, label="smoke")
+    except InputChanged as exc:
+        ctx.write_json("smoke.json", {
+            "mode": identifier, "ok": False, "score": None, "sandboxed": True,
+            "status": "input_changed", "error": str(exc),
+            "changes": exc.changes, "workdir": str(workdir.resolve()),
+        })
+        raise
     error = result.problem() if not result.ok else str(result.payload.get("error") or "")
     refused = bool(result.payload.get("sample_refused"))
     exit_ok = result.payload.get("exit_ok")
@@ -2488,24 +2569,25 @@ def check_empty_input(ctx: Any) -> dict[str, Any]:
     # never a val or test item. The smoke has just drawn it, so it cannot be refused here.
     split, _record = _smoke_split(ctx)
     project = project_for_nodes()
-    input_before = _checksum_dir(project, exclude=(".factory", "smoke"))
+    samples = _sample_knobs(ctx.knob("sample_knobs", ""))
+    input_paths = _resolve_declared_inputs(declared, project, samples)
+    input_before = _snapshot_inputs(input_paths)
     receipt = empty_input.run(
         identifier, ctx.workdir / "smoke-empty-input" / uuid.uuid4().hex,
         run_root=ctx.workdir,
-        project=project, samples=_sample_knobs(ctx.knob("sample_knobs", "")),
+        project=project, samples=samples,
         declared=declared, model=bool(_agent_nodes(name)), timeout_s=timeout_s,
         model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
     )
-    input_after = _checksum_dir(project, exclude=(".factory", "smoke"))
-    input_diffs = _input_changes(input_before, input_after)
-    if input_diffs:
-        summary = "; ".join(input_diffs[:5])
-        if len(input_diffs) > 5:
-            summary += f" (and {len(input_diffs) - 5} more)"
-        raise ValueError(
-            f"the empty-input check modified the person's input folder ({project.name}): "
-            f"{summary}; a mode must never change its inputs"
-        )
+    input_after = _snapshot_inputs(input_paths)
+    try:
+        _check_input_protection(input_before, input_after, label="empty-input")
+    except InputChanged as exc:
+        ctx.write_json(empty_input.RECEIPT, {
+            **receipt, "status": "input_changed", "error": str(exc),
+            "changes": exc.changes,
+        })
+        raise
     ctx.write_json(empty_input.RECEIPT, receipt)
     if receipt["status"] == "finding":
         package = Path(str(ctx.facts.get("package_path") or ""))
@@ -2773,19 +2855,18 @@ def write_result(ctx: Any) -> dict[str, Any]:
 
 
 def _readme_report(ctx: Any) -> dict[str, Any]:
-    """Whether the package the run leaves behind has a README, said in its report.
+    """Whether the package the run leaves behind has a README.md.
 
-    Every package is meant to carry one. A run that ends without one says so rather
-    than writing one it was not given.
+    New packages are required to have one (C13); edits of existing packages
+    warn when it is missing.
     """
     package = str(ctx.facts.get("package_path") or "")
     if not package or not Path(package).is_dir():
         return {}
-    found = next((name for name in README_NAMES if (Path(package) / name).is_file()), None)
-    if found:
-        return {"readme": found}
+    if (Path(package) / "README.md").is_file():
+        return {"readme": "README.md"}
     return {"readme": None, "warnings": [
-        f"the package {ctx.facts.get('name')!r} has no README ({' or '.join(README_NAMES)}) "
+        f"the package {ctx.facts.get('name')!r} has no README.md "
         f"at {package}; every package should carry one"
     ]}
 

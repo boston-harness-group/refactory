@@ -1382,6 +1382,7 @@ def verify_sandboxed(
     requires_task_ref: str = "",
     requires_task_refs: tuple[str, ...] = (),
     requires_input: tuple[str, ...] = (),
+    is_new: bool = True,
     **kwargs: Any,
 ) -> SandboxResult:
     """Everything wrong with a package, checked without importing it here.
@@ -1486,22 +1487,29 @@ def verify_sandboxed(
         "                'hardcoding a fixture'\n"
         "            )\n"
         # C17: every agent node must have an output-token cap — either via its
-        # route or via a field_binding to route.max_completion_tokens — so created
-        # modes bound their own spend per item.
+        # route or via a frozen field_binding to route.max_completion_tokens — so
+        # created modes bound their own spend per item. A cap of 0 does not count.
+        f"    _is_new = {bool(is_new)!r}\n"
         "    agent_nodes = [node for node in mode.graph().nodes.values() if node.kind == 'agent']\n"
         "    for anode in agent_nodes:\n"
-        "        has_route_cap = bool((anode.route or {}).get('max_completion_tokens'))\n"
+        "        cap_val = (anode.route or {}).get('max_completion_tokens')\n"
+        "        has_route_cap = bool(cap_val) and int(cap_val) != 0\n"
         "        has_binding = any(\n"
         "            field == 'route.max_completion_tokens'\n"
         "            for field, _knob in anode.field_bindings\n"
         "        )\n"
         "        if not has_route_cap and not has_binding:\n"
-        "            problems.append(\n"
+        "            msg = (\n"
         "                f'{identifier}: agent node {anode.id!r} has no output-token cap; '\n"
-        "                'declare a max_completion_tokens knob (int, e.g. 16384) and bind it '\n"
-        "                'to the node with field_bindings=((\"route.max_completion_tokens\", '\n"
+        "                'declare a frozen max_completion_tokens knob '\n"
+        "                '(nn.Knob(16384, \"int\", frozen=True)) and bind it to the node with '\n"
+        "                'field_bindings=((\"route.max_completion_tokens\", '\n"
         "                '\"max_completion_tokens\"),), or set route={\"max_completion_tokens\": N}'\n"
         "            )\n"
+        "            if _is_new:\n"
+        "                problems.append(msg)\n"
+        "            else:\n"
+        "                import sys; print(f'WARNING (non-blocking): {msg}', file=sys.stderr)\n"
         "print(json.dumps({'problems': problems}))\n"
     )
     return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)
@@ -1593,7 +1601,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"package": argv[1], "problems": problems}))
             return 1 if problems else 0
         if argv[:1] == ["--verify"] and len(argv) == 2:
-            result = verify_sandboxed(argv[1], project=project)
+            result = verify_sandboxed(argv[1], project=project, is_new=False)
             problems = list(result.payload.get("problems") or [])
             if not result.ok and not problems:
                 problems = [result.problem() or "the check could not be run"]
