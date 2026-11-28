@@ -3566,14 +3566,9 @@ def _design_section(ctx: Any, heading: str) -> str:
 
 
 def _diff_stat(ctx: Any) -> str:
-    found = worktree.recorded(ctx.workdir)
-    if found is None:
-        files = ctx.facts.get("files") or []
-        return "\n".join(str(name) for name in files) if isinstance(files, list) else str(files)
-    try:
-        return worktree.git(Path(found.path), "diff", "--stat", found.base, "HEAD").strip("\n")
-    except Exception as exc:  # the judge reads the diff itself then
-        return f"(the diff stat could not be computed: {exc})"
+    from refactory_dsh.change_view import WorktreeChangeView
+
+    return WorktreeChangeView().diff_stat(ctx)
 
 
 #: What a round of judging leaves: the judges' verdicts, the QA judge's evidence map
