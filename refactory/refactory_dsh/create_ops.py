@@ -2173,6 +2173,7 @@ def smoke(ctx: Any) -> dict[str, Any]:
         qualifier = " with a model" if agent_nodes else ""
         raise ValueError(f"the new mode did not finish a run{qualifier}: {error or 'it failed without saying why'}")
     _check_artifacts(workdir, samples)
+    _check_unscored_result(name, workdir)
     score = float(result.payload.get("score") or 0.0)
     revised = _revision(ctx, revision, score, not_comparable=(
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
@@ -2559,6 +2560,38 @@ def _revision(
             + (f" (not like for like: {', '.join(changed)})" if changed else "")
         ),
     }
+
+
+def _check_unscored_result(name: str, workdir: Path) -> None:
+    """For an unscored mode, verify its declared result exists after smoke.
+
+    An unscored mode's smoke passes on exit 0, which says nothing about whether
+    the mode actually produced its result.  The graph's terminal writes are
+    checked: at least one must be present. Uses ``empty_input.produced_results``
+    for the same file-existence logic the empty-input check uses.
+    """
+    from refactory_dsh import empty_input, registry
+
+    try:
+        package = registry.load(name, project_for_nodes())
+        mode = package.modes[0]()
+    except Exception:
+        return
+    if mode.is_scored() or not getattr(mode, "unscored_reason", ""):
+        return
+    graph = mode.build()
+    all_writes: list[str] = []
+    for node in graph.nodes.values():
+        all_writes.extend(node.writes)
+    if not all_writes:
+        return
+    produced = empty_input.produced_results(workdir, all_writes)
+    if not produced:
+        raise ValueError(
+            f"the unscored mode finished (exit 0) but produced none of its declared "
+            f"results: {', '.join(sorted(set(all_writes)))}. A smoke pass for an "
+            "unscored mode must show the mode's declared result, not just exit 0"
+        )
 
 
 def _check_artifacts(workdir: Path, samples: dict[str, str]) -> None:

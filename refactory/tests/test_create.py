@@ -1980,3 +1980,135 @@ def test_clean_items_still_pass(tmp_path, monkeypatch):
     assert receipt["ok"] and receipt["status"] == "pass"
     assert receipt["incident_reruns"] is None
     assert receipt["item_errors"] is None
+
+
+# ── QA runs the built mode (not just reads smoke) ────────────────────────
+# The qa_director must run the mode beyond smoke, on fresh inputs and the
+# brief's literal input, and checksum the person's real inputs.
+
+def test_qa_director_prompt_requires_running_the_mode():
+    """The qa_director must be told to run the mode, not just inspect smoke."""
+    graph = CreateMode().build()
+    prompt = graph.nodes["qa_director"].prompt_template
+    assert "Run the built mode through its public interface" in prompt
+    assert "COPY of the inputs" in prompt
+    assert "fresh input you construct that differs from the sample" in prompt
+    assert "brief's literal input form" in prompt
+    assert "Checksum" in prompt
+
+
+def test_qa_director_prompt_carries_coding_tool_checks():
+    """The QA director is told to verify checks fail on wrong answers."""
+    graph = CreateMode().build()
+    prompt = graph.nodes["qa_director"].prompt_template
+    assert "check FAILS on a deliberately wrong answer" in prompt
+    assert "crash or exception in model-written code is never reported as success" in prompt
+    assert "model-written code never receives the person's real path" in prompt
+
+
+def test_qa_director_no_longer_says_do_not_repeat():
+    """The old instruction to skip running the mode must be gone."""
+    graph = CreateMode().build()
+    prompt = graph.nodes["qa_director"].prompt_template
+    assert "do not repeat the full feed" not in prompt
+
+
+# ── Brief-first baseline in every reviewer ────────────────────────────────
+
+def test_every_reviewer_carries_the_acceptance_baseline():
+    """All four reviewers (health_checker, code_reviewer, qa_director, overwatch)
+    embed design._ACCEPTANCE_BASELINE so a brief violation is never downgraded."""
+    from refactory_dsh.design import _ACCEPTANCE_BASELINE
+
+    graph = CreateMode().build()
+    for node_id in ("health_checker", "code_reviewer", "qa_director", "overwatch"):
+        prompt = graph.nodes[node_id].prompt_template
+        assert _ACCEPTANCE_BASELINE in prompt, (
+            f"{node_id} must carry the acceptance baseline from design.py"
+        )
+
+
+def test_code_reviewer_reads_the_brief():
+    """The code reviewer must read brief.json so it can judge against the brief."""
+    graph = CreateMode().build()
+    node = graph.nodes["code_reviewer"]
+    assert "brief.json" in node.reads
+    assert "{{brief}}" in node.prompt_template
+
+
+# ── Smoke refuses an unscored mode that produced nothing ──────────────────
+
+def test_unscored_smoke_refuses_empty_result(tmp_path, monkeypatch):
+    """An unscored mode that exits 0 but writes no declared result is refused."""
+    from refactory_dsh import create_ops, empty_input
+
+    workdir = tmp_path / "smoke"
+    workdir.mkdir()
+
+    class FakeMode:
+        unscored_reason = "it is judged by its output"
+        def is_scored(self): return False
+        def build(self):
+            from refactory_dsh.nn import Graph, Node
+            g = Graph()
+            g.add(Node("do_work", "op", call="fake:op", writes=("result.md",)))
+            g.add(Node("report", "op", call="fake:report", writes=("report.json",)))
+            g.connect("do_work", "report")
+            return g
+
+    class FakePackage:
+        modes = [FakeMode]
+
+    monkeypatch.setattr(registry, "load", lambda name, project: FakePackage())
+
+    with pytest.raises(ValueError, match="produced none of its declared results"):
+        create_ops._check_unscored_result("test_pkg", workdir)
+
+
+def test_unscored_smoke_accepts_when_result_exists(tmp_path, monkeypatch):
+    """An unscored mode that writes at least one declared result passes."""
+    from refactory_dsh import create_ops
+
+    workdir = tmp_path / "smoke"
+    workdir.mkdir()
+    (workdir / "result.md").write_text("some result")
+
+    class FakeMode:
+        unscored_reason = "it is judged by its output"
+        def is_scored(self): return False
+        def build(self):
+            from refactory_dsh.nn import Graph, Node
+            g = Graph()
+            g.add(Node("do_work", "op", call="fake:op", writes=("result.md",)))
+            g.add(Node("report", "op", call="fake:report", writes=("report.json",)))
+            g.connect("do_work", "report")
+            return g
+
+    class FakePackage:
+        modes = [FakeMode]
+
+    monkeypatch.setattr(registry, "load", lambda name, project: FakePackage())
+    create_ops._check_unscored_result("test_pkg", workdir)
+
+
+def test_scored_mode_skips_unscored_check(tmp_path, monkeypatch):
+    """A scored mode is not checked for declared results."""
+    from refactory_dsh import create_ops
+
+    workdir = tmp_path / "smoke"
+    workdir.mkdir()
+
+    class FakeMode:
+        unscored_reason = ""
+        def is_scored(self): return True
+        def build(self):
+            from refactory_dsh.nn import Graph, Node
+            g = Graph()
+            g.add(Node("do_work", "op", call="fake:op", writes=("result.md",)))
+            return g
+
+    class FakePackage:
+        modes = [FakeMode]
+
+    monkeypatch.setattr(registry, "load", lambda name, project: FakePackage())
+    create_ops._check_unscored_result("test_pkg", workdir)
