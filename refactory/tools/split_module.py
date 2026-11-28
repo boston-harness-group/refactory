@@ -734,5 +734,302 @@ def main() -> None:
     print(f"\nDone: {total} names across {len(groups)} modules.")
 
 
+
+# ---------------------------------------------------------------------------
+# Mixin-split mode: split a class into mixins in a package
+# ---------------------------------------------------------------------------
+
+def split_mixin_module(
+    source_path: Path,
+    mapping_path: Path,
+    output_dir: Path,
+    mixin_class_names: dict[str, str] | None = None,
+) -> None:
+    """Split a single-file module into a package of mixin classes.
+
+    The mapping has ``top_level`` (name -> module) and ``loop_methods`` (method/VAR:attr
+    -> module).  Each target module gets its top-level items and a mixin class with its
+    methods; ``__init__.py`` gets the main class inheriting all mixins.
+    """
+    import textwrap
+
+    source_text = source_path.read_text()
+    source_lines = source_text.splitlines()
+    tree = ast.parse(source_text)
+    mapping = json.loads(mapping_path.read_text())
+
+    top_level_map: dict[str, str] = mapping["top_level"]
+    method_map: dict[str, str] = mapping["loop_methods"]
+    mixin_names = mixin_class_names or mapping.get("mixin_class_names", {})
+
+    def _leading_comments(node_start: int) -> int:
+        idx = node_start - 2
+        while idx >= 0 and (source_lines[idx].strip().startswith("#")
+                            or source_lines[idx].strip() == ""):
+            if source_lines[idx].strip() == "":
+                if idx - 1 >= 0 and source_lines[idx - 1].strip().startswith("#"):
+                    idx -= 1
+                    continue
+                break
+            idx -= 1
+        return idx + 2
+
+    def _dec_start(node: ast.AST) -> int:
+        if hasattr(node, "decorator_list") and node.decorator_list:
+            return node.decorator_list[0].lineno
+        return node.lineno
+
+    def _lines(node: ast.AST) -> tuple[int, int]:
+        first = min(_leading_comments(_dec_start(node)), _dec_start(node))
+        return first, node.end_lineno
+
+    def _extract(first: int, last: int) -> str:
+        return "\n".join(source_lines[first - 1 : last])
+
+    top_items: list[tuple[str, ast.AST]] = []
+    for node in ast.iter_child_nodes(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            top_items.append((node.name, node))
+        elif isinstance(node, ast.ClassDef):
+            top_items.append((node.name, node))
+        elif isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    top_items.append((t.id, node))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            top_items.append((node.target.id, node))
+        elif isinstance(node, ast.If):
+            test = node.test
+            is_tc = ((isinstance(test, ast.Name) and test.id == "TYPE_CHECKING")
+                     or (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"))
+            if not is_tc:
+                top_items.append(("__if_block__", node))
+
+    unmapped_top = [n for n, _ in top_items if n != "__if_block__" and n not in top_level_map]
+    if unmapped_top:
+        raise SystemExit(f"unmapped top-level names: {', '.join(unmapped_top)}")
+
+    main_class_name = mapping.get("main_class", "Loop")
+    main_node = None
+    for name, node in top_items:
+        if name == main_class_name and isinstance(node, ast.ClassDef):
+            main_node = node
+            break
+    if main_node is None:
+        raise SystemExit(f"{main_class_name} class not found in source")
+
+    class_members: list[tuple[str, ast.AST]] = []
+    for node in ast.iter_child_nodes(main_node):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            class_members.append((node.name, node))
+        elif isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    class_members.append((f"VAR:{t.id}", node))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            class_members.append((f"VAR:{node.target.id}", node))
+
+    unmapped_methods = [k for k, _ in class_members if k not in method_map]
+    if unmapped_methods:
+        raise SystemExit(f"unmapped {main_class_name} members: {', '.join(unmapped_methods)}")
+
+    source_top = {n for n, _ in top_items if n != "__if_block__"}
+    for n in top_level_map:
+        if n not in source_top:
+            raise SystemExit(f"mapped top-level name not in source: {n}")
+    source_keys = {k for k, _ in class_members}
+    for k in method_map:
+        if k not in source_keys:
+            raise SystemExit(f"mapped {main_class_name} member not in source: {k}")
+
+    module_top: dict[str, list[tuple[str, ast.AST]]] = {}
+    for name, node in top_items:
+        if name == "__if_block__":
+            continue
+        module_top.setdefault(top_level_map[name], []).append((name, node))
+
+    module_methods: dict[str, list[tuple[str, ast.AST]]] = {}
+    for key, node in class_members:
+        module_methods.setdefault(method_map[key], []).append((key, node))
+
+    def _local_names(func: ast.AST) -> set[str]:
+        names: set[str] = set()
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return names
+        for a in func.args.args + func.args.posonlyargs + func.args.kwonlyargs:
+            names.add(a.arg)
+        if func.args.vararg:
+            names.add(func.args.vararg.arg)
+        if func.args.kwarg:
+            names.add(func.args.kwarg.arg)
+        for child in ast.walk(func):
+            if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
+                names.add(child.id)
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child is not func:
+                names.add(child.name)
+            elif isinstance(child, ast.For) and isinstance(child.target, ast.Name):
+                names.add(child.target.id)
+        return names
+
+    cross_refs: dict[str, set[str]] = {}
+    for node in ast.iter_child_nodes(main_node):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        m_target = method_map.get(node.name, "__init__")
+        locals_ = _local_names(node)
+        refs = set()
+        for child in ast.walk(node):
+            if isinstance(child, ast.Name) and child.id in top_level_map:
+                if child.id not in locals_ and top_level_map[child.id] != m_target and m_target != "__init__":
+                    refs.add(child.id)
+        if refs:
+            cross_refs[node.name] = refs
+
+    module_needed: dict[str, set[str]] = {}
+    for key, _ in class_members:
+        if key.startswith("VAR:"):
+            continue
+        target = method_map[key]
+        if target == "__init__":
+            continue
+        if key in cross_refs:
+            module_needed.setdefault(target, set()).update(cross_refs[key])
+    for name, node in top_items:
+        if name in ("__if_block__", main_class_name):
+            continue
+        target = top_level_map.get(name)
+        if not target or target == "__init__":
+            continue
+        for child in ast.walk(node):
+            if isinstance(child, ast.Name) and child.id in top_level_map:
+                if top_level_map[child.id] != target:
+                    module_needed.setdefault(target, set()).add(child.id)
+
+    docstring = ast.get_docstring(tree, clean=False)
+    docstring_end = 0
+    if docstring:
+        first_node = tree.body[0]
+        if isinstance(first_node, ast.Expr) and isinstance(first_node.value, ast.Constant):
+            docstring_end = first_node.end_lineno
+
+    last_import = 0
+    for node in ast.iter_child_nodes(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            last_import = max(last_import, node.end_lineno)
+        elif isinstance(node, ast.If):
+            test = node.test
+            if ((isinstance(test, ast.Name) and test.id == "TYPE_CHECKING")
+                    or (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING")):
+                last_import = max(last_import, node.end_lineno)
+    imports = "\n".join(source_lines[docstring_end:last_import])
+
+    all_modules = set()
+    all_modules.update(top_level_map.values())
+    all_modules.update(method_map.values())
+    all_modules.discard("__init__")
+
+    parent_pkg = mapping.get("parent_package", "")
+    if not parent_pkg:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module:
+                rel_root = node.module.split(".")[0]
+                for n2 in ast.walk(tree):
+                    if isinstance(n2, ast.ImportFrom) and n2.level == 0 and n2.module:
+                        parts = n2.module.split(".")
+                        if len(parts) >= 2 and parts[1] == rel_root:
+                            parent_pkg = parts[0]
+                            break
+                if parent_pkg:
+                    break
+
+    pkg_name = mapping.get("package_name", output_dir.name)
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for mod_name in sorted(all_modules):
+        lines: list[str] = [imports, ""]
+        needed = module_needed.get(mod_name, set())
+        imports_by_src: dict[str, list[str]] = {}
+        for ref in sorted(needed):
+            imports_by_src.setdefault(top_level_map[ref], []).append(ref)
+        for src_mod, names in sorted(imports_by_src.items()):
+            if src_mod == mod_name:
+                continue
+            lines.append(f"from {parent_pkg}.{pkg_name}.{src_mod} import {', '.join(sorted(names))}")
+        if imports_by_src:
+            lines.append("")
+        for name, node in module_top.get(mod_name, []):
+            first, last = _lines(node)
+            lines.extend(["", _extract(first, last)])
+        methods_for = module_methods.get(mod_name, [])
+        if methods_for:
+            mx = mixin_names.get(mod_name)
+            if mx is None:
+                raise SystemExit(f"no mixin class name for module: {mod_name}")
+            lines.extend(["", "", f"class {mx}:"])
+            for key, node in methods_for:
+                first, last = _lines(node)
+                text = _extract(first, last)
+                if key.startswith("VAR:"):
+                    for tl in text.splitlines():
+                        lines.append(f"    {tl.strip()}" if tl.strip() else "")
+                else:
+                    lines.append("")
+                    lines.extend(text.splitlines())
+        lines.append("")
+        content = "\n".join(lines)
+        sibling_pat = "|".join(sorted(all_modules))
+        content = re.sub(
+            r"^(\s+from) \.((?!" + sibling_pat + r")\w+)",
+            rf"\1 {parent_pkg}.\2",
+            content, flags=re.MULTILINE)
+        (output_dir / f"{mod_name}.py").write_text(content)
+
+    init_lines: list[str] = []
+    if docstring:
+        init_lines.extend([f'"""{docstring}"""', ""])
+    init_lines.extend([imports, ""])
+    reexport: dict[str, list[str]] = {}
+    for name, target in sorted(top_level_map.items()):
+        if target != "__init__":
+            reexport.setdefault(target, []).append(name)
+    for mod in sorted(all_modules):
+        mx = mixin_names.get(mod)
+        if mx:
+            reexport.setdefault(mod, []).append(mx)
+    for mod, names in sorted(reexport.items()):
+        init_lines.append(f"from {parent_pkg}.{pkg_name}.{mod} import {', '.join(sorted(names))}")
+    init_lines.append("")
+    for name, node in module_top.get("__init__", []):
+        if name == main_class_name:
+            continue
+        first, last = _lines(node)
+        init_lines.extend(["", _extract(first, last)])
+
+    init_methods = module_methods.get("__init__", [])
+    mixin_order = mapping.get("mixin_order", sorted(m for m in all_modules if m in module_methods))
+    mixin_bases = [mixin_names[m] for m in mixin_order if m in module_methods and m in mixin_names]
+    orig_bases = [ast.unparse(b) for b in main_node.bases]
+    bases_str = ", ".join(mixin_bases + orig_bases)
+    cls_doc = ast.get_docstring(main_node, clean=False)
+    init_lines.extend(["", "", f"class {main_class_name}({bases_str}):"])
+    if cls_doc:
+        init_lines.extend([f'    """{cls_doc}"""', ""])
+    for key, node in init_methods:
+        first, last = _lines(node)
+        text = _extract(first, last)
+        if key.startswith("VAR:"):
+            for tl in text.splitlines():
+                init_lines.append(f"    {tl.strip()}" if tl.strip() else "")
+        else:
+            init_lines.append("")
+            init_lines.extend(text.splitlines())
+    for name, node in top_items:
+        if name == "__if_block__":
+            first, last = _lines(node)
+            init_lines.extend(["", "", _extract(first, last)])
+    init_lines.append("")
+    (output_dir / "__init__.py").write_text("\n".join(init_lines))
+
+
 if __name__ == "__main__":
     main()
