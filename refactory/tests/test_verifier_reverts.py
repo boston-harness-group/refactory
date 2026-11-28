@@ -425,7 +425,7 @@ def test_unchecked_on_a_named_runtime_is_not_shown_built():
     assert ("A requirement the diff leaves unchanged on a runtime the brief names (no "
             "implementing hunk there) is probed on that runtime the same way") in flat
     assert "reading the code there is not enough" in flat
-    assert ("A requirement with no CAUGHT or PROBED line covering it on a runtime the brief "
+    assert ("A behaviour-changing requirement with no CAUGHT or PROBED line covering it on a runtime the brief "
             "names is not shown built there") in flat
     # Design-blind: the verifier is never pointed at the design's claims.
     assert "A design's \"already works\"" not in flat

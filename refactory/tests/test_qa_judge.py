@@ -756,10 +756,12 @@ def test_the_judge_prompts_state_the_bar_and_ask_for_each_items_kind():
                 "built when nothing in the reviews or the tests ran it on that runtime") in flat
         assert ("a review that left it UNCHECKED or only read the code there, or a design's "
                 "\"already works\" claim, is not such a run") in flat
-        assert "say in its `what` that a test or probe on that runtime clears it" in flat
-        assert "unless a test or probe that runs on that runtime already shows it" in flat
-        assert ("If that runtime cannot be run in this environment at all, treat it as an "
-                "unavailable tool") in flat
+        assert ("Unless a test or probe that runs on that runtime already shows it, report it "
+                "with `kind` `ask` and say in its `what` that a test or probe on that runtime "
+                "clears it") in flat
+        assert ("If that runtime cannot be run in this environment at all (not merely that a "
+                "review ran out of time or hit an environment error it could fix), treat it as "
+                "an unavailable tool") in flat
 
 
 def test_the_overwatch_is_told_a_judged_brief_conflict_is_the_persons_to_settle():
