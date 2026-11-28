@@ -13,7 +13,7 @@ COMMITTED = Path(__file__).resolve().parent.parent / "refactory_dsh" / "loop"
 BASE_REV = "15914e84a709ec796e8844614cb57aa8af5512e3"  # the commit loop.py was split from (pinned: main no longer has loop.py)
 HAND_WRITTEN = {
     "__init__.py", "__main__.py",
-    "analysis.py", "config.py", "gating.py", "propose.py", "selection.py",
+    "analysis.py", "gating.py", "propose.py", "selection.py",
 }
 
 
