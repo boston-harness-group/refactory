@@ -49,6 +49,15 @@ node fails and the request does not offer code nodes.
 
 The static check (rule V18, :func:`static_issues`) is defence in depth: it never
 executes the code, and it refuses what pure computation on ``inp`` never needs.
+
+**Model-written code (C12).** Code that a model writes as part of a mode
+(verification checks, computed evaluators, generated test harnesses) must run
+through this module's confined execution, never through
+:func:`sandbox.run_sandboxed <refactory_dsh.sandbox.run_sandboxed>` (resource
+limits only, no filesystem confinement). Use :func:`check_claim` for
+standard-library-only checks, :func:`check_claim_sealed` when the code needs
+libraries the Task provides, and :func:`execute` / :func:`sealed_execute` for
+general execution.
 """
 
 from __future__ import annotations
@@ -764,9 +773,10 @@ def available() -> tuple[bool, str]:
 
 def execute(code: str, inp: Any, *, timeout_s: float = WALL_S,
             hide: tuple[str, ...] = ()) -> Any:
-    """``main(inp)`` of ``code``, run in the sandbox; :class:`SnippetError` when it
-    cannot run there, fails, or runs over its limits. ``hide`` names directories to
-    hide besides :data:`HIDDEN_ROOTS` (the run directory, the project)."""
+    """``main(inp)`` of ``code``, confined in the sandbox (C12: not ``run_sandboxed``).
+
+    Raises :class:`SnippetError` when the code cannot run, fails, or exceeds its
+    limits. ``hide`` names directories to hide besides :data:`HIDDEN_ROOTS`."""
     ok, why = available()
     if not ok:
         raise NoSandbox(f"code nodes cannot run here: {why}")
@@ -786,8 +796,7 @@ def execute(code: str, inp: Any, *, timeout_s: float = WALL_S,
 
 def check_claim(code: str, inp: Any, *, timeout_s: float = WALL_S,
                 hide: tuple[str, ...] = ()) -> str:
-    """Run ``main(inp)`` of ``code`` in the sandbox and return one of ``"verified"``,
-    ``"false"`` or ``"error"``.
+    """Confined claim check: run ``main(inp)`` and return ``"verified"``/``"false"``/``"error"``.
 
     * ``"verified"`` — the code returned exactly ``True``.
     * ``"false"`` — the code returned exactly ``False``.
@@ -1062,8 +1071,7 @@ def check_claim_sealed(code: str, inp: Any, *, workdir: Path,
                        node_id: str = "check",
                        reads: Sequence[str] = (),
                        timeout_s: float = SEALED_WALL_S) -> str:
-    """Like :func:`check_claim` but through the sealed route (:func:`sealed_execute`),
-    so the code may import libraries the Task provides (sympy, numpy, ...).
+    """Confined claim check with library access via the sealed route (:func:`sealed_execute`).
 
     Returns ``"verified"`` / ``"false"`` / ``"error"`` with the same strict rules.
     """

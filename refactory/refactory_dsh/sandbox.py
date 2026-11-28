@@ -539,7 +539,11 @@ def run_sandboxed(
     backstop_s: float | None = None,
     nested_watch: bool = False,
 ) -> SandboxResult:
-    """Run a snippet in a subprocess with limits, from the workspace, scrubbed.
+    """Run a snippet in a subprocess with resource limits (not for model-written code).
+
+    Resource limits only — no filesystem confinement. For model-written code
+    use :func:`snippet.execute <refactory_dsh.snippet.execute>` or
+    :func:`snippet.check_claim <refactory_dsh.snippet.check_claim>` instead (C12).
 
     A subprocess rather than a thread or a same-process guard, because the thing
     being contained is *code*: only a separate process can be killed, capped and

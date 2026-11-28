@@ -759,7 +759,7 @@ Running code we did not write.
 - **`promote`** — Mark a package trusted, explicitly, and record who did it.
 - **`refactory_env`** — ``scrub(env)`` with refactory's own interpreter first on PATH.
 - **`run_command`** — Run a shell command in the sandbox, bounded by inactivity rather than memory.
-- **`run_sandboxed`** — Run a snippet in a subprocess with resource limits (CPU, memory, file size), from the workspace, scrubbed. **Not for model-written code** — use `snippet.execute` (standard-library only, V18 static check + Seatbelt/namespace confinement) or `snippet.sealed_execute` (with libraries, sealed route) instead.
+- **`run_sandboxed`** — Run a snippet in a subprocess with resource limits (not for model-written code).
 - **`scrub`** — The environment a sandboxed run sees: an allowlist, with secrets dropped.
 - **`smoke`** — Run one mode once, in a sandbox, and report what it scored.
 - **`smoke_backstop_s`** — The wall-clock backstop of a smoke whose inactivity limit is ``timeout_s``.
@@ -774,25 +774,61 @@ Running code we did not write.
 
 ## `refactory_dsh.snippet`
 
-Confined execution of code nodes and model-written code (C12).
+Code nodes: an op or a gate whose Python an optimizer writes, run sandboxed.
 
 | kind | name | signature |
 |---|---|---|
-| function | `execute` | `(code: 'str', inp: 'Any', *, timeout_s: 'float' = 10, hide: 'tuple[str, ...]' = ()) -> 'Any'` |
+| class | `NoSandbox` | `` |
+| class | `SandboxUnavailable` | `` |
+| class | `SnippetError` | `` |
+| class | `SnippetTimeout` | `` |
+| function | `allowed_attributes` | `() -> 'frozenset'` |
+| function | `answers` | `(found: 'dict[str, Any]') -> 'list[str]'` |
+| function | `available` | `() -> 'tuple[bool, str]'` |
 | function | `check_claim` | `(code: 'str', inp: 'Any', *, timeout_s: 'float' = 10, hide: 'tuple[str, ...]' = ()) -> 'str'` |
 | function | `check_claim_sealed` | `(code: 'str', inp: 'Any', *, workdir: 'Path', node_id: 'str' = 'check', reads: 'Sequence[str]' = (), timeout_s: 'float' = 300) -> 'str'` |
-| function | `sealed_execute` | `(code: 'str', inp: 'Any', *, workdir: 'Path', node_id: 'str', reads: 'Sequence[str]' = (), writes: 'Sequence[str]' = (), timeout_s: 'float' = 300) -> 'Any'` |
-| function | `static_issues` | `(code: 'Any') -> 'list[str]'` |
+| function | `checked_result` | `(node_id: 'str', result: 'Any', writes: 'Any', facts: 'Any') -> 'tuple[dict[str, Any], dict[str, str]]'` |
+| function | `checked_verdict` | `(node_id: 'str', result: 'Any', found: 'dict[str, Any]') -> 'tuple[str, str]'` |
+| function | `execute` | `(code: 'str', inp: 'Any', *, timeout_s: 'float' = 10, hide: 'tuple[str, ...]' = ()) -> 'Any'` |
+| function | `gate` | `(ctx: 'Any') -> 'Any'` |
 | function | `has_dangerous_calls` | `(tree: 'ast.Module') -> 'list[str]'` |
-| function | `available` | `() -> 'tuple[bool, str]'` |
+| function | `is_answer_word` | `(label: 'Any') -> 'bool'` |
+| function | `is_code_node` | `(node: 'Any') -> 'bool'` |
+| function | `names_verdict` | `(text: 'str', labels: 'Sequence[str]') -> 'bool \| None'` |
+| function | `parse_verdict` | `(text: 'str', labels: 'list[str]') -> 'tuple[str, str] \| None'` |
+| function | `reask_prompt` | `(text: 'str', labels: 'Sequence[str]') -> 'str'` |
+| function | `run` | `(ctx: 'Any') -> 'dict[str, Any]'` |
+| function | `sealed_execute` | `(code: 'str', inp: 'Any', *, workdir: 'Path', node_id: 'str', reads: 'Sequence[str]' = (), writes: 'Sequence[str]' = (), read_renames: 'Mapping[str, str] \| None' = None, write_renames: 'Mapping[str, str] \| None' = None, timeout_s: 'float' = 300) -> 'Any'` |
+| function | `secret_in` | `(text: 'str', secrets: 'Any') -> 'str \| None'` |
+| function | `spec` | `(node: 'Any', labels: 'Any', knobs: 'Mapping[str, Any] \| None' = None) -> 'dict[str, Any]'` |
+| function | `static_issues` | `(code: 'Any') -> 'list[str]'` |
+| function | `verdict` | `(ctx: 'Any') -> 'Any'` |
 
-- **`execute`** — Run `main(inp)` of code in the full sandbox (Seatbelt on macOS, namespaces on Linux) with V18 static check. Standard-library imports only. Use for model-written code that needs no external libraries.
-- **`check_claim`** — Like `execute`, but returns `"verified"` (exactly `True`), `"false"` (exactly `False`), or `"error"` (crash, timeout, non-boolean, or static refusal). Use for verification of model claims.
-- **`check_claim_sealed`** — Like `check_claim` but through the sealed route, so the code may import libraries the Task provides. Use when the claim needs sympy, numpy, etc.
-- **`sealed_execute`** — Run code in the Task's sealed environment (its interpreter, its libraries, no network, no grader data). No import allowlist — the seal is the boundary.
-- **`static_issues`** — Everything wrong with code that can be seen without running it (rule V18).
-- **`has_dangerous_calls`** — Shared exec/eval/compile detection used by both `static_issues` and `sandbox.ast_check`.
-- **`available`** — Whether the sandbox can run on this machine, and why not.
+- **`NoSandbox`** — Code nodes cannot run on this machine at all (`available` says why): the harness,
+- **`SandboxUnavailable`** — The sandbox did not start within :data:`STARTUP_S`: the machine, not the code, so a
+- **`SnippetError`** — A code node could not run, or returned something its node cannot use.
+- **`SnippetTimeout`** — A sandboxed run went over its wall-clock limit.
+- **`allowed_attributes`** — The attribute names a snippet may use: the public methods of the builtin value
+- **`answers`** — What a code or verdict gate may answer: its out-edge conditions, and ``halt``.
+- **`available`** — Whether code nodes can run here, and why not: a check that runs a tiny snippet in
+- **`check_claim`** — Confined claim check: run ``main(inp)`` and return ``"verified"``/``"false"``/``"error"``.
+- **`check_claim_sealed`** — Confined claim check with library access via the sealed route (:func:`sealed_execute`).
+- **`checked_result`** — A code op's ``main(inp)`` result as ``(facts, files)``, refused as its runtime
+- **`checked_verdict`** — A code gate's ``main(inp)`` result as ``(verdict, reason)``, refused as its runtime
+- **`execute`** — ``main(inp)`` of ``code``, confined in the sandbox (C12: not ``run_sandboxed``).
+- **`gate`** — The code gate: run the node's code; its ``verdict`` (one of the gate's out-edge
+- **`has_dangerous_calls`** — Every ``exec`` / ``eval`` / ``compile`` call in *tree* as a human-readable location.
+- **`is_answer_word`** — Whether a gate label can be a code or verdict gate's answer: one word, as
+- **`is_code_node`** — Whether a node (a ``Node`` or its state) runs a node's code.
+- **`names_verdict`** — Whether ``text`` names one of ``labels`` as a verdict gate reads it
+- **`parse_verdict`** — ``(label, reason)`` from a verdict text, matched against ``labels`` in any case.
+- **`reask_prompt`** — The re-ask (`VERDICT_REASK`) for an answer ``text`` that named none of ``labels``;
+- **`run`** — The code op: run the node's code on its declared inputs; write the files it
+- **`sealed_execute`** — ``main(inp)`` of ``code``, run in the Task's sealed environment: the Task's Python
+- **`secret_in`** — The first grader secret ``text`` contains, compared case- and whitespace-blind,
+- **`spec`** — What a code or verdict node's callable needs, beyond the context: its code (the
+- **`static_issues`** — Everything wrong with ``code`` that can be seen without running it (rule V18).
+- **`verdict`** — The verdict gate: route on a declared upstream output, run no code.
 
 
 <a id="refactory_dsh-create"></a>
