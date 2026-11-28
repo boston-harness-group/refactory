@@ -226,6 +226,8 @@ def static_issues(code: Any) -> list[str]:
     problems: list[str] = []
     if not any(isinstance(node, ast.FunctionDef) and node.name == "main" for node in tree.body):
         problems.append("code defines no module-level main(inp)")
+    for issue in has_dangerous_calls(tree):
+        problems.append(issue)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -253,6 +255,9 @@ def static_issues(code: Any) -> list[str]:
 def has_dangerous_calls(tree: ast.Module) -> list[str]:
     """Every ``exec`` / ``eval`` / ``compile`` call in *tree* as a human-readable location.
 
+    Matches only bare calls (``eval(...)``) and ``builtins.eval(...)`` — never
+    attribute calls on other modules (``re.compile`` is not ``builtins.compile``).
+
     Shared by :func:`static_issues` (the per-code-node check, V18) and by
     :func:`sandbox.ast_check <refactory_dsh.sandbox.ast_check>` (the per-package
     scan, C12) so the same walk is not duplicated.
@@ -261,10 +266,11 @@ def has_dangerous_calls(tree: ast.Module) -> list[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             func = node.func
-            name = func.id if isinstance(func, ast.Name) else (
-                func.attr if isinstance(func, ast.Attribute) else None)
-            if name in DANGEROUS_CALLS:
-                found.append(f"calls {name}() at line {getattr(node, 'lineno', '?')}")
+            if isinstance(func, ast.Name) and func.id in DANGEROUS_CALLS:
+                found.append(f"calls {func.id}() at line {getattr(node, 'lineno', '?')}")
+            elif (isinstance(func, ast.Attribute) and func.attr in DANGEROUS_CALLS
+                  and isinstance(func.value, ast.Name) and func.value.id == "builtins"):
+                found.append(f"calls builtins.{func.attr}() at line {getattr(node, 'lineno', '?')}")
     return found
 
 
@@ -440,8 +446,7 @@ def _ancestors(path: str) -> list[str]:
     return found
 
 
-def _seatbelt_profile(python: str, stdlib: str, scratch: str,
-                      ro_libs: tuple[str, ...] = ()) -> str:
+def _seatbelt_profile(python: str, stdlib: str, scratch: str) -> str:
     """The deny-by-default profile a macOS code step runs under. Allowed: starting the one
     interpreter, reading the root directory itself (the loader opens it), the system
     libraries, the interpreter (and its bin directory), its shared library and its
@@ -449,19 +454,15 @@ def _seatbelt_profile(python: str, stdlib: str, scratch: str,
     contents) of the directories above them; writing the scratch directory and
     ``/dev/null``. Everything else is denied: the
     network, other processes (exec, fork, signals, their information), Mach and IPC
-    services, and every other file -- homes, keychains, runs, projects, temporary files.
-
-    ``ro_libs`` (C12) adds read-only library paths for created-mode packages that need
-    to import their own code alongside the standard library."""
-    reads = " ".join([f"(subpath {_sbpl(path)})" for path in (*_MAC_SYSTEM_READS, stdlib, scratch,
-                                                               *ro_libs)]
+    services, and every other file -- homes, keychains, runs, projects, temporary files."""
+    reads = " ".join([f"(subpath {_sbpl(path)})" for path in (*_MAC_SYSTEM_READS, stdlib, scratch)]
                      + [f"(literal {_sbpl(path)})" for path in (python, *_mac_libraries())]
                      # A framework build resolves its own bin directory as it starts.
                      + [f"(literal {_sbpl(os.path.dirname(python))})"])
     # The directories above what may be read, by their metadata only (no listing, no
     # contents): the interpreter's start-up resolves its paths through them.
     above = sorted({parent for path in (*_MAC_SYSTEM_READS, stdlib, scratch, python,
-                                        *_mac_libraries(), *ro_libs)
+                                        *_mac_libraries())
                     for parent in _ancestors(path)})
     metadata = " ".join(f"(literal {_sbpl(path)})" for path in above)
     return ("(version 1)\n"
@@ -478,21 +479,18 @@ def _seatbelt_profile(python: str, stdlib: str, scratch: str,
             f'(allow file-write* (literal "/dev/null") (subpath {_sbpl(scratch)}))\n')
 
 
-def _mac_command(scratch: str, extra: tuple[str, ...],
-                 ro_libs: tuple[str, ...] = ()) -> list[str]:
+def _mac_command(scratch: str, extra: tuple[str, ...]) -> list[str]:
     """`sandbox-exec` running the driver under :func:`_seatbelt_profile`: one process, the
     interpreter exec'd in place. A directory to hide (``extra``) that the profile would let
     the code read is refused rather than exposed."""
     python, stdlib = _mac_interpreter()
-    all_readable = (*_MAC_SYSTEM_READS, stdlib, python, *_mac_libraries(), *ro_libs)
     for path in extra:
         resolved = os.path.realpath(path) if path else ""
         if resolved and any(resolved == allowed or resolved.startswith(allowed.rstrip("/") + "/")
-                            for allowed in all_readable):
+                            for allowed in (*_MAC_SYSTEM_READS, stdlib, python, *_mac_libraries())):
             raise SnippetError(f"{resolved} is inside what the sandbox may read, so it cannot "
                                "be hidden")
-    resolved_ro = tuple(os.path.realpath(p) for p in ro_libs if p)
-    return [SANDBOX_EXEC, "-p", _seatbelt_profile(python, stdlib, scratch, resolved_ro),
+    return [SANDBOX_EXEC, "-p", _seatbelt_profile(python, stdlib, scratch),
             python, "-I", "-S", "-c", _DRIVER]
 
 
@@ -570,14 +568,11 @@ def _watch(proc: subprocess.Popen, limit: int, scratch: str, stop: Any, over: li
 
 
 def _sandboxed(code: str, inp: Any, *, timeout_s: float, extra: tuple[str, ...],
-               startup_s: float | None = None,
-               ro_libs: tuple[str, ...] = ()) -> Any:
+               startup_s: float | None = None) -> Any:
     """``main(inp)`` of ``code`` in the sandbox. Two clocks: the sandbox has
     ``startup_s`` (default :data:`STARTUP_S`) to start -- its driver says so with its
     first line -- and only then does the code's ``timeout_s`` begin. Missing the first is
-    :class:`SandboxUnavailable`; the second, :class:`SnippetTimeout`.
-
-    ``ro_libs`` (C12) adds read-only library paths the sandbox allows the code to read."""
+    :class:`SandboxUnavailable`; the second, :class:`SnippetTimeout`."""
     startup_s = STARTUP_S if startup_s is None else startup_s
     try:
         payload = json.dumps({"code": code, "inp": inp})
@@ -588,7 +583,7 @@ def _sandboxed(code: str, inp: Any, *, timeout_s: float, extra: tuple[str, ...],
 
         scratch = os.path.realpath(tempfile.mkdtemp(prefix="refactory-code-"))
         try:
-            return _run_sandboxed(_mac_command(scratch, extra, ro_libs=ro_libs),
+            return _run_sandboxed(_mac_command(scratch, extra),
                                   {**_environment(), "HOME": scratch, "TMPDIR": scratch},
                                   scratch, _confine_mac, payload, timeout_s=timeout_s,
                                   startup_s=startup_s, watch=scratch)
@@ -768,12 +763,10 @@ def available() -> tuple[bool, str]:
 
 
 def execute(code: str, inp: Any, *, timeout_s: float = WALL_S,
-            hide: tuple[str, ...] = (),
-            ro_libs: tuple[str, ...] = ()) -> Any:
+            hide: tuple[str, ...] = ()) -> Any:
     """``main(inp)`` of ``code``, run in the sandbox; :class:`SnippetError` when it
     cannot run there, fails, or runs over its limits. ``hide`` names directories to
-    hide besides :data:`HIDDEN_ROOTS` (the run directory, the project).
-    ``ro_libs`` (C12) adds read-only library paths for created-mode packages."""
+    hide besides :data:`HIDDEN_ROOTS` (the run directory, the project)."""
     ok, why = available()
     if not ok:
         raise NoSandbox(f"code nodes cannot run here: {why}")
@@ -781,7 +774,7 @@ def execute(code: str, inp: Any, *, timeout_s: float = WALL_S,
     if issues:
         raise SnippetError("the code is refused (rule V18): " + "; ".join(issues))
     try:
-        return _sandboxed(code, inp, timeout_s=timeout_s, extra=hide, ro_libs=ro_libs)
+        return _sandboxed(code, inp, timeout_s=timeout_s, extra=hide)
     except SandboxUnavailable as exc:
         # The machine was too busy to start the sandbox: not the code's doing.
         raise SandboxUnavailable(f"code nodes cannot run here: the sandbox was unavailable: "
@@ -792,27 +785,28 @@ def execute(code: str, inp: Any, *, timeout_s: float = WALL_S,
 
 
 def check_claim(code: str, inp: Any, *, timeout_s: float = WALL_S,
-                hide: tuple[str, ...] = (),
-                ro_libs: tuple[str, ...] = ()) -> str:
+                hide: tuple[str, ...] = ()) -> str:
     """Run ``main(inp)`` of ``code`` in the sandbox and return one of ``"verified"``,
     ``"false"`` or ``"error"``.
 
-    * ``"verified"`` — the code returned a truthy value that is exactly ``True``.
-    * ``"false"`` — the code returned ``False`` or another falsy value.
-    * ``"error"`` — the code crashed, timed out or was refused by the static check.
+    * ``"verified"`` — the code returned exactly ``True``.
+    * ``"false"`` — the code returned exactly ``False``.
+    * ``"error"`` — the code crashed, timed out, was refused by the static check,
+      or returned a non-boolean value (``None``, ``42``, ``'True'``, ``1``).
 
-    A crash is never ``"verified"``; this is the C12 fix for the H2 defect where
-    any evaluable expression (including one that crashed) counted as "holds".
+    A broken check must never read as a counterexample: anything that is not a
+    clear boolean verdict is ``"error"``. This is the C12 fix for the H2 defect
+    where any evaluable expression (including one that crashed) counted as "holds".
     """
     try:
-        result = execute(code, inp, timeout_s=timeout_s, hide=hide, ro_libs=ro_libs)
+        result = execute(code, inp, timeout_s=timeout_s, hide=hide)
     except (SnippetError, SandboxUnavailable):
         return "error"
     if result is True:
         return "verified"
-    if result is False or not result:
+    if result is False:
         return "false"
-    return "false"
+    return "error"
 
 
 #: The driver a sealed script step runs: reads its payload from a known file in the
@@ -1062,6 +1056,27 @@ def sealed_execute(code: str, inp: Any, *, workdir: Path, node_id: str,
     if collected and isinstance(json_result, dict):
         json_result.setdefault("_sealed_files", collected)
     return json_result
+
+
+def check_claim_sealed(code: str, inp: Any, *, workdir: Path,
+                       node_id: str = "check",
+                       reads: Sequence[str] = (),
+                       timeout_s: float = SEALED_WALL_S) -> str:
+    """Like :func:`check_claim` but through the sealed route (:func:`sealed_execute`),
+    so the code may import libraries the Task provides (sympy, numpy, ...).
+
+    Returns ``"verified"`` / ``"false"`` / ``"error"`` with the same strict rules.
+    """
+    try:
+        result = sealed_execute(code, inp, workdir=workdir, node_id=node_id,
+                                reads=reads, timeout_s=timeout_s)
+    except (SnippetError, SandboxUnavailable):
+        return "error"
+    if result is True:
+        return "verified"
+    if result is False:
+        return "false"
+    return "error"
 
 
 # ── what a node declares ──────────────────────────────────────────────────

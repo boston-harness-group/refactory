@@ -759,7 +759,7 @@ Running code we did not write.
 - **`promote`** — Mark a package trusted, explicitly, and record who did it.
 - **`refactory_env`** — ``scrub(env)`` with refactory's own interpreter first on PATH.
 - **`run_command`** — Run a shell command in the sandbox, bounded by inactivity rather than memory.
-- **`run_sandboxed`** — Run a snippet in a subprocess with limits, from the workspace, scrubbed.
+- **`run_sandboxed`** — Run a snippet in a subprocess with resource limits (CPU, memory, file size), from the workspace, scrubbed. **Not for model-written code** — use `snippet.execute` (standard-library only, V18 static check + Seatbelt/namespace confinement) or `snippet.sealed_execute` (with libraries, sealed route) instead.
 - **`scrub`** — The environment a sandboxed run sees: an allowlist, with secrets dropped.
 - **`smoke`** — Run one mode once, in a sandbox, and report what it scored.
 - **`smoke_backstop_s`** — The wall-clock backstop of a smoke whose inactivity limit is ``timeout_s``.
@@ -768,6 +768,31 @@ Running code we did not write.
 - **`timeout_output`** — The text of ``timeout-output.txt`` for a command stopped before it exited.
 - **`usage`** — The one usage line, printed both for ``--help`` and for misuse.
 - **`verify_sandboxed`** — Everything wrong with a package, checked without importing it here.
+
+
+<a id="refactory_dsh-snippet"></a>
+
+## `refactory_dsh.snippet`
+
+Confined execution of code nodes and model-written code (C12).
+
+| kind | name | signature |
+|---|---|---|
+| function | `execute` | `(code: 'str', inp: 'Any', *, timeout_s: 'float' = 10, hide: 'tuple[str, ...]' = ()) -> 'Any'` |
+| function | `check_claim` | `(code: 'str', inp: 'Any', *, timeout_s: 'float' = 10, hide: 'tuple[str, ...]' = ()) -> 'str'` |
+| function | `check_claim_sealed` | `(code: 'str', inp: 'Any', *, workdir: 'Path', node_id: 'str' = 'check', reads: 'Sequence[str]' = (), timeout_s: 'float' = 300) -> 'str'` |
+| function | `sealed_execute` | `(code: 'str', inp: 'Any', *, workdir: 'Path', node_id: 'str', reads: 'Sequence[str]' = (), writes: 'Sequence[str]' = (), timeout_s: 'float' = 300) -> 'Any'` |
+| function | `static_issues` | `(code: 'Any') -> 'list[str]'` |
+| function | `has_dangerous_calls` | `(tree: 'ast.Module') -> 'list[str]'` |
+| function | `available` | `() -> 'tuple[bool, str]'` |
+
+- **`execute`** — Run `main(inp)` of code in the full sandbox (Seatbelt on macOS, namespaces on Linux) with V18 static check. Standard-library imports only. Use for model-written code that needs no external libraries.
+- **`check_claim`** — Like `execute`, but returns `"verified"` (exactly `True`), `"false"` (exactly `False`), or `"error"` (crash, timeout, non-boolean, or static refusal). Use for verification of model claims.
+- **`check_claim_sealed`** — Like `check_claim` but through the sealed route, so the code may import libraries the Task provides. Use when the claim needs sympy, numpy, etc.
+- **`sealed_execute`** — Run code in the Task's sealed environment (its interpreter, its libraries, no network, no grader data). No import allowlist — the seal is the boundary.
+- **`static_issues`** — Everything wrong with code that can be seen without running it (rule V18).
+- **`has_dangerous_calls`** — Shared exec/eval/compile detection used by both `static_issues` and `sandbox.ast_check`.
+- **`available`** — Whether the sandbox can run on this machine, and why not.
 
 
 <a id="refactory_dsh-create"></a>
