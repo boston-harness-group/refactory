@@ -259,6 +259,10 @@ class ScriptedModel:
     def with_step_route(self, route: dict) -> "ScriptedModel":
         return ScriptedModel(self.answers, self.node, self.log, self.routes, dict(route))
 
+    def for_claude_sealed(self) -> "ScriptedModel":
+        return _ClaudeCodeScriptedModel(self.answers, self.node, self.log, self.routes,
+                                        self.route_now)
+
     def with_tool_policy(self, policy: str) -> "ScriptedModel":
         return self
 
@@ -297,6 +301,14 @@ def _sealed_outputs(prompt: str) -> list[str]:
         return list(json.loads(prompt[start:end]).get("outputs") or [])
     except ValueError:
         return []
+
+
+class _ClaudeCodeScriptedModel(ScriptedModel):
+    """A scripted model whose route says claude_code, so workspace dispatch
+    accepts sealed Claude Code agents."""
+
+    def route(self) -> dict:
+        return {"worker_backend": "claude_code", "permission_mode": "skip"}
 
 
 # ── invariants ────────────────────────────────────────────────────────────

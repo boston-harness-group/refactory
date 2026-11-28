@@ -379,6 +379,25 @@ def test_map_over_empty_there_says_nothing_not_none():
         f"must not say 'there: none' (harness reads 'none' as a name): {outcome[0][:200]}"
 
 
+def test_walker_runs_sealed_claude_code_agent(tmp_path):
+    """An inserted agent with Claude Code tools (sealed) must not crash the
+    walker: the scripted model switches to a claude_code route for workspace
+    dispatch via ``for_claude_sealed``."""
+    from refactory_dsh.optim import Candidate
+
+    seed = sf.seeds()["fuzz_draft_review"]
+    applier = sf.Applier(seed)
+    parent = Candidate.from_state(applier.seed_state)
+    e1 = {"op": "insert", "before": "draft", "kind": "agent",
+          "text": "Check the work so far.", "takes_over": "intake",
+          "tools": ["Bash"]}
+    r1 = applier.attempt(parent, e1, set())
+    assert isinstance(r1, Candidate), f"insert refused: {r1}"
+    violations, result = sf.check_walker(seed, r1.state, tmp_path)
+    walker_vios = [v for v in violations if v.invariant == "walker"]
+    assert not walker_vios, f"walker violation: {walker_vios}"
+
+
 # ── what the long tier found once (#674), at the harness's level ──────────
 
 
