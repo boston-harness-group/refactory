@@ -1485,6 +1485,23 @@ def verify_sandboxed(
         "                'file under that name from the run directory, rather than '\n"
         "                'hardcoding a fixture'\n"
         "            )\n"
+        # C17: every agent node must have an output-token cap — either via its
+        # route or via a field_binding to route.max_completion_tokens — so created
+        # modes bound their own spend per item.
+        "    agent_nodes = [node for node in mode.graph().nodes.values() if node.kind == 'agent']\n"
+        "    for anode in agent_nodes:\n"
+        "        has_route_cap = bool((anode.route or {}).get('max_completion_tokens'))\n"
+        "        has_binding = any(\n"
+        "            field == 'route.max_completion_tokens'\n"
+        "            for field, _knob in anode.field_bindings\n"
+        "        )\n"
+        "        if not has_route_cap and not has_binding:\n"
+        "            problems.append(\n"
+        "                f'{identifier}: agent node {anode.id!r} has no output-token cap; '\n"
+        "                'declare a max_completion_tokens knob (int, e.g. 16384) and bind it '\n"
+        "                'to the node with field_bindings=((\"route.max_completion_tokens\", '\n"
+        "                '\"max_completion_tokens\"),), or set route={\"max_completion_tokens\": N}'\n"
+        "            )\n"
         "print(json.dumps({'problems': problems}))\n"
     )
     return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)

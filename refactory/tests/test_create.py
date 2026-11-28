@@ -566,6 +566,12 @@ def _valid_package(name: str) -> dict[str, str]:
             "    def score(self, run):\n"
             "        return float(run.facts['best'])\n"
         ),
+        "README.md": (
+            "# Overview\nA counter mode for testing.\n"
+            "# Usage\nRun via the refactory CLI.\n"
+            "# Output\nProduces a best.json with the target value.\n"
+            "# Limitations\nTest-only; not for production.\n"
+        ),
     }
 
 
@@ -1980,3 +1986,221 @@ def test_clean_items_still_pass(tmp_path, monkeypatch):
     assert receipt["ok"] and receipt["status"] == "pass"
     assert receipt["incident_reruns"] is None
     assert receipt["item_errors"] is None
+
+
+# ── C13: README required for every package ────────────────────────────────
+
+
+def test_readme_problems_missing_readme():
+    """A package without any README is refused."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        problems = create_ops.readme_problems(root)
+        assert len(problems) == 1
+        assert "no README" in problems[0]
+
+
+def test_readme_problems_missing_sections():
+    """A README that exists but lacks required sections is refused."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "README.md").write_text("# My Package\nSome text.\n")
+        problems = create_ops.readme_problems(root)
+        assert len(problems) == 1
+        assert "missing sections" in problems[0]
+
+
+def test_readme_problems_all_sections_present():
+    """A README covering all four required sections passes."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "README.md").write_text(
+            "# Overview\nWhat it does.\n"
+            "# Usage\nHow to run.\n"
+            "# Output\nWhat it produces.\n"
+            "# Limitations\nKnown limits.\n"
+        )
+        problems = create_ops.readme_problems(root)
+        assert problems == []
+
+
+def test_check_package_refuses_missing_readme(tmp_path, monkeypatch):
+    """check_package wires readme_problems into admission."""
+    _stage(tmp_path, NAME, _valid_package(NAME))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("REFACTORY_PROJECT")
+    pkg_root = registry.workspace_root(tmp_path) / NAME
+    for candidate in create_ops.README_NAMES:
+        (pkg_root / candidate).unlink(missing_ok=True)
+    problems = create_ops.check_package(NAME)
+    assert any("no README" in p for p in problems), problems
+
+
+def test_check_package_passes_with_readme(tmp_path, monkeypatch):
+    """check_package passes when a compliant README is present."""
+    files = _valid_package(NAME)
+    files["README.md"] = (
+        "# Overview\nWhat.\n# Usage\nRun.\n# Output\nResults.\n# Limitations\nNone.\n"
+    )
+    _stage(tmp_path, NAME, files)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("REFACTORY_PROJECT")
+    problems = create_ops.check_package(NAME)
+    readme_problems = [p for p in problems if "README" in p]
+    assert readme_problems == [], readme_problems
+
+
+# ── C17: agent nodes must have an output-token cap ────────────────────────
+
+
+def test_verify_sandboxed_refuses_uncapped_agent_node(tmp_path):
+    """An agent node with no output-token cap is a problem."""
+    files = {
+        "__init__.py": (
+            "from refactory_dsh.nn import Package\n"
+            "from .mode import Solver\n\n"
+            "PACKAGE = Package(name='uncapped_pkg', modes=(Solver,),"
+            " ops=('refactory_packages.uncapped_pkg.ops',))\n"
+        ),
+        "ops.py": (
+            "def finish(ctx):\n"
+            "    ctx.write_json('result.json', {'done': True})\n"
+            "    return {'done': True}\n"
+        ),
+        "mode.py": (
+            "from refactory_dsh import nn\n"
+            "OPS = 'refactory_packages.uncapped_pkg.ops'\n\n"
+            "class Solver(nn.Mode):\n"
+            "    name = 'solver'\n"
+            "    @classmethod\n"
+            "    def declare(cls):\n"
+            "        return {}\n"
+            "    def build(self):\n"
+            "        g = nn.Graph()\n"
+            "        g.add(nn.Node('solve', 'agent',"
+            " prompt_template='solve it',"
+            " writes=('answer.md',)))\n"
+            "        g.add(nn.Node('finish', 'op', call=OPS + ':finish',"
+            " writes=('result.json',), produces=('done',)))\n"
+            "        g.connect('solve', 'finish')\n"
+            "        return g\n"
+            "    def score(self, run):\n"
+            "        return 1.0\n"
+        ),
+    }
+    root = registry.workspace_root(tmp_path) / "uncapped_pkg"
+    root.mkdir(parents=True, exist_ok=True)
+    for filename, body in files.items():
+        (root / filename).write_text(body)
+    registry.install_workspace(tmp_path)
+    result = sandbox.verify_sandboxed("uncapped_pkg", project=tmp_path)
+    problems = result.payload.get("problems", [])
+    assert any("output-token cap" in p for p in problems), problems
+
+
+def test_verify_sandboxed_passes_capped_agent_node(tmp_path):
+    """An agent node with a route cap or a field_binding passes."""
+    files = {
+        "__init__.py": (
+            "from refactory_dsh.nn import Package\n"
+            "from .mode import Solver\n\n"
+            "PACKAGE = Package(name='capped_pkg', modes=(Solver,),"
+            " ops=('refactory_packages.capped_pkg.ops',))\n"
+        ),
+        "ops.py": (
+            "def finish(ctx):\n"
+            "    ctx.write_json('result.json', {'done': True})\n"
+            "    return {'done': True}\n"
+        ),
+        "mode.py": (
+            "from refactory_dsh import nn\n"
+            "OPS = 'refactory_packages.capped_pkg.ops'\n\n"
+            "class Solver(nn.Mode):\n"
+            "    name = 'solver'\n"
+            "    @classmethod\n"
+            "    def declare(cls):\n"
+            "        return {'max_completion_tokens': nn.Knob(16384, 'int',"
+            " lo=1024, hi=65536)}\n"
+            "    def build(self):\n"
+            "        g = nn.Graph()\n"
+            "        g.add(nn.Node('solve', 'agent',"
+            " prompt_template='solve it',"
+            " writes=('answer.md',),"
+            " field_bindings=(('route.max_completion_tokens',"
+            " 'max_completion_tokens'),)))\n"
+            "        g.add(nn.Node('finish', 'op', call=OPS + ':finish',"
+            " writes=('result.json',), produces=('done',)))\n"
+            "        g.connect('solve', 'finish')\n"
+            "        return g\n"
+            "    def score(self, run):\n"
+            "        return 1.0\n"
+        ),
+    }
+    root = registry.workspace_root(tmp_path) / "capped_pkg"
+    root.mkdir(parents=True, exist_ok=True)
+    for filename, body in files.items():
+        (root / filename).write_text(body)
+    registry.install_workspace(tmp_path)
+    result = sandbox.verify_sandboxed("capped_pkg", project=tmp_path)
+    problems = result.payload.get("problems", [])
+    cap_problems = [p for p in problems if "output-token cap" in p]
+    assert cap_problems == [], cap_problems
+
+
+# ── C18: input folder protection ──────────────────────────────────────────
+
+
+def test_checksum_dir_detects_added_file():
+    """_checksum_dir returns different hashes when a file is added."""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "a.txt").write_text("hello")
+        before = create_ops._checksum_dir(root)
+        (root / "b.txt").write_text("world")
+        after = create_ops._checksum_dir(root)
+        changes = create_ops._input_changes(before, after)
+        assert any("added: b.txt" in c for c in changes)
+
+
+def test_checksum_dir_detects_modified_file():
+    """_checksum_dir returns different hashes when a file is modified."""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "a.txt").write_text("hello")
+        before = create_ops._checksum_dir(root)
+        (root / "a.txt").write_text("changed")
+        after = create_ops._checksum_dir(root)
+        changes = create_ops._input_changes(before, after)
+        assert any("modified: a.txt" in c for c in changes)
+
+
+def test_checksum_dir_excludes_factory():
+    """_checksum_dir skips .factory by default."""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / ".factory").mkdir()
+        (root / ".factory" / "state.json").write_text("{}")
+        before = create_ops._checksum_dir(root)
+        (root / ".factory" / "state.json").write_text('{"new": true}')
+        after = create_ops._checksum_dir(root)
+        changes = create_ops._input_changes(before, after)
+        assert changes == []
+
+
+def test_checksum_dir_detects_removed_file():
+    """_checksum_dir returns different hashes when a file is removed."""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "a.txt").write_text("hello")
+        (root / "b.txt").write_text("world")
+        before = create_ops._checksum_dir(root)
+        (root / "b.txt").unlink()
+        after = create_ops._checksum_dir(root)
+        changes = create_ops._input_changes(before, after)
+        assert any("removed: b.txt" in c for c in changes)

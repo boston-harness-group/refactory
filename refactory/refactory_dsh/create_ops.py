@@ -55,6 +55,16 @@ README_NAMES = ("README.md", "README.rst", "README.txt", "README")
 
 REQUIRED_FILES = ("__init__.py",)
 
+#: Sections a package README must cover for admission (C13).  Each entry is a
+#: human label and a tuple of heading patterns; at least one must appear as a
+#: Markdown heading (``#`` … ``####``) in the file.
+README_REQUIRED_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("what it does", ("what", "overview", "description", "about", "purpose", "introduction")),
+    ("how to run it", ("run", "usage", "getting started", "quick start", "how to")),
+    ("its outputs", ("output", "result", "produce", "deliverable")),
+    ("its limits", ("limit", "caveat", "known issue", "constraint", "assumption", "limitation")),
+)
+
 #: The node field that would bake a data node's items into the graph. The loader reads
 #: it before the Task or the source, so setting it closes the harness's input port.
 BAKED_ITEMS_KEY = "inline_items"
@@ -202,6 +212,11 @@ Rules the validator enforces on every candidate, so a violation is a refusal:
   knob is consumed by at least one node
 - every `call`/`evaluator` is a real importable ``module:function``
 - score() is a method and is never in the state, so nothing can move it
+- every agent node must cap its output tokens: declare a ``max_completion_tokens``
+  knob (``nn.Knob(16384, "int", lo=1024, hi=65536, description="...")``; not frozen,
+  so the optimizer can tune it) and bind it to the node with
+  ``field_bindings=(("route.max_completion_tokens", "max_completion_tokens"),)``.
+  When a single cap applies to all agent nodes, one knob suffices.
 """
 
 
@@ -1326,6 +1341,43 @@ def unfeedable_data_node_problems(root: Path) -> list[str]:
     return problems
 
 
+def readme_problems(root: Path) -> list[str]:
+    """Every reason a package's README is not fit for admission (C13).
+
+    A package must carry a README covering what it does, how to run it, its
+    outputs and its limits. Only presence and the four headings are checked
+    here; judging the prose is C10's job.
+    """
+    import re
+
+    readme_path = None
+    for candidate in README_NAMES:
+        path = root / candidate
+        if path.is_file():
+            readme_path = path
+            break
+    if readme_path is None:
+        return [
+            f"the package has no README ({' or '.join(README_NAMES)}); every package "
+            "needs one covering what it does, how to run it, its outputs and its limits"
+        ]
+    try:
+        text = readme_path.read_text(errors="replace").lower()
+    except OSError as exc:
+        return [f"the README at {readme_path} could not be read: {exc}"]
+    headings = re.findall(r"^#{1,4}\s+(.+)", text, re.MULTILINE)
+    missing: list[str] = []
+    for label, patterns in README_REQUIRED_SECTIONS:
+        if not any(any(pat in heading for pat in patterns) for heading in headings):
+            missing.append(label)
+    if missing:
+        return [
+            f"the README is missing sections on: {', '.join(missing)}; every package's "
+            "README must cover what it does, how to run it, its outputs and its limits"
+        ]
+    return []
+
+
 def check_package(
     name: str,
     *,
@@ -1382,6 +1434,7 @@ def check_package(
     # and the emit step can fix the source.
     problems.extend(baked_item_problems(root))
     problems.extend(unfeedable_data_node_problems(root))
+    problems.extend(readme_problems(root))
 
     checked = sandbox.verify_sandboxed(
         name,
@@ -2068,6 +2121,45 @@ def _smoke_timeout_record(result: Any, identifier: str, workdir: Path, *, model:
     }
 
 
+def _checksum_dir(root: Path, *, exclude: tuple[str, ...] = (".factory",)) -> dict[str, str]:
+    """SHA-256 of every file under *root*, keyed by relative path.
+
+    Skips directories whose name is in *exclude* and symlinks.  Used by
+    :func:`smoke` to verify the person's input folders are unchanged (C18).
+    """
+    import hashlib
+
+    hashes: dict[str, str] = {}
+    if not root.is_dir():
+        return hashes
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in exclude]
+        here = Path(dirpath)
+        for name in filenames:
+            full = here / name
+            if full.is_symlink():
+                continue
+            rel = str(full.relative_to(root))
+            try:
+                hashes[rel] = hashlib.sha256(full.read_bytes()).hexdigest()
+            except OSError:
+                pass
+    return hashes
+
+
+def _input_changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """Paths that were added, removed or modified between two checksum snapshots."""
+    changed: list[str] = []
+    for path in sorted(before.keys() | after.keys()):
+        if path not in before:
+            changed.append(f"added: {path}")
+        elif path not in after:
+            changed.append(f"removed: {path}")
+        elif before[path] != after[path]:
+            changed.append(f"modified: {path}")
+    return changed
+
+
 def smoke(ctx: Any) -> dict[str, Any]:
     """One canonical execution of the revision, followed by optional comparison."""
     from refactory_dsh import sandbox
@@ -2099,11 +2191,23 @@ def smoke(ctx: Any) -> dict[str, Any]:
     if budget is not None:
         budget.checkpoint()
         context["budget_ledger"] = str(budget.path)
+    project = project_for_nodes()
+    input_before = _checksum_dir(project, exclude=(".factory", "smoke"))
     result = sandbox.smoke(
-        identifier, workdir, project=project_for_nodes(), model=bool(agent_nodes),
+        identifier, workdir, project=project, model=bool(agent_nodes),
         knobs=samples or None, model_context=context, timeout_s=timeout_s,
         smoke_items=smoke_items, **split,
     )
+    input_after = _checksum_dir(project, exclude=(".factory", "smoke"))
+    input_diffs = _input_changes(input_before, input_after)
+    if input_diffs:
+        summary = "; ".join(input_diffs[:5])
+        if len(input_diffs) > 5:
+            summary += f" (and {len(input_diffs) - 5} more)"
+        raise ValueError(
+            f"the smoke run modified the person's input folder ({project.name}): "
+            f"{summary}; a mode must never change its inputs"
+        )
     error = result.problem() if not result.ok else str(result.payload.get("error") or "")
     refused = bool(result.payload.get("sample_refused"))
     exit_ok = result.payload.get("exit_ok")
@@ -2383,13 +2487,25 @@ def check_empty_input(ctx: Any) -> dict[str, Any]:
     # The canonical smoke's own sample: a Task-bound node runs the same train items,
     # never a val or test item. The smoke has just drawn it, so it cannot be refused here.
     split, _record = _smoke_split(ctx)
+    project = project_for_nodes()
+    input_before = _checksum_dir(project, exclude=(".factory", "smoke"))
     receipt = empty_input.run(
         identifier, ctx.workdir / "smoke-empty-input" / uuid.uuid4().hex,
         run_root=ctx.workdir,
-        project=project_for_nodes(), samples=_sample_knobs(ctx.knob("sample_knobs", "")),
+        project=project, samples=_sample_knobs(ctx.knob("sample_knobs", "")),
         declared=declared, model=bool(_agent_nodes(name)), timeout_s=timeout_s,
         model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
     )
+    input_after = _checksum_dir(project, exclude=(".factory", "smoke"))
+    input_diffs = _input_changes(input_before, input_after)
+    if input_diffs:
+        summary = "; ".join(input_diffs[:5])
+        if len(input_diffs) > 5:
+            summary += f" (and {len(input_diffs) - 5} more)"
+        raise ValueError(
+            f"the empty-input check modified the person's input folder ({project.name}): "
+            f"{summary}; a mode must never change its inputs"
+        )
     ctx.write_json(empty_input.RECEIPT, receipt)
     if receipt["status"] == "finding":
         package = Path(str(ctx.facts.get("package_path") or ""))
