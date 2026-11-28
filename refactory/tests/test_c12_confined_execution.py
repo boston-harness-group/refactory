@@ -18,11 +18,15 @@ and what reverting that line would do. Without the fix, the test must fail.
 | test_check_claim_timeout_is_error        | check_claim returns "error" on timeout          | return "verified" → assertion fails                   |
 | test_steering_in_create_api              | create_ops.API mentions check_claim             | remove steering text → assertion fails                |
 | test_steering_in_fast_api                | fast.py uses same API with steering text        | remove steering text → assertion fails                |
+| test_check_claim_verdicts_pure_python    | check_claim strict `is True` check              | use truthy check → 42 returns "verified"              |
+| test_check_claim_sealed_true_verified    | check_claim_sealed returns "verified" for True  | return "error" always → assertion fails               |
+| test_check_claim_sealed_error_on_crash   | check_claim_sealed returns "error" on crash     | return "verified" on crash → assertion fails          |
 """
 
 from __future__ import annotations
 
 import ast
+import json
 import os
 import sys
 import textwrap
@@ -262,8 +266,79 @@ def test_steering_in_create_api():
 
 def test_steering_in_fast_api():
     """The fast-mode emit prompt carries the same API with the steering text.
+    Verifies (1) fast.py templates {{api}} and (2) the value that fills it
+    contains the C12 steering.
 
     Mutation: fast.py stops using create_ops.API → assertion fails."""
     from refactory_dsh import fast
+    from refactory_dsh.create_ops import API
     source = Path(fast.__file__).read_text()
     assert "{{api}}" in source, "fast.py must template the API text"
+    assert "check_claim" in API, "the API value rendered into fast templates must steer to check_claim"
+    assert "Never" in API and "run_sandboxed" in API, (
+        "the rendered fast prompt must steer away from run_sandboxed")
+
+
+# ── non-Seatbelt verdict checks (run on any platform) ───────────────────
+
+
+def test_check_claim_verdicts_pure_python():
+    """The `is True` / `is False` identity check in check_claim works on any platform.
+    This test does NOT need the Seatbelt sandbox — it patches execute() to return
+    controlled values and verifies the verdict logic.
+
+    Mutation: use truthy check instead of `is True` → 42 returns "verified"."""
+    with patch.object(snippet, "execute", return_value=True):
+        assert snippet.check_claim("x", {}) == "verified"
+    with patch.object(snippet, "execute", return_value=False):
+        assert snippet.check_claim("x", {}) == "false"
+    with patch.object(snippet, "execute", return_value=42):
+        assert snippet.check_claim("x", {}) == "error", "truthy int must be error, not verified"
+    with patch.object(snippet, "execute", return_value=1):
+        assert snippet.check_claim("x", {}) == "error", "1 is truthy but not True"
+    with patch.object(snippet, "execute", return_value="True"):
+        assert snippet.check_claim("x", {}) == "error", "string 'True' is not bool True"
+    with patch.object(snippet, "execute", return_value=None):
+        assert snippet.check_claim("x", {}) == "error", "None is not False"
+    with patch.object(snippet, "execute", side_effect=snippet.SnippetError("boom")):
+        assert snippet.check_claim("x", {}) == "error"
+
+
+# ── check_claim_sealed ──────────────────────────────────────────────────
+
+_TOOL_ENV_TASK_REF = "item_files_ops:ToolEnvTask"
+
+
+def _sealed_pass(tmp_path: Path) -> Path:
+    """A fake item pass whose Task declares a tool environment (the test interpreter)."""
+    pass_dir = tmp_path / "run" / "passes" / "data" / "item_1"
+    pass_dir.mkdir(parents=True)
+    (pass_dir / ".refactory").mkdir()
+    (pass_dir / ".refactory" / "pass.json").write_text(
+        json.dumps({"task": _TOOL_ENV_TASK_REF}))
+    (pass_dir / ".refactory" / "workspaces").mkdir()
+    return pass_dir
+
+
+@needs_seatbelt
+def test_check_claim_sealed_true_verified(tmp_path):
+    """check_claim_sealed returns 'verified' when the sealed code returns True.
+
+    Mutation: return 'error' always → assertion fails."""
+    pass_dir = _sealed_pass(tmp_path)
+    code = "def main(inp):\n    return True\n"
+    result = snippet.check_claim_sealed(code, {"files": {}, "facts": {}},
+                                         workdir=pass_dir, node_id="check")
+    assert result == "verified"
+
+
+@needs_seatbelt
+def test_check_claim_sealed_error_on_crash(tmp_path):
+    """check_claim_sealed returns 'error' when the sealed code crashes.
+
+    Mutation: return 'verified' on crash → assertion fails."""
+    pass_dir = _sealed_pass(tmp_path)
+    code = "def main(inp):\n    raise RuntimeError('boom')\n"
+    result = snippet.check_claim_sealed(code, {"files": {}, "facts": {}},
+                                         workdir=pass_dir, node_id="check")
+    assert result == "error"
