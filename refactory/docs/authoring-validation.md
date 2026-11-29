@@ -70,9 +70,10 @@ applicable when the mode declares no input. Both are run warnings and appear in
 what it does, how to run it, its outputs and its limits (C13); an edit of an
 existing package only warns when these are missing. The title heading counts as
 "what it does" only when body text appears under it before the next heading.
-"Scope", "constraints" and "non-goals" count toward limits; "files written" and
-"writes" count toward outputs. Code blocks (triple-backtick and tilde fences)
-are stripped before the heading search.
+"Scope", "constraints" and "non-goals" count toward limits; "writes" counts
+toward outputs ("file" alone does not, to avoid matching "Input files").
+"Running", "Running the mode" and "Quickstart" count as how-to-run. Code
+blocks (triple-backtick and tilde fences) are stripped before the heading search.
 
 Every agent node must cap its output tokens (C17): either via `route.max_completion_tokens`
 or via a frozen field binding to `route.max_completion_tokens`. A binding to an
@@ -80,14 +81,19 @@ unfrozen knob, a cap of 0, or a binding whose knob is not in the node's `knobs` 
 are errors on new creates and warnings on edits (via `target_guard.warn`).
 
 The smoke runs on **copies** of the person's input files (C18): declared inputs are
-resolved via the describe payload, copied into `run_dir/input-copies/`, and the knob
-overrides point the smoke at the copies. Each copy lives under a prefixed directory:
-`knob-<name>` for knob inputs, `data-<name>` for data-node `source_path` inputs.
+resolved via the describe payload, copied per attempt into `<attempt>/input-copies/`,
+and the knob overrides point the smoke at the copies. Each copy lives under a prefixed
+directory: `knob-<name>` for knob inputs, `data-<name>` for data-node `source_path`
+inputs; data-node copies carry the `source_format` from the describe payload.
 Directory inputs are copied recursively (symlinks followed); file inputs are copied
-into their prefixed directory. The run folder and paths inside it are excluded from
-directory copies to prevent recursion when the input is `.` or the project root. The
-originals are hashed before and after; any change raises `InputChanged`, which is a
-repairable finding routed to the builder via `gate_smoke`.
+into their prefixed directory. `.factory`, `.git` and the run folder are excluded from
+both copies and baseline hashing, so the smoke's own output and git metadata never
+appear as input changes. The baseline is written once per run (at
+`<ctx.workdir>/input-baseline.json`), not per attempt, so a mode that rewrites the
+original with the same content cannot pass its retry. The baseline stores both the
+resolved inputs and their hashes, so `check(run_dir)` can verify without being passed
+the input list. Any change raises `InputChanged`, which is a repairable finding
+routed to the builder via `gate_smoke`.
 
 An edit starts from the package it revises: the emission's `===FILE:` blocks
 replace or add files, a `===DELETE: <path>===` block removes one, and every

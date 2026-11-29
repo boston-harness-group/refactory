@@ -61,8 +61,8 @@ REQUIRED_FILES = ("__init__.py",)
 #: Markdown heading (``#`` … ``####``) in the file.
 README_REQUIRED_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("what it does", ("what", "overview", "description", "about", "purpose", "introduction", "summary")),
-    ("how to run it", ("run", "usage", "getting started", "quick start", "how to", "example")),
-    ("its outputs", ("output", "result", "produce", "deliverable", "write", "file")),
+    ("how to run it", ("run", "running", "running the mode", "usage", "getting started", "quick start", "quickstart", "how to", "example")),
+    ("its outputs", ("output", "result", "produce", "deliverable", "write")),
     ("its limits", (
         "limit", "caveat", "known issue", "constraint", "assumption", "limitation",
         "scope", "non-goal", "restriction",
@@ -1377,8 +1377,9 @@ def readme_problems(root: Path) -> list[str]:
     example with a ``# comment`` is never mistaken for a heading.  The document
     title (the first ``#`` heading) counts toward "what it does" only when body
     text follows it.  Patterns match whole words so "Input files" does not count
-    as "file", and a heading with no body text under it does not satisfy a
-    section.
+    as outputs (the "file" pattern was removed), and a heading with no body text
+    under it does not satisfy a section.  "Running", "Running the mode" and
+    "Quickstart" count as how-to-run.
     """
     import re
 
@@ -2236,7 +2237,7 @@ def smoke(ctx: Any) -> dict[str, Any]:
     guard_inputs = input_guard.resolve(
         identifier, project, ei_described, samples=samples, declared=declared,
     )
-    input_guard.baseline(workdir, guard_inputs)
+    input_guard.baseline(ctx.workdir, guard_inputs)
     copies_dir = workdir / "input-copies"
     knob_overrides, source_overrides = input_guard.copy(
         guard_inputs, copies_dir, run_dir=workdir,
@@ -2251,7 +2252,7 @@ def smoke(ctx: Any) -> dict[str, Any]:
         smoke_items=smoke_items, **split,
     )
     try:
-        input_guard.check(workdir, guard_inputs)
+        input_guard.check(ctx.workdir)
     except input_guard.InputChanged as exc:
         ctx.write_json("smoke.json", {
             "mode": identifier, "ok": False, "score": None, "sandboxed": True,
@@ -2563,7 +2564,7 @@ def check_empty_input(ctx: Any) -> dict[str, Any]:
         model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
     )
     try:
-        input_guard.check(ctx.workdir, guard_inputs)
+        input_guard.check(ctx.workdir)
     except input_guard.InputChanged as exc:
         ctx.write_json(empty_input.RECEIPT, {
             **receipt, "status": "input_changed", "error": str(exc),

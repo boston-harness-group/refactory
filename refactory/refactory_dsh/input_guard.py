@@ -6,6 +6,10 @@ inputs and data-node sources — so that ``smoke()`` runs on copies and any
 modification of the originals is caught.
 
 ``resolve`` → ``baseline`` → ``copy`` → (run the smoke) → ``check``
+
+The baseline is written once per run (at ``<ctx.workdir>/input-baseline.json``),
+not per attempt, so a mode that rewrites the original with the same content
+does not pass its retry.  Copies go per attempt under ``<attempt>/input-copies/``.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ import hashlib
 import json
 import os
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -36,9 +40,11 @@ class DeclaredInput:
     kind: str  # "knob" | "source"
     name: str
     path: Path
+    source_format: str = ""
 
 
 BASELINE_FILE = "input-baseline.json"
+_SKIP_NAMES = frozenset({".factory", ".git"})
 
 
 def resolve(
@@ -78,6 +84,7 @@ def resolve(
         if not source_path or node.get("task_ref"):
             continue
         node_id = str(node["node"])
+        source_format = str(node.get("source_format") or "directory")
         real = _as_path(source_path, project)
         if real is None:
             continue
@@ -86,13 +93,23 @@ def resolve(
         if key in seen:
             continue
         seen.add(key)
-        inputs.append(DeclaredInput(kind="source", name=node_id, path=resolved))
+        inputs.append(DeclaredInput(kind="source", name=node_id, path=resolved,
+                                    source_format=source_format))
 
     return inputs
 
 
-def _hash_path(path: Path) -> dict[str, str]:
-    """SHA-256 of every file under *path* (or of *path* itself)."""
+def _hash_path(
+    path: Path,
+    *,
+    skip_names: frozenset[str] = _SKIP_NAMES,
+    run_dir: Path | None = None,
+) -> dict[str, str]:
+    """SHA-256 of every file under *path* (or of *path* itself).
+
+    Skips the same entries that ``copy()`` skips (``.factory``, ``.git``, and
+    the run folder) so the baseline never includes files that won't be copied.
+    """
     hashes: dict[str, str] = {}
     path = Path(path)
     if not path.exists():
@@ -104,10 +121,21 @@ def _hash_path(path: Path) -> dict[str, str]:
                 h.update(chunk)
         hashes[str(path)] = h.hexdigest()
         return hashes
-    for dirpath, _dirnames, filenames in os.walk(path, followlinks=True):
-        here = Path(dirpath)
+    run_resolved = run_dir.resolve() if run_dir is not None else None
+
+    def _skip_dir(dirpath: str, entry: str) -> bool:
+        if entry in skip_names:
+            return True
+        if run_resolved is not None:
+            full = (Path(dirpath) / entry).resolve()
+            if full == run_resolved or full.is_relative_to(run_resolved):
+                return True
+        return False
+
+    for dirpath, dirnames, filenames in os.walk(path, followlinks=True):
+        dirnames[:] = [d for d in dirnames if not _skip_dir(dirpath, d)]
         for name in filenames:
-            full = here / name
+            full = Path(dirpath) / name
             try:
                 h = hashlib.sha256()
                 with open(full, "rb") as fh:
@@ -119,17 +147,50 @@ def _hash_path(path: Path) -> dict[str, str]:
     return hashes
 
 
-def baseline(run_dir: Path, inputs: list[DeclaredInput]) -> dict[str, str]:
-    """Hash the REAL paths once per run; later calls load the stored file."""
+def baseline(
+    run_dir: Path,
+    inputs: list[DeclaredInput],
+) -> dict[str, str]:
+    """Hash the REAL paths once per run; later calls load the stored file.
+
+    The baseline file lives at ``<run_dir>/input-baseline.json`` and stores
+    both the resolved inputs and their hashes, so ``check(run_dir)`` can
+    reconstruct the inputs without being passed them.
+    """
     bf = run_dir / BASELINE_FILE
     if bf.is_file():
-        return dict(json.loads(bf.read_text()))
+        stored = json.loads(bf.read_text())
+        return dict(stored.get("hashes") or stored)
     combined: dict[str, str] = {}
     for inp in inputs:
-        combined.update(_hash_path(inp.path))
+        combined.update(_hash_path(inp.path, run_dir=run_dir))
+    record = {
+        "inputs": [
+            {"kind": inp.kind, "name": inp.name, "path": str(inp.path),
+             "source_format": inp.source_format}
+            for inp in inputs
+        ],
+        "hashes": combined,
+    }
     bf.parent.mkdir(parents=True, exist_ok=True)
-    bf.write_text(json.dumps(combined, indent=2, sort_keys=True) + "\n")
+    bf.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
     return combined
+
+
+def _load_inputs(run_dir: Path) -> list[DeclaredInput]:
+    """Read the declared inputs back from the stored baseline file."""
+    bf = run_dir / BASELINE_FILE
+    if not bf.is_file():
+        return []
+    stored = json.loads(bf.read_text())
+    entries = stored.get("inputs") or []
+    return [
+        DeclaredInput(
+            kind=e["kind"], name=e["name"], path=Path(e["path"]),
+            source_format=e.get("source_format", ""),
+        )
+        for e in entries
+    ]
 
 
 def copy(
@@ -144,14 +205,11 @@ def copy(
     when the input is ``.`` or contains the run folder. Deletes the previous
     attempt's copies before writing new ones.
     """
-    from refactory_dsh.empty_input import _as_path  # noqa: F811 — used for consistency
-
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True, exist_ok=True)
 
     run_resolved = run_dir.resolve()
-    skip_names = {".factory", ".git"}
     knob_overrides: dict[str, str] = {}
     source_overrides: dict[str, dict[str, str]] = {}
 
@@ -160,7 +218,7 @@ def copy(
         d = Path(directory).resolve()
         for entry in entries:
             full = (d / entry).resolve()
-            if entry in skip_names:
+            if entry in _SKIP_NAMES:
                 ignored.add(entry)
             elif full == run_resolved or full.is_relative_to(run_resolved):
                 ignored.add(entry)
@@ -184,24 +242,33 @@ def copy(
         if inp.kind == "knob":
             knob_overrides[inp.name] = str(copy_dest)
         else:
-            source_overrides[inp.name] = {
-                "source_path": str(copy_dest),
-            }
+            override: dict[str, str] = {"source_path": str(copy_dest)}
+            if inp.source_format:
+                override["source_format"] = inp.source_format
+            source_overrides[inp.name] = override
 
     return knob_overrides, source_overrides
 
 
 def check(
     run_dir: Path,
-    inputs: list[DeclaredInput],
+    inputs: list[DeclaredInput] | None = None,
     *,
     receipt: dict[str, Any] | None = None,
 ) -> None:
-    """Compare current hashes against the stored baseline; raise on change."""
+    """Compare current hashes against the stored baseline; raise on change.
+
+    When *inputs* is ``None``, reads the declared inputs from the baseline file,
+    so callers like ``gate_qa`` can call ``check(ctx.workdir)`` with nothing else.
+    """
+    if inputs is None:
+        inputs = _load_inputs(run_dir)
+    if not inputs:
+        return
     before = baseline(run_dir, inputs)
     after: dict[str, str] = {}
     for inp in inputs:
-        after.update(_hash_path(inp.path))
+        after.update(_hash_path(inp.path, run_dir=run_dir))
     diffs = _changes(before, after)
     if diffs:
         raise InputChanged(diffs, receipt=receipt)
