@@ -889,11 +889,30 @@ design-v2: a brief in, a checked software artifact out.
 | function | `builder_timeout` | `(values: 'dict[str, Any]') -> 'int'` |
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
 | function | `prepare_check_iterations` | `(knobs: 'dict[str, Any]') -> 'int'` |
+| function | `wire_judged_qa` | `(graph: 'Graph', *, back_to: 'str', report: 'str', coverage_rerun_target: 'str') -> 'None'` |
 
 - **`DesignMode`** — Design, emit and check a software artifact.
 - **`builder_timeout`** — The builder's session limit, from the knob a person may set.
 - **`main`** — ``python -m refactory_dsh.design --name <n> --brief <text> --check <cmd>``.
 - **`prepare_check_iterations`** — prepare_check's iteration limit: one more than the most reloops its knobs allow.
+- **`wire_judged_qa`** — Add the QA-judging subgraph to *graph*: seven nodes and their edges.
+
+
+<a id="refactory_dsh-change_view"></a>
+
+## `refactory_dsh.change_view`
+
+A protocol for what a run changed, and two implementations.
+
+| kind | name | signature |
+|---|---|---|
+| class | `ChangeView` | `(*args, **kwargs)` |
+| class | `StagedChangeView` | `(run_dir: 'Path', package_root: 'Path') -> 'None'` |
+| class | `WorktreeChangeView` | `()` |
+
+- **`ChangeView`** — What a run changed, as the QA ops see it.
+- **`StagedChangeView`** — Wraps the staging directory for create/edit mode.
+- **`WorktreeChangeView`** — Wraps the git worktree that design mode works in.
 
 
 <a id="refactory_dsh-repo_change"></a>
