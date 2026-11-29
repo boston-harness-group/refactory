@@ -46,7 +46,19 @@ class ChangeView(Protocol):
         ...
 
     def revert(self, ctx: Any, site: str) -> None:
-        """Revert a single site to its base content."""
+        """Revert a single site to its base content.
+
+        The site contract differs between views:
+
+        - **Staged view** (create/edit mode): ``site`` is a file path relative
+          to the package root (e.g. ``"main.py"``).  Revert is permanent: the
+          file on disk is overwritten from the baseline or removed.
+        - **Worktree view** (design mode): ``site`` is ``path:start-end``
+          (line range inside a file).  Revert restores the original lines and
+          is applied by ``compute_site_reverts`` in ``base_check.py``.
+          ``WorktreeChangeView.revert`` raises ``NotImplementedError`` today
+          because ``compute_site_reverts`` has no single-site entry point.
+        """
         ...
 
 
@@ -97,8 +109,6 @@ class WorktreeChangeView:
         return clones._prepare(workdir, root, label, facts=facts, **kw)
 
     def revert(self, ctx: Any, site: str) -> None:
-        # compute_site_reverts in base_check.py embeds per-site revert logic
-        # inside its loop with no single-site entry point to delegate to.
         raise NotImplementedError(
             "WorktreeChangeView.revert: compute_site_reverts has no single-site "
             "entry point; listed as an open item"
@@ -111,15 +121,24 @@ class WorktreeChangeView:
 
 
 class StagedChangeView:
-    """Wraps the staging directory's ``package-diff.json`` and ``source-snapshot.json``.
+    """Wraps the staging directory for create/edit mode.
+
+    The real layout (``create_ops.py``) is:
+
+    - ``<run_dir>/staging/package-diff.json`` — structured diff
+    - ``<run_dir>/staging/source-snapshot.json`` — text of each source file
+      (``None`` for binary/unreadable)
+    - ``<package_root>`` — the staged package
+      (``<run_dir>/.factory-staging/.factory/packages/<name>``)
+    - ``<package_root>/../../source-baseline`` — untouched copy of the source
 
     Create mode does not use the change view yet — this implementation exists
     so that a future change can wire it in.
     """
 
-    def __init__(self, staging_base: Path, package_name: str) -> None:
-        self._staging_base = Path(staging_base)
-        self._package_name = package_name
+    def __init__(self, run_dir: Path, package_root: Path) -> None:
+        self._run_dir = Path(run_dir)
+        self._package_root = Path(package_root)
         self._diff_cache: dict[str, Any] | None = None
         self._snapshot_cache: dict[str, str | None] | None = None
 
@@ -127,7 +146,7 @@ class StagedChangeView:
 
     def _load_diff(self) -> dict[str, Any]:
         if self._diff_cache is None:
-            path = self._staging_base / "staging" / "package-diff.json"
+            path = self._run_dir / "staging" / "package-diff.json"
             if path.is_file():
                 self._diff_cache = json.loads(path.read_text())
             else:
@@ -136,22 +155,31 @@ class StagedChangeView:
 
     def _load_snapshot(self) -> dict[str, str | None]:
         if self._snapshot_cache is None:
-            path = self._staging_base / "staging" / "source-snapshot.json"
+            path = self._run_dir / "staging" / "source-snapshot.json"
             if path.is_file():
                 self._snapshot_cache = json.loads(path.read_text())
             else:
                 self._snapshot_cache = {}
         return self._snapshot_cache
 
+    @property
+    def _baseline_root(self) -> Path:
+        """The untouched copy of the source package (``source-baseline``)."""
+        return self._package_root.parent.parent.parent / "source-baseline"
+
     # -- protocol -----------------------------------------------------------
 
     def diff_stat(self, ctx: Any) -> str:
         diff = self._load_diff()
+        if not diff:
+            return "no staging diff recorded"
         changes = diff.get("changes") or []
         if not isinstance(changes, list):
             return "0 files changed"
         counts: dict[str, int] = {}
         for entry in changes:
+            if not isinstance(entry, dict):
+                continue
             kind = entry.get("kind", "modified")
             counts[kind] = counts.get(kind, 0) + 1
         total = sum(counts.values())
@@ -159,7 +187,7 @@ class StagedChangeView:
         for kind in ("added", "modified", "deleted"):
             if kind in counts:
                 parts.append(f"{counts[kind]} {kind}")
-        return " (" .join(parts[:1]) + (" (" + ", ".join(parts[1:]) + ")" if len(parts) > 1 else "")
+        return parts[0] + (" (" + ", ".join(parts[1:]) + ")" if len(parts) > 1 else "")
 
     def diff_text(self, ctx: Any) -> str:
         diff = self._load_diff()
@@ -174,23 +202,28 @@ class StagedChangeView:
     def checkout_for_probes(
         self, workdir: Path, root: Path, label: str, *, facts: dict[str, Any], **kw: Any,
     ) -> dict[str, Any]:
-        staged_root = self._staging_base / self._package_name
-        scratch = root / "staged_copy"
+        scratch = root / label
         if scratch.exists():
             shutil.rmtree(scratch)
-        shutil.copytree(staged_root, scratch)
+        shutil.copytree(self._package_root, scratch, symlinks=True)
         return {"path": str(scratch)}
 
     def revert(self, ctx: Any, site: str) -> None:
-        snapshot = self._load_snapshot()
-        staged_root = (self._staging_base / self._package_name).resolve()
-        for rel, content in snapshot.items():
-            if rel == site or rel.startswith(site + "/"):
-                target = (staged_root / rel).resolve()
-                if not target.is_relative_to(staged_root):
-                    raise ValueError(f"snapshot key {rel!r} resolves outside the package root")
-                if content is not None:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(content)
-                elif target.exists():
-                    target.unlink()
+        """Revert *site* to its baseline content.
+
+        Uses the on-disk baseline (``source-baseline``), not the snapshot JSON,
+        because the snapshot stores ``None`` for binary/unreadable files and
+        cannot restore them.  A file present in the staged package but absent
+        from the baseline (i.e. the run added it) is removed.
+        """
+        pkg_root = self._package_root.resolve()
+        baseline = self._baseline_root.resolve()
+        target = (pkg_root / site).resolve()
+        if not target.is_relative_to(pkg_root):
+            raise ValueError(f"site {site!r} resolves outside the package root")
+        baseline_file = baseline / site
+        if baseline_file.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(baseline_file, target)
+        elif target.exists():
+            target.unlink()

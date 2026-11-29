@@ -907,11 +907,11 @@ A protocol for what a run changed, and two implementations.
 | kind | name | signature |
 |---|---|---|
 | class | `ChangeView` | `(*args, **kwargs)` |
-| class | `StagedChangeView` | `(staging_base: 'Path', package_name: 'str') -> 'None'` |
+| class | `StagedChangeView` | `(run_dir: 'Path', package_root: 'Path') -> 'None'` |
 | class | `WorktreeChangeView` | `()` |
 
 - **`ChangeView`** — What a run changed, as the QA ops see it.
-- **`StagedChangeView`** — Wraps the staging directory's ``package-diff.json`` and ``source-snapshot.json``.
+- **`StagedChangeView`** — Wraps the staging directory for create/edit mode.
 - **`WorktreeChangeView`** — Wraps the git worktree that design mode works in.
 
 

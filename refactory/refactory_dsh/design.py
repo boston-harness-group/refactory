@@ -552,6 +552,21 @@ def wire_judged_qa(
 
     ``wire_reviews`` must run **after** this function, because it accesses
     the nodes this function adds by name.
+
+    **Design-specific today.** The ops, prompts, and reads are hard-coded for
+    design mode (``design_ops``, ``QA_JUDGE_PROMPT``, ``OVERWATCH_PROMPT``).
+    C10 must parameterize these so create mode can pass its own implementations:
+    an ops module, prompt templates, read declarations, and a
+    ``change_view.for_ctx(ctx)`` factory that returns the right view at runtime.
+
+    **Coupling with ``wire_reviews``.** ``wire_reviews`` calls into nodes this
+    function creates (``audit_node="qa_judge"``, hard-coded report name,
+    ``max_iterations`` reset to 12) and must run after this function. That
+    call-order dependency and the shared node names are the coupling surface.
+
+    **Open item.** ``WorktreeChangeView.revert`` raises ``NotImplementedError``
+    because ``compute_site_reverts`` has no single-site entry point. A future
+    change must add one, or design mode must delegate to ``base_check`` directly.
     """
     # ── the verifier's probe files, rerun by deterministic code (refactory_dsh.probe_rerun) ──
     graph.add(Node(
