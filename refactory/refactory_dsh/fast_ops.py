@@ -802,8 +802,8 @@ def gate_qa(ctx: Any) -> str:
             paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
             path_str = ", ".join(str(p) for p in paths[:3])
             raise ValueError(
-                f"your input {path_str} was modified on a previous attempt and is still "
-                "modified; restore it from your own copy and rerun"
+                f"the created mode wrote into your input {path_str} again after a fix "
+                f"({'; '.join(exc.changes[:3])}); restore it from your own copy and rerun"
             ) from exc
         input_changed_finding = (
             f"a QA run modified the person's input: {'; '.join(exc.changes[:3])}. "

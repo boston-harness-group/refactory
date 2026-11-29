@@ -47,7 +47,7 @@ class InputChanged(ValueError):
             summary += f" (and {len(changes) - 5} more)"
         if repeated:
             super().__init__(
-                f"input is still modified from a previous attempt: {summary}; "
+                f"the created mode wrote into your input again after a fix: {summary}; "
                 "restore it from your own copy and rerun"
             )
         else:
@@ -64,6 +64,9 @@ class DeclaredInput:
 
 BASELINE_FILE = "input-baseline.json"
 _CHANGES_FILE = "input-changes.json"
+#: Every change any check of this run found, in order, kept for the run's ending:
+#: the person restores these files from their own copy.
+DAMAGE_FILE = "input-damage.json"
 _SKIP_NAMES = frozenset({".factory", ".git"})
 
 
@@ -139,7 +142,7 @@ def _hash_path(
         with open(path, "rb") as fh:
             while chunk := fh.read(65536):
                 h.update(chunk)
-        hashes[str(path)] = h.hexdigest()
+        hashes[str(path)] = f"{h.hexdigest()}@{path.stat().st_mtime_ns}"
         return hashes
     run_resolved = run_dir.resolve() if run_dir is not None else None
 
@@ -174,7 +177,7 @@ def _hash_path(
                 with open(full, "rb") as fh:
                     while chunk := fh.read(65536):
                         h.update(chunk)
-                hashes[str(full)] = h.hexdigest()
+                hashes[str(full)] = f"{h.hexdigest()}@{full.stat().st_mtime_ns}"
             except OSError:
                 pass
     return hashes
@@ -316,18 +319,71 @@ def check(
     for inp in inputs:
         after.update(_hash_path(inp.path, run_dir=run_dir))
     diffs = _changes(before, after)
-    if diffs:
-        cf = run_dir / _CHANGES_FILE
-        previous: list[str] = []
-        if cf.is_file():
-            try:
-                previous = json.loads(cf.read_text())
-            except (json.JSONDecodeError, OSError):
-                pass
-        repeated = diffs == previous
-        cf.parent.mkdir(parents=True, exist_ok=True)
-        cf.write_text(json.dumps(diffs) + "\n")
-        raise InputChanged(diffs, receipt=receipt, repeated=repeated)
+    cf = run_dir / _CHANGES_FILE
+    if not diffs:
+        # A clean check ends any streak: the same damage later is new, not repeated.
+        cf.unlink(missing_ok=True)
+        return
+    previous: list[str] = []
+    if cf.is_file():
+        try:
+            previous = json.loads(cf.read_text())
+        except (json.JSONDecodeError, OSError):
+            pass
+    repeated = diffs == previous
+    cf.parent.mkdir(parents=True, exist_ok=True)
+    cf.write_text(json.dumps(diffs) + "\n")
+    _record_damage(run_dir, diffs)
+    from refactory_dsh import target_guard
+    target_guard.warn(
+        f"a run of the created mode wrote into your input: {'; '.join(diffs[:3])}"
+        f"{' (and more)' if len(diffs) > 3 else ''}. Restore it from your own copy; "
+        "the build goes back for a fix and the run's ending lists every file")
+    # Later checks look for NEW writes only, so a mode the repair fixed can pass; the
+    # damage found here stays in `DAMAGE_FILE` for the run's ending.
+    _rebaseline(run_dir, after)
+    raise InputChanged(diffs, receipt=receipt, repeated=repeated)
+
+
+def _record_damage(run_dir: Path, changes: list[str]) -> None:
+    known = damage(run_dir)
+    known += [change for change in changes if change not in known]
+    (run_dir / DAMAGE_FILE).write_text(json.dumps(known, indent=2) + "\n")
+
+
+def _rebaseline(run_dir: Path, hashes: dict[str, str]) -> None:
+    bf = run_dir / BASELINE_FILE
+    record = json.loads(bf.read_text()) if bf.is_file() else {}
+    record["hashes"] = hashes
+    bf.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+
+
+def damage(run_dir: Path) -> list[str]:
+    """Every change to the person's input this run found (empty when none)."""
+    df = Path(run_dir) / DAMAGE_FILE
+    try:
+        found = json.loads(df.read_text()) if df.is_file() else []
+    except (json.JSONDecodeError, OSError):
+        return []
+    return [str(item) for item in found] if isinstance(found, list) else []
+
+
+def damage_notice(run_dir: Path) -> str:
+    """The run's ending line naming every input file to restore, or ''."""
+    found = damage(run_dir)
+    if not found:
+        return ""
+    shown = "; ".join(found[:10]) + (f" (and {len(found) - 10} more)" if len(found) > 10 else "")
+    return (f"a run of the created mode wrote into your input during this run: {shown}. "
+            "Restore these files from your own copy")
+
+
+def _differs(old: str, new: str) -> bool:
+    """A record is ``<sha256>@<mtime_ns>`` (a rewrite of the same bytes still counts); a
+    baseline written before write times were recorded holds the digest alone."""
+    if "@" in old and "@" in new:
+        return old != new
+    return old.split("@", 1)[0] != new.split("@", 1)[0]
 
 
 def _changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
@@ -337,6 +393,6 @@ def _changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
             changed.append(f"added: {path}")
         elif path not in after:
             changed.append(f"removed: {path}")
-        elif before[path] != after[path]:
+        elif _differs(before[path], after[path]):
             changed.append(f"modified: {path}")
     return changed

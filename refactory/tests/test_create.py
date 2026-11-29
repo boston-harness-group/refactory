@@ -6,6 +6,7 @@ Phase 7 gate of ``docs/plans/pythonic-modes.md``.
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 from pathlib import Path
 
@@ -2497,8 +2498,17 @@ def test_check_raises_on_change(tmp_path):
         input_guard.check(run_dir, inputs)
 
 
+def _rewrite_later(path, text):
+    """Write ``text`` with a write time clearly after the last one (a retry is minutes
+    later; in a test two writes can share one clock tick)."""
+    before = path.stat().st_mtime_ns if path.exists() else 0
+    path.write_text(text)
+    os.utime(path, ns=(before + 10**9, before + 10**9))
+
+
 def test_baseline_per_run_same_content_rewrite(tmp_path):
-    """Baseline stored once; rewriting with the SAME content still caught on retry."""
+    """Baseline stored once per run; a later attempt rewriting the SAME bytes is still
+    caught (records carry the write time)."""
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     (data_dir / "file.txt").write_text("original")
@@ -2506,12 +2516,11 @@ def test_baseline_per_run_same_content_rewrite(tmp_path):
     run_dir.mkdir()
     inputs = [input_guard.DeclaredInput(kind="knob", name="x", path=data_dir.resolve())]
     hashes_1 = input_guard.baseline(run_dir, inputs)
-    (data_dir / "file.txt").write_text("tampered")
+    assert input_guard.baseline(run_dir, inputs) == hashes_1, "baseline is stored once"
+    _rewrite_later(data_dir / "file.txt", "tampered")
     with pytest.raises(input_guard.InputChanged):
         input_guard.check(run_dir, inputs)
-    (data_dir / "file.txt").write_text("tampered")
-    hashes_2 = input_guard.baseline(run_dir, inputs)
-    assert hashes_1 == hashes_2, "baseline must NOT be recomputed on second call"
+    _rewrite_later(data_dir / "file.txt", "tampered")
     with pytest.raises(input_guard.InputChanged):
         input_guard.check(run_dir, inputs)
 
@@ -2579,17 +2588,64 @@ def test_repeated_input_changed_sets_flag(tmp_path):
     run_dir.mkdir()
     inputs = [input_guard.DeclaredInput(kind="knob", name="x", path=data_dir.resolve())]
     input_guard.baseline(run_dir, inputs)
-    (data_dir / "file.txt").write_text("tampered")
+    _rewrite_later(data_dir / "file.txt", "tampered")
     try:
         input_guard.check(run_dir, inputs)
         assert False, "should have raised"
     except input_guard.InputChanged as exc:
         assert not exc.repeated, "first detection should not be repeated"
+    _rewrite_later(data_dir / "file.txt", "tampered")
     try:
         input_guard.check(run_dir, inputs)
         assert False, "should have raised"
     except input_guard.InputChanged as exc:
-        assert exc.repeated, "second detection with same changes should be repeated"
+        assert exc.repeated, "the same write again after a fix should be repeated"
+
+
+def test_fixed_mode_passes_after_damage_and_ending_lists_it(tmp_path, capsys):
+    """After one detection the run keeps going: a check with no new write passes (the
+    repair fixed the mode), and the damage stays listed for the run's ending."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [input_guard.DeclaredInput(kind="knob", name="x", path=data_dir.resolve())]
+    input_guard.baseline(run_dir, inputs)
+    _rewrite_later(data_dir / "file.txt", "tampered")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+    assert "wrote into your input" in capsys.readouterr().err, "the person is told at once"
+    input_guard.check(run_dir, inputs)  # the fixed mode wrote nothing: clean
+    assert input_guard.damage(run_dir) == [f"modified: {data_dir.resolve() / 'file.txt'}"]
+    notice = input_guard.damage_notice(run_dir)
+    assert "file.txt" in notice and "Restore these files" in notice
+    # A clean check ends the streak: the same write later is new, not repeated.
+    _rewrite_later(data_dir / "file.txt", "tampered")
+    with pytest.raises(input_guard.InputChanged) as exc:
+        input_guard.check(run_dir, inputs)
+    assert not exc.value.repeated
+
+
+def test_baseline_without_write_times_compares_content_only(tmp_path):
+    """A baseline from before write times were recorded holds digests alone: a file
+    that only got a new write time is not a change."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [input_guard.DeclaredInput(kind="knob", name="x", path=data_dir.resolve())]
+    input_guard.baseline(run_dir, inputs)
+    bf = run_dir / input_guard.BASELINE_FILE
+    record = json.loads(bf.read_text())
+    record["hashes"] = {k: v.split("@")[0] for k, v in record["hashes"].items()}
+    bf.write_text(json.dumps(record))
+    _rewrite_later(data_dir / "file.txt", "original")
+    input_guard.check(run_dir, inputs)
+    _rewrite_later(data_dir / "file.txt", "changed")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
 
 
 # ── README check improvements ─────────────────────────────────────────
@@ -3176,7 +3232,7 @@ def test_gate_smoke_repeated_input_changed_stops(tmp_path, monkeypatch):
     described = {"values": {"input_path": str(data_dir)}}
 
     def bad_smoke(identifier, workdir_, *, knobs=None, **kwargs):
-        (data_dir / "file.txt").write_text("tampered")
+        _rewrite_later(data_dir / "file.txt", "tampered")
         return SandboxResult(ok=True, payload={"score": 1.0, "iterations": 1})
 
     monkeypatch.setattr(sandbox, "smoke", bad_smoke)
@@ -3205,14 +3261,14 @@ def test_gate_smoke_repeated_input_changed_stops(tmp_path, monkeypatch):
         inputs = [input_guard.DeclaredInput(kind="knob", name="input_path",
                                             path=data_dir.resolve())]
     input_guard.baseline(workdir, inputs)
-    (data_dir / "file.txt").write_text("tampered")
+    _rewrite_later(data_dir / "file.txt", "tampered")
     try:
         input_guard.check(workdir, inputs)
     except input_guard.InputChanged:
         pass
 
     monkeypatch.chdir(workdir)
-    with pytest.raises(ValueError, match="still modified"):
+    with pytest.raises(ValueError, match="again after a fix"):
         run_node("refactory_dsh.create_ops:gate_smoke", workdir=workdir, node_id="smoke")
     assert not repaired, "repeated InputChanged should NOT go to repair"
 # ── QA runs the built mode (not just reads smoke) ────────────────────────

@@ -865,6 +865,25 @@ def test_the_report_carries_an_unjudged_check_as_a_warning(tmp_path, project, mo
     assert "warnings" not in json.loads(create_ops.write_result(ctx)["created"])
 
 
+def test_the_report_lists_input_damage_the_run_found(tmp_path, project, monkeypatch, capsys):
+    """C18: a run that kept going after a write into the person's input ends by naming
+    every file to restore, in the report and on the person's screen."""
+    from refactory_dsh import authoring_evidence, input_guard
+
+    _install(project, NAME, plate_files(NAME, FABRICATES))
+    package = registry.workspace_root(project) / NAME
+    (package / "README.md").write_text("# plates\n")
+    ctx = Ctx(tmp_path / "run", {"name": NAME, "package_path": str(package)})
+    ctx.workdir.mkdir()
+    monkeypatch.setattr(authoring_evidence, "require_completion", lambda _ctx: None)
+    ctx.write_json(empty_input.RECEIPT, {"mode": f"{NAME}/plate", "status": "pass"})
+    (ctx.workdir / input_guard.DAMAGE_FILE).write_text(json.dumps(["modified: /data/a.csv"]))
+    created = json.loads(create_ops.write_result(ctx)["created"])
+    assert created["input_damage"] == ["modified: /data/a.csv"]
+    assert any("/data/a.csv" in w and "Restore" in w for w in created["warnings"])
+    assert "/data/a.csv" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("mode", ["create", "edit", "create_fast", "edit_fast"])
 def test_every_create_graph_lowers_the_check_into_its_smoke_gate(mode):
     """Both runtimes run the smoke gate's own op; the lowered gate (the spine's) declares

@@ -2527,8 +2527,8 @@ def gate_smoke(ctx: Any) -> str:
             paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
             path_str = ", ".join(str(p) for p in paths[:3])
             raise ValueError(
-                f"your input {path_str} was modified on a previous attempt and is still "
-                "modified; restore it from your own copy and rerun"
+                f"the created mode wrote into your input {path_str} again after a fix "
+                f"({'; '.join(exc.changes[:3])}); restore it from your own copy and rerun"
             ) from exc
         detail = (
             f"the smoke run modified the person's input: {'; '.join(exc.changes[:3])}. "
@@ -2956,9 +2956,17 @@ def write_result(ctx: Any) -> dict[str, Any]:
         **_readme_report(ctx),
         "intent_audit": ctx.read_json("intent-audit.json", None),
     }
-    from refactory_dsh import empty_input
+    from refactory_dsh import empty_input, input_guard
     dropped = (ctx.read_json("brief.json", {}) or {}).get("dropped_links") or []
+    damaged = input_guard.damage(ctx.workdir)
+    if damaged:
+        payload["input_damage"] = damaged
+    damage_notice = input_guard.damage_notice(ctx.workdir)
+    if damage_notice:
+        from refactory_dsh import target_guard
+        target_guard.warn(damage_notice)
     warnings = [*payload.pop("warnings", []),
+                *filter(None, [damage_notice]),
                 *filter(None, [empty_input.warning(payload["empty_input_check"])]),
                 *(_dropped_link_warning(str(ctx.facts.get("revision_of") or ctx.facts.get("name")
                                             or "").split("/")[0], link) for link in dropped)]
@@ -3496,8 +3504,8 @@ def gate_qa(ctx: Any) -> str:
             paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
             path_str = ", ".join(str(p) for p in paths[:3])
             raise ValueError(
-                f"your input {path_str} was modified on a previous attempt and is still "
-                "modified; restore it from your own copy and rerun"
+                f"the created mode wrote into your input {path_str} again after a fix "
+                f"({'; '.join(exc.changes[:3])}); restore it from your own copy and rerun"
             ) from exc
         detail = (
             f"a QA run modified the person's input: {'; '.join(exc.changes[:3])}. "
