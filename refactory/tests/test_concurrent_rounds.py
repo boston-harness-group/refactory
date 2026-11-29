@@ -122,8 +122,8 @@ def _progress(loop: Loop, step: str) -> list[dict[str, Any]]:
 
 
 def _slow_and_val_by_level(monkeypatch: Any) -> None:
-    """Every wave of train evaluations finishes in reverse request order (each waits
-    for the ones after it, by events, not sleeps); val scores level / 10."""
+    """Every concurrent batch of train evaluations finishes in reverse request order
+    (each waits for the ones after it, by events, not sleeps); val scores level / 10."""
     from refactory_dsh.outerloop import Run
 
     waves: dict[str, list[str]] = {}
@@ -132,14 +132,17 @@ def _slow_and_val_by_level(monkeypatch: Any) -> None:
     original_many, original = Run.evaluate_many, Loop._evaluate
 
     def many(self, requests, *, on_result=None):  # type: ignore[no-untyped-def]
-        # A fresh-evidence re-score of the round's parent may share a wave
+        # A fresh-evidence re-score of the round's parent may share a batch
         # (``rescore_epoch``): it is not a candidate's evaluation (``_rescore``, not
         # ``_evaluate``), so it is not ordered with them.
         ids = [r.candidate.id for r in requests
                if r.part == "train" and getattr(r, "rescore_epoch", None) is None]
+        max_w = int(getattr(self._loop.config, 'max_concurrent_evaluations', 4) or 1)
         with lock:
-            for cid in ids:
-                waves[cid], done[cid] = ids, threading.Event()
+            for i in range(0, len(ids), max_w):
+                chunk = ids[i:i + max_w]
+                for cid in chunk:
+                    waves[cid], done[cid] = chunk, threading.Event()
         return original_many(self, requests, on_result=on_result)
 
     def evaluate(self, candidate, **kwargs):  # type: ignore[no-untyped-def]
@@ -384,29 +387,29 @@ def test_a_budget_stopped_evaluation_leaves_the_candidate_for_a_resume(tmp_path,
         {level: 1 - level / 10 for level in (1, 2, 3, 4)}), "judged on real val scores, not 0"
 
 
-def test_the_wave_size_counts_repeats_and_the_cap():
-    """A wave holds only evaluations that would start one after another (each at its
-    most rollouts, items times repeats) and that evaluate_many accepts together."""
+def test_batch_runnable_count_respects_repeats_and_the_cap():
+    """The batch count respects max_rollouts (items times repeats per evaluation)
+    and evaluate_many's own rollout check, without a per-wave cap."""
     class Config:
-        max_concurrent_evaluations = 4
         max_rollouts: int | None = None
         repeats = 1
 
     class Fake:
         config = Config()
         rollouts = 0
-        _wave_size = Loop._wave_size
+        _batch_runnable_count = Loop._batch_runnable_count
 
     fake = Fake()
-    assert fake._wave_size(3, 8) == 3 and fake._wave_size(9, 8) == 4
+    assert fake._batch_runnable_count(3, 8) == 3
+    assert fake._batch_runnable_count(9, 8) == 9, "no cap without max_rollouts"
     fake.config.max_rollouts = 20
-    assert fake._wave_size(4, 8) == 2, "16 fits, 24 does not"
+    assert fake._batch_runnable_count(4, 8) == 2, "16 fits, 24 does not"
     fake.config.repeats = 2
-    assert fake._wave_size(4, 8) == 2, "the second starts below 20 after 16"
+    assert fake._batch_runnable_count(4, 8) == 2, "the second starts below 20 after 16"
     fake.config.repeats = 3
-    assert fake._wave_size(4, 8) == 1, "after 24 the second would not start"
+    assert fake._batch_runnable_count(4, 8) == 1, "after 24 the second would not start"
     fake.rollouts = 19
-    assert fake._wave_size(4, 8) == 1, "one alone runs, as before"
+    assert fake._batch_runnable_count(4, 8) == 1, "one alone runs, as before"
 
 
 class _ManyRun:
@@ -683,10 +686,10 @@ def test_the_prefetched_val_scores_survive_a_kill_before_the_decisions(tmp_path,
     assert len(resumed._gate_accepted) == 2 and len(resumed._gate_rejected) == 1
 
 
-def test_a_partial_prefetch_wave_leaves_the_rest_to_the_in_order_gate(tmp_path, monkeypatch, one_seed):
-    """Two at once, four children whose val rollouts the budget refuses: the first
-    wave comes back partial, so no further wave starts; the in-order gate tries the
-    first child once more, is refused, and stops. Nothing is judged."""
+def test_a_partial_prefetch_batch_leaves_the_rest_to_the_in_order_gate(tmp_path, monkeypatch, one_seed):
+    """Two at once, four children whose val rollouts the budget refuses: the
+    prefetch batch comes back partial, so the in-order gate tries the first
+    child once more, is refused, and stops. Nothing is judged."""
     from refactory_dsh.outerloop import BudgetStopped
 
     original = Loop._evaluate_part
@@ -701,7 +704,9 @@ def test_a_partial_prefetch_wave_leaves_the_rest_to_the_in_order_gate(tmp_path, 
     monkeypatch.setattr(Loop, "_evaluate_part", evaluate_part)
     loop, _, _ = _gated(tmp_path, monkeypatch, [[(5, 1), (5, 2), (5, 3), (5, 4)], []],
                         epochs=2, batch_size=4, max_concurrent_evaluations=2)
-    assert sorted(refused) == [1, 1, 2], refused
+    # All four are prefetched at once (shared queue), all refused; the gate
+    # retries the first child and stops.
+    assert sorted(refused) == [1, 1, 2, 3, 4], refused
     assert loop._gate_rejected == []
 
 

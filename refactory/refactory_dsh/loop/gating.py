@@ -521,20 +521,21 @@ class _GatingMixin:
             gate.cache[candidate.id] = gate.val_score(run, candidate)
 
     def _prefetch_val(self, run: Run, gate: ValidationGate, pending: Sequence[Candidate]) -> None:
-        """Roll the candidates the gate will judge out on val, in waves of up to
-        ``max_concurrent_evaluations`` (``ValidationGate.prefetch``), so the in-order
-        decisions read cached scores. Each val rollout depends only on its candidate
-        and the run's seed, so the scores are the ones the decisions would have rolled.
+        """Roll the candidates the gate will judge out on val concurrently
+        (``ValidationGate.prefetch``), so the in-order decisions read cached scores.
+        Each val rollout depends only on its candidate and the run's seed, so the
+        scores are the ones the decisions would have rolled.
 
-        A wave holds only rollouts the in-order gating would also have made (with
-        ``max_rollouts``, see ``_wave_size``); whatever it leaves, or a wave that did
-        not score every candidate, is rolled out by the decisions, one at a time.
+        All eligible candidates go into one prefetch call: a slot freed by one
+        candidate's item is immediately available to any other.  With
+        ``max_rollouts`` only rollouts whose budget fits are started; whatever the
+        batch leaves is rolled out by the decisions, one at a time.
         """
         manifest = self._parts_manifest or {}
         each = len(manifest.get(task_module.VAL) or ())
         todo = [c for c in pending if c.id not in gate.cache]
         while len(todo) > 1:
-            size = self._wave_size(len(todo), each)
+            size = self._batch_runnable_count(len(todo), each)
             if size < 2 or (self.config.max_rollouts is not None
                             and self.rollouts >= self.config.max_rollouts):
                 return
