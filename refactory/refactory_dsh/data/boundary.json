@@ -32,6 +32,7 @@
     "refactory_dsh.loop.config",
     "refactory_dsh.loop.context",
     "refactory_dsh.loop.evaluate",
+    "refactory_dsh.loop.evidence",
     "refactory_dsh.loop.forward",
     "refactory_dsh.loop.gating",
     "refactory_dsh.loop.incidents",

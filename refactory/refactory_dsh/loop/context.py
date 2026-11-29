@@ -162,6 +162,7 @@ class _ContextMixin:
             summary=self._summary_data(board),
             flip_items=self._flip_items() if self.config.analysts else [],
             proposal_targets=self._proposal_targets() if self.config.analysts else [],
+            score_evidence=self._score_evidence_map(),
         )
 
     def _checkpoint_board(self, n: int) -> list[Candidate]:
@@ -325,6 +326,14 @@ class _ContextMixin:
             if values:
                 scores.append(sum(values) / len(values))
         return round(max(scores) - min(scores), 3) if len(scores) > 1 else None
+
+    def _score_evidence_map(self) -> dict[str, dict[str, Any]]:
+        """Per-candidate evidence for noise annotations in the request."""
+        from refactory_dsh.loop.evidence import compute_all_evidence
+
+        all_ev = compute_all_evidence(self._train_item_records, self._records_by_epoch)
+        return {cid: {"n": ev.n, "se": ev.se, "aggregate": ev.aggregate_score}
+                for cid, ev in all_ev.items()}
 
     def _summary_data(self, board: list[Candidate]) -> dict[str, Any]:
         """Computed summary data for the request (`optim.request_summary`)."""
@@ -513,6 +522,8 @@ class _ContextMixin:
                            if parent is not None else []),
                 "considered": record.get("considered"),
                 "gate": self._gate_decision(candidate.id), "score": candidate.score,
+                "parent": candidate.parent,
+                "parent_score": parent.score if parent is not None else None,
                 "same_seed": same,
                 "fixed": len(change["fixed"]) if change and change["shared"] else None,
                 "broken": len(change["broken"]) if change and change["shared"] else None,

@@ -32,7 +32,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
+import stat
 import sys
 from pathlib import Path
 from typing import Any, Sequence
@@ -71,9 +73,21 @@ def prepare(run_dir: Path, copy_dir: Path, epoch: int) -> int:
         raise SystemExit(f"replay_round: {copy_dir} exists; give a new folder")
     if copy_dir == run_dir or run_dir in copy_dir.parents:
         raise SystemExit("replay_round: the copy must be outside the run")
+    def _skip_special(directory: str, names: list[str]) -> list[str]:
+        skip = []
+        for name in names:
+            try:
+                mode = os.lstat(os.path.join(directory, name)).st_mode
+            except OSError:
+                continue
+            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+                skip.append(name)
+        return skip
+
     # Links are copied as what they point to, so nothing in the copy leads back into the
     # run (a link left dangling is skipped).
-    shutil.copytree(run_dir, copy_dir, symlinks=False, ignore_dangling_symlinks=True)
+    shutil.copytree(run_dir, copy_dir, symlinks=False, ignore_dangling_symlinks=True,
+                    ignore=_skip_special)
     for name in SET_ASIDE:
         path = copy_dir / name
         if path.exists():
