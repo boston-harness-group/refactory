@@ -191,6 +191,26 @@ Generated packages live under `.factory/packages/<name>/` and are imported as
 `refactory_packages.<name>`. Use that qualified namespace for `call`, `evaluator`
 and `PACKAGE.ops`; the package name itself remains the bare name, e.g. `my_pkg`.
 
+**Running model-written code (C12).** Code that a model writes as part of a mode
+(verification checks, computed evaluators, generated test harnesses) runs only
+through confined execution, never through `sandbox.run_sandboxed` (which has
+resource limits but no filesystem confinement):
+
+- **Standard-library only:** `snippet.check_claim(code, inp)` runs the code in the
+  Seatbelt/namespace sandbox with the V18 static check. Returns `"verified"` (the
+  code returned exactly `True`), `"false"` (exactly `False`), or `"error"` (crash,
+  timeout, non-boolean, or static refusal). Use for pure-computation claims.
+- **With libraries:** `snippet.check_claim_sealed(code, inp, workdir=ctx.workdir)`
+  runs through the sealed route (`sealed_execute`), so the code may import whatever
+  the Task's tool environment provides. Same three verdicts.
+  `check_claim_sealed` needs a bound Task with a `tool_environment`; without one,
+  use `check_claim` (standard library only). The `workdir` is an item node's
+  `ctx.workdir` — a node inside the per-item subgraph.
+- **General execution:** `snippet.execute(code, inp)` for standard-library code,
+  `snippet.sealed_execute(code, inp, workdir=..., node_id=...)` for code that needs
+  libraries. Both are fully confined.
+- **Never** call `sandbox.run_sandboxed` for model-written code.
+
 Rules the validator enforces on every candidate, so a violation is a refusal:
 - every node is reachable from the start node, and the graph has a terminal
 - a non-gate node has at most one out-edge, and it carries no verdict
