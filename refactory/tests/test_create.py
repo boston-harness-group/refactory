@@ -1287,6 +1287,31 @@ def test_check_empty_required_inputs_uses_substring_matching(monkeypatch, tmp_pa
     create_ops._check_empty_required_inputs(f"{NAME}/counter", {}, ctx)
 
 
+def test_check_empty_required_inputs_skips_file_reads(monkeypatch, tmp_path):
+    """R2: requires_input that matches no knob (a file the mode reads) is skipped."""
+    from refactory_dsh import sandbox as sandbox_module
+    from refactory_dsh.nn import RunContext
+
+    monkeypatch.setattr(
+        sandbox_module, "describe_package",
+        lambda name, **kwargs: sandbox_module.SandboxResult(
+            ok=True, payload={"ids": [f"{name}/counter"]}),
+    )
+    monkeypatch.setattr(
+        "refactory_dsh.empty_input.describe",
+        lambda ident, proj, **kw: {
+            "knobs": ["output_dir"], "values": {"output_dir": "/out"},
+            "required": [], "writes": [],
+        },
+    )
+    brief = {"requires_input": ["state.json"]}
+    (tmp_path / "brief.json").write_text(json.dumps(brief))
+    ctx = RunContext(tmp_path, knobs={}, facts={"name": NAME}, task={})
+    ctx._declared = ("smoke.json",)
+    ctx._declared_facts = ("smoke_score", "smoke_ok")
+    create_ops._check_empty_required_inputs(f"{NAME}/counter", {}, ctx)
+
+
 def test_a_review_that_reloops_the_build_says_why_into_the_rebuild(tmp_path):
     """A gate that sends the build back has to hand its reasons to the next attempt.
 
@@ -2228,6 +2253,9 @@ def test_unscored_check_in_smoke_catches_missing_result(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "smoke", stub)
     with pytest.raises(ValueError, match="produced none of its declared results"):
         run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+    smoke_json = json.loads((workdir / "smoke.json").read_text())
+    assert smoke_json["ok"] is False, "smoke.json must record ok=false on unscored check failure"
+    assert "produced none" in smoke_json.get("error", "")
 
 
 # ── QA runs enforcement in gate_qa ────────────────────────────────────────
@@ -2410,8 +2438,8 @@ def test_reask_qa_second_pass_still_catches_missing_kind():
     assert "literal" in verdict.reason
 
 
-def test_reask_qa_capped_by_max_iterations(tmp_path, monkeypatch):
-    """Repeated reask_qa hits gate_qa's max_iterations and halts cleanly."""
+def test_reask_qa_capped_by_qa_reasks_counter(tmp_path):
+    """Repeated reask_qa hits the qa_reasks=1 cap and halts cleanly."""
     class NeverFixQaRunsModel(FakeModel):
         """Always deletes qa-runs.json so gate_qa always returns reask_qa."""
         def _answer(self, prompt, workdir=None, **kw):
@@ -2423,17 +2451,9 @@ def test_reask_qa_capped_by_max_iterations(tmp_path, monkeypatch):
             return answer
 
     base = create_script(NAME, [render(good_files(NAME))])
-    rerun_answers = ["qa rerun: failed to produce runs"] * 4
+    rerun_answers = ["qa rerun: failed to produce runs"] * 2
     answers = base[:-1] + rerun_answers
     model = NeverFixQaRunsModel(answers)
-
-    orig_wire = __import__("refactory_dsh.authoring_evidence", fromlist=["wire_reviews"]).wire_reviews
-    def wire_with_low_cap(graph):
-        orig_wire(graph)
-        from dataclasses import replace
-        gate = graph.nodes["gate_qa"]
-        graph.nodes["gate_qa"] = replace(gate, max_iterations=2)
-    monkeypatch.setattr("refactory_dsh.authoring_evidence.wire_reviews", wire_with_low_cap)
 
     result = create_module.create(
         _config(name=NAME, brief="count to a target", workdir=tmp_path / "run"),
@@ -2441,6 +2461,39 @@ def test_reask_qa_capped_by_max_iterations(tmp_path, monkeypatch):
     )
     assert not result.exit_ok, "run must fail when reask cap is exhausted"
     assert result.halted, "run must halt, not crash"
+
+
+def test_rerun_blocking_finding_blocks_gate_qa():
+    """A BLOCKING finding in qa-rerun.md reaches synthesize_qa and blocks gate_qa."""
+    from refactory_dsh.nn import RunContext
+
+    workdir = Path(tempfile.mkdtemp())
+    (workdir / "reviews").mkdir()
+    (workdir / "reviews/qa.md").write_text("# QA\nAll checks passed\n")
+    (workdir / "reviews/health-check.md").write_text("# Health\nok\n")
+    (workdir / "reviews/code-review.md").write_text("# Code\nok\n")
+    (workdir / "reviews" / "qa-runs.json").write_text(json.dumps([
+        {"kind": "fresh", "command": "run", "input_copy": "/copy",
+         "exit_code": 0, "output_excerpt": "ok"},
+        {"kind": "literal", "command": "run --literal", "input_copy": "/copy2",
+         "exit_code": 0, "output_excerpt": "ok"},
+    ]))
+    (workdir / "reviews" / "qa-rerun.md").write_text(
+        "# QA re-run\n\nBLOCKING: counter.py: literal run crashed with ValueError\n")
+
+    ctx = RunContext(workdir, knobs={}, facts={}, task={})
+    ctx._declared = ("reviews/qa-synthesized.md",)
+    ctx._declared_facts = ("qa", "qa_blocking", "qa_missing")
+    create_ops.synthesize_qa(ctx)
+    text = (workdir / "reviews" / "qa-synthesized.md").read_text()
+    assert "qa-rerun.md" in text, "synthesize_qa must include qa-rerun.md"
+    assert "literal run crashed" in text
+
+    ctx._declared = ("reviews/qa-gate.txt", "reviews/finding-sources.json",
+                     "reviews/follow-ups.json", "reviews/follow-ups.md")
+    ctx._declared_facts = ("qa_gate",)
+    verdict = create_ops.gate_qa(ctx)
+    assert "reloop" in str(verdict), f"expected reloop from blocking finding, got {verdict}"
 
 
 # ── Fast mode: gate_smoke applies, no "do not repeat" ─────────────────────
@@ -2510,4 +2563,37 @@ def test_gate_smoke_deletes_stale_qa_runs_on_proceed(tmp_path, monkeypatch):
     result = ops.gate_smoke(ctx)
     assert result == "proceed"
     assert not stale.exists(), "stale qa-runs.json must be deleted before fork_qa"
+
+
+def test_reask_qa_cap_at_one():
+    """gate_qa halts after one reask_qa — no monkeypatching of max_iterations."""
+    from refactory_dsh.nn import RunContext
+    from refactory_dsh.nn.executor import HaltStop
+
+    workdir = Path(tempfile.mkdtemp())
+    (workdir / "reviews").mkdir()
+    (workdir / "reviews/qa.md").write_text("# QA\nAll checks passed\n")
+    (workdir / "reviews/health-check.md").write_text("# Health\nok\n")
+    (workdir / "reviews/code-review.md").write_text("# Code\nok\n")
+
+    # First call: no qa-runs.json → reask_qa, sets qa_reasks=1
+    ctx = RunContext(workdir, knobs={}, facts={}, task={})
+    ctx._declared = ("reviews/qa-synthesized.md",)
+    ctx._declared_facts = ("qa", "qa_blocking", "qa_missing")
+    create_ops.synthesize_qa(ctx)
+    ctx._declared = ("reviews/qa-gate.txt", "reviews/finding-sources.json")
+    ctx._declared_facts = ("qa_gate", "qa_reasks")
+    verdict = create_ops.gate_qa(ctx)
+    assert verdict == "reask_qa"
+    assert ctx.facts["qa_reasks"] == "1"
+
+    # Second call: still no qa-runs.json → HaltStop
+    ctx._declared = ("reviews/qa-synthesized.md",)
+    ctx._declared_facts = ("qa", "qa_blocking", "qa_missing")
+    create_ops.synthesize_qa(ctx)
+    ctx._declared = ("reviews/qa-gate.txt", "reviews/finding-sources.json")
+    ctx._declared_facts = ("qa_gate", "qa_reasks")
+    with pytest.raises(HaltStop) as exc_info:
+        create_ops.gate_qa(ctx)
+    assert "could not produce run evidence" in exc_info.value.reason
 

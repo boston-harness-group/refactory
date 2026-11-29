@@ -7581,7 +7581,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Ca
     {
       "condition": "reask_qa",
       "source": "gate_qa",
-      "target": "qa_director"
+      "target": "qa_director_rerun"
     },
     {
       "condition": "reloop",
@@ -7622,6 +7622,11 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Ca
       "condition": null,
       "source": "prepare",
       "target": "survey"
+    },
+    {
+      "condition": null,
+      "source": "qa_director_rerun",
+      "target": "synthesize_qa"
     },
     {
       "condition": null,
@@ -7866,6 +7871,16 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Ca
         "qa_director__system_prompt"
       ],
       "notes": "attack the package against its acceptance criteria",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "qa_director_rerun",
+      "kind": "agent",
+      "knobs": [
+        "qa_director_rerun__system_prompt"
+      ],
+      "notes": "re-run the built mode to produce missing qa-runs.json evidence",
       "role": "ceo"
     },
     {
@@ -8173,6 +8188,18 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Ca
       "value": "",
       "values": []
     },
+    "qa_director_rerun__system_prompt": {
+      "default": "",
+      "description": "system prompt for qa_director_rerun",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
     "refusal_attempts": {
       "default": 3,
       "description": "consecutive refused emissions before the run stops",
@@ -8350,7 +8377,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Ca
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. Canonical smoke runs before separate QA and Overwatch; repair shares the attempt bound and completion needs current validation and intent evidence.",
-    "reviewed_schema": "0fc4a6585fe27862d8759cbe52ca437d8031fd53b3fcb4bab00768de476ea9a9"
+    "reviewed_schema": "78af21c48442bd73b9472872aca63bbcecfb376c6f6f50ebfe049c833db3126f"
   }
 }
 ```
@@ -11027,7 +11054,7 @@ Revise an existing mode package and validate the revision before separate QA and
     {
       "condition": "reask_qa",
       "source": "gate_qa",
-      "target": "qa_director"
+      "target": "qa_director_rerun"
     },
     {
       "condition": "reloop",
@@ -11068,6 +11095,11 @@ Revise an existing mode package and validate the revision before separate QA and
       "condition": null,
       "source": "prepare",
       "target": "survey"
+    },
+    {
+      "condition": null,
+      "source": "qa_director_rerun",
+      "target": "synthesize_qa"
     },
     {
       "condition": null,
@@ -11312,6 +11344,16 @@ Revise an existing mode package and validate the revision before separate QA and
         "qa_director__system_prompt"
       ],
       "notes": "attack the package against its acceptance criteria",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "qa_director_rerun",
+      "kind": "agent",
+      "knobs": [
+        "qa_director_rerun__system_prompt"
+      ],
+      "notes": "re-run the built mode to produce missing qa-runs.json evidence",
       "role": "ceo"
     },
     {
@@ -11619,6 +11661,18 @@ Revise an existing mode package and validate the revision before separate QA and
       "value": "",
       "values": []
     },
+    "qa_director_rerun__system_prompt": {
+      "default": "",
+      "description": "system prompt for qa_director_rerun",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
     "refusal_attempts": {
       "default": 3,
       "description": "consecutive refused emissions before the run stops",
@@ -11796,7 +11850,7 @@ Revise an existing mode package and validate the revision before separate QA and
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package and validate the revision before separate QA and Overwatch. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory.",
-    "reviewed_schema": "a3b02241df88dc4d19e3aaf1a94ecc5d90f55d42eacdc403a903c410a757c1e5"
+    "reviewed_schema": "764ce9d1f667f52a56aa513d8385da6d1a04d398bb41dbdd928c1737fb40415a"
   }
 }
 ```

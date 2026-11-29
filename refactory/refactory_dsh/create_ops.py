@@ -2105,11 +2105,17 @@ def _check_empty_required_inputs(
         if not slug:
             continue
         value = samples.get(wanted)
+        matched_knob = False
         if not value:
             for knob, knob_val in values.items():
                 if slug in knob.lower() or knob.lower() in slug:
                     value = knob_val
+                    matched_knob = True
                     break
+        else:
+            matched_knob = True
+        if not matched_knob:
+            continue
         if not str(value or "").strip():
             raise ValueError(
                 f"required input knob {wanted!r} is empty; the brief must "
@@ -2223,10 +2229,22 @@ def smoke(ctx: Any) -> dict[str, Any]:
         ctx.write_json("smoke.json", payload)
         qualifier = " with a model" if agent_nodes else ""
         raise ValueError(f"the new mode did not finish a run{qualifier}: {error or 'it failed without saying why'}")
-    _check_artifacts(workdir, samples)
+    try:
+        _check_artifacts(workdir, samples)
+    except ValueError:
+        payload["ok"] = False
+        payload["error"] = str(sys.exc_info()[1])
+        ctx.write_json("smoke.json", payload)
+        raise
     score = float(result.payload.get("score") or 0.0)
     ctx.write_json("smoke.json", payload)
-    _check_unscored_result(identifier, workdir, smoke_score=score)
+    try:
+        _check_unscored_result(identifier, workdir, smoke_score=score)
+    except ValueError:
+        payload["ok"] = False
+        payload["error"] = str(sys.exc_info()[1])
+        ctx.write_json("smoke.json", payload)
+        raise
     revised = _revision(ctx, revision, score, not_comparable=(
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
         "is not a score to refuse a revision on" if agent_nodes else ""),
@@ -3117,6 +3135,11 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
             body += "\n## Verification\n\nVerification: missing (branch failed or empty).\n"
     else:
         body += "\n## Verification\n\nVerification: not run.\n"
+    rerun_text = ctx.read_text("reviews/qa-rerun.md").strip() if ctx.exists("reviews/qa-rerun.md") else ""
+    if rerun_text:
+        rerun_findings = blocking_findings(rerun_text)
+        blocking += len(rerun_findings)
+        body += (f"\n## reviews/qa-rerun.md (QA director re-run)\n\n{rerun_text}\n")
     manifest = {"version": 1, "digests": {review["path"]: review["sha256"] for review in snapshot["reviews"]},
                 "missing": missing}
     body += "\n<!-- refactory-qa-snapshot " + json.dumps(manifest, sort_keys=True) + " -->\n"
@@ -3194,6 +3217,9 @@ def gate_qa(ctx: Any) -> str:
         # Collect raw findings per review, then apply scope filter.
         raw_findings = [finding for review in snapshot["reviews"]
                         for finding in review["findings"]]
+        rerun_text = ctx.read_text("reviews/qa-rerun.md").strip() if ctx.exists("reviews/qa-rerun.md") else ""
+        rerun_findings = list(blocking_findings(rerun_text)) if rerun_text else []
+        raw_findings.extend(rerun_findings)
         filtered, scope_notes = scope_filter_findings(raw_findings, ctx.workdir)
         # Rebuild with review-path prefixes for the still-blocking findings.
         blocking_indexed: list[str] = []
@@ -3204,6 +3230,10 @@ def gate_qa(ctx: Any) -> str:
                     blocking_indexed.append(f"{review['path']}: {finding}")
                     filtered.remove(finding)  # consume first match
                 idx += 1
+        for finding in rerun_findings:
+            if finding in filtered:
+                blocking_indexed.append(f"reviews/qa-rerun.md: {finding}")
+                filtered.remove(finding)
         # Only a core defect sends the build back; non-core findings ride along with it.
         core, non_core = split_core(blocking_indexed)
         reason = "reloop: " + "\n".join(core) if core else ""
@@ -3264,6 +3294,11 @@ def gate_qa(ctx: Any) -> str:
         ctx.set_fact("qa_gate", reason)
         _write_finding_sources_full(ctx, snapshot, verifier_filtered)
         if reason.startswith("reask_qa:"):
+            prior = int(ctx.facts.get("qa_reasks", 0))
+            if prior >= 1:
+                from refactory_dsh.nn.executor import HaltStop
+                raise HaltStop("gate_qa", f"QA could not produce run evidence: {reason.removeprefix('reask_qa: ')}")
+            ctx.set_fact("qa_reasks", str(prior + 1))
             qa_runs = ctx.workdir / "reviews" / "qa-runs.json"
             if qa_runs.is_file():
                 qa_runs.unlink()

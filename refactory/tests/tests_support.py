@@ -926,6 +926,9 @@ class FakeModel:
                  "input_copy": "/tmp/copy2", "exit_code": 0,
                  "output_excerpt": "ok"},
             ]))
+            if "reviews/qa-rerun.md" in prompt:
+                (root / "reviews" / "qa-rerun.md").write_text(
+                    "# QA re-run review\n\nAll re-runs passed.\n")
         return answer
 
 

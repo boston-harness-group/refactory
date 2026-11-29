@@ -597,11 +597,13 @@ class CreateMode(Mode):
                 '`[{"kind":"fresh"|"literal", "command":"<cmd>", '
                 '"input_copy":"<path>", "exit_code":<int>, '
                 '"output_excerpt":"<first 500 chars>"}]`. '
-                "Both `fresh` and `literal` kinds must appear."
+                "Both `fresh` and `literal` kinds must appear.\n\n"
+                "Write your full review to `reviews/qa-rerun.md`. Report any "
+                "defect you find as a BLOCKING finding on its own line."
                 + " " + SEVERITY_RULE + " " + MARKER_RULE
             ),
             reads=("brief.json", "strategy.json", "reviews/qa.md"),
-            writes=("reviews/qa-runs.json",),
+            writes=("reviews/qa-runs.json", "reviews/qa-rerun.md"),
             produces=("qa_review",),
             notes="re-run the built mode to produce missing qa-runs.json evidence",
         ))
@@ -621,7 +623,7 @@ class CreateMode(Mode):
                    "reviews/code-review.md", "reviews/qa.md"),
             writes=("reviews/qa-gate.txt", "reviews/finding-sources.json",
                     "reviews/follow-ups.json", "reviews/follow-ups.md"),
-            produces=("qa_gate",),
+            produces=("qa_gate", "qa_reasks"),
             max_iterations=4,
             notes="proceed when every review ran and none found a core defect; "
                   "non-core findings become follow-ups",

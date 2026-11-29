@@ -271,6 +271,29 @@
       "post_checks": [],
       "_type": "AgentNode"
     },
+    "qa_director_rerun": {
+      "id": "qa_director_rerun",
+      "reads": [
+        "authoring-evidence.json",
+        "brief.json",
+        "reviews/qa.md",
+        "strategy.json"
+      ],
+      "writes": [
+        "reviews/qa-rerun.md",
+        "reviews/qa-runs.json"
+      ],
+      "blocking": true,
+      "resource_role": "final_validation",
+      "role": "ceo",
+      "model": "",
+      "prompt_template": "Brief: {{brief}}\n\n## The strategy\nRead the file `strategy.json` in the run directory.\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. Reviews must mark observed noncompliance as BLOCKING even when the limitation is documented.\n\nYou are the QA director, re-running because the previous round did not produce valid run evidence. The gate said:\n{{qa_gate}}\n\nRun the built mode as required:\n\nRun the built mode through its public interface at least twice beyond smoke, each on a COPY of the inputs (never the person's originals):\n(a) a fresh input you construct that differs from the sample \u2014 a second report, a variant repo, a different data file \u2014 exercising the same entry point smoke uses (`sandbox.smoke` or the package run path);\n(b) the brief's literal input form \u2014 for example a plain folder when the brief gives a folder, not a git repo.\nRecord each command and its full output. Check the result against the brief's asks. Checksum (`sha256`) the person's real inputs before and after every run; any change is BLOCKING.\n\nUse the smallest input that exercises the mode.\n\nCoding-tool checks (run each that applies):\n- If the mode has its own check or gate, show that the check FAILS on a deliberately wrong answer; a check that passes on wrong output is BLOCKING.\n- Show that a crash or exception in model-written code is never reported as success; catch a deliberate raise and confirm exit != 0.\n- Show that model-written code never receives the person's real path; it must receive a copy. Any real path in a model-written command is BLOCKING.\n\nWrite `reviews/qa-runs.json` with one entry per run: `[{\"kind\":\"fresh\"|\"literal\", \"command\":\"<cmd>\", \"input_copy\":\"<path>\", \"exit_code\":<int>, \"output_excerpt\":\"<first 500 chars>\"}]`. Both `fresh` and `literal` kinds must appear.\n\nWrite your full review to `reviews/qa-rerun.md`. Report any defect you find as a BLOCKING finding on its own line. End the first line of each BLOCKING finding with `[core]` when it breaks an ask in the brief, an acceptance criterion, a correction or constraint the person gave, or existing behaviour (a regression: name the test or file:line that shows it), and with `[non-core]` otherwise: extra tests, docs, edge cases beyond the asks, refactors and style. A finding with no tag counts as core. Non-core findings do not hold the change back; its pull request lists them as follow-ups. Write the blocking marker only at the start of a finding line, in its plain form: BLOCKING: <path>: <description>. Never wrap it in backticks, a code span, or quotation marks while explaining a check or describing the parser. When discussing the marker itself, call it \"the blocking marker\". Write every real finding as a plain line outside any fenced code block, because fenced blocks are not read as findings. When you show the format as an example rather than report a finding, put the example inside a fenced code block.",
+      "tools": [],
+      "timeout": null,
+      "max_iterations": 1,
+      "post_checks": [],
+      "_type": "AgentNode"
+    },
     "record_findings": {
       "id": "record_findings",
       "reads": [
@@ -509,7 +532,7 @@
     },
     {
       "source": "gate_qa",
-      "target": "qa_director",
+      "target": "qa_director_rerun",
       "condition": "reask_qa"
     },
     {
@@ -550,6 +573,11 @@
     {
       "source": "prepare",
       "target": "survey",
+      "condition": null
+    },
+    {
+      "source": "qa_director_rerun",
+      "target": "synthesize_qa",
       "condition": null
     },
     {
@@ -647,6 +675,7 @@
     "health_checker__system_prompt": "",
     "overwatch__system_prompt": "",
     "qa_director__system_prompt": "",
+    "qa_director_rerun__system_prompt": "",
     "research_director__system_prompt": "",
     "strategy_director__system_prompt": "",
     "synthesize_strategy__system_prompt": ""
@@ -936,6 +965,17 @@
       "values": [],
       "frozen": false,
       "description": "system prompt for qa_director",
+      "required": false
+    },
+    "qa_director_rerun__system_prompt": {
+      "default": "",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "system prompt for qa_director_rerun",
       "required": false
     },
     "research_director__system_prompt": {
