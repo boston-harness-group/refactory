@@ -175,9 +175,8 @@ def test_wilson_interval_known_case():
     from refactory_dsh.test_statistics import wilson_interval
 
     lo, hi = wilson_interval(7, 10)
-    assert 0.35 < lo < 0.50
-    assert 0.85 < hi < 0.95
-    assert lo < 0.7 < hi
+    # The 95% Wilson score interval for 7/10 (z = 1.96): (0.3968, 0.8922).
+    assert abs(lo - 0.3968) < 1e-3 and abs(hi - 0.8922) < 1e-3, (lo, hi)
 
 
 def test_wilson_interval_all_success():
