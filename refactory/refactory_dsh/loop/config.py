@@ -215,7 +215,7 @@ def _item_sources(state: Mapping[str, Any]) -> dict[str, tuple[Any, ...]]:
 #: (``default_selection``); ``checkpoint`` applies every change whose graph is not broken
 #: and keeps the best on validation as the winner; ``single`` is SkillOpt's line;
 #: ``pool`` keeps the best candidates on validation as parents.
-SELECTIONS = ("", "single", "pool", "checkpoint")
+SELECTIONS = ("", "single", "pool", "checkpoint", "paired")
 
 #: Why a change is not applied under ``checkpoint`` (``Loop._apply_round``), short for a
 #: request's gate column: its train run failed, or a sibling scored higher on train.
@@ -462,6 +462,12 @@ class LoopConfig:
     #:   and parent picker choosing among them by val. The incumbent still changes only
     #:   on a strictly higher val score (a tie goes to the higher train score, then the
     #:   earlier candidate), and it is the winner.
+    #: - ``paired``: re-scores the incumbent each round and accepts a candidate only
+    #:   when a one-sided Wilcoxon signed-rank test on per-item val means beats the
+    #:   incumbent at ``paired_alpha`` (default 0.10). The incumbent's estimate
+    #:   regresses toward its true value. Among several passing candidates, the one
+    #:   with the best paired margin is kept. Parents are the pool, as under ``pool``.
+    #:   Optional racing (``paired_racing``) re-runs disagreeing items. Opt-in only.
     #:
     #: Empty (the default) picks ``default_selection``: ``checkpoint`` for the default
     #: loop with a single-parent optimizer, ``pool`` for every other strategy and for the
@@ -526,6 +532,19 @@ class LoopConfig:
     #: object with no default) the Tasks' ``integrity_policy``, else veto
     #: (`optim.integrity.resolve_policy`).
     integrity_judge: str | dict[str, Any] = "off"
+    #: With ``selection`` ``paired``: the false-keep rate threshold for the
+    #: one-sided Wilcoxon signed-rank test on per-item val means. Lower values
+    #: are more conservative (fewer false keeps, but slower to accept real
+    #: improvements). Calibrated on SB-V2: 0.10 gives ~3% false-keep rate
+    #: for a 1-vs-1 comparison. Default 0.10.
+    paired_alpha: float = 0.10
+    #: With ``selection`` ``paired``: re-run items where candidate and incumbent
+    #: disagree, up to ``paired_racing_budget`` fraction of the item count.
+    #: Default off.
+    paired_racing: bool = False
+    #: With ``selection`` ``paired`` and ``paired_racing`` on: the fraction of
+    #: the val item count available for racing re-runs per round. Default 0.25.
+    paired_racing_budget: float = 0.25
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)

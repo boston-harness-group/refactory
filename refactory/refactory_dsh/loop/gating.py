@@ -146,10 +146,51 @@ class _ValGatedSelector(_ValSelector):
                        and c not in pool and c.id not in loop.rejected]
 
 
+def _paired_selector() -> _Selector:
+    """Lazy-build the paired selector so ``loop.paired`` is not imported at
+    module load (it imports from here)."""
+    from refactory_dsh.loop.paired import PairedSelector as _PS
+
+    class _PairedSelectorAdapter(_Selector):
+        """Adapt ``PairedSelector`` to the ``_Selector`` interface.
+
+        ``PairedSelector`` is stateful (it carries ``PairedEvidence``), so
+        a fresh instance is created for each loop.  The adapter holds the
+        loop's current instance and delegates to it.
+        """
+
+        def _get(self, loop: Any) -> _PS:
+            if not hasattr(loop, "_paired_selector_instance"):
+                alpha = float(getattr(loop.config, "paired_alpha", 0.10) or 0.10)
+                racing = bool(getattr(loop.config, "paired_racing", False))
+                racing_budget = float(getattr(loop.config, "paired_racing_budget", 0.25) or 0.25)
+                loop._paired_selector_instance = _PS(
+                    alpha=alpha, racing=racing, racing_budget=racing_budget)
+            return loop._paired_selector_instance
+
+        def prefetch(self, loop: Any, run: Run, gate: ValidationGate,
+                     pending: Sequence[Candidate]) -> None:
+            self._get(loop).prefetch(loop, run, gate, pending)
+
+        def start(self, loop: Any, run: Run, gate: ValidationGate,
+                  seed: Candidate) -> None:
+            self._get(loop).start(loop, run, gate, seed)
+
+        def round(self, loop: Any, run: Run, gate: ValidationGate,
+                  pending: Sequence[Candidate]) -> tuple[list[Candidate], list[Candidate]]:
+            return self._get(loop).round(loop, run, gate, pending)
+
+        def parents(self, loop: Any, gate: ValidationGate) -> list[Candidate]:
+            return self._get(loop).parents(loop, gate)
+
+    return _PairedSelectorAdapter()
+
+
 _SELECTORS: dict[str, _Selector] = {
     "checkpoint": _LatestSelector(),
     "single": _ValSelector(),
     "pool": _ValGatedSelector(),
+    "paired": _paired_selector(),
 }
 
 
@@ -566,17 +607,17 @@ class _GatingMixin:
 
     def selection_mode(self) -> str:
         """How the validation average selects in this run (``LoopConfig.selection``):
-        ``checkpoint``, ``single`` or ``pool`` under the default loop's ``val_gate``; empty
-        without it (train scores select) or with a custom strategy (which keeps its own gate).
-        An explicit setting wins; then the one the run's gate state recorded (so a
-        reader that rebuilds a finished run as a plain ``Loop`` reads the run's own
-        rule); then ``default_selection``."""
+        ``checkpoint``, ``single``, ``pool`` or ``paired`` under the default loop's
+        ``val_gate``; empty without it (train scores select) or with a custom strategy
+        (which keeps its own gate). An explicit setting wins; then the one the run's
+        gate state recorded (so a reader that rebuilds a finished run as a plain
+        ``Loop`` reads the run's own rule); then ``default_selection``."""
         if not self.config.val_gate or self._custom_strategy is not None:
             return ""
         if self.config.selection:
             return self.config.selection
         stored = (self._strategy_state.get("val_gate") or {}).get("selection")
-        if stored in ("single", "pool", "checkpoint"):
+        if stored in ("single", "pool", "checkpoint", "paired"):
             return str(stored)
         return self._default_selection
 

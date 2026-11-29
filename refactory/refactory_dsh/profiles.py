@@ -457,6 +457,7 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
         "max_concurrent_evaluations", "max_items_in_flight",
         "early_stop_patience", "early_stop_at_full_val", "train_minibatch",
         "selection", "pool_size",
+        "paired_alpha", "paired_racing", "paired_racing_budget",
         # What the proposer is shown, not how anything is scored (optim.feedback,
         # optim.analysts).
         "run_ledger", "lessons", "step_review", "structure_guidance",
@@ -551,9 +552,18 @@ SETTING_HELP = {
                  "whose graph is not broken, scores each applied one on val once and picks "
                  "the best of them; pool keeps the --pool-size best candidates on validation "
                  "as parents, the incumbent (the winner) changing only on a strictly higher "
-                 "val score; single is SkillOpt's line, the incumbent the only parent "
-                 "(default: checkpoint for the default loop with a single-parent optimizer, "
-                 "pool otherwise)",
+                 "val score; single is SkillOpt's line, the incumbent the only parent; "
+                 "paired re-scores the incumbent each round and accepts a candidate only "
+                 "when a one-sided Wilcoxon signed-rank test on per-item val means beats "
+                 "the incumbent at --paired-alpha (default: checkpoint for the default loop "
+                 "with a single-parent optimizer, pool otherwise)",
+    "paired_alpha": "with --selection paired: the false-keep rate threshold for the "
+                    "paired test (default: 0.10)",
+    "paired_racing": "with --selection paired: re-run items where candidate and incumbent "
+                     "disagree, up to --paired-racing-budget fraction of the item count "
+                     "(default: off)",
+    "paired_racing_budget": "with --selection paired and --paired-racing: fraction of val "
+                            "items available for racing re-runs per round (default: 0.25)",
     "pool_size": "with --selection pool: how many candidates the pool keeps by val score, "
                  "ties at the edge kept (default: 8)",
     "run_ledger": "1 (default) shows the model proposer every candidate of the run with "
