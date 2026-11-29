@@ -347,8 +347,10 @@ class GepaLoop(OuterLoop):
         """``engine.py:731-882``."""
         while True:
             self._commit(run)
-            if run.check_control() == "stop":
-                run.stop("control_stop")
+            ctrl = run.check_control()
+            if ctrl in ("stop", "abort"):
+                from refactory_dsh.control import PERSON_ABORT, PERSON_STOP
+                run.stop(PERSON_ABORT if ctrl == "abort" else PERSON_STOP)
                 return
             if self._budget(run) <= 0:
                 raise _OutOfBudget
@@ -687,7 +689,12 @@ class GepaLoop(OuterLoop):
             return f"the search did not finish: {self._run_error}"
         if not self.best_id:
             return "the search holds no result"
+        from refactory_dsh.control import PERSON_ABORT, PERSON_STOP
         stopped = str(run.stopped or "")
+        if stopped == PERSON_ABORT:
+            return "a person asked to stop without test evaluation"
+        if stopped == PERSON_STOP:
+            return ""
         if stopped != "budget_exhausted" and not stopped.endswith(RESERVE_RETAINED):
             return f"the search did not finish: it ended on {stopped!r}"
         return ""

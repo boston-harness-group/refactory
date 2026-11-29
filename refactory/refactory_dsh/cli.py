@@ -1154,6 +1154,10 @@ def _cmd_final_eval(args: argparse.Namespace) -> int:
     run = Run(_loop=loop)
 
     if config.val_gate:
+        from refactory_dsh.control import PERSON_STOP
+        loop.bound = PERSON_STOP  # noqa: SLF001
+        state = loop._strategy_state  # noqa: SLF001
+        state.pop("final_evaluation", None)
         loop._finish_gated_search(run)  # noqa: SLF001
     else:
         print("refactory: this run has no val_gate; no final evaluation to run",

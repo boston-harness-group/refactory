@@ -243,8 +243,8 @@ def test_mcnemar_exact_known_case():
     assert p < 0.025
 
 
-def test_score_summary_single_pass():
-    """score_summary with one pass uses Wilson interval."""
+def test_score_summary_single_pass_binary():
+    """score_summary with one binary pass uses Wilson interval."""
     from refactory_dsh.test_statistics import score_summary
 
     items = [[1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0]]
@@ -254,6 +254,18 @@ def test_score_summary_single_pass():
     assert result["ci_high"] > 0.7
     assert 0.0 <= result["ci_low"]
     assert result["ci_high"] <= 1.0
+
+
+def test_score_summary_single_pass_graded():
+    """score_summary with one graded pass uses bootstrap, and the CI brackets the mean."""
+    from refactory_dsh.test_statistics import score_summary
+
+    items = [[0.3, 0.7, 0.5, 0.9, 0.1, 0.8, 0.4, 0.6, 0.2, 0.95]]
+    result = score_summary(items)
+    mean = result["mean"]
+    assert math.isclose(mean, sum(items[0]) / len(items[0]), abs_tol=1e-10)
+    assert result["ci_low"] <= mean, "CI must bracket the mean from below"
+    assert result["ci_high"] >= mean, "CI must bracket the mean from above"
 
 
 def test_score_summary_multiple_passes():
@@ -349,9 +361,7 @@ def test_final_eval_force_bypasses_check(tmp_path):
 
 
 def test_final_eval_scores_stopped_run(tmp_path, monkeypatch):
-    """Score a stopped scripted run from its journal via final-eval."""
-    import subprocess as _subprocess
-
+    """A person-stop run has test scores with statistics in its report."""
     original_apply = Loop._apply_control
 
     def stop_at_epoch_1(self):
@@ -368,8 +378,7 @@ def test_final_eval_scores_stopped_run(tmp_path, monkeypatch):
         loop.run()
 
     run_dir = loop.root
-    report_path = run_dir / "report.json"
-    report_data = json.loads(report_path.read_text())
+    report_data = json.loads((run_dir / "report.json").read_text())
     sr = report_data.get("strategy_report") or {}
     assert sr.get("test_eval") == "done", "the person-stop run should have scored"
     assert sr.get("baseline_test") is not None
@@ -379,9 +388,176 @@ def test_final_eval_scores_stopped_run(tmp_path, monkeypatch):
     stats = sr.get("test_statistics") or {}
     for phase in ("baseline_test", "best_test", "final_test"):
         entry = stats.get(phase)
-        if entry is None:
-            continue
+        assert entry is not None, f"{phase} statistics missing"
         assert "mean" in entry, f"{phase} missing mean"
         assert "ci_low" in entry, f"{phase} missing ci_low"
         assert "ci_high" in entry, f"{phase} missing ci_high"
         assert entry["ci_low"] <= entry["mean"] <= entry["ci_high"]
+
+
+def test_final_eval_command_scores_aborted_run(tmp_path, monkeypatch):
+    """Abort a scripted run (no test scored), then final-eval it end-to-end."""
+    import subprocess as _subprocess
+    from refactory_dsh.cli import _cmd_final_eval
+    import argparse
+
+    original_apply = Loop._apply_control
+
+    def abort_at_epoch_1(self):
+        if self.epoch >= 1:
+            return "abort"
+        return original_apply(self)
+
+    monkeypatch.setattr(Loop, "_apply_control", abort_at_epoch_1)
+
+    overrides = _with_test_part(tmp_path)
+    cfg = _config(tmp_path, **overrides)
+    with _patch_mode(SkillProbe):
+        loop = Loop(MODE_ID, cfg, project=Path("."))
+        loop.run()
+
+    run_dir = loop.root
+    report_before = json.loads((run_dir / "report.json").read_text())
+    sr_before = report_before.get("strategy_report") or {}
+    assert sr_before.get("test_eval") == "skipped", "abort should have skipped test"
+
+    journal_before = (run_dir / "journal.jsonl").read_text()
+    epoch_events_before = journal_before.count('"epoch"')
+
+    head = _subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        capture_output=True, text=True, timeout=10,
+    ).stdout.strip()
+    report_before["run_record"] = {"git": {"commit": head}}
+    (run_dir / "report.json").write_text(json.dumps(report_before, default=str))
+
+    monkeypatch.undo()
+
+    args = argparse.Namespace(run_dir=str(run_dir), test_passes=0, force=False)
+    with _patch_mode(SkillProbe):
+        result = _cmd_final_eval(args)
+    assert result == 0, "final-eval should succeed"
+
+    report_after = json.loads((run_dir / "report.json").read_text())
+    sr_after = report_after.get("strategy_report") or {}
+    assert sr_after.get("test_eval") == "done"
+    assert sr_after.get("baseline_test") is not None
+    assert sr_after.get("best_test") is not None
+    assert sr_after.get("final_test") is not None
+
+    stats = sr_after.get("test_statistics") or {}
+    for phase in ("baseline_test", "best_test", "final_test"):
+        entry = stats.get(phase)
+        assert entry is not None, f"{phase} statistics missing after final-eval"
+        assert entry["ci_low"] <= entry["mean"] <= entry["ci_high"]
+
+    journal_after = (run_dir / "journal.jsonl").read_text()
+    epoch_events_after = journal_after.count('"epoch"')
+    assert epoch_events_after == epoch_events_before, \
+        "final-eval should not add new search epochs"
+
+
+# ── SkillOpt stop/abort ───────────────────────────────────────────────────
+
+def _run_skillopt(tmp_path, monkeypatch, *, action):
+    """Run a SkillOpt loop, injecting a stop or abort after the first control poll."""
+    from test_skillopt import FakeClient as SkillOptClient
+    from refactory_dsh import strategies
+
+    original_apply = Loop._apply_control
+    calls = []
+
+    def control_after_first(self):
+        calls.append(1)
+        if len(calls) > 1:
+            return action
+        return original_apply(self)
+
+    monkeypatch.setattr(Loop, "_apply_control", control_after_first)
+
+    parts_path = _write_parts(tmp_path / "so", test=True)
+    cfg = LoopConfig(
+        epochs=10, batch_size=1, optimizer="random", seed=42,
+        runs_root=tmp_path / "run", allowed_ops=("set_knob",),
+        strategy="skillopt", parts_manifest=str(parts_path),
+        max_evaluations=200, control_poll_s=0.01,
+    )
+    with _patch_mode(SkillProbe):
+        loop = strategies.create(
+            "skillopt", MODE_ID, cfg,
+            strategy_options={}, project=Path("."), model=SkillOptClient(),
+        )
+        report = loop.run()
+    return report
+
+
+def test_skillopt_stop_runs_final_evaluation(tmp_path, monkeypatch):
+    report = _run_skillopt(tmp_path, monkeypatch, action="stop")
+    sr = report.get("strategy_report") or {}
+    assert sr.get("test_eval") == "done", \
+        "SkillOpt: a person's stop should run the final evaluation"
+
+
+def test_skillopt_abort_skips_final_evaluation(tmp_path, monkeypatch):
+    report = _run_skillopt(tmp_path, monkeypatch, action="abort")
+    sr = report.get("strategy_report") or {}
+    assert sr.get("test_eval") == "skipped", \
+        "SkillOpt: a person's abort should skip the final evaluation"
+    assert "without test evaluation" in (sr.get("test_eval_reason") or "")
+
+
+# ── GEPA stop/abort ───────────────────────────────────────────────────────
+
+def _run_gepa(tmp_path, monkeypatch, *, action):
+    """Run a GEPA loop, injecting a stop or abort after the first control poll."""
+    import gepa_ops
+    from test_gepa import FakeClient as GepaClient, OneKnob, follow_feedback
+    from test_gepa import _patch_mode as gepa_patch_mode
+    from refactory_dsh import strategies
+
+    original_apply = Loop._apply_control
+    calls = []
+
+    def control_after_first(self):
+        calls.append(1)
+        if len(calls) > 1:
+            return action
+        return original_apply(self)
+
+    monkeypatch.setattr(Loop, "_apply_control", control_after_first)
+
+    parts_path = tmp_path / "gepa_parts.json"
+    parts_path.write_text(json.dumps({
+        "train": gepa_ops.TRAIN_IDS,
+        "val": gepa_ops.VAL_IDS,
+        "test": gepa_ops.TEST_IDS,
+    }))
+    cfg = LoopConfig(
+        epochs=100, batch_size=1, optimizer="random", seed=1,
+        runs_root=tmp_path / "run", allowed_ops=("set_knob",),
+        strategy="gepa", parts_manifest=str(parts_path),
+        max_evaluations=100000, max_rollouts=80, control_poll_s=0.01,
+    )
+    client = GepaClient(follow_feedback)
+    with gepa_patch_mode(OneKnob):
+        loop = strategies.create(
+            "gepa", "gepa_probe/planted", cfg,
+            strategy_options={}, project=Path("."), model=client,
+        )
+        report = loop.run()
+    return report
+
+
+def test_gepa_stop_runs_final_evaluation(tmp_path, monkeypatch):
+    report = _run_gepa(tmp_path, monkeypatch, action="stop")
+    sr = report.get("strategy_report") or {}
+    assert sr.get("test_eval") == "done", \
+        "GEPA: a person's stop should run the final evaluation"
+
+
+def test_gepa_abort_skips_final_evaluation(tmp_path, monkeypatch):
+    report = _run_gepa(tmp_path, monkeypatch, action="abort")
+    sr = report.get("strategy_report") or {}
+    assert sr.get("test_eval") == "skipped", \
+        "GEPA: a person's abort should skip the final evaluation"
+    assert "without test evaluation" in (sr.get("test_eval_reason") or "")

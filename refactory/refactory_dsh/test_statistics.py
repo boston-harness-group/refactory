@@ -159,8 +159,12 @@ def score_summary(
     overall_mean = sum(item_means) / n_items
 
     if n_passes == 1:
-        successes = sum(1 for s in item_means if s >= 0.5)
-        ci_low, ci_high = wilson_interval(successes, n_items)
+        binary = all(s in (0.0, 1.0) for s in item_means)
+        if binary:
+            successes = sum(1 for s in item_means if s >= 0.5)
+            ci_low, ci_high = wilson_interval(successes, n_items)
+        else:
+            _, ci_low, ci_high = bootstrap_mean_ci(item_means)
     else:
         _, ci_low, ci_high = bootstrap_mean_ci(item_means)
 

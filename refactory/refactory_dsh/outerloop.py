@@ -766,11 +766,12 @@ class Run:
         self.stopped = reason or "stopped"
 
     def check_control(self) -> str | None:
-        """Check for pause and stop requests from a person.
+        """Check for pause, stop and abort requests from a person.
 
         Call at iteration boundaries — the top of a strategy's while-loop —
         not from inside evaluation callbacks. Returns ``'stop'`` when a person
-        asked the run to stop, or ``None`` otherwise. A pause blocks here
+        asked the run to stop, ``'abort'`` when they asked to stop without the
+        final test evaluation, or ``None`` otherwise. A pause blocks here
         until released; the caller does not see it.
 
         One-shot population acts (keep, reject, adopt) are honoured and
