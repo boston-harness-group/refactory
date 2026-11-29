@@ -60,6 +60,15 @@ import hashlib
 import subprocess
 
 
+def _refactory_version() -> str:
+    """The installed refactory distribution's version, or "unknown"."""
+    from importlib import metadata
+    try:
+        return metadata.version("refactory-dsh")
+    except metadata.PackageNotFoundError:
+        return "unknown"
+
+
 def _git_identity(project: Path) -> dict[str, Any]:
     """The checkout's HEAD commit and dirty flag, best-effort."""
     info: dict[str, Any] = {"commit": None, "dirty": None}
@@ -613,7 +622,8 @@ class _ReportMixin:
             pass
         return {
             "git": _git_identity(self.project),
-            "refactory_version": profile.get("schema_version", "unknown"),
+            "refactory_version": _refactory_version(),
+            "profile_schema_version": profile.get("schema_version"),
             "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
             "model": route.get("model"),
             "provider": route.get("provider"),
@@ -622,14 +632,16 @@ class _ReportMixin:
             "role_routes": self.config.role_routes or None,
             "optimizer": self.search_name(),
             "evaluator": self.config.evaluator,
+            "worker_backend": self.config.worker_backend,
             "seed": self.config.seed,
             "strategy": self.config.strategy,
             "dataset": {
                 "mode": self.mode_id,
                 "package": getattr(self.package, "name", None),
-                "package_version": (sources.get(self.config.strategy) or sources.get(self.config.optimizer) or {}).get("version")
-                                   if isinstance(sources, dict) else None,
+                "package_version": getattr(self.package, "version", None),
             },
+            "method_packages": {role: (src or {}).get("version") for role, src in sources.items()}
+                               if isinstance(sources, dict) and sources else None,
             "parts_manifest_hash": _parts_manifest_hash(self._parts_manifest),
             "start_time": self._start_time,
             "end_time": end_time,

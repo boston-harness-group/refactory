@@ -70,7 +70,7 @@ Without val items, the run selects on train scores and says so.
 ## Speed settings
 
 Three settings control how fast items are evaluated (`loop/config.py:356-363`,
-`loop/__init__.py:672`):
+`loop/__init__.py:674`):
 
 - **`max_items_in_flight`** (profile setting, default: the mode's
   `data_parallelism`): the run-wide ceiling on items evaluated at once. This is a
@@ -102,7 +102,7 @@ The run writes `report.json` and `report.md` at the end. Key sections:
   (`n=1`) only the mean is shown.
 
 - **"Within noise" labels.** When comparing a candidate with its parent, the
-  difference is labelled `"within noise"` when it falls within one SE of the
+  difference is labelled `"within noise"` when it falls within two SE of the
   difference (`loop/evidence.py:199`), `"within noise (estimated)"` when the SE is
   estimated from a single evaluation, or left unlabelled when it exceeds the noise
   band. These labels are informational and do not change any selection decision.
@@ -129,7 +129,10 @@ needed to rerun it or cite it:
 | field | what it records |
 |---|---|
 | `git.commit`, `git.dirty` | the checkout's HEAD and whether it had uncommitted changes |
-| `refactory_version` | the resolved profile's schema version |
+| `refactory_version` | the installed refactory (refactory-dsh) version |
+| `profile_schema_version` | the resolved profile's schema version |
+| `worker_backend` | the agent workers' backend (`dsh` or `claude_code`) |
+| `method_packages` | the versions of packages that contributed the strategy, optimizer or picker |
 | `python_version` | e.g. `3.11.9` |
 | `model`, `provider`, `effort` | the optimizer and agent nodes' model routing |
 | `node_routes`, `role_routes` | per-node and per-role routing overrides |
