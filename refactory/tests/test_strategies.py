@@ -489,12 +489,14 @@ def _val_loop(name: str, root: Path, **overrides: object) -> Loop:
 
 
 def test_reflective_edit_kind_sees_val_scores_not_stale_evidence(tmp_path, monkeypatch):
-    """The edit_kind decision in ``_pre_propose`` must read val scores that include
-    the current epoch's gated candidates.
+    """Every mutate branch of a reflective val_gate run must carry an
+    ``edit_kind`` in its strategy log line. The edit_kind is populated by
+    ``edit_kind_decision`` reading the gate's val-score cache: an empty cache
+    produces an empty dict, so the log line has no ``edit_kind=``.
 
-    Mutation (reverting the ``_pre_propose`` hook so the decision runs before
-    ``_gate_population``): ``_edit_kind`` returns ``{}`` because the gate cache
-    has no entries yet, so ``strategy_decision`` has no ``edit_kind`` key.
+    Mutation (moving the decision before ``_gate_population``, keeping the
+    hook name): the gate cache is empty on the first epoch, so the first
+    mutate decision has no ``edit_kind`` and the log line omits it.
     """
     from test_skillopt import SkillProbe, _patch_mode
     from refactory_dsh.outerloop import ValidationGate
@@ -503,24 +505,17 @@ def test_reflective_edit_kind_sees_val_scores_not_stale_evidence(tmp_path, monke
         lambda run, cand: sum(v.get("value", 0) for v in cand.state.get("knobs", {}).values()
                               if isinstance(v.get("value"), (int, float))) / 100 + 0.5))
 
-    decisions: list[dict] = []
-    original_pre = strategies.Reflective._pre_propose
-
-    def recording_pre(self, run):  # type: ignore[no-untyped-def]
-        original_pre(self, run)
-        decisions.append(dict(self.strategy_decision))
-
-    monkeypatch.setattr(strategies.Reflective, "_pre_propose", recording_pre)
-
     with _patch_mode(SkillProbe):
         loop = _val_loop("reflective", tmp_path / "run")
         loop.run()
 
-    mutate_decisions = [d for d in decisions if d.get("branch") == "mutate"]
-    assert mutate_decisions, "setup: no mutate branch was taken"
-    assert all(d.get("edit_kind") for d in mutate_decisions), (
-        f"a mutate decision has no edit_kind — _edit_kind ran before _gate_population "
-        f"updated the val scores: {mutate_decisions}"
+    log = (loop.root / "strategy.log").read_text()
+    mutate_lines = [line for line in log.splitlines() if line.startswith("branch=mutate")]
+    assert mutate_lines, "setup: no mutate branch was taken"
+    missing = [line for line in mutate_lines if "edit_kind=" not in line]
+    assert not missing, (
+        f"a mutate decision has no edit_kind — the decision ran before "
+        f"_gate_population updated the val scores: {missing}"
     )
 
 
