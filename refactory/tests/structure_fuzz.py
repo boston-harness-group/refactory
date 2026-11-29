@@ -989,12 +989,13 @@ def _task(seed: Seed, ref: str) -> Any:
 
 
 def spine_eligible(state: dict[str, Any]) -> bool:
-    """The spine drain answers no user or agent gate and dispatches no step routes,
-    so those graphs are walker-only."""
+    """The spine drain answers no user or agent gate, so those graphs are walker-only.
+    Step routes (model, effort, cap) are fine: ``route_declaration`` never allows
+    ``worker_backend``, so a step's route stays on the run's own backend."""
     graph = _graph_of(state)
     if _verdicts(graph):
         return False
-    return not any(n.route for n in graph.nodes.values())
+    return True
 
 
 def _judged_labels(graph: Graph) -> dict[str, str]:
@@ -1533,7 +1534,14 @@ def _rendered_copy(state: dict[str, Any], node_id: str, limit: int = 100_000) ->
 
 
 def _downstream_ids(graph: Any, start: str) -> set[str]:
-    """``start`` and every step its edges lead to (no reloop back)."""
+    """``start`` and every step its edges lead to (no reloop back).
+
+    ``loop_edges`` raises ``GraphError`` on ungated cycles and ambiguous
+    multi-gate cycles.  Falling back to ``back = set()`` treats every edge
+    as forward, so the caller sees more downstream nodes than there really
+    are.  That is safe: callers only use the result to generate candidate
+    edits (takes_over targets, route targets), every one of which the
+    product's precheck validates independently."""
     from refactory_dsh.nn.graph import GraphError
     from refactory_dsh.nn.loops import loop_edges
 

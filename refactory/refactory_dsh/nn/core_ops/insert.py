@@ -11,7 +11,7 @@ from .build import _Steps, _add_chain, _chain, _copy_spec, _output_renames, _ren
 from .placement import _new_facts, _place_all
 from .loop import _forward_flow, _reach
 from .fallback import _at_rejoin, _fallback_parts
-from .visibility import _not_on_every_path_hint, _seen
+from .visibility import _seen
 
 
 def _where(edit: dict, graph: Graph) -> tuple[str, Node]:
