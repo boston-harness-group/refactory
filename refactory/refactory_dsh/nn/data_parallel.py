@@ -45,9 +45,6 @@ if TYPE_CHECKING:
     from .executor import Executor
     from .graph import Node
 
-_item_durations: dict[str, float] = {}
-
-
 @dataclass
 class _ItemResult:
     """Outcome of one data-node item."""
@@ -427,17 +424,19 @@ def run_data_concurrent(
                     _report(
                         time.monotonic() - _gate_start,
                         throttled=is_throttle_error(result.record),
+                        item_id=item_id,
                     )
 
     results: list[_ItemResult] = [_ItemResult(index=i) for i in range(len(items))]
     raised: BaseException | None = None
 
     def _submission_order() -> list[int]:
-        if not _item_durations:
+        _get_dur = getattr(item_gate, "get_item_duration", None)
+        if _get_dur is None:
             return list(range(len(items)))
         return sorted(
             range(len(items)),
-            key=lambda i: _item_durations.get(str(items[i].get("id", i)), 0.0),
+            key=lambda i: _get_dur(str(items[i].get("id", i))),
             reverse=True,
         )
 
@@ -466,9 +465,12 @@ def run_data_concurrent(
             leftover.rmdir()
         except OSError:
             break
-    for r in results:
-        if r.record is not None and "duration_s" in r.record:
-            _item_durations[str(items[r.index].get("id", r.index))] = r.record["duration_s"]
+    _record_dur = getattr(item_gate, "record_item_duration", None)
+    if _record_dur is not None:
+        for r in results:
+            if r.record is not None and "duration_s" in r.record:
+                _record_dur(str(items[r.index].get("id", r.index)),
+                            r.record["duration_s"])
 
     outcome = ConcurrentOutcome()
     merge_children_into_parent(executor, [r.child for r in results if r.child is not None])
