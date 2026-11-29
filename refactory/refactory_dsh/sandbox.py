@@ -1562,7 +1562,7 @@ def verify_sandboxed(
         "            if _is_new:\n"
         "                problems.append(msg)\n"
         "            else:\n"
-        "                import sys; print(f'WARNING (non-blocking): {msg}', file=sys.stderr)\n"
+        "                warnings.append(msg)\n"
         "print(json.dumps({'problems': problems, 'warnings': warnings}))\n"
     )
     return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)

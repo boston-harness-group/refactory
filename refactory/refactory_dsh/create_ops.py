@@ -1375,7 +1375,10 @@ def readme_problems(root: Path) -> list[str]:
     its outputs and its limits. Only presence and the four headings are checked
     here; judging the prose is C10's job.  Code blocks are stripped so a fenced
     example with a ``# comment`` is never mistaken for a heading.  The document
-    title (the first ``#`` heading) counts toward "what it does".
+    title (the first ``#`` heading) counts toward "what it does" only when body
+    text follows it.  Patterns match whole words so "Input files" does not count
+    as "file", and a heading with no body text under it does not satisfy a
+    section.
     """
     import re
 
@@ -1391,20 +1394,32 @@ def readme_problems(root: Path) -> list[str]:
         return [f"the README at {readme_path} could not be read: {exc}"]
     stripped = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
     stripped = re.sub(r"~~~.*?~~~", "", stripped, flags=re.DOTALL)
-    lowered = stripped.lower()
-    headings = re.findall(r"^#{1,4}\s+(.+)", lowered, re.MULTILINE)
-    title = headings[0].strip() if headings else ""
-    has_body_after_title = False
-    if title:
-        title_match = re.search(r"^#{1,4}\s+.+", stripped, re.MULTILINE)
-        if title_match:
-            rest = stripped[title_match.end():]
-            next_heading = re.search(r"^#{1,4}\s+", rest, re.MULTILINE)
-            between = rest[:next_heading.start()] if next_heading else rest
-            has_body_after_title = len(between.strip()) > 0
+
+    heading_re = re.compile(r"^(#{1,4})\s+(.+)", re.MULTILINE)
+    all_headings = list(heading_re.finditer(stripped))
+    title = all_headings[0].group(2).strip().lower() if all_headings else ""
+
+    def _body_after(match_idx: int) -> str:
+        m = all_headings[match_idx]
+        rest = stripped[m.end():]
+        nxt = heading_re.search(rest)
+        between = rest[:nxt.start()] if nxt else rest
+        return between.strip()
+
+    has_body_after_title = bool(title and all_headings and _body_after(0))
+
+    def _word_match(pat: str, heading_text: str) -> bool:
+        return bool(re.search(r"(?<!\w)" + re.escape(pat) + r"s?(?!\w)", heading_text))
+
     missing: list[str] = []
     for label, patterns in README_REQUIRED_SECTIONS:
-        matched = any(any(pat in h for pat in patterns) for h in headings)
+        matched = False
+        for idx, m in enumerate(all_headings):
+            h = m.group(2).strip().lower()
+            if any(_word_match(pat, h) for pat in patterns):
+                if _body_after(idx):
+                    matched = True
+                    break
         if not matched and label == "what it does" and title and has_body_after_title:
             matched = True
         if not matched:
@@ -2170,168 +2185,9 @@ def _smoke_timeout_record(result: Any, identifier: str, workdir: Path, *, model:
     }
 
 
-class InputChanged(ValueError):
-    """The smoke run modified the person's input folder (C18).
-
-    A typed finding, like :class:`empty_input.Finding`, so the smoke gate can
-    write ``smoke.json`` before propagating it.
-    """
-
-    def __init__(self, changes: list[str], *, receipt: dict[str, Any] | None = None):
-        self.changes = changes
-        self.receipt = receipt or {}
-        summary = "; ".join(changes[:5])
-        if len(changes) > 5:
-            summary += f" (and {len(changes) - 5} more)"
-        super().__init__(f"input folder was modified: {summary}")
+from refactory_dsh.input_guard import InputChanged  # re-export for backward compat
 
 
-def _hash_path(path: Path) -> dict[str, str]:
-    """SHA-256 of every file under *path* (or *path* itself), keyed by string path.
-
-    Follows symlinks so a symlinked input is hashed through to its target.
-    Hashes in 64 KiB chunks to bound memory on large files.
-    """
-    import hashlib
-
-    hashes: dict[str, str] = {}
-    path = Path(path)
-    if not path.exists():
-        return hashes
-    if path.is_file():
-        h = hashlib.sha256()
-        with open(path, "rb") as fh:
-            while chunk := fh.read(65536):
-                h.update(chunk)
-        hashes[str(path)] = h.hexdigest()
-        return hashes
-    for dirpath, _dirnames, filenames in os.walk(path, followlinks=True):
-        here = Path(dirpath)
-        for name in filenames:
-            full = here / name
-            try:
-                h = hashlib.sha256()
-                with open(full, "rb") as fh:
-                    while chunk := fh.read(65536):
-                        h.update(chunk)
-                hashes[str(full)] = h.hexdigest()
-            except OSError:
-                pass
-    return hashes
-
-
-def _resolve_declared_inputs(
-    declared: tuple[str, ...], project: Path,
-    samples: dict[str, str] | None = None,
-    described: dict[str, Any] | None = None,
-) -> list[Path]:
-    """Resolve declared input names to actual filesystem paths.
-
-    Uses :func:`empty_input._as_path` for the same resolution the empty-input
-    check applies.  The knob's sample value is preferred; when absent, the
-    describe payload's default is used — never the knob name itself.
-    """
-    from refactory_dsh.empty_input import _as_path
-
-    samples = samples or {}
-    values = dict((described or {}).get("values") or {})
-    paths: list[Path] = []
-    for name in dict.fromkeys(declared):
-        value = samples.get(name) or values.get(name) or ""
-        real = _as_path(value, project)
-        if real is not None:
-            paths.append(real.resolve())
-    return paths
-
-
-def _copy_inputs(
-    input_paths: list[Path], run_dir: Path,
-    samples: dict[str, str], declared: tuple[str, ...], project: Path,
-    described: dict[str, Any] | None = None,
-) -> dict[str, str]:
-    """Copy each declared input into *run_dir*/input-copies and return knob overrides.
-
-    The smoke then runs on the copies instead of the person's real files (C18).
-    Data-node sources listed in ``described`` are copied the same way.
-    """
-    import shutil
-    from refactory_dsh.empty_input import _as_path
-
-    copies_root = run_dir / "input-copies"
-    copies_root.mkdir(parents=True, exist_ok=True)
-    overrides: dict[str, str] = {}
-    values = dict((described or {}).get("values") or {})
-    seen: set[str] = set()
-
-    for name in dict.fromkeys(declared):
-        value = samples.get(name) or values.get(name) or ""
-        real = _as_path(value, project)
-        if real is None:
-            continue
-        real = real.resolve()
-        if str(real) in seen:
-            continue
-        seen.add(str(real))
-        dest = copies_root / f"knob-{name}"
-        if real.is_dir():
-            shutil.copytree(real, dest, symlinks=False, dirs_exist_ok=True)
-        else:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(real, dest / real.name)
-            dest = dest / real.name
-        overrides[name] = str(dest)
-
-    for node in (described or {}).get("data_nodes") or ():
-        source_path = node.get("source_path")
-        if not source_path or node.get("task_ref"):
-            continue
-        node_id = str(node["node"])
-        real = _as_path(source_path, project)
-        if real is None or str(real.resolve()) in seen:
-            continue
-        real = real.resolve()
-        seen.add(str(real))
-        dest = copies_root / f"data-{node_id}"
-        if real.is_dir():
-            shutil.copytree(real, dest, symlinks=False, dirs_exist_ok=True)
-        else:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(real, dest / real.name)
-    return overrides
-
-
-def _snapshot_inputs(paths: list[Path]) -> dict[str, str]:
-    """Hash all declared input paths into a single snapshot dict."""
-    combined: dict[str, str] = {}
-    for p in paths:
-        combined.update(_hash_path(p))
-    return combined
-
-
-def _input_changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
-    """Paths that were added, removed or modified between two checksum snapshots."""
-    changed: list[str] = []
-    for path in sorted(before.keys() | after.keys()):
-        if path not in before:
-            changed.append(f"added: {path}")
-        elif path not in after:
-            changed.append(f"removed: {path}")
-        elif before[path] != after[path]:
-            changed.append(f"modified: {path}")
-    return changed
-
-
-def _check_input_protection(
-    before: dict[str, str], after: dict[str, str], *, label: str,
-    receipt: dict[str, Any] | None = None,
-) -> None:
-    """Raise :class:`InputChanged` if any declared input was modified.
-
-    Shared between :func:`smoke` and :func:`check_empty_input` (C18).
-    """
-    diffs = _input_changes(before, after)
-    if diffs:
-        raise InputChanged(diffs, receipt=receipt)
 
 
 def smoke(ctx: Any) -> dict[str, Any]:
@@ -2369,24 +2225,34 @@ def smoke(ctx: Any) -> dict[str, Any]:
     declared = declared_inputs(ctx.knob("requires_input", ""))
     brief = ctx.read_json("brief.json", {}) or {}
     declared = tuple(brief.get("requires_input") or declared)
-    from refactory_dsh import empty_input as _ei
+    from refactory_dsh import empty_input as _ei, input_guard, target_guard
     try:
         ei_described = _ei.describe(identifier, project, timeout_s=min(timeout_s, _ei.DESCRIBE_TIMEOUT_S))
-    except (ValueError, OSError):
+    except (ValueError, OSError) as _desc_err:
         ei_described = None
-    input_paths = _resolve_declared_inputs(declared, project, samples, ei_described)
-    input_before = _snapshot_inputs(input_paths)
-    copy_overrides = _copy_inputs(input_paths, workdir, samples, declared, project, ei_described)
-    smoke_knobs = {**(samples or {}), **copy_overrides}
+        target_guard.warn(
+            f"input protection is off for this run: describe failed ({_desc_err})"
+        )
+    guard_inputs = input_guard.resolve(
+        identifier, project, ei_described, samples=samples, declared=declared,
+    )
+    input_guard.baseline(workdir, guard_inputs)
+    copies_dir = workdir / "input-copies"
+    knob_overrides, source_overrides = input_guard.copy(
+        guard_inputs, copies_dir, run_dir=workdir,
+    )
+    for node_id, override in source_overrides.items():
+        from refactory_dsh.items import write_source
+        write_source(workdir, node_id=node_id, **override)
+    smoke_knobs = {**(samples or {}), **knob_overrides}
     result = sandbox.smoke(
         identifier, workdir, project=project, model=bool(agent_nodes),
         knobs=smoke_knobs or None, model_context=context, timeout_s=timeout_s,
         smoke_items=smoke_items, **split,
     )
-    input_after = _snapshot_inputs(input_paths)
     try:
-        _check_input_protection(input_before, input_after, label="smoke")
-    except InputChanged as exc:
+        input_guard.check(workdir, guard_inputs)
+    except input_guard.InputChanged as exc:
         ctx.write_json("smoke.json", {
             "mode": identifier, "ok": False, "score": None, "sandboxed": True,
             "status": "input_changed", "error": str(exc),
@@ -2559,7 +2425,7 @@ def repair(ctx: Any, findings: list[str], *, kind: str = "check",
 
 
 def gate_smoke(ctx: Any) -> str:
-    from refactory_dsh import authoring_evidence as evidence
+    from refactory_dsh import authoring_evidence as evidence, input_guard
 
     # Never let a previous successful smoke survive a failed new attempt: not in the
     # facts, and not on the package, which the listing marks until its smoke passes.
@@ -2592,7 +2458,7 @@ def gate_smoke(ctx: Any) -> str:
                               "revision": ctx.read_json("revision.json", None)})
         from refactory_dsh.fast_ops import _repair
         return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
-    except InputChanged as exc:
+    except input_guard.InputChanged as exc:
         detail = (
             f"the smoke run modified the person's input: {'; '.join(exc.changes[:3])}. "
             "A created mode must never write into its input folders"
@@ -2684,8 +2550,11 @@ def check_empty_input(ctx: Any) -> dict[str, Any]:
     split, _record = _smoke_split(ctx)
     project = project_for_nodes()
     samples = _sample_knobs(ctx.knob("sample_knobs", ""))
-    input_paths = _resolve_declared_inputs(declared, project, samples)
-    input_before = _snapshot_inputs(input_paths)
+    from refactory_dsh import input_guard
+    guard_inputs = input_guard.resolve(
+        identifier, project, None, samples=samples, declared=declared,
+    )
+    input_guard.baseline(ctx.workdir, guard_inputs)
     receipt = empty_input.run(
         identifier, ctx.workdir / "smoke-empty-input" / uuid.uuid4().hex,
         run_root=ctx.workdir,
@@ -2693,10 +2562,9 @@ def check_empty_input(ctx: Any) -> dict[str, Any]:
         declared=declared, model=bool(_agent_nodes(name)), timeout_s=timeout_s,
         model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
     )
-    input_after = _snapshot_inputs(input_paths)
     try:
-        _check_input_protection(input_before, input_after, label="empty-input")
-    except InputChanged as exc:
+        input_guard.check(ctx.workdir, guard_inputs)
+    except input_guard.InputChanged as exc:
         ctx.write_json(empty_input.RECEIPT, {
             **receipt, "status": "input_changed", "error": str(exc),
             "changes": exc.changes,

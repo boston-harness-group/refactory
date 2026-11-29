@@ -81,8 +81,13 @@ are errors on new creates and warnings on edits (via `target_guard.warn`).
 
 The smoke runs on **copies** of the person's input files (C18): declared inputs are
 resolved via the describe payload, copied into `run_dir/input-copies/`, and the knob
-overrides point the smoke at the copies. The originals are hashed before and after;
-any change raises `InputChanged`, which is a repairable finding routed to the builder.
+overrides point the smoke at the copies. Each copy lives under a prefixed directory:
+`knob-<name>` for knob inputs, `data-<name>` for data-node `source_path` inputs.
+Directory inputs are copied recursively (symlinks followed); file inputs are copied
+into their prefixed directory. The run folder and paths inside it are excluded from
+directory copies to prevent recursion when the input is `.` or the project root. The
+originals are hashed before and after; any change raises `InputChanged`, which is a
+repairable finding routed to the builder via `gate_smoke`.
 
 An edit starts from the package it revises: the emission's `===FILE:` blocks
 replace or add files, a `===DELETE: <path>===` block removes one, and every

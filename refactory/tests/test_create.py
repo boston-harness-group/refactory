@@ -2153,35 +2153,128 @@ def test_verify_sandboxed_passes_capped_agent_node(tmp_path):
     assert cap_problems == [], cap_problems
 
 
-# ── C18: input folder protection ──────────────────────────────────────────
+def test_verify_sandboxed_refuses_cap_zero(tmp_path):
+    """A cap bound to a knob with value 0 is rejected on new creates."""
+    files = {
+        "__init__.py": (
+            "from refactory_dsh.nn import Package\n"
+            "from .mode import Solver\n\n"
+            "PACKAGE = Package(name='capzero_pkg', modes=(Solver,),"
+            " ops=('refactory_packages.capzero_pkg.ops',))\n"
+        ),
+        "ops.py": (
+            "def finish(ctx):\n"
+            "    ctx.write_json('result.json', {'done': True})\n"
+            "    return {'done': True}\n"
+        ),
+        "mode.py": (
+            "from refactory_dsh import nn\n"
+            "OPS = 'refactory_packages.capzero_pkg.ops'\n\n"
+            "class Solver(nn.Mode):\n"
+            "    name = 'solver'\n"
+            "    @classmethod\n"
+            "    def declare(cls):\n"
+            "        return {'max_tokens': nn.Knob(0, 'int', frozen=True)}\n"
+            "    def build(self):\n"
+            "        g = nn.Graph()\n"
+            "        g.add(nn.Node('solve', 'agent',"
+            " prompt_template='solve it',"
+            " writes=('answer.md',),"
+            " field_bindings=(('route.max_completion_tokens', 'max_tokens'),),"
+            " knobs=('max_tokens',)))\n"
+            "        g.add(nn.Node('finish', 'op', call=OPS + ':finish',"
+            " writes=('result.json',), produces=('done',)))\n"
+            "        g.connect('solve', 'finish')\n"
+            "        return g\n"
+            "    def score(self, run):\n"
+            "        return 1.0\n"
+        ),
+    }
+    root = registry.workspace_root(tmp_path) / "capzero_pkg"
+    root.mkdir(parents=True, exist_ok=True)
+    for filename, body in files.items():
+        (root / filename).write_text(body)
+    registry.install_workspace(tmp_path)
+    result = sandbox.verify_sandboxed("capzero_pkg", project=tmp_path)
+    problems = result.payload.get("problems", [])
+    assert any("cap of 0" in p for p in problems), problems
+
+
+def test_verify_sandboxed_refuses_unfrozen_cap(tmp_path):
+    """A cap bound to an unfrozen knob is rejected on new creates."""
+    files = {
+        "__init__.py": (
+            "from refactory_dsh.nn import Package\n"
+            "from .mode import Solver\n\n"
+            "PACKAGE = Package(name='unfrozen_pkg', modes=(Solver,),"
+            " ops=('refactory_packages.unfrozen_pkg.ops',))\n"
+        ),
+        "ops.py": (
+            "def finish(ctx):\n"
+            "    ctx.write_json('result.json', {'done': True})\n"
+            "    return {'done': True}\n"
+        ),
+        "mode.py": (
+            "from refactory_dsh import nn\n"
+            "OPS = 'refactory_packages.unfrozen_pkg.ops'\n\n"
+            "class Solver(nn.Mode):\n"
+            "    name = 'solver'\n"
+            "    @classmethod\n"
+            "    def declare(cls):\n"
+            "        return {'max_tokens': nn.Knob(16384, 'int')}\n"
+            "    def build(self):\n"
+            "        g = nn.Graph()\n"
+            "        g.add(nn.Node('solve', 'agent',"
+            " prompt_template='solve it',"
+            " writes=('answer.md',),"
+            " field_bindings=(('route.max_completion_tokens', 'max_tokens'),),"
+            " knobs=('max_tokens',)))\n"
+            "        g.add(nn.Node('finish', 'op', call=OPS + ':finish',"
+            " writes=('result.json',), produces=('done',)))\n"
+            "        g.connect('solve', 'finish')\n"
+            "        return g\n"
+            "    def score(self, run):\n"
+            "        return 1.0\n"
+        ),
+    }
+    root = registry.workspace_root(tmp_path) / "unfrozen_pkg"
+    root.mkdir(parents=True, exist_ok=True)
+    for filename, body in files.items():
+        (root / filename).write_text(body)
+    registry.install_workspace(tmp_path)
+    result = sandbox.verify_sandboxed("unfrozen_pkg", project=tmp_path)
+    problems = result.payload.get("problems", [])
+    assert any("unfrozen" in p for p in problems), problems
+
+
+# ── input_guard unit tests ────────────────────────────────────────────────
+
+from refactory_dsh import input_guard
 
 
 def test_hash_path_detects_added_file():
-    """_hash_path returns different hashes when a file is added to a directory."""
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "a.txt").write_text("hello")
-        before = create_ops._hash_path(root)
+        before = input_guard._hash_path(root)
         (root / "b.txt").write_text("world")
-        after = create_ops._hash_path(root)
-        changes = create_ops._input_changes(before, after)
+        after = input_guard._hash_path(root)
+        changes = input_guard._changes(before, after)
         assert any("added" in c for c in changes)
 
 
 def test_hash_path_detects_modified_file():
-    """_hash_path returns different hashes when a file is modified."""
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "a.txt").write_text("hello")
-        before = create_ops._hash_path(root)
+        before = input_guard._hash_path(root)
         (root / "a.txt").write_text("changed")
-        after = create_ops._hash_path(root)
-        changes = create_ops._input_changes(before, after)
+        after = input_guard._hash_path(root)
+        changes = input_guard._changes(before, after)
         assert any("modified" in c for c in changes)
 
 
 def test_hash_path_follows_symlinks():
-    """_hash_path follows symlinks to hash the target file."""
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         real = root / "real"
@@ -2189,25 +2282,133 @@ def test_hash_path_follows_symlinks():
         (real / "data.txt").write_text("hello")
         link = root / "linked"
         link.symlink_to(real)
-        hashes = create_ops._hash_path(link)
+        hashes = input_guard._hash_path(link)
         assert len(hashes) == 1
         assert any("data.txt" in k for k in hashes)
 
 
+def test_hash_path_follows_nested_symlinked_subdir():
+    """followlinks=True catches files in a symlinked subdirectory."""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d) / "input"
+        root.mkdir()
+        (root / "top.txt").write_text("top")
+        real_sub = Path(d) / "real_sub"
+        real_sub.mkdir()
+        (real_sub / "nested.txt").write_text("nested")
+        (root / "linked_sub").symlink_to(real_sub)
+        hashes = input_guard._hash_path(root)
+        assert any("nested.txt" in k for k in hashes), f"nested symlinked file missing: {list(hashes)}"
+        assert len(hashes) == 2
+
+
 def test_hash_path_detects_removed_file():
-    """_hash_path returns different hashes when a file is removed."""
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "a.txt").write_text("hello")
         (root / "b.txt").write_text("world")
-        before = create_ops._hash_path(root)
+        before = input_guard._hash_path(root)
         (root / "b.txt").unlink()
-        after = create_ops._hash_path(root)
-        changes = create_ops._input_changes(before, after)
+        after = input_guard._hash_path(root)
+        changes = input_guard._changes(before, after)
         assert any("removed" in c for c in changes)
 
 
-# ── README check improvements (item 7) ─────────────────────────────────
+def test_resolve_uses_values_not_name(tmp_path):
+    data_dir = tmp_path / "real-data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("hello")
+    described = {"values": {"input_path": str(data_dir)}}
+    result = input_guard.resolve(
+        "test_id", tmp_path, described, declared=("input_path",),
+    )
+    assert len(result) == 1
+    assert result[0].path == data_dir.resolve()
+    assert result[0].kind == "knob"
+
+
+def test_resolve_prefers_sample_over_value(tmp_path):
+    sample_dir = tmp_path / "sample-data"
+    sample_dir.mkdir()
+    value_dir = tmp_path / "value-data"
+    value_dir.mkdir()
+    described = {"values": {"input_path": str(value_dir)}}
+    result = input_guard.resolve(
+        "test_id", tmp_path, described,
+        samples={"input_path": str(sample_dir)}, declared=("input_path",),
+    )
+    assert len(result) == 1
+    assert result[0].path == sample_dir.resolve()
+
+
+def test_resolve_includes_data_node_sources(tmp_path):
+    source = tmp_path / "source.jsonl"
+    source.write_text('{"a": 1}\n')
+    described = {
+        "values": {},
+        "data_nodes": [{"node": "data", "source_path": str(source), "source_format": "jsonl"}],
+    }
+    result = input_guard.resolve("test_id", tmp_path, described)
+    assert len(result) == 1
+    assert result[0].kind == "source"
+    assert result[0].name == "data"
+
+
+def test_copy_creates_copies(tmp_path):
+    data_dir = tmp_path / "real-data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("hello")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [input_guard.DeclaredInput(kind="knob", name="input_path", path=data_dir.resolve())]
+    knob_ov, source_ov = input_guard.copy(inputs, run_dir / "input-copies", run_dir=run_dir)
+    assert "input_path" in knob_ov
+    assert (Path(knob_ov["input_path"]) / "file.txt").read_text() == "hello"
+
+
+def test_copy_does_not_modify_originals(tmp_path):
+    data_dir = tmp_path / "real-data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("hello")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    before = input_guard._hash_path(data_dir)
+    inputs = [input_guard.DeclaredInput(kind="knob", name="input_path", path=data_dir.resolve())]
+    knob_ov, _ = input_guard.copy(inputs, run_dir / "input-copies", run_dir=run_dir)
+    (Path(knob_ov["input_path"]) / "file.txt").write_text("modified")
+    after = input_guard._hash_path(data_dir)
+    assert before == after
+
+
+def test_copy_skips_run_dir(tmp_path):
+    """An input of '.' with the run dir inside the project must not recurse."""
+    project = tmp_path / "copyskip-proj"
+    project.mkdir()
+    (project / "data.txt").write_text("hello")
+    run_dir = project / "run"
+    run_dir.mkdir()
+    (run_dir / "noise.txt").write_text("should be excluded")
+    inputs = [input_guard.DeclaredInput(kind="knob", name="src", path=project.resolve())]
+    knob_ov, _ = input_guard.copy(inputs, run_dir / "input-copies", run_dir=run_dir)
+    copied = Path(knob_ov["src"])
+    assert (copied / "data.txt").read_text() == "hello"
+    assert not (copied / "run").exists()
+
+
+def test_check_raises_on_change(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [input_guard.DeclaredInput(kind="knob", name="x", path=data_dir.resolve())]
+    input_guard.baseline(run_dir, inputs)
+    (data_dir / "file.txt").write_text("tampered")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+
+
+# ── README check improvements ─────────────────────────────────────────
 
 
 def _readme_root(tmp_path, text):
@@ -2286,212 +2487,332 @@ def test_readme_missing_file(tmp_path):
     assert any("no README.md" in p for p in problems)
 
 
-# ── C18 input copy tests ───────────────────────────────────────────────
+def test_readme_backtick_fences_stripped(tmp_path):
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "```bash\n# Outputs\n# This heading is inside a fence\n```\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
 
 
-def test_resolve_declared_inputs_uses_values_not_name(tmp_path):
-    """_resolve_declared_inputs should use the describe payload's value
-    for a knob, not the knob name itself."""
-    data_dir = tmp_path / "real-data"
-    data_dir.mkdir()
-    (data_dir / "file.txt").write_text("hello")
-    described = {"values": {"input_path": str(data_dir)}}
-    result = create_ops._resolve_declared_inputs(
-        ("input_path",), tmp_path, samples=None, described=described,
-    )
-    assert len(result) == 1
-    assert result[0] == data_dir.resolve()
+def test_readme_fence_only_heading_not_counted(tmp_path):
+    """A section heading that appears ONLY inside a fence must not count."""
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "```\n## Outputs\nFake heading inside fence.\n```\n\n"
+        "## Limits\nNone.\n"
+    ))
+    problems = create_ops.readme_problems(root)
+    assert any("its outputs" in p for p in problems)
 
 
-def test_resolve_declared_inputs_prefers_sample_over_value(tmp_path):
-    """When both samples and described values exist, samples win."""
-    sample_dir = tmp_path / "sample-data"
-    sample_dir.mkdir()
-    value_dir = tmp_path / "value-data"
-    value_dir.mkdir()
-    described = {"values": {"input_path": str(value_dir)}}
-    result = create_ops._resolve_declared_inputs(
-        ("input_path",), tmp_path,
-        samples={"input_path": str(sample_dir)}, described=described,
-    )
-    assert len(result) == 1
-    assert result[0] == sample_dir.resolve()
+def test_readme_keyword_only_section_fails(tmp_path):
+    """A heading with no body text under it does not satisfy a section."""
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    problems = create_ops.readme_problems(root)
+    assert any("how to run it" in p for p in problems)
 
 
-def test_copy_inputs_creates_copies(tmp_path):
-    """_copy_inputs should create copies of input files in run_dir."""
-    data_dir = tmp_path / "real-data"
-    data_dir.mkdir()
-    (data_dir / "file.txt").write_text("hello")
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    overrides = create_ops._copy_inputs(
-        [data_dir.resolve()], run_dir,
-        samples={"input_path": str(data_dir)},
-        declared=("input_path",), project=tmp_path,
-    )
-    assert "input_path" in overrides
-    copied = Path(overrides["input_path"])
-    assert copied.exists()
-    assert (copied / "file.txt").read_text() == "hello"
+def test_readme_whole_word_match_rejects_profile(tmp_path):
+    """'Profile' must not match the 'file' pattern for outputs."""
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "## Profile\nSome info.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    problems = create_ops.readme_problems(root)
+    assert any("its outputs" in p for p in problems)
 
 
-def test_copy_inputs_does_not_modify_originals(tmp_path):
-    """After _copy_inputs, modifying the copy must not change the original."""
-    data_dir = tmp_path / "real-data"
-    data_dir.mkdir()
-    (data_dir / "file.txt").write_text("hello")
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    before = create_ops._hash_path(data_dir)
-    overrides = create_ops._copy_inputs(
-        [data_dir.resolve()], run_dir,
-        samples={"input_path": str(data_dir)},
-        declared=("input_path",), project=tmp_path,
-    )
-    copied = Path(overrides["input_path"])
-    (copied / "file.txt").write_text("modified")
-    after = create_ops._hash_path(data_dir)
-    assert before == after
+def test_readme_whole_word_match_rejects_truncation(tmp_path):
+    """'Truncation' must not match the 'run' pattern for how to run."""
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Truncation\nSome info.\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    problems = create_ops.readme_problems(root)
+    assert any("how to run it" in p for p in problems)
 
 
-# ── C18 smoke-level input protection (item 3) ──────────────────────────
+# ── C18 smoke-level tests (through run_node) ─────────────────────────────
 #
-# Each case exercises the full C18 pipeline: resolve → copy → hash → check.
-# The test confirms (a) copies are made, and (b) when the copy code is bypassed,
-# _check_input_protection raises InputChanged if the originals are modified.
+# Each test stubs sandbox.smoke to write through what it was given, then
+# verifies the REAL input is unchanged.
 
 
-def _run_c18_pipeline(tmp_path, *, declared, samples, project, described=None):
-    """Exercise the full C18 resolve → copy → snapshot → check pipeline."""
-    run_dir = tmp_path / "run"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    input_paths = create_ops._resolve_declared_inputs(declared, project, samples, described)
-    before = create_ops._snapshot_inputs(input_paths)
-    overrides = create_ops._copy_inputs(input_paths, run_dir, samples or {}, declared, project, described)
-    after = create_ops._snapshot_inputs(input_paths)
-    create_ops._check_input_protection(before, after, label="smoke")
-    return overrides, input_paths
+def _c18_smoke_run(tmp_path, monkeypatch, *, project, input_name, input_value,
+                   declared=None, described=None, sample=None,
+                   data_nodes=None, smoke_stub=None):
+    """Set up a create run with C18 input protection and invoke smoke via run_node.
+
+    Returns (workdir, project, smoke_calls) where smoke_calls captures what
+    sandbox.smoke was called with.
+    """
+    from refactory_dsh import lowering, empty_input as _ei
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files
+
+    files = good_files(NAME)
+    package = _stage(project, files)
+    workdir = tmp_path / "run"
+    (workdir / ".refactory").mkdir(parents=True)
+    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
+    (workdir / "facts.json").write_text(json.dumps(facts))
+
+    samples = {input_name: str(input_value)} if sample is None else sample
+    brief = {"requires_input": list(declared or (input_name,))}
+    (workdir / "brief.json").write_text(json.dumps(brief))
+
+    ei_described = described or {"values": {input_name: str(input_value)}}
+    if data_nodes:
+        ei_described["data_nodes"] = data_nodes
+
+    smoke_calls: list[dict] = []
+    real_stub = smoke_stub
+
+    def stub(identifier, workdir_, *, knobs=None, **kwargs):
+        smoke_calls.append({"knobs": dict(knobs or {}), "workdir": str(workdir_)})
+        if real_stub:
+            real_stub(identifier, workdir_, knobs=knobs, **kwargs)
+        return SandboxResult(ok=True, payload={"score": 1.0, "iterations": 1})
+
+    monkeypatch.setattr(sandbox, "smoke", stub)
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": [f"{name}/mode"], "describe": {}}))
+    monkeypatch.setattr(_ei, "describe", lambda *a, **kw: ei_described)
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+    sample_pairs = [f"{k}={v}" for k, v in (samples or {}).items()]
+    monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({
+        "smoke_items": 1,
+        **({"sample_knobs": json.dumps(sample_pairs)} if sample_pairs else {}),
+    }))
+    monkeypatch.chdir(workdir)
+    run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+    return workdir, project, smoke_calls
 
 
-def test_c18_input_outside_project(tmp_path):
-    """An input path outside the project is resolved and copied (C18 case 1)."""
+def test_c18_smoke_input_outside_project(tmp_path, monkeypatch):
+    """(a) An input path outside the project is copied; the original stays unchanged."""
     external = tmp_path / "external-data"
     external.mkdir()
     (external / "data.csv").write_text("a,b,c")
-    project = tmp_path / "c18-proj"
+    project = tmp_path / "c18a-proj"
     project.mkdir()
-    overrides, paths = _run_c18_pipeline(
-        tmp_path, declared=("input_path",), project=project,
-        samples={"input_path": str(external)}, described=None,
-    )
-    assert len(paths) == 1
-    assert "input_path" in overrides
-    assert Path(overrides["input_path"]).exists()
+    _c18_smoke_run(tmp_path, monkeypatch, project=project,
+                   input_name="input_path", input_value=external)
     assert (external / "data.csv").read_text() == "a,b,c"
 
 
-def test_c18_symlinked_input(tmp_path):
-    """A symlinked input is followed and copied, not the link itself (C18 case 2)."""
+def test_c18_smoke_symlinked_input(tmp_path, monkeypatch):
+    """(b) A symlinked input is followed and copied; the target stays unchanged."""
     real_dir = tmp_path / "real"
     real_dir.mkdir()
     (real_dir / "data.txt").write_text("real content")
     link = tmp_path / "linked"
     link.symlink_to(real_dir)
-    project = tmp_path / "project"
-    project.mkdir(exist_ok=True)
-    overrides, paths = _run_c18_pipeline(
-        tmp_path, declared=("input_path",), project=project,
-        samples={"input_path": str(link)}, described=None,
-    )
-    assert len(paths) == 1
-    copied = Path(overrides["input_path"])
-    assert (copied / "data.txt").read_text() == "real content"
-    assert not copied.is_symlink()
+    project = tmp_path / "c18b-proj"
+    project.mkdir()
+    _c18_smoke_run(tmp_path, monkeypatch, project=project,
+                   input_name="input_path", input_value=link)
+    assert (real_dir / "data.txt").read_text() == "real content"
 
 
-def test_c18_folder_named_smoke(tmp_path):
-    """An input folder named 'smoke' is handled correctly (C18 case 3)."""
-    project = tmp_path / "project"
-    project.mkdir(exist_ok=True)
+def test_c18_smoke_folder_named_smoke(tmp_path, monkeypatch):
+    """(c) An input folder named 'smoke' is handled correctly."""
+    project = tmp_path / "c18c-proj"
+    project.mkdir()
     smoke_dir = project / "smoke"
     smoke_dir.mkdir()
     (smoke_dir / "config.json").write_text('{"key": "value"}')
-    overrides, paths = _run_c18_pipeline(
-        tmp_path, declared=("input_path",), project=project,
-        samples={"input_path": str(smoke_dir)}, described=None,
-    )
-    assert len(paths) == 1
-    copied = Path(overrides["input_path"])
-    assert (copied / "config.json").read_text() == '{"key": "value"}'
+    _c18_smoke_run(tmp_path, monkeypatch, project=project,
+                   input_name="input_path", input_value=smoke_dir)
+    assert (smoke_dir / "config.json").read_text() == '{"key": "value"}'
 
 
-def test_c18_reloop_same_content(tmp_path):
-    """A second copy (reloop) with the same content still passes (C18 case 4)."""
-    project = tmp_path / "project"
-    project.mkdir(exist_ok=True)
+def test_c18_smoke_reloop(tmp_path, monkeypatch):
+    """(d) A second smoke (reloop) with the same content still passes."""
+    from refactory_dsh import lowering, empty_input as _ei
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files
+
+    project = tmp_path / "c18d-proj"
+    project.mkdir()
     data_dir = project / "data"
     data_dir.mkdir()
     (data_dir / "file.txt").write_text("stable")
+    files = good_files(NAME)
+    package = _stage(project, files)
+    described = {"values": {"input_path": str(data_dir)}}
+
+    def stub(identifier, workdir_, **kwargs):
+        return SandboxResult(ok=True, payload={"score": 1.0, "iterations": 1})
+
+    monkeypatch.setattr(sandbox, "smoke", stub)
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": [f"{name}/mode"], "describe": {}}))
+    monkeypatch.setattr(_ei, "describe", lambda *a, **kw: described)
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+
     for i in range(2):
-        run_dir = tmp_path / f"run-{i}"
-        run_dir.mkdir(parents=True, exist_ok=True)
-        input_paths = create_ops._resolve_declared_inputs(
-            ("input_path",), project, {"input_path": str(data_dir)}, None,
-        )
-        before = create_ops._snapshot_inputs(input_paths)
-        create_ops._copy_inputs(input_paths, run_dir, {"input_path": str(data_dir)},
-                                ("input_path",), project, None)
-        after = create_ops._snapshot_inputs(input_paths)
-        create_ops._check_input_protection(before, after, label="smoke")
+        workdir = tmp_path / f"run-{i}"
+        (workdir / ".refactory").mkdir(parents=True)
+        lowering.write_declarations(CreateMode().state_dict(), workdir)
+        (workdir / "facts.json").write_text(json.dumps(
+            {"name": NAME, "revision_of": "", "package_path": str(package)}))
+        (workdir / "brief.json").write_text(json.dumps({"requires_input": ["input_path"]}))
+        monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({
+            "smoke_items": 1,
+            "sample_knobs": json.dumps([f"input_path={data_dir}"]),
+        }))
+        monkeypatch.chdir(workdir)
+        run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+    assert (data_dir / "file.txt").read_text() == "stable"
 
 
-def test_c18_default_only_input_knob(tmp_path):
-    """An input knob with only a default value (from describe) is resolved (C18 case 5)."""
-    project = tmp_path / "project"
-    project.mkdir(exist_ok=True)
+def test_c18_smoke_default_only_input_knob(tmp_path, monkeypatch):
+    """(e) An input knob with only a default value (from describe) is resolved and copied."""
+    project = tmp_path / "c18e-proj"
+    project.mkdir()
     data_dir = project / "inputs"
     data_dir.mkdir()
     (data_dir / "data.txt").write_text("default data")
     described = {"values": {"input_path": "inputs"}}
-    overrides, paths = _run_c18_pipeline(
-        tmp_path, declared=("input_path",), project=project,
-        samples=None, described=described,
-    )
-    assert len(paths) == 1
-    assert "input_path" in overrides
+    _c18_smoke_run(tmp_path, monkeypatch, project=project,
+                   input_name="input_path", input_value=data_dir,
+                   sample={}, described=described)
+    assert (data_dir / "data.txt").read_text() == "default data"
 
 
-def test_c18_brief_json_only_input(tmp_path):
-    """An input declared only in brief.json (via declared tuple) is copied (C18 case 6)."""
-    project = tmp_path / "project"
-    project.mkdir(exist_ok=True)
-    data_dir = project / "corpus"
-    data_dir.mkdir()
-    (data_dir / "text.txt").write_text("corpus data")
+def test_c18_smoke_brief_json_only_input(tmp_path, monkeypatch):
+    """(f) An input declared only in brief.json is copied."""
+    project = tmp_path / "c18f-proj"
+    project.mkdir()
+    corpus = project / "corpus"
+    corpus.mkdir()
+    (corpus / "text.txt").write_text("corpus data")
     described = {"values": {"corpus_path": "corpus"}}
-    overrides, paths = _run_c18_pipeline(
-        tmp_path, declared=("corpus_path",), project=project,
-        samples=None, described=described,
-    )
-    assert len(paths) == 1
-    assert "corpus_path" in overrides
-    copied = Path(overrides["corpus_path"])
-    assert copied.exists()
+    _c18_smoke_run(tmp_path, monkeypatch, project=project,
+                   input_name="corpus_path", input_value=corpus,
+                   sample={}, described=described, declared=("corpus_path",))
+    assert (corpus / "text.txt").read_text() == "corpus data"
 
 
-def test_c18_check_raises_when_original_modified(tmp_path):
-    """Without copying, modifying originals is detected by _check_input_protection."""
-    project = tmp_path / "project"
-    project.mkdir(exist_ok=True)
+def test_c18_smoke_detects_original_modification(tmp_path, monkeypatch):
+    """(g) A mode that writes the original path directly is caught against the stored baseline."""
+    project = tmp_path / "c18g-proj"
+    project.mkdir()
     data_dir = project / "data"
     data_dir.mkdir()
     (data_dir / "file.txt").write_text("original")
-    input_paths = create_ops._resolve_declared_inputs(
-        ("input_path",), project, {"input_path": str(data_dir)}, None,
-    )
-    before = create_ops._snapshot_inputs(input_paths)
-    (data_dir / "file.txt").write_text("tampered")
-    after = create_ops._snapshot_inputs(input_paths)
-    with pytest.raises(create_ops.InputChanged):
-        create_ops._check_input_protection(before, after, label="smoke")
+
+    call_count = [0]
+
+    def bad_stub(identifier, workdir_, *, knobs=None, **kwargs):
+        call_count[0] += 1
+        (data_dir / "file.txt").write_text(f"tampered-{call_count[0]}")
+
+    with pytest.raises(input_guard.InputChanged):
+        _c18_smoke_run(tmp_path, monkeypatch, project=project,
+                       input_name="input_path", input_value=data_dir,
+                       smoke_stub=bad_stub)
+
+
+def test_c18_smoke_data_node_source(tmp_path, monkeypatch):
+    """(h) A data-node source is included in the baseline and copied."""
+    project = tmp_path / "c18h-proj"
+    project.mkdir()
+    source = project / "items.jsonl"
+    source.write_text('{"id": 1}\n')
+    data_nodes = [{"node": "data", "source_path": str(source), "source_format": "jsonl"}]
+    described = {"values": {}, "data_nodes": data_nodes}
+    _c18_smoke_run(tmp_path, monkeypatch, project=project,
+                   input_name="dummy", input_value=source,
+                   sample={}, described=described, declared=())
+    assert source.read_text() == '{"id": 1}\n'
+
+
+def test_c18_smoke_input_dot_with_run_dir(tmp_path, monkeypatch):
+    """(i) Input '.' with the run folder inside the project must not recurse."""
+    project = tmp_path / "c18i-proj"
+    project.mkdir()
+    (project / "data.txt").write_text("hello")
+    _c18_smoke_run(tmp_path, monkeypatch, project=project,
+                   input_name="src", input_value=project)
+    assert (project / "data.txt").read_text() == "hello"
+
+
+def test_gate_smoke_routes_input_changed_to_repair(tmp_path, monkeypatch):
+    """InputChanged goes to repair, not a halt."""
+    from refactory_dsh import lowering, empty_input as _ei, input_guard
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files
+
+    project = tmp_path / "c18gate-proj"
+    project.mkdir()
+    data_dir = project / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    files = good_files(NAME)
+    _stage(project, files)
+    workdir = tmp_path / "run"
+    (workdir / ".refactory").mkdir(parents=True)
+    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    package = registry.workspace_root(project) / NAME
+    facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
+    (workdir / "facts.json").write_text(json.dumps(facts))
+    (workdir / "brief.json").write_text(json.dumps({"requires_input": ["input_path"]}))
+    described = {"values": {"input_path": str(data_dir)}}
+
+    def bad_smoke(identifier, workdir_, *, knobs=None, **kwargs):
+        (data_dir / "file.txt").write_text("tampered")
+        return SandboxResult(ok=True, payload={"score": 1.0, "iterations": 1})
+
+    monkeypatch.setattr(sandbox, "smoke", bad_smoke)
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": [f"{name}/mode"], "describe": {}}))
+    monkeypatch.setattr(_ei, "describe", lambda *a, **kw: described)
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+    monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({
+        "smoke_items": 1,
+        "sample_knobs": json.dumps([f"input_path={data_dir}"]),
+    }))
+
+    repaired = []
+
+    def fake_repair(ctx, reasons):
+        repaired.append(reasons)
+        return "repaired"
+
+    monkeypatch.setattr(create_ops, "repair", fake_repair)
+    monkeypatch.chdir(workdir)
+    result = run_node("refactory_dsh.create_ops:gate_smoke", workdir=workdir, node_id="smoke")
+    assert repaired, "InputChanged should have been routed to repair"
+    assert any("modified" in r for reasons in repaired for r in reasons)
