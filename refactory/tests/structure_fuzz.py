@@ -259,6 +259,10 @@ class ScriptedModel:
     def with_step_route(self, route: dict) -> "ScriptedModel":
         return ScriptedModel(self.answers, self.node, self.log, self.routes, dict(route))
 
+    def for_claude_sealed(self) -> "ScriptedModel":
+        return _ClaudeCodeScriptedModel(self.answers, self.node, self.log, self.routes,
+                                        self.route_now)
+
     def with_tool_policy(self, policy: str) -> "ScriptedModel":
         return self
 
@@ -297,6 +301,14 @@ def _sealed_outputs(prompt: str) -> list[str]:
         return list(json.loads(prompt[start:end]).get("outputs") or [])
     except ValueError:
         return []
+
+
+class _ClaudeCodeScriptedModel(ScriptedModel):
+    """A scripted model whose route says claude_code, so workspace dispatch
+    accepts sealed Claude Code agents."""
+
+    def route(self) -> dict:
+        return {"worker_backend": "claude_code", "permission_mode": "skip"}
 
 
 # ── invariants ────────────────────────────────────────────────────────────
@@ -977,8 +989,13 @@ def _task(seed: Seed, ref: str) -> Any:
 
 
 def spine_eligible(state: dict[str, Any]) -> bool:
-    """The spine drain answers no user or agent gate, so those graphs are walker-only."""
-    return not _verdicts(_graph_of(state))
+    """The spine drain answers no user or agent gate, so those graphs are walker-only.
+    Step routes (model, effort, cap) are fine: ``route_declaration`` never allows
+    ``worker_backend``, so a step's route stays on the run's own backend."""
+    graph = _graph_of(state)
+    if _verdicts(graph):
+        return False
+    return True
 
 
 def _judged_labels(graph: Graph) -> dict[str, str]:
@@ -1028,13 +1045,28 @@ def _compared_facts(graph: Graph, facts: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _strip_routes(workflow: Any) -> Any:
+    """Remove step routes from the lowered graph so the test drain (no model
+    context, no dispatch commands) accepts it.  A real spine run has a model
+    context, so ``lower_workflow`` sets each routed node's dispatch command and
+    the spine's ``routeIssues`` passes; the test drain cannot do that, and the
+    scripted responses ignore model/effort anyway."""
+    from refactory_dsh.ir import AgentNode
+    result = workflow.model_copy(deep=True)
+    for node in result.nodes.values():
+        if isinstance(node, AgentNode) and node.route is not None:
+            node.route = None
+    return result
+
+
 def check_spine(seed: Seed, state: dict[str, Any], walker: Any, tmp: Path) -> list[Violation]:
     from test_livemath_blocks import _spine
 
     graph = _graph_of(state)
     spine_dir = tmp / "spine"
     try:
-        rc = _spine(graph, spine_dir, tmp, agent_responses=_answers(graph), mode_state=state)
+        rc = _spine(graph, spine_dir, tmp, agent_responses=_answers(graph), mode_state=state,
+                    transform=_strip_routes)
     except Exception as exc:  # noqa: BLE001
         return [Violation("spine", f"raised {type(exc).__name__}: {exc}")]
     if rc != 0:
@@ -1114,7 +1146,7 @@ _RE_THERE_LIST = re.compile(r"there: (.+?)$")
 _RE_IS_A_KIND = re.compile(r"'([^']+)' is a (fork|gate|join|data|op|agent)(?:[;: ,]|$)")
 _RE_EXISTING_NODES = re.compile(r"existing (?:steps|nodes): (.+)")
 _RE_GATE_VERDICTS = re.compile(r"its verdicts: (.+)")
-_RE_SEES_STEP = re.compile(r"step '([^']+)'s outputs are not there on every path")
+_RE_SEES_STEP = re.compile(r"step '([^']+)''s outputs are not there on every path")
 _RE_SEES_NAME = re.compile(r"'sees' names '([^']+)'")
 _RE_NO_OUTPUTS = re.compile(r"'([^']+)'[^']*\bno outputs\b")
 _RE_DOES_NOT_RUN_BEFORE = re.compile(
@@ -1517,10 +1549,21 @@ def _rendered_copy(state: dict[str, Any], node_id: str, limit: int = 100_000) ->
 
 
 def _downstream_ids(graph: Any, start: str) -> set[str]:
-    """``start`` and every step its edges lead to (no reloop back)."""
+    """``start`` and every step its edges lead to (no reloop back).
+
+    ``loop_edges`` raises ``GraphError`` on ungated cycles and ambiguous
+    multi-gate cycles.  Falling back to ``back = set()`` treats every edge
+    as forward, so the caller sees more downstream nodes than there really
+    are.  That is safe: callers only use the result to generate candidate
+    edits (takes_over targets, route targets), every one of which the
+    product's precheck validates independently."""
+    from refactory_dsh.nn.graph import GraphError
     from refactory_dsh.nn.loops import loop_edges
 
-    back = {(a, b) for a, b, _c in loop_edges(graph)}
+    try:
+        back = {(a, b) for a, b, _c in loop_edges(graph)}
+    except GraphError:
+        back = set()
     out, queue = {start}, [start]
     while queue:
         for edge in graph.out_edges(queue.pop()):

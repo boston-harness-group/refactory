@@ -113,7 +113,7 @@ def test_quick_tier_every_accepted_edit_is_sound():
 
 #: The core operators' walk: its edits, and the tests its walker checks are shared over.
 CORE_EDITS = 1500
-CORE_SHARES = 4
+CORE_SHARES = 8
 
 
 def test_the_core_operators_own_checks_are_reached_and_sound():
@@ -258,6 +258,165 @@ def test_long_tier_every_accepted_edit_is_sound(tmp_path):
     assert not findings, json.dumps(totals, indent=1) + "\n" + "\n".join(
         f"{f.seed}: {[str(v) for v in f.violations][:2]} {json.dumps(f.edits, default=str)[:800]}"
         for f in findings[:10])
+
+
+# ── what the long tier found once (#690): _downstream_ids on ungated cycles ──
+
+
+def test_downstream_ids_does_not_crash_on_a_graph_with_an_ungated_cycle():
+    """A compound proposal may apply edits that produce an ungated cycle as an
+    intermediate state.  The edit generator calls ``_downstream_ids`` on that
+    state to pick targets for the next edit in the bundle; it must not crash.
+    The validator rejects the cycle when the bundle is submitted."""
+    from refactory_dsh import nn
+
+    graph = nn.Graph()
+    graph.add(nn.Node("a", "op", call=sf.fg.STEP, writes=("a.txt",)))
+    graph.add(nn.Node("b", "op", call=sf.fg.STEP, reads=("a.txt",), writes=("b.txt",)))
+    graph.add(nn.Node("check", "op", call=sf.fg.STEP, reads=("b.txt",), writes=("c.txt",)))
+    graph.connect("a", "b")
+    graph.connect("b", "check")
+    graph.connect("check", "a")
+
+    result = sf._downstream_ids(graph, "a")
+    assert result == {"a", "b", "check"}
+
+
+def test_rendered_copy_excludes_internal_node_fields():
+    """When a ``takes_over`` insert makes the edit layer set ``renames`` on a node,
+    ``_rendered_copy`` must not include that field: the product's
+    ``proposal_refusal`` would refuse any proposal that carries it, so a compound
+    proposal whose rendered copy includes it is refused for the wrong edit."""
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.node_schema import INTERNAL_FIELDS
+
+    seed = sf.seeds()["fuzz_fork_join"]
+    applier = sf.Applier(seed)
+    state = applier.seed_state
+    graph = sf._graph_of(state)
+    target = sorted(n for n, nd in graph.nodes.items() if nd.kind == "op" and nd.writes)[0]
+    state2 = nn_edits.apply(
+        {"op": "insert", "after": target, "kind": "op",
+         "call": sf.fg.STEP, "takes_over": target}, state)
+    has_internal = any("renames" in state2["graph"]["nodes"][n]
+                       for n in state2["graph"]["nodes"])
+    assert has_internal, "setup: takes_over should set renames on a node"
+    for nid in state2["graph"]["nodes"]:
+        copy = sf._rendered_copy(state2, nid)
+        leaked = [k for k in copy if k in INTERNAL_FIELDS]
+        assert not leaked, f"node {nid!r} rendered copy leaks {leaked}"
+
+
+def test_takes_over_anchor_suggestions_satisfy_the_precedence_check():
+    """The takes_over precondition requires the target step to run before the
+    new step on every path.  When it fails, the hint must suggest only anchors
+    where the target actually runs first — not anchors where the target's
+    *output* merely happens to be available from another producer."""
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.optim import Candidate
+    from refactory_dsh.nn.core_ops.insert import _runs_first_on_every_path
+
+    seed = sf.seeds()["fuzz_fork_join"]
+    applier = sf.Applier(seed)
+    parent = Candidate.from_state(applier.seed_state)
+    result = applier.attempt(parent,
+        {"op": "insert", "after": "right_b", "kind": "agent",
+         "takes_over": "right_b"}, set())
+    assert isinstance(result, sf.Candidate)
+    edit = {"op": "insert", "after": "right_b", "kind": "code",
+            "sees": ["done"], "takes_over": "right_b_next_inputs"}
+    outcome = applier.attempt(result, edit, {parent.id})
+    assert isinstance(outcome, list)
+    m = sf._RE_AFTER_ANCHORS.search(outcome[0])
+    assert m, "the refusal should suggest anchors"
+    graph = sf._graph_of(result.state)
+    for anchor in sf._parse_name_list(m.group(1)):
+        assert _runs_first_on_every_path(graph, "right_b_next_inputs", [anchor]), \
+            f"suggested anchor {anchor!r} does not satisfy _runs_first_on_every_path"
+
+
+def test_sees_step_refusal_is_recognised_by_the_harness():
+    """The 'sees' refusal for a step name uses repr (``step 'X''s``).
+    ``_refusal_sees_name`` must match the double-quote form."""
+    from refactory_dsh.optim import Candidate
+
+    seed = sf.seeds()["fuzz_data_pass"]
+    applier = sf.Applier(seed)
+    parent = Candidate.from_state(applier.seed_state)
+    edit = {"op": "insert", "before": "check", "kind": "agent",
+            "sees": ["report"], "takes_over": "solve"}
+    outcome = applier.attempt(parent, edit, set())
+    assert isinstance(outcome, list)
+    name = sf._refusal_sees_name(outcome)
+    assert name == "report", f"expected 'report', got {name!r}"
+
+
+def test_map_over_empty_there_says_nothing_not_none():
+    """The map refusal for an unknown 'over' name must say 'there: nothing',
+    not 'there: none' — 'none' trips the refusal_names invariant because
+    it looks like a step/fact/file name."""
+    from refactory_dsh.optim import Candidate
+
+    seed = sf.seeds()["fuzz_data_pass"]
+    applier = sf.Applier(seed)
+    parent = Candidate.from_state(applier.seed_state)
+    e1 = {"op": "loop", "step": "report",
+          "judge": "structure_fuzz_graphs:proceed"}
+    r1 = applier.attempt(parent, e1, set())
+    assert isinstance(r1, Candidate)
+    e2 = {"op": "add_node",
+          "node": {"id": "report_done_c5", "kind": "op",
+                   "call": "refactory_dsh.nn.loops:loop_end",
+                   "reads": [], "writes": [], "produces": []},
+          "position": {"start": True}}
+    r2 = applier.attempt(r1, e2, {parent.id})
+    assert isinstance(r2, Candidate)
+    e3 = {"op": "map", "after": "report_done_c5",
+          "over": "report_done_c5", "text": "Work on this element."}
+    outcome = applier.attempt(r2, e3, {parent.id, r1.id})
+    assert isinstance(outcome, list)
+    assert "there: none" not in outcome[0], \
+        f"must not say 'there: none' (harness reads 'none' as a name): {outcome[0][:200]}"
+
+
+def test_walker_runs_sealed_claude_code_agent(tmp_path):
+    """An inserted agent with Claude Code tools (sealed) must not crash the
+    walker: the scripted model switches to a claude_code route for workspace
+    dispatch via ``for_claude_sealed``."""
+    from refactory_dsh.optim import Candidate
+
+    seed = sf.seeds()["fuzz_draft_review"]
+    applier = sf.Applier(seed)
+    parent = Candidate.from_state(applier.seed_state)
+    e1 = {"op": "insert", "before": "draft", "kind": "agent",
+          "text": "Check the work so far.", "takes_over": "intake",
+          "tools": ["Bash"]}
+    r1 = applier.attempt(parent, e1, set())
+    assert isinstance(r1, Candidate), f"insert refused: {r1}"
+    violations, result = sf.check_walker(seed, r1.state, tmp_path)
+    walker_vios = [v for v in violations if v.invariant == "walker"]
+    assert not walker_vios, f"walker violation: {walker_vios}"
+
+
+@needs_spine
+def test_spine_runs_a_graph_with_step_routes(tmp_path):
+    """A step route (model/effort/cap) must not crash the spine drain.
+    The test drain has no model context, so ``_strip_routes`` removes
+    routes before lowering; a real spine run has dispatch commands."""
+    from refactory_dsh.optim import Candidate
+
+    seed = sf.seeds()["fuzz_draft_review"]
+    applier = sf.Applier(seed)
+    parent = Candidate.from_state(applier.seed_state)
+    edit = {"op": "insert", "after": "draft", "kind": "agent",
+            "takes_over": "draft", "route": {"model": "m-small"}}
+    r1 = applier.attempt(parent, edit, set())
+    assert isinstance(r1, Candidate), f"insert refused: {r1}"
+    assert sf.spine_eligible(r1.state)
+    vios_w, walker = sf.check_walker(seed, r1.state, tmp_path / "walker")
+    assert not [v for v in vios_w if v.invariant == "walker"], vios_w
+    vios_s = sf.check_spine(seed, r1.state, walker, tmp_path / "spine")
+    assert not vios_s, f"spine violation: {vios_s}"
 
 
 # ── what the long tier found once (#674), at the harness's level ──────────
@@ -1258,7 +1417,7 @@ class TestRefusalSuggestionCheckers:
         parent = Candidate.from_state(seed.state())
         edit = {"op": "insert", "after": "draft", "kind": "agent",
                 "sees": ["draft"]}
-        outcome = ["step 'draft's outputs are not there on every path; "
+        outcome = ["step 'draft''s outputs are not there on every path; "
                     '"after" one of [polish] would reach it']
 
         # TRUE: suggested anchor fixes it (attempt accepts)
@@ -1268,7 +1427,7 @@ class TestRefusalSuggestionCheckers:
             assert did and not vio
 
         # FALSE: suggested anchor still refuses for the same name
-        still = ["step 'draft's outputs are not there on every path"]
+        still = ["step 'draft''s outputs are not there on every path"]
         with mock.patch.object(applier, "attempt", return_value=still):
             vio, did = sf.check_refusal_suggestion(
                 applier, parent, edit, outcome, set())

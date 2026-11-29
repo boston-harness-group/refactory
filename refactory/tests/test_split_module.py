@@ -70,6 +70,7 @@ def test_split_reproduces_committed_modules(split_dir: Path) -> None:
     mapping = json.loads(MAPPING.read_text())
     modules = mapping["modules"]
     source_rel = mapping["source"]
+    split_commit = mapping["split_commit"]
 
     all_paths = list(modules.values())
     for path_str in modules.values():
@@ -79,18 +80,23 @@ def test_split_reproduces_committed_modules(split_dir: Path) -> None:
                 all_paths.append(str(init))
 
     for rel_path in sorted(set(all_paths)):
-        committed = REPO / rel_path
+        result = subprocess.run(
+            ["git", "show", f"{split_commit}:{rel_path}"],
+            capture_output=True, text=True, cwd=str(REPO),
+        )
+        assert result.returncode == 0, f"git show {split_commit}:{rel_path} failed: {result.stderr}"
+        expected = result.stdout
         generated = split_dir / rel_path
         assert generated.exists(), f"not generated: {rel_path}"
-        assert committed.exists(), f"not committed: {rel_path}"
-        expected = committed.read_text()
         actual = generated.read_text()
         if expected != actual:
+            exp_path = split_dir / f"{Path(rel_path).name}.expected"
+            exp_path.write_text(expected)
             diff = subprocess.run(
-                ["diff", "-u", str(committed), str(generated)],
+                ["diff", "-u", str(exp_path), str(generated)],
                 capture_output=True, text=True,
             )
-            pytest.fail(f"{rel_path} differs from committed:\n{diff.stdout[:2000]}")
+            pytest.fail(f"{rel_path} differs from {split_commit}:\n{diff.stdout[:2000]}")
 
 
 def test_unmapped_name_fails(tmp_path: Path) -> None:
