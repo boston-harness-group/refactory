@@ -19,6 +19,7 @@ and what reverting that line would do. Without the fix, the test must fail.
 | test_steering_in_create_api              | create_ops.API mentions check_claim             | remove steering text → assertion fails                |
 | test_steering_in_fast_api                | fast.py uses same API with steering text        | remove steering text → assertion fails                |
 | test_check_claim_verdicts_pure_python    | check_claim strict `is True` check              | use truthy check → 42 returns "verified"              |
+| test_check_claim_sealed_verdicts_pure_py | check_claim_sealed strict `is True` check       | use truthy check → 42 returns "verified"              |
 | test_check_claim_sealed_true_verified    | check_claim_sealed returns "verified" for True  | return "error" always → assertion fails               |
 | test_check_claim_sealed_error_on_crash   | check_claim_sealed returns "error" on crash     | return "verified" on crash → assertion fails          |
 """
@@ -26,6 +27,7 @@ and what reverting that line would do. Without the fix, the test must fail.
 from __future__ import annotations
 
 import ast
+import inspect
 import json
 import os
 import sys
@@ -266,14 +268,18 @@ def test_steering_in_create_api():
 
 def test_steering_in_fast_api():
     """The fast-mode emit prompt carries the same API with the steering text.
-    Verifies (1) fast.py templates {{api}} and (2) the value that fills it
-    contains the C12 steering.
+    Verifies (1) fast.py templates {{api}}, (2) prepare() returns the API
+    constant (not a different value), and (3) the API contains C12 steering.
 
-    Mutation: fast.py stops using create_ops.API → assertion fails."""
+    Mutation: prepare() returns "" instead of API → assertion fails."""
     from refactory_dsh import fast
+    from refactory_dsh import create_ops
     from refactory_dsh.create_ops import API
     source = Path(fast.__file__).read_text()
     assert "{{api}}" in source, "fast.py must template the API text"
+    prepare_source = inspect.getsource(create_ops.prepare)
+    assert '"api": API' in prepare_source or "'api': API" in prepare_source, (
+        "prepare() must return the module-level API constant (chain: prepare → prepare_create → prepare_package)")
     assert "check_claim" in API, "the API value rendered into fast templates must steer to check_claim"
     assert "Never" in API and "run_sandboxed" in API, (
         "the rendered fast prompt must steer away from run_sandboxed")
@@ -330,6 +336,26 @@ def test_check_claim_sealed_true_verified(tmp_path):
     result = snippet.check_claim_sealed(code, {"files": {}, "facts": {}},
                                          workdir=pass_dir, node_id="check")
     assert result == "verified"
+
+
+def test_check_claim_sealed_verdicts_pure_python():
+    """Non-Seatbelt test for check_claim_sealed's strict `is True` identity check.
+
+    Mutation: use truthy check instead of `is True` → 42 returns "verified"."""
+    with patch.object(snippet, "sealed_execute", return_value=True):
+        assert snippet.check_claim_sealed("x", {}, workdir=Path("/fake")) == "verified"
+    with patch.object(snippet, "sealed_execute", return_value=False):
+        assert snippet.check_claim_sealed("x", {}, workdir=Path("/fake")) == "false"
+    with patch.object(snippet, "sealed_execute", return_value=42):
+        assert snippet.check_claim_sealed("x", {}, workdir=Path("/fake")) == "error", "truthy int must be error"
+    with patch.object(snippet, "sealed_execute", return_value=1):
+        assert snippet.check_claim_sealed("x", {}, workdir=Path("/fake")) == "error", "1 is truthy but not True"
+    with patch.object(snippet, "sealed_execute", return_value="True"):
+        assert snippet.check_claim_sealed("x", {}, workdir=Path("/fake")) == "error", "string 'True' is not bool"
+    with patch.object(snippet, "sealed_execute", return_value=None):
+        assert snippet.check_claim_sealed("x", {}, workdir=Path("/fake")) == "error", "None is not False"
+    with patch.object(snippet, "sealed_execute", side_effect=snippet.SnippetError("boom")):
+        assert snippet.check_claim_sealed("x", {}, workdir=Path("/fake")) == "error"
 
 
 @needs_seatbelt

@@ -203,6 +203,9 @@ resource limits but no filesystem confinement):
 - **With libraries:** `snippet.check_claim_sealed(code, inp, workdir=ctx.workdir)`
   runs through the sealed route (`sealed_execute`), so the code may import whatever
   the Task's tool environment provides. Same three verdicts.
+  `check_claim_sealed` needs a bound Task with a `tool_environment`; without one,
+  use `check_claim` (standard library only). The `workdir` is an item node's
+  `ctx.workdir` — a node inside the per-item subgraph.
 - **General execution:** `snippet.execute(code, inp)` for standard-library code,
   `snippet.sealed_execute(code, inp, workdir=..., node_id=...)` for code that needs
   libraries. Both are fully confined.
