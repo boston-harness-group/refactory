@@ -148,6 +148,8 @@ class StagedChangeView:
     def diff_stat(self, ctx: Any) -> str:
         diff = self._load_diff()
         changes = diff.get("changes") or []
+        if not isinstance(changes, list):
+            return "0 files changed"
         counts: dict[str, int] = {}
         for entry in changes:
             kind = entry.get("kind", "modified")
@@ -181,10 +183,12 @@ class StagedChangeView:
 
     def revert(self, ctx: Any, site: str) -> None:
         snapshot = self._load_snapshot()
-        staged_root = self._staging_base / self._package_name
+        staged_root = (self._staging_base / self._package_name).resolve()
         for rel, content in snapshot.items():
             if rel == site or rel.startswith(site + "/"):
-                target = staged_root / rel
+                target = (staged_root / rel).resolve()
+                if not target.is_relative_to(staged_root):
+                    raise ValueError(f"snapshot key {rel!r} resolves outside the package root")
                 if content is not None:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text(content)

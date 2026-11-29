@@ -125,6 +125,29 @@ def test_staged_revert(tmp_path: Path):
     assert (pkg_dir / "main.py").read_text() == "print('old')\n"
 
 
+def test_staged_revert_rejects_path_traversal(tmp_path: Path):
+    """StagedChangeView.revert refuses snapshot keys that escape the package root."""
+    view, base = _staged_fixture(tmp_path)
+    # Inject a malicious key into the snapshot cache
+    view._snapshot_cache = {"../escape.py": "malicious content"}
+    ctx = _FakeCtx(base)
+    with pytest.raises(ValueError, match="resolves outside the package root"):
+        view.revert(ctx, "../escape.py")
+
+
+def test_staged_diff_stat_non_list_changes(tmp_path: Path):
+    """StagedChangeView.diff_stat handles a non-list changes value gracefully."""
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    diff_data = {"changes": "not a list"}
+    (staging / "package-diff.json").write_text(json.dumps(diff_data))
+    (staging / "source-snapshot.json").write_text("{}")
+    (tmp_path / "pkg").mkdir()
+    view = StagedChangeView(tmp_path, "pkg")
+    stat = view.diff_stat(_FakeCtx(tmp_path))
+    assert stat == "0 files changed"
+
+
 # ── WorktreeChangeView ───────────────────────────────────────────────────
 
 
