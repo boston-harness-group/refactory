@@ -438,6 +438,79 @@ def test_adaptive_gate_aimd():
     assert gate.effective_limit <= 4, "never exceeds ceiling"
 
 
+def test_is_throttle_error_status_code_context():
+    """Status codes 429/529 trigger only in a status-code context, not in task text."""
+    from refactory_dsh.adaptive_gate import is_throttle_error
+
+    assert is_throttle_error({"error_text": "HTTP 429 Too Many Requests"})
+    assert is_throttle_error({"error_text": "status 529"})
+    assert is_throttle_error({"error_text": "Error code: 429"})
+    assert is_throttle_error({"error_text": "error 429"})
+    assert is_throttle_error({"error_text": "429 Too Many Requests"})
+    assert is_throttle_error({"fail_reason": "rate limit exceeded"})
+    assert is_throttle_error({"error_text": "overloaded"})
+    assert not is_throttle_error({"error_text": "got 429 items in the dataset"})
+    assert not is_throttle_error({"error_text": "processed 4290 tokens"})
+    assert not is_throttle_error({"error_text": "returned 529 results"})
+    assert not is_throttle_error({"error_text": "normal error"})
+    assert not is_throttle_error(None)
+
+
+def test_adaptive_gate_latency_simulation():
+    """Simulation: a long-tailed per-item duration mix (no throttling) gives
+    zero backoffs over 1,000 items; injected 2.5x slowdown and injected 429
+    errors each trigger backoff."""
+    import random as _random
+    from refactory_dsh.adaptive_gate import AdaptiveGate
+
+    rng = _random.Random(42)
+    decreases: list[str] = []
+
+    # --- Scenario 1: heterogeneous items, no real slowdown, 1000 items ---
+    gate = AdaptiveGate(ceiling=32, floor=1, cooldown_s=0,
+                        on_change=lambda _o, _n, r: decreases.append(r))
+    items = [f"item_{i}" for i in range(50)]
+    base_durations = {item: rng.lognormvariate(6.0, 1.5) for item in items}
+
+    for epoch in range(20):
+        rng.shuffle(items)
+        for item in items:
+            dur = base_durations[item] * rng.uniform(0.8, 1.2)
+            gate.report_item(dur, item_id=item)
+            if epoch > 0:
+                gate.record_item_duration(item, dur)
+        for item in items:
+            gate.record_item_duration(item, base_durations[item] * rng.uniform(0.8, 1.2))
+
+    latency_decreases = [d for d in decreases if d == "latency_rise"]
+    assert latency_decreases == [], (
+        f"false backoffs from item mix alone: {len(latency_decreases)}"
+    )
+
+    # --- Scenario 2: injected 2.5x slowdown mid-run ---
+    decreases.clear()
+    gate2 = AdaptiveGate(ceiling=32, floor=1, cooldown_s=0,
+                         on_change=lambda _o, _n, r: decreases.append(r))
+    for item in items:
+        dur = base_durations[item]
+        gate2.record_item_duration(item, dur)
+        gate2.report_item(dur, item_id=item)
+
+    for item in items:
+        dur = base_durations[item] * 2.5
+        gate2.report_item(dur, item_id=item)
+
+    latency_decreases = [d for d in decreases if d == "latency_rise"]
+    assert len(latency_decreases) >= 1, "2.5x slowdown should trigger backoff"
+
+    # --- Scenario 3: injected 429 errors ---
+    decreases.clear()
+    gate3 = AdaptiveGate(ceiling=32, floor=1, cooldown_s=0,
+                         on_change=lambda _o, _n, r: decreases.append(r))
+    gate3.report_item(1.0, throttled=True)
+    assert any(d == "throttle" for d in decreases), "429 errors trigger immediate backoff"
+
+
 _STRATEGY_MODE = "circle_packing/adaptive"
 
 
