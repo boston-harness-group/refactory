@@ -730,7 +730,12 @@ def deliver(
                                  **({"workspace": place.describe()} if place is not None else {}),
                                  tool_policy=tool_policy)
                 started = _clock()
-                output = ask(attempt_client, delivery["prompt"], place)
+                try:
+                    output = ask(attempt_client, delivery["prompt"], place)
+                except Exception:
+                    if place is not None:
+                        workspaces.salvage_session(place, workdir, writes)
+                    raise
                 invented = invented_tool_calls(output) if markup else []
                 if place is not None and not invented:
                     workspaces.collect(place, workdir, writes, final_response=output,
