@@ -661,6 +661,21 @@ def build_parser() -> argparse.ArgumentParser:
     replay.add_argument("--model", default="", help="the verifier's model id")
     replay.add_argument("--effort", default="", help="the verifier's reasoning effort")
 
+    # ── final-eval: score a stopped or killed run ──
+    final_eval = sub.add_parser(
+        "final-eval",
+        help="run only the final test evaluation on an existing run directory",
+        description="Resume a run's journal and run only the final test evaluation "
+                    "(with test_passes). Use on a stopped or killed run that has no "
+                    "test scores. Refuses when the run's code commit differs from "
+                    "the current checkout, unless --force.",
+    )
+    final_eval.add_argument("run_dir", help="path to the existing run directory")
+    final_eval.add_argument("--test-passes", type=int, default=0, metavar="N",
+                            help="override the run's test_passes (0 keeps the run's setting)")
+    final_eval.add_argument("--force", action="store_true",
+                            help="run even when the code commit differs from the current checkout")
+
     return parser
 
 
@@ -753,6 +768,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_pin(args)
     if args.verb == "replay-verifier":
         return _cmd_replay_verifier(args)
+    if args.verb == "final-eval":
+        return _cmd_final_eval(args)
     if args.verb == "package":  # handled before argparse; kept for completeness
         return _forward("refactory_dsh.registry", [])
     parser.error(f"unknown verb {args.verb!r}")  # pragma: no cover - argparse rejects first
@@ -1052,6 +1069,98 @@ def _cmd_replay_verifier(args: argparse.Namespace) -> int:
             import shutil as _shutil
 
             _shutil.rmtree(temp_worktree.parent, ignore_errors=True)
+
+
+def _cmd_final_eval(args: argparse.Namespace) -> int:
+    """Run only the final test evaluation on a stopped or killed run."""
+    import hashlib
+
+    run_dir = Path(args.run_dir).resolve()
+    if not run_dir.is_dir():
+        print(f"refactory: run directory not found: {run_dir}", file=sys.stderr)
+        return 1
+
+    config_path = run_dir / "config.json"
+    if not config_path.is_file():
+        print(f"refactory: config.json not found in {run_dir}", file=sys.stderr)
+        return 1
+
+    from refactory_dsh.loop.config import LoopConfig
+    config_data = json.loads(config_path.read_text())
+    config = LoopConfig.from_dict(config_data)
+
+    snapshot_path = run_dir / "resolved-profile.json"
+    if not args.force and snapshot_path.is_file():
+        snapshot = json.loads(snapshot_path.read_text())
+        recorded_ctx = snapshot.get("evaluation_context") or {}
+        recorded_impl = recorded_ctx.get("implementation", "")
+        mode_id = recorded_ctx.get("mode") or config_data.get("mode", "")
+        if recorded_impl and mode_id:
+            from refactory_dsh import registry
+            try:
+                mode_cls = registry.resolve(mode_id)
+                import inspect
+                source = Path(inspect.getfile(mode_cls))
+                current_impl = hashlib.sha256(source.read_bytes()).hexdigest()
+                if current_impl != recorded_impl:
+                    print(
+                        f"refactory: the mode's implementation has changed since this run "
+                        f"(recorded {recorded_impl[:12]}…, current {current_impl[:12]}…); "
+                        f"pass --force to run anyway",
+                        file=sys.stderr,
+                    )
+                    return 1
+            except Exception:  # noqa: BLE001
+                pass
+
+    if args.test_passes > 0:
+        config_data["test_passes"] = args.test_passes
+        config = LoopConfig.from_dict(config_data)
+
+    config = LoopConfig.from_dict({**config.to_dict(), "resume": True})
+    mode_id = config_data.get("mode", "")
+    if not mode_id:
+        print("refactory: no mode in config.json", file=sys.stderr)
+        return 1
+
+    from refactory_dsh.loop import Loop
+
+    try:
+        loop = Loop(mode_id, config, project=Path("."))
+    except Exception as exc:  # noqa: BLE001
+        print(f"refactory: could not create loop: {exc}", file=sys.stderr)
+        return 1
+
+    from refactory_dsh.outerloop import Run
+
+    loop.init()
+    run = Run(_loop=loop)
+
+    if config.val_gate:
+        loop._finish_gated_search(run)  # noqa: SLF001
+    else:
+        print("refactory: this run has no val_gate; no final evaluation to run",
+              file=sys.stderr)
+        return 1
+
+    report = loop.report()
+    report_path = run_dir / "report.json"
+    report_path.write_text(json.dumps(report, indent=2, default=str))
+
+    strategy_report = report.get("strategy_report") or {}
+    status = strategy_report.get("test_eval", "not_run")
+    print(f"final evaluation: {status}")
+    for key in ("baseline_test", "best_test", "final_test"):
+        value = strategy_report.get(key)
+        if value is not None:
+            print(f"  {key}: {value:.4f}")
+    stats = strategy_report.get("test_statistics")
+    if stats:
+        for phase, data in stats.items():
+            if isinstance(data, dict) and "mean" in data:
+                ci = f"[{data.get('ci_low', '?'):.4f}, {data.get('ci_high', '?'):.4f}]"
+                print(f"  {phase}: mean={data['mean']:.4f} CI={ci}")
+    return 0
 
 
 if __name__ == "__main__":  # pragma: no cover - the entry point

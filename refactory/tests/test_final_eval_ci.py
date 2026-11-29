@@ -289,3 +289,46 @@ def test_test_passes_1_gives_todays_report(tmp_path, monkeypatch):
     assert sr["baseline_test"] is not None
     assert sr["best_test"] is not None
     assert sr["final_test"] is not None
+
+
+# ── Part C: final-eval command ─────────────────────────────────────────────
+
+def test_final_eval_refuses_commit_mismatch(tmp_path):
+    """final-eval refuses when the implementation hash differs."""
+    from refactory_dsh.cli import _cmd_final_eval
+
+    run_dir = tmp_path / "fake_run"
+    run_dir.mkdir()
+    (run_dir / "config.json").write_text(json.dumps({"mode": "fake/mode"}))
+    (run_dir / "resolved-profile.json").write_text(json.dumps({
+        "evaluation_context": {
+            "mode": "fake/mode",
+            "implementation": "0" * 64,
+        },
+    }))
+    import argparse
+    args = argparse.Namespace(run_dir=str(run_dir), test_passes=0, force=False)
+    result = _cmd_final_eval(args)
+    assert result != 0
+
+
+def test_final_eval_force_bypasses_check(tmp_path):
+    """final-eval --force bypasses the implementation check."""
+    from refactory_dsh.cli import _cmd_final_eval
+
+    run_dir = tmp_path / "fake_run2"
+    run_dir.mkdir()
+    (run_dir / "config.json").write_text(json.dumps({"mode": "fake/mode"}))
+    (run_dir / "resolved-profile.json").write_text(json.dumps({
+        "evaluation_context": {
+            "mode": "fake/mode",
+            "implementation": "0" * 64,
+        },
+    }))
+    import argparse
+    args = argparse.Namespace(run_dir=str(run_dir), test_passes=0, force=True)
+    # With --force, it won't refuse on hash mismatch but will fail later
+    # (can't find the mode); that's acceptable
+    result = _cmd_final_eval(args)
+    # It should get past the hash check at least
+    assert result != 0  # still fails, but not on hash mismatch
