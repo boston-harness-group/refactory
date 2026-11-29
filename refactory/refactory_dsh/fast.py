@@ -99,7 +99,7 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False) -> None:
                  + (repo_change.CHECK_PRODUCES if artifact else ()),
         notes="run the explicitly requested bounded check; no implicit full evaluation",
     ))
-    from refactory_dsh.authoring_evidence import REVIEW_CONTEXT, AUDIT_INSTRUCTIONS
+    from refactory_dsh.authoring_evidence import REVIEW_CONTEXT, QA_DIRECTOR_FAST_REVIEW_CONTEXT, AUDIT_INSTRUCTIONS
 
     # Build focused_qa prompt: add {{review_instructions}} and repo_questions schema
     # only for design modes (design=True). create_fast/edit_fast never produce the fact.
@@ -120,7 +120,7 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False) -> None:
         + (ARTIFACT_QA if artifact else "")
         + ("{{review_instructions}}\nChanged functions:\n{{changed_functions}}\n\n"
            if design else "")
-        + REVIEW_CONTEXT + AUDIT_INSTRUCTIONS
+        + (REVIEW_CONTEXT if design else QA_DIRECTOR_FAST_REVIEW_CONTEXT) + AUDIT_INSTRUCTIONS
     )
 
     # Not test-guardedness.json: only a worktree run writes it, and a declared input must

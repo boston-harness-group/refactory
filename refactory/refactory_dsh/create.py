@@ -29,11 +29,37 @@ from refactory_dsh.paths import project_root, project_for_nodes
 from refactory_dsh.create_ops import (
     CREATION_DIRECTIVE, MARKER_RULE, OVERWATCH_VERDICT_RULE, RESEARCH_SCHEMA, SEVERITY_RULE, STRATEGY_SCHEMA,
 )
+from refactory_dsh.design import _ACCEPTANCE_BASELINE
 from refactory_dsh.model import DEFAULT_TIMEOUT_S
 from refactory_dsh.sandbox import DEFAULT_MODEL_SMOKE_TIMEOUT_S
 from refactory_dsh.nn import Graph, Knob, Mode, Node, RunResult
 
 OPS = "refactory_dsh.create_ops"
+
+#: What the QA director is told about running the built mode beyond smoke.
+QA_RUN_RULE = (
+    "Run the built mode through its public interface at least twice beyond "
+    "smoke, each on a COPY of the inputs (never the person's originals):\n"
+    "(a) a fresh input you construct that differs from the sample — a second "
+    "report, a variant repo, a different data file — exercising the same entry "
+    "point smoke uses (`sandbox.smoke` or the package run path);\n"
+    "(b) the brief's literal input form — for example a plain folder when the "
+    "brief gives a folder, not a git repo.\n"
+    "Record each command and its full output. Check the result against the "
+    "brief's asks. Checksum (`sha256`) the person's real inputs before and "
+    "after every run; any change is BLOCKING.\n"
+)
+
+#: Coding-tool checks the QA director must run when they apply.
+QA_CODING_TOOL_RULE = (
+    "Coding-tool checks (run each that applies):\n"
+    "- If the mode has its own check or gate, show that the check FAILS on a "
+    "deliberately wrong answer; a check that passes on wrong output is BLOCKING.\n"
+    "- Show that a crash or exception in model-written code is never reported "
+    "as success; catch a deliberate raise and confirm exit != 0.\n"
+    "- Show that model-written code never receives the person's real path; "
+    "it must receive a copy. Any real path in a model-written command is BLOCKING.\n"
+)
 
 
 class CreateMode(Mode):
@@ -470,7 +496,8 @@ class CreateMode(Mode):
             "health_checker", "agent",
             prompt_template=(
                 "Brief: {{brief}}\n\n## The design\nRead the file `design.md` in the run directory. It contains the package design to check the implementation against.\n\n"
-                "You are the health checker. Run the created package the way a user "
+                + _ACCEPTANCE_BASELINE
+                + "You are the health checker. Run the created package the way a user "
                 "would: import it, list its modes, check its declared tools, and run "
                 "bounded interface and artifact checks. Canonical smoke has already run. "
                 "Use its authoritative receipt and outputs. A targeted extra model check must "
@@ -490,8 +517,10 @@ class CreateMode(Mode):
         graph.add(Node(
             "code_reviewer", "agent",
             prompt_template=(
+                "Brief: {{brief}}\n\n"
                 "## The design\nRead the file `design.md` in the run directory. It contains the package design.\n\n## The emitted source\nRead the file `emit.txt` in the run directory. It contains the emitted package source files. Review these against the design.\n\n"
-                "You are the code reviewer. Read the emitted source against the design "
+                + _ACCEPTANCE_BASELINE
+                + "You are the code reviewer. Read the emitted source against the design "
                 "and the API: are every op, node, knob and fact declared and consumed, "
                 "does `score()` read a fact the graph produces, and would the package "
                 "import? Check that required outputs not measured by score() have "
@@ -504,20 +533,31 @@ class CreateMode(Mode):
                 "would stop the package working is written as BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem. A defect in the code is reported against the code file, even when the requirement it misses comes from design.md or the brief. A problem in a run document (design.md, strategy.json, or another file an earlier step wrote) is reported with that document's path. Style is not blocking."
                 + " " + SEVERITY_RULE + " " + MARKER_RULE
             ),
-            reads=("design.md", "emit.txt", "staging/package-diff.json"),
+            reads=("brief.json", "design.md", "emit.txt", "staging/package-diff.json"),
             writes=("reviews/code-review.md",),
             produces=("code_review",),
-            notes="review the emitted source against the design",
+            notes="review the emitted source against the design and the brief",
         ))
         graph.add(Node(
             "qa_director", "agent",
             prompt_template=(
                 "Brief: {{brief}}\n\n## The strategy (the acceptance criteria are in "
                 "it)\nRead the file `strategy.json` in the run directory. It contains the strategy with acceptance criteria to test the package against.\n\n"
-                "You are the QA director. Design adversarial checks against this "
+                + _ACCEPTANCE_BASELINE
+                + "You are the QA director. Design adversarial checks against this "
                 "package — the cases a friendly reviewer would not try — and run them. "
-                "Full model/Task validation has already run in canonical smoke. Inspect its "
-                "receipt and delivered outputs; do not repeat the full feed by default. "
+                "Canonical smoke has already run. Inspect its receipt and delivered "
+                "outputs, then run the built mode yourself:\n\n"
+                + QA_RUN_RULE + "\n"
+                "Use the smallest input that exercises the mode (one item, one "
+                "short sentence, one tiny file). The run time is part of the "
+                "cost; large inputs waste it without better coverage.\n\n"
+                + QA_CODING_TOOL_RULE + "\n"
+                "Write `reviews/qa-runs.json` with one entry per run you executed: "
+                '`[{"kind":"fresh"|"literal", "command":"<the command>", '
+                '"input_copy":"<path to the copy you ran on>", "exit_code":<int>, '
+                '"output_excerpt":"<first 500 chars of stdout/stderr>"}]`. '
+                "Both `fresh` and `literal` kinds must appear.\n\n"
                 "Missing semantic checks, required output "
                 "contracts, or other prerequisites remain blocking. "
                 "Read the actual delivered files against the brief: mathematical "
@@ -541,6 +581,32 @@ class CreateMode(Mode):
             produces=("qa_review",),
             notes="attack the package against its acceptance criteria",
         ))
+        graph.add(Node(
+            "qa_director_rerun", "agent",
+            prompt_template=(
+                "Brief: {{brief}}\n\n## The strategy\nRead the file `strategy.json` "
+                "in the run directory.\n\n"
+                + _ACCEPTANCE_BASELINE
+                + "You are the QA director, re-running because the previous round "
+                "did not produce valid run evidence. The gate said:\n{{qa_gate}}\n\n"
+                "Run the built mode as required:\n\n"
+                + QA_RUN_RULE + "\n"
+                "Use the smallest input that exercises the mode.\n\n"
+                + QA_CODING_TOOL_RULE + "\n"
+                "Write `reviews/qa-runs.json` with one entry per run: "
+                '`[{"kind":"fresh"|"literal", "command":"<cmd>", '
+                '"input_copy":"<path>", "exit_code":<int>, '
+                '"output_excerpt":"<first 500 chars>"}]`. '
+                "Both `fresh` and `literal` kinds must appear.\n\n"
+                "Write your full review to `reviews/qa-rerun.md`. Report any "
+                "defect you find as a BLOCKING finding on its own line."
+                + " " + SEVERITY_RULE + " " + MARKER_RULE
+            ),
+            reads=("brief.json", "strategy.json", "reviews/qa.md"),
+            writes=("reviews/qa-runs.json", "reviews/qa-rerun.md"),
+            produces=("qa_review",),
+            notes="re-run the built mode to produce missing qa-runs.json evidence",
+        ))
         graph.add(Node("join_qa", "join",
                        sources=("health_checker", "code_reviewer", "qa_director"),
                        notes="wait for all three reviews"))
@@ -557,7 +623,7 @@ class CreateMode(Mode):
                    "reviews/code-review.md", "reviews/qa.md"),
             writes=("reviews/qa-gate.txt", "reviews/finding-sources.json",
                     "reviews/follow-ups.json", "reviews/follow-ups.md"),
-            produces=("qa_gate",),
+            produces=("qa_gate", "qa_reasks"),
             max_iterations=4,
             notes="proceed when every review ran and none found a core defect; "
                   "non-core findings become follow-ups",
@@ -570,7 +636,8 @@ class CreateMode(Mode):
                 "Brief: {{brief}}\n\n## The strategy\nRead the file `strategy.json` in the run directory. It contains the strategy and acceptance criteria.\n\n"
                 "## The merged reviews\nRead the file `reviews/qa-synthesized.md` in the run directory. It contains the merged reviews from all three reviewers.\n\n"
                 "## What the last audit was refused for\n{{overwatch_review}}\n\n"
-                "You are the overwatch. This is not another review: audit the reviews "
+                + _ACCEPTANCE_BASELINE
+                + "You are the overwatch. This is not another review: audit the reviews "
                 "themselves. Take each ask in the brief and each acceptance criterion, "
                 "and say what evidence proves it — a command and its output — or that "
                 "nothing does. Reproduce bounded spot checks on what the reviews claim "
@@ -617,7 +684,8 @@ class CreateMode(Mode):
                       "runtime_evidence", "validation", "attempts_used",
                       "check_attempts_used",
                       "convergence_extras_used",
-                      "convergence_granted"),
+                      "convergence_granted",
+                      "qa_reasks"),
             notes="run the new mode once, and compare a revision with the mode it "
                   "revises; a mode that cannot score is not finished",
         ))
@@ -649,6 +717,8 @@ class CreateMode(Mode):
         graph.connect("join_qa", "synthesize_qa")
         graph.connect("synthesize_qa", "gate_qa")
         graph.connect("gate_qa", "emit", condition="reloop")
+        graph.connect("gate_qa", "qa_director_rerun", condition="reask_qa")
+        graph.connect("qa_director_rerun", "synthesize_qa")
         graph.connect("gate_qa", "overwatch", condition="proceed")
         graph.connect("overwatch", "gate_overwatch")
         graph.connect("gate_overwatch", "emit", condition="reloop")
@@ -657,8 +727,15 @@ class CreateMode(Mode):
         graph.connect("register", "smoke")
         graph.connect("smoke", "fork_qa", condition="proceed")
         graph.connect("smoke", "emit", condition="reloop")
-        from refactory_dsh.authoring_evidence import wire_reviews
+        from refactory_dsh.authoring_evidence import wire_reviews, EVIDENCE
         wire_reviews(graph)
+        from dataclasses import replace as _replace
+        rerun = graph.nodes["qa_director_rerun"]
+        graph.nodes["qa_director_rerun"] = _replace(
+            rerun,
+            reads=(*rerun.reads, EVIDENCE),
+            resource_role="final_validation",
+        )
         return graph
 
 

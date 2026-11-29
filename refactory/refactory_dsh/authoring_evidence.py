@@ -157,6 +157,23 @@ JUDGE_REVIEW_CONTEXT = (
 # in a full graph, so its reviewers would otherwise see a raw `{{repair_feedback}}`.
 FULL_REVIEW_CONTEXT = REVIEW_CONTEXT.replace("{{repair_feedback}}", "{{validation}}")
 
+#: QA director review context: same as FULL_REVIEW_CONTEXT but without
+#: "do not repeat a full model/Task feed" — the QA director must run the
+#: mode, so telling it not to contradicts its instructions.
+QA_DIRECTOR_REVIEW_CONTEXT = FULL_REVIEW_CONTEXT.replace(
+    "do not repeat a full model/Task feed. "
+    "Use targeted spot checks only for a concrete uncovered requirement. ",
+    "Run the built mode as your QA instructions require. ",
+)
+
+#: Fast-mode variant for focused_qa: same replacement on REVIEW_CONTEXT
+#: (which uses {{repair_feedback}} instead of {{validation}}).
+QA_DIRECTOR_FAST_REVIEW_CONTEXT = REVIEW_CONTEXT.replace(
+    "do not repeat a full model/Task feed. "
+    "Use targeted spot checks only for a concrete uncovered requirement. ",
+    "Run the built mode as your QA instructions require. ",
+)
+
 AUDIT_INSTRUCTIONS = (
     "\nWrite intent-audit.json as {\"requirements\":[{\"id\":\"baseline id\", "
     "\"requirement\":\"the concrete ask(s) checked\", \"status\":\"pass|fail|unverified|excluded\" "
@@ -724,7 +741,9 @@ def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "o
         graph.nodes[name] = replace(
             node, prompt_template=node.prompt_template
             + ("" if not reviewer else BESIDE_CHECK_REVIEW_CONTEXT if beside
-               else JUDGE_REVIEW_CONTEXT if name in judge_nodes else FULL_REVIEW_CONTEXT)
+               else JUDGE_REVIEW_CONTEXT if name in judge_nodes
+               else QA_DIRECTOR_REVIEW_CONTEXT if name == "qa_director"
+               else FULL_REVIEW_CONTEXT)
             + (AUDIT_INSTRUCTIONS if audit else ""),
             reads=node.reads if beside else (*node.reads, EVIDENCE),
             writes=(*node.writes, AUDIT) if audit else node.writes,

@@ -107,6 +107,11 @@ def describe(identifier: str, project: Path, *, timeout_s: int = DESCRIBE_TIMEOU
         "                    'source_format': n.source_format}\n"
         "                   for n in graph.nodes.values() if n.kind == 'data'],\n"
         "    'writes': sorted({w for n in graph.nodes.values() for w in n.writes}),\n"
+        "    'terminal_writes': sorted({w for nid in graph.terminals()\n"
+        "                               for w in graph.nodes[nid].writes}),\n"
+        "    'data_body_nodes': sorted({nid for n in graph.nodes.values()\n"
+        "                               if n.kind == 'data'\n"
+        "                               for nid in graph.data_body(n.id)}),\n"
         "}, default=str))\n"
     )
     result = sandbox.run_sandboxed(code, workdir=Path(project), env=dict(os.environ),

@@ -12,6 +12,7 @@ from refactory_dsh import nn
 from refactory_dsh.design import DesignMode
 from refactory_dsh.fast import DesignFastMode
 from refactory_dsh.verification import VERIFICATION_METHODS, VERIFIER_PROMPT
+from tests_support import VALID_QA_RUNS_JSON
 
 
 # ── graph structure tests ─────────────────────────────────────────────────
@@ -497,6 +498,7 @@ def test_finding_sources_json(tmp_path):
         ctx.write_text("reviews/health-check.md", "health: passed\n")
         ctx.write_text("reviews/code-review.md", "code: passed\n")
         ctx.write_text("reviews/qa.md", qa)
+        ctx.write_text("reviews/qa-runs.json", VALID_QA_RUNS_JSON)
         ctx.write_text("reviews/verification.md", VERIFICATION_FAIL)
         if emit:
             ctx.write_text("emit.txt", emit)

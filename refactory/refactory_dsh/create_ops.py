@@ -2088,6 +2088,41 @@ def _smoke_timeout_record(result: Any, identifier: str, workdir: Path, *, model:
     }
 
 
+def _check_empty_required_inputs(
+    identifier: str, samples: dict[str, str], ctx: Any,
+) -> None:
+    """Refuse to smoke when a required input knob has no value."""
+    from refactory_dsh import empty_input
+
+    brief = ctx.read_json("brief.json", {}) or {}
+    required = brief.get("requires_input") or ()
+    if not required:
+        return
+    info = empty_input.describe(identifier, project_for_nodes())
+    values = info.get("values") or {}
+    for wanted in required:
+        slug = str(wanted).strip().lower()
+        if not slug:
+            continue
+        value = samples.get(wanted)
+        matched_knob = False
+        if not value:
+            for knob, knob_val in values.items():
+                if slug in knob.lower() or knob.lower() in slug:
+                    value = knob_val
+                    matched_knob = True
+                    break
+        else:
+            matched_knob = True
+        if not matched_knob:
+            continue
+        if not str(value or "").strip():
+            raise ValueError(
+                f"required input knob {wanted!r} is empty; the brief must "
+                "provide a value or the mode must declare a default"
+            )
+
+
 def smoke(ctx: Any) -> dict[str, Any]:
     """One canonical execution of the revision, followed by optional comparison."""
     from refactory_dsh import sandbox
@@ -2113,6 +2148,7 @@ def smoke(ctx: Any) -> dict[str, Any]:
         raise ValueError(f"the package could not be read: {described.problem()}")
     identifier = described.payload["ids"][0]
     samples = _sample_knobs(ctx.knob("sample_knobs", ""))
+    _check_empty_required_inputs(identifier, samples, ctx)
     agent_nodes = _agent_nodes(name)
     context = _model_context(ctx)
     budget = getattr(ctx, "budget", None)
@@ -2182,18 +2218,35 @@ def smoke(ctx: Any) -> dict[str, Any]:
         "status": ("pass" if ok else "split_refused" if refused else
                    failure_kind(error, timed_out=result.timed_out, returncode=result.returncode)),
     }
-    ctx.write_json("smoke.json", payload)
     for warning in warnings:
         print(f"refactory: warning: {warning}", file=sys.stderr)
     if budget is not None:
         budget.checkpoint()
     if refused:
+        ctx.write_json("smoke.json", payload)
         raise SplitRefused(error)
     if not ok:
+        ctx.write_json("smoke.json", payload)
         qualifier = " with a model" if agent_nodes else ""
         raise ValueError(f"the new mode did not finish a run{qualifier}: {error or 'it failed without saying why'}")
-    _check_artifacts(workdir, samples)
+    try:
+        _check_artifacts(workdir, samples)
+    except ValueError:
+        payload["ok"] = False
+        payload["error"] = str(sys.exc_info()[1])
+        payload["status"] = failure_kind(payload["error"])
+        ctx.write_json("smoke.json", payload)
+        raise
     score = float(result.payload.get("score") or 0.0)
+    ctx.write_json("smoke.json", payload)
+    try:
+        _check_unscored_result(identifier, workdir, smoke_score=score)
+    except ValueError:
+        payload["ok"] = False
+        payload["error"] = str(sys.exc_info()[1])
+        payload["status"] = failure_kind(payload["error"])
+        ctx.write_json("smoke.json", payload)
+        raise
     revised = _revision(ctx, revision, score, not_comparable=(
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
         "is not a score to refuse a revision on" if agent_nodes else ""),
@@ -2372,6 +2425,13 @@ def gate_smoke(ctx: Any) -> str:
         registry.record_smoke(package, registry.SMOKE_PASSED)
     evidence.record(ctx, {"status": "pass", "smoke": ctx.read_json("smoke.json", {}),
                           "revision": ctx.read_json("revision.json", None)})
+    qa_runs = ctx.workdir / "reviews" / "qa-runs.json"
+    if qa_runs.is_file():
+        qa_runs.unlink()
+    qa_rerun = ctx.workdir / "reviews" / "qa-rerun.md"
+    if qa_rerun.is_file():
+        qa_rerun.unlink()
+    ctx.set_fact("qa_reasks", "0")
     return "proceed"
 
 
@@ -2579,6 +2639,49 @@ def _revision(
             + (f" (not like for like: {', '.join(changed)})" if changed else "")
         ),
     }
+
+
+def _check_unscored_result(
+    identifier: str, workdir: Path, *, smoke_score: float | None,
+) -> None:
+    """For an unscored mode, verify its declared result exists after smoke.
+
+    Checks terminal nodes' writes — the mode's actual output — not intermediate
+    nodes.  For nodes inside a data body, writes resolve under
+    ``passes/<node>/<item>/``.
+
+    Scored modes (smoke_score > 0) are skipped — their score is signal enough.
+    """
+    if smoke_score is not None and smoke_score > 0:
+        return
+    from refactory_dsh import empty_input
+
+    info = empty_input.describe(identifier, project_for_nodes())
+    declared_writes = info.get("terminal_writes") or info.get("writes") or []
+    if not declared_writes:
+        return
+    data_body_nodes = set(info.get("data_body_nodes") or ())
+    produced = empty_input.produced_results(workdir, declared_writes)
+    if not produced and data_body_nodes:
+        passes_dir = workdir / "passes"
+        if passes_dir.is_dir():
+            for node_dir in passes_dir.iterdir():
+                if not node_dir.is_dir():
+                    continue
+                for item_dir in node_dir.iterdir():
+                    if not item_dir.is_dir():
+                        continue
+                    produced = empty_input.produced_results(item_dir, declared_writes)
+                    if produced:
+                        break
+                if produced:
+                    break
+    if not produced:
+        raise ValueError(
+            f"the unscored mode finished (exit 0) but produced none of its declared "
+            f"results: {', '.join(sorted(set(declared_writes)))}. A smoke pass for an "
+            "unscored mode must show the mode's declared result, not just exit 0"
+        )
 
 
 def _check_artifacts(workdir: Path, samples: dict[str, str]) -> None:
@@ -3038,11 +3141,51 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
             body += "\n## Verification\n\nVerification: missing (branch failed or empty).\n"
     else:
         body += "\n## Verification\n\nVerification: not run.\n"
+    rerun_text = ctx.read_text("reviews/qa-rerun.md").strip() if ctx.exists("reviews/qa-rerun.md") else ""
+    if rerun_text:
+        rerun_findings = blocking_findings(rerun_text)
+        blocking += len(rerun_findings)
+        body += (f"\n## reviews/qa-rerun.md (QA director re-run)\n\n{rerun_text}\n")
     manifest = {"version": 1, "digests": {review["path"]: review["sha256"] for review in snapshot["reviews"]},
                 "missing": missing}
     body += "\n<!-- refactory-qa-snapshot " + json.dumps(manifest, sort_keys=True) + " -->\n"
     ctx.write_text("reviews/qa-synthesized.md", body)
     return {"qa": body, "qa_blocking": blocking, "qa_missing": len(missing)}
+
+
+def _check_qa_runs(ctx: Any) -> str:
+    """Validate that the QA director actually ran the built mode.
+
+    Returns an empty string if the runs are valid, or a reason string to reloop.
+    Only applies when qa_director is part of the graph (full create mode).
+    Fast modes use focused_qa instead and skip this check.
+    """
+    if not ctx.exists("reviews/qa.md"):
+        return ""
+    if not ctx.exists("reviews/qa-runs.json"):
+        return "qa_director did not write reviews/qa-runs.json; it must run the built mode"
+    try:
+        runs = json.loads(ctx.read_text("reviews/qa-runs.json"))
+    except (json.JSONDecodeError, ValueError):
+        return "reviews/qa-runs.json is not valid JSON"
+    if not isinstance(runs, list) or not runs:
+        return "reviews/qa-runs.json must be a non-empty list of runs"
+    kinds_seen: set[str] = set()
+    for i, run in enumerate(runs):
+        if not isinstance(run, dict):
+            return f"reviews/qa-runs.json entry {i} is not an object"
+        kind = run.get("kind", "")
+        if kind not in ("fresh", "literal"):
+            return f"reviews/qa-runs.json entry {i} has invalid kind {kind!r}; expected 'fresh' or 'literal'"
+        if not run.get("command"):
+            return f"reviews/qa-runs.json entry {i} has no command"
+        if not run.get("output_excerpt"):
+            return f"reviews/qa-runs.json entry {i} has no output_excerpt"
+        kinds_seen.add(kind)
+    missing_kinds = {"fresh", "literal"} - kinds_seen
+    if missing_kinds:
+        return f"reviews/qa-runs.json is missing {', '.join(sorted(missing_kinds))} run(s)"
+    return ""
 
 
 def gate_qa(ctx: Any) -> str:
@@ -3074,10 +3217,15 @@ def gate_qa(ctx: Any) -> str:
         reason = "reloop: review reports changed after synthesis; run fresh reviews and synthesis"
     elif snapshot["missing"]:
         reason = "reloop: a review did not run: " + ", ".join(snapshot["missing"])
+    elif (qa_runs_problem := _check_qa_runs(ctx)):
+        reason = "reask_qa: " + qa_runs_problem
     else:
         # Collect raw findings per review, then apply scope filter.
         raw_findings = [finding for review in snapshot["reviews"]
                         for finding in review["findings"]]
+        rerun_text = ctx.read_text("reviews/qa-rerun.md").strip() if ctx.exists("reviews/qa-rerun.md") else ""
+        rerun_findings = list(blocking_findings(rerun_text)) if rerun_text else []
+        raw_findings.extend(rerun_findings)
         filtered, scope_notes = scope_filter_findings(raw_findings, ctx.workdir)
         # Rebuild with review-path prefixes for the still-blocking findings.
         blocking_indexed: list[str] = []
@@ -3088,6 +3236,10 @@ def gate_qa(ctx: Any) -> str:
                     blocking_indexed.append(f"{review['path']}: {finding}")
                     filtered.remove(finding)  # consume first match
                 idx += 1
+        for finding in rerun_findings:
+            if finding in filtered:
+                blocking_indexed.append(f"reviews/qa-rerun.md: {finding}")
+                filtered.remove(finding)
         # Only a core defect sends the build back; non-core findings ride along with it.
         core, non_core = split_core(blocking_indexed)
         reason = "reloop: " + "\n".join(core) if core else ""
@@ -3147,6 +3299,15 @@ def gate_qa(ctx: Any) -> str:
         ctx.write_text("reviews/qa-gate.txt", reason + "\n")
         ctx.set_fact("qa_gate", reason)
         _write_finding_sources_full(ctx, snapshot, verifier_filtered)
+        if reason.startswith("reask_qa:"):
+            prior = int(ctx.facts.get("qa_reasks", 0))
+            if prior >= 1:
+                return Verdict("halt", f"QA could not produce run evidence: {reason.removeprefix('reask_qa: ')}")
+            ctx.set_fact("qa_reasks", str(prior + 1))
+            qa_runs = ctx.workdir / "reviews" / "qa-runs.json"
+            if qa_runs.is_file():
+                qa_runs.unlink()
+            return Verdict("reask_qa", reason)
         return repair(ctx, [reason], kind='review') if ctx.exists(evidence.EVIDENCE) else Verdict("reloop", reason)
 
     # Case 2: Only verifier findings, QA passed. The verifier never gets a builder
