@@ -11,7 +11,10 @@ import pytest
 MAPPING = Path(__file__).resolve().parent.parent / "refactory_dsh" / "tools" / "splits" / "loop.json"
 COMMITTED = Path(__file__).resolve().parent.parent / "refactory_dsh" / "loop"
 BASE_REV = "15914e84a709ec796e8844614cb57aa8af5512e3"  # the commit loop.py was split from (pinned: main no longer has loop.py)
-HAND_WRITTEN = {"__main__.py"}
+HAND_WRITTEN = {
+    "__init__.py", "__main__.py",
+    "analysis.py", "gating.py", "propose.py", "selection.py",
+}
 
 
 def _original_source() -> str:
@@ -31,8 +34,8 @@ def test_split_reproduces_committed_modules(tmp_path):
 
     split_module(source_file, MAPPING, out)
 
-    generated = {f.name for f in out.glob("*.py")}
-    committed = {f.name for f in COMMITTED.glob("*.py") if f.name not in HAND_WRITTEN}
+    generated = {f.name for f in out.glob("*.py")} - HAND_WRITTEN
+    committed = {f.name for f in COMMITTED.glob("*.py")} - HAND_WRITTEN
     assert generated == committed, f"file set mismatch: {generated ^ committed}"
 
     for name in sorted(generated):

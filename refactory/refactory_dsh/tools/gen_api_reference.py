@@ -48,6 +48,7 @@ MODULES: tuple[str, ...] = (
     "refactory_dsh.registry",
     "refactory_dsh.toolchain",
     "refactory_dsh.sandbox",
+    "refactory_dsh.snippet",
     "refactory_dsh.create",
     "refactory_dsh.edit",
     "refactory_dsh.design",
