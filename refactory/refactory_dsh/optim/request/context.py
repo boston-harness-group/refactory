@@ -480,6 +480,17 @@ class ProposalContext:
     #: "parent"}``), so the model does not duplicate them. Shown as facts, not
     #: instructions.
     prior_proposals: list[dict[str, Any]] = field(default_factory=list)
+    #: Computed summary data (`optim.request_summary`): noise, item stability, by group,
+    #: by step and history by kind of change, from the loop's own records. Empty says
+    #: nothing.
+    summary: dict[str, Any] = field(default_factory=dict)
+    #: Flip items for the analyst stage: items that passed under some candidate and failed
+    #: under another in this run, each with its passing and failing candidate ids, for the
+    #: flip-item contrast batch (`optim.analysts`). Empty says nothing.
+    flip_items: list[dict[str, Any]] = field(default_factory=list)
+    #: What earlier proposals in this run targeted (each: ``{"round", "targets", "change"}``),
+    #: for marking analyst findings as already targeted. Empty says nothing.
+    proposal_targets: list[dict[str, Any]] = field(default_factory=list)
 
     def _settled(self) -> frozenset[str]:
         """The lines an item's step does not repeat (`settled_for`) over this request's
@@ -702,6 +713,7 @@ class ProposalContext:
                              gated=self.selection),
             *time_lines(self.time_facts),
             *([self.steering, ""] if self.steering.strip() else []),
+            *_summary_section(self.summary),
             *_strategy_section(self.strategy, self.strategy_name),
             # 1-2: the score (above), then the pipeline once, in the view's lines.
             "## The pipeline you may edit",
@@ -723,7 +735,7 @@ class ProposalContext:
         # 4: what the analysts found, failures and successes.
         if self.analysis is not None:
             from ..analysts import section_lines
-            sections += ["", *section_lines(self.analysis)]
+            sections += ["", *section_lines(self.analysis, self.proposal_targets)]
         # 5: the steps' settings, what the author says, the blocks it may insert.
         sections += [
             "",
@@ -742,7 +754,9 @@ class ProposalContext:
                "to improve the number.", ""] if self.insertable else []),
             *_blocks_section(self.insertable, self.catalogue),
         ]
-        # 6: the items themselves, chosen rather than clipped.
+        # 6: the items themselves, chosen rather than clipped. When analysts ran, inline
+        # traces are omitted: the proposer may ask for specific items' traces via
+        # ``need_traces`` in its reply.
         if self.item_records:
             sections += ["", *_item_evidence(self.item_records)]
             sections += ["", *_trajectories(
@@ -751,7 +765,8 @@ class ProposalContext:
                 analysed=(None if self.analysis is None
                           else list(self.analysis.get("findings") or ())),
                 omissions=self.omissions, settled=self._settled(),
-                shown_room=self.shown_items_room, sizes=self.fit_sizes)]
+                shown_room=self.shown_items_room, sizes=self.fit_sizes,
+                inline_traces=self.analysis is None)]
         if self.prior_proposals:
             sections += ["", *_prior_proposals_lines(self.prior_proposals)]
         # 7: the reference, last and once: the operations, how nodes compose, what each
@@ -808,7 +823,7 @@ class ProposalContext:
         sections += ["", "## Answer", answer_instructions(
             self.catalogue, parsimony=self.parsimony,
             items=_item_count(self.item_records) if self.score_is_item_mean else 0,
-            code_nodes=self.code_nodes)]
+            code_nodes=self.code_nodes, analysts_ran=self.analysis is not None)]
         if self.max_edits > 1:
             sections += ["", bundle_instructions(self.max_edits, self.catalogue,
                                                  proposals=self.proposals)]
@@ -1038,6 +1053,15 @@ def levels_instructions(levels: Sequence[str], *, code_nodes: bool = False) -> l
             *[f"- {_level_text(level, code_nodes)}" for level in levels],
             "The search evaluates every one of them on validation and keeps what wins; do "
             "not choose between them, and do not leave one out."]
+
+
+def _summary_section(summary: Mapping[str, Any] | None) -> list[str]:
+    """The computed summary from the run's own records (`optim.request_summary`)."""
+    if not summary:
+        return []
+    from ..request_summary import section_lines
+
+    return [*section_lines(summary), ""]
 
 
 #: Keys of ``ProposalContext.strategy`` that are not a decision of the outer loop: the

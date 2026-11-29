@@ -360,8 +360,7 @@ class Reflective(Loop):
             if reason:
                 run.stop(reason)
                 return
-            branch = "merge" if self._merge_now(run) else "mutate"
-            if not self.epoch_step(run, branch=branch):
+            if not self.epoch_step(run):
                 run.stop("epochs")
 
     def _merge_now(self, run: Run) -> bool:
@@ -371,30 +370,23 @@ class Reflective(Loop):
         parents = self._gated_parents() if self.config.val_gate else self.select_parents(3)
         return len(parents) >= 3 and (self.merges + self.mutations) % 3 == 2
 
-    def epoch_step(self, run: Run | None = None, *, branch: str = "mutate") -> bool:
-        """Record the branch **and publish it**, so the proposal can act on it.
-
-        Counting the branch is not making the decision: a merge that produces the
-        same proposals as a mutation is a mutation with a counter. The branch goes
-        into the proposal context, and :meth:`propose` reads it.
-        """
+    def _pre_propose(self, run: Run) -> None:
+        """Decide the branch after evidence is available: ``forward`` and
+        ``_gate_population`` have run, so ``_edit_kind`` reads the latest val
+        scores and ``_merge_now`` reads the latest gated parents."""
+        branch = "merge" if self._merge_now(run) else "mutate"
         if branch == "merge":
             self.merges += 1
-        else:
-            self.mutations += 1
-        run = run or Run(_loop=self)
-        if branch == "merge":
             self.strategy_decision = {
                 "branch": "merge",
                 "purpose": "combine two good parents: one parent's pipeline with the "
                            "other's settings"}
         else:
-            # Reflection on the evidence: what kind of edit the scores point to.
+            self.mutations += 1
             self.strategy_decision = {"branch": "mutate", **self._edit_kind()}
         run.log(f"branch={branch}"
                 + (f" edit_kind={self.strategy_decision['edit_kind']}"
                    if self.strategy_decision.get("edit_kind") else ""))
-        return super().epoch_step(run)
 
     def _edit_kind(self) -> dict[str, Any]:
         """Reflection on the evidence: what kind of edit the scores point to. Under the
@@ -511,25 +503,25 @@ class AdaptiveMeta(Loop):
             if reason:
                 run.stop(reason)
                 return
-            meta = self._meta_now(run)
-            if meta:
-                self.meta_taken += 1
-            # A meta-level that only logs has not adapted to anything. On a stall
-            # the loop widens its own batch: the evidence says the current width is
-            # not producing contrast, and asking for the same width again is the
-            # definition of not adapting.
-            self.strategy_decision = ({
-                "meta": True, "reason": "no progress since the last epoch",
-                "purpose": "widen the search: this round evaluates more candidates, so "
-                           "make them differ from each other and from what was tried",
-                # Under the gate the best is a val score, which the proposer never sees.
-                "why": ("the best validation score has not improved since the last epoch"
-                        if self.config.val_gate else
-                        f"the best score ({self._best}) has not improved since the last epoch"),
-            } if meta else {"meta": False})
-            run.log(f"meta={meta}")
             if not self.epoch_step(run):
                 run.stop("epochs")
+
+    def _pre_propose(self, run: Run) -> None:
+        """Decide the meta branch after evidence is available: ``forward`` and
+        ``_gate_population`` have run, so ``_meta_now`` reads the latest gate
+        best score."""
+        meta = self._meta_now(run)
+        if meta:
+            self.meta_taken += 1
+        self.strategy_decision = ({
+            "meta": True, "reason": "no progress since the last epoch",
+            "purpose": "widen the search: this round evaluates more candidates, so "
+                       "make them differ from each other and from what was tried",
+            "why": ("the best validation score has not improved since the last epoch"
+                    if self.config.val_gate else
+                    f"the best score ({self._best}) has not improved since the last epoch"),
+        } if meta else {"meta": False})
+        run.log(f"meta={meta}")
 
     def batch_size(self, run: Run) -> int:
         """Widen on a stall, so the meta decision costs and buys something.
