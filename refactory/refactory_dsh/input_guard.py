@@ -19,6 +19,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -69,6 +70,10 @@ BASELINE_FILE = "input-baseline.json"
 #: when last found (so the same damage is not blamed twice, and a new write is).
 DAMAGE_FILE = "input-damage.json"
 _SKIP_NAMES = frozenset({".factory", ".git"})
+#: What ``copy()`` leaves out. ``.git`` is copied (a mode that takes a repository needs
+#: its history, branches and status) but not hashed: git rewrites its own files (the
+#: index on any ``git status``), and the copy keeps those writes away from the person.
+_COPY_SKIP_NAMES = frozenset({".factory"})
 
 
 def resolve(
@@ -131,8 +136,8 @@ def _hash_path(
 ) -> dict[str, str]:
     """SHA-256 of every file under *path* (or of *path* itself).
 
-    Skips the same entries that ``copy()`` skips (``.factory``, ``.git``, and
-    the run folder) so the baseline never includes files that won't be copied.
+    Skips ``.factory``, ``.git`` and the run folder. ``copy()`` skips the same
+    entries except ``.git``, so the baseline never includes files that won't be copied.
     """
     hashes: dict[str, str] = {}
     path = Path(path)
@@ -270,9 +275,12 @@ def copy(
 ) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
     """Copy declared inputs into *dest*, return (knob_overrides, source_overrides).
 
-    Skips ``.factory``, ``.git`` and the run folder itself to prevent recursion
-    when the input is ``.`` or contains the run folder. Deletes the previous
-    attempt's copies before writing new ones.
+    Skips ``.factory`` and the run folder itself to prevent recursion when the
+    input is ``.`` or contains the run folder. Copies ``.git``, so a repository stays
+    a repository; a ``.git`` file pointing outside the input (a linked worktree) is
+    not copied, since git would write through it into the person's repository, and
+    the copy of such an input gets a repository of its own instead
+    (``_standalone_repo``). Deletes the previous attempt's copies first.
     """
     if dest.exists():
         shutil.rmtree(dest)
@@ -287,7 +295,10 @@ def copy(
         d = Path(directory).resolve()
         for entry in entries:
             full = (d / entry).resolve()
-            if entry in _SKIP_NAMES:
+            if entry in _COPY_SKIP_NAMES:
+                ignored.add(entry)
+            elif entry == ".git" and (d / entry).is_file() and not _pointer_stays_inside(
+                    d / entry, root_resolved):
                 ignored.add(entry)
             elif full == run_resolved or full.is_relative_to(run_resolved):
                 ignored.add(entry)
@@ -313,6 +324,8 @@ def copy(
                     inp.path, copy_dest, symlinks=False, dirs_exist_ok=True,
                     ignore=_ignore,
                 )
+                if (inp.path / ".git").is_file() and not (copy_dest / ".git").exists():
+                    _standalone_repo(inp.path, copy_dest)
             else:
                 copy_dest.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(inp.path, copy_dest / inp.path.name)
@@ -331,6 +344,68 @@ def copy(
             source_overrides[inp.name] = override
 
     return knob_overrides, source_overrides
+
+
+def _pointer_stays_inside(dot_git: Path, root: Path) -> bool:
+    """Whether a ``.git`` file (``gitdir: <path>``) is relative and points inside the
+    input, so its copy points inside the copy (a submodule under ``.git/modules``)."""
+    try:
+        text = dot_git.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    for line in text.splitlines():
+        if line.startswith("gitdir:"):
+            pointer = Path(line[len("gitdir:"):].strip())
+            if pointer.is_absolute():
+                return False
+            return (dot_git.parent / pointer).resolve().is_relative_to(root)
+    return False
+
+
+def _standalone_repo(original: Path, copy_dest: Path) -> None:
+    """Give the copy of a linked worktree a repository of its own at the same commit.
+
+    The person's files (committed or not) are already in *copy_dest*; this adds a
+    ``.git`` cloned from *original* with HEAD on the same branch and commit and the
+    index reset to it, so ``git status``/``git diff`` show the same changes as in the
+    original. The clone's ``origin`` (the person's checkout) is removed so nothing is
+    pushed back into it. If git cannot do it, the copy stays a plain folder and the
+    run is warned."""
+    tmp = copy_dest.parent / f"{copy_dest.name}.git-clone"
+
+    def git(*args: str, cwd: Path) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
+            timeout=300,
+        ).stdout.strip()
+
+    try:
+        head = git("rev-parse", "HEAD", cwd=original)
+        branch = subprocess.run(
+            ["git", "symbolic-ref", "-q", "--short", "HEAD"], cwd=original,
+            capture_output=True, text=True, timeout=60,
+        ).stdout.strip()
+        shutil.rmtree(tmp, ignore_errors=True)
+        git("clone", "-q", "--no-checkout", "--no-hardlinks", str(original), str(tmp),
+            cwd=copy_dest.parent)
+        git("cat-file", "-e", f"{head}^{{commit}}", cwd=tmp)
+        if branch:
+            git("update-ref", f"refs/heads/{branch}", head, cwd=tmp)
+            git("symbolic-ref", "HEAD", f"refs/heads/{branch}", cwd=tmp)
+        else:
+            git("update-ref", "--no-deref", "HEAD", head, cwd=tmp)
+        git("remote", "remove", "origin", cwd=tmp)
+        shutil.move(str(tmp / ".git"), str(copy_dest / ".git"))
+        git("reset", "-q", cwd=copy_dest)
+    except (OSError, subprocess.SubprocessError) as exc:
+        shutil.rmtree(copy_dest / ".git", ignore_errors=True)
+        from refactory_dsh import target_guard
+        target_guard.warn(
+            f"your input {original} is a linked git worktree and its protected copy "
+            f"could not get a repository of its own ({exc}); the mode sees a plain folder"
+        )
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def check(

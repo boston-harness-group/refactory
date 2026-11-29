@@ -87,10 +87,14 @@ and the knob overrides point the smoke at the copies. Each copy lives under a pr
 directory: `knob-<name>` for knob inputs, `data-<name>` for data-node `source_path`
 inputs; data-node copies carry the `source_format` from the describe payload.
 Directory inputs are copied recursively (symlinks followed); file inputs are copied
-into their prefixed directory. `.factory`, `.git` and the run folder are excluded from
-both copies and baseline hashing, so the smoke's own output and git metadata never
-appear as input changes (a folder link from elsewhere in the input into one of them is
-followed: its files are input too). The baseline is written once per run (at
+into their prefixed directory. `.factory` and the run folder are excluded from both
+copies and baseline hashing, so the smoke's own output never appears as an input change
+(a folder link from elsewhere in the input into one of them is followed: its files are
+input too). `.git` is copied, so a repository input stays a repository (history,
+branch, uncommitted changes), but it is not hashed, because git rewrites its own files
+(the index, on any `git status`). A `.git` file that points outside the input (a linked
+worktree) is not copied, since git would write through it into the person's repository;
+the copy gets a repository of its own at the same branch and commit, with no remote. The baseline is written once per run (at
 `<ctx.workdir>/input-baseline.json`), not per attempt, and each check compares content
 with it: a file restored or re-saved unchanged is not a change, while a new write over
 damage already found is (records carry the write time). The baseline stores both the
