@@ -62,7 +62,7 @@ REQUIRED_FILES = ("__init__.py",)
 README_REQUIRED_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("what it does", ("what", "overview", "description", "about", "purpose", "introduction", "summary")),
     ("how to run it", ("run", "running", "running the mode", "usage", "getting started", "quick start", "quickstart", "how to", "example")),
-    ("its outputs", ("output", "result", "produce", "deliverable", "write")),
+    ("its outputs", ("output", "result", "produce", "deliverable", "write", "written")),
     ("its limits", (
         "limit", "caveat", "known issue", "constraint", "assumption", "limitation",
         "scope", "non-goal", "restriction",
@@ -1378,8 +1378,9 @@ def readme_problems(root: Path) -> list[str]:
     title (the first ``#`` heading) counts toward "what it does" only when body
     text follows it.  Patterns match whole words so "Input files" does not count
     as outputs (the "file" pattern was removed), and a heading with no body text
-    under it does not satisfy a section.  "Running", "Running the mode" and
-    "Quickstart" count as how-to-run.
+    under it does not satisfy a section.  "Files written" and "Writes" both count
+    as outputs.  "Running", "Running the mode" and "Quickstart" count as
+    how-to-run.
     """
     import re
 
@@ -2272,9 +2273,10 @@ def smoke(ctx: Any) -> dict[str, Any]:
         if exit_ok is not False:
             excluded_ids, item_records = _settle_smoke_incidents(
                 item_records, identifier, workdir, project=project_for_nodes(),
-                model=bool(agent_nodes), knobs=samples or None,
+                model=bool(agent_nodes), knobs=smoke_knobs or None,
                 model_context=context, timeout_s=timeout_s,
             )
+            input_guard.check(ctx.workdir)
         had_incidents = bool(excluded_ids) or any(
             r.get("incident_reruns") for r in item_records)
     if item_records:
@@ -2333,7 +2335,8 @@ def smoke(ctx: Any) -> dict[str, Any]:
     revised = _revision(ctx, revision, score, not_comparable=(
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
         "is not a score to refuse a revision on" if agent_nodes else ""),
-        revised_knobs=result.payload.get("knobs"))
+        revised_knobs=result.payload.get("knobs"),
+        smoke_knobs=smoke_knobs, source_overrides=source_overrides)
     return {"smoke_score": score, "smoke_ok": True,
             **({"smoke_model": "used"} if agent_nodes else {}), **revised}
 
@@ -2460,6 +2463,13 @@ def gate_smoke(ctx: Any) -> str:
         from refactory_dsh.fast_ops import _repair
         return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
     except input_guard.InputChanged as exc:
+        if exc.repeated:
+            paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
+            path_str = ", ".join(str(p) for p in paths[:3])
+            raise ValueError(
+                f"your input {path_str} was modified on a previous attempt and is still "
+                "modified; restore it from your own copy and rerun"
+            ) from exc
         detail = (
             f"the smoke run modified the person's input: {'; '.join(exc.changes[:3])}. "
             "A created mode must never write into its input folders"
@@ -2610,6 +2620,8 @@ def _changed_defaults(state: dict[str, Any], revised_knobs: Any,
 def _revision(
     ctx: Any, revision: str, after: float | None, *, not_comparable: str = "",
     revised_knobs: Any = None,
+    smoke_knobs: dict[str, str] | None = None,
+    source_overrides: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Score the mode a revision came from, and refuse a revision that scores lower.
 
@@ -2663,12 +2675,17 @@ def _revision(
 
     before: float | None = None
     if not reason:
+        source_workdir = ctx.workdir / "smoke-source"
+        revision_knobs = smoke_knobs if smoke_knobs is not None else samples
+        if source_overrides:
+            from refactory_dsh.items import write_source
+            for node_id, override in source_overrides.items():
+                write_source(source_workdir, node_id=node_id, **override)
         scored = sandbox.smoke(
-            revision, ctx.workdir / "smoke-source", project=project,
-            knobs=samples or None,
+            revision, source_workdir, project=project,
+            knobs=revision_knobs or None,
             model_context=_model_context(ctx),
             timeout_s=int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S)),
-            # The same sample the revision ran, so the two scores compare like with like.
             smoke_items=int(ctx.knob("smoke_items", 3)), **_smoke_split(ctx)[0],
         )
         if scored.payload.get("sample_refused"):

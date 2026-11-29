@@ -70,8 +70,9 @@ applicable when the mode declares no input. Both are run warnings and appear in
 what it does, how to run it, its outputs and its limits (C13); an edit of an
 existing package only warns when these are missing. The title heading counts as
 "what it does" only when body text appears under it before the next heading.
-"Scope", "constraints" and "non-goals" count toward limits; "writes" counts
-toward outputs ("file" alone does not, to avoid matching "Input files").
+"Scope", "constraints" and "non-goals" count toward limits; "writes" and
+"written" count toward outputs ("file" alone does not, to avoid matching
+"Input files"; "Files written" counts via "written").
 "Running", "Running the mode" and "Quickstart" count as how-to-run. Code
 blocks (triple-backtick and tilde fences) are stripped before the heading search.
 

@@ -2470,6 +2470,39 @@ def test_copy_carries_source_format(tmp_path):
     assert Path(source_ov["data"]["source_path"]).exists()
 
 
+def test_empty_input_baseline_no_false_change(tmp_path):
+    """An empty input folder must not give a false 'removed: hashes' change."""
+    data_dir = tmp_path / "empty-data"
+    data_dir.mkdir()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [input_guard.DeclaredInput(kind="knob", name="x", path=data_dir.resolve())]
+    input_guard.baseline(run_dir, inputs)
+    input_guard.check(run_dir, inputs)
+
+
+def test_repeated_input_changed_sets_flag(tmp_path):
+    """If the same changes repeat, InputChanged.repeated is set."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [input_guard.DeclaredInput(kind="knob", name="x", path=data_dir.resolve())]
+    input_guard.baseline(run_dir, inputs)
+    (data_dir / "file.txt").write_text("tampered")
+    try:
+        input_guard.check(run_dir, inputs)
+        assert False, "should have raised"
+    except input_guard.InputChanged as exc:
+        assert not exc.repeated, "first detection should not be repeated"
+    try:
+        input_guard.check(run_dir, inputs)
+        assert False, "should have raised"
+    except input_guard.InputChanged as exc:
+        assert exc.repeated, "second detection with same changes should be repeated"
+
+
 # ── README check improvements ─────────────────────────────────────────
 
 
@@ -2640,6 +2673,17 @@ def test_readme_input_files_not_counted_as_outputs(tmp_path):
     ))
     problems = create_ops.readme_problems(root)
     assert any("its outputs" in p for p in problems)
+
+
+def test_readme_files_written_counts_as_outputs(tmp_path):
+    """'Files written' heading satisfies the outputs requirement via 'written'."""
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "## Files written\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
 
 
 # ── C18 smoke-level tests (through run_node) ─────────────────────────────
@@ -3015,3 +3059,70 @@ def test_gate_smoke_routes_input_changed_to_repair(tmp_path, monkeypatch):
     result = run_node("refactory_dsh.create_ops:gate_smoke", workdir=workdir, node_id="smoke")
     assert repaired, "InputChanged should have been routed to repair"
     assert any("modified" in r for reasons in repaired for r in reasons)
+
+
+def test_gate_smoke_repeated_input_changed_stops(tmp_path, monkeypatch):
+    """Repeated InputChanged (same changes) stops the run instead of repairing."""
+    from refactory_dsh import lowering, empty_input as _ei, input_guard
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files
+
+    project = tmp_path / "c18repeat-proj"
+    project.mkdir()
+    data_dir = project / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    files = good_files(NAME)
+    _stage(project, files)
+    workdir = tmp_path / "repeat-run"
+    (workdir / ".refactory").mkdir(parents=True)
+    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    package = registry.workspace_root(project) / NAME
+    facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
+    (workdir / "facts.json").write_text(json.dumps(facts))
+    (workdir / "brief.json").write_text(json.dumps({"requires_input": ["input_path"]}))
+    described = {"values": {"input_path": str(data_dir)}}
+
+    def bad_smoke(identifier, workdir_, *, knobs=None, **kwargs):
+        (data_dir / "file.txt").write_text("tampered")
+        return SandboxResult(ok=True, payload={"score": 1.0, "iterations": 1})
+
+    monkeypatch.setattr(sandbox, "smoke", bad_smoke)
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": [f"{name}/mode"], "describe": {}}))
+    monkeypatch.setattr(_ei, "describe", lambda *a, **kw: described)
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+    monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({
+        "smoke_items": 1,
+        "sample_knobs": json.dumps([f"input_path={data_dir}"]),
+    }))
+
+    repaired = []
+
+    def fake_repair(ctx, reasons):
+        repaired.append(reasons)
+        return "repaired"
+
+    monkeypatch.setattr(create_ops, "repair", fake_repair)
+
+    # Seed the previous changes so the next detection is a repeat.
+    inputs = input_guard._load_inputs(workdir)
+    if not inputs:
+        inputs = [input_guard.DeclaredInput(kind="knob", name="input_path",
+                                            path=data_dir.resolve())]
+    input_guard.baseline(workdir, inputs)
+    (data_dir / "file.txt").write_text("tampered")
+    try:
+        input_guard.check(workdir, inputs)
+    except input_guard.InputChanged:
+        pass
+
+    monkeypatch.chdir(workdir)
+    with pytest.raises(ValueError, match="still modified"):
+        run_node("refactory_dsh.create_ops:gate_smoke", workdir=workdir, node_id="smoke")
+    assert not repaired, "repeated InputChanged should NOT go to repair"

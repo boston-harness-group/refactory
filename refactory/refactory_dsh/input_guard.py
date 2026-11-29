@@ -26,13 +26,24 @@ from typing import Any
 class InputChanged(ValueError):
     """The smoke run modified the person's input files (C18)."""
 
-    def __init__(self, changes: list[str], *, receipt: dict[str, Any] | None = None):
+    def __init__(
+        self, changes: list[str], *,
+        receipt: dict[str, Any] | None = None,
+        repeated: bool = False,
+    ):
         self.changes = changes
         self.receipt = receipt or {}
+        self.repeated = repeated
         summary = "; ".join(changes[:5])
         if len(changes) > 5:
             summary += f" (and {len(changes) - 5} more)"
-        super().__init__(f"input folder was modified: {summary}")
+        if repeated:
+            super().__init__(
+                f"input is still modified from a previous attempt: {summary}; "
+                "restore it from your own copy and rerun"
+            )
+        else:
+            super().__init__(f"input folder was modified: {summary}")
 
 
 @dataclass(frozen=True)
@@ -44,6 +55,7 @@ class DeclaredInput:
 
 
 BASELINE_FILE = "input-baseline.json"
+_CHANGES_FILE = "input-changes.json"
 _SKIP_NAMES = frozenset({".factory", ".git"})
 
 
@@ -160,7 +172,7 @@ def baseline(
     bf = run_dir / BASELINE_FILE
     if bf.is_file():
         stored = json.loads(bf.read_text())
-        return dict(stored.get("hashes") or stored)
+        return dict(stored["hashes"] if "hashes" in stored else stored)
     combined: dict[str, str] = {}
     for inp in inputs:
         combined.update(_hash_path(inp.path, run_dir=run_dir))
@@ -260,6 +272,10 @@ def check(
 
     When *inputs* is ``None``, reads the declared inputs from the baseline file,
     so callers like ``gate_qa`` can call ``check(ctx.workdir)`` with nothing else.
+
+    If the same set of changes was already detected on a previous attempt,
+    ``InputChanged.repeated`` is set so the caller can stop instead of
+    sending it to repair again.
     """
     if inputs is None:
         inputs = _load_inputs(run_dir)
@@ -271,7 +287,17 @@ def check(
         after.update(_hash_path(inp.path, run_dir=run_dir))
     diffs = _changes(before, after)
     if diffs:
-        raise InputChanged(diffs, receipt=receipt)
+        cf = run_dir / _CHANGES_FILE
+        previous: list[str] = []
+        if cf.is_file():
+            try:
+                previous = json.loads(cf.read_text())
+            except (json.JSONDecodeError, OSError):
+                pass
+        repeated = diffs == previous
+        cf.parent.mkdir(parents=True, exist_ok=True)
+        cf.write_text(json.dumps(diffs) + "\n")
+        raise InputChanged(diffs, receipt=receipt, repeated=repeated)
 
 
 def _changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
