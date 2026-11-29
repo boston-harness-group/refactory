@@ -384,6 +384,7 @@ from refactory_dsh.create_ops import (
     gate_overwatch,
 )
 from refactory_dsh.nn.executor import RunContext
+from tests_support import VALID_QA_RUNS_JSON
 
 GATE_TEST_DECLS = {
     "design_doc": {"kind": "agent", "reads": [], "writes": ["design.md"], "produces": []},
@@ -412,6 +413,7 @@ def test_gate_qa_downgrades_design_md_finding(tmp_path, monkeypatch):
         "reviews/health-check.md": "BLOCKING: design.md: site markers are in backticks\n",
         "reviews/code-review.md": "No issues.\n",
         "reviews/qa.md": "No issues.\n",
+        "reviews/qa-runs.json": VALID_QA_RUNS_JSON,
     }
     ctx = _make_gate_ctx(tmp_path, GATE_TEST_DECLS, review_files)
     ctx.node_id = "synthesize_qa"
@@ -428,6 +430,7 @@ def test_gate_qa_downgrades_design_md_finding(tmp_path, monkeypatch):
         "reviews/health-check.md": "BLOCKING: design.md: site markers are in backticks\n",
         "reviews/code-review.md": "No issues.\n",
         "reviews/qa.md": "No issues.\n",
+        "reviews/qa-runs.json": VALID_QA_RUNS_JSON,
     }
     tmp2 = tmp_path / "mutation"
     ctx2 = _make_gate_ctx(tmp2, GATE_TEST_DECLS, review_files2)
@@ -448,6 +451,7 @@ def test_gate_qa_keeps_worktree_finding_blocking(tmp_path):
         "reviews/health-check.md": "No issues.\n",
         "reviews/code-review.md": "BLOCKING: refactory/refactory_dsh/x.py: does not implement Rule 2\n",
         "reviews/qa.md": "No issues.\n",
+        "reviews/qa-runs.json": VALID_QA_RUNS_JSON,
     }
     ctx = _make_gate_ctx(tmp_path, GATE_TEST_DECLS, review_files)
     ctx.node_id = "synthesize_qa"
@@ -529,6 +533,7 @@ def test_structured_design_md_finding_through_gate_qa_becomes_note(tmp_path):
         ),
         "reviews/code-review.md": "No issues.\n",
         "reviews/qa.md": "No issues.\n",
+        "reviews/qa-runs.json": VALID_QA_RUNS_JSON,
     }
     ctx = _make_gate_ctx(tmp_path, GATE_TEST_DECLS, review_files)
 
@@ -562,6 +567,7 @@ def test_structured_design_md_finding_through_gate_qa_becomes_note(tmp_path):
             "design.md's Rule 2\n"
         ),
         "reviews/qa.md": "No issues.\n",
+        "reviews/qa-runs.json": VALID_QA_RUNS_JSON,
     }
     ctx2 = _make_gate_ctx(tmp2, GATE_TEST_DECLS, review_files2)
     ctx2.node_id = "synthesize_qa"

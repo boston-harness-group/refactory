@@ -134,7 +134,7 @@
         "E-precondition"
       ],
       "reasons": [
-        "E-precondition: 'report' does not run before the new step on every path to it (missing on the solve --> check path); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
+        "E-precondition: 'report' does not run before the new step on every path to it (missing on the solve --> check path; \"after\" one of [report] would reach it); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
       ],
       "seed_name": "fuzz_data_pass",
       "step": 6
@@ -335,7 +335,7 @@
         "E-precondition"
       ],
       "reasons": [
-        "E-precondition: 'finalize' does not run before the new step on every path to it (missing on the intake --> draft path); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
+        "E-precondition: 'finalize' does not run before the new step on every path to it (missing on the intake --> draft path; \"after\" one of [finalize, ship] would reach it); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
       ],
       "seed_name": "fuzz_draft_review",
       "step": 2
@@ -367,7 +367,7 @@
         "E-precondition"
       ],
       "reasons": [
-        "E-precondition: 'finalize' does not run before the new step on every path to it (missing on the intake --> draft path); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
+        "E-precondition: 'finalize' does not run before the new step on every path to it (missing on the intake --> draft path; \"after\" one of [finalize, ship] would reach it); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
       ],
       "seed_name": "fuzz_draft_review",
       "step": 4
@@ -908,7 +908,7 @@
         "E-precondition"
       ],
       "reasons": [
-        "E-precondition: 'work' does not run before the new step on every path to it (missing on the review --proceed--> finish path); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
+        "E-precondition: 'work' does not run before the new step on every path to it (missing on the prepare --> work path; \"after\" one of [finish, review, work] would reach it); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
       ],
       "seed_name": "fuzz_gate_loop",
       "step": 7
