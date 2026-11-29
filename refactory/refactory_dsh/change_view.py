@@ -18,6 +18,8 @@ import shutil
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from refactory_dsh.create_ops import SOURCE_BASELINE, _baseline_root
+
 
 @runtime_checkable
 class ChangeView(Protocol):
@@ -130,7 +132,7 @@ class StagedChangeView:
       (``None`` for binary/unreadable)
     - ``<package_root>`` — the staged package
       (``<run_dir>/.factory-staging/.factory/packages/<name>``)
-    - ``<package_root>/../../source-baseline`` — untouched copy of the source
+    - ``<package_root>/../../../source-baseline`` — untouched copy of the source
 
     Create mode does not use the change view yet — this implementation exists
     so that a future change can wire it in.
@@ -161,11 +163,6 @@ class StagedChangeView:
             else:
                 self._snapshot_cache = {}
         return self._snapshot_cache
-
-    @property
-    def _baseline_root(self) -> Path:
-        """The untouched copy of the source package (``source-baseline``)."""
-        return self._package_root.parent.parent.parent / "source-baseline"
 
     # -- protocol -----------------------------------------------------------
 
@@ -211,19 +208,28 @@ class StagedChangeView:
     def revert(self, ctx: Any, site: str) -> None:
         """Revert *site* to its baseline content.
 
-        Uses the on-disk baseline (``source-baseline``), not the snapshot JSON,
+        Uses the on-disk baseline (``source-baseline``, three levels above the
+        package root via ``create_ops._baseline_root``), not the snapshot JSON,
         because the snapshot stores ``None`` for binary/unreadable files and
         cannot restore them.  A file present in the staged package but absent
         from the baseline (i.e. the run added it) is removed.
         """
         pkg_root = self._package_root.resolve()
-        baseline = self._baseline_root.resolve()
-        target = (pkg_root / site).resolve()
-        if not target.is_relative_to(pkg_root):
+        baseline = _baseline_root(self._package_root).resolve()
+        # Check containment via the parent (which is a real directory) so a
+        # symlink's target does not defeat the traversal guard.
+        target = pkg_root / site
+        parent_resolved = target.parent.resolve(strict=False)
+        if not (parent_resolved / target.name).parent.is_relative_to(pkg_root):
             raise ValueError(f"site {site!r} resolves outside the package root")
+        target = parent_resolved / target.name
+        if target.is_dir() and not target.is_symlink():
+            raise ValueError(f"site {site!r} is a directory, not a file")
         baseline_file = baseline / site
         if baseline_file.is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_symlink():
+                target.unlink()
             shutil.copy2(baseline_file, target)
-        elif target.exists():
+        elif target.exists() or target.is_symlink():
             target.unlink()

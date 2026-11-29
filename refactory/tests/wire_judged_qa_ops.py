@@ -108,6 +108,22 @@ def stub_gate_overwatch(ctx: Any) -> Any:
     return Verdict("proceed")
 
 
+def stub_gate_overwatch_reread(ctx: Any) -> Any:
+    """Return reread on first visit, proceed after."""
+    from refactory_dsh.nn import Verdict
+
+    _log_visit(ctx, "gate_overwatch")
+    marker = ctx.path(".refactory/ow-reread-done")
+    ctx.write_text("reviews/overwatch-gate.txt", "stub\n")
+    ctx.write_json("reviews/follow-ups.json", [])
+    ctx.write_text("reviews/follow-ups.md", "")
+    if not marker.exists():
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("done")
+        return Verdict("reread", reason="stub overwatch reread")
+    return Verdict("proceed")
+
+
 def stub_report(ctx: Any) -> dict[str, Any]:
     _log_visit(ctx, "report")
     ctx.write_json("design.json", {"designed": True})

@@ -188,6 +188,30 @@ def test_staged_revert_rejects_path_traversal(tmp_path: Path):
         view.revert(ctx, "../escape.py")
 
 
+def test_staged_revert_symlink_unlinked_before_copy(tmp_path: Path):
+    """StagedChangeView.revert unlinks a symlink before copying from baseline."""
+    view, run_dir = _staged_fixture(tmp_path)
+    pkg_root = run_dir / ".factory-staging" / ".factory" / "packages" / "my_pkg"
+    target = pkg_root / "main.py"
+    target.unlink()
+    target.symlink_to("/dev/null")
+    assert target.is_symlink()
+    ctx = _FakeCtx(run_dir)
+    view.revert(ctx, "main.py")
+    assert not target.is_symlink()
+    assert target.read_text() == "print('old')\n"
+
+
+def test_staged_revert_directory_raises(tmp_path: Path):
+    """StagedChangeView.revert raises ValueError for a directory site."""
+    view, run_dir = _staged_fixture(tmp_path)
+    pkg_root = run_dir / ".factory-staging" / ".factory" / "packages" / "my_pkg"
+    (pkg_root / "subdir").mkdir()
+    ctx = _FakeCtx(run_dir)
+    with pytest.raises(ValueError, match="is a directory"):
+        view.revert(ctx, "subdir")
+
+
 def test_staged_diff_stat_non_list_changes(tmp_path: Path):
     """StagedChangeView.diff_stat handles a non-list changes value gracefully."""
     run_dir = tmp_path / "run"

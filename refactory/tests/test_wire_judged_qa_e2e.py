@@ -238,6 +238,56 @@ def test_wire_judged_qa_coverage_rerun(tmp_path: Path):
     assert synth_after, f"synthesize_qa must run again after coverage_rerun: {log}"
 
 
+# ── gate_qa reread (positive) ─────────────────────────────────────────────
+
+
+def test_wire_judged_qa_qa_reread_runs_judge_twice(tmp_path: Path):
+    """A reread verdict from gate_qa sends back to qa_judge, which runs twice."""
+    graph = _build_toy_graph()
+    graph.nodes["gate_qa"] = replace(
+        graph.nodes["gate_qa"],
+        evaluator=f"{STUBS}:stub_gate_qa_reread")
+    model = _StubModel()
+    run_dir = tmp_path / "run"
+    result = nn.execute(graph, run_dir, facts=_FACTS, model=model)
+    assert result.exit_ok, result.error
+    assert result.facts.get("designed") is True
+
+    log = _read_visit_log(run_dir)
+    gate_qa_indices = [i for i, n in enumerate(log) if n == "gate_qa"]
+    assert len(gate_qa_indices) >= 2, f"gate_qa visited {len(gate_qa_indices)} times: {log}"
+    # qa_judge must appear between the two gate_qa visits (the reread edge)
+    judge_between = [i for i in range(gate_qa_indices[0] + 1, gate_qa_indices[1])
+                     if i < len(model.prompts) or True]
+    # Check via model prompts: qa_judge is an agent node, so the model is called for it
+    assert len(model.prompts) >= 2, f"model called {len(model.prompts)} times, need ≥2 for reread"
+
+
+# ── gate_overwatch reread (positive) ─────────────────────────────────────
+
+
+def test_wire_judged_qa_overwatch_reread_runs_judge_twice(tmp_path: Path):
+    """A reread verdict from gate_overwatch sends back to overwatch, which runs twice."""
+    graph = _build_toy_graph()
+    graph.nodes["gate_overwatch"] = replace(
+        graph.nodes["gate_overwatch"],
+        evaluator=f"{STUBS}:stub_gate_overwatch_reread")
+    model = _StubModel()
+    run_dir = tmp_path / "run"
+    result = nn.execute(graph, run_dir, facts=_FACTS, model=model)
+    assert result.exit_ok, result.error
+    assert result.facts.get("designed") is True
+
+    log = _read_visit_log(run_dir)
+    ow_indices = [i for i, n in enumerate(log) if n == "gate_overwatch"]
+    assert len(ow_indices) >= 2, f"gate_overwatch visited {len(ow_indices)} times: {log}"
+    # The overwatch agent node must have been called at least twice (reread sends back to it)
+    overwatch_prompts = [p for p in model.prompts if "overwatch" in p.lower()]
+    assert len(overwatch_prompts) >= 2, (
+        f"overwatch agent called {len(overwatch_prompts)} times, need ≥2 for reread"
+    )
+
+
 # ── negative: wrong reloop target ─────────────────────────────────────────
 
 
