@@ -528,18 +528,27 @@ class ProposalContext:
         return _edit_change_lines(self.edit_pairs, homes=knob_homes(self.knobs), shown=shown)
 
     def _leaderboard_lines(self) -> list[str]:
-        """The leaderboard: id, parent, score, structural, gate and cost. A candidate's edits
-        are in "What this run has already tried", one line each, so they are not repeated
-        here; only a candidate that list leaves out (it was truncated) has its edits here."""
+        """The leaderboard: id, parent, score, evidence, structural, gate and cost.
+
+        When any candidate has n > 1 evaluations, an evidence column shows the
+        accumulated score estimate (``evidence`` from ``_row``); otherwise the
+        column is omitted.  A candidate's edits are in "What this run has already
+        tried", one line each, so they are not repeated here; only a candidate that
+        list leaves out (it was truncated) has its edits here."""
         from .edits import _gate_column, compact_edits
         from .objective import _cost_cell, _table, fmt_score
         listed = {c.get("id") for c in self.history}
         missing = [c for c in self.leaderboard if c.get("id") not in listed]
         gate = _gate_column(self.leaderboard)
+        has_evidence = any(c.get("evidence_n", 1) > 1 for c in self.leaderboard)
         return [_table(
-            ["id", "parent", "score", "structural", *(["edits"] if missing else []), *gate,
+            ["id", "parent", "score",
+             *(["evidence"] if has_evidence else []),
+             "structural", *(["edits"] if missing else []), *gate,
              *(["cost per item"] if self.parsimony else [])],
-            [[c["id"], c.get("parent"), fmt_score(c.get("score")), c.get("structural"),
+            [[c["id"], c.get("parent"), fmt_score(c.get("score")),
+              *([c.get("evidence", "")] if has_evidence else []),
+              c.get("structural"),
               *([compact_edits(c.get("edits"), self.seed_knob_values)
                  if c.get("id") not in listed else "(below)"] if missing else []),
               *([c.get("gate", "")] if gate else []),

@@ -802,11 +802,21 @@ def _attempt_lines(history: Sequence[dict[str, Any]],
     def score(value: Any) -> str:
         return fmt_score(value)
 
+    evidence = {str(c.get("id")): c.get("evidence") for c in history if c.get("evidence")}
     lines = []
     for c in history:
         own = c.get("own")
         built = list(c.get("built") or ())
         parent = c.get("parent")
+        ev = evidence.get(str(c.get("id")))
+        score_text = f" | train {score(c.get('score'))}"
+        if ev:
+            score_text += f" [{ev}]"
+        if parent in scores:
+            parent_ev = evidence.get(str(parent))
+            score_text += f" (parent {score(scores.get(str(parent)))})"
+            if parent_ev:
+                score_text += f" [{parent_ev}]"
         lines.append(
             f"- `{c.get('id')}` from `{parent or '(start)'}`"
             + (f" (epoch {c['epoch']})" if c.get("epoch") is not None else "") + ": "
@@ -817,8 +827,7 @@ def _attempt_lines(history: Sequence[dict[str, Any]],
                 if str(c.get("id")) in below or str(c.get("id")) in elsewhere else
                 f" | built {_clip(built[0], AS_BUILT_LINE_CHARS)}"
                 + (f" (+{len(built) - 1} more)" if len(built) > 1 else "")) if built else "")
-            + f" | train {score(c.get('score'))}"
-            + (f" (parent {score(scores.get(str(parent)))})" if parent in scores else "")
+            + score_text
             + ("" if c.get("exit_ok", True) else " | its run failed")
             + (f" | gate {c['gate']}" if c.get("gate") else ""))
     return lines
