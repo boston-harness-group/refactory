@@ -398,6 +398,26 @@ def test_walker_runs_sealed_claude_code_agent(tmp_path):
     assert not walker_vios, f"walker violation: {walker_vios}"
 
 
+def test_spine_runs_a_graph_with_step_routes(tmp_path):
+    """A step route (model/effort/cap) must not crash the spine drain.
+    The test drain has no model context, so ``_strip_routes`` removes
+    routes before lowering; a real spine run has dispatch commands."""
+    from refactory_dsh.optim import Candidate
+
+    seed = sf.seeds()["fuzz_draft_review"]
+    applier = sf.Applier(seed)
+    parent = Candidate.from_state(applier.seed_state)
+    edit = {"op": "insert", "after": "draft", "kind": "agent",
+            "takes_over": "draft", "route": {"model": "m-small"}}
+    r1 = applier.attempt(parent, edit, set())
+    assert isinstance(r1, Candidate), f"insert refused: {r1}"
+    assert sf.spine_eligible(r1.state)
+    vios_w, walker = sf.check_walker(seed, r1.state, tmp_path / "walker")
+    assert not [v for v in vios_w if v.invariant == "walker"], vios_w
+    vios_s = sf.check_spine(seed, r1.state, walker, tmp_path / "spine")
+    assert not vios_s, f"spine violation: {vios_s}"
+
+
 # ── what the long tier found once (#674), at the harness's level ──────────
 
 

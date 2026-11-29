@@ -1045,13 +1045,28 @@ def _compared_facts(graph: Graph, facts: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _strip_routes(workflow: Any) -> Any:
+    """Remove step routes from the lowered graph so the test drain (no model
+    context, no dispatch commands) accepts it.  A real spine run has a model
+    context, so ``lower_workflow`` sets each routed node's dispatch command and
+    the spine's ``routeIssues`` passes; the test drain cannot do that, and the
+    scripted responses ignore model/effort anyway."""
+    from refactory_dsh.ir import AgentNode
+    result = workflow.model_copy(deep=True)
+    for node in result.nodes.values():
+        if isinstance(node, AgentNode) and node.route is not None:
+            node.route = None
+    return result
+
+
 def check_spine(seed: Seed, state: dict[str, Any], walker: Any, tmp: Path) -> list[Violation]:
     from test_livemath_blocks import _spine
 
     graph = _graph_of(state)
     spine_dir = tmp / "spine"
     try:
-        rc = _spine(graph, spine_dir, tmp, agent_responses=_answers(graph), mode_state=state)
+        rc = _spine(graph, spine_dir, tmp, agent_responses=_answers(graph), mode_state=state,
+                    transform=_strip_routes)
     except Exception as exc:  # noqa: BLE001
         return [Violation("spine", f"raised {type(exc).__name__}: {exc}")]
     if rc != 0:
