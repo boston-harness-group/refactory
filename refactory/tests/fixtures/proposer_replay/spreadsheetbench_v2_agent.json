@@ -28,7 +28,7 @@
           "E-precondition"
         ],
         "reasons": [
-          "E-precondition: 'solve_check_judge' does not run before the new step on every path to it (missing on the has_case --skip--> finalize path); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
+          "E-precondition: 'solve_check_judge' does not run before the new step on every path to it (missing on the has_case --skip--> finalize path; \"after\" one of [solve_check, solve_check_judge] would reach it); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
         ]
       },
       "parent_state_ref": "b7a493bde3fe53b6",
@@ -68,7 +68,7 @@
           "E-precondition"
         ],
         "reasons": [
-          "E-precondition: 'solve_check_judge' does not run before the new step on every path to it (missing on the has_case --skip--> finalize path); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
+          "E-precondition: 'solve_check_judge' does not run before the new step on every path to it (missing on the has_case --skip--> finalize path; \"after\" one of [solve_check, solve_check_judge] would reach it); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
         ]
       },
       "parent_state_ref": "b7a493bde3fe53b6",
