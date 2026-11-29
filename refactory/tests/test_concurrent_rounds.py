@@ -438,6 +438,121 @@ def test_adaptive_gate_aimd():
     assert gate.effective_limit <= 4, "never exceeds ceiling"
 
 
+_STRATEGY_MODE = "circle_packing/adaptive"
+
+
+def _strategy_loop(name: str, root: Path, **overrides: object) -> Loop:
+    from refactory_dsh import strategies
+    from refactory_dsh.loop import LoopConfig
+
+    base: dict[str, object] = dict(
+        epochs=2, batch_size=2, optimizer="random", seed=1, runs_root=root,
+    )
+    base.update(overrides)
+    return strategies.create(name, _STRATEGY_MODE, LoopConfig(**base), project=Path("."))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("strategy_name", [
+    "default", "best_of_n", "reflective", "reflective_sampler",
+    "adaptive_meta", "tree_search", "staged_curriculum",
+    "research_then_optimize", "autoscientists",
+])
+def test_shared_queue_equivalence_across_strategies(tmp_path, strategy_name):
+    """Each strategy produces the same evaluations, scores, and population whether
+    max_concurrent_evaluations is 1 (serial) or 2 (concurrent shared queue)."""
+    kwargs: dict[str, object] = dict(max_evaluations=20)
+    if strategy_name == "best_of_n":
+        kwargs["epochs"] = 5
+    elif strategy_name in ("reflective", "reflective_sampler"):
+        kwargs.update(seed=2, epochs=4)
+    elif strategy_name == "adaptive_meta":
+        kwargs.update(seed=2, epochs=5)
+    elif strategy_name == "staged_curriculum":
+        kwargs["epochs"] = 99
+    elif strategy_name in ("tree_search", "research_then_optimize"):
+        kwargs["epochs"] = 3
+    elif strategy_name == "autoscientists":
+        kwargs["epochs"] = 5
+
+    results: dict[int, tuple[Loop, dict]] = {}
+    for width in (1, 2):
+        loop = _strategy_loop(strategy_name, tmp_path / f"w{width}",
+                              max_concurrent_evaluations=width, **kwargs)
+        if strategy_name == "best_of_n":
+            loop.width = 4
+        elif strategy_name == "autoscientists":
+            loop.width = 3
+        elif strategy_name == "staged_curriculum":
+            loop.per_stage = 1
+        report = loop.run()
+        results[width] = (loop, report)
+
+    serial_loop, serial_report = results[1]
+    concurrent_loop, concurrent_report = results[2]
+    serial_pop = [(c.id, c.score, c.raw_score) for c in serial_loop.population]
+    concurrent_pop = [(c.id, c.score, c.raw_score) for c in concurrent_loop.population]
+    assert serial_pop == concurrent_pop, f"population differs for {strategy_name}"
+    assert serial_report["best"]["id"] == concurrent_report["best"]["id"]
+    assert serial_loop.evaluations == concurrent_loop.evaluations
+    assert serial_loop.rollouts == concurrent_loop.rollouts
+
+
+def test_shared_queue_equivalence_skillopt(tmp_path):
+    """SkillOpt produces the same population with serial vs concurrent evaluations."""
+    from test_skillopt import FakeClient, SkillProbe, _patch_mode, _config, MODE_ID
+    from refactory_dsh import strategies
+
+    results: dict[int, tuple[Loop, dict]] = {}
+    for width in (1, 2):
+        cfg = _config(tmp_path / f"w{width}", max_concurrent_evaluations=width,
+                      max_evaluations=10, epochs=3)
+        with _patch_mode(SkillProbe):
+            loop = strategies.create("skillopt", MODE_ID, cfg,
+                                     project=Path("."), model=FakeClient())
+            report = loop.run()
+        results[width] = (loop, report)
+
+    serial_pop = [(c.id, c.score) for c in results[1][0].population]
+    concurrent_pop = [(c.id, c.score) for c in results[2][0].population]
+    assert serial_pop == concurrent_pop, "skillopt population differs"
+    assert results[1][0].evaluations == results[2][0].evaluations
+
+
+def test_shared_queue_equivalence_gepa(tmp_path):
+    """GEPA produces the same population with serial vs concurrent evaluations."""
+    import json as _json
+    from test_gepa import (
+        FakeClient as GepaClient, OneKnob, MODE_ID as GEPA_MODE,
+        _patch_mode as gepa_patch, follow_feedback,
+    )
+    from refactory_dsh import strategies
+    from refactory_dsh.loop import LoopConfig
+    import gepa_ops
+
+    results: dict[int, tuple[Loop, dict]] = {}
+    for width in (1, 2):
+        root = tmp_path / f"w{width}"
+        parts_path = root / "parts.json"
+        parts_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest = {"train": gepa_ops.TRAIN_IDS, "val": gepa_ops.VAL_IDS}
+        parts_path.write_text(_json.dumps(manifest))
+        cfg = LoopConfig(epochs=5, batch_size=1, optimizer="random", seed=1,
+                         runs_root=root / "run", allowed_ops=("set_knob",),
+                         strategy="gepa", parts_manifest=str(parts_path),
+                         max_evaluations=20, max_rollouts=40,
+                         max_concurrent_evaluations=width)
+        with gepa_patch(OneKnob):
+            loop = strategies.create("gepa", GEPA_MODE, cfg,
+                                     project=Path("."), model=GepaClient(follow_feedback))
+            report = loop.run()
+        results[width] = (loop, report)
+
+    serial_pop = [(c.id, c.score) for c in results[1][0].population]
+    concurrent_pop = [(c.id, c.score) for c in results[2][0].population]
+    assert serial_pop == concurrent_pop, "gepa population differs"
+    assert results[1][0].evaluations == results[2][0].evaluations
+
+
 class _ManyRun:
     """A run whose evaluate_many rolls every request out on val."""
 
@@ -710,6 +825,50 @@ def test_the_prefetched_val_scores_survive_a_kill_before_the_decisions(tmp_path,
     assert again[:3] == rolled and sorted(again[3:]) == [], "no val rollout again"
     # The seed and the round's higher child, 7; its sibling 6 lost to it.
     assert len(resumed._gate_accepted) == 2 and len(resumed._gate_rejected) == 1
+
+
+def test_shared_queue_resume_reproduces_results(tmp_path, monkeypatch, one_seed):
+    """Kill a four-at-once run mid-round with the shared queue, resume it, and
+    verify the resumed run scores the same candidates as a fresh serial run."""
+    from test_val_gate import ScriptedLevels
+
+    monkeypatch.setattr(ValidationGate, "val_score",
+                        staticmethod(lambda run, cand: _level(cand) / 10))
+    plan = [[(5, 6), (5, 7), (5, 8), (5, 9)], []]
+    killed_at: list[int] = []
+    original = Loop._evaluate
+
+    def kill_third(self, candidate, **kwargs):  # type: ignore[no-untyped-def]
+        killed_at.append(_level(candidate))
+        if len(killed_at) == 3:
+            raise KeyboardInterrupt("killed mid-batch")
+        return original(self, candidate, **kwargs)
+
+    settings = dict(val_gate=True, batch_size=4, max_concurrent_evaluations=4)
+    monkeypatch.setattr(Loop, "_evaluate", kill_third)
+    with _patch_mode(LevelProbe):
+        loop = _loop(tmp_path, epochs=2, **settings)
+        loop.optimizer = ScriptedLevels(plan)
+        with pytest.raises(KeyboardInterrupt):
+            loop.run()
+    scored_before = {r["id"] for r in _journal_events(loop, "score")}
+
+    monkeypatch.setattr(Loop, "_evaluate", original)
+    with _patch_mode(LevelProbe):
+        resumed = _loop(tmp_path, epochs=2, resume=True, **settings)
+        resumed.optimizer = ScriptedLevels([[]])
+        report = resumed.run()
+    scored_after = {r["id"] for r in _journal_events(resumed, "score")}
+    assert scored_after > scored_before, "the resume scored at least the remaining candidates"
+    assert report["best"]["id"] is not None
+
+    with _patch_mode(LevelProbe):
+        fresh = _loop(tmp_path / "fresh", epochs=2, **settings)
+        fresh.optimizer = ScriptedLevels(plan)
+        fresh_report = fresh.run()
+    assert report["best"]["score"] == fresh_report["best"]["score"], (
+        "resumed run reaches the same best score as a fresh run"
+    )
 
 
 def test_a_partial_prefetch_batch_leaves_the_rest_to_the_in_order_gate(tmp_path, monkeypatch, one_seed):
