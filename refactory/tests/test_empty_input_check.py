@@ -116,6 +116,23 @@ def summarise(ctx):
 '''
 
 
+_PLATE_README = """\
+# {name}
+
+## Overview
+Summarise a folder of plate CSVs.
+
+## Usage
+Run via the factory CLI with an input_dir sample.
+
+## Outputs
+Produces a summary JSON with plate statistics.
+
+## Limitations
+Test-only; not for production use.
+"""
+
+
 def plate_files(name: str, ops: str, *, knobs: str = "", writes: str = "summary.json"
                 ) -> dict[str, str]:
     """The plate package; ``knobs`` adds declarations, ``writes`` renames its result."""
@@ -125,7 +142,8 @@ def plate_files(name: str, ops: str, *, knobs: str = "", writes: str = "summary.
         mode = mode.replace('knobs=("input_dir",)', 'knobs=("input_dir", "config", "reference")')
     return {"__init__.py": _INIT.format(name=name),
             "mode.py": mode.replace("summary.json", writes),
-            "ops.py": ops.replace("summary.json", writes)}
+            "ops.py": ops.replace("summary.json", writes),
+            "README.md": _PLATE_README.format(name=name)}
 
 
 #: A plate mode with a configuration file beside its input, which it must read.
@@ -845,6 +863,26 @@ def test_the_report_carries_an_unjudged_check_as_a_warning(tmp_path, project, mo
         "was stopped"]
     ctx.write_json(empty_input.RECEIPT, {"mode": f"{NAME}/plate", "status": "pass"})
     assert "warnings" not in json.loads(create_ops.write_result(ctx)["created"])
+
+
+def test_the_report_lists_input_damage_the_run_found(tmp_path, project, monkeypatch, capsys):
+    """C18: a run that kept going after a write into the person's input ends by naming
+    every file to restore, in the report and on the person's screen."""
+    from refactory_dsh import authoring_evidence, input_guard
+
+    _install(project, NAME, plate_files(NAME, FABRICATES))
+    package = registry.workspace_root(project) / NAME
+    (package / "README.md").write_text("# plates\n")
+    ctx = Ctx(tmp_path / "run", {"name": NAME, "package_path": str(package)})
+    ctx.workdir.mkdir()
+    monkeypatch.setattr(authoring_evidence, "require_completion", lambda _ctx: None)
+    ctx.write_json(empty_input.RECEIPT, {"mode": f"{NAME}/plate", "status": "pass"})
+    (ctx.workdir / input_guard.DAMAGE_FILE).write_text(json.dumps(
+        {"history": ["modified: /data/a.csv"], "seen": {}}))
+    created = json.loads(create_ops.write_result(ctx)["created"])
+    assert created["input_damage"] == ["modified: /data/a.csv"]
+    assert any("/data/a.csv" in w and "Restore" in w for w in created["warnings"])
+    assert "/data/a.csv" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("mode", ["create", "edit", "create_fast", "edit_fast"])

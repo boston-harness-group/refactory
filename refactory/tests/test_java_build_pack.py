@@ -101,7 +101,7 @@ def test_check_package_accepts_the_shipped_package(tmp_path, monkeypatch):
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(SOURCE, destination, ignore=shutil.ignore_patterns("__pycache__"))
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    assert create_ops.check_package(PACKAGE) == []
+    assert create_ops.check_package(PACKAGE, is_new=False) == []
 
 
 def test_the_data_node_declares_no_inline_items():

@@ -1396,6 +1396,7 @@ def verify_sandboxed(
     requires_task_ref: str = "",
     requires_task_refs: tuple[str, ...] = (),
     requires_input: tuple[str, ...] = (),
+    is_new: bool = True,
     **kwargs: Any,
 ) -> SandboxResult:
     """Everything wrong with a package, checked without importing it here.
@@ -1433,6 +1434,7 @@ def verify_sandboxed(
         "if _shared:\n"
         f"    registry.install_workspace(Path(_shared), project_override=Path({str(project)!r}))\n"
         "problems = []\n"
+        "warnings = []\n"
         f"requires_data_node = {bool(requires_data_node)!r}\n"
         f"required_tasks = {required_tasks!r}\n"
         f"required_inputs = {tuple(requires_input)!r}\n"
@@ -1499,7 +1501,69 @@ def verify_sandboxed(
         "                'file under that name from the run directory, rather than '\n"
         "                'hardcoding a fixture'\n"
         "            )\n"
-        "print(json.dumps({'problems': problems}))\n"
+        # C17: every agent node must have an output-token cap — either via its
+        # route or via a frozen field_binding to route.max_completion_tokens — so
+        # created modes bound their own spend per item. A cap of 0 does not count.
+        # A binding to an unfrozen knob is refused on new creates (the outer loop
+        # refuses route-field bindings on unfrozen knobs too).
+        f"    _is_new = {bool(is_new)!r}\n"
+        "    agent_nodes = [node for node in mode.graph().nodes.values() if node.kind == 'agent']\n"
+        "    all_knobs = mode.state_dict().get('knobs') or {}\n"
+        "    for anode in agent_nodes:\n"
+        "        cap_val = (anode.route or {}).get('max_completion_tokens')\n"
+        "        has_route_cap = bool(cap_val) and int(cap_val or 0) != 0\n"
+        "        cap_binding = None\n"
+        "        for field, knob_name in anode.field_bindings:\n"
+        "            if field == 'route.max_completion_tokens':\n"
+        "                cap_binding = knob_name\n"
+        "                break\n"
+        "        if cap_binding:\n"
+        "            knob_entry = all_knobs.get(cap_binding) or {}\n"
+        "            knob_spec = knob_entry.get('spec') or {}\n"
+        "            knob_val = knob_entry.get('value')\n"
+        "            if knob_val is not None and int(knob_val) == 0:\n"
+        "                msg = (\n"
+        "                    f'{identifier}: agent node {anode.id!r} has a cap of 0 '\n"
+        "                    f'(knob {cap_binding!r}); set it to a positive token limit'\n"
+        "                )\n"
+        "                if _is_new:\n"
+        "                    problems.append(msg)\n"
+        "                else:\n"
+        "                    warnings.append(msg)\n"
+        "            elif not knob_spec.get('frozen'):\n"
+        "                msg = (\n"
+        "                    f'{identifier}: agent node {anode.id!r} binds its cap to unfrozen '\n"
+        "                    f'knob {cap_binding!r}; the cap knob must be frozen '\n"
+        "                    '(nn.Knob(..., frozen=True)) so the outer loop cannot remove it'\n"
+        "                )\n"
+        "                if _is_new:\n"
+        "                    problems.append(msg)\n"
+        "                else:\n"
+        "                    warnings.append(msg)\n"
+        "            if cap_binding not in (anode.knobs or ()):\n"
+        "                msg = (\n"
+        "                    f'{identifier}: agent node {anode.id!r} binds cap to '\n"
+        "                    f'{cap_binding!r} but does not list it in knobs=(...); '\n"
+        "                    'add it so the node receives the value at run time'\n"
+        "                )\n"
+        "                if _is_new:\n"
+        "                    problems.append(msg)\n"
+        "                else:\n"
+        "                    warnings.append(msg)\n"
+        "        elif not has_route_cap:\n"
+        "            msg = (\n"
+        "                f'{identifier}: agent node {anode.id!r} has no output-token cap; '\n"
+        "                'declare a frozen max_completion_tokens knob '\n"
+        "                '(nn.Knob(64000, \"int\", frozen=True)), list it in the node\\'s '\n"
+        "                'knobs=(...), and bind it with '\n"
+        "                'field_bindings=((\"route.max_completion_tokens\", '\n"
+        "                '\"max_completion_tokens\"),), or set route={\"max_completion_tokens\": N}'\n"
+        "            )\n"
+        "            if _is_new:\n"
+        "                problems.append(msg)\n"
+        "            else:\n"
+        "                warnings.append(msg)\n"
+        "print(json.dumps({'problems': problems, 'warnings': warnings}))\n"
     )
     return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)
 
@@ -1590,7 +1654,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"package": argv[1], "problems": problems}))
             return 1 if problems else 0
         if argv[:1] == ["--verify"] and len(argv) == 2:
-            result = verify_sandboxed(argv[1], project=project)
+            result = verify_sandboxed(argv[1], project=project, is_new=False)
             problems = list(result.payload.get("problems") or [])
             if not result.ok and not problems:
                 problems = [result.problem() or "the check could not be run"]

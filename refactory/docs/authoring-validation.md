@@ -66,7 +66,37 @@ default is resolved against the project on both runtimes. It is not
 applicable when the mode declares no input. Both are run warnings and appear in
 `create.json`'s `warnings`. Describing the mode and the run share one smoke's wall clock (`smoke_wall_s`), and the run uses the canonical smoke's sample, so it never runs a val or test item.
 `empty-input.json` holds the receipt, and `create.json` carries it beside a
-`readme` entry that warns when the package has no README.
+`readme` entry. A new package must carry a `README.md` with sections covering
+what it does, how to run it, its outputs and its limits (C13); an edit of an
+existing package only warns when these are missing. The title heading counts as
+"what it does" only when body text appears under it before the next heading.
+"Scope", "constraints" and "non-goals" count toward limits; "writes" and
+"written" count toward outputs ("file" alone does not, to avoid matching
+"Input files"; "Files written" counts via "written").
+"Running", "Running the mode" and "Quickstart" count as how-to-run. Code
+blocks (triple-backtick and tilde fences) are stripped before the heading search.
+
+Every agent node must cap its output tokens (C17): either via `route.max_completion_tokens`
+or via a frozen field binding to `route.max_completion_tokens`. A binding to an
+unfrozen knob, a cap of 0, or a binding whose knob is not in the node's `knobs` tuple
+are errors on new creates and warnings on edits (via `target_guard.warn`).
+
+The smoke runs on **copies** of the person's input files (C18): declared inputs are
+resolved via the describe payload, copied per attempt into `<attempt>/input-copies/`,
+and the knob overrides point the smoke at the copies. Each copy lives under a prefixed
+directory: `knob-<name>` for knob inputs, `data-<name>` for data-node `source_path`
+inputs; data-node copies carry the `source_format` from the describe payload.
+Directory inputs are copied recursively (symlinks followed); file inputs are copied
+into their prefixed directory. `.factory`, `.git` and the run folder are excluded from
+both copies and baseline hashing, so the smoke's own output and git metadata never
+appear as input changes (a folder link from elsewhere in the input into one of them is
+followed: its files are input too). The baseline is written once per run (at
+`<ctx.workdir>/input-baseline.json`), not per attempt, and each check compares content
+with it: a file restored or re-saved unchanged is not a change, while a new write over
+damage already found is (records carry the write time). The baseline stores both the
+resolved inputs and their hashes, so `check(run_dir)` can verify without being passed
+the input list. Any change raises `InputChanged`, which is a repairable finding
+routed to the builder via `gate_smoke`.
 
 An edit starts from the package it revises: the emission's `===FILE:` blocks
 replace or add files, a `===DELETE: <path>===` block removes one, and every
