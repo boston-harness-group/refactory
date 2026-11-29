@@ -159,6 +159,7 @@
     "refactory_dsh.authoring_evidence",
     "refactory_dsh.base_check",
     "refactory_dsh.brief_guard",
+    "refactory_dsh.change_view",
     "refactory_dsh.cli",
     "refactory_dsh.clones",
     "refactory_dsh.console",

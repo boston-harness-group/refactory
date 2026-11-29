@@ -821,8 +821,10 @@ def rerun_probes(ctx: Any) -> dict[str, Any]:
     import concurrent.futures
 
     from refactory_dsh import clones, worktree
+    from refactory_dsh.change_view import WorktreeChangeView
     from refactory_dsh.workspace import OWN, ROOT, _slug
 
+    view = WorktreeChangeView()
     workdir = Path(ctx.workdir)
     probes = workdir / PROBES
     shutil.rmtree(probes, ignore_errors=True)
@@ -833,7 +835,7 @@ def rerun_probes(ctx: Any) -> dict[str, Any]:
             if path.is_file() and not path.is_symlink() and PROBE_NAME.match(path.name):
                 shutil.copyfile(path, probes / path.name)
     report = ctx.read_text("reviews/verification.md") if ctx.exists("reviews/verification.md") else ""
-    found = worktree.recorded(workdir)
+    found = view.files(workdir)
     if found is None:
         results: dict[str, Any] = {"probes": [], "unverified": [], "per_probe_s": PROBE_TIMEOUT_S,
                                    "total_s": PROBES_TOTAL_S,
@@ -854,7 +856,8 @@ def rerun_probes(ctx: Any) -> dict[str, Any]:
             base_wall.append(time.monotonic() - began)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        head_prepare = pool.submit(clones._prepare, workdir, workdir / ROOT / "probe_rerun", "attempt",
+        head_prepare = pool.submit(view.checkout_for_probes, workdir,
+                                   workdir / ROOT / "probe_rerun", "attempt",
                                    facts=facts, command_timeout_s=PREPARE_TIMEOUT_S)
         base_prepare = (None if shared is not None
                         else pool.submit(_base_clone, workdir, found, facts))
