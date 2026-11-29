@@ -87,7 +87,7 @@ SEARCH_ONLY_FIELDS = {
         ("optimizer", "strategy", "strategy_options", "parent_picker", "portfolio",
          "edit_preset", "allowed_ops", "frozen", "allow_code_nodes", "new_step_tools",
          "early_stop_patience",
-         "early_stop_at_full_val", "selection", "pool_size",
+         "early_stop_at_full_val", "selection", "pool_size", "paired_alpha",
          "run_ledger", "lessons", "step_review", "structure_guidance",
          "analysts", "analyst_group_size", "analyst_merge_batch_size", "analyst_max_batches",
          "integrity_judge"),

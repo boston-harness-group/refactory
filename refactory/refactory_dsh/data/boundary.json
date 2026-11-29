@@ -36,6 +36,7 @@
     "refactory_dsh.loop.forward",
     "refactory_dsh.loop.gating",
     "refactory_dsh.loop.incidents",
+    "refactory_dsh.loop.paired",
     "refactory_dsh.loop.parts",
     "refactory_dsh.loop.propose",
     "refactory_dsh.loop.report",
