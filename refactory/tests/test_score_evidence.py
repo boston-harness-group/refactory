@@ -298,3 +298,58 @@ class TestRequestRendering:
             for c in leaderboard])
         assert "evidence" in table
         assert "0.300 ± 0.010 (n=3)" in table
+
+
+# ---------------------------------------------------------------------------
+# resume: evidence survives a journal round-trip
+# ---------------------------------------------------------------------------
+
+
+class TestResumeEvidence:
+    """A run with a re-score resumes from its journal with the same evidence."""
+
+    def test_evidence_survives_resume(self, tmp_path, monkeypatch):
+        """Run 2 epochs with val_gate (so the parent is re-scored in epoch 2),
+        compute evidence, resume from the journal, and verify the same
+        aggregate, n and SE."""
+        from refactory_dsh.loop import Loop, LoopConfig
+        from refactory_dsh.outerloop import ValidationGate
+
+        from test_fresh_evidence import SeedWatching, _run
+
+        # 2 epochs: seed level 5, child 3 proposed and rejected (lower val).
+        # The seed is re-scored in epoch 2 → n=2 for the seed.
+        loop, _ = _run(tmp_path, monkeypatch, [[(5, 3)], []], epochs=2)
+        seed = loop.population[0]
+
+        live_ev = compute_evidence(seed.id, loop._train_item_records,
+                                   loop._records_by_epoch)
+        assert live_ev is not None and live_ev.n == 2, (
+            f"expected n=2 from initial + rescore, got {live_ev}")
+
+        # Resume from the journal.
+        from test_skillopt import _patch_mode
+        from test_val_gate import LevelProbe, _loop
+
+        monkeypatch.setattr(ValidationGate, "val_score",
+                            staticmethod(lambda run, cand: int(
+                                cand.state["knobs"]["level"]["value"]) / 10))
+        monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
+        with _patch_mode(LevelProbe):
+            resumed = _loop(tmp_path, epochs=2, batch_size=1, val_gate=True,
+                            resume=True)
+            resumed._replay_if_asked()
+
+        resumed_ev = compute_evidence(seed.id, resumed._train_item_records,
+                                      resumed._records_by_epoch)
+        assert resumed_ev is not None, "evidence must survive resume"
+        assert resumed_ev.n == live_ev.n, (
+            f"n: live {live_ev.n} != resumed {resumed_ev.n}")
+        assert abs(resumed_ev.aggregate_score - live_ev.aggregate_score) < 1e-6, (
+            f"aggregate: live {live_ev.aggregate_score} != "
+            f"resumed {resumed_ev.aggregate_score}")
+        assert (resumed_ev.se is None) == (live_ev.se is None), (
+            f"SE presence: live {live_ev.se} != resumed {resumed_ev.se}")
+        if live_ev.se is not None:
+            assert abs(resumed_ev.se - live_ev.se) < 1e-6, (
+                f"SE: live {live_ev.se} != resumed {resumed_ev.se}")

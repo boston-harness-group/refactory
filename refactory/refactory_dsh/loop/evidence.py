@@ -210,3 +210,39 @@ def noise_annotation(
             return ""
 
     return "single run"
+
+
+def noise_label(
+    child_id: str | None,
+    parent_id: str | None,
+    child_score: float | None,
+    parent_score: float | None,
+    evidence_map: Mapping[str, Mapping[str, Any]],
+) -> str:
+    """Noise annotation from the serialised evidence map (``ProposalContext.score_evidence``).
+
+    Returns a short label: ``"within noise"``, ``"within noise (estimated)"``,
+    ``"single run"``, or ``""`` (outside noise / not applicable).
+    """
+    if not evidence_map or child_score is None or parent_score is None:
+        return ""
+    child_ev = _ev_from_map(evidence_map.get(child_id or ""))
+    parent_ev = _ev_from_map(evidence_map.get(parent_id or ""))
+    run_ev = {cid: ScoreEvidence(cid, d.get("aggregate", 0), d.get("n", 1),
+                                  d.get("se"), ())
+              for cid, d in evidence_map.items()
+              if d.get("se") is not None and d.get("n", 1) >= 2}
+    return noise_annotation(child_ev, parent_ev, child_score, parent_score,
+                            run_ev or None)
+
+
+def _ev_from_map(d: Mapping[str, Any] | None) -> ScoreEvidence | None:
+    if d is None:
+        return None
+    return ScoreEvidence(
+        candidate_id="",
+        aggregate_score=d.get("aggregate", 0),
+        n=d.get("n", 1),
+        se=d.get("se"),
+        per_eval_means=(),
+    )
