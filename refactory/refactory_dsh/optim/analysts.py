@@ -859,6 +859,9 @@ def _mark_targeted(findings: list[dict[str, Any]],
             t_edits = t.get("edits") or []
             t_round = t.get("round")
             t_change = t.get("change", "")
+            # Match by overlapping step/knob names only: a word overlap between finding
+            # and target text matches unrelated findings on common words ("output",
+            # "prompt", "error") and would mark them targeted when they were not.
             t_names = set()
             for e in (t_edits if isinstance(t_edits, list) else [t_edits]):
                 if isinstance(e, dict):

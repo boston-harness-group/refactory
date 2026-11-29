@@ -533,3 +533,11 @@ def test_need_traces_is_honoured_once():
     client = _traces_client({"diagnosis": "again", "proposals": [], "need_traces": ["t2"]})
     AutoresearchOptimizer(client).propose(_ctx([_rec("t1", False), _rec("t2", True)]), 1, [])
     assert len(client.proposals()) == 2
+
+
+def test_the_summary_section_appears_in_the_rendered_request():
+    """The computed summary reaches the proposer: render() includes its section."""
+    summary = {"noise": {"spreads": [{"candidate": "c1", "epochs": 2, "spread": 0.1}]}}
+    ctx = _ctx([_rec("t1", False)], summary=summary)
+    assert "## Computed summary" in ctx.render()
+    assert "## Computed summary" not in _ctx([_rec("t1", False)]).render()

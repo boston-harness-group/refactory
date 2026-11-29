@@ -1068,6 +1068,8 @@ class AutoresearchOptimizer(Optimizer):
             self.record_call(**call, reply=text, proposals=0, unreadable=len(unreadable),
                              diagnosis="", considered="", error=f"malformed answer: {malformed}")
             return unreadable
+        # need_traces follow-up: when analysts ran and the proposer asks for item traces,
+        # send them in one follow-up turn and take the final answer from that turn.
         need_traces = payload.get("need_traces") if isinstance(payload, dict) else None
         if (isinstance(need_traces, list) and need_traces and ctx.analysis is not None
                 and ctx.item_records):
@@ -1078,6 +1080,11 @@ class AutoresearchOptimizer(Optimizer):
                              need_traces=asked)
             from .request.items import render_traces_for_items
 
+            # The follow-up is the same conversation, not a new one: the original request
+            # (pipeline, summary, findings, operations, answer format), the first reply,
+            # then the traces. Sent alone, the traces left the model without the
+            # pipeline or the answer format, and its reply had no proposals (a real
+            # replay: four unreadable entries, a per-item issue list as the diagnosis).
             traces_text = (f"{question}\n\n## Your first reply\n\n{text.strip()}\n\n"
                            f"{render_traces_for_items(asked, ctx.item_records)}")
             follow_call = {"kind": "proposal_traces", "epoch": ctx.epoch,
@@ -1087,6 +1094,7 @@ class AutoresearchOptimizer(Optimizer):
             try:
                 text, payload, malformed, attempt = self._ask_proposal(follow_call, traces_text)
             except Exception:
+                # The follow-up failed; fall through with the original answer.
                 payload = payload  # noqa: PLW0127
                 malformed = ""
             else:
