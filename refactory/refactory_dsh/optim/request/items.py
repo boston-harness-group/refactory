@@ -742,7 +742,8 @@ def _trajectories(records: Sequence[dict[str, Any]], *, budget: int = TRAJECTORY
                   analysed: Sequence[dict[str, Any]] | None = None,
                   omissions: list[dict[str, Any]] | None = None,
                   settled: Collection[str] | None = None,
-                  shown_room: int = 0, sizes: dict[str, int] | None = None) -> list[str]:
+                  shown_room: int = 0, sizes: dict[str, int] | None = None,
+                  inline_traces: bool = True) -> list[str]:
     """Every train item of the candidate being edited, each as `ITEM_FORM` says; an item's
     error is said where "Item results" lists its cause (`error_refs`). ``sizes`` gets the
     characters the items picked and shown in full take (``items``).
@@ -758,6 +759,10 @@ def _trajectories(records: Sequence[dict[str, Any]], *, budget: int = TRAJECTORY
     section, which take the readers' place: no reader findings are shown, and the
     items they cite are shown in full first (one per finding in turn, failure findings
     first, each kind in rank order).
+
+    ``inline_traces``: when ``False`` (analysts ran), the "Some items in full" section is
+    omitted; only the "Every item" table is shown. The proposer may then ask for specific
+    items' traces via ``need_traces`` in its reply.
     """
     items = _ordered_items(records)
     if not items:
@@ -770,18 +775,24 @@ def _trajectories(records: Sequence[dict[str, Any]], *, budget: int = TRAJECTORY
     refs = error_refs(_pipeline_items(records))
     # How each step runs is said at its first run in the request (`evidence.said_once`).
     how: set[tuple[str, str]] = set()
-    if _all_whole(items, budget):
+    if _all_whole(items, budget) and inline_traces:
         return header + [f"Every item. {ITEM_FORM}",
                          *(line for r in items
                            for line in ("", evidence.said_once(_trajectory(
                                r, ITEM_TEXT_MAX, omissions, settled, refs), how)))]
     if analysed is not None:
-        # The analysts' findings are their own section, before this one; the items they
-        # cite are shown in full first (``_cited_items``).
-        lines = header + [
-            "Not every item is shown in full here. The analysts' ranked findings above "
-            "cover them all; here is a table of every item, then the items the rule below "
-            "picks, each whole."]
+        if not inline_traces:
+            lines = header + [
+                "The analysts' ranked findings above cover every item in full; "
+                "here is a table of every item. You may ask for up to 3 items' full "
+                "traces in your reply (the `need_traces` field)."]
+        else:
+            # The analysts' findings are their own section, before this one; the items they
+            # cite are shown in full first (``_cited_items``).
+            lines = header + [
+                "Not every item is shown in full here. The analysts' ranked findings above "
+                "cover them all; here is a table of every item, then the items the rule below "
+                "picks, each whole."]
         findings = _analysed_findings(analysed)
     else:
         lines = header + [
@@ -832,6 +843,22 @@ def _trajectories(records: Sequence[dict[str, Any]], *, budget: int = TRAJECTORY
                          f"{', '.join(str(i) for i in failure.get('items') or ())} -- could "
                          f"not be read: {_clip(failure.get('error'), 300)}; those items are in "
                          "the table.)")
+    if not inline_traces:
+        from ..analysts import metadata_text as _meta_text
+
+        lines += ["", "### Every item",
+                  _table_filled(["item", "outcome", "expected", "predicted", "grader",
+                                 "error", "group", "first wrong step", "history"],
+                         [[r.get("id"), _outcome(r),
+                           _clip(_expected(r), _TABLE_CELL_CHARS),
+                           _clip(r.get("prediction"), _TABLE_CELL_CHARS),
+                           _clip(r.get("fail_reason") if not r.get("passed") else "",
+                                 _TABLE_CELL_CHARS),
+                           _clip(r.get("error_text"), _TABLE_CELL_CHARS),
+                           _clip(_meta_text(r), _TABLE_CELL_CHARS),
+                           _clip(_first_wrong_step(r, analysed), _TABLE_CELL_CHARS),
+                           _history_cell(r, False)] for r in items])]
+        return lines
     failing, passing, cited = _shown_items(items, findings)
     measured: set[tuple[str, str]] = set()
     failing, passing, left_out, cuts = _fit_shown(
@@ -885,6 +912,47 @@ def _trajectories(records: Sequence[dict[str, Any]], *, budget: int = TRAJECTORY
         if sizes is not None:
             sizes["items"] = sizes.get("items", 0) + len(examples[-1]) + 2
     return lines + examples
+
+
+def render_traces_for_items(item_ids: Sequence[str],
+                            records: Sequence[dict[str, Any]],
+                            settled: Collection[str] | None = None) -> str:
+    """Render full traces for specific items, for a ``need_traces`` follow-up turn."""
+    by_id = {str(r.get("id")): r for r in _ordered_items(records)}
+    refs = error_refs(_pipeline_items(records))
+    how: set[tuple[str, str]] = set()
+    lines = [f"# Full traces for {len(item_ids)} requested item(s)",
+             f"Each item in full: {ITEM_FORM}"]
+    shown = 0
+    for item_id in item_ids:
+        record = by_id.get(item_id)
+        if record is None:
+            lines += ["", f"Item {item_id}: not found in the train items."]
+            continue
+        lines += ["", evidence.said_once(
+            _trajectory(record, ITEM_TEXT_MAX, None, settled, refs), how)]
+        shown += 1
+    if not shown:
+        lines.append("(No matching items found.)")
+    lines += ["", "## Answer",
+              "Now give your final answer: the same JSON object as before "
+              "(diagnosis, proposals, confidence). Do not ask for more traces."]
+    return "\n".join(lines)
+
+
+def _first_wrong_step(record: Mapping[str, Any],
+                      analysed: Sequence[Mapping[str, Any]] | None) -> str:
+    """The step where things first went wrong for this item, from the analysts' findings;
+    empty when not attributed."""
+    item_id = str(record.get("id", ""))
+    if not analysed or not item_id:
+        return ""
+    for f in analysed:
+        steps = f.get("steps") if isinstance(f.get("steps"), Mapping) else {}
+        first = steps.get("first_wrong")
+        if isinstance(first, str) and first and item_id in [str(i) for i in f.get("items") or ()]:
+            return first
+    return ""
 
 
 # --- cross-module imports (resolved at definition time, used at call time) ---
