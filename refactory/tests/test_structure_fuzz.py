@@ -398,6 +398,7 @@ def test_walker_runs_sealed_claude_code_agent(tmp_path):
     assert not walker_vios, f"walker violation: {walker_vios}"
 
 
+@needs_spine
 def test_spine_runs_a_graph_with_step_routes(tmp_path):
     """A step route (model/effort/cap) must not crash the spine drain.
     The test drain has no model context, so ``_strip_routes`` removes
