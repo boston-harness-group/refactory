@@ -32,6 +32,7 @@ import copy
 import json
 import sys
 import threading
+import time
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,7 +44,6 @@ from .graph import op_io
 if TYPE_CHECKING:
     from .executor import Executor
     from .graph import Node
-
 
 @dataclass
 class _ItemResult:
@@ -290,6 +290,7 @@ def run_data_concurrent(
         _has_gate = item_gate is not None
         if _has_gate:
             item_gate.acquire()
+        _gate_start = time.monotonic()
         try:
 
             instance = instance_of(item)
@@ -417,11 +418,30 @@ def run_data_concurrent(
         finally:
             if _has_gate:
                 item_gate.release()
+                _report = getattr(item_gate, "report_item", None)
+                if _report is not None:
+                    from refactory_dsh.adaptive_gate import is_throttle_error
+                    _report(
+                        time.monotonic() - _gate_start,
+                        throttled=is_throttle_error(result.record),
+                        item_id=item_id,
+                    )
 
     results: list[_ItemResult] = [_ItemResult(index=i) for i in range(len(items))]
     raised: BaseException | None = None
+
+    def _submission_order() -> list[int]:
+        _get_dur = getattr(item_gate, "get_item_duration", None)
+        if _get_dur is None:
+            return list(range(len(items)))
+        return sorted(
+            range(len(items)),
+            key=lambda i: _get_dur(str(items[i].get("id", i))),
+            reverse=True,
+        )
+
     with ThreadPoolExecutor(max_workers=parallelism) as pool:
-        futures = {pool.submit(run_item, i): i for i in range(len(items))}
+        futures = {pool.submit(run_item, i): i for i in _submission_order()}
         try:
             for future in as_completed(futures):
                 try:
@@ -445,6 +465,13 @@ def run_data_concurrent(
             leftover.rmdir()
         except OSError:
             break
+    _record_dur = getattr(item_gate, "record_item_duration", None)
+    if _record_dur is not None:
+        for r in results:
+            if r.record is not None and "duration_s" in r.record:
+                _record_dur(str(items[r.index].get("id", r.index)),
+                            r.record["duration_s"])
+
     outcome = ConcurrentOutcome()
     merge_children_into_parent(executor, [r.child for r in results if r.child is not None])
     step_base = 0

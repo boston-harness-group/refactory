@@ -457,6 +457,7 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
         "max_concurrent_evaluations", "max_items_in_flight",
         "early_stop_patience", "early_stop_at_full_val", "train_minibatch",
         "selection", "pool_size",
+        "paired_alpha",
         # What the proposer is shown, not how anything is scored (optim.feedback,
         # optim.analysts).
         "run_ledger", "lessons", "step_review", "structure_guidance",
@@ -551,9 +552,14 @@ SETTING_HELP = {
                  "whose graph is not broken, scores each applied one on val once and picks "
                  "the best of them; pool keeps the --pool-size best candidates on validation "
                  "as parents, the incumbent (the winner) changing only on a strictly higher "
-                 "val score; single is SkillOpt's line, the incumbent the only parent "
-                 "(default: checkpoint for the default loop with a single-parent optimizer, "
-                 "pool otherwise)",
+                 "val score; single is SkillOpt's line, the incumbent the only parent; "
+                 "paired re-scores the incumbent each round and accepts a candidate only "
+                 "when a one-sided paired test (McNemar or sign-flip permutation) on "
+                 "same-round per-item val scores beats the incumbent at --paired-alpha, "
+                 "with Holm-Bonferroni correction across siblings (default: checkpoint "
+                 "for the default loop with a single-parent optimizer, pool otherwise)",
+    "paired_alpha": "with --selection paired: the family-wise error rate for the paired "
+                    "test, after Holm-Bonferroni correction (default: 0.10)",
     "pool_size": "with --selection pool: how many candidates the pool keeps by val score, "
                  "ties at the edge kept (default: 8)",
     "run_ledger": "1 (default) shows the model proposer every candidate of the run with "
@@ -643,8 +649,11 @@ CLI_SETTINGS: dict[str, str] = {
     "intent": "what the run is for, in your words; seeds the ledger the agents read",
     "seed_results": "seed results exported from an earlier run "
                     "(python -m refactory_dsh.seed_cache export)",
-    "max_items_in_flight": "run-wide cap on items evaluated at once (default: the mode's "
-                           "data_parallelism)",
+    "max_items_in_flight": "run-wide ceiling on items evaluated at once (default: the mode's "
+                           "data_parallelism); the adaptive gate can only lower concurrency "
+                           "below this value (on rate-limit/overloaded errors or per-item "
+                           "latency rise), never raise it — set it to the most your backend "
+                           "can hold and let the gate find the level",
     "provider": "the provider route for the run's model (default: the stored choice)",
     "model": "the model id for proposals and agent nodes (default: the stored choice)",
     "effort": "the workers' reasoning effort (default: the backend's)",

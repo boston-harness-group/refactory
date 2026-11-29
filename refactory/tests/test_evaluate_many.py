@@ -739,7 +739,7 @@ def test_item_limit_default_follows_the_data_nodes_parallelism_knob(tmp_path):
     loop = Loop("livemath/solver", _config(tmp_path / "lm"), project=Path("."))
     loop._init_item_gate(Candidate.from_state(state, parent=None, edits=()))
     assert loop._resolved_max_items_in_flight == 8
-    assert loop._item_gate is not None and loop._item_gate._value == 8
+    assert loop._item_gate is not None and loop._item_gate.effective_limit == 8
 
     no_data, seed, _run = _make_loop_and_seed(tmp_path / "cp")
     no_data._init_item_gate(seed)

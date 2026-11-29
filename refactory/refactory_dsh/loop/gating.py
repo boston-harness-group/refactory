@@ -146,10 +146,48 @@ class _ValGatedSelector(_ValSelector):
                        and c not in pool and c.id not in loop.rejected]
 
 
+def _paired_selector() -> _Selector:
+    """Lazy-build the paired selector so ``loop.paired`` is not imported at
+    module load (it imports from here)."""
+    from refactory_dsh.loop.paired import PairedSelector as _PS
+
+    class _PairedSelectorAdapter(_Selector):
+        """Adapt ``PairedSelector`` to the ``_Selector`` interface.
+
+        ``PairedSelector`` is stateful (it carries ``PairedEvidence``), so
+        a fresh instance is created for each loop.  The adapter holds the
+        loop's current instance and delegates to it.
+        """
+
+        def _get(self, loop: Any) -> _PS:
+            if not hasattr(loop, "_paired_selector_instance"):
+                alpha = float(getattr(loop.config, "paired_alpha", 0.10) or 0.10)
+                loop._paired_selector_instance = _PS(alpha=alpha)
+            return loop._paired_selector_instance
+
+        def prefetch(self, loop: Any, run: Run, gate: ValidationGate,
+                     pending: Sequence[Candidate]) -> None:
+            self._get(loop).prefetch(loop, run, gate, pending)
+
+        def start(self, loop: Any, run: Run, gate: ValidationGate,
+                  seed: Candidate) -> None:
+            self._get(loop).start(loop, run, gate, seed)
+
+        def round(self, loop: Any, run: Run, gate: ValidationGate,
+                  pending: Sequence[Candidate]) -> tuple[list[Candidate], list[Candidate]]:
+            return self._get(loop).round(loop, run, gate, pending)
+
+        def parents(self, loop: Any, gate: ValidationGate) -> list[Candidate]:
+            return self._get(loop).parents(loop, gate)
+
+    return _PairedSelectorAdapter()
+
+
 _SELECTORS: dict[str, _Selector] = {
     "checkpoint": _LatestSelector(),
     "single": _ValSelector(),
     "pool": _ValGatedSelector(),
+    "paired": _paired_selector(),
 }
 
 
@@ -521,20 +559,21 @@ class _GatingMixin:
             gate.cache[candidate.id] = gate.val_score(run, candidate)
 
     def _prefetch_val(self, run: Run, gate: ValidationGate, pending: Sequence[Candidate]) -> None:
-        """Roll the candidates the gate will judge out on val, in waves of up to
-        ``max_concurrent_evaluations`` (``ValidationGate.prefetch``), so the in-order
-        decisions read cached scores. Each val rollout depends only on its candidate
-        and the run's seed, so the scores are the ones the decisions would have rolled.
+        """Roll the candidates the gate will judge out on val concurrently
+        (``ValidationGate.prefetch``), so the in-order decisions read cached scores.
+        Each val rollout depends only on its candidate and the run's seed, so the
+        scores are the ones the decisions would have rolled.
 
-        A wave holds only rollouts the in-order gating would also have made (with
-        ``max_rollouts``, see ``_wave_size``); whatever it leaves, or a wave that did
-        not score every candidate, is rolled out by the decisions, one at a time.
+        All eligible candidates go into one prefetch call: a slot freed by one
+        candidate's item is immediately available to any other.  With
+        ``max_rollouts`` only rollouts whose budget fits are started; whatever the
+        batch leaves is rolled out by the decisions, one at a time.
         """
         manifest = self._parts_manifest or {}
         each = len(manifest.get(task_module.VAL) or ())
         todo = [c for c in pending if c.id not in gate.cache]
         while len(todo) > 1:
-            size = self._wave_size(len(todo), each)
+            size = self._batch_runnable_count(len(todo), each)
             if size < 2 or (self.config.max_rollouts is not None
                             and self.rollouts >= self.config.max_rollouts):
                 return
@@ -566,17 +605,17 @@ class _GatingMixin:
 
     def selection_mode(self) -> str:
         """How the validation average selects in this run (``LoopConfig.selection``):
-        ``checkpoint``, ``single`` or ``pool`` under the default loop's ``val_gate``; empty
-        without it (train scores select) or with a custom strategy (which keeps its own gate).
-        An explicit setting wins; then the one the run's gate state recorded (so a
-        reader that rebuilds a finished run as a plain ``Loop`` reads the run's own
-        rule); then ``default_selection``."""
+        ``checkpoint``, ``single``, ``pool`` or ``paired`` under the default loop's
+        ``val_gate``; empty without it (train scores select) or with a custom strategy
+        (which keeps its own gate). An explicit setting wins; then the one the run's
+        gate state recorded (so a reader that rebuilds a finished run as a plain
+        ``Loop`` reads the run's own rule); then ``default_selection``."""
         if not self.config.val_gate or self._custom_strategy is not None:
             return ""
         if self.config.selection:
             return self.config.selection
         stored = (self._strategy_state.get("val_gate") or {}).get("selection")
-        if stored in ("single", "pool", "checkpoint"):
+        if stored in ("single", "pool", "checkpoint", "paired"):
             return str(stored)
         return self._default_selection
 

@@ -788,7 +788,9 @@ def _text_diff(old: str, new: str) -> str:
 def _attempt_lines(history: Sequence[dict[str, Any]],
                    seed_values: Mapping[str, Any] | None, below: Sequence[str] = (),
                    elsewhere: Mapping[str, str] | None = None,
-                   homes: Mapping[str, str] | None = None) -> list[str]:
+                   homes: Mapping[str, str] | None = None,
+                   score_evidence: Mapping[str, Mapping[str, Any]] | None = None,
+                   ) -> list[str]:
     """Every attempt so far on one line, oldest first: what it added to its parent, its
     first As-built line, its train score beside its parent's, the gate's decision. None is
     dropped (so a failed attempt is not repeated); none repeats its ancestors' edits. One
@@ -796,17 +798,36 @@ def _attempt_lines(history: Sequence[dict[str, Any]],
     ``elsewhere`` (id -> the section showing its edits whole) keeps its wiring whole and
     names each long text by its head and that section, and a text a current knob holds
     (``homes``) is named by that knob, so no text is said twice."""
+    from refactory_dsh.loop.evidence import noise_label
+
     elsewhere = elsewhere or {}
     scores = {str(c.get("id")): c.get("score") for c in history}
+    ev_map = dict(score_evidence or {})
 
     def score(value: Any) -> str:
         return fmt_score(value)
 
+    evidence = {str(c.get("id")): c.get("evidence") for c in history if c.get("evidence")}
     lines = []
     for c in history:
         own = c.get("own")
         built = list(c.get("built") or ())
         parent = c.get("parent")
+        ev = evidence.get(str(c.get("id")))
+        score_text = f" | train {score(c.get('score'))}"
+        if ev:
+            score_text += f" [{ev}]"
+        if parent in scores:
+            parent_ev = evidence.get(str(parent))
+            parent_score = scores.get(str(parent))
+            score_text += f" (parent {score(parent_score)}"
+            if parent_ev:
+                score_text += f", {parent_ev}"
+            label = noise_label(str(c.get("id")), str(parent), c.get("score"),
+                                parent_score, ev_map)
+            if label:
+                score_text += f"; {label}"
+            score_text += ")"
         lines.append(
             f"- `{c.get('id')}` from `{parent or '(start)'}`"
             + (f" (epoch {c['epoch']})" if c.get("epoch") is not None else "") + ": "
@@ -817,8 +838,7 @@ def _attempt_lines(history: Sequence[dict[str, Any]],
                 if str(c.get("id")) in below or str(c.get("id")) in elsewhere else
                 f" | built {_clip(built[0], AS_BUILT_LINE_CHARS)}"
                 + (f" (+{len(built) - 1} more)" if len(built) > 1 else "")) if built else "")
-            + f" | train {score(c.get('score'))}"
-            + (f" (parent {score(scores.get(str(parent)))})" if parent in scores else "")
+            + score_text
             + ("" if c.get("exit_ok", True) else " | its run failed")
             + (f" | gate {c['gate']}" if c.get("gate") else ""))
     return lines
@@ -1139,7 +1159,9 @@ def _moved_replies(parent: Mapping[str, Any], child: Mapping[str, Any], kind: st
 
 def _edit_change_lines(pairs: Sequence[dict[str, Any]],
                        homes: Mapping[str, str] | None = None,
-                       shown: dict[str, str] | None = None) -> list[str]:
+                       shown: dict[str, str] | None = None,
+                       score_evidence: Mapping[str, Mapping[str, Any]] | None = None,
+                       ) -> list[str]:
     """'What the last edit changed': each recent child of the edited candidate against
     its parent, on train items only: its edits whole (`whole_edits`: a ``set_knob`` as the
     lines it changed against the pair's ``before`` values), what they built, the counts of
@@ -1182,9 +1204,23 @@ def _edit_change_lines(pairs: Sequence[dict[str, Any]],
         if not change["shared"]:
             lines.append("The two share no scored train item, so there is nothing to compare.")
             continue
+        noise_suffix = ""
+        if score_evidence:
+            from refactory_dsh.loop.evidence import noise_label
+
+            child_scores = [float(r["score"]) for r in pair.get("child_records") or ()
+                            if isinstance(r.get("score"), (int, float))]
+            parent_scores = [float(r["score"]) for r in pair.get("parent_records") or ()
+                             if isinstance(r.get("score"), (int, float))]
+            cs = sum(child_scores) / len(child_scores) if child_scores else None
+            ps = sum(parent_scores) / len(parent_scores) if parent_scores else None
+            label = noise_label(str(pair.get("child")), str(pair.get("parent")),
+                                cs, ps, score_evidence)
+            if label:
+                noise_suffix = f" ({label})"
         lines.append(f"On {change['shared']} shared train item(s): {len(change['fixed'])} fixed "
                      f"(parent wrong, child right), {len(change['broken'])} broken (parent right, "
-                     f"child wrong); largest score rises {change['up'] or 'none'}, largest drops "
+                     f"child wrong){noise_suffix}; largest score rises {change['up'] or 'none'}, largest drops "
                      f"{change['down'] or 'none'}."
                      + (f" Left out: {len(change['timed_out'])} item(s) the harness timed out "
                         "on one side." if change.get("timed_out") else ""))
@@ -1240,7 +1276,9 @@ def _promising(entries: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
 def _reasoning_lines(entries: Sequence[dict[str, Any]], above: Sequence[str] = (),
                      predicted: Sequence[str] = (),
                      homes: Mapping[str, str] | None = None,
-                     reviewed: Collection[str] = ()) -> list[str]:
+                     reviewed: Collection[str] = (),
+                     score_evidence: Mapping[str, Mapping[str, Any]] | None = None,
+                     ) -> list[str]:
     """'Your earlier reasoning': what the optimizer said about recent candidates,
     beside what happened to them, with each one's item errors (``item_errors``). A
     candidate in ``above`` ("What the last edit changed" shows its edits, its flow change
@@ -1248,15 +1286,25 @@ def _reasoning_lines(entries: Sequence[dict[str, Any]], above: Sequence[str] = (
     of repeating them; a text a current knob holds (``homes``) is named by that knob."""
     if not entries:
         return []
+    ev_map = dict(score_evidence or {})
     lines = ["## Your earlier reasoning and what happened",
              "Recent candidates on the line you edit, and recently refused ones, with what you "
              "predicted when you proposed them and what came of it."]
     for entry in reasoning_shown(entries):
+        noise_suffix = ""
+        if ev_map and entry.get("fixed") is not None:
+            from refactory_dsh.loop.evidence import noise_label
+
+            label = noise_label(str(entry.get("id")), str(entry.get("parent")),
+                                entry.get("score"), entry.get("parent_score"), ev_map)
+            if label:
+                noise_suffix = f" ({label})"
         outcome = ", ".join(part for part in (
             f"gate {entry['gate']}" if entry.get("gate") else "",
             f"train score {fmt_score(entry.get('score'))}",
             (f"{entry['fixed']} fixed / {entry['broken']} broken vs its parent"
              + (" (scored with different seeds)" if entry.get("same_seed") is False else "")
+             + noise_suffix
              if entry.get("fixed") is not None else "")) if part)
         lines += ["", f"### {entry.get('id')} (proposed in epoch {entry.get('epoch', '?')}) -- {outcome}",
                   *_item_error_lines(entry.get("errors") or (), int(entry.get("items") or 0)),
@@ -1281,9 +1329,17 @@ def _reasoning_lines(entries: Sequence[dict[str, Any]], above: Sequence[str] = (
     if entry is not None:
         from ..edit_effect import effect_lines
 
+        promising_noise = ""
+        if ev_map:
+            from refactory_dsh.loop.evidence import noise_label as _nl
+
+            _label = _nl(str(entry.get("id")), str(entry.get("parent")),
+                         entry.get("score"), entry.get("parent_score"), ev_map)
+            if _label:
+                promising_noise = f", {_label}"
         head = (f"### Full edits of {entry.get('id')}, the latest "
                 f"{REFUSED_GATE_WORDS[str(entry.get('gate'))]} candidate "
-                f"({entry['fixed']} fixed / {entry['broken']} broken)")
+                f"({entry['fixed']} fixed / {entry['broken']} broken{promising_noise})")
         # How it moved the items it changed (`optim.edit_effect`): the mechanism to fix. A
         # change that added no step has no such account; its counts are what there is.
         went = effect_lines(entry.get("effect") or {})
