@@ -113,6 +113,7 @@ SEARCH_ONLY_FIELDS = {
     **dict.fromkeys(
         ("runs_root", "resume", "progress", "print_events", "verbose", "control_poll_s"),
         "where and how the run is recorded or watched"),
+    "test_passes": "how many times the final test evaluation is repeated, not what an item scores",
 }
 
 

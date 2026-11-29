@@ -537,6 +537,10 @@ class LoopConfig:
     #: graded), after Holm-Bonferroni correction across the round's candidates.
     #: Default 0.10.
     paired_alpha: float = 0.10
+    #: ``FinalEvaluation``: how many test passes each final candidate is scored
+    #: on, each with a different seed. 1 (the default) is today's single pass;
+    #: more gives a mean and 95% confidence interval in the report.
+    test_passes: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
