@@ -2068,15 +2068,18 @@ def _smoke_timeout_record(result: Any, identifier: str, workdir: Path, *, model:
     }
 
 
-def _check_empty_required_inputs(name: str, samples: dict[str, str]) -> None:
+def _check_empty_required_inputs(
+    identifier: str, samples: dict[str, str], ctx: Any,
+) -> None:
     """Refuse to smoke when a required input knob has no value."""
     from refactory_dsh import empty_input
 
-    try:
-        info = empty_input.describe(name, project_for_nodes())
-    except (ValueError, Exception):
+    brief = ctx.read_json("brief.json", {}) or {}
+    required = brief.get("requires_input") or ()
+    if not required:
         return
-    for knob_name in info.get("required", ()):
+    info = empty_input.describe(identifier, project_for_nodes())
+    for knob_name in required:
         value = samples.get(knob_name) or (info.get("values") or {}).get(knob_name)
         if not str(value or "").strip():
             raise ValueError(
@@ -2110,7 +2113,7 @@ def smoke(ctx: Any) -> dict[str, Any]:
         raise ValueError(f"the package could not be read: {described.problem()}")
     identifier = described.payload["ids"][0]
     samples = _sample_knobs(ctx.knob("sample_knobs", ""))
-    _check_empty_required_inputs(name, samples)
+    _check_empty_required_inputs(identifier, samples, ctx)
     agent_nodes = _agent_nodes(name)
     context = _model_context(ctx)
     budget = getattr(ctx, "budget", None)
@@ -2193,7 +2196,7 @@ def smoke(ctx: Any) -> dict[str, Any]:
         raise ValueError(f"the new mode did not finish a run{qualifier}: {error or 'it failed without saying why'}")
     _check_artifacts(workdir, samples)
     score = float(result.payload.get("score") or 0.0)
-    _check_unscored_result(name, workdir, smoke_score=score)
+    _check_unscored_result(identifier, workdir, smoke_score=score)
     ctx.write_json("smoke.json", payload)
     revised = _revision(ctx, revision, score, not_comparable=(
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
@@ -2582,13 +2585,14 @@ def _revision(
     }
 
 
-def _check_unscored_result(name: str, workdir: Path, *, smoke_score: float | None) -> None:
+def _check_unscored_result(
+    identifier: str, workdir: Path, *, smoke_score: float | None,
+) -> None:
     """For an unscored mode, verify its declared result exists after smoke.
 
-    An unscored mode's smoke passes on exit 0, which says nothing about whether
-    the mode actually produced its result.  Uses ``empty_input.describe`` to read
-    the mode's writes in the sandbox (never imports model code in the host), then
-    checks declared result files exist.
+    Checks terminal nodes' writes — the mode's actual output — not intermediate
+    nodes.  For nodes inside a data body, writes resolve under
+    ``passes/<node>/<item>/``.
 
     Scored modes (smoke_score > 0) are skipped — their score is signal enough.
     """
@@ -2596,11 +2600,26 @@ def _check_unscored_result(name: str, workdir: Path, *, smoke_score: float | Non
         return
     from refactory_dsh import empty_input
 
-    info = empty_input.describe(name, project_for_nodes())
-    declared_writes = info.get("writes") or []
+    info = empty_input.describe(identifier, project_for_nodes())
+    declared_writes = info.get("terminal_writes") or info.get("writes") or []
     if not declared_writes:
         return
+    data_body_nodes = set(info.get("data_body_nodes") or ())
     produced = empty_input.produced_results(workdir, declared_writes)
+    if not produced and data_body_nodes:
+        passes_dir = workdir / "passes"
+        if passes_dir.is_dir():
+            for node_dir in passes_dir.iterdir():
+                if not node_dir.is_dir():
+                    continue
+                for item_dir in node_dir.iterdir():
+                    if not item_dir.is_dir():
+                        continue
+                    produced = empty_input.produced_results(item_dir, declared_writes)
+                    if produced:
+                        break
+                if produced:
+                    break
     if not produced:
         raise ValueError(
             f"the unscored mode finished (exit 0) but produced none of its declared "
@@ -3138,7 +3157,7 @@ def gate_qa(ctx: Any) -> str:
     elif snapshot["missing"]:
         reason = "reloop: a review did not run: " + ", ".join(snapshot["missing"])
     elif (qa_runs_problem := _check_qa_runs(ctx)):
-        reason = "reloop: " + qa_runs_problem
+        reason = "reask_qa: " + qa_runs_problem
     else:
         # Collect raw findings per review, then apply scope filter.
         raw_findings = [finding for review in snapshot["reviews"]
@@ -3212,6 +3231,8 @@ def gate_qa(ctx: Any) -> str:
         ctx.write_text("reviews/qa-gate.txt", reason + "\n")
         ctx.set_fact("qa_gate", reason)
         _write_finding_sources_full(ctx, snapshot, verifier_filtered)
+        if reason.startswith("reask_qa:"):
+            return Verdict("reask_qa", reason)
         return repair(ctx, [reason], kind='review') if ctx.exists(evidence.EVIDENCE) else Verdict("reloop", reason)
 
     # Case 2: Only verifier findings, QA passed. The verifier never gets a builder

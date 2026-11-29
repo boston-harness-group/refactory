@@ -549,6 +549,9 @@ class CreateMode(Mode):
                 "Canonical smoke has already run. Inspect its receipt and delivered "
                 "outputs, then run the built mode yourself:\n\n"
                 + QA_RUN_RULE + "\n"
+                "Use the smallest input that exercises the mode (one item, one "
+                "short sentence, one tiny file). The run time is part of the "
+                "cost; large inputs waste it without better coverage.\n\n"
                 + QA_CODING_TOOL_RULE + "\n"
                 "Write `reviews/qa-runs.json` with one entry per run you executed: "
                 '`[{"kind":"fresh"|"literal", "command":"<the command>", '
@@ -574,7 +577,7 @@ class CreateMode(Mode):
                 + " " + SEVERITY_RULE + " " + MARKER_RULE
             ),
             reads=("brief.json", "strategy.json", "staging/package-diff.json"),
-            writes=("reviews/qa.md", "reviews/qa-runs.json"),
+            writes=("reviews/qa.md",),
             produces=("qa_review",),
             notes="attack the package against its acceptance criteria",
         ))
@@ -591,8 +594,7 @@ class CreateMode(Mode):
         graph.add(Node(
             "gate_qa", "gate", evaluator=f"{OPS}:gate_qa",
             reads=("reviews/qa-synthesized.md", "reviews/health-check.md",
-                   "reviews/code-review.md", "reviews/qa.md",
-                   "reviews/qa-runs.json"),
+                   "reviews/code-review.md", "reviews/qa.md"),
             writes=("reviews/qa-gate.txt", "reviews/finding-sources.json",
                     "reviews/follow-ups.json", "reviews/follow-ups.md"),
             produces=("qa_gate",),
@@ -688,6 +690,7 @@ class CreateMode(Mode):
         graph.connect("join_qa", "synthesize_qa")
         graph.connect("synthesize_qa", "gate_qa")
         graph.connect("gate_qa", "emit", condition="reloop")
+        graph.connect("gate_qa", "qa_director", condition="reask_qa")
         graph.connect("gate_qa", "overwatch", condition="proceed")
         graph.connect("overwatch", "gate_overwatch")
         graph.connect("gate_overwatch", "emit", condition="reloop")

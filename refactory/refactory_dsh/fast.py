@@ -120,7 +120,7 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False) -> None:
         + (ARTIFACT_QA if artifact else "")
         + ("{{review_instructions}}\nChanged functions:\n{{changed_functions}}\n\n"
            if design else "")
-        + QA_DIRECTOR_FAST_REVIEW_CONTEXT + AUDIT_INSTRUCTIONS
+        + (REVIEW_CONTEXT if design else QA_DIRECTOR_FAST_REVIEW_CONTEXT) + AUDIT_INSTRUCTIONS
     )
 
     # Not test-guardedness.json: only a worktree run writes it, and a declared input must

@@ -126,8 +126,11 @@ The **qa_director** runs the built mode at least twice beyond smoke: once on a
 fresh input it constructs, and once on the brief's literal input form. Each run
 uses a copy of the inputs (never the person's originals). It records its runs in
 `reviews/qa-runs.json`; `gate_qa` validates this file exists, is well-formed, and
-contains both `fresh` and `literal` run kinds. An unscored mode that exits 0 must
-produce at least one of its declared results, verified via `empty_input.describe`.
+contains both `fresh` and `literal` run kinds. When qa-runs.json is missing or
+incomplete, `gate_qa` returns a `reask_qa` verdict that routes back to
+`qa_director` (not the builder). An unscored mode that exits 0 must produce at
+least one of its terminal nodes' declared results, verified via
+`empty_input.describe`; data-body writes are checked under `passes/<node>/<item>/`.
 
 ### Repository questions (design and design_fast only)
 

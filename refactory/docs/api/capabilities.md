@@ -7579,6 +7579,11 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Ca
       "target": "overwatch"
     },
     {
+      "condition": "reask_qa",
+      "source": "gate_qa",
+      "target": "qa_director"
+    },
+    {
       "condition": "reloop",
       "source": "gate_research",
       "target": "research_director"
@@ -7724,7 +7729,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Ca
       "knobs": [
         "code_reviewer__system_prompt"
       ],
-      "notes": "review the emitted source against the design",
+      "notes": "review the emitted source against the design and the brief",
       "role": "ceo"
     },
     {
@@ -8345,7 +8350,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Ca
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. Canonical smoke runs before separate QA and Overwatch; repair shares the attempt bound and completion needs current validation and intent evidence.",
-    "reviewed_schema": "86c3e2d4e7088b79d4586037b2581bec3dc382ee3e51927f7ad8be795364613f"
+    "reviewed_schema": "0fc4a6585fe27862d8759cbe52ca437d8031fd53b3fcb4bab00768de476ea9a9"
   }
 }
 ```
@@ -11020,6 +11025,11 @@ Revise an existing mode package and validate the revision before separate QA and
       "target": "overwatch"
     },
     {
+      "condition": "reask_qa",
+      "source": "gate_qa",
+      "target": "qa_director"
+    },
+    {
       "condition": "reloop",
       "source": "gate_research",
       "target": "research_director"
@@ -11165,7 +11175,7 @@ Revise an existing mode package and validate the revision before separate QA and
       "knobs": [
         "code_reviewer__system_prompt"
       ],
-      "notes": "review the emitted source against the design",
+      "notes": "review the emitted source against the design and the brief",
       "role": "ceo"
     },
     {
@@ -11786,7 +11796,7 @@ Revise an existing mode package and validate the revision before separate QA and
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package and validate the revision before separate QA and Overwatch. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory.",
-    "reviewed_schema": "969fff83709b85203e06a4c3402f3b8b8f3fb7ab44aa02bf0e274567f7bd805a"
+    "reviewed_schema": "a3b02241df88dc4d19e3aaf1a94ecc5d90f55d42eacdc403a903c410a757c1e5"
   }
 }
 ```

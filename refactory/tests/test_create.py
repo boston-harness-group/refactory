@@ -1194,6 +1194,10 @@ def test_a_bolded_blocking_finding_is_not_invisible_to_the_qa_gate():
         (workdir / "reviews/qa.md").write_text(f"# QA\n\n{marker}\n")
         (workdir / "reviews/health-check.md").write_text("# Health\nok\n")
         (workdir / "reviews/code-review.md").write_text("# Code\nok\n")
+        (workdir / "reviews/qa-runs.json").write_text(json.dumps([
+            {"kind": "fresh", "command": "run", "input_copy": "/c", "exit_code": 0, "output_excerpt": "ok"},
+            {"kind": "literal", "command": "run", "input_copy": "/c", "exit_code": 0, "output_excerpt": "ok"},
+        ]))
         ctx = RunContext(workdir, knobs={}, facts={}, task={})
         ctx._declared = ("reviews/qa-synthesized.md",)
         ctx._declared_facts = ("qa", "qa_blocking", "qa_missing")
@@ -1226,6 +1230,32 @@ def test_a_mode_that_raises_is_not_reported_as_a_measured_zero(monkeypatch, tmp_
     ctx._declared = ("smoke.json",)
     ctx._declared_facts = ("smoke_score", "smoke_ok")
     with pytest.raises(ValueError, match="did not finish a run with a model"):
+        create_ops.smoke(ctx)
+
+
+def test_smoke_refuses_empty_required_input(monkeypatch, tmp_path):
+    """M1: smoke() calls _check_empty_required_inputs; removing the call must fail."""
+    from refactory_dsh import sandbox as sandbox_module
+    from refactory_dsh.nn import RunContext
+
+    monkeypatch.setattr(
+        sandbox_module, "describe_package",
+        lambda name, **kwargs: sandbox_module.SandboxResult(
+            ok=True, payload={"ids": [f"{name}/counter"]}),
+    )
+    monkeypatch.setattr(
+        "refactory_dsh.empty_input.describe",
+        lambda ident, proj, **kw: {
+            "knobs": ["data_dir"], "values": {"data_dir": ""},
+            "required": ["data_dir"], "writes": [],
+        },
+    )
+    brief = {"requires_input": ["data_dir"]}
+    (tmp_path / "brief.json").write_text(json.dumps(brief))
+    ctx = RunContext(tmp_path, knobs={}, facts={"name": NAME}, task={})
+    ctx._declared = ("smoke.json",)
+    ctx._declared_facts = ("smoke_score", "smoke_ok")
+    with pytest.raises(ValueError, match="required input knob 'data_dir' is empty"):
         create_ops.smoke(ctx)
 
 
@@ -2209,18 +2239,41 @@ def test_lowered_focused_qa_lacks_do_not_repeat():
     assert "Run the built mode as your QA instructions require" in prompt
 
 
-# ── qa_director writes qa-runs.json ───────────────────────────────────────
+# ── qa evidence gaps route back to qa_director ────────────────────────────
 
-def test_qa_director_declares_qa_runs_json():
-    """qa_director must declare reviews/qa-runs.json in its writes."""
+def test_gate_qa_has_reask_qa_edge():
+    """gate_qa has a reask_qa edge to qa_director for qa evidence gaps."""
     graph = CreateMode().build()
-    assert "reviews/qa-runs.json" in graph.nodes["qa_director"].writes
+    edges = graph.out_edges("gate_qa")
+    reask = [e for e in edges if e.condition == "reask_qa"]
+    assert len(reask) == 1
+    assert reask[0].target == "qa_director"
 
 
-def test_gate_qa_reads_qa_runs_json():
-    """gate_qa must read reviews/qa-runs.json."""
+def test_qa_runs_not_in_declared_writes():
+    """qa-runs.json is not in qa_director's declared writes (written by prompt)."""
     graph = CreateMode().build()
-    assert "reviews/qa-runs.json" in graph.nodes["gate_qa"].reads
+    assert "reviews/qa-runs.json" not in graph.nodes["qa_director"].writes
+
+
+def test_gate_qa_returns_reask_qa_when_qa_runs_missing():
+    """M4: gate_qa routes to qa_director, not builder, when qa-runs.json is absent."""
+    from refactory_dsh.nn import RunContext
+
+    workdir = Path(tempfile.mkdtemp())
+    (workdir / "reviews").mkdir()
+    (workdir / "reviews/qa.md").write_text("# QA\nAll checks passed\n")
+    (workdir / "reviews/health-check.md").write_text("# Health\nok\n")
+    (workdir / "reviews/code-review.md").write_text("# Code\nok\n")
+    ctx = RunContext(workdir, knobs={}, facts={}, task={})
+    ctx._declared = ("reviews/qa-synthesized.md",)
+    ctx._declared_facts = ("qa", "qa_blocking", "qa_missing")
+    create_ops.synthesize_qa(ctx)
+    ctx._declared = ("reviews/qa-gate.txt", "reviews/finding-sources.json")
+    ctx._declared_facts = ("qa_gate",)
+    verdict = create_ops.gate_qa(ctx)
+    assert verdict == "reask_qa", f"expected reask_qa, got {verdict}"
+    assert "qa_director did not write" in verdict.reason
 
 
 # ── Fast mode: gate_smoke applies, no "do not repeat" ─────────────────────
