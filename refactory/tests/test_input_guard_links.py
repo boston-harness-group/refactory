@@ -159,3 +159,158 @@ def test_fast_gate_qa_check_failed_branch_keeps_path_words_out(tmp_path, monkeyp
     assert fast_ops.gate_qa(ctx) == "reloop"
     joined = " ".join(got[0])
     assert "modified the person's input" in joined and "credentials" in joined
+
+
+# ── keep going after damage: content against the original, only new writes blamed ──
+
+def _rewrite_later(path: Path, text: str) -> None:
+    before = path.stat().st_mtime_ns if path.exists() else 0
+    path.write_text(text)
+    os.utime(path, ns=(before + 10**9, before + 10**9))
+
+
+def _guarded(tmp_path: Path) -> tuple[Path, Path, list]:
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "a.txt").write_text("original")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [_inp(data)]
+    input_guard.baseline(run_dir, inputs)
+    return data, run_dir, inputs
+
+
+def test_restoring_the_input_mid_run_is_not_blamed(tmp_path):
+    data, run_dir, inputs = _guarded(tmp_path)
+    _rewrite_later(data / "a.txt", "tampered")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+    _rewrite_later(data / "a.txt", "original")  # the person restores it, as told
+    input_guard.check(run_dir, inputs)
+    assert input_guard.still_changed(run_dir) == []
+    assert input_guard.damage(run_dir) == [f"modified: {data.resolve() / 'a.txt'}"]
+    assert "Still changed" not in input_guard.damage_notice(run_dir)
+
+
+def test_resaving_an_unchanged_file_is_not_damage(tmp_path):
+    data, run_dir, inputs = _guarded(tmp_path)
+    _rewrite_later(data / "a.txt", "original")  # an editor re-save, `git checkout`
+    input_guard.check(run_dir, inputs)
+    assert input_guard.damage(run_dir) == []
+
+
+def test_a_new_write_over_known_damage_is_blamed_and_repeated(tmp_path):
+    data, run_dir, inputs = _guarded(tmp_path)
+    _rewrite_later(data / "a.txt", "tampered")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+    input_guard.check(run_dir, inputs)  # nothing new: the old damage is not blamed again
+    _rewrite_later(data / "a.txt", "tampered")  # the same bytes written again later
+    with pytest.raises(input_guard.InputChanged) as exc:
+        input_guard.check(run_dir, inputs)
+    assert not exc.value.repeated, "a clean check in between ends the streak"
+    _rewrite_later(data / "a.txt", "tampered")
+    with pytest.raises(input_guard.InputChanged) as exc:
+        input_guard.check(run_dir, inputs)
+    assert exc.value.repeated
+    assert input_guard.damage(run_dir) == [f"modified: {data.resolve() / 'a.txt'}"], "listed once"
+
+
+def test_an_added_file_written_again_is_repeated(tmp_path):
+    data, run_dir, inputs = _guarded(tmp_path)
+    _rewrite_later(data / "out.json", "{}")
+    with pytest.raises(input_guard.InputChanged) as first:
+        input_guard.check(run_dir, inputs)
+    assert first.value.changes == [f"added: {data.resolve() / 'out.json'}"]
+    _rewrite_later(data / "out.json", "{}")
+    with pytest.raises(input_guard.InputChanged) as again:
+        input_guard.check(run_dir, inputs)
+    assert again.value.repeated
+
+
+def test_damage_that_cannot_recur_is_named_as_unverified(tmp_path):
+    """A deleted file cannot be deleted again: later attempts pass, and the ending says
+    the fix could not be shown for it."""
+    data, run_dir, inputs = _guarded(tmp_path)
+    (data / "a.txt").unlink()
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+    input_guard.check(run_dir, inputs)
+    notice = input_guard.damage_notice(run_dir)
+    assert "removed:" in notice and "could not show" in notice
+    assert input_guard.still_changed(run_dir) == [str(data.resolve() / "a.txt")]
+
+
+def test_a_fifo_in_the_input_neither_hangs_nor_is_copied(tmp_path):
+    data, run_dir, inputs = _guarded(tmp_path)
+    os.mkfifo(data / "pipe")
+    hashes = input_guard._hash_path(data)
+    assert hashes[str(data / "pipe")].startswith("special:")
+    knobs, _ = input_guard.copy(inputs, tmp_path / "copies", run_dir=run_dir)
+    assert not (Path(knobs["input_path"]) / "pipe").exists()
+    assert (Path(knobs["input_path"]) / "a.txt").read_text() == "original"
+
+
+def test_a_link_above_the_input_is_left_out_of_hashes_and_copies_alike(tmp_path):
+    data, run_dir, inputs = _guarded(tmp_path)
+    os.symlink(tmp_path, data / "up")
+    hashes = input_guard._hash_path(data)
+    assert not any("/up/" in key for key in hashes)
+    knobs, _ = input_guard.copy(inputs, tmp_path / "copies", run_dir=run_dir)
+    assert not (Path(knobs["input_path"]) / "up").exists()
+
+
+@pytest.mark.parametrize("module, fn", [("create_ops", "repair"), ("fast_ops", "_repair")])
+def test_a_run_that_runs_out_of_attempts_names_the_input_damage(tmp_path, monkeypatch, module, fn):
+    import importlib
+    from refactory_dsh.run import BuildLoopStop
+
+    mod = importlib.import_module(f"refactory_dsh.{module}")
+    data, run_dir, inputs = _guarded(tmp_path)
+    _rewrite_later(data / "a.txt", "tampered")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+
+    def out_of_attempts(*a, **k):
+        raise BuildLoopStop("authoring unresolved after 3 attempt(s)")
+
+    monkeypatch.setattr(mod, "_repair_full" if module == "create_ops" else "_repair_fast",
+                        out_of_attempts)
+
+    class Ctx:
+        workdir = run_dir
+
+    with pytest.raises(BuildLoopStop) as exc:
+        getattr(mod, fn)(Ctx(), ["x"])
+    assert "authoring unresolved" in str(exc.value) and "a.txt" in str(exc.value)
+
+
+def test_folders_linking_to_each_other_are_hashed_and_copied_once(tmp_path):
+    data = tmp_path / "in"
+    (data / "a").mkdir(parents=True)
+    (data / "b").mkdir()
+    (data / "a" / "f").write_text("1")
+    (data / "b" / "g").write_text("2")
+    os.symlink(data / "b", data / "a" / "tob")
+    os.symlink(data / "a", data / "b" / "toa")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    hashes = input_guard.baseline(run_dir, [_inp(data)])
+    assert sorted(Path(k).name for k in hashes) == ["f", "g"]
+    knobs, _ = input_guard.copy([_inp(data)], tmp_path / "c", run_dir=run_dir)
+    copied = Path(knobs["input_path"])
+    assert (copied / "a" / "f").read_text() == "1" and (copied / "b" / "g").read_text() == "2"
+    assert not (copied / "a" / "tob").exists()
+
+
+def test_the_same_file_hit_again_in_another_way_is_repeated(tmp_path):
+    """Modified on one attempt and deleted right after the fix: the same file again."""
+    data, run_dir, inputs = _guarded(tmp_path)
+    _rewrite_later(data / "a.txt", "tampered")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+    (data / "a.txt").unlink()
+    with pytest.raises(input_guard.InputChanged) as exc:
+        input_guard.check(run_dir, inputs)
+    assert exc.value.changes == [f"removed: {data.resolve() / 'a.txt'}"]
+    assert exc.value.repeated

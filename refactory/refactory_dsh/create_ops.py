@@ -2394,6 +2394,19 @@ def smoke(ctx: Any) -> dict[str, Any]:
 
 def repair(ctx: Any, findings: list[str], *, kind: str = "check",
            early_stop: bool = False) -> str:
+    """`_repair_full`, and a stop that ends the run names any input damage it found."""
+    from refactory_dsh import input_guard
+    try:
+        return _repair_full(ctx, findings, kind=kind, early_stop=early_stop)
+    except BuildLoopStop as exc:
+        suffix = input_guard.stop_suffix(ctx.workdir)
+        if not suffix:
+            raise
+        raise BuildLoopStop(f"{exc}{suffix}") from exc
+
+
+def _repair_full(ctx: Any, findings: list[str], *, kind: str = "check",
+                 early_stop: bool = False) -> str:
     """Share the existing full-mode attempt allowance across all build failures.
 
     ``kind`` is ``'check'`` for a failed runtime check and ``'review'`` for a
@@ -2519,8 +2532,8 @@ def gate_smoke(ctx: Any) -> str:
         evidence.record(ctx, {"status": "input_unavailable", "detail": str(exc),
                               "revision": ctx.read_json("revision.json", None)})
         raise ValueError(
-            f"{exc}. Make every file in it readable (or remove the entries that are not) "
-            "and rerun; code repair was not attempted"
+            f"{exc}. Fix or remove the entry it names (an unreadable file, a socket, or "
+            "links that point at each other) and rerun; code repair was not attempted"
         ) from exc
     except input_guard.InputChanged as exc:
         if exc.repeated:
@@ -2529,6 +2542,7 @@ def gate_smoke(ctx: Any) -> str:
             raise ValueError(
                 f"the created mode wrote into your input {path_str} again after a fix "
                 f"({'; '.join(exc.changes[:3])}); restore it from your own copy and rerun"
+                f"{input_guard.stop_suffix(ctx.workdir)}"
             ) from exc
         detail = (
             f"the smoke run modified the person's input: {'; '.join(exc.changes[:3])}. "
@@ -3506,6 +3520,7 @@ def gate_qa(ctx: Any) -> str:
             raise ValueError(
                 f"the created mode wrote into your input {path_str} again after a fix "
                 f"({'; '.join(exc.changes[:3])}); restore it from your own copy and rerun"
+                f"{input_guard.stop_suffix(ctx.workdir)}"
             ) from exc
         detail = (
             f"a QA run modified the person's input: {'; '.join(exc.changes[:3])}. "

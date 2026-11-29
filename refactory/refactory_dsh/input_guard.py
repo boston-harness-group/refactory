@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -64,8 +65,9 @@ class DeclaredInput:
 
 BASELINE_FILE = "input-baseline.json"
 _CHANGES_FILE = "input-changes.json"
-#: Every change any check of this run found, in order, kept for the run's ending:
-#: the person restores these files from their own copy.
+#: What the run's checks found, kept for the run's ending: ``history``, every change
+#: in the order found, and ``seen``, each path still changed and the record it had
+#: when last found (so the same damage is not blamed twice, and a new write is).
 DAMAGE_FILE = "input-damage.json"
 _SKIP_NAMES = frozenset({".factory", ".git"})
 
@@ -138,16 +140,20 @@ def _hash_path(
     if not path.exists():
         return hashes
     if path.is_file():
-        h = hashlib.sha256()
-        with open(path, "rb") as fh:
-            while chunk := fh.read(65536):
-                h.update(chunk)
-        hashes[str(path)] = f"{h.hexdigest()}@{path.stat().st_mtime_ns}"
+        record = _record(path)
+        if record is not None:
+            hashes[str(path)] = record
         return hashes
     run_resolved = run_dir.resolve() if run_dir is not None else None
+    root_resolved = path.resolve()
 
     def _skip_dir(dirpath: str, entry: str) -> bool:
         if entry in skip_names:
+            return True
+        link = Path(dirpath) / entry
+        if link.is_symlink() and _redundant_link(link, Path(os.path.realpath(dirpath)), root_resolved):
+            # `copy()` skips the same links, so the baseline never holds files the
+            # copies leave out.
             return True
         if run_resolved is not None:
             full = (Path(dirpath) / entry).resolve()
@@ -167,20 +173,39 @@ def _hash_path(
         dirnames[:] = [d for d in dirnames if not _skip_dir(dirpath, d)]
         for name in filenames:
             full = Path(dirpath) / name
-            if full.is_symlink() and not full.exists():
-                # A dangling link has no content; record where it points, so that
-                # retargeting or replacing it still counts as a change.
-                hashes[str(full)] = "symlink:" + os.readlink(full)
-                continue
-            try:
-                h = hashlib.sha256()
-                with open(full, "rb") as fh:
-                    while chunk := fh.read(65536):
-                        h.update(chunk)
-                hashes[str(full)] = f"{h.hexdigest()}@{full.stat().st_mtime_ns}"
-            except OSError:
-                pass
+            record = _record(full)
+            if record is not None:
+                hashes[str(full)] = record
     return hashes
+
+
+def _redundant_link(link: Path, here: Path, root: Path) -> bool:
+    """A folder link that would walk forever or twice: back into one of its own
+    ancestors, or to another folder of the same input (whose files are walked and
+    copied under their own path)."""
+    target = link.resolve()
+    if not target.is_dir():
+        return False
+    return here.is_relative_to(target) or target.is_relative_to(root)
+
+
+def _record(path: Path) -> str | None:
+    """``<sha256>@<mtime_ns>`` for a regular file; a dangling link records where it
+    points and a FIFO, socket or device its kind (opening a FIFO would wait forever);
+    None when the file cannot be read."""
+    try:
+        if path.is_symlink() and not path.exists():
+            return "symlink:" + os.readlink(path)
+        st = path.stat()
+        if not stat.S_ISREG(st.st_mode):
+            return f"special:{stat.S_IFMT(st.st_mode):o}"
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            while chunk := fh.read(65536):
+                h.update(chunk)
+        return f"{h.hexdigest()}@{st.st_mtime_ns}"
+    except OSError:
+        return None
 
 
 def baseline(
@@ -261,12 +286,17 @@ def copy(
             elif (d / entry).is_symlink() and not (d / entry).exists():
                 # A dangling link has nothing to copy (the hash records its target).
                 ignored.add(entry)
-            elif (d / entry).is_symlink() and full.is_dir() and d.is_relative_to(full):
-                # A link back into one of its own ancestors would copy forever.
+            elif (d / entry).is_symlink() and _redundant_link(d / entry, d, root_resolved):
+                # Into an ancestor it would copy forever; into the same input, twice.
+                ignored.add(entry)
+            elif full.exists() and not full.is_dir() and not full.is_file():
+                # A FIFO, socket or device has no content to copy.
                 ignored.add(entry)
         return ignored
 
+    root_resolved = run_resolved
     for inp in inputs:
+        root_resolved = inp.path.resolve()
         prefix = "knob" if inp.kind == "knob" else "data"
         copy_dest = dest / f"{prefix}-{inp.name}"
         try:
@@ -318,11 +348,25 @@ def check(
     after: dict[str, str] = {}
     for inp in inputs:
         after.update(_hash_path(inp.path, run_dir=run_dir))
-    diffs = _changes(before, after)
+    state = _damage_state(run_dir)
+    seen: dict[str, str] = state["seen"]
+    new: list[str] = []
+    for path in sorted(before.keys() | after.keys()):
+        orig, cur = before.get(path), after.get(path)
+        if orig is not None and cur is not None and not _differs(orig, cur):
+            seen.pop(path, None)  # untouched, re-saved unchanged, or restored
+            continue
+        now = cur if cur is not None else "removed"
+        if seen.get(path) == now:
+            continue  # damage already found and blamed, not written again since
+        seen[path] = now
+        kind = "added" if orig is None else "removed" if cur is None else "modified"
+        new.append(f"{kind}: {path}")
     cf = run_dir / _CHANGES_FILE
-    if not diffs:
-        # A clean check ends any streak: the same damage later is new, not repeated.
+    if not new:
+        # No new write ends any streak: the same write later is new, not repeated.
         cf.unlink(missing_ok=True)
+        _write_damage_state(run_dir, state)
         return
     previous: list[str] = []
     if cf.is_file():
@@ -330,59 +374,80 @@ def check(
             previous = json.loads(cf.read_text())
         except (json.JSONDecodeError, OSError):
             pass
-    repeated = diffs == previous
+    repeated = _paths(new) == _paths(previous)
     cf.parent.mkdir(parents=True, exist_ok=True)
-    cf.write_text(json.dumps(diffs) + "\n")
-    _record_damage(run_dir, diffs)
+    cf.write_text(json.dumps(new) + "\n")
+    state["history"] += [change for change in new if change not in state["history"]]
+    _write_damage_state(run_dir, state)
     from refactory_dsh import target_guard
     target_guard.warn(
-        f"a run of the created mode wrote into your input: {'; '.join(diffs[:3])}"
-        f"{' (and more)' if len(diffs) > 3 else ''}. Restore it from your own copy; "
-        "the build goes back for a fix and the run's ending lists every file")
-    # Later checks look for NEW writes only, so a mode the repair fixed can pass; the
-    # damage found here stays in `DAMAGE_FILE` for the run's ending.
-    _rebaseline(run_dir, after)
-    raise InputChanged(diffs, receipt=receipt, repeated=repeated)
+        f"a run of the created mode wrote into your input: {'; '.join(new[:3])}"
+        f"{' (and more)' if len(new) > 3 else ''}. The build goes back for a fix; "
+        "the run's ending lists every file to restore")
+    raise InputChanged(new, receipt=receipt, repeated=repeated)
 
 
-def _record_damage(run_dir: Path, changes: list[str]) -> None:
-    known = damage(run_dir)
-    known += [change for change in changes if change not in known]
-    (run_dir / DAMAGE_FILE).write_text(json.dumps(known, indent=2) + "\n")
+def _paths(changes: list[str]) -> set[str]:
+    """The paths a list of changes names, whatever kind each change was."""
+    return {change.split(": ", 1)[-1] for change in changes}
 
 
-def _rebaseline(run_dir: Path, hashes: dict[str, str]) -> None:
-    bf = run_dir / BASELINE_FILE
-    record = json.loads(bf.read_text()) if bf.is_file() else {}
-    record["hashes"] = hashes
-    bf.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+def _damage_state(run_dir: Path) -> dict[str, Any]:
+    df = Path(run_dir) / DAMAGE_FILE
+    try:
+        stored = json.loads(df.read_text()) if df.is_file() else {}
+    except (json.JSONDecodeError, OSError):
+        stored = {}
+    if not isinstance(stored, dict):
+        stored = {}
+    history = stored.get("history") if isinstance(stored.get("history"), list) else []
+    seen = stored.get("seen") if isinstance(stored.get("seen"), dict) else {}
+    return {"history": [str(h) for h in history], "seen": {str(k): str(v) for k, v in seen.items()}}
+
+
+def _write_damage_state(run_dir: Path, state: dict[str, Any]) -> None:
+    if not state["history"] and not state["seen"] and not (Path(run_dir) / DAMAGE_FILE).exists():
+        return
+    (Path(run_dir) / DAMAGE_FILE).write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
 
 
 def damage(run_dir: Path) -> list[str]:
-    """Every change to the person's input this run found (empty when none)."""
-    df = Path(run_dir) / DAMAGE_FILE
-    try:
-        found = json.loads(df.read_text()) if df.is_file() else []
-    except (json.JSONDecodeError, OSError):
-        return []
-    return [str(item) for item in found] if isinstance(found, list) else []
+    """Every change to the person's input this run found, in order (empty when none)."""
+    return _damage_state(run_dir)["history"]
+
+
+def still_changed(run_dir: Path) -> list[str]:
+    """The input files still changed at the last check (not restored since)."""
+    return sorted(_damage_state(run_dir)["seen"])
+
+
+def stop_suffix(run_dir: Path) -> str:
+    """'. <damage notice>' for a message that ends the run, or ''."""
+    notice = damage_notice(run_dir)
+    return f". {notice}" if notice else ""
 
 
 def damage_notice(run_dir: Path) -> str:
-    """The run's ending line naming every input file to restore, or ''."""
+    """The line naming every input file to restore, for the run's ending, or ''."""
     found = damage(run_dir)
     if not found:
         return ""
-    shown = "; ".join(found[:10]) + (f" (and {len(found) - 10} more)" if len(found) > 10 else "")
-    return (f"a run of the created mode wrote into your input during this run: {shown}. "
-            "Restore these files from your own copy")
+    def _shown(items: list[str]) -> str:
+        return "; ".join(items[:10]) + (f" (and {len(items) - 10} more)" if len(items) > 10 else "")
+    notice = (f"a run of the created mode wrote into your input during this run: "
+              f"{_shown(found)}. Restore these files from your own copy")
+    left = still_changed(run_dir)
+    if left:
+        notice += (f". Still changed at the last check, so later attempts could not show "
+                   f"that the fix stopped these writes: {_shown(left)}")
+    return notice
 
 
 def _differs(old: str, new: str) -> bool:
-    """A record is ``<sha256>@<mtime_ns>`` (a rewrite of the same bytes still counts); a
-    baseline written before write times were recorded holds the digest alone."""
-    if "@" in old and "@" in new:
-        return old != new
+    """Whether two records differ in content. A record is ``<sha256>@<mtime_ns>``; the
+    write time only tells a new write over damage already found (``check``), never a
+    change from the original, so a file re-saved unchanged or restored is not damage
+    (and a baseline written before write times were recorded holds the digest alone)."""
     return old.split("@", 1)[0] != new.split("@", 1)[0]
 
 

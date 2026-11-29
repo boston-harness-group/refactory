@@ -877,7 +877,8 @@ def test_the_report_lists_input_damage_the_run_found(tmp_path, project, monkeypa
     ctx.workdir.mkdir()
     monkeypatch.setattr(authoring_evidence, "require_completion", lambda _ctx: None)
     ctx.write_json(empty_input.RECEIPT, {"mode": f"{NAME}/plate", "status": "pass"})
-    (ctx.workdir / input_guard.DAMAGE_FILE).write_text(json.dumps(["modified: /data/a.csv"]))
+    (ctx.workdir / input_guard.DAMAGE_FILE).write_text(json.dumps(
+        {"history": ["modified: /data/a.csv"], "seen": {}}))
     created = json.loads(create_ops.write_result(ctx)["created"])
     assert created["input_damage"] == ["modified: /data/a.csv"]
     assert any("/data/a.csv" in w and "Restore" in w for w in created["warnings"])
