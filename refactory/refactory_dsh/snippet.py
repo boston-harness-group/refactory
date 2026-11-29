@@ -49,6 +49,15 @@ node fails and the request does not offer code nodes.
 
 The static check (rule V18, :func:`static_issues`) is defence in depth: it never
 executes the code, and it refuses what pure computation on ``inp`` never needs.
+
+**Model-written code (C12).** Code that a model writes as part of a mode
+(verification checks, computed evaluators, generated test harnesses) must run
+through this module's confined execution, never through
+:func:`sandbox.run_sandboxed <refactory_dsh.sandbox.run_sandboxed>` (resource
+limits only, no filesystem confinement). Use :func:`check_claim` for
+standard-library-only checks, :func:`check_claim_sealed` when the code needs
+libraries the Task provides, and :func:`execute` / :func:`sealed_execute` for
+general execution.
 """
 
 from __future__ import annotations
@@ -88,6 +97,11 @@ ALLOWED_IMPORTS_TEXT = ", ".join(ALLOWED_IMPORTS)
 FORBIDDEN_NAMES = ("open", "__import__", "exec", "eval", "compile", "getattr", "setattr",
                    "delattr", "globals", "locals", "vars", "input", "breakpoint", "help",
                    "exit", "quit", "memoryview", "__builtins__", "__loader__", "__spec__")
+
+#: Names that mean dynamic code execution on arbitrary text: ``exec``, ``eval`` and
+#: ``compile`` as top-level calls.  Shared by :func:`static_issues` (the code-node
+#: check, V18) and :func:`has_dangerous_calls` (the package-level scan, C12).
+DANGEROUS_CALLS = frozenset({"exec", "eval", "compile"})
 
 #: The wall clock of one snippet, in seconds (well under any node's command timeout),
 #: counted from when the sandbox has started and the code is handed in.
@@ -221,6 +235,8 @@ def static_issues(code: Any) -> list[str]:
     problems: list[str] = []
     if not any(isinstance(node, ast.FunctionDef) and node.name == "main" for node in tree.body):
         problems.append("code defines no module-level main(inp)")
+    for issue in has_dangerous_calls(tree):
+        problems.append(issue)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -243,6 +259,28 @@ def static_issues(code: Any) -> list[str]:
         elif isinstance(node, (ast.AsyncFunctionDef, ast.Await, ast.AsyncFor, ast.AsyncWith)):
             problems.append("uses async code")
     return sorted(set(problems))
+
+
+def has_dangerous_calls(tree: ast.Module) -> list[str]:
+    """Every ``exec`` / ``eval`` / ``compile`` call in *tree* as a human-readable location.
+
+    Matches only bare calls (``eval(...)``) and ``builtins.eval(...)`` — never
+    attribute calls on other modules (``re.compile`` is not ``builtins.compile``).
+
+    Shared by :func:`static_issues` (the per-code-node check, V18) and by
+    :func:`sandbox.ast_check <refactory_dsh.sandbox.ast_check>` (the per-package
+    scan, C12) so the same walk is not duplicated.
+    """
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id in DANGEROUS_CALLS:
+                found.append(f"calls {func.id}() at line {getattr(node, 'lineno', '?')}")
+            elif (isinstance(func, ast.Attribute) and func.attr in DANGEROUS_CALLS
+                  and isinstance(func.value, ast.Name) and func.value.id == "builtins"):
+                found.append(f"calls builtins.{func.attr}() at line {getattr(node, 'lineno', '?')}")
+    return found
 
 
 @functools.lru_cache(maxsize=1)
@@ -735,9 +773,10 @@ def available() -> tuple[bool, str]:
 
 def execute(code: str, inp: Any, *, timeout_s: float = WALL_S,
             hide: tuple[str, ...] = ()) -> Any:
-    """``main(inp)`` of ``code``, run in the sandbox; :class:`SnippetError` when it
-    cannot run there, fails, or runs over its limits. ``hide`` names directories to
-    hide besides :data:`HIDDEN_ROOTS` (the run directory, the project)."""
+    """``main(inp)`` of ``code``, confined in the sandbox (C12: not ``run_sandboxed``).
+
+    Raises :class:`SnippetError` when the code cannot run, fails, or exceeds its
+    limits. ``hide`` names directories to hide besides :data:`HIDDEN_ROOTS`."""
     ok, why = available()
     if not ok:
         raise NoSandbox(f"code nodes cannot run here: {why}")
@@ -750,6 +789,33 @@ def execute(code: str, inp: Any, *, timeout_s: float = WALL_S,
         # The machine was too busy to start the sandbox: not the code's doing.
         raise SandboxUnavailable(f"code nodes cannot run here: the sandbox was unavailable: "
                                  f"{exc}") from exc
+
+
+# ── claim verification (C12) ─────────────────────────────────────────────
+
+
+def check_claim(code: str, inp: Any, *, timeout_s: float = WALL_S,
+                hide: tuple[str, ...] = ()) -> str:
+    """Confined claim check: run ``main(inp)`` and return ``"verified"``/``"false"``/``"error"``.
+
+    * ``"verified"`` — the code returned exactly ``True``.
+    * ``"false"`` — the code returned exactly ``False``.
+    * ``"error"`` — the code crashed, timed out, was refused by the static check,
+      or returned a non-boolean value (``None``, ``42``, ``'True'``, ``1``).
+
+    A broken check must never read as a counterexample: anything that is not a
+    clear boolean verdict is ``"error"``. This is the C12 fix for the H2 defect
+    where any evaluable expression (including one that crashed) counted as "holds".
+    """
+    try:
+        result = execute(code, inp, timeout_s=timeout_s, hide=hide)
+    except (SnippetError, SandboxUnavailable):
+        return "error"
+    if result is True:
+        return "verified"
+    if result is False:
+        return "false"
+    return "error"
 
 
 #: The driver a sealed script step runs: reads its payload from a known file in the
@@ -999,6 +1065,26 @@ def sealed_execute(code: str, inp: Any, *, workdir: Path, node_id: str,
     if collected and isinstance(json_result, dict):
         json_result.setdefault("_sealed_files", collected)
     return json_result
+
+
+def check_claim_sealed(code: str, inp: Any, *, workdir: Path,
+                       node_id: str = "check",
+                       reads: Sequence[str] = (),
+                       timeout_s: float = SEALED_WALL_S) -> str:
+    """Confined claim check with library access via the sealed route (:func:`sealed_execute`).
+
+    Returns ``"verified"`` / ``"false"`` / ``"error"`` with the same strict rules.
+    """
+    try:
+        result = sealed_execute(code, inp, workdir=workdir, node_id=node_id,
+                                reads=reads, timeout_s=timeout_s)
+    except (SnippetError, SandboxUnavailable):
+        return "error"
+    if result is True:
+        return "verified"
+    if result is False:
+        return "false"
+    return "error"
 
 
 # ── what a node declares ──────────────────────────────────────────────────
