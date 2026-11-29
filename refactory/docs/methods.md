@@ -105,4 +105,7 @@ candidate under `selection: pool`, and set it to `False` for a single-line picke
 `tests/test_package_optimizers.py` runs this route end to end through the command
 line.
 
+See [the outer loop](outer-loop.md) for how to run a search, the selection modes, speed
+settings, reading the report and the run record.
+
 More guides (benchmark packages, edit operations, node kinds and judges) will follow.
