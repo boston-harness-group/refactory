@@ -791,6 +791,10 @@ def gate_qa(ctx: Any) -> str:
     findings.extend(correction_problems)
     # ── C18: check that QA runs did not modify the person's input ──
     from refactory_dsh import input_guard
+    # The input-change finding quotes the person's file paths, which are target text: it
+    # must never be word-scanned by `evidence.failure_kind` (a path such as
+    # ``credentials/keys.json`` would otherwise stop the run as unavailable).
+    input_changed_finding: str | None = None
     try:
         input_guard.check(ctx.workdir)
     except input_guard.InputChanged as exc:
@@ -801,10 +805,11 @@ def gate_qa(ctx: Any) -> str:
                 f"your input {path_str} was modified on a previous attempt and is still "
                 "modified; restore it from your own copy and rerun"
             ) from exc
-        findings.append(
+        input_changed_finding = (
             f"a QA run modified the person's input: {'; '.join(exc.changes[:3])}. "
             "A created mode must never write into its input folders"
         )
+        findings.append(input_changed_finding)
     advisory: list[str] = []
     rq_findings = [f for f in findings if f.startswith("[repo-questions]")]
     non_rq_findings = [f for f in findings if not f.startswith("[repo-questions]")]
@@ -839,11 +844,13 @@ def gate_qa(ctx: Any) -> str:
                 and not f.startswith("[repo-questions]")
                 and not f.startswith("[verifier]")
                 and f != robustness_notes
+                and f != input_changed_finding
                 and f not in correction_problems
             ]
         else:
             refactory_findings = [f for f in non_rq_findings
                                   if f != robustness_notes and f not in correction_problems
+                                  and f != input_changed_finding
                                   and not f.startswith("[verifier]")]
         if refactory_findings:
             refactory_detail = "\n".join(refactory_findings)

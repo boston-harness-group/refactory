@@ -4194,3 +4194,45 @@ def test_fast_gate_qa_catches_input_change(tmp_path, monkeypatch):
     all_findings = " ".join(str(f) for f in repaired[0])
     assert "modified the person's input" in all_findings
 
+
+
+@pytest.mark.parametrize("subpath", [
+    "credentials/keys.json",      # "credentials" → unavailable
+    "cancelled_orders.csv",       # "cancelled" → cancelled
+    "runs/timed out/log.txt",     # "timed out" → uncertain
+])
+def test_fast_gate_qa_input_change_path_words_not_classified(tmp_path, monkeypatch, subpath):
+    """An input-change finding quotes the person's paths; words in a path must not stop
+    the run (fast_ops.gate_qa word-scans refactory's own findings with failure_kind).
+    Mutant: drop the input-change exclusion from refactory_findings → ValueError stop."""
+    from refactory_dsh import fast_ops, input_guard, nn
+
+    # The person's input lives outside the run folder (the guard skips the run folder).
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    data_dir = tmp_path / "fast-data"
+    target = data_dir / subpath
+    target.parent.mkdir(parents=True)
+    target.write_text("original")
+
+    ctx = nn.RunContext(run_dir, facts={"package_path": str(run_dir)},
+                        knobs={"repair_attempts": "5"},
+                        enforce_writes=False)
+    inputs = [input_guard.DeclaredInput(kind="knob", name="input_path",
+                                        path=data_dir.resolve())]
+    input_guard.baseline(run_dir, inputs)
+    target.write_text("tampered")
+
+    repaired: list[list[str]] = []
+
+    def capture_repair(ctx_, findings, *, kind="check"):
+        repaired.append(findings)
+        return "reloop"
+
+    monkeypatch.setattr(fast_ops, "_repair", capture_repair)
+
+    assert fast_ops.gate_qa(ctx) == "reloop"
+    assert repaired, "an input change must go to repair, never stop the run"
+    joined = " ".join(str(f) for f in repaired[0])
+    assert "modified the person's input" in joined
+    assert subpath.split("/")[0] in joined
