@@ -2201,6 +2201,35 @@ def test_unscored_check_finds_result_under_passes(tmp_path, monkeypatch):
     create_ops._check_unscored_result("test_pkg", workdir, smoke_score=None)
 
 
+def test_unscored_check_in_smoke_catches_missing_result(tmp_path, monkeypatch):
+    """M1: removing the _check_unscored_result call in smoke() must fail.
+
+    An unscored mode that exits 0 without producing its declared result
+    must be refused by smoke(), not silently accepted.
+    """
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from refactory_dsh import empty_input
+    from test_edit_design import _smoke_run
+
+    def stub(identifier, workdir_, **kwargs):
+        workdir_ = Path(workdir_)
+        workdir_.mkdir(parents=True, exist_ok=True)
+        return SandboxResult(ok=True, payload={"exit_ok": True, "score": 0.0})
+
+    monkeypatch.setattr(
+        empty_input, "describe",
+        lambda name, project, **kw: {"writes": ["output.txt"], "terminal_writes": ["output.txt"]},
+    )
+    monkeypatch.setattr(empty_input, "produced_results",
+                        lambda workdir, writes: [])
+
+    workdir = _smoke_run(tmp_path, monkeypatch, revision="", scores={})
+    monkeypatch.setattr(sandbox, "smoke", stub)
+    with pytest.raises(ValueError, match="produced none of its declared results"):
+        run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+
+
 # ── QA runs enforcement in gate_qa ────────────────────────────────────────
 
 def test_gate_qa_reloops_when_qa_runs_missing(tmp_path):
@@ -2381,6 +2410,39 @@ def test_reask_qa_second_pass_still_catches_missing_kind():
     assert "literal" in verdict.reason
 
 
+def test_reask_qa_capped_by_max_iterations(tmp_path, monkeypatch):
+    """Repeated reask_qa hits gate_qa's max_iterations and halts cleanly."""
+    class NeverFixQaRunsModel(FakeModel):
+        """Always deletes qa-runs.json so gate_qa always returns reask_qa."""
+        def _answer(self, prompt, workdir=None, **kw):
+            answer = super()._answer(prompt, workdir=workdir, **kw)
+            if workdir and "reviews/qa-runs.json" in (prompt or ""):
+                qa_path = Path(workdir) / "reviews" / "qa-runs.json"
+                if qa_path.exists():
+                    qa_path.unlink()
+            return answer
+
+    base = create_script(NAME, [render(good_files(NAME))])
+    rerun_answers = ["qa rerun: failed to produce runs"] * 4
+    answers = base[:-1] + rerun_answers
+    model = NeverFixQaRunsModel(answers)
+
+    orig_wire = __import__("refactory_dsh.authoring_evidence", fromlist=["wire_reviews"]).wire_reviews
+    def wire_with_low_cap(graph):
+        orig_wire(graph)
+        from dataclasses import replace
+        gate = graph.nodes["gate_qa"]
+        graph.nodes["gate_qa"] = replace(gate, max_iterations=2)
+    monkeypatch.setattr("refactory_dsh.authoring_evidence.wire_reviews", wire_with_low_cap)
+
+    result = create_module.create(
+        _config(name=NAME, brief="count to a target", workdir=tmp_path / "run"),
+        client=model,
+    )
+    assert not result.exit_ok, "run must fail when reask cap is exhausted"
+    assert result.halted, "run must halt, not crash"
+
+
 # ── Fast mode: gate_smoke applies, no "do not repeat" ─────────────────────
 
 def test_fast_create_uses_gate_smoke():
@@ -2395,4 +2457,57 @@ def test_fast_edit_uses_gate_smoke():
     from refactory_dsh.fast import EditFastMode
     graph = EditFastMode().build()
     assert graph.nodes["smoke"].evaluator == "refactory_dsh.create_ops:gate_smoke"
+
+
+def test_gate_qa_deletes_stale_qa_runs_on_reask():
+    """R3: gate_qa deletes reviews/qa-runs.json when returning reask_qa,
+    so qa_director_rerun cannot inherit a stale file from an earlier round."""
+    from refactory_dsh.nn import RunContext
+
+    workdir = Path(tempfile.mkdtemp())
+    (workdir / "reviews").mkdir()
+    (workdir / "reviews/qa.md").write_text("# QA\nAll checks passed\n")
+    (workdir / "reviews/health-check.md").write_text("# Health\nok\n")
+    (workdir / "reviews/code-review.md").write_text("# Code\nok\n")
+    stale = workdir / "reviews" / "qa-runs.json"
+    stale.write_text('[{"kind":"fresh","command":"old","input_copy":"i","exit_code":0,"output_excerpt":"stale"}]')
+    ctx = RunContext(workdir, knobs={}, facts={}, task={})
+    ctx._declared = ("reviews/qa-synthesized.md",)
+    ctx._declared_facts = ("qa", "qa_blocking", "qa_missing")
+    create_ops.synthesize_qa(ctx)
+    ctx._declared = ("reviews/qa-gate.txt", "reviews/finding-sources.json")
+    ctx._declared_facts = ("qa_gate",)
+    verdict = create_ops.gate_qa(ctx)
+    assert verdict == "reask_qa", f"expected reask_qa, got {verdict}"
+    assert not stale.exists(), "stale qa-runs.json must be deleted on reask_qa"
+
+
+def test_gate_smoke_deletes_stale_qa_runs_on_proceed(tmp_path, monkeypatch):
+    """R3: gate_smoke deletes reviews/qa-runs.json when proceeding to fork_qa,
+    so a new QA cycle cannot inherit a stale file from an earlier round."""
+    from refactory_dsh import create_ops as ops
+
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+    stale = reviews / "qa-runs.json"
+    stale.write_text('[{"kind":"fresh","command":"old","input_copy":"i","exit_code":0,"output_excerpt":"stale"}]')
+
+    def fake_smoke(ctx):
+        ctx.write_json("smoke.json", {"status": "pass", "score": 1.0})
+        return {"smoke_ok": True}
+
+    def fake_check_empty(ctx):
+        return {}
+
+    monkeypatch.setattr(ops, "smoke", fake_smoke)
+    monkeypatch.setattr(ops, "check_empty_input", fake_check_empty)
+    monkeypatch.setattr("refactory_dsh.authoring_evidence.record", lambda *a, **kw: None)
+
+    from refactory_dsh.nn import RunContext
+    ctx = RunContext(tmp_path, knobs={}, facts={"package_path": ""}, task={})
+    ctx._declared = ("smoke.json",)
+    ctx._declared_facts = ("smoke_ok",)
+    result = ops.gate_smoke(ctx)
+    assert result == "proceed"
+    assert not stale.exists(), "stale qa-runs.json must be deleted before fork_qa"
 

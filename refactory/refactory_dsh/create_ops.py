@@ -2405,6 +2405,9 @@ def gate_smoke(ctx: Any) -> str:
         registry.record_smoke(package, registry.SMOKE_PASSED)
     evidence.record(ctx, {"status": "pass", "smoke": ctx.read_json("smoke.json", {}),
                           "revision": ctx.read_json("revision.json", None)})
+    qa_runs = ctx.workdir / "reviews" / "qa-runs.json"
+    if qa_runs.is_file():
+        qa_runs.unlink()
     return "proceed"
 
 
@@ -3261,6 +3264,9 @@ def gate_qa(ctx: Any) -> str:
         ctx.set_fact("qa_gate", reason)
         _write_finding_sources_full(ctx, snapshot, verifier_filtered)
         if reason.startswith("reask_qa:"):
+            qa_runs = ctx.workdir / "reviews" / "qa-runs.json"
+            if qa_runs.is_file():
+                qa_runs.unlink()
             return Verdict("reask_qa", reason)
         return repair(ctx, [reason], kind='review') if ctx.exists(evidence.EVIDENCE) else Verdict("reloop", reason)
 
