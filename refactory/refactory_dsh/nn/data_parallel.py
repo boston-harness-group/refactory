@@ -45,6 +45,9 @@ if TYPE_CHECKING:
     from .executor import Executor
     from .graph import Node
 
+_item_durations: dict[str, float] = {}
+
+
 @dataclass
 class _ItemResult:
     """Outcome of one data-node item."""
@@ -428,8 +431,18 @@ def run_data_concurrent(
 
     results: list[_ItemResult] = [_ItemResult(index=i) for i in range(len(items))]
     raised: BaseException | None = None
+
+    def _submission_order() -> list[int]:
+        if not _item_durations:
+            return list(range(len(items)))
+        return sorted(
+            range(len(items)),
+            key=lambda i: _item_durations.get(str(items[i].get("id", i)), 0.0),
+            reverse=True,
+        )
+
     with ThreadPoolExecutor(max_workers=parallelism) as pool:
-        futures = {pool.submit(run_item, i): i for i in range(len(items))}
+        futures = {pool.submit(run_item, i): i for i in _submission_order()}
         try:
             for future in as_completed(futures):
                 try:
@@ -453,6 +466,10 @@ def run_data_concurrent(
             leftover.rmdir()
         except OSError:
             break
+    for r in results:
+        if r.record is not None and "duration_s" in r.record:
+            _item_durations[str(items[r.index].get("id", r.index))] = r.record["duration_s"]
+
     outcome = ConcurrentOutcome()
     merge_children_into_parent(executor, [r.child for r in results if r.child is not None])
     step_base = 0
