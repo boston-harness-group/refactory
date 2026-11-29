@@ -643,8 +643,10 @@ CLI_SETTINGS: dict[str, str] = {
     "intent": "what the run is for, in your words; seeds the ledger the agents read",
     "seed_results": "seed results exported from an earlier run "
                     "(python -m refactory_dsh.seed_cache export)",
-    "max_items_in_flight": "run-wide cap on items evaluated at once (default: the mode's "
-                           "data_parallelism)",
+    "max_items_in_flight": "run-wide ceiling on items evaluated at once (default: the mode's "
+                           "data_parallelism); the walker's adaptive gate starts here and "
+                           "decreases on rate-limit/overloaded errors or sustained latency "
+                           "rise (AIMD), recovering additively when items complete normally",
     "provider": "the provider route for the run's model (default: the stored choice)",
     "model": "the model id for proposals and agent nodes (default: the stored choice)",
     "effort": "the workers' reasoning effort (default: the backend's)",

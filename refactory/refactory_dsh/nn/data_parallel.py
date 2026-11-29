@@ -32,6 +32,7 @@ import copy
 import json
 import sys
 import threading
+import time
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,7 +44,6 @@ from .graph import op_io
 if TYPE_CHECKING:
     from .executor import Executor
     from .graph import Node
-
 
 @dataclass
 class _ItemResult:
@@ -290,6 +290,7 @@ def run_data_concurrent(
         _has_gate = item_gate is not None
         if _has_gate:
             item_gate.acquire()
+        _gate_start = time.monotonic()
         try:
 
             instance = instance_of(item)
@@ -417,6 +418,13 @@ def run_data_concurrent(
         finally:
             if _has_gate:
                 item_gate.release()
+                _report = getattr(item_gate, "report_item", None)
+                if _report is not None:
+                    from refactory_dsh.adaptive_gate import is_throttle_error
+                    _report(
+                        time.monotonic() - _gate_start,
+                        throttled=is_throttle_error(result.record),
+                    )
 
     results: list[_ItemResult] = [_ItemResult(index=i) for i in range(len(items))]
     raised: BaseException | None = None

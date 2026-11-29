@@ -54,6 +54,11 @@ class StoppableGate:
     def release(self) -> None:
         self._gate.release()
 
+    def report_item(self, duration_s: float, *, throttled: bool = False) -> None:
+        report = getattr(self._gate, "report_item", None)
+        if report is not None:
+            report(duration_s, throttled=throttled)
+
 
 @contextmanager
 def _termination_as_exit() -> Iterator[None]:

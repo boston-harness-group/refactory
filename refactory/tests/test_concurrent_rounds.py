@@ -412,6 +412,32 @@ def test_batch_runnable_count_respects_repeats_and_the_cap():
     assert fake._batch_runnable_count(4, 8) == 1, "one alone runs, as before"
 
 
+def test_adaptive_gate_aimd():
+    """The adaptive gate decreases on throttle, recovers additively, and
+    never exceeds the ceiling."""
+    from refactory_dsh.adaptive_gate import AdaptiveGate
+
+    changes: list[tuple[int, int, str]] = []
+    gate = AdaptiveGate(ceiling=4, floor=1, cooldown_s=0,
+                        on_change=lambda o, n, r: changes.append((o, n, r)))
+    assert gate.effective_limit == 4
+
+    gate.report_item(0.1, throttled=True)
+    assert gate.effective_limit == 2, "multiplicative decrease by 0.5"
+    assert changes[-1] == (4, 2, "throttle")
+
+    gate.report_item(0.1, throttled=True)
+    assert gate.effective_limit == 1, "second decrease to floor"
+
+    gate.report_item(0.1, throttled=True)
+    assert gate.effective_limit == 1, "clamped at floor"
+
+    for _ in range(20):
+        gate.report_item(0.1)
+    assert gate.effective_limit > 1, "additive increase recovers"
+    assert gate.effective_limit <= 4, "never exceeds ceiling"
+
+
 class _ManyRun:
     """A run whose evaluate_many rolls every request out on val."""
 
