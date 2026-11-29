@@ -455,7 +455,7 @@ def test_nothing_but_the_writer_names_the_trace_files():
             continue
         source = path.read_text()
         found.update((name, word) for word in _literal_names(source))
-        if re.search(r"TRACES_DIR|\bimport traces\b|refactory_dsh\.traces\b", source):
+        if re.search(r"TRACES_DIR|\bimport traces\b|refactory_dsh\.traces\b|from\s+\.+\s+import\s+traces\b|from\s+\.+traces\s+import\b", source):
             importers.append(name)
     assert dict(found) == OTHER_USES, dict(found)
     assert importers == ["refactory_dsh/loop/evaluate.py", "refactory_dsh/loop/resume.py"], \
