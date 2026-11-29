@@ -2543,8 +2543,9 @@ def gate_smoke(ctx: Any) -> str:
             # find nothing new (the damage is recorded) and let the gate pass.
             raise BuildLoopStop(
                 f"{input_guard.stop_notice(ctx.workdir)}"
-                f"the created mode wrote into your input {path_str} again after a fix "
-                f"({'; '.join(exc.changes[:3])}); restore it from your own copy and rerun"
+                f"your input {path_str} was written again after the build went back for a "
+                f"fix ({'; '.join(exc.changes[:3])}), so the fix did not stop it (or "
+                "something else wrote there); restore it from your own copy and rerun"
             ) from exc
         detail = (
             f"the smoke run modified the person's input: {'; '.join(exc.changes[:3])}. "
@@ -3523,8 +3524,9 @@ def gate_qa(ctx: Any) -> str:
             # find nothing new (the damage is recorded) and let the gate pass.
             raise BuildLoopStop(
                 f"{input_guard.stop_notice(ctx.workdir)}"
-                f"the created mode wrote into your input {path_str} again after a fix "
-                f"({'; '.join(exc.changes[:3])}); restore it from your own copy and rerun"
+                f"your input {path_str} was written again after the build went back for a "
+                f"fix ({'; '.join(exc.changes[:3])}), so the fix did not stop it (or "
+                "something else wrote there); restore it from your own copy and rerun"
             ) from exc
         detail = (
             f"a QA run modified the person's input: {'; '.join(exc.changes[:3])}. "

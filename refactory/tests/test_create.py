@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from refactory_dsh.run import BuildLoopStop
+
 from refactory_dsh import create as create_module
 from refactory_dsh import registry
 from refactory_dsh.create import CreateConfig, CreateError, CreateMode
@@ -3268,8 +3270,9 @@ def test_gate_smoke_repeated_input_changed_stops(tmp_path, monkeypatch):
         pass
 
     monkeypatch.chdir(workdir)
-    with pytest.raises(ValueError, match="again after a fix") as stop:
+    with pytest.raises(BuildLoopStop, match="written again after the build went back") as stop:
         run_node("refactory_dsh.create_ops:gate_smoke", workdir=workdir, node_id="smoke")
+    assert type(stop.value) is BuildLoopStop, "a run-ending stop, never retried"
     assert str(stop.value).startswith("Your input was changed"), "the damage leads the stop"
     assert not repaired, "repeated InputChanged should NOT go to repair"
 # ── QA runs the built mode (not just reads smoke) ────────────────────────
@@ -4205,8 +4208,9 @@ def test_gate_qa_repeated_write_stops_with_the_damage_first(tmp_path, monkeypatc
         input_guard.check(workdir)  # attempt 1 found and blamed it
     _rewrite_later(data_dir / "file.txt", "tampered by qa")
     monkeypatch.chdir(workdir)
-    with pytest.raises(ValueError, match="again after a fix") as stop:
+    with pytest.raises(BuildLoopStop, match="written again after the build went back") as stop:
         run_node("refactory_dsh.create_ops:gate_qa", workdir=workdir, node_id="gate_qa")
+    assert type(stop.value) is BuildLoopStop
     assert str(stop.value).startswith("Your input was changed")
     assert not repaired
 
@@ -4228,8 +4232,9 @@ def test_fast_gate_qa_repeated_write_stops_with_the_damage_first(tmp_path, monke
         input_guard.check(run_dir)
     _rewrite_later(data_dir / "file.txt", "tampered")
     monkeypatch.setattr(fast_ops, "_repair", lambda *a, **k: pytest.fail("must stop, not repair"))
-    with pytest.raises(ValueError, match="again after a fix") as stop:
+    with pytest.raises(BuildLoopStop, match="written again after the build went back") as stop:
         fast_ops.gate_qa(ctx)
+    assert type(stop.value) is BuildLoopStop
     assert str(stop.value).startswith("Your input was changed")
 
 

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from refactory_dsh import create_ops, input_guard, registry, sandbox
+from refactory_dsh.run import BuildLoopStop
 
 
 def _inp(path: Path) -> input_guard.DeclaredInput:
@@ -126,11 +127,12 @@ def test_gate_smoke_unreadable_input_stops_plainly_never_word_scanned(tmp_path, 
     secret.chmod(0)
     try:
         run, calls, repaired = _gate_smoke(tmp_path, monkeypatch, data_dir, project)
-        with pytest.raises(ValueError) as exc:
+        with pytest.raises(BuildLoopStop) as exc:
             run()
     finally:
         secret.chmod(0o600)
     text = str(exc.value)
+    assert type(exc.value) is BuildLoopStop
     assert "could not copy your input" in text
     assert "code repair was not attempted" in text
     assert "validation unavailable" not in text
@@ -278,6 +280,7 @@ def test_a_run_that_runs_out_of_attempts_names_the_input_damage(tmp_path, monkey
 
     with pytest.raises(BuildLoopStop) as exc:
         getattr(mod, fn)(Ctx(), ["x"])
+    assert str(exc.value).startswith("Your input was changed"), "the notice leads the stop"
     assert "authoring unresolved" in str(exc.value) and "a.txt" in str(exc.value)
 
 
@@ -366,3 +369,16 @@ def test_the_stop_notice_is_short_and_first(tmp_path):
     notice = input_guard.stop_notice(run_dir)
     assert notice.startswith("Your input was changed") and "and 29 more" in notice
     assert len(notice) < 500 and input_guard.DAMAGE_FILE in notice
+
+
+def test_a_check_with_an_old_file_and_a_new_one_is_not_a_repeat(tmp_path):
+    """Only when every file written again was blamed before is it a repeat."""
+    data, run_dir, inputs = _guarded(tmp_path)
+    _rewrite_later(data / "a.txt", "tampered")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+    _rewrite_later(data / "a.txt", "tampered")
+    _rewrite_later(data / "new.txt", "x")
+    with pytest.raises(input_guard.InputChanged) as exc:
+        input_guard.check(run_dir, inputs)
+    assert not exc.value.repeated

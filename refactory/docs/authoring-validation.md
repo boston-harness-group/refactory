@@ -89,7 +89,8 @@ inputs; data-node copies carry the `source_format` from the describe payload.
 Directory inputs are copied recursively (symlinks followed); file inputs are copied
 into their prefixed directory. `.factory`, `.git` and the run folder are excluded from
 both copies and baseline hashing, so the smoke's own output and git metadata never
-appear as input changes. The baseline is written once per run (at
+appear as input changes (a folder link from elsewhere in the input into one of them is
+followed: its files are input too). The baseline is written once per run (at
 `<ctx.workdir>/input-baseline.json`), not per attempt, and each check compares content
 with it: a file restored or re-saved unchanged is not a change, while a new write over
 damage already found is (records carry the write time). The baseline stores both the
