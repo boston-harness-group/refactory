@@ -64,7 +64,6 @@ class DeclaredInput:
 
 
 BASELINE_FILE = "input-baseline.json"
-_CHANGES_FILE = "input-changes.json"
 #: What the run's checks found, kept for the run's ending: ``history``, every change
 #: in the order found, and ``seen``, each path still changed and the record it had
 #: when last found (so the same damage is not blamed twice, and a new write is).
@@ -151,7 +150,8 @@ def _hash_path(
         if entry in skip_names:
             return True
         link = Path(dirpath) / entry
-        if link.is_symlink() and _redundant_link(link, Path(os.path.realpath(dirpath)), root_resolved):
+        if link.is_symlink() and _redundant_link(link, Path(os.path.realpath(dirpath)), root_resolved,
+                                                 run_resolved, skip_names):
             # `copy()` skips the same links, so the baseline never holds files the
             # copies leave out.
             return True
@@ -179,14 +179,22 @@ def _hash_path(
     return hashes
 
 
-def _redundant_link(link: Path, here: Path, root: Path) -> bool:
+def _redundant_link(link: Path, here: Path, root: Path, run_resolved: Path | None = None,
+                    skip_names: frozenset[str] = _SKIP_NAMES) -> bool:
     """A folder link that would walk forever or twice: back into one of its own
-    ancestors, or to another folder of the same input (whose files are walked and
-    copied under their own path)."""
+    ancestors, or to another folder of the same input that is walked and copied under
+    its own path anyway. A link into a part of the input that is never walked (under
+    ``.factory``, ``.git`` or the run folder) is followed: its files are input too."""
     target = link.resolve()
     if not target.is_dir():
         return False
-    return here.is_relative_to(target) or target.is_relative_to(root)
+    if here.is_relative_to(target):
+        return True
+    if not target.is_relative_to(root):
+        return False
+    if any(part in skip_names for part in target.relative_to(root).parts):
+        return False
+    return not (run_resolved is not None and target.is_relative_to(run_resolved))
 
 
 def _record(path: Path) -> str | None:
@@ -286,7 +294,7 @@ def copy(
             elif (d / entry).is_symlink() and not (d / entry).exists():
                 # A dangling link has nothing to copy (the hash records its target).
                 ignored.add(entry)
-            elif (d / entry).is_symlink() and _redundant_link(d / entry, d, root_resolved):
+            elif (d / entry).is_symlink() and _redundant_link(d / entry, d, root_resolved, run_resolved):
                 # Into an ancestor it would copy forever; into the same input, twice.
                 ignored.add(entry)
             elif full.exists() and not full.is_dir() and not full.is_file():
@@ -351,8 +359,12 @@ def check(
     state = _damage_state(run_dir)
     seen: dict[str, str] = state["seen"]
     new: list[str] = []
-    for path in sorted(before.keys() | after.keys()):
+    blamed_before = _paths(state["history"])
+    for path in sorted(before.keys() | after.keys() | seen.keys()):
         orig, cur = before.get(path), after.get(path)
+        if orig is None and cur is None:
+            seen.pop(path, None)  # a file the mode added, since removed by the person
+            continue
         if orig is not None and cur is not None and not _differs(orig, cur):
             seen.pop(path, None)  # untouched, re-saved unchanged, or restored
             continue
@@ -362,21 +374,13 @@ def check(
         seen[path] = now
         kind = "added" if orig is None else "removed" if cur is None else "modified"
         new.append(f"{kind}: {path}")
-    cf = run_dir / _CHANGES_FILE
     if not new:
-        # No new write ends any streak: the same write later is new, not repeated.
-        cf.unlink(missing_ok=True)
         _write_damage_state(run_dir, state)
         return
-    previous: list[str] = []
-    if cf.is_file():
-        try:
-            previous = json.loads(cf.read_text())
-        except (json.JSONDecodeError, OSError):
-            pass
-    repeated = _paths(new) == _paths(previous)
-    cf.parent.mkdir(parents=True, exist_ok=True)
-    cf.write_text(json.dumps(new) + "\n")
+    # The same file written again after the build went back for a fix: the fix did not
+    # stop it. A clean check in between (smoke on copies, before QA wrote again) does
+    # not make it new.
+    repeated = _paths(new) <= blamed_before
     state["history"] += [change for change in new if change not in state["history"]]
     _write_damage_state(run_dir, state)
     from refactory_dsh import target_guard
@@ -421,10 +425,16 @@ def still_changed(run_dir: Path) -> list[str]:
     return sorted(_damage_state(run_dir)["seen"])
 
 
-def stop_suffix(run_dir: Path) -> str:
-    """'. <damage notice>' for a message that ends the run, or ''."""
-    notice = damage_notice(run_dir)
-    return f". {notice}" if notice else ""
+def stop_notice(run_dir: Path) -> str:
+    """A short line naming the input damage, to put FIRST in a message that ends the
+    run (the spine keeps only the start of a long stop message), or ''."""
+    found = damage(run_dir)
+    if not found:
+        return ""
+    kind, _, first = found[0].partition(": ")
+    shown = f"{kind} {Path(first).name}" + (f" and {len(found) - 1} more" if len(found) > 1 else "")
+    return (f"Your input was changed during this run ({shown}); restore it from your own "
+            f"copy (full list: {Path(run_dir) / DAMAGE_FILE}). ")
 
 
 def damage_notice(run_dir: Path) -> str:

@@ -90,8 +90,9 @@ Directory inputs are copied recursively (symlinks followed); file inputs are cop
 into their prefixed directory. `.factory`, `.git` and the run folder are excluded from
 both copies and baseline hashing, so the smoke's own output and git metadata never
 appear as input changes. The baseline is written once per run (at
-`<ctx.workdir>/input-baseline.json`), not per attempt, so a mode that rewrites the
-original with the same content cannot pass its retry. The baseline stores both the
+`<ctx.workdir>/input-baseline.json`), not per attempt, and each check compares content
+with it: a file restored or re-saved unchanged is not a change, while a new write over
+damage already found is (records carry the write time). The baseline stores both the
 resolved inputs and their hashes, so `check(run_dir)` can verify without being passed
 the input list. Any change raises `InputChanged`, which is a repairable finding
 routed to the builder via `gate_smoke`.

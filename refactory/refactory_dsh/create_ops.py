@@ -2399,10 +2399,10 @@ def repair(ctx: Any, findings: list[str], *, kind: str = "check",
     try:
         return _repair_full(ctx, findings, kind=kind, early_stop=early_stop)
     except BuildLoopStop as exc:
-        suffix = input_guard.stop_suffix(ctx.workdir)
-        if not suffix:
+        notice = input_guard.stop_notice(ctx.workdir)
+        if not notice:
             raise
-        raise BuildLoopStop(f"{exc}{suffix}") from exc
+        raise BuildLoopStop(f"{notice}{exc}") from exc
 
 
 def _repair_full(ctx: Any, findings: list[str], *, kind: str = "check",
@@ -2531,7 +2531,7 @@ def gate_smoke(ctx: Any) -> str:
         # quotes their paths, so it is never classified by its words.
         evidence.record(ctx, {"status": "input_unavailable", "detail": str(exc),
                               "revision": ctx.read_json("revision.json", None)})
-        raise ValueError(
+        raise BuildLoopStop(
             f"{exc}. Fix or remove the entry it names (an unreadable file, a socket, or "
             "links that point at each other) and rerun; code repair was not attempted"
         ) from exc
@@ -2539,10 +2539,12 @@ def gate_smoke(ctx: Any) -> str:
         if exc.repeated:
             paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
             path_str = ", ".join(str(p) for p in paths[:3])
-            raise ValueError(
+            # A run-ending limit, never retried by either runtime: a retry would
+            # find nothing new (the damage is recorded) and let the gate pass.
+            raise BuildLoopStop(
+                f"{input_guard.stop_notice(ctx.workdir)}"
                 f"the created mode wrote into your input {path_str} again after a fix "
                 f"({'; '.join(exc.changes[:3])}); restore it from your own copy and rerun"
-                f"{input_guard.stop_suffix(ctx.workdir)}"
             ) from exc
         detail = (
             f"the smoke run modified the person's input: {'; '.join(exc.changes[:3])}. "
@@ -3517,10 +3519,12 @@ def gate_qa(ctx: Any) -> str:
         if exc.repeated:
             paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
             path_str = ", ".join(str(p) for p in paths[:3])
-            raise ValueError(
+            # A run-ending limit, never retried by either runtime: a retry would
+            # find nothing new (the damage is recorded) and let the gate pass.
+            raise BuildLoopStop(
+                f"{input_guard.stop_notice(ctx.workdir)}"
                 f"the created mode wrote into your input {path_str} again after a fix "
                 f"({'; '.join(exc.changes[:3])}); restore it from your own copy and rerun"
-                f"{input_guard.stop_suffix(ctx.workdir)}"
             ) from exc
         detail = (
             f"a QA run modified the person's input: {'; '.join(exc.changes[:3])}. "

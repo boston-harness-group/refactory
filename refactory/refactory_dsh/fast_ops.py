@@ -131,10 +131,10 @@ def _repair(ctx: Any, findings: list[str], *, kind: str = "check",
     try:
         return _repair_fast(ctx, findings, kind=kind, early_stop=early_stop)
     except BuildLoopStop as exc:
-        suffix = input_guard.stop_suffix(ctx.workdir)
-        if not suffix:
+        notice = input_guard.stop_notice(ctx.workdir)
+        if not notice:
             raise
-        raise BuildLoopStop(f"{exc}{suffix}") from exc
+        raise BuildLoopStop(f"{notice}{exc}") from exc
 
 
 def _repair_fast(ctx: Any, findings: list[str], *, kind: str = "check",
@@ -814,10 +814,12 @@ def gate_qa(ctx: Any) -> str:
         if exc.repeated:
             paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
             path_str = ", ".join(str(p) for p in paths[:3])
-            raise ValueError(
+            # A run-ending limit, never retried by either runtime: a retry would
+            # find nothing new (the damage is recorded) and let the gate pass.
+            raise BuildLoopStop(
+                f"{input_guard.stop_notice(ctx.workdir)}"
                 f"the created mode wrote into your input {path_str} again after a fix "
                 f"({'; '.join(exc.changes[:3])}); restore it from your own copy and rerun"
-                f"{input_guard.stop_suffix(ctx.workdir)}"
             ) from exc
         input_changed_finding = (
             f"a QA run modified the person's input: {'; '.join(exc.changes[:3])}. "

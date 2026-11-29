@@ -2620,11 +2620,11 @@ def test_fixed_mode_passes_after_damage_and_ending_lists_it(tmp_path, capsys):
     assert input_guard.damage(run_dir) == [f"modified: {data_dir.resolve() / 'file.txt'}"]
     notice = input_guard.damage_notice(run_dir)
     assert "file.txt" in notice and "Restore these files" in notice
-    # A clean check ends the streak: the same write later is new, not repeated.
+    # The same file written again after the fix is a repeat, clean check or not.
     _rewrite_later(data_dir / "file.txt", "tampered")
     with pytest.raises(input_guard.InputChanged) as exc:
         input_guard.check(run_dir, inputs)
-    assert not exc.value.repeated
+    assert exc.value.repeated
 
 
 def test_baseline_without_write_times_compares_content_only(tmp_path):
@@ -3268,8 +3268,9 @@ def test_gate_smoke_repeated_input_changed_stops(tmp_path, monkeypatch):
         pass
 
     monkeypatch.chdir(workdir)
-    with pytest.raises(ValueError, match="again after a fix"):
+    with pytest.raises(ValueError, match="again after a fix") as stop:
         run_node("refactory_dsh.create_ops:gate_smoke", workdir=workdir, node_id="smoke")
+    assert str(stop.value).startswith("Your input was changed"), "the damage leads the stop"
     assert not repaired, "repeated InputChanged should NOT go to repair"
 # ── QA runs the built mode (not just reads smoke) ────────────────────────
 # The qa_director must run the mode beyond smoke, on fresh inputs and the
@@ -4192,6 +4193,44 @@ def _gate_qa_setup(tmp_path, monkeypatch, *, tamper=True, reason_set=False):
     monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
 
     return workdir, data_dir, repaired
+
+
+def test_gate_qa_repeated_write_stops_with_the_damage_first(tmp_path, monkeypatch):
+    """QA writes the same input file again after a fix: create gate_qa stops, and its
+    message starts with the damage notice."""
+    from refactory_dsh.run import run_node
+
+    workdir, data_dir, repaired = _gate_qa_setup(tmp_path, monkeypatch, tamper=True)
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(workdir)  # attempt 1 found and blamed it
+    _rewrite_later(data_dir / "file.txt", "tampered by qa")
+    monkeypatch.chdir(workdir)
+    with pytest.raises(ValueError, match="again after a fix") as stop:
+        run_node("refactory_dsh.create_ops:gate_qa", workdir=workdir, node_id="gate_qa")
+    assert str(stop.value).startswith("Your input was changed")
+    assert not repaired
+
+
+def test_fast_gate_qa_repeated_write_stops_with_the_damage_first(tmp_path, monkeypatch):
+    from refactory_dsh import fast_ops, nn
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    data_dir = tmp_path / "fast-data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    ctx = nn.RunContext(run_dir, facts={"package_path": str(run_dir)},
+                        knobs={"repair_attempts": "5"}, enforce_writes=False)
+    input_guard.baseline(run_dir, [input_guard.DeclaredInput(
+        kind="knob", name="input_path", path=data_dir.resolve())])
+    _rewrite_later(data_dir / "file.txt", "tampered")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir)
+    _rewrite_later(data_dir / "file.txt", "tampered")
+    monkeypatch.setattr(fast_ops, "_repair", lambda *a, **k: pytest.fail("must stop, not repair"))
+    with pytest.raises(ValueError, match="again after a fix") as stop:
+        fast_ops.gate_qa(ctx)
+    assert str(stop.value).startswith("Your input was changed")
 
 
 def test_gate_qa_input_change_via_run_node(tmp_path, monkeypatch):

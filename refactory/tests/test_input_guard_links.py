@@ -208,11 +208,7 @@ def test_a_new_write_over_known_damage_is_blamed_and_repeated(tmp_path):
     _rewrite_later(data / "a.txt", "tampered")  # the same bytes written again later
     with pytest.raises(input_guard.InputChanged) as exc:
         input_guard.check(run_dir, inputs)
-    assert not exc.value.repeated, "a clean check in between ends the streak"
-    _rewrite_later(data / "a.txt", "tampered")
-    with pytest.raises(input_guard.InputChanged) as exc:
-        input_guard.check(run_dir, inputs)
-    assert exc.value.repeated
+    assert exc.value.repeated, "a clean check in between (smoke on copies) does not reset it"
     assert input_guard.damage(run_dir) == [f"modified: {data.resolve() / 'a.txt'}"], "listed once"
 
 
@@ -314,3 +310,59 @@ def test_the_same_file_hit_again_in_another_way_is_repeated(tmp_path):
         input_guard.check(run_dir, inputs)
     assert exc.value.changes == [f"removed: {data.resolve() / 'a.txt'}"]
     assert exc.value.repeated
+
+
+def test_a_write_only_qa_makes_repeats_after_the_fix(tmp_path):
+    """Smoke on copies is clean, QA writes into the input; after the fix, smoke is clean
+    again and QA writes the same file: the fix did not stop it."""
+    data, run_dir, inputs = _guarded(tmp_path)
+    input_guard.check(run_dir, inputs)  # smoke, attempt 1
+    _rewrite_later(data / "a.txt", "qa wrote")
+    with pytest.raises(input_guard.InputChanged) as first:
+        input_guard.check(run_dir, inputs)  # QA, attempt 1
+    assert not first.value.repeated
+    input_guard.check(run_dir, inputs)  # smoke, attempt 2
+    _rewrite_later(data / "a.txt", "qa wrote")
+    with pytest.raises(input_guard.InputChanged) as again:
+        input_guard.check(run_dir, inputs)  # QA, attempt 2
+    assert again.value.repeated
+
+
+def test_a_link_into_a_skipped_folder_of_the_input_is_followed(tmp_path):
+    """`train -> .factory/datasets/train`: the real folder is never walked, so the link
+    is the only way to its files; they are copied and guarded."""
+    proj = tmp_path / "proj"
+    real = proj / ".factory" / "datasets" / "train"
+    real.mkdir(parents=True)
+    (real / "x.csv").write_text("1")
+    os.symlink(real, proj / "train")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [_inp(proj)]
+    input_guard.baseline(run_dir, inputs)
+    knobs, _ = input_guard.copy(inputs, tmp_path / "c", run_dir=run_dir)
+    assert (Path(knobs["input_path"]) / "train" / "x.csv").read_text() == "1"
+    _rewrite_later(real / "x.csv", "DAMAGED")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+
+
+def test_a_file_the_mode_added_and_the_person_removed_is_not_still_changed(tmp_path):
+    data, run_dir, inputs = _guarded(tmp_path)
+    _rewrite_later(data / "out.json", "{}")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+    (data / "out.json").unlink()
+    input_guard.check(run_dir, inputs)
+    assert input_guard.still_changed(run_dir) == []
+
+
+def test_the_stop_notice_is_short_and_first(tmp_path):
+    data, run_dir, inputs = _guarded(tmp_path)
+    for n in range(30):
+        _rewrite_later(data / (f"file_{n:02d}_" + "x" * 80 + ".csv"), "{}")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+    notice = input_guard.stop_notice(run_dir)
+    assert notice.startswith("Your input was changed") and "and 29 more" in notice
+    assert len(notice) < 500 and input_guard.DAMAGE_FILE in notice
