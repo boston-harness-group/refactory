@@ -468,3 +468,91 @@ def test_proposal_context_parent_records(tmp_path):
     assert ctx.item_records == [{"id": "child_item", "passed": True, "score": 0.5}], (
         f"expected child's records, got {ctx.item_records}"
     )
+
+
+# ── regression: strategy decisions must see current evidence ──────────────
+
+
+def _val_loop(name: str, root: Path, **overrides: object) -> Loop:
+    """A strategy on the toy mode with ``val_gate`` on."""
+    from test_skillopt import MODE_ID, _write_parts
+
+    parts = _write_parts(root.parent)
+    base: dict[str, object] = dict(
+        epochs=3, batch_size=2, optimizer="random", seed=2,
+        runs_root=root, parts_manifest=str(parts),
+        allowed_ops=("set_knob",), max_evaluations=60, holdout=0.0,
+        selection="single",
+    )
+    base.update(overrides)
+    return strategies.create(name, MODE_ID, LoopConfig(**base), project=Path("."))
+
+
+def test_reflective_edit_kind_sees_val_scores_not_stale_evidence(tmp_path, monkeypatch):
+    """The edit_kind decision in ``_pre_propose`` must read val scores that include
+    the current epoch's gated candidates.
+
+    Mutation (reverting the ``_pre_propose`` hook so the decision runs before
+    ``_gate_population``): ``_edit_kind`` returns ``{}`` because the gate cache
+    has no entries yet, so ``strategy_decision`` has no ``edit_kind`` key.
+    """
+    from test_skillopt import SkillProbe, _patch_mode
+    from refactory_dsh.outerloop import ValidationGate
+
+    monkeypatch.setattr(ValidationGate, "val_score", staticmethod(
+        lambda run, cand: sum(v.get("value", 0) for v in cand.state.get("knobs", {}).values()
+                              if isinstance(v.get("value"), (int, float))) / 100 + 0.5))
+
+    decisions: list[dict] = []
+    original_pre = strategies.Reflective._pre_propose
+
+    def recording_pre(self, run):  # type: ignore[no-untyped-def]
+        original_pre(self, run)
+        decisions.append(dict(self.strategy_decision))
+
+    monkeypatch.setattr(strategies.Reflective, "_pre_propose", recording_pre)
+
+    with _patch_mode(SkillProbe):
+        loop = _val_loop("reflective", tmp_path / "run")
+        loop.run()
+
+    mutate_decisions = [d for d in decisions if d.get("branch") == "mutate"]
+    assert mutate_decisions, "setup: no mutate branch was taken"
+    assert all(d.get("edit_kind") for d in mutate_decisions), (
+        f"a mutate decision has no edit_kind — _edit_kind ran before _gate_population "
+        f"updated the val scores: {mutate_decisions}"
+    )
+
+
+def test_deferred_progress_reports_this_epochs_gate(tmp_path, monkeypatch):
+    """The last scheduler progress line's ``val_best`` must equal the gate's
+    final ``best_score``, not a stale value from one epoch earlier.
+
+    Mutation (reverting the deferred progress): the scheduler line is emitted
+    at the end of each epoch, before that epoch's candidates are gated (they
+    are gated in the NEXT epoch's ``_gate_population`` or in
+    ``_finish_gated_search``). The last epoch's ``val_best`` therefore shows
+    the previous batch's best, not the final gate best.
+    """
+    from test_val_gate import LevelProbe, _level
+    from test_skillopt import _patch_mode, _write_parts
+    from refactory_dsh.outerloop import ValidationGate
+    from refactory_dsh import observe
+
+    monkeypatch.setattr(ValidationGate, "val_score",
+                        staticmethod(lambda run, cand: _level(cand) / 10))
+
+    with _patch_mode(LevelProbe):
+        loop = _val_loop("default", tmp_path / "run", epochs=1, batch_size=3, seed=7)
+        loop.run()
+
+    scheduler_lines = [r for r in observe.progress(tmp_path / "run")
+                       if r["step"] == "scheduler"]
+    assert scheduler_lines, "no scheduler progress lines written"
+    last = scheduler_lines[-1]
+    final_best = loop._gate().best_score
+    assert last.get("val_best") == final_best, (
+        f"the last scheduler line reports val_best={last.get('val_best')} but the "
+        f"gate's final best_score is {final_best} — the line was emitted before "
+        f"the last batch was gated"
+    )
