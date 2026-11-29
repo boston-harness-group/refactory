@@ -28,7 +28,7 @@ def _map_list(graph: Graph, state: Mapping[str, Any], anchor: Node, over: Any
             return kind, str(over)
     names = sorted({name for _k, name in there})
     raise _Refused(f"'over' names a list there after {anchor.id!r}: a fact, a file or a step "
-                   f"whose output it is, not {over!r}; there: {', '.join(names) or 'none'}")
+                   f"whose output it is, not {over!r}; there: {', '.join(names) or 'nothing'}")
 
 
 def _map_max(edit: dict) -> int:
