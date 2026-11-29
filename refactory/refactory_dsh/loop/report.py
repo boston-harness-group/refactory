@@ -56,6 +56,54 @@ from refactory_dsh.workers import StepRoutes
 
 from refactory_dsh.loop.config import HOLDOUT_FILE, LoopConfig, NOT_APPLIED, OVERFIT_THRESHOLD, SEED_WINNER_NOTE, gap_standard_error
 
+import hashlib
+import subprocess
+
+
+def _refactory_version() -> str:
+    """The installed refactory distribution's version, or "unknown"."""
+    from importlib import metadata
+    try:
+        return metadata.version("refactory-dsh")
+    except metadata.PackageNotFoundError:
+        return "unknown"
+
+
+def _git_identity(project: Path) -> dict[str, Any]:
+    """The checkout's HEAD commit and dirty flag, best-effort."""
+    info: dict[str, Any] = {"commit": None, "dirty": None}
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(project), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=10,
+        )
+        if result.returncode == 0:
+            info["commit"] = result.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(project), "status", "--porcelain"],
+            capture_output=True, text=True, timeout=10,
+        )
+        if result.returncode == 0:
+            info["dirty"] = bool(result.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return info
+
+
+def _parts_manifest_hash(manifest: dict[str, list[str]] | None) -> dict[str, str] | None:
+    """A per-part content hash of item ids, so a reader can verify the split."""
+    if manifest is None:
+        return None
+    return {
+        part: hashlib.sha256(
+            json.dumps(sorted(ids), sort_keys=True).encode()
+        ).hexdigest()
+        for part, ids in sorted(manifest.items())
+    }
+
 
 def node_count(state: dict[str, Any]) -> int:
     """How many nodes a candidate's graph holds, which is what the size cost counts."""
@@ -559,6 +607,48 @@ class _ReportMixin:
             ),
         }
 
+    def _run_record(self, end_time: float) -> dict[str, Any]:
+        """Machine-readable provenance: everything needed to rerun or cite this run."""
+        profile = self.config.resolved_profile or {}
+        evaluation = profile.get("evaluation_context") or {}
+        routing = evaluation.get("routing") or {}
+        route = routing.get("route") or {}
+        sources = {}
+        try:
+            saved = self.root / "config.json"
+            if saved.exists():
+                sources = json.loads(saved.read_text()).get("package_sources") or {}
+        except (OSError, json.JSONDecodeError):
+            pass
+        return {
+            "git": _git_identity(self.project),
+            "refactory_version": _refactory_version(),
+            "profile_schema_version": profile.get("schema_version"),
+            "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+            "model": route.get("model"),
+            "provider": route.get("provider"),
+            "effort": route.get("effort"),
+            "node_routes": self.config.node_routes or None,
+            "role_routes": self.config.role_routes or None,
+            "optimizer": self.search_name(),
+            "evaluator": self.config.evaluator,
+            "worker_backend": self.config.worker_backend,
+            "seed": self.config.seed,
+            "strategy": self.config.strategy,
+            "dataset": {
+                "mode": self.mode_id,
+                "package": getattr(self.package, "name", None),
+                "package_version": getattr(self.package, "version", None),
+            },
+            "method_packages": {role: (src or {}).get("version") for role, src in sources.items()}
+                               if isinstance(sources, dict) and sources else None,
+            "parts_manifest_hash": _parts_manifest_hash(self._parts_manifest),
+            "start_time": self._start_time,
+            "end_time": end_time,
+            "files": ["run.json", "config.json", "resolved-profile.json",
+                       "score-context.json", "report.json", "manifest.json"],
+        }
+
     def report(self) -> dict[str, Any]:
         # The audit runs before the payload is built: it needs the winner, and the
         # report is where its numbers are read.
@@ -716,6 +806,7 @@ class _ReportMixin:
             if None not in epochs and (self._minibatches.get(epochs[0])
                                        != self._minibatches.get(epochs[1])):
                 payload["train_samples_differ"] = True
+        payload["run_record"] = self._run_record(time.time())
         self._write("report.json", payload)
         self._write_text("report.md", self._render_report(payload))
         self._write("manifest.json", progress_file.artifact_manifest(self.root))
