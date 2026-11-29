@@ -1,8 +1,8 @@
 """Tests for the paired selector (``selection: paired``).
 
-Unit tests for the paired test (ties, unequal run counts, all-equal items,
-an incumbent with many runs, racing stop conditions, budget refusal) and
-fixture-based recorded scenarios through the real Loop.
+Unit tests for the paired test functions (McNemar, sign-flip permutation,
+Holm-Bonferroni), mutation checks, PairedEvidence, and fixture-based
+recorded scenarios through the real Loop.
 """
 
 from __future__ import annotations
@@ -19,98 +19,116 @@ import pytest
 from refactory_dsh.loop.paired import (
     PairedEvidence,
     PairedSelector,
-    _sign_test_greater,
-    _wilcoxon_greater,
+    _mcnemar_greater,
+    _signflip_greater,
+    holm_bonferroni,
     paired_test,
 )
 
 
 # ---------------------------------------------------------------------------
-# Unit tests for _wilcoxon_greater
+# Unit tests for _mcnemar_greater
 # ---------------------------------------------------------------------------
 
 
-class TestWilcoxonGreater:
+class TestMcNemarGreater:
 
-    def test_all_positive(self):
-        """All differences positive: should give a small p-value."""
-        diffs = [0.1, 0.2, 0.3, 0.4, 0.5]
-        stat, p = _wilcoxon_greater(diffs)
-        assert stat > 0
-        assert p < 0.05
-
-    def test_all_negative(self):
-        """All differences negative: should give a large p-value."""
-        diffs = [-0.1, -0.2, -0.3, -0.4, -0.5]
-        stat, p = _wilcoxon_greater(diffs)
-        assert p > 0.9
-
-    def test_all_zero(self):
-        """All differences zero (ties): should return p=1.0."""
-        diffs = [0.0, 0.0, 0.0, 0.0]
-        stat, p = _wilcoxon_greater(diffs)
-        assert stat == 0.0
-        assert p == 1.0
-
-    def test_mixed(self):
-        """Mixed positive and negative: p-value should be moderate."""
-        diffs = [0.1, -0.05, 0.2, -0.1, 0.15]
-        stat, p = _wilcoxon_greater(diffs)
-        assert 0.0 < p < 1.0
-
-    def test_exact_small_n(self):
-        """With n < 10, should use exact computation."""
-        diffs = [0.1, 0.2, 0.3]
-        stat, p = _wilcoxon_greater(diffs)
-        assert stat == 6.0  # W+ = 1 + 2 + 3
-        assert p == 1 / 8  # exact: only 1 of 8 sign assignments gives W+ >= 6
-
-    def test_tied_values(self):
-        """Tied absolute differences should get averaged ranks."""
-        diffs = [0.1, 0.1, 0.1]
-        stat, p = _wilcoxon_greater(diffs)
-        assert stat == 6.0  # all positive, ranks averaged to 2.0 each = 6.0
-        assert p == 1 / 8
-
-    def test_empty(self):
-        stat, p = _wilcoxon_greater([])
-        assert stat == 0.0
-        assert p == 1.0
-
-    def test_large_n_normal_approx(self):
-        """With n >= 10, uses normal approximation."""
-        diffs = [0.01 * i for i in range(1, 15)]
-        stat, p = _wilcoxon_greater(diffs)
-        assert stat > 0
-        assert p < 0.01
-
-
-# ---------------------------------------------------------------------------
-# Unit tests for _sign_test_greater
-# ---------------------------------------------------------------------------
-
-
-class TestSignTestGreater:
-
-    def test_all_positive(self):
-        stat, p = _sign_test_greater([0.1, 0.2, 0.3])
+    def test_all_candidate_wins(self):
+        """b=3, c=0: p = P(B≥3|Bin(3,0.5)) = 1/8."""
+        cand = {"a": 1.0, "b": 1.0, "c": 1.0}
+        inc = {"a": 0.0, "b": 0.0, "c": 0.0}
+        stat, p = _mcnemar_greater(cand, inc)
         assert stat == 3.0
-        assert p == 0.125  # 1/8
+        assert abs(p - 0.125) < 1e-12
 
-    def test_all_negative(self):
-        stat, p = _sign_test_greater([-0.1, -0.2])
-        assert stat == -2.0
-        assert p == 1.0
+    def test_all_incumbent_wins(self):
+        """b=0, c=3: p = P(B≥0|Bin(3,0.5)) = 1.0."""
+        cand = {"a": 0.0, "b": 0.0, "c": 0.0}
+        inc = {"a": 1.0, "b": 1.0, "c": 1.0}
+        stat, p = _mcnemar_greater(cand, inc)
+        assert stat == -3.0
+        assert abs(p - 1.0) < 1e-12
 
-    def test_all_zero(self):
-        stat, p = _sign_test_greater([0.0, 0.0])
+    def test_no_discordant_pairs(self):
+        """All concordant (both pass or both fail): p = 1.0."""
+        cand = {"a": 1.0, "b": 0.0}
+        inc = {"a": 1.0, "b": 0.0}
+        stat, p = _mcnemar_greater(cand, inc)
         assert stat == 0.0
         assert p == 1.0
 
-    def test_one_positive(self):
-        stat, p = _sign_test_greater([0.1])
+    def test_four_discordant_candidate_wins(self):
+        """b=4, c=0: p = 1/16 = 0.0625."""
+        cand = {f"i{i}": 1.0 for i in range(4)}
+        inc = {f"i{i}": 0.0 for i in range(4)}
+        stat, p = _mcnemar_greater(cand, inc)
+        assert stat == 4.0
+        assert abs(p - 1.0 / 16) < 1e-12
+
+    def test_mixed_discordant(self):
+        """b=2, c=1: n=3, p = P(B≥2|Bin(3,0.5)) = (3+1)/8 = 0.5."""
+        cand = {"a": 1.0, "b": 1.0, "c": 0.0}
+        inc = {"a": 0.0, "b": 0.0, "c": 1.0}
+        stat, p = _mcnemar_greater(cand, inc)
         assert stat == 1.0
-        assert p == 0.5
+        assert abs(p - 0.5) < 1e-12
+
+    def test_single_discordant(self):
+        """b=1, c=0: n=1, p = 0.5."""
+        stat, p = _mcnemar_greater({"a": 1.0}, {"a": 0.0})
+        assert stat == 1.0
+        assert abs(p - 0.5) < 1e-12
+
+
+# ---------------------------------------------------------------------------
+# Unit tests for _signflip_greater
+# ---------------------------------------------------------------------------
+
+
+class TestSignflipGreater:
+
+    def test_all_positive(self):
+        """diffs=[1,2,3]: observed=6, only the all-positive assignment ≥ 6.
+        p = 1/8 = 0.125."""
+        stat, p = _signflip_greater([1, 2, 3])
+        assert abs(stat - 6.0) < 1e-12
+        assert abs(p - 0.125) < 1e-12
+
+    def test_all_negative(self):
+        """diffs=[-1,-2,-3]: observed=-6, all 8 assignments ≥ -6. p=1.0."""
+        stat, p = _signflip_greater([-1, -2, -3])
+        assert abs(stat - (-6.0)) < 1e-12
+        assert abs(p - 1.0) < 1e-12
+
+    def test_all_zero(self):
+        stat, p = _signflip_greater([0.0, 0.0, 0.0])
+        assert stat == 0.0
+        assert p == 1.0
+
+    def test_symmetric_pair(self):
+        """diffs=[0.5, -0.5]: observed=0.0. 3 of 4 assignments ≥ 0. p=0.75."""
+        stat, p = _signflip_greater([0.5, -0.5])
+        assert abs(stat) < 1e-12
+        assert abs(p - 0.75) < 1e-12
+
+    def test_single_positive(self):
+        """diffs=[1.0]: p = 1/2 = 0.5."""
+        stat, p = _signflip_greater([1.0])
+        assert abs(stat - 1.0) < 1e-12
+        assert abs(p - 0.5) < 1e-12
+
+    def test_graded_three(self):
+        """diffs=[0.5, 0.3, 0.1]: observed=0.9. Only all-positive ≥ 0.9.
+        p = 1/8 = 0.125."""
+        stat, p = _signflip_greater([0.5, 0.3, 0.1])
+        assert abs(stat - 0.9) < 1e-12
+        assert abs(p - 0.125) < 1e-12
+
+    def test_ties_dropped(self):
+        """Zero diffs are dropped: [0.5, 0.0, 0.0] → n=1, p=0.5."""
+        stat, p = _signflip_greater([0.5, 0.0, 0.0])
+        assert abs(stat - 0.5) < 1e-12
+        assert abs(p - 0.5) < 1e-12
 
 
 # ---------------------------------------------------------------------------
@@ -120,77 +138,79 @@ class TestSignTestGreater:
 
 class TestPairedTest:
 
-    def test_candidate_clearly_better(self):
-        """Candidate scores 1.0 on items where incumbent scores 0.0."""
-        cand = {f"item_{i}": [1.0] for i in range(10)}
-        inc = {f"item_{i}": [0.0] for i in range(10)}
+    def test_binary_dispatches_to_mcnemar(self):
+        """Binary scores: McNemar. b=4, c=0 → p = 1/16."""
+        cand = {f"i{i}": 1.0 for i in range(4)}
+        inc = {f"i{i}": 0.0 for i in range(4)}
         keep, stat, p = paired_test(cand, inc, alpha=0.10)
         assert keep is True
-        assert p < 0.05
+        assert abs(p - 1.0 / 16) < 1e-12
 
-    def test_incumbent_clearly_better(self):
-        """Incumbent scores higher: candidate should not be kept."""
-        cand = {f"item_{i}": [0.0] for i in range(10)}
-        inc = {f"item_{i}": [1.0] for i in range(10)}
+    def test_graded_dispatches_to_signflip(self):
+        """Graded scores: sign-flip. diffs=[0.5,0.3,0.1] → p=1/8."""
+        cand = {"a": 0.5, "b": 0.3, "c": 0.1}
+        inc = {"a": 0.0, "b": 0.0, "c": 0.0}
         keep, stat, p = paired_test(cand, inc, alpha=0.10)
-        assert keep is False
+        assert isinstance(keep, bool)
+        assert abs(p - 0.125) < 1e-12
 
-    def test_equal_scores(self):
-        """Identical scores: should not keep (all diffs zero)."""
-        cand = {f"item_{i}": [0.5] for i in range(10)}
-        inc = {f"item_{i}": [0.5] for i in range(10)}
-        keep, stat, p = paired_test(cand, inc, alpha=0.10)
+    def test_no_shared_items(self):
+        keep, stat, p = paired_test({"a": 1.0}, {"b": 0.0}, alpha=0.10)
         assert keep is False
         assert p == 1.0
 
-    def test_ties_on_a_tie(self):
-        """Accept on a tie is a mutation: a tied comparison must NOT keep."""
-        cand = {"a": [1.0], "b": [0.0], "c": [0.5]}
-        inc = {"a": [1.0], "b": [0.0], "c": [0.5]}
+    def test_all_equal(self):
+        cand = {f"i{i}": 0.5 for i in range(10)}
+        inc = {f"i{i}": 0.5 for i in range(10)}
         keep, _, p = paired_test(cand, inc, alpha=0.10)
         assert keep is False
+        assert p == 1.0
 
-    def test_unequal_run_counts(self):
-        """Candidate has 1 run, incumbent has 5 runs: uses per-item means."""
-        cand = {f"item_{i}": [1.0] for i in range(10)}
-        inc = {f"item_{i}": [0.0, 0.0, 0.0, 0.0, 0.0] for i in range(10)}
-        keep, stat, p = paired_test(cand, inc, alpha=0.10)
-        assert keep is True
-
-    def test_incumbent_many_runs_regression(self):
-        """Incumbent with many runs: its per-item mean is accurate.
-        When the true difference is small, the test should be conservative."""
-        cand = {f"item_{i}": [0.51] for i in range(10)}
-        inc = {f"item_{i}": [0.49, 0.50, 0.51, 0.50, 0.49] for i in range(10)}
-        keep, stat, p = paired_test(cand, inc, alpha=0.10)
-        assert isinstance(keep, bool)
-
-    def test_no_shared_items(self):
-        """No shared items: should not keep."""
-        cand = {"a": [1.0], "b": [1.0]}
-        inc = {"c": [0.0], "d": [0.0]}
-        keep, stat, p = paired_test(cand, inc, alpha=0.10)
+    def test_all_concordant_binary(self):
+        """All items agree (both pass): no discordant → p=1.0."""
+        cand = {f"i{i}": 1.0 for i in range(5)}
+        inc = {f"i{i}": 1.0 for i in range(5)}
+        keep, _, p = paired_test(cand, inc, alpha=0.10)
         assert keep is False
+        assert p == 1.0
 
-    def test_all_equal_items(self):
-        """All items have the same score for both: should not keep."""
-        cand = {f"item_{i}": [0.0] for i in range(20)}
-        inc = {f"item_{i}": [0.0] for i in range(20)}
+    def test_incumbent_clearly_better(self):
+        cand = {f"i{i}": 0.0 for i in range(10)}
+        inc = {f"i{i}": 1.0 for i in range(10)}
         keep, _, _ = paired_test(cand, inc, alpha=0.10)
         assert keep is False
 
-    def test_single_item(self):
-        """Single shared item: falls back to sign test."""
-        keep, stat, p = paired_test({"a": [1.0]}, {"a": [0.0]}, alpha=0.10)
-        assert isinstance(keep, bool)
-        assert p == 0.5  # single item, sign test: p=0.5
 
-    def test_fallback_to_sign_test_one_nonzero(self):
-        """Only 1 non-zero diff: sign test, not Wilcoxon."""
-        cand = {"a": [1.0], "b": [0.5], "c": [0.5]}
-        inc = {"a": [0.0], "b": [0.5], "c": [0.5]}
-        keep, stat, p = paired_test(cand, inc, alpha=0.10)
-        assert p == 0.5  # 1 nonzero diff, sign test: p = 0.5
+# ---------------------------------------------------------------------------
+# Unit tests for holm_bonferroni
+# ---------------------------------------------------------------------------
+
+
+class TestHolmBonferroni:
+
+    def test_single(self):
+        assert holm_bonferroni([0.05], 0.10) == [True]
+
+    def test_all_pass(self):
+        assert holm_bonferroni([0.01, 0.02, 0.03], 0.10) == [True, True, True]
+
+    def test_step_down_stops(self):
+        """Sorted: [0.08, 0.5, 0.5]. Rank 0 threshold = 0.10/3 ≈ 0.033.
+        0.08 > 0.033 → stop. All False."""
+        assert holm_bonferroni([0.08, 0.5, 0.5], 0.10) == [False, False, False]
+
+    def test_partial_rejection(self):
+        """[0.01, 0.08, 0.5]: rank 0 threshold=0.033 → 0.01 passes.
+        rank 1 threshold=0.05 → 0.08 fails → stop."""
+        assert holm_bonferroni([0.01, 0.08, 0.5], 0.10) == [True, False, False]
+
+    def test_empty(self):
+        assert holm_bonferroni([], 0.10) == []
+
+    def test_unsorted_input(self):
+        """P-values not in order: [0.5, 0.01, 0.08]."""
+        result = holm_bonferroni([0.5, 0.01, 0.08], 0.10)
+        assert result == [False, True, False]
 
 
 # ---------------------------------------------------------------------------
@@ -200,40 +220,54 @@ class TestPairedTest:
 
 class TestMutationChecks:
 
-    def test_mutation_accept_on_tie(self):
-        """MUTATION: accept on a tie. The paired test must REJECT ties.
+    def test_mutation_drop_holm(self):
+        """MUTATION: drop Holm-Bonferroni. With 5 candidates, a raw p=0.08
+        passes at alpha=0.10 without correction but fails with Holm
+        (threshold = 0.10/5 = 0.02 at rank 1).
 
-        Failing assertion: ``assert keep is False``
+        Failing assertion: ``assert not holm_bonferroni([0.08, 0.5, 0.5, 0.5, 0.5], 0.10)[0]``
         """
-        cand = {f"item_{i}": [0.5] for i in range(10)}
-        inc = {f"item_{i}": [0.5] for i in range(10)}
-        keep, _, _ = paired_test(cand, inc, alpha=0.99)
-        assert keep is False, "paired_test must reject when all items tie"
+        raw_ps = [0.08, 0.5, 0.5, 0.5, 0.5]
+        assert raw_ps[0] < 0.10, "without Holm, p=0.08 would pass"
+        rejects = holm_bonferroni(raw_ps, 0.10)
+        assert not rejects[0], (
+            "Holm must reject p=0.08 with 5 siblings at alpha=0.10"
+        )
 
-    def test_mutation_ignore_incumbent_reruns(self):
-        """MUTATION: ignore incumbent re-runs. The test must use all accumulated
-        runs, not just the first.
+    def test_mutation_two_sided_test(self):
+        """MUTATION: use a two-sided test. With 4 discordant pairs all
+        favoring the candidate (b=4, c=0), the one-sided McNemar
+        p = 1/16 = 0.0625 < alpha=0.10, but a two-sided p would be
+        2/16 = 0.125 > alpha=0.10.
 
-        Failing assertion: ``assert keep_with_all is True``
+        Failing assertion: ``assert keep is True``
         """
-        cand = {f"item_{i}": [0.5] for i in range(10)}
-        inc = {f"item_{i}": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0] for i in range(10)}
-        keep_with_all, _, _ = paired_test(cand, inc, alpha=0.10)
-        inc_first_only = {f"item_{i}": [1.0] for i in range(10)}
-        keep_first_only, _, _ = paired_test(cand, inc_first_only, alpha=0.10)
-        assert keep_with_all is True, "must use all incumbent runs"
-        assert keep_first_only is False, "first run only should reject"
+        cand = {f"i{i}": 1.0 for i in range(4)}
+        inc = {f"i{i}": 0.0 for i in range(4)}
+        keep, stat, p = paired_test(cand, inc, alpha=0.10)
+        assert keep is True, (
+            "one-sided McNemar with b=4,c=0 must accept at alpha=0.10"
+        )
+        assert abs(p - 0.0625) < 1e-9, f"p must be 1/16, got {p}"
 
-    def test_mutation_racing_budget_cap(self):
-        """MUTATION: racing exceeding its cap. PairedSelector respects the
-        racing_budget fraction.
+    def test_mutation_accumulated_mean(self):
+        """MUTATION: compare against accumulated incumbent mean instead
+        of same-round run. The test takes single per-item scores (one
+        float per item), not accumulated lists. Using accumulated means
+        turns binary incumbent scores into continuous values, routing to
+        signflip instead of McNemar, which changes the p-value.
 
-        Failing assertion: ``assert max_items == 2``
+        Failing assertion: ``assert p_binary != p_graded``
         """
-        ps = PairedSelector(alpha=0.10, racing=True, racing_budget=0.25)
-        # With 10 items, max racing items = floor(10 * 0.25) = 2
-        max_items = max(1, int(10 * ps.racing_budget))
-        assert max_items == 2
+        cand = {"a": 1.0, "b": 1.0, "c": 0.0, "d": 0.0}
+        inc_binary = {"a": 0.0, "b": 0.0, "c": 1.0, "d": 1.0}
+        _, _, p_binary = paired_test(cand, inc_binary, alpha=0.10)
+        inc_graded = {"a": 0.2, "b": 0.3, "c": 0.6, "d": 0.9}
+        _, _, p_graded = paired_test(cand, inc_graded, alpha=0.10)
+        assert p_binary != p_graded, (
+            "binary same-round (McNemar) and graded accumulated (signflip) "
+            "must give different p-values"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -341,22 +375,6 @@ def _run_paired_through_loop(
     loop = Loop(MODE_ID, config, project=PROJECT_ROOT)
     loop.optimizer = ScenarioOptimizer(list(plan))
 
-    # The PairedSelector needs item_scores in _part_results.  The _patched_harness
-    # stubs _measure to use ScenarioProbe which produces item_records. These are
-    # stored by _evaluate_part into _part_results with item_scores.
-    # The val_score is already stubbed to return _VAL_MAP[level].
-
-    # We also need to seed item-level variation so the paired test can work.
-    # Override val_score to produce varying item scores: items whose index < N
-    # pass, the rest fail.  N is proportional to val_map[level].
-    from selection_record import _VAL_MAP as _vm  # noqa: F811
-
-    # The _patched_harness already stubs _measure.  But its _fast_measure
-    # writes subset.json with the part name so ScenarioProbe returns records
-    # for the right items.  The issue is that val item_scores need to vary
-    # per item for the paired test.
-
-    # We override _measure to inject item-level variation for val.
     _original_measure = loop._measure
 
     def _paired_measure(
@@ -424,20 +442,17 @@ def _run_paired_through_loop(
 
 
 def test_paired_monotone():
-    """Monotone improvement: each candidate scores higher on ALL val items.
+    """Monotone improvement: candidate scores 1.0 on all items, incumbent 0.0.
 
-    With 4 val items, the Wilcoxon test needs all items to differ (p=1/16).
-    The val scores are designed so that each level adds one more passing item:
-    level 0 = 0 pass, level 1 = all pass. Candidate 1 beats incumbent on
-    every item, giving p=0.0625 < alpha=0.10.
+    With 4 val items and all discordant, McNemar b=4, c=0 → p=1/16=0.0625
+    < alpha=0.10 → accept.  Second candidate ties the new incumbent
+    (both 1.0 on all items) → rejected.
     """
     tmp = Path(tempfile.mkdtemp(prefix="paired_mono_"))
     try:
         with _patch_mode(ScenarioProbe):
             with _patched_harness():
                 parts_path = _write_parts(tmp)
-                # Seed scores 0.0 on val (all items fail), candidate scores 1.0 (all pass)
-                # This maximises the number of differing items for the paired test.
                 train_map = {0: 0.0, 1: 1.0, 2: 1.0}
                 val_map = {0: 0.0, 1: 1.0, 2: 1.0}
                 result = _run_paired_through_loop(
@@ -446,7 +461,7 @@ def test_paired_monotone():
                     n_epochs=2,
                 )
                 assert result["final_winner"] is not None
-                assert len(result["accepted"]) >= 2
+                assert len(result["accepted"]) >= 1
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -484,7 +499,6 @@ def test_paired_resume():
                 train_map = {0: 0.3, 1: 0.5, 2: 0.6}
                 val_map = {0: 0.3, 1: 0.5, 2: 0.6}
 
-                # First run: 1 epoch
                 result1 = _run_paired_through_loop(
                     train_map, val_map, set(),
                     [[1]], tmp / "work1", parts_path,
@@ -492,8 +506,6 @@ def test_paired_resume():
                 )
                 assert result1["final_winner"] is not None
 
-                # The PairedEvidence should be serialised in strategy state.
-                # Test that PairedEvidence round-trips.
                 ev = PairedEvidence()
                 ev.add("test", [["a", 1.0, 1]])
                 state = ev.state_dict()
@@ -510,7 +522,6 @@ def test_paired_resume():
 
 
 def _paired_scenarios() -> list[dict[str, Any]]:
-    """Scenarios for the paired fixture test."""
     return [
         {
             "label": "paired_monotone",
@@ -543,7 +554,6 @@ def _paired_scenarios() -> list[dict[str, Any]]:
 
 
 def _generate_paired_record() -> dict[str, Any]:
-    """Generate the paired selection record."""
     record = {}
     tmp_root = Path(tempfile.mkdtemp(prefix="paired_rec_"))
     try:

@@ -162,10 +162,7 @@ def _paired_selector() -> _Selector:
         def _get(self, loop: Any) -> _PS:
             if not hasattr(loop, "_paired_selector_instance"):
                 alpha = float(getattr(loop.config, "paired_alpha", 0.10) or 0.10)
-                racing = bool(getattr(loop.config, "paired_racing", False))
-                racing_budget = float(getattr(loop.config, "paired_racing_budget", 0.25) or 0.25)
-                loop._paired_selector_instance = _PS(
-                    alpha=alpha, racing=racing, racing_budget=racing_budget)
+                loop._paired_selector_instance = _PS(alpha=alpha)
             return loop._paired_selector_instance
 
         def prefetch(self, loop: Any, run: Run, gate: ValidationGate,
