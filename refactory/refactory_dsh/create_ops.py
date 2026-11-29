@@ -2234,6 +2234,7 @@ def smoke(ctx: Any) -> dict[str, Any]:
     except ValueError:
         payload["ok"] = False
         payload["error"] = str(sys.exc_info()[1])
+        payload["status"] = failure_kind(payload["error"])
         ctx.write_json("smoke.json", payload)
         raise
     score = float(result.payload.get("score") or 0.0)
@@ -2243,6 +2244,7 @@ def smoke(ctx: Any) -> dict[str, Any]:
     except ValueError:
         payload["ok"] = False
         payload["error"] = str(sys.exc_info()[1])
+        payload["status"] = failure_kind(payload["error"])
         ctx.write_json("smoke.json", payload)
         raise
     revised = _revision(ctx, revision, score, not_comparable=(
@@ -2426,6 +2428,10 @@ def gate_smoke(ctx: Any) -> str:
     qa_runs = ctx.workdir / "reviews" / "qa-runs.json"
     if qa_runs.is_file():
         qa_runs.unlink()
+    qa_rerun = ctx.workdir / "reviews" / "qa-rerun.md"
+    if qa_rerun.is_file():
+        qa_rerun.unlink()
+    ctx.set_fact("qa_reasks", "0")
     return "proceed"
 
 
@@ -3296,8 +3302,7 @@ def gate_qa(ctx: Any) -> str:
         if reason.startswith("reask_qa:"):
             prior = int(ctx.facts.get("qa_reasks", 0))
             if prior >= 1:
-                from refactory_dsh.nn.executor import HaltStop
-                raise HaltStop("gate_qa", f"QA could not produce run evidence: {reason.removeprefix('reask_qa: ')}")
+                return Verdict("halt", f"QA could not produce run evidence: {reason.removeprefix('reask_qa: ')}")
             ctx.set_fact("qa_reasks", str(prior + 1))
             qa_runs = ctx.workdir / "reviews" / "qa-runs.json"
             if qa_runs.is_file():

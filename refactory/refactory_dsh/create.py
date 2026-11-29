@@ -684,7 +684,8 @@ class CreateMode(Mode):
                       "runtime_evidence", "validation", "attempts_used",
                       "check_attempts_used",
                       "convergence_extras_used",
-                      "convergence_granted"),
+                      "convergence_granted",
+                      "qa_reasks"),
             notes="run the new mode once, and compare a revision with the mode it "
                   "revises; a mode that cannot score is not finished",
         ))

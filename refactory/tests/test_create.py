@@ -2256,6 +2256,7 @@ def test_unscored_check_in_smoke_catches_missing_result(tmp_path, monkeypatch):
     smoke_json = json.loads((workdir / "smoke.json").read_text())
     assert smoke_json["ok"] is False, "smoke.json must record ok=false on unscored check failure"
     assert "produced none" in smoke_json.get("error", "")
+    assert smoke_json.get("status") not in (None, "pass"), "smoke.json must record failure status"
 
 
 # ── QA runs enforcement in gate_qa ────────────────────────────────────────
@@ -2461,6 +2462,8 @@ def test_reask_qa_capped_by_qa_reasks_counter(tmp_path):
     )
     assert not result.exit_ok, "run must fail when reask cap is exhausted"
     assert result.halted, "run must halt, not crash"
+    assert "could not produce run evidence" in (result.error or ""), \
+        "halt reason must reach the run result"
 
 
 def test_rerun_blocking_finding_blocks_gate_qa():
@@ -2565,10 +2568,124 @@ def test_gate_smoke_deletes_stale_qa_runs_on_proceed(tmp_path, monkeypatch):
     assert not stale.exists(), "stale qa-runs.json must be deleted before fork_qa"
 
 
-def test_reask_qa_cap_at_one():
-    """gate_qa halts after one reask_qa — no monkeypatching of max_iterations."""
+def test_gate_smoke_deletes_stale_qa_rerun_on_proceed(tmp_path, monkeypatch):
+    """N6: gate_smoke deletes reviews/qa-rerun.md when proceeding, so stale
+    re-run findings from an earlier round cannot block a clean QA cycle."""
+    from refactory_dsh import create_ops as ops
+
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+    stale = reviews / "qa-rerun.md"
+    stale.write_text("# QA re-run\n\nBLOCKING: counter.py: literal run crashed\n")
+
+    def fake_smoke(ctx):
+        ctx.write_json("smoke.json", {"status": "pass", "score": 1.0})
+        return {"smoke_ok": True}
+
+    monkeypatch.setattr(ops, "smoke", fake_smoke)
+    monkeypatch.setattr(ops, "check_empty_input", lambda ctx: {})
+    monkeypatch.setattr("refactory_dsh.authoring_evidence.record", lambda *a, **kw: None)
+
     from refactory_dsh.nn import RunContext
-    from refactory_dsh.nn.executor import HaltStop
+    ctx = RunContext(tmp_path, knobs={}, facts={"package_path": ""}, task={})
+    ctx._declared = ("smoke.json",)
+    ctx._declared_facts = ("smoke_ok", "qa_reasks")
+    result = ops.gate_smoke(ctx)
+    assert result == "proceed"
+    assert not stale.exists(), "stale qa-rerun.md must be deleted before fork_qa"
+
+
+def test_qa_reasks_reset_per_round(tmp_path, monkeypatch):
+    """N8: gate_smoke resets qa_reasks so a second QA round can re-ask once."""
+    from refactory_dsh import create_ops as ops
+    from refactory_dsh.nn import RunContext
+
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+
+    def fake_smoke(ctx):
+        ctx.write_json("smoke.json", {"status": "pass", "score": 1.0})
+        return {"smoke_ok": True}
+
+    monkeypatch.setattr(ops, "smoke", fake_smoke)
+    monkeypatch.setattr(ops, "check_empty_input", lambda ctx: {})
+    monkeypatch.setattr("refactory_dsh.authoring_evidence.record", lambda *a, **kw: None)
+
+    ctx = RunContext(tmp_path, knobs={}, facts={"package_path": "", "qa_reasks": "1"}, task={})
+    ctx._declared = ("smoke.json",)
+    ctx._declared_facts = ("smoke_ok", "qa_reasks")
+    result = ops.gate_smoke(ctx)
+    assert result == "proceed"
+    assert ctx.facts["qa_reasks"] == "0", "qa_reasks must reset to 0 on new QA round"
+
+    # After reset, gate_qa can re-ask once more
+    (reviews / "qa.md").write_text("# QA\nAll checks passed\n")
+    (reviews / "health-check.md").write_text("# Health\nok\n")
+    (reviews / "code-review.md").write_text("# Code\nok\n")
+    ctx._declared = ("reviews/qa-synthesized.md",)
+    ctx._declared_facts = ("qa", "qa_blocking", "qa_missing")
+    create_ops.synthesize_qa(ctx)
+    ctx._declared = ("reviews/qa-gate.txt", "reviews/finding-sources.json")
+    ctx._declared_facts = ("qa_gate", "qa_reasks")
+    verdict = create_ops.gate_qa(ctx)
+    assert verdict == "reask_qa", "second round must be allowed to re-ask once"
+    assert ctx.facts["qa_reasks"] == "1"
+
+
+def test_loose_knob_matching_pins_substring(monkeypatch, tmp_path):
+    """Pin: loose knob matching works bidirectionally — 'images' matches
+    'input_images' and 'input_images' matches 'images'."""
+    from refactory_dsh import sandbox as sandbox_module
+    from refactory_dsh.nn import RunContext
+
+    monkeypatch.setattr(
+        sandbox_module, "describe_package",
+        lambda name, **kwargs: sandbox_module.SandboxResult(
+            ok=True, payload={"ids": [f"{name}/counter"]}),
+    )
+    monkeypatch.setattr(
+        "refactory_dsh.empty_input.describe",
+        lambda ident, proj, **kw: {
+            "knobs": ["input_images"], "values": {"input_images": "/data/imgs"},
+            "required": [], "writes": [],
+        },
+    )
+    brief = {"requires_input": ["images"]}
+    (tmp_path / "brief.json").write_text(json.dumps(brief))
+    ctx = RunContext(tmp_path, knobs={}, facts={"name": NAME}, task={})
+    ctx._declared = ("smoke.json",)
+    ctx._declared_facts = ("smoke_score", "smoke_ok")
+    create_ops._check_empty_required_inputs(f"{NAME}/counter", {}, ctx)
+
+    # Reverse: knob name is a substring of the required name
+    monkeypatch.setattr(
+        "refactory_dsh.empty_input.describe",
+        lambda ident, proj, **kw: {
+            "knobs": ["dir"], "values": {"dir": "/out"},
+            "required": [], "writes": [],
+        },
+    )
+    brief2 = {"requires_input": ["output_dir"]}
+    (tmp_path / "brief.json").write_text(json.dumps(brief2))
+    create_ops._check_empty_required_inputs(f"{NAME}/counter", {}, ctx)
+
+    # Empty value on a matched knob raises
+    monkeypatch.setattr(
+        "refactory_dsh.empty_input.describe",
+        lambda ident, proj, **kw: {
+            "knobs": ["input_images"], "values": {"input_images": ""},
+            "required": [], "writes": [],
+        },
+    )
+    brief3 = {"requires_input": ["images"]}
+    (tmp_path / "brief.json").write_text(json.dumps(brief3))
+    with pytest.raises(ValueError, match="required input knob"):
+        create_ops._check_empty_required_inputs(f"{NAME}/counter", {}, ctx)
+
+
+def test_reask_qa_cap_at_one():
+    """gate_qa returns Verdict('halt') after one reask_qa — reason reaches the caller."""
+    from refactory_dsh.nn import RunContext, Verdict
 
     workdir = Path(tempfile.mkdtemp())
     (workdir / "reviews").mkdir()
@@ -2587,13 +2704,14 @@ def test_reask_qa_cap_at_one():
     assert verdict == "reask_qa"
     assert ctx.facts["qa_reasks"] == "1"
 
-    # Second call: still no qa-runs.json → HaltStop
+    # Second call: still no qa-runs.json → Verdict("halt")
     ctx._declared = ("reviews/qa-synthesized.md",)
     ctx._declared_facts = ("qa", "qa_blocking", "qa_missing")
     create_ops.synthesize_qa(ctx)
     ctx._declared = ("reviews/qa-gate.txt", "reviews/finding-sources.json")
     ctx._declared_facts = ("qa_gate", "qa_reasks")
-    with pytest.raises(HaltStop) as exc_info:
-        create_ops.gate_qa(ctx)
-    assert "could not produce run evidence" in exc_info.value.reason
+    result = create_ops.gate_qa(ctx)
+    assert isinstance(result, Verdict)
+    assert result == "halt"
+    assert "could not produce run evidence" in result.reason
 
