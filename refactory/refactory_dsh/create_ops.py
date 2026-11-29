@@ -2697,7 +2697,7 @@ def _revision(
     """
     if not revision:
         return {}
-    from refactory_dsh import registry, sandbox
+    from refactory_dsh import input_guard, registry, sandbox
 
     project = project_for_nodes()
     try:
@@ -2734,11 +2734,23 @@ def _revision(
     before: float | None = None
     if not reason:
         source_workdir = ctx.workdir / "smoke-source"
-        revision_knobs = smoke_knobs if smoke_knobs is not None else samples
-        if source_overrides:
-            from refactory_dsh.items import write_source
-            for node_id, override in source_overrides.items():
-                write_source(source_workdir, node_id=node_id, **override)
+        # Fresh copies for the source run so both modes run on unchanged inputs.
+        source_inputs = input_guard._load_inputs(ctx.workdir)
+        if source_inputs:
+            source_copy_dest = source_workdir / "input-copies"
+            source_knob_ov, source_src_ov = input_guard.copy(
+                source_inputs, source_copy_dest, run_dir=source_workdir)
+            revision_knobs = {**(smoke_knobs or samples), **source_knob_ov}
+            if source_src_ov:
+                from refactory_dsh.items import write_source
+                for node_id, override in source_src_ov.items():
+                    write_source(source_workdir, node_id=node_id, **override)
+        else:
+            revision_knobs = smoke_knobs if smoke_knobs is not None else samples
+            if source_overrides:
+                from refactory_dsh.items import write_source
+                for node_id, override in source_overrides.items():
+                    write_source(source_workdir, node_id=node_id, **override)
         scored = sandbox.smoke(
             revision, source_workdir, project=project,
             knobs=revision_knobs or None,
@@ -3466,6 +3478,28 @@ def gate_qa(ctx: Any) -> str:
     verifier_text = "\n".join(verifier_filtered) if verifier_filtered else ""
     verifier_rebuttals: list[str] = []
 
+    # ── C18: check that QA runs did not modify the person's input ──
+    from refactory_dsh import input_guard
+    try:
+        input_guard.check(ctx.workdir)
+    except input_guard.InputChanged as exc:
+        if exc.repeated:
+            paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
+            path_str = ", ".join(str(p) for p in paths[:3])
+            raise ValueError(
+                f"your input {path_str} was modified on a previous attempt and is still "
+                "modified; restore it from your own copy and rerun"
+            ) from exc
+        detail = (
+            f"a QA run modified the person's input: {'; '.join(exc.changes[:3])}. "
+            "A created mode must never write into its input folders"
+        )
+        evidence.record(ctx, {"status": "code_failure", "detail": detail,
+                              "smoke": ctx.read_json("smoke.json", {}),
+                              "revision": ctx.read_json("revision.json", None)})
+        from refactory_dsh.fast_ops import _repair
+        return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
+
     # Case 1: QA blocking + verifier findings → combine
     if reason and verifier_text:
         reason += "\n[verifier] " + verifier_text + "\n\n" + VERIFIER_RESPONSE
@@ -3490,28 +3524,6 @@ def gate_qa(ctx: Any) -> str:
     # for a finding that breaks an ask, and the pull request lists the rest.
     verifier_rebuttals = _parse_verifier_rebuttals_full(ctx) if verifier_filtered else []
     record_verification_unresolved(ctx, verifier_filtered, verifier_rebuttals)
-
-    # ── C18: check that QA runs did not modify the person's input ──
-    from refactory_dsh import input_guard
-    try:
-        input_guard.check(ctx.workdir)
-    except input_guard.InputChanged as exc:
-        if exc.repeated:
-            paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
-            path_str = ", ".join(str(p) for p in paths[:3])
-            raise ValueError(
-                f"your input {path_str} was modified on a previous attempt and is still "
-                "modified; restore it from your own copy and rerun"
-            ) from exc
-        detail = (
-            f"a QA run modified the person's input: {'; '.join(exc.changes[:3])}. "
-            "A created mode must never write into its input folders"
-        )
-        evidence.record(ctx, {"status": "code_failure", "detail": detail,
-                              "smoke": ctx.read_json("smoke.json", {}),
-                              "revision": ctx.read_json("revision.json", None)})
-        from refactory_dsh.fast_ops import _repair
-        return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
 
     # Case 3: No core defect — proceed, with any non-core findings as follow-ups
     record_follow_ups(ctx, "qa", non_core)

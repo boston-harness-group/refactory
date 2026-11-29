@@ -789,6 +789,22 @@ def gate_qa(ctx: Any) -> str:
                 findings.extend(validate_repo_questions(repo_questions, changed_fns, "focused_qa"))
 
     findings.extend(correction_problems)
+    # ── C18: check that QA runs did not modify the person's input ──
+    from refactory_dsh import input_guard
+    try:
+        input_guard.check(ctx.workdir)
+    except input_guard.InputChanged as exc:
+        if exc.repeated:
+            paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
+            path_str = ", ".join(str(p) for p in paths[:3])
+            raise ValueError(
+                f"your input {path_str} was modified on a previous attempt and is still "
+                "modified; restore it from your own copy and rerun"
+            ) from exc
+        findings.append(
+            f"a QA run modified the person's input: {'; '.join(exc.changes[:3])}. "
+            "A created mode must never write into its input folders"
+        )
     advisory: list[str] = []
     rq_findings = [f for f in findings if f.startswith("[repo-questions]")]
     non_rq_findings = [f for f in findings if not f.startswith("[repo-questions]")]
