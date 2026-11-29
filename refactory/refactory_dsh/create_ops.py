@@ -3491,6 +3491,28 @@ def gate_qa(ctx: Any) -> str:
     verifier_rebuttals = _parse_verifier_rebuttals_full(ctx) if verifier_filtered else []
     record_verification_unresolved(ctx, verifier_filtered, verifier_rebuttals)
 
+    # ── C18: check that QA runs did not modify the person's input ──
+    from refactory_dsh import input_guard
+    try:
+        input_guard.check(ctx.workdir)
+    except input_guard.InputChanged as exc:
+        if exc.repeated:
+            paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
+            path_str = ", ".join(str(p) for p in paths[:3])
+            raise ValueError(
+                f"your input {path_str} was modified on a previous attempt and is still "
+                "modified; restore it from your own copy and rerun"
+            ) from exc
+        detail = (
+            f"a QA run modified the person's input: {'; '.join(exc.changes[:3])}. "
+            "A created mode must never write into its input folders"
+        )
+        evidence.record(ctx, {"status": "code_failure", "detail": detail,
+                              "smoke": ctx.read_json("smoke.json", {}),
+                              "revision": ctx.read_json("revision.json", None)})
+        from refactory_dsh.fast_ops import _repair
+        return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
+
     # Case 3: No core defect — proceed, with any non-core findings as follow-ups
     record_follow_ups(ctx, "qa", non_core)
     found = (f"no core defect; {len(non_core)} non-core finding(s) are follow-ups"

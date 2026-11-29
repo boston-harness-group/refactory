@@ -3776,6 +3776,69 @@ def test_qa_reasks_reset_per_round(tmp_path, monkeypatch):
     assert ctx.facts["qa_reasks"] == "1"
 
 
+def test_gate_qa_catches_input_change(tmp_path):
+    """C18: gate_qa blocks when a QA run modified the person's input files."""
+    from refactory_dsh import input_guard
+    from refactory_dsh.nn import RunContext
+
+    workdir = tmp_path / "qa-input-run"
+    workdir.mkdir()
+    (workdir / "reviews").mkdir()
+    (workdir / "reviews/qa.md").write_text("# QA\nAll checks passed\n")
+    (workdir / "reviews/health-check.md").write_text("# Health\nok\n")
+    (workdir / "reviews/code-review.md").write_text("# Code\nok\n")
+
+    # Set up declared input with baseline
+    data_dir = tmp_path / "qa-input-data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    inputs = [input_guard.DeclaredInput(kind="knob", name="input_path",
+                                        path=data_dir.resolve())]
+    input_guard.baseline(workdir, inputs)
+
+    # QA reviews pass (no blocking findings) — synthesize first
+    ctx = RunContext(workdir, knobs={}, facts={}, task={})
+    ctx._declared = ("reviews/qa-synthesized.md",)
+    ctx._declared_facts = ("qa", "qa_blocking", "qa_missing")
+    create_ops.synthesize_qa(ctx)
+
+    # Tamper with the input (simulating a QA run that wrote into it)
+    (data_dir / "file.txt").write_text("tampered by qa")
+
+    # QA runs pass the check (needs both fresh and literal kinds)
+    qa_runs = workdir / "reviews" / "qa-runs.json"
+    qa_runs.write_text(json.dumps([
+        {"kind": "fresh", "command": "refactory run test",
+         "input_copy": str(data_dir), "exit_code": 0, "output_excerpt": "ok"},
+        {"kind": "literal", "command": "python mode.py",
+         "input_copy": str(data_dir), "exit_code": 0, "output_excerpt": "ok"},
+    ]))
+
+    repaired = []
+
+    def fake_repair(ctx, reasons, *, kind="check"):
+        repaired.append(reasons)
+        return "repaired"
+
+    import refactory_dsh.create_ops as ops
+    import refactory_dsh.authoring_evidence as evidence
+    _orig_repair = ops.repair
+    _orig_record = evidence.record
+    ops.repair = fake_repair
+    evidence.record = lambda *a, **kw: {}
+    try:
+        ctx._declared = ("reviews/qa-gate.txt", "validation.txt",
+                         "reviews/finding-sources.json")
+        ctx._declared_facts = ("qa_gate", "validation")
+        result = create_ops.gate_qa(ctx)
+    finally:
+        ops.repair = _orig_repair
+        evidence.record = _orig_record
+
+    assert repaired, "gate_qa must send input change to repair"
+    assert "modified the person's input" in repaired[0][0]
+
+
 def test_loose_knob_matching_pins_substring(monkeypatch, tmp_path):
     """Pin: loose knob matching works bidirectionally — 'images' matches
     'input_images' and 'input_images' matches 'images'."""
