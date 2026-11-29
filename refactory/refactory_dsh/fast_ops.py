@@ -126,6 +126,19 @@ def _advisories(ctx: Any) -> list[str]:
 
 def _repair(ctx: Any, findings: list[str], *, kind: str = "check",
             early_stop: bool = False) -> str:
+    """`_repair_fast`, and a stop that ends the run names any input damage it found."""
+    from refactory_dsh import input_guard
+    try:
+        return _repair_fast(ctx, findings, kind=kind, early_stop=early_stop)
+    except BuildLoopStop as exc:
+        notice = input_guard.stop_notice(ctx.workdir)
+        if not notice:
+            raise
+        raise BuildLoopStop(f"{notice}{exc}") from exc
+
+
+def _repair_fast(ctx: Any, findings: list[str], *, kind: str = "check",
+                 early_stop: bool = False) -> str:
     from refactory_dsh import finish
 
     used = int(ctx.facts.get("repairs_used", 0))
@@ -280,12 +293,14 @@ def validate_package(ctx: Any) -> str:
     # validation is the staging base, not the shared checkout.
     staging_root = ctx.facts.get("package_root")
     staging_project = Path(staging_root).parent.parent.parent if staging_root else None
+    _is_new = not bool(str(ctx.facts.get("revision_of") or "").strip())
     try:
         problems = create_ops.check_package(
             str(ctx.facts["name"]), requires_data_node=bool(brief.get("data_node")),
             requires_task_refs=tuple(brief.get("task_refs", ())),
             requires_input=create_ops.declared_inputs(ctx.knob("requires_input", "")),
             project_override=staging_project,
+            is_new=_is_new,
         )
     except Exception as exc:
         problems = [f"{type(exc).__name__}: {exc}"]
@@ -787,6 +802,31 @@ def gate_qa(ctx: Any) -> str:
                 findings.extend(validate_repo_questions(repo_questions, changed_fns, "focused_qa"))
 
     findings.extend(correction_problems)
+    # ── C18: check that QA runs did not modify the person's input ──
+    from refactory_dsh import input_guard
+    # The input-change finding quotes the person's file paths, which are target text: it
+    # must never be word-scanned by `evidence.failure_kind` (a path such as
+    # ``credentials/keys.json`` would otherwise stop the run as unavailable).
+    input_changed_finding: str | None = None
+    try:
+        input_guard.check(ctx.workdir)
+    except input_guard.InputChanged as exc:
+        if exc.repeated:
+            paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
+            path_str = ", ".join(str(p) for p in paths[:3])
+            # A run-ending limit, never retried by either runtime: a retry would
+            # find nothing new (the damage is recorded) and let the gate pass.
+            raise BuildLoopStop(
+                f"{input_guard.stop_notice(ctx.workdir)}"
+                f"your input {path_str} was written again after the build went back for a "
+                f"fix ({'; '.join(exc.changes[:3])}), so the fix did not stop it (or "
+                "something else wrote there); restore it from your own copy and rerun"
+            ) from exc
+        input_changed_finding = (
+            f"a QA run modified the person's input: {'; '.join(exc.changes[:3])}. "
+            "A created mode must never write into its input folders"
+        )
+        findings.append(input_changed_finding)
     advisory: list[str] = []
     rq_findings = [f for f in findings if f.startswith("[repo-questions]")]
     non_rq_findings = [f for f in findings if not f.startswith("[repo-questions]")]
@@ -821,11 +861,13 @@ def gate_qa(ctx: Any) -> str:
                 and not f.startswith("[repo-questions]")
                 and not f.startswith("[verifier]")
                 and f != robustness_notes
+                and f != input_changed_finding
                 and f not in correction_problems
             ]
         else:
             refactory_findings = [f for f in non_rq_findings
                                   if f != robustness_notes and f not in correction_problems
+                                  and f != input_changed_finding
                                   and not f.startswith("[verifier]")]
         if refactory_findings:
             refactory_detail = "\n".join(refactory_findings)

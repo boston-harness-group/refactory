@@ -1,8 +1,174 @@
-# Outer-loop recovery
+# The outer loop
 
-To add an optimization method (a parent picker, a proposer, an outer loop), see
-[Adding an optimization method](methods.md): methods are packages that compose the
-core building blocks.
+The outer loop searches a mode's architecture and knobs for the configuration that
+scores highest on a Task's items. It proposes typed edits, validates them before
+anything runs, evaluates candidates, and keeps what improves.
+
+## Running a search
+
+```bash
+refactory optimize circle_packing/adaptive --profile small-search
+```
+
+The command takes a mode (`<package>/<name>`) and a [profile](optimization-profiles.md)
+holding the search settings. The short list of command-line flags is in [the CLI
+reference](cli.md#optimization); every other setting lives in a profile. A run writes
+its full resolved configuration to `config.json` and `resolved-profile.json` in the
+run directory.
+
+Key flags:
+
+| flag | what it sets |
+|---|---|
+| `--optimizer <name>` | how candidates are proposed: `random`, `autoresearch`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, or one a package contributes |
+| `--strategy <name>` | which outer loop drives the search: `default`, `best_of_n`, `reflective`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize`, or one a package contributes |
+| `--profile <name>` | a saved, immutable set of settings (see [optimization profiles](optimization-profiles.md)) |
+| `--resume` | continue from the journal in the run directory |
+
+## Selection modes
+
+When the run has a parts manifest with val items, the validation gate decides which
+candidates are kept. The `selection` setting (`loop/config.py:475`) controls how:
+
+- **`checkpoint`** (default for the default loop with a single-parent optimizer):
+  each round's change is applied unless its graph is broken. Only the applied
+  candidate is scored on val, once -- a checkpoint. The winner is the best checkpoint.
+  No parent is re-scored: every train rollout uses one fixed seed
+  (`loop/config.py:453`), so a child and its parent are compared on the same shuffle.
+  A round costs its children's train runs and one val run.
+
+- **`single`** (SkillOpt's line): a candidate is kept only if its val score strictly
+  beats the incumbent's (the gate's current candidate), and the incumbent is the only
+  parent.
+
+- **`pool`** (default for population optimizers and pickers): every judged candidate
+  may enter a pool of the `pool_size` best by val score (default 8,
+  `loop/config.py:478`). Parents come from the pool. The incumbent still changes only
+  on a strictly higher val score.
+
+- **`paired`**: re-scores the incumbent each round and accepts a candidate only when a
+  one-sided paired test (McNemar for binary, sign-flip permutation for graded,
+  `loop/paired.py:14`) on same-round per-item val scores beats the incumbent, with
+  Holm-Bonferroni correction across the round's candidates at `paired_alpha` (default
+  0.10, `loop/config.py:539`). Among passing candidates, the one with the best paired
+  margin is kept. Parents are the pool, as under `pool`.
+
+  **False-keep control.** `paired` controls the false-keep rate at `paired_alpha`
+  (the probability of accepting a candidate that is not truly better). With the
+  default 0.10, at most 10% of accepted candidates are expected to be false keeps
+  over many rounds. Lowering `paired_alpha` reduces false keeps but requires larger
+  effects to detect.
+
+  **Power for small gains.** The test has limited power to detect small improvements:
+  with few val items, a real but small gain may not reach significance. A mode with
+  17 val items (LiveMath) needs roughly a 3-item swing (18%) to reach p < 0.10 on
+  McNemar. For small expected gains, `checkpoint` or `pool` are more sensitive,
+  trading false-keep control for speed.
+
+Without val items, the run selects on train scores and says so.
+
+## Speed settings
+
+Three settings control how fast items are evaluated (`loop/config.py:356-363`,
+`loop/__init__.py:674`):
+
+- **`max_items_in_flight`** (profile setting, default: the mode's
+  `data_parallelism`): the run-wide ceiling on items evaluated at once. This is a
+  hard cap that the adaptive gate can only lower, never raise.
+
+- **Adaptive gate** (`adaptive_gate.py:60`): under the ceiling, an AIMD gate adjusts
+  concurrency. It increases additively while items complete normally and decreases
+  multiplicatively on throttling signals (429/529 errors from the model backend, or
+  sustained per-item latency rise). A latency floor (`ceiling // 4`, at least 1)
+  prevents a provider-wide slowdown from collapsing throughput. Each limit change is
+  journaled.
+
+- **Shared queue and longest-first scheduling**: all eligible candidates go into one
+  `evaluate_many` call instead of being split into waves. A slot freed by any
+  candidate's item is immediately available to any other, eliminating idle time at
+  wave boundaries. Within each candidate, items are sorted longest-first (by
+  historical duration from earlier evaluations in the run), so the slowest items
+  start first and the round finishes sooner. `max_concurrent_evaluations` (default 4,
+  `loop/config.py:360`) still caps the thread pool's `max_workers`.
+
+## Reading the report
+
+The run writes `report.json` and `report.md` at the end. Key sections:
+
+- **Scores as evidence.** Each candidate's train score is shown as accumulated
+  evidence: `mean ± SE (n=k)` (`loop/evidence.py:39`), where `mean` is the
+  per-item-averaged score, `SE` is the standard error across evaluations, and `n` is
+  the number of independent evaluations (initial + re-scores). With one evaluation
+  (`n=1`) only the mean is shown.
+
+- **"Within noise" labels.** When comparing a candidate with its parent, the
+  difference is labelled `"within noise"` when it falls within two SE of the
+  difference (`loop/evidence.py:199`), `"within noise (estimated)"` when the SE is
+  estimated from a single evaluation, or left unlabelled when it exceeds the noise
+  band. These labels are informational and do not change any selection decision.
+
+- **Selection section.** `report.json` `selection` says the selection mode, the pool
+  or checkpoint list, lines of descent, edit kinds, the share of children bred from
+  the incumbent, and the budget (train, val and test scorings, rollouts, tokens,
+  wall-clock).
+
+- **Final evaluation.** Under the validation gate with a test part, `strategy_report`
+  holds `final_selection`, `baseline_test`, `best_test`, `final_test` and the two
+  deltas. `test_eval` says `done`, `skipped` or `incomplete`.
+
+- **Holdout / overfit audit.** `holdout` in the report compares the winner's
+  train-vs-holdout gap. With val and test parts the gap the search added is
+  (winner val - winner test) - (seed val - seed test), compared with the fixed 0.15
+  threshold. The gap's standard error is reported beside it.
+
+## Reproducibility: the run record
+
+Every finished run's `report.json` carries a `run_record` section with the fields
+needed to rerun it or cite it:
+
+| field | what it records |
+|---|---|
+| `git.commit`, `git.dirty` | the checkout's HEAD and whether it had uncommitted changes |
+| `refactory_version` | the installed refactory (refactory-dsh) version |
+| `profile_schema_version` | the resolved profile's schema version |
+| `worker_backend` | the agent workers' backend (`dsh` or `claude_code`) |
+| `method_packages` | the versions of packages that contributed the strategy, optimizer or picker |
+| `python_version` | e.g. `3.11.9` |
+| `model`, `provider`, `effort` | the optimizer and agent nodes' model routing |
+| `node_routes`, `role_routes` | per-node and per-role routing overrides |
+| `optimizer`, `evaluator` | how candidates are proposed and scored |
+| `seed` | the run's random seed |
+| `strategy` | the outer loop strategy |
+| `dataset.mode` | the mode that was optimized |
+| `dataset.package` | the package that provides it |
+| `parts_manifest_hash` | per-part SHA-256 of the sorted item ids |
+| `start_time`, `end_time` | wall-clock timestamps (Unix epoch) |
+| `files` | the run directory files the record consolidates |
+
+The full resolved settings are in `resolved-profile.json` (the profile, its
+overrides, and the evaluation context including source identity and input
+fingerprints). `score-context.json` records what decides an item's score, so a
+seed-results cache is only reused when the context matches. `config.json` holds the
+complete `LoopConfig`. Together, these files are everything needed to reproduce the
+run.
+
+## Strategies and how to add one
+
+The built-in strategies are `default`, `best_of_n`, `reflective`,
+`reflective_sampler`, `tree_search`, `staged_curriculum`, `adaptive_meta`,
+`autoscientists` and `research_then_optimize`. Packages may contribute more: SkillOpt
+and GEPA each register their own strategy.
+
+A new optimization method (a strategy, a parent picker, or a proposer) is a package
+that composes the core building blocks. See [Adding an optimization
+method](methods.md) for the rule, the blocks, and worked examples.
+
+---
+
+# Reference
+
+The sections below are the internal reference for the outer loop's behaviour,
+recovery, selection, evaluators, proposal format and edit guarantees.
 
 ## WalkerEvaluator
 

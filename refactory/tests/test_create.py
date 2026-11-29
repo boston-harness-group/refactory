@@ -6,10 +6,13 @@ Phase 7 gate of ``docs/plans/pythonic-modes.md``.
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 from pathlib import Path
 
 import pytest
+
+from refactory_dsh.run import BuildLoopStop
 
 from refactory_dsh import create as create_module
 from refactory_dsh import registry
@@ -568,6 +571,12 @@ def _valid_package(name: str) -> dict[str, str]:
             "        return g\n"
             "    def score(self, run):\n"
             "        return float(run.facts['best'])\n"
+        ),
+        "README.md": (
+            "# Overview\nA counter mode for testing.\n"
+            "# Usage\nRun via the refactory CLI.\n"
+            "# Output\nProduces a best.json with the target value.\n"
+            "# Limitations\nTest-only; not for production.\n"
         ),
     }
 
@@ -2071,6 +2080,1201 @@ def test_clean_items_still_pass(tmp_path, monkeypatch):
     assert receipt["item_errors"] is None
 
 
+# ── C13: README required for every package ────────────────────────────────
+
+
+def test_readme_problems_missing_readme():
+    """A package without any README is refused."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        problems = create_ops.readme_problems(root)
+        assert len(problems) == 1
+        assert "no README" in problems[0]
+
+
+def test_readme_problems_missing_sections():
+    """A README that exists but lacks required sections is refused."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "README.md").write_text("# My Package\nSome text.\n")
+        problems = create_ops.readme_problems(root)
+        assert len(problems) == 1
+        assert "missing sections" in problems[0]
+
+
+def test_readme_problems_all_sections_present():
+    """A README covering all four required sections passes."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "README.md").write_text(
+            "# Overview\nWhat it does.\n"
+            "# Usage\nHow to run.\n"
+            "# Output\nWhat it produces.\n"
+            "# Limitations\nKnown limits.\n"
+        )
+        problems = create_ops.readme_problems(root)
+        assert problems == []
+
+
+def test_check_package_refuses_missing_readme(tmp_path, monkeypatch):
+    """check_package wires readme_problems into admission."""
+    _stage(tmp_path, NAME, _valid_package(NAME))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("REFACTORY_PROJECT")
+    pkg_root = registry.workspace_root(tmp_path) / NAME
+    for candidate in create_ops.README_NAMES:
+        (pkg_root / candidate).unlink(missing_ok=True)
+    problems = create_ops.check_package(NAME)
+    assert any("no README" in p for p in problems), problems
+
+
+def test_check_package_passes_with_readme(tmp_path, monkeypatch):
+    """check_package passes when a compliant README is present."""
+    files = _valid_package(NAME)
+    files["README.md"] = (
+        "# Overview\nWhat.\n# Usage\nRun.\n# Output\nResults.\n# Limitations\nNone.\n"
+    )
+    _stage(tmp_path, NAME, files)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("REFACTORY_PROJECT")
+    problems = create_ops.check_package(NAME)
+    readme_problems = [p for p in problems if "README" in p]
+    assert readme_problems == [], readme_problems
+
+
+# ── C17: agent nodes must have an output-token cap ────────────────────────
+
+
+def test_verify_sandboxed_refuses_uncapped_agent_node(tmp_path):
+    """An agent node with no output-token cap is a problem."""
+    files = {
+        "__init__.py": (
+            "from refactory_dsh.nn import Package\n"
+            "from .mode import Solver\n\n"
+            "PACKAGE = Package(name='uncapped_pkg', modes=(Solver,),"
+            " ops=('refactory_packages.uncapped_pkg.ops',))\n"
+        ),
+        "ops.py": (
+            "def finish(ctx):\n"
+            "    ctx.write_json('result.json', {'done': True})\n"
+            "    return {'done': True}\n"
+        ),
+        "mode.py": (
+            "from refactory_dsh import nn\n"
+            "OPS = 'refactory_packages.uncapped_pkg.ops'\n\n"
+            "class Solver(nn.Mode):\n"
+            "    name = 'solver'\n"
+            "    @classmethod\n"
+            "    def declare(cls):\n"
+            "        return {}\n"
+            "    def build(self):\n"
+            "        g = nn.Graph()\n"
+            "        g.add(nn.Node('solve', 'agent',"
+            " prompt_template='solve it',"
+            " writes=('answer.md',)))\n"
+            "        g.add(nn.Node('finish', 'op', call=OPS + ':finish',"
+            " writes=('result.json',), produces=('done',)))\n"
+            "        g.connect('solve', 'finish')\n"
+            "        return g\n"
+            "    def score(self, run):\n"
+            "        return 1.0\n"
+        ),
+    }
+    root = registry.workspace_root(tmp_path) / "uncapped_pkg"
+    root.mkdir(parents=True, exist_ok=True)
+    for filename, body in files.items():
+        (root / filename).write_text(body)
+    registry.install_workspace(tmp_path)
+    result = sandbox.verify_sandboxed("uncapped_pkg", project=tmp_path)
+    problems = result.payload.get("problems", [])
+    assert any("output-token cap" in p for p in problems), problems
+
+
+def test_verify_sandboxed_passes_capped_agent_node(tmp_path):
+    """An agent node with a route cap or a field_binding passes."""
+    files = {
+        "__init__.py": (
+            "from refactory_dsh.nn import Package\n"
+            "from .mode import Solver\n\n"
+            "PACKAGE = Package(name='capped_pkg', modes=(Solver,),"
+            " ops=('refactory_packages.capped_pkg.ops',))\n"
+        ),
+        "ops.py": (
+            "def finish(ctx):\n"
+            "    ctx.write_json('result.json', {'done': True})\n"
+            "    return {'done': True}\n"
+        ),
+        "mode.py": (
+            "from refactory_dsh import nn\n"
+            "OPS = 'refactory_packages.capped_pkg.ops'\n\n"
+            "class Solver(nn.Mode):\n"
+            "    name = 'solver'\n"
+            "    @classmethod\n"
+            "    def declare(cls):\n"
+            "        return {'max_completion_tokens': nn.Knob(16384, 'int',"
+            " frozen=True)}\n"
+            "    def build(self):\n"
+            "        g = nn.Graph()\n"
+            "        g.add(nn.Node('solve', 'agent',"
+            " prompt_template='solve it',"
+            " writes=('answer.md',),"
+            " field_bindings=(('route.max_completion_tokens',"
+            " 'max_completion_tokens'),)))\n"
+            "        g.add(nn.Node('finish', 'op', call=OPS + ':finish',"
+            " writes=('result.json',), produces=('done',)))\n"
+            "        g.connect('solve', 'finish')\n"
+            "        return g\n"
+            "    def score(self, run):\n"
+            "        return 1.0\n"
+        ),
+    }
+    root = registry.workspace_root(tmp_path) / "capped_pkg"
+    root.mkdir(parents=True, exist_ok=True)
+    for filename, body in files.items():
+        (root / filename).write_text(body)
+    registry.install_workspace(tmp_path)
+    result = sandbox.verify_sandboxed("capped_pkg", project=tmp_path)
+    problems = result.payload.get("problems", [])
+    cap_problems = [p for p in problems if "output-token cap" in p]
+    assert cap_problems == [], cap_problems
+
+
+def test_verify_sandboxed_refuses_cap_zero(tmp_path):
+    """A cap bound to a knob with value 0 is rejected on new creates."""
+    files = {
+        "__init__.py": (
+            "from refactory_dsh.nn import Package\n"
+            "from .mode import Solver\n\n"
+            "PACKAGE = Package(name='capzero_pkg', modes=(Solver,),"
+            " ops=('refactory_packages.capzero_pkg.ops',))\n"
+        ),
+        "ops.py": (
+            "def finish(ctx):\n"
+            "    ctx.write_json('result.json', {'done': True})\n"
+            "    return {'done': True}\n"
+        ),
+        "mode.py": (
+            "from refactory_dsh import nn\n"
+            "OPS = 'refactory_packages.capzero_pkg.ops'\n\n"
+            "class Solver(nn.Mode):\n"
+            "    name = 'solver'\n"
+            "    @classmethod\n"
+            "    def declare(cls):\n"
+            "        return {'max_tokens': nn.Knob(0, 'int', frozen=True)}\n"
+            "    def build(self):\n"
+            "        g = nn.Graph()\n"
+            "        g.add(nn.Node('solve', 'agent',"
+            " prompt_template='solve it',"
+            " writes=('answer.md',),"
+            " field_bindings=(('route.max_completion_tokens', 'max_tokens'),),"
+            " knobs=('max_tokens',)))\n"
+            "        g.add(nn.Node('finish', 'op', call=OPS + ':finish',"
+            " writes=('result.json',), produces=('done',)))\n"
+            "        g.connect('solve', 'finish')\n"
+            "        return g\n"
+            "    def score(self, run):\n"
+            "        return 1.0\n"
+        ),
+    }
+    root = registry.workspace_root(tmp_path) / "capzero_pkg"
+    root.mkdir(parents=True, exist_ok=True)
+    for filename, body in files.items():
+        (root / filename).write_text(body)
+    registry.install_workspace(tmp_path)
+    result = sandbox.verify_sandboxed("capzero_pkg", project=tmp_path)
+    problems = result.payload.get("problems", [])
+    assert any("cap of 0" in p for p in problems), problems
+
+
+def test_verify_sandboxed_refuses_unfrozen_cap(tmp_path):
+    """A cap bound to an unfrozen knob is rejected on new creates."""
+    files = {
+        "__init__.py": (
+            "from refactory_dsh.nn import Package\n"
+            "from .mode import Solver\n\n"
+            "PACKAGE = Package(name='unfrozen_pkg', modes=(Solver,),"
+            " ops=('refactory_packages.unfrozen_pkg.ops',))\n"
+        ),
+        "ops.py": (
+            "def finish(ctx):\n"
+            "    ctx.write_json('result.json', {'done': True})\n"
+            "    return {'done': True}\n"
+        ),
+        "mode.py": (
+            "from refactory_dsh import nn\n"
+            "OPS = 'refactory_packages.unfrozen_pkg.ops'\n\n"
+            "class Solver(nn.Mode):\n"
+            "    name = 'solver'\n"
+            "    @classmethod\n"
+            "    def declare(cls):\n"
+            "        return {'max_tokens': nn.Knob(16384, 'int')}\n"
+            "    def build(self):\n"
+            "        g = nn.Graph()\n"
+            "        g.add(nn.Node('solve', 'agent',"
+            " prompt_template='solve it',"
+            " writes=('answer.md',),"
+            " field_bindings=(('route.max_completion_tokens', 'max_tokens'),),"
+            " knobs=('max_tokens',)))\n"
+            "        g.add(nn.Node('finish', 'op', call=OPS + ':finish',"
+            " writes=('result.json',), produces=('done',)))\n"
+            "        g.connect('solve', 'finish')\n"
+            "        return g\n"
+            "    def score(self, run):\n"
+            "        return 1.0\n"
+        ),
+    }
+    root = registry.workspace_root(tmp_path) / "unfrozen_pkg"
+    root.mkdir(parents=True, exist_ok=True)
+    for filename, body in files.items():
+        (root / filename).write_text(body)
+    registry.install_workspace(tmp_path)
+    result = sandbox.verify_sandboxed("unfrozen_pkg", project=tmp_path)
+    problems = result.payload.get("problems", [])
+    assert any("unfrozen" in p for p in problems), problems
+
+
+# ── input_guard unit tests ────────────────────────────────────────────────
+
+from refactory_dsh import input_guard
+
+
+def test_hash_path_detects_added_file():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "a.txt").write_text("hello")
+        before = input_guard._hash_path(root)
+        (root / "b.txt").write_text("world")
+        after = input_guard._hash_path(root)
+        changes = input_guard._changes(before, after)
+        assert any("added" in c for c in changes)
+
+
+def test_hash_path_detects_modified_file():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "a.txt").write_text("hello")
+        before = input_guard._hash_path(root)
+        (root / "a.txt").write_text("changed")
+        after = input_guard._hash_path(root)
+        changes = input_guard._changes(before, after)
+        assert any("modified" in c for c in changes)
+
+
+def test_hash_path_follows_symlinks():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        real = root / "real"
+        real.mkdir()
+        (real / "data.txt").write_text("hello")
+        link = root / "linked"
+        link.symlink_to(real)
+        hashes = input_guard._hash_path(link)
+        assert len(hashes) == 1
+        assert any("data.txt" in k for k in hashes)
+
+
+def test_hash_path_follows_nested_symlinked_subdir():
+    """followlinks=True catches files in a symlinked subdirectory."""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d) / "input"
+        root.mkdir()
+        (root / "top.txt").write_text("top")
+        real_sub = Path(d) / "real_sub"
+        real_sub.mkdir()
+        (real_sub / "nested.txt").write_text("nested")
+        (root / "linked_sub").symlink_to(real_sub)
+        hashes = input_guard._hash_path(root)
+        assert any("nested.txt" in k for k in hashes), f"nested symlinked file missing: {list(hashes)}"
+        assert len(hashes) == 2
+
+
+def test_hash_path_detects_removed_file():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "a.txt").write_text("hello")
+        (root / "b.txt").write_text("world")
+        before = input_guard._hash_path(root)
+        (root / "b.txt").unlink()
+        after = input_guard._hash_path(root)
+        changes = input_guard._changes(before, after)
+        assert any("removed" in c for c in changes)
+
+
+def test_resolve_uses_values_not_name(tmp_path):
+    data_dir = tmp_path / "real-data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("hello")
+    described = {"values": {"input_path": str(data_dir)}}
+    result = input_guard.resolve(
+        "test_id", tmp_path, described, declared=("input_path",),
+    )
+    assert len(result) == 1
+    assert result[0].path == data_dir.resolve()
+    assert result[0].kind == "knob"
+
+
+def test_resolve_prefers_sample_over_value(tmp_path):
+    sample_dir = tmp_path / "sample-data"
+    sample_dir.mkdir()
+    value_dir = tmp_path / "value-data"
+    value_dir.mkdir()
+    described = {"values": {"input_path": str(value_dir)}}
+    result = input_guard.resolve(
+        "test_id", tmp_path, described,
+        samples={"input_path": str(sample_dir)}, declared=("input_path",),
+    )
+    assert len(result) == 1
+    assert result[0].path == sample_dir.resolve()
+
+
+def test_resolve_includes_data_node_sources(tmp_path):
+    source = tmp_path / "source.jsonl"
+    source.write_text('{"a": 1}\n')
+    described = {
+        "values": {},
+        "data_nodes": [{"node": "data", "source_path": str(source), "source_format": "jsonl"}],
+    }
+    result = input_guard.resolve("test_id", tmp_path, described)
+    assert len(result) == 1
+    assert result[0].kind == "source"
+    assert result[0].name == "data"
+
+
+def test_copy_creates_copies(tmp_path):
+    data_dir = tmp_path / "real-data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("hello")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [input_guard.DeclaredInput(kind="knob", name="input_path", path=data_dir.resolve())]
+    knob_ov, source_ov = input_guard.copy(inputs, run_dir / "input-copies", run_dir=run_dir)
+    assert "input_path" in knob_ov
+    assert (Path(knob_ov["input_path"]) / "file.txt").read_text() == "hello"
+
+
+def test_copy_does_not_modify_originals(tmp_path):
+    data_dir = tmp_path / "real-data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("hello")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    before = input_guard._hash_path(data_dir)
+    inputs = [input_guard.DeclaredInput(kind="knob", name="input_path", path=data_dir.resolve())]
+    knob_ov, _ = input_guard.copy(inputs, run_dir / "input-copies", run_dir=run_dir)
+    (Path(knob_ov["input_path"]) / "file.txt").write_text("modified")
+    after = input_guard._hash_path(data_dir)
+    assert before == after
+
+
+def test_copy_skips_run_dir(tmp_path):
+    """An input of '.' with the run dir inside the project must not recurse."""
+    project = tmp_path / "copyskip-proj"
+    project.mkdir()
+    (project / "data.txt").write_text("hello")
+    run_dir = project / "run"
+    run_dir.mkdir()
+    (run_dir / "noise.txt").write_text("should be excluded")
+    inputs = [input_guard.DeclaredInput(kind="knob", name="src", path=project.resolve())]
+    knob_ov, _ = input_guard.copy(inputs, run_dir / "input-copies", run_dir=run_dir)
+    copied = Path(knob_ov["src"])
+    assert (copied / "data.txt").read_text() == "hello"
+    assert not (copied / "run").exists()
+
+
+def test_check_raises_on_change(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [input_guard.DeclaredInput(kind="knob", name="x", path=data_dir.resolve())]
+    input_guard.baseline(run_dir, inputs)
+    (data_dir / "file.txt").write_text("tampered")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+
+
+def _rewrite_later(path, text):
+    """Write ``text`` with a write time clearly after the last one (a retry is minutes
+    later; in a test two writes can share one clock tick)."""
+    before = path.stat().st_mtime_ns if path.exists() else 0
+    path.write_text(text)
+    os.utime(path, ns=(before + 10**9, before + 10**9))
+
+
+def test_baseline_per_run_same_content_rewrite(tmp_path):
+    """Baseline stored once per run; a later attempt rewriting the SAME bytes is still
+    caught (records carry the write time)."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [input_guard.DeclaredInput(kind="knob", name="x", path=data_dir.resolve())]
+    hashes_1 = input_guard.baseline(run_dir, inputs)
+    assert input_guard.baseline(run_dir, inputs) == hashes_1, "baseline is stored once"
+    _rewrite_later(data_dir / "file.txt", "tampered")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+    _rewrite_later(data_dir / "file.txt", "tampered")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+
+
+def test_check_reads_inputs_from_baseline(tmp_path):
+    """check(run_dir) with no inputs reads them from the baseline file."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [input_guard.DeclaredInput(kind="knob", name="x", path=data_dir.resolve())]
+    input_guard.baseline(run_dir, inputs)
+    (data_dir / "file.txt").write_text("tampered")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir)
+
+
+def test_hash_path_skips_run_dir_inside_project(tmp_path):
+    """Input '.' with the run folder inside the project — _hash_path must skip it."""
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "data.txt").write_text("hello")
+    run_dir = project / ".factory" / "create" / "run"
+    run_dir.mkdir(parents=True)
+    (run_dir / "noise.txt").write_text("should be excluded")
+    hashes = input_guard._hash_path(project, run_dir=run_dir)
+    assert any("data.txt" in k for k in hashes)
+    assert not any("noise.txt" in k for k in hashes)
+    assert not any(".factory" in k for k in hashes)
+
+
+def test_copy_carries_source_format(tmp_path):
+    """copy() returns source_format in source_overrides for data-node inputs."""
+    source = tmp_path / "items.jsonl"
+    source.write_text('{"a": 1}\n')
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [input_guard.DeclaredInput(
+        kind="source", name="data", path=source.resolve(), source_format="jsonl",
+    )]
+    _, source_ov = input_guard.copy(inputs, run_dir / "input-copies", run_dir=run_dir)
+    assert "data" in source_ov
+    assert source_ov["data"]["source_format"] == "jsonl"
+    assert Path(source_ov["data"]["source_path"]).exists()
+
+
+def test_empty_input_baseline_no_false_change(tmp_path):
+    """An empty input folder must not give a false 'removed: hashes' change."""
+    data_dir = tmp_path / "empty-data"
+    data_dir.mkdir()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [input_guard.DeclaredInput(kind="knob", name="x", path=data_dir.resolve())]
+    input_guard.baseline(run_dir, inputs)
+    input_guard.check(run_dir, inputs)
+
+
+def test_repeated_input_changed_sets_flag(tmp_path):
+    """If the same changes repeat, InputChanged.repeated is set."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [input_guard.DeclaredInput(kind="knob", name="x", path=data_dir.resolve())]
+    input_guard.baseline(run_dir, inputs)
+    _rewrite_later(data_dir / "file.txt", "tampered")
+    try:
+        input_guard.check(run_dir, inputs)
+        assert False, "should have raised"
+    except input_guard.InputChanged as exc:
+        assert not exc.repeated, "first detection should not be repeated"
+    _rewrite_later(data_dir / "file.txt", "tampered")
+    try:
+        input_guard.check(run_dir, inputs)
+        assert False, "should have raised"
+    except input_guard.InputChanged as exc:
+        assert exc.repeated, "the same write again after a fix should be repeated"
+
+
+def test_fixed_mode_passes_after_damage_and_ending_lists_it(tmp_path, capsys):
+    """After one detection the run keeps going: a check with no new write passes (the
+    repair fixed the mode), and the damage stays listed for the run's ending."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [input_guard.DeclaredInput(kind="knob", name="x", path=data_dir.resolve())]
+    input_guard.baseline(run_dir, inputs)
+    _rewrite_later(data_dir / "file.txt", "tampered")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+    assert "wrote into your input" in capsys.readouterr().err, "the person is told at once"
+    input_guard.check(run_dir, inputs)  # the fixed mode wrote nothing: clean
+    assert input_guard.damage(run_dir) == [f"modified: {data_dir.resolve() / 'file.txt'}"]
+    notice = input_guard.damage_notice(run_dir)
+    assert "file.txt" in notice and "Restore these files" in notice
+    # The same file written again after the fix is a repeat, clean check or not.
+    _rewrite_later(data_dir / "file.txt", "tampered")
+    with pytest.raises(input_guard.InputChanged) as exc:
+        input_guard.check(run_dir, inputs)
+    assert exc.value.repeated
+
+
+def test_baseline_without_write_times_compares_content_only(tmp_path):
+    """A baseline from before write times were recorded holds digests alone: a file
+    that only got a new write time is not a change."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    inputs = [input_guard.DeclaredInput(kind="knob", name="x", path=data_dir.resolve())]
+    input_guard.baseline(run_dir, inputs)
+    bf = run_dir / input_guard.BASELINE_FILE
+    record = json.loads(bf.read_text())
+    record["hashes"] = {k: v.split("@")[0] for k, v in record["hashes"].items()}
+    bf.write_text(json.dumps(record))
+    _rewrite_later(data_dir / "file.txt", "original")
+    input_guard.check(run_dir, inputs)
+    _rewrite_later(data_dir / "file.txt", "changed")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir, inputs)
+
+
+# ── README check improvements ─────────────────────────────────────────
+
+
+def _readme_root(tmp_path, text):
+    root = tmp_path / "readme-pkg"
+    root.mkdir(exist_ok=True)
+    (root / "README.md").write_text(text)
+    return root
+
+
+def test_readme_scope_counts_as_limits(tmp_path):
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Scope\nSome scope info.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
+
+
+def test_readme_constraints_counts_as_limits(tmp_path):
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Constraints\nSome constraint info.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
+
+
+def test_readme_writes_counts_as_outputs(tmp_path):
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "## Writes\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
+
+
+def test_readme_title_without_body_does_not_count(tmp_path):
+    root = _readme_root(tmp_path, (
+        "# My Package\n\n"
+        "## Usage\nRun it.\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    problems = create_ops.readme_problems(root)
+    assert any("what it does" in p for p in problems)
+
+
+def test_readme_title_with_body_counts_as_what_it_does(tmp_path):
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis package does something useful.\n\n"
+        "## Usage\nRun it.\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
+
+
+def test_readme_tilde_fences_stripped(tmp_path):
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "~~~python\n# Outputs\n# This heading is inside a fence\n~~~\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
+
+
+def test_readme_missing_file(tmp_path):
+    root = tmp_path / "readme-missing-pkg"
+    root.mkdir(exist_ok=True)
+    problems = create_ops.readme_problems(root)
+    assert any("no README.md" in p for p in problems)
+
+
+def test_readme_backtick_fences_stripped(tmp_path):
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "```bash\n# Outputs\n# This heading is inside a fence\n```\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
+
+
+def test_readme_fence_only_heading_not_counted(tmp_path):
+    """A section heading that appears ONLY inside a fence must not count."""
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "```\n## Outputs\nFake heading inside fence.\n```\n\n"
+        "## Limits\nNone.\n"
+    ))
+    problems = create_ops.readme_problems(root)
+    assert any("its outputs" in p for p in problems)
+
+
+def test_readme_keyword_only_section_fails(tmp_path):
+    """A heading with no body text under it does not satisfy a section."""
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    problems = create_ops.readme_problems(root)
+    assert any("how to run it" in p for p in problems)
+
+
+def test_readme_whole_word_match_rejects_profile(tmp_path):
+    """'Profile' must not match the 'file' pattern for outputs."""
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "## Profile\nSome info.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    problems = create_ops.readme_problems(root)
+    assert any("its outputs" in p for p in problems)
+
+
+def test_readme_whole_word_match_rejects_truncation(tmp_path):
+    """'Truncation' must not match the 'run' pattern for how to run."""
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Truncation\nSome info.\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    problems = create_ops.readme_problems(root)
+    assert any("how to run it" in p for p in problems)
+
+
+def test_readme_running_counts_as_how_to_run(tmp_path):
+    """'Running' heading satisfies the how-to-run requirement."""
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Running\nDo this.\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
+
+
+def test_readme_quickstart_counts_as_how_to_run(tmp_path):
+    """'Quickstart' heading satisfies the how-to-run requirement."""
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Quickstart\nDo this.\n\n"
+        "## Outputs\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
+
+
+def test_readme_input_files_not_counted_as_outputs(tmp_path):
+    """'Input files' must NOT match the outputs pattern."""
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "## Input files\nSome info.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    problems = create_ops.readme_problems(root)
+    assert any("its outputs" in p for p in problems)
+
+
+def test_readme_files_written_counts_as_outputs(tmp_path):
+    """'Files written' heading satisfies the outputs requirement via 'written'."""
+    root = _readme_root(tmp_path, (
+        "# My Package\nThis does stuff.\n\n"
+        "## Usage\nRun it.\n\n"
+        "## Files written\nStuff.\n\n"
+        "## Limits\nNone.\n"
+    ))
+    assert create_ops.readme_problems(root) == []
+
+
+# ── C18 smoke-level tests (through run_node) ─────────────────────────────
+#
+# Each test stubs sandbox.smoke to write through what it was given, then
+# verifies the REAL input is unchanged.
+
+
+def _c18_smoke_run(tmp_path, monkeypatch, *, project, input_name, input_value,
+                   declared=None, described=None, sample=None,
+                   data_nodes=None, smoke_stub=None):
+    """Set up a create run with C18 input protection and invoke smoke via run_node.
+
+    Returns (workdir, project, smoke_calls) where smoke_calls captures what
+    sandbox.smoke was called with.
+    """
+    from refactory_dsh import lowering, empty_input as _ei
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files
+
+    files = good_files(NAME)
+    package = _stage(project, files)
+    workdir = tmp_path / "run"
+    (workdir / ".refactory").mkdir(parents=True)
+    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
+    (workdir / "facts.json").write_text(json.dumps(facts))
+
+    samples = {input_name: str(input_value)} if sample is None else sample
+    brief = {"requires_input": list(declared or (input_name,))}
+    (workdir / "brief.json").write_text(json.dumps(brief))
+
+    ei_described = described or {"values": {input_name: str(input_value)}}
+    if data_nodes:
+        ei_described["data_nodes"] = data_nodes
+
+    smoke_calls: list[dict] = []
+    real_stub = smoke_stub
+
+    def stub(identifier, workdir_, *, knobs=None, **kwargs):
+        smoke_calls.append({"knobs": dict(knobs or {}), "workdir": str(workdir_)})
+        if real_stub:
+            real_stub(identifier, workdir_, knobs=knobs, **kwargs)
+        return SandboxResult(ok=True, payload={"score": 1.0, "iterations": 1})
+
+    monkeypatch.setattr(sandbox, "smoke", stub)
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": [f"{name}/mode"], "describe": {}}))
+    monkeypatch.setattr(_ei, "describe", lambda *a, **kw: ei_described)
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+    sample_pairs = [f"{k}={v}" for k, v in (samples or {}).items()]
+    monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({
+        "smoke_items": 1,
+        **({"sample_knobs": json.dumps(sample_pairs)} if sample_pairs else {}),
+    }))
+    monkeypatch.chdir(workdir)
+    run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+    return workdir, project, smoke_calls
+
+
+def test_c18_smoke_input_outside_project(tmp_path, monkeypatch):
+    """(a) An input path outside the project is copied; the original stays unchanged."""
+    external = tmp_path / "external-data"
+    external.mkdir()
+    (external / "data.csv").write_text("a,b,c")
+    project = tmp_path / "c18a-proj"
+    project.mkdir()
+    _c18_smoke_run(tmp_path, monkeypatch, project=project,
+                   input_name="input_path", input_value=external)
+    assert (external / "data.csv").read_text() == "a,b,c"
+
+
+def test_c18_smoke_symlinked_input(tmp_path, monkeypatch):
+    """(b) A symlinked input is followed and copied; the target stays unchanged."""
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    (real_dir / "data.txt").write_text("real content")
+    link = tmp_path / "linked"
+    link.symlink_to(real_dir)
+    project = tmp_path / "c18b-proj"
+    project.mkdir()
+    _c18_smoke_run(tmp_path, monkeypatch, project=project,
+                   input_name="input_path", input_value=link)
+    assert (real_dir / "data.txt").read_text() == "real content"
+
+
+def test_c18_smoke_folder_named_smoke(tmp_path, monkeypatch):
+    """(c) An input folder named 'smoke' is handled correctly."""
+    project = tmp_path / "c18c-proj"
+    project.mkdir()
+    smoke_dir = project / "smoke"
+    smoke_dir.mkdir()
+    (smoke_dir / "config.json").write_text('{"key": "value"}')
+    _c18_smoke_run(tmp_path, monkeypatch, project=project,
+                   input_name="input_path", input_value=smoke_dir)
+    assert (smoke_dir / "config.json").read_text() == '{"key": "value"}'
+
+
+def test_c18_smoke_reloop(tmp_path, monkeypatch):
+    """(d) A second smoke (reloop) with the same content still passes."""
+    from refactory_dsh import lowering, empty_input as _ei
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files
+
+    project = tmp_path / "c18d-proj"
+    project.mkdir()
+    data_dir = project / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("stable")
+    files = good_files(NAME)
+    package = _stage(project, files)
+    described = {"values": {"input_path": str(data_dir)}}
+
+    def stub(identifier, workdir_, **kwargs):
+        return SandboxResult(ok=True, payload={"score": 1.0, "iterations": 1})
+
+    monkeypatch.setattr(sandbox, "smoke", stub)
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": [f"{name}/mode"], "describe": {}}))
+    monkeypatch.setattr(_ei, "describe", lambda *a, **kw: described)
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+
+    for i in range(2):
+        workdir = tmp_path / f"run-{i}"
+        (workdir / ".refactory").mkdir(parents=True)
+        lowering.write_declarations(CreateMode().state_dict(), workdir)
+        (workdir / "facts.json").write_text(json.dumps(
+            {"name": NAME, "revision_of": "", "package_path": str(package)}))
+        (workdir / "brief.json").write_text(json.dumps({"requires_input": ["input_path"]}))
+        monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({
+            "smoke_items": 1,
+            "sample_knobs": json.dumps([f"input_path={data_dir}"]),
+        }))
+        monkeypatch.chdir(workdir)
+        run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+    assert (data_dir / "file.txt").read_text() == "stable"
+
+
+def test_c18_smoke_default_only_input_knob(tmp_path, monkeypatch):
+    """(e) An input knob with only a default value (from describe) is resolved and copied."""
+    project = tmp_path / "c18e-proj"
+    project.mkdir()
+    data_dir = project / "inputs"
+    data_dir.mkdir()
+    (data_dir / "data.txt").write_text("default data")
+    described = {"values": {"input_path": "inputs"}}
+    _c18_smoke_run(tmp_path, monkeypatch, project=project,
+                   input_name="input_path", input_value=data_dir,
+                   sample={}, described=described)
+    assert (data_dir / "data.txt").read_text() == "default data"
+
+
+def test_c18_smoke_brief_json_only_input(tmp_path, monkeypatch):
+    """(f) An input declared only in brief.json is copied."""
+    project = tmp_path / "c18f-proj"
+    project.mkdir()
+    corpus = project / "corpus"
+    corpus.mkdir()
+    (corpus / "text.txt").write_text("corpus data")
+    described = {"values": {"corpus_path": "corpus"}}
+    _c18_smoke_run(tmp_path, monkeypatch, project=project,
+                   input_name="corpus_path", input_value=corpus,
+                   sample={}, described=described, declared=("corpus_path",))
+    assert (corpus / "text.txt").read_text() == "corpus data"
+
+
+def test_c18_smoke_detects_original_modification(tmp_path, monkeypatch):
+    """(g) A mode that writes the original path directly is caught against the stored baseline."""
+    project = tmp_path / "c18g-proj"
+    project.mkdir()
+    data_dir = project / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+
+    call_count = [0]
+
+    def bad_stub(identifier, workdir_, *, knobs=None, **kwargs):
+        call_count[0] += 1
+        (data_dir / "file.txt").write_text(f"tampered-{call_count[0]}")
+
+    with pytest.raises(input_guard.InputChanged):
+        _c18_smoke_run(tmp_path, monkeypatch, project=project,
+                       input_name="input_path", input_value=data_dir,
+                       smoke_stub=bad_stub)
+
+
+def test_c18_smoke_data_node_source(tmp_path, monkeypatch):
+    """(h) A data-node source is included in the baseline and copied."""
+    project = tmp_path / "c18h-proj"
+    project.mkdir()
+    source = project / "items.jsonl"
+    source.write_text('{"id": 1}\n')
+    data_nodes = [{"node": "data", "source_path": str(source), "source_format": "jsonl"}]
+    described = {"values": {}, "data_nodes": data_nodes}
+    _c18_smoke_run(tmp_path, monkeypatch, project=project,
+                   input_name="dummy", input_value=source,
+                   sample={}, described=described, declared=())
+    assert source.read_text() == '{"id": 1}\n'
+
+
+def test_c18_smoke_input_dot_with_run_dir(tmp_path, monkeypatch):
+    """(i) Input '.' with the run folder inside the project must not recurse.
+
+    The run folder is placed at <project>/.factory/create/<run>, matching real runs.
+    """
+    from refactory_dsh import lowering, empty_input as _ei
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files
+
+    project = tmp_path / "c18i-proj"
+    project.mkdir()
+    (project / "data.txt").write_text("hello")
+    files = good_files(NAME)
+    package = _stage(project, files)
+    workdir = project / ".factory" / "create" / "run"
+    (workdir / ".refactory").mkdir(parents=True)
+    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
+    (workdir / "facts.json").write_text(json.dumps(facts))
+    (workdir / "brief.json").write_text(json.dumps({"requires_input": ["src"]}))
+    described = {"values": {"src": "."}}
+
+    def stub(identifier, workdir_, *, knobs=None, **kwargs):
+        return SandboxResult(ok=True, payload={"score": 1.0, "iterations": 1})
+
+    monkeypatch.setattr(sandbox, "smoke", stub)
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": [f"{name}/mode"], "describe": {}}))
+    monkeypatch.setattr(_ei, "describe", lambda *a, **kw: described)
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+    monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({
+        "smoke_items": 1,
+        "sample_knobs": json.dumps([f"src={project}"]),
+    }))
+    monkeypatch.chdir(workdir)
+    run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+    assert (project / "data.txt").read_text() == "hello"
+
+
+def test_c18_smoke_receives_copy_paths(tmp_path, monkeypatch):
+    """'No copy' mutant: sandbox.smoke must receive COPY paths, not originals."""
+    project = tmp_path / "c18copy-proj"
+    project.mkdir()
+    data_dir = project / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("hello")
+    _, _, smoke_calls = _c18_smoke_run(
+        tmp_path, monkeypatch, project=project,
+        input_name="input_path", input_value=data_dir,
+    )
+    assert smoke_calls, "smoke was never called"
+    knob_value = smoke_calls[0]["knobs"].get("input_path", "")
+    assert "input-copies" in knob_value, f"smoke received original, not copy: {knob_value}"
+    assert str(data_dir) != knob_value
+
+
+def test_c18_smoke_source_format_reaches_write_source(tmp_path, monkeypatch):
+    """'Drop write_source' mutant: data-node source_format must reach write_source."""
+    from refactory_dsh import lowering, empty_input as _ei, items
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files
+
+    project = tmp_path / "c18fmt-proj"
+    project.mkdir()
+    source = project / "items.jsonl"
+    source.write_text('{"id": 1}\n')
+    data_nodes = [{"node": "data", "source_path": str(source), "source_format": "jsonl"}]
+    described = {"values": {}, "data_nodes": data_nodes}
+
+    files = good_files(NAME)
+    package = _stage(project, files)
+    workdir = tmp_path / "fmt-run"
+    (workdir / ".refactory").mkdir(parents=True)
+    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
+    (workdir / "facts.json").write_text(json.dumps(facts))
+    (workdir / "brief.json").write_text(json.dumps({"requires_input": []}))
+
+    ws_calls: list[dict] = []
+    real_write_source = items.write_source
+
+    def capture_write_source(workdir_, *, source_path, source_format="directory", node_id=""):
+        ws_calls.append({"node_id": node_id, "source_path": source_path,
+                         "source_format": source_format})
+
+    monkeypatch.setattr(items, "write_source", capture_write_source)
+
+    def stub(identifier, workdir_, *, knobs=None, **kwargs):
+        return SandboxResult(ok=True, payload={"score": 1.0, "iterations": 1})
+
+    monkeypatch.setattr(sandbox, "smoke", stub)
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": [f"{name}/mode"], "describe": {}}))
+    monkeypatch.setattr(_ei, "describe", lambda *a, **kw: described)
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+    monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({"smoke_items": 1}))
+    monkeypatch.chdir(workdir)
+    run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+    assert ws_calls, "write_source was never called"
+    assert ws_calls[0]["source_format"] == "jsonl", f"wrong format: {ws_calls[0]}"
+    assert "input-copies" in ws_calls[0]["source_path"]
+
+
+def test_gate_smoke_routes_input_changed_to_repair(tmp_path, monkeypatch):
+    """InputChanged goes to repair, not a halt."""
+    from refactory_dsh import lowering, empty_input as _ei, input_guard
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files
+
+    project = tmp_path / "c18gate-proj"
+    project.mkdir()
+    data_dir = project / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    files = good_files(NAME)
+    _stage(project, files)
+    workdir = tmp_path / "run"
+    (workdir / ".refactory").mkdir(parents=True)
+    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    package = registry.workspace_root(project) / NAME
+    facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
+    (workdir / "facts.json").write_text(json.dumps(facts))
+    (workdir / "brief.json").write_text(json.dumps({"requires_input": ["input_path"]}))
+    described = {"values": {"input_path": str(data_dir)}}
+
+    def bad_smoke(identifier, workdir_, *, knobs=None, **kwargs):
+        (data_dir / "file.txt").write_text("tampered")
+        return SandboxResult(ok=True, payload={"score": 1.0, "iterations": 1})
+
+    monkeypatch.setattr(sandbox, "smoke", bad_smoke)
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": [f"{name}/mode"], "describe": {}}))
+    monkeypatch.setattr(_ei, "describe", lambda *a, **kw: described)
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+    monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({
+        "smoke_items": 1,
+        "sample_knobs": json.dumps([f"input_path={data_dir}"]),
+    }))
+
+    repaired = []
+
+    def fake_repair(ctx, reasons):
+        repaired.append(reasons)
+        return "repaired"
+
+    monkeypatch.setattr(create_ops, "repair", fake_repair)
+    monkeypatch.chdir(workdir)
+    result = run_node("refactory_dsh.create_ops:gate_smoke", workdir=workdir, node_id="smoke")
+    assert repaired, "InputChanged should have been routed to repair"
+    assert any("modified" in r for reasons in repaired for r in reasons)
+
+
+def test_gate_smoke_repeated_input_changed_stops(tmp_path, monkeypatch):
+    """Repeated InputChanged (same changes) stops the run instead of repairing."""
+    from refactory_dsh import lowering, empty_input as _ei, input_guard
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files
+
+    project = tmp_path / "c18repeat-proj"
+    project.mkdir()
+    data_dir = project / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    files = good_files(NAME)
+    _stage(project, files)
+    workdir = tmp_path / "repeat-run"
+    (workdir / ".refactory").mkdir(parents=True)
+    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    package = registry.workspace_root(project) / NAME
+    facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
+    (workdir / "facts.json").write_text(json.dumps(facts))
+    (workdir / "brief.json").write_text(json.dumps({"requires_input": ["input_path"]}))
+    described = {"values": {"input_path": str(data_dir)}}
+
+    def bad_smoke(identifier, workdir_, *, knobs=None, **kwargs):
+        _rewrite_later(data_dir / "file.txt", "tampered")
+        return SandboxResult(ok=True, payload={"score": 1.0, "iterations": 1})
+
+    monkeypatch.setattr(sandbox, "smoke", bad_smoke)
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": [f"{name}/mode"], "describe": {}}))
+    monkeypatch.setattr(_ei, "describe", lambda *a, **kw: described)
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+    monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({
+        "smoke_items": 1,
+        "sample_knobs": json.dumps([f"input_path={data_dir}"]),
+    }))
+
+    repaired = []
+
+    def fake_repair(ctx, reasons):
+        repaired.append(reasons)
+        return "repaired"
+
+    monkeypatch.setattr(create_ops, "repair", fake_repair)
+
+    # Seed the previous changes so the next detection is a repeat.
+    inputs = input_guard._load_inputs(workdir)
+    if not inputs:
+        inputs = [input_guard.DeclaredInput(kind="knob", name="input_path",
+                                            path=data_dir.resolve())]
+    input_guard.baseline(workdir, inputs)
+    _rewrite_later(data_dir / "file.txt", "tampered")
+    try:
+        input_guard.check(workdir, inputs)
+    except input_guard.InputChanged:
+        pass
+
+    monkeypatch.chdir(workdir)
+    with pytest.raises(BuildLoopStop, match="written again after the build went back") as stop:
+        run_node("refactory_dsh.create_ops:gate_smoke", workdir=workdir, node_id="smoke")
+    assert type(stop.value) is BuildLoopStop, "a run-ending stop, never retried"
+    assert str(stop.value).startswith("Your input was changed"), "the damage leads the stop"
+    assert not repaired, "repeated InputChanged should NOT go to repair"
 # ── QA runs the built mode (not just reads smoke) ────────────────────────
 # The qa_director must run the mode beyond smoke, on fresh inputs and the
 # brief's literal input, and checksum the person's real inputs.
@@ -2632,6 +3836,10 @@ def test_qa_reasks_reset_per_round(tmp_path, monkeypatch):
     assert ctx.facts["qa_reasks"] == "1"
 
 
+    # test_gate_qa_catches_input_change replaced by test_gate_qa_input_change_via_run_node
+    # (round 7, item 4: use run_node, not a direct function call)
+
+
 def test_loose_knob_matching_pins_substring(monkeypatch, tmp_path):
     """Pin: loose knob matching works bidirectionally — 'images' matches
     'input_images' and 'input_images' matches 'images'."""
@@ -2715,3 +3923,416 @@ def test_reask_qa_cap_at_one():
     assert result == "halt"
     assert "could not produce run evidence" in result.reason
 
+
+# ── C18 round 7: incident re-run knobs, source-mode copies, gate_qa via run_node ──
+
+
+def test_c18_incident_rerun_receives_copy_knobs(tmp_path, monkeypatch):
+    """Item 3a: the incident re-run's knobs must contain input-copies paths, not
+    originals. Mutant: _settle_smoke_incidents passes raw samples → copies leak."""
+    from refactory_dsh import lowering, empty_input as _ei, input_guard
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files
+
+    project = tmp_path / "c18inc-proj"
+    project.mkdir()
+    data_dir = project / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    files = good_files(NAME)
+    _stage(project, files)
+    workdir = tmp_path / "run"
+    (workdir / ".refactory").mkdir(parents=True)
+    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    package = registry.workspace_root(project) / NAME
+    facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
+    (workdir / "facts.json").write_text(json.dumps(facts))
+    (workdir / "brief.json").write_text(json.dumps({"requires_input": ["input_path"]}))
+    described = {"values": {"input_path": str(data_dir)}}
+
+    rerun_knobs: list[dict] = []
+    call_count = [0]
+
+    def stub(identifier, workdir_, *, knobs=None, **kwargs):
+        workdir_ = Path(workdir_)
+        workdir_.mkdir(parents=True, exist_ok=True)
+        call_count[0] += 1
+        is_rerun = "incident_reruns" in str(workdir_)
+        if is_rerun:
+            rerun_knobs.append(dict(knobs or {}))
+            records = [{"id": "item_002", "score": 1.0, "error_text": ""}]
+            (workdir_ / "item_records.json").write_text(json.dumps(records))
+            return SandboxResult(ok=True, payload={"exit_ok": True, "score": 1.0, "iterations": 1})
+        records = [
+            {"id": "item_001", "score": 1.0, "error_text": ""},
+            {"id": "item_002", "score": 0.0, "error_text": "grader crashed",
+             "error_kind": "harness_incident"},
+        ]
+        (workdir_ / "item_records.json").write_text(json.dumps(records))
+        return SandboxResult(ok=True, payload={"exit_ok": True, "score": 0.5, "iterations": 2})
+
+    monkeypatch.setattr(sandbox, "smoke", stub)
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": [f"{name}/mode"], "describe": {}}))
+    monkeypatch.setattr(_ei, "describe", lambda *a, **kw: described)
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+    monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({
+        "smoke_items": 1,
+        "sample_knobs": json.dumps([f"input_path={data_dir}"]),
+    }))
+    monkeypatch.chdir(workdir)
+    run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+    assert rerun_knobs, "no incident rerun happened"
+    knob_value = rerun_knobs[0].get("input_path", "")
+    assert "input-copies" in knob_value, (
+        f"incident rerun received original path, not copy: {knob_value}")
+
+
+def test_c18_incident_rerun_catches_write_to_original(tmp_path, monkeypatch):
+    """Item 3b: a direct write to the real input during the incident re-run is caught.
+    Mutant: remove input_guard.check after _settle_smoke_incidents → tampering passes."""
+    from refactory_dsh import lowering, empty_input as _ei, input_guard
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files
+
+    project = tmp_path / "c18incw-proj"
+    project.mkdir()
+    data_dir = project / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    files = good_files(NAME)
+    _stage(project, files)
+    workdir = tmp_path / "run"
+    (workdir / ".refactory").mkdir(parents=True)
+    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    package = registry.workspace_root(project) / NAME
+    facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
+    (workdir / "facts.json").write_text(json.dumps(facts))
+    (workdir / "brief.json").write_text(json.dumps({"requires_input": ["input_path"]}))
+    described = {"values": {"input_path": str(data_dir)}}
+
+    def stub(identifier, workdir_, *, knobs=None, **kwargs):
+        workdir_ = Path(workdir_)
+        workdir_.mkdir(parents=True, exist_ok=True)
+        is_rerun = "incident_reruns" in str(workdir_)
+        if is_rerun:
+            (data_dir / "file.txt").write_text("tampered during rerun")
+            records = [{"id": "item_002", "score": 1.0, "error_text": ""}]
+            (workdir_ / "item_records.json").write_text(json.dumps(records))
+            return SandboxResult(ok=True, payload={"exit_ok": True, "score": 1.0, "iterations": 1})
+        records = [
+            {"id": "item_001", "score": 1.0, "error_text": ""},
+            {"id": "item_002", "score": 0.0, "error_text": "grader crashed",
+             "error_kind": "harness_incident"},
+        ]
+        (workdir_ / "item_records.json").write_text(json.dumps(records))
+        return SandboxResult(ok=True, payload={"exit_ok": True, "score": 0.5, "iterations": 2})
+
+    monkeypatch.setattr(sandbox, "smoke", stub)
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": [f"{name}/mode"], "describe": {}}))
+    monkeypatch.setattr(_ei, "describe", lambda *a, **kw: described)
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+    monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({
+        "smoke_items": 1,
+        "sample_knobs": json.dumps([f"input_path={data_dir}"]),
+    }))
+    monkeypatch.chdir(workdir)
+    with pytest.raises(input_guard.InputChanged):
+        run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+
+
+def test_c18_revision_source_gets_fresh_copies(tmp_path, monkeypatch):
+    """Item 3c: the source-mode comparison run gets its own fresh input copies,
+    not the copies already used by the new mode's smoke.
+    Mutant: remove input_guard.copy in _revision → source runs on originals."""
+    from refactory_dsh import lowering, empty_input as _ei, input_guard
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files
+
+    project = tmp_path / "c18rev-proj"
+    project.mkdir()
+    data_dir = project / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    files = good_files(NAME)
+    _stage(project, files)
+    workdir = tmp_path / "run"
+    (workdir / ".refactory").mkdir(parents=True)
+    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    package = registry.workspace_root(project) / NAME
+    revision_name = "counting_pack/fixed_step"
+    facts = {"name": NAME, "revision_of": revision_name,
+             "package_path": str(package)}
+    (workdir / "facts.json").write_text(json.dumps(facts))
+    (workdir / "brief.json").write_text(json.dumps({"requires_input": ["input_path"]}))
+    described = {"values": {"input_path": str(data_dir)}}
+
+    source_smoke_calls: list[dict] = []
+
+    def stub(identifier, workdir_, *, knobs=None, project=None, **kwargs):
+        workdir_ = Path(workdir_)
+        is_source = "smoke-source" in str(workdir_)
+        if is_source:
+            source_smoke_calls.append({"knobs": dict(knobs or {}), "workdir": str(workdir_)})
+        return SandboxResult(ok=True, payload={"score": 1.0, "iterations": 1})
+
+    monkeypatch.setattr(sandbox, "smoke", stub)
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": [f"{name}/mode"], "describe": {}}))
+    monkeypatch.setattr(_ei, "describe", lambda *a, **kw: described)
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+
+    # Stub registry.resolve so _revision finds a scorable, no-agent source mode
+    # whose knobs include the sample knob (otherwise _revision skips comparison).
+    from refactory_dsh.nn import Mode, Graph, Node
+    from refactory_dsh.nn.knob import Knob
+
+    class _NoAgentMode(Mode):
+        def declare(self):
+            return {"input_path": Knob(default=str(data_dir), kind="str")}
+
+        def build(self) -> Graph:
+            g = Graph()
+            g.add(Node(id="step", kind="op", call="noop:fn"))
+            return g
+
+    def fake_resolve(proj, name):
+        return package, _NoAgentMode
+
+    monkeypatch.setattr(registry, "resolve", fake_resolve)
+    monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({
+        "smoke_items": 1,
+        "sample_knobs": json.dumps([f"input_path={data_dir}"]),
+    }))
+    monkeypatch.chdir(workdir)
+    run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+    assert source_smoke_calls, "source-mode comparison smoke never ran"
+    source_knob = source_smoke_calls[0]["knobs"].get("input_path", "")
+    assert "smoke-source" in source_knob and "input-copies" in source_knob, (
+        f"source run did not get its own fresh copy: {source_knob}")
+    assert str(data_dir) != source_knob
+
+
+def _gate_qa_setup(tmp_path, monkeypatch, *, tamper=True, reason_set=False):
+    """Shared helper: set up a create graph run_node context for gate_qa with
+    C18 input protection.  Returns (workdir, data_dir, repaired).
+    When reason_set=True, inject stale reviews so QA has blocking findings."""
+    from refactory_dsh import lowering, empty_input as _ei, input_guard
+    from refactory_dsh import authoring_evidence as evidence
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files
+
+    project = tmp_path / "c18gqa-proj"
+    project.mkdir()
+    data_dir = project / "data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    files = good_files(NAME)
+    _stage(project, files)
+    workdir = tmp_path / "gqa-run"
+    (workdir / ".refactory").mkdir(parents=True)
+    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    package = registry.workspace_root(project) / NAME
+    facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
+    (workdir / "facts.json").write_text(json.dumps(facts))
+    (workdir / "brief.json").write_text(json.dumps({"requires_input": ["input_path"]}))
+
+    inputs = [input_guard.DeclaredInput(kind="knob", name="input_path",
+                                        path=data_dir.resolve())]
+    input_guard.baseline(workdir, inputs)
+
+    reviews = workdir / "reviews"
+    reviews.mkdir(exist_ok=True)
+    (reviews / "qa.md").write_text("# QA\nAll checks passed\n")
+    (reviews / "health-check.md").write_text("# Health\nok\n")
+    (reviews / "code-review.md").write_text("# Code\nok\n")
+    qa_runs = reviews / "qa-runs.json"
+    qa_runs.write_text(json.dumps([
+        {"kind": "fresh", "command": "refactory run test",
+         "input_copy": str(data_dir), "exit_code": 0, "output_excerpt": "ok"},
+        {"kind": "literal", "command": "python mode.py",
+         "input_copy": str(data_dir), "exit_code": 0, "output_excerpt": "ok"},
+    ]))
+
+    from refactory_dsh.nn import RunContext
+    ctx = RunContext(workdir, knobs={}, facts=facts, task={})
+    ctx._declared = ("reviews/qa-synthesized.md",)
+    ctx._declared_facts = ("qa", "qa_blocking", "qa_missing")
+    create_ops.synthesize_qa(ctx)
+
+    if reason_set:
+        (reviews / "qa.md").write_text("# QA\nREWRITTEN after synthesis\n")
+
+    if tamper:
+        (data_dir / "file.txt").write_text("tampered by qa")
+
+    repaired = []
+
+    def fake_repair(ctx, reasons, *, kind="check"):
+        repaired.append(reasons)
+        return "repaired"
+
+    monkeypatch.setattr(create_ops, "repair", fake_repair)
+    monkeypatch.setattr(evidence, "record", lambda *a, **kw: {})
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+
+    return workdir, data_dir, repaired
+
+
+def test_gate_qa_repeated_write_stops_with_the_damage_first(tmp_path, monkeypatch):
+    """QA writes the same input file again after a fix: create gate_qa stops, and its
+    message starts with the damage notice."""
+    from refactory_dsh.run import run_node
+
+    workdir, data_dir, repaired = _gate_qa_setup(tmp_path, monkeypatch, tamper=True)
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(workdir)  # attempt 1 found and blamed it
+    _rewrite_later(data_dir / "file.txt", "tampered by qa")
+    monkeypatch.chdir(workdir)
+    with pytest.raises(BuildLoopStop, match="written again after the build went back") as stop:
+        run_node("refactory_dsh.create_ops:gate_qa", workdir=workdir, node_id="gate_qa")
+    assert type(stop.value) is BuildLoopStop
+    assert str(stop.value).startswith("Your input was changed")
+    assert not repaired
+
+
+def test_fast_gate_qa_repeated_write_stops_with_the_damage_first(tmp_path, monkeypatch):
+    from refactory_dsh import fast_ops, nn
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    data_dir = tmp_path / "fast-data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+    ctx = nn.RunContext(run_dir, facts={"package_path": str(run_dir)},
+                        knobs={"repair_attempts": "5"}, enforce_writes=False)
+    input_guard.baseline(run_dir, [input_guard.DeclaredInput(
+        kind="knob", name="input_path", path=data_dir.resolve())])
+    _rewrite_later(data_dir / "file.txt", "tampered")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run_dir)
+    _rewrite_later(data_dir / "file.txt", "tampered")
+    monkeypatch.setattr(fast_ops, "_repair", lambda *a, **k: pytest.fail("must stop, not repair"))
+    with pytest.raises(BuildLoopStop, match="written again after the build went back") as stop:
+        fast_ops.gate_qa(ctx)
+    assert type(stop.value) is BuildLoopStop
+    assert str(stop.value).startswith("Your input was changed")
+
+
+def test_gate_qa_input_change_via_run_node(tmp_path, monkeypatch):
+    """Item 4a: gate_qa reached through run_node (the graph's real node) catches
+    input tampering and routes to repair."""
+    from refactory_dsh.run import run_node
+
+    workdir, data_dir, repaired = _gate_qa_setup(tmp_path, monkeypatch, tamper=True)
+    monkeypatch.chdir(workdir)
+    run_node("refactory_dsh.create_ops:gate_qa", workdir=workdir, node_id="gate_qa")
+    assert repaired, "gate_qa via run_node must send input change to repair"
+    assert any("modified the person's input" in r for reasons in repaired for r in reasons)
+
+
+def test_gate_qa_input_damage_caught_when_reason_set(tmp_path, monkeypatch):
+    """Item 4b: input damage is caught even when QA has blocking findings (reason
+    is set). Mutant: move input_guard.check below 'if reason:' → damage hidden."""
+    from refactory_dsh.run import run_node
+
+    workdir, data_dir, repaired = _gate_qa_setup(
+        tmp_path, monkeypatch, tamper=True, reason_set=True)
+    monkeypatch.chdir(workdir)
+    run_node("refactory_dsh.create_ops:gate_qa", workdir=workdir, node_id="gate_qa")
+    assert repaired, "gate_qa must catch input damage even when QA findings exist"
+    assert any("modified the person's input" in r for reasons in repaired for r in reasons)
+
+
+def test_fast_gate_qa_catches_input_change(tmp_path, monkeypatch):
+    """Item 5: fast_ops.gate_qa appends input change to findings and sends to repair."""
+    from refactory_dsh import fast_ops, input_guard, nn
+
+    data_dir = tmp_path / "fast-data"
+    data_dir.mkdir()
+    (data_dir / "file.txt").write_text("original")
+
+    ctx = nn.RunContext(tmp_path, facts={"package_path": str(tmp_path)},
+                        knobs={"repair_attempts": "5"},
+                        enforce_writes=False)
+
+    inputs = [input_guard.DeclaredInput(kind="knob", name="input_path",
+                                        path=data_dir.resolve())]
+    input_guard.baseline(tmp_path, inputs)
+    (data_dir / "file.txt").write_text("tampered")
+
+    repaired: list[list[str]] = []
+
+    def capture_repair(ctx_, findings, *, kind="check"):
+        repaired.append(findings)
+        return "reloop"
+
+    monkeypatch.setattr(fast_ops, "_repair", capture_repair)
+
+    result = fast_ops.gate_qa(ctx)
+    assert result == "reloop"
+    assert repaired, "fast_ops.gate_qa must send input change to _repair"
+    all_findings = " ".join(str(f) for f in repaired[0])
+    assert "modified the person's input" in all_findings
+
+
+
+@pytest.mark.parametrize("subpath", [
+    "credentials/keys.json",      # "credentials" → unavailable
+    "cancelled_orders.csv",       # "cancelled" → cancelled
+    "runs/timed out/log.txt",     # "timed out" → uncertain
+])
+def test_fast_gate_qa_input_change_path_words_not_classified(tmp_path, monkeypatch, subpath):
+    """An input-change finding quotes the person's paths; words in a path must not stop
+    the run (fast_ops.gate_qa word-scans refactory's own findings with failure_kind).
+    Mutant: drop the input-change exclusion from refactory_findings → ValueError stop."""
+    from refactory_dsh import fast_ops, input_guard, nn
+
+    # The person's input lives outside the run folder (the guard skips the run folder).
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    data_dir = tmp_path / "fast-data"
+    target = data_dir / subpath
+    target.parent.mkdir(parents=True)
+    target.write_text("original")
+
+    ctx = nn.RunContext(run_dir, facts={"package_path": str(run_dir)},
+                        knobs={"repair_attempts": "5"},
+                        enforce_writes=False)
+    inputs = [input_guard.DeclaredInput(kind="knob", name="input_path",
+                                        path=data_dir.resolve())]
+    input_guard.baseline(run_dir, inputs)
+    target.write_text("tampered")
+
+    repaired: list[list[str]] = []
+
+    def capture_repair(ctx_, findings, *, kind="check"):
+        repaired.append(findings)
+        return "reloop"
+
+    monkeypatch.setattr(fast_ops, "_repair", capture_repair)
+
+    assert fast_ops.gate_qa(ctx) == "reloop"
+    assert repaired, "an input change must go to repair, never stop the run"
+    joined = " ".join(str(f) for f in repaired[0])
+    assert "modified the person's input" in joined
+    assert subpath.split("/")[0] in joined

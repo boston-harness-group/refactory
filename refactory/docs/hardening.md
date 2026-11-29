@@ -1315,6 +1315,11 @@ named otherwise:
   - `test_the_design_graph_has_judges_and_no_free_audit_round`.
 
   The lowering snapshots hold the rest of create's and edit's graphs.
+- **`wire_judged_qa`** (`design.wire_judged_qa`): the QA subgraph (seven nodes from
+  `rerun_probes` to `gate_overwatch`) is extracted into a reusable builder, tested in
+  `test_wire_judged_qa_e2e.py` through a toy graph the walker runs end to end: proceed,
+  reloop, coverage rerun, reread for both gates, and three negative cases (wrong target,
+  missing reloop edge, missing reread edge).
 - **The spine node runner**, each node run as the spine runs it, as its own process
   through `refactory_dsh.run`:
   - `test_gate_qa_on_the_spine_routes_on_the_judge_file`;

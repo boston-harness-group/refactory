@@ -525,6 +525,8 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         #: The held-out audit of the winner, computed once by :meth:`audit_holdout`
         #: and reported by :meth:`report`. ``None`` means it has not been computed.
         self.holdout_audit: dict[str, Any] | None = None
+        #: Wall-clock start (set by init) and end (set by report) for the run record.
+        self._start_time: float | None = None
         #: The original seed state, for tool-policy admission checks. Set at init,
         #: restored from the journal on resume. Not derived from population[0].
         self._original_seed_state: dict[str, Any] | None = None

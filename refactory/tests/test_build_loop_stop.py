@@ -570,10 +570,13 @@ def test_every_limit_raise_in_the_build_loop_is_a_stop():
     import ast
     import textwrap
 
-    for fn in (create_ops.repair, fast_ops._repair):
+    # The limits live in `_repair_full` / `_repair_fast`; `repair` / `_repair` wrap them to
+    # put the input-damage notice first, re-raising the same stop.
+    for fn, limits in ((create_ops._repair_full, 3), (fast_ops._repair_fast, 3),
+                       (create_ops.repair, 1), (fast_ops._repair, 1)):
         tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
         raised = [node.exc for node in ast.walk(tree) if isinstance(node, ast.Raise) and node.exc]
-        assert len(raised) >= 3, fn.__name__
+        assert len(raised) >= limits, fn.__name__
         for exc in raised:
             # Every raise in the build loop's repair is the stop, never another type.
             assert isinstance(exc, ast.Call) and getattr(exc.func, "id", "") == "BuildLoopStop", (

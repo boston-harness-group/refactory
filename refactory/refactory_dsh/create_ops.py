@@ -50,10 +50,24 @@ BLOCK_MARKER = re.compile(
 #: before it. A create has an empty one.
 SOURCE_BASELINE = "source-baseline"
 
-#: The names a package's README goes by, any of which satisfies "has a README".
-README_NAMES = ("README.md", "README.rst", "README.txt", "README")
+#: The only name a package README may have. ``rst``, ``txt`` and bare forms
+#: are intentionally excluded: Markdown is the lingua franca.
+README_NAMES = ("README.md",)
 
 REQUIRED_FILES = ("__init__.py",)
+
+#: Sections a package README must cover for admission (C13).  Each entry is a
+#: human label and a tuple of heading patterns; at least one must appear as a
+#: Markdown heading (``#`` … ``####``) in the file.
+README_REQUIRED_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("what it does", ("what", "overview", "description", "about", "purpose", "introduction", "summary")),
+    ("how to run it", ("run", "running", "running the mode", "usage", "getting started", "quick start", "quickstart", "how to", "example")),
+    ("its outputs", ("output", "result", "produce", "deliverable", "write", "written")),
+    ("its limits", (
+        "limit", "caveat", "known issue", "constraint", "assumption", "limitation",
+        "scope", "non-goal", "restriction",
+    )),
+)
 
 #: The node field that would bake a data node's items into the graph. The loader reads
 #: it before the Task or the source, so setting it closes the harness's input port.
@@ -222,6 +236,12 @@ Rules the validator enforces on every candidate, so a violation is a refusal:
   knob is consumed by at least one node
 - every `call`/`evaluator` is a real importable ``module:function``
 - score() is a method and is never in the state, so nothing can move it
+- every agent node must cap its output tokens: declare a ``max_completion_tokens``
+  knob (``nn.Knob(64000, "int", frozen=True, description="per-call output cap")``
+  — frozen, because the outer loop refuses route-field bindings on unfrozen knobs)
+  and bind it to the node with
+  ``field_bindings=(("route.max_completion_tokens", "max_completion_tokens"),)``.
+  When a single cap applies to all agent nodes, one knob suffices.
 """
 
 
@@ -1143,6 +1163,7 @@ def validate(ctx: Any) -> str:
     # the staging base, not the shared checkout.
     staging_root = ctx.facts.get("package_root")
     staging_project = Path(staging_root).parent.parent.parent if staging_root else None
+    _is_new = not bool(str(ctx.facts.get("revision_of") or "").strip())
     try:
         problems = check_package(
             name,
@@ -1152,6 +1173,7 @@ def validate(ctx: Any) -> str:
             requires_task_refs=tuple(task_refs),
             requires_input=declared_inputs(ctx.knob("requires_input", "")),
             project_override=staging_project,
+            is_new=_is_new,
         )
     except Exception as exc:
         problems = [f"{type(exc).__name__}: {exc}"]
@@ -1346,6 +1368,72 @@ def unfeedable_data_node_problems(root: Path) -> list[str]:
     return problems
 
 
+def readme_problems(root: Path) -> list[str]:
+    """Every reason a package's README is not fit for admission (C13).
+
+    A package must carry a ``README.md`` covering what it does, how to run it,
+    its outputs and its limits. Only presence and the four headings are checked
+    here; judging the prose is C10's job.  Code blocks are stripped so a fenced
+    example with a ``# comment`` is never mistaken for a heading.  The document
+    title (the first ``#`` heading) counts toward "what it does" only when body
+    text follows it.  Patterns match whole words so "Input files" does not count
+    as outputs (the "file" pattern was removed), and a heading with no body text
+    under it does not satisfy a section.  "Files written" and "Writes" both count
+    as outputs.  "Running", "Running the mode" and "Quickstart" count as
+    how-to-run.
+    """
+    import re
+
+    readme_path = root / "README.md"
+    if not readme_path.is_file():
+        return [
+            "the package has no README.md; every package needs one covering "
+            "what it does, how to run it, its outputs and its limits"
+        ]
+    try:
+        text = readme_path.read_text(errors="replace")
+    except OSError as exc:
+        return [f"the README at {readme_path} could not be read: {exc}"]
+    stripped = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+    stripped = re.sub(r"~~~.*?~~~", "", stripped, flags=re.DOTALL)
+
+    heading_re = re.compile(r"^(#{1,4})\s+(.+)", re.MULTILINE)
+    all_headings = list(heading_re.finditer(stripped))
+    title = all_headings[0].group(2).strip().lower() if all_headings else ""
+
+    def _body_after(match_idx: int) -> str:
+        m = all_headings[match_idx]
+        rest = stripped[m.end():]
+        nxt = heading_re.search(rest)
+        between = rest[:nxt.start()] if nxt else rest
+        return between.strip()
+
+    has_body_after_title = bool(title and all_headings and _body_after(0))
+
+    def _word_match(pat: str, heading_text: str) -> bool:
+        return bool(re.search(r"(?<!\w)" + re.escape(pat) + r"s?(?!\w)", heading_text))
+
+    missing: list[str] = []
+    for label, patterns in README_REQUIRED_SECTIONS:
+        matched = False
+        for idx, m in enumerate(all_headings):
+            h = m.group(2).strip().lower()
+            if any(_word_match(pat, h) for pat in patterns):
+                if _body_after(idx):
+                    matched = True
+                    break
+        if not matched and label == "what it does" and title and has_body_after_title:
+            matched = True
+        if not matched:
+            missing.append(label)
+    if missing:
+        return [
+            f"the README is missing sections on: {', '.join(missing)}; every package's "
+            "README must cover what it does, how to run it, its outputs and its limits"
+        ]
+    return []
+
+
 def check_package(
     name: str,
     *,
@@ -1354,6 +1442,7 @@ def check_package(
     requires_task_refs: tuple[str, ...] = (),
     requires_input: tuple[str, ...] = (),
     project_override: Path | None = None,
+    is_new: bool = True,
 ) -> list[str]:
     """Everything wrong with a staged package, as a list of reasons.
 
@@ -1402,6 +1491,12 @@ def check_package(
     # and the emit step can fix the source.
     problems.extend(baked_item_problems(root))
     problems.extend(unfeedable_data_node_problems(root))
+    readme_issues = readme_problems(root)
+    if is_new:
+        problems.extend(readme_issues)
+    elif readme_issues:
+        from refactory_dsh import target_guard
+        target_guard.warn(f"README (non-blocking): {'; '.join(readme_issues)}")
 
     checked = sandbox.verify_sandboxed(
         name,
@@ -1411,8 +1506,12 @@ def check_package(
         requires_task_ref=requires_task_ref,
         requires_task_refs=requires_task_refs,
         requires_input=requires_input,
+        is_new=is_new,
     )
     problems.extend(checked.payload.get("problems") or [])
+    for cap_warning in checked.payload.get("warnings") or []:
+        from refactory_dsh import target_guard
+        target_guard.warn(f"cap (non-blocking): {cap_warning}")
     if not checked.ok and not problems:
         return [checked.problem() or "the structural check could not be run"]
     return problems
@@ -2088,6 +2187,9 @@ def _smoke_timeout_record(result: Any, identifier: str, workdir: Path, *, model:
     }
 
 
+from refactory_dsh.input_guard import InputChanged  # re-export for backward compat
+
+
 def _check_empty_required_inputs(
     identifier: str, samples: dict[str, str], ctx: Any,
 ) -> None:
@@ -2143,10 +2245,10 @@ def smoke(ctx: Any) -> dict[str, Any]:
         ctx.write_json("smoke.json", {"ok": False, "score": None, "status": "split_refused",
                                       "error": str(exc), "sandboxed": False})
         raise
-    described = sandbox.describe_package(name, project=project_for_nodes())
-    if not described.ok:
-        raise ValueError(f"the package could not be read: {described.problem()}")
-    identifier = described.payload["ids"][0]
+    described_result = sandbox.describe_package(name, project=project_for_nodes())
+    if not described_result.ok:
+        raise ValueError(f"the package could not be read: {described_result.problem()}")
+    identifier = described_result.payload["ids"][0]
     samples = _sample_knobs(ctx.knob("sample_knobs", ""))
     _check_empty_required_inputs(identifier, samples, ctx)
     agent_nodes = _agent_nodes(name)
@@ -2155,11 +2257,44 @@ def smoke(ctx: Any) -> dict[str, Any]:
     if budget is not None:
         budget.checkpoint()
         context["budget_ledger"] = str(budget.path)
+    project = project_for_nodes()
+    declared = declared_inputs(ctx.knob("requires_input", ""))
+    brief = ctx.read_json("brief.json", {}) or {}
+    declared = tuple(brief.get("requires_input") or declared)
+    from refactory_dsh import empty_input as _ei, input_guard, target_guard
+    try:
+        ei_described = _ei.describe(identifier, project, timeout_s=min(timeout_s, _ei.DESCRIBE_TIMEOUT_S))
+    except (ValueError, OSError) as _desc_err:
+        ei_described = None
+        target_guard.warn(
+            f"input protection is off for this run: describe failed ({_desc_err})"
+        )
+    guard_inputs = input_guard.resolve(
+        identifier, project, ei_described, samples=samples, declared=declared,
+    )
+    input_guard.baseline(ctx.workdir, guard_inputs)
+    copies_dir = workdir / "input-copies"
+    knob_overrides, source_overrides = input_guard.copy(
+        guard_inputs, copies_dir, run_dir=workdir,
+    )
+    for node_id, override in source_overrides.items():
+        from refactory_dsh.items import write_source
+        write_source(workdir, node_id=node_id, **override)
+    smoke_knobs = {**(samples or {}), **knob_overrides}
     result = sandbox.smoke(
-        identifier, workdir, project=project_for_nodes(), model=bool(agent_nodes),
-        knobs=samples or None, model_context=context, timeout_s=timeout_s,
+        identifier, workdir, project=project, model=bool(agent_nodes),
+        knobs=smoke_knobs or None, model_context=context, timeout_s=timeout_s,
         smoke_items=smoke_items, **split,
     )
+    try:
+        input_guard.check(ctx.workdir)
+    except input_guard.InputChanged as exc:
+        ctx.write_json("smoke.json", {
+            "mode": identifier, "ok": False, "score": None, "sandboxed": True,
+            "status": "input_changed", "error": str(exc),
+            "changes": exc.changes, "workdir": str(workdir.resolve()),
+        })
+        raise
     error = result.problem() if not result.ok else str(result.payload.get("error") or "")
     refused = bool(result.payload.get("sample_refused"))
     exit_ok = result.payload.get("exit_ok")
@@ -2172,9 +2307,10 @@ def smoke(ctx: Any) -> dict[str, Any]:
         if exit_ok is not False:
             excluded_ids, item_records = _settle_smoke_incidents(
                 item_records, identifier, workdir, project=project_for_nodes(),
-                model=bool(agent_nodes), knobs=samples or None,
+                model=bool(agent_nodes), knobs=smoke_knobs or None,
                 model_context=context, timeout_s=timeout_s,
             )
+            input_guard.check(ctx.workdir)
         had_incidents = bool(excluded_ids) or any(
             r.get("incident_reruns") for r in item_records)
     if item_records:
@@ -2250,13 +2386,27 @@ def smoke(ctx: Any) -> dict[str, Any]:
     revised = _revision(ctx, revision, score, not_comparable=(
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
         "is not a score to refuse a revision on" if agent_nodes else ""),
-        revised_knobs=result.payload.get("knobs"))
+        revised_knobs=result.payload.get("knobs"),
+        smoke_knobs=smoke_knobs, source_overrides=source_overrides)
     return {"smoke_score": score, "smoke_ok": True,
             **({"smoke_model": "used"} if agent_nodes else {}), **revised}
 
 
 def repair(ctx: Any, findings: list[str], *, kind: str = "check",
            early_stop: bool = False) -> str:
+    """`_repair_full`, and a stop that ends the run names any input damage it found."""
+    from refactory_dsh import input_guard
+    try:
+        return _repair_full(ctx, findings, kind=kind, early_stop=early_stop)
+    except BuildLoopStop as exc:
+        notice = input_guard.stop_notice(ctx.workdir)
+        if not notice:
+            raise
+        raise BuildLoopStop(f"{notice}{exc}") from exc
+
+
+def _repair_full(ctx: Any, findings: list[str], *, kind: str = "check",
+                 early_stop: bool = False) -> str:
     """Share the existing full-mode attempt allowance across all build failures.
 
     ``kind`` is ``'check'`` for a failed runtime check and ``'review'`` for a
@@ -2343,7 +2493,7 @@ def repair(ctx: Any, findings: list[str], *, kind: str = "check",
 
 
 def gate_smoke(ctx: Any) -> str:
-    from refactory_dsh import authoring_evidence as evidence
+    from refactory_dsh import authoring_evidence as evidence, input_guard
 
     # Never let a previous successful smoke survive a failed new attempt: not in the
     # facts, and not on the package, which the listing marks until its smoke passes.
@@ -2373,6 +2523,36 @@ def gate_smoke(ctx: Any) -> str:
         evidence.record(ctx, {"status": "code_failure", "detail": detail,
                               "smoke": ctx.read_json("smoke.json", {}),
                               "empty_input": exc.receipt,
+                              "revision": ctx.read_json("revision.json", None)})
+        from refactory_dsh.fast_ops import _repair
+        return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
+    except input_guard.InputCopyFailed as exc:
+        # The person's input, not the mode's code: no repair can fix it, and its text
+        # quotes their paths, so it is never classified by its words.
+        evidence.record(ctx, {"status": "input_unavailable", "detail": str(exc),
+                              "revision": ctx.read_json("revision.json", None)})
+        raise BuildLoopStop(
+            f"{exc}. Fix or remove the entry it names (an unreadable file, a socket, or "
+            "links that point at each other) and rerun; code repair was not attempted"
+        ) from exc
+    except input_guard.InputChanged as exc:
+        if exc.repeated:
+            paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
+            path_str = ", ".join(str(p) for p in paths[:3])
+            # A run-ending limit, never retried by either runtime: a retry would
+            # find nothing new (the damage is recorded) and let the gate pass.
+            raise BuildLoopStop(
+                f"{input_guard.stop_notice(ctx.workdir)}"
+                f"your input {path_str} was written again after the build went back for a "
+                f"fix ({'; '.join(exc.changes[:3])}), so the fix did not stop it (or "
+                "something else wrote there); restore it from your own copy and rerun"
+            ) from exc
+        detail = (
+            f"the smoke run modified the person's input: {'; '.join(exc.changes[:3])}. "
+            "A created mode must never write into its input folders"
+        )
+        evidence.record(ctx, {"status": "code_failure", "detail": detail,
+                              "smoke": ctx.read_json("smoke.json", {}),
                               "revision": ctx.read_json("revision.json", None)})
         from refactory_dsh.fast_ops import _repair
         return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
@@ -2463,13 +2643,28 @@ def check_empty_input(ctx: Any) -> dict[str, Any]:
     # The canonical smoke's own sample: a Task-bound node runs the same train items,
     # never a val or test item. The smoke has just drawn it, so it cannot be refused here.
     split, _record = _smoke_split(ctx)
+    project = project_for_nodes()
+    samples = _sample_knobs(ctx.knob("sample_knobs", ""))
+    from refactory_dsh import input_guard
+    guard_inputs = input_guard.resolve(
+        identifier, project, None, samples=samples, declared=declared,
+    )
+    input_guard.baseline(ctx.workdir, guard_inputs)
     receipt = empty_input.run(
         identifier, ctx.workdir / "smoke-empty-input" / uuid.uuid4().hex,
         run_root=ctx.workdir,
-        project=project_for_nodes(), samples=_sample_knobs(ctx.knob("sample_knobs", "")),
+        project=project, samples=samples,
         declared=declared, model=bool(_agent_nodes(name)), timeout_s=timeout_s,
         model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
     )
+    try:
+        input_guard.check(ctx.workdir)
+    except input_guard.InputChanged as exc:
+        ctx.write_json(empty_input.RECEIPT, {
+            **receipt, "status": "input_changed", "error": str(exc),
+            "changes": exc.changes,
+        })
+        raise
     ctx.write_json(empty_input.RECEIPT, receipt)
     if receipt["status"] == "finding":
         package = Path(str(ctx.facts.get("package_path") or ""))
@@ -2509,6 +2704,8 @@ def _changed_defaults(state: dict[str, Any], revised_knobs: Any,
 def _revision(
     ctx: Any, revision: str, after: float | None, *, not_comparable: str = "",
     revised_knobs: Any = None,
+    smoke_knobs: dict[str, str] | None = None,
+    source_overrides: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Score the mode a revision came from, and refuse a revision that scores lower.
 
@@ -2526,7 +2723,7 @@ def _revision(
     """
     if not revision:
         return {}
-    from refactory_dsh import registry, sandbox
+    from refactory_dsh import input_guard, registry, sandbox
 
     project = project_for_nodes()
     try:
@@ -2562,12 +2759,29 @@ def _revision(
 
     before: float | None = None
     if not reason:
+        source_workdir = ctx.workdir / "smoke-source"
+        # Fresh copies for the source run so both modes run on unchanged inputs.
+        source_inputs = input_guard._load_inputs(ctx.workdir)
+        if source_inputs:
+            source_copy_dest = source_workdir / "input-copies"
+            source_knob_ov, source_src_ov = input_guard.copy(
+                source_inputs, source_copy_dest, run_dir=source_workdir)
+            revision_knobs = {**(smoke_knobs or samples), **source_knob_ov}
+            if source_src_ov:
+                from refactory_dsh.items import write_source
+                for node_id, override in source_src_ov.items():
+                    write_source(source_workdir, node_id=node_id, **override)
+        else:
+            revision_knobs = smoke_knobs if smoke_knobs is not None else samples
+            if source_overrides:
+                from refactory_dsh.items import write_source
+                for node_id, override in source_overrides.items():
+                    write_source(source_workdir, node_id=node_id, **override)
         scored = sandbox.smoke(
-            revision, ctx.workdir / "smoke-source", project=project,
-            knobs=samples or None,
+            revision, source_workdir, project=project,
+            knobs=revision_knobs or None,
             model_context=_model_context(ctx),
             timeout_s=int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S)),
-            # The same sample the revision ran, so the two scores compare like with like.
             smoke_items=int(ctx.knob("smoke_items", 3)), **_smoke_split(ctx)[0],
         )
         if scored.payload.get("sample_refused"):
@@ -2759,9 +2973,17 @@ def write_result(ctx: Any) -> dict[str, Any]:
         **_readme_report(ctx),
         "intent_audit": ctx.read_json("intent-audit.json", None),
     }
-    from refactory_dsh import empty_input
+    from refactory_dsh import empty_input, input_guard
     dropped = (ctx.read_json("brief.json", {}) or {}).get("dropped_links") or []
+    damaged = input_guard.damage(ctx.workdir)
+    if damaged:
+        payload["input_damage"] = damaged
+    damage_notice = input_guard.damage_notice(ctx.workdir)
+    if damage_notice:
+        from refactory_dsh import target_guard
+        target_guard.warn(damage_notice)
     warnings = [*payload.pop("warnings", []),
+                *filter(None, [damage_notice]),
                 *filter(None, [empty_input.warning(payload["empty_input_check"])]),
                 *(_dropped_link_warning(str(ctx.facts.get("revision_of") or ctx.facts.get("name")
                                             or "").split("/")[0], link) for link in dropped)]
@@ -2780,19 +3002,18 @@ def write_result(ctx: Any) -> dict[str, Any]:
 
 
 def _readme_report(ctx: Any) -> dict[str, Any]:
-    """Whether the package the run leaves behind has a README, said in its report.
+    """Whether the package the run leaves behind has a README.md.
 
-    Every package is meant to carry one. A run that ends without one says so rather
-    than writing one it was not given.
+    New packages are required to have one (C13); edits of existing packages
+    warn when it is missing.
     """
     package = str(ctx.facts.get("package_path") or "")
     if not package or not Path(package).is_dir():
         return {}
-    found = next((name for name in README_NAMES if (Path(package) / name).is_file()), None)
-    if found:
-        return {"readme": found}
+    if (Path(package) / "README.md").is_file():
+        return {"readme": "README.md"}
     return {"readme": None, "warnings": [
-        f"the package {ctx.facts.get('name')!r} has no README ({' or '.join(README_NAMES)}) "
+        f"the package {ctx.facts.get('name')!r} has no README.md "
         f"at {package}; every package should carry one"
     ]}
 
@@ -3290,6 +3511,32 @@ def gate_qa(ctx: Any) -> str:
                          if f != "reviews/verification.md is empty or missing"]
     verifier_text = "\n".join(verifier_filtered) if verifier_filtered else ""
     verifier_rebuttals: list[str] = []
+
+    # ── C18: check that QA runs did not modify the person's input ──
+    from refactory_dsh import input_guard
+    try:
+        input_guard.check(ctx.workdir)
+    except input_guard.InputChanged as exc:
+        if exc.repeated:
+            paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
+            path_str = ", ".join(str(p) for p in paths[:3])
+            # A run-ending limit, never retried by either runtime: a retry would
+            # find nothing new (the damage is recorded) and let the gate pass.
+            raise BuildLoopStop(
+                f"{input_guard.stop_notice(ctx.workdir)}"
+                f"your input {path_str} was written again after the build went back for a "
+                f"fix ({'; '.join(exc.changes[:3])}), so the fix did not stop it (or "
+                "something else wrote there); restore it from your own copy and rerun"
+            ) from exc
+        detail = (
+            f"a QA run modified the person's input: {'; '.join(exc.changes[:3])}. "
+            "A created mode must never write into its input folders"
+        )
+        evidence.record(ctx, {"status": "code_failure", "detail": detail,
+                              "smoke": ctx.read_json("smoke.json", {}),
+                              "revision": ctx.read_json("revision.json", None)})
+        from refactory_dsh.fast_ops import _repair
+        return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
 
     # Case 1: QA blocking + verifier findings → combine
     if reason and verifier_text:
