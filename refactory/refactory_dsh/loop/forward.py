@@ -65,22 +65,21 @@ class _ForwardMixin:
         """Evaluate every candidate in the batch that has not run yet.
 
         ``epoch`` (default: the current one) picks the train seed under ``val_gate``.
-        The time and token budgets are checked before each wave of candidates: once one
-        is spent the rest stay unscored (the report names them) and the spent budget is
+        The time and token budgets are checked before the batch starts: once one is
+        spent the rest stay unscored (the report names them) and the spent budget is
         the run's bound, rather than a measurement refused by it being recorded as a
         failure.
 
         The candidates are independent, so up to ``max_concurrent_evaluations`` of them
-        run at once (``Run.evaluate_many``, under the run-wide item limit). A wave holds
-        only candidates the one-after-another order would also have started: the
-        evaluation budget and, with ``max_rollouts``, the most rollouts each can add
-        decide its size, so the same candidates are scored, with the same items and
-        seed. ``max_concurrent_evaluations`` 1 runs them one at a time, as before.
+        run at once (``Run.evaluate_many``, under the run-wide item limit).  All
+        eligible candidates go into one ``evaluate_many`` call: a slot freed by one
+        candidate's item is immediately available to any other, instead of sitting idle
+        at a wave boundary.  With ``max_rollouts``, only candidates whose rollouts fit
+        start; the same candidates are scored, with the same items and seed.
+        ``max_concurrent_evaluations`` 1 runs them one at a time, as before.
 
-        Under an elapsed-time or token budget the budget is checked before each wave,
-        so the last wave may finish up to one wave of evaluations past the limit (one
-        at a time overshoots by one evaluation). A candidate whose evaluation the
-        budget refused or cut (``BudgetStopped``) stays unevaluated, for a resume.
+        A candidate whose evaluation the budget refused or cut (``BudgetStopped``)
+        stays unevaluated, for a resume.
         """
         from refactory_dsh.budgets import BudgetExhausted
 
@@ -115,8 +114,8 @@ class _ForwardMixin:
                 # The children keep priority: the re-score goes only where the
                 # evaluation and rollout budgets hold every child of the batch and it.
                 parent = None
-            size = self._wave_size(min(remaining,
-                                       self.config.max_evaluations - self.evaluations), each)
+            size = self._batch_runnable_count(min(remaining,
+                                                   self.config.max_evaluations - self.evaluations), each)
             wave = batch[index:index + size]
             # The children keep the slots too: the re-score joins the round's last wave
             # when that wave leaves a concurrent slot free (the live shape: two children,
@@ -287,21 +286,24 @@ class _ForwardMixin:
                if self.config.val_gate and self._parts_manifest is not None else 0)
         return self.rollouts + children * (train + val) + train <= cap
 
-    def _wave_size(self, wanted: int, items_each: int) -> int:
-        """How many of the next ``wanted`` evaluations may run at once (at least one).
+    def _batch_runnable_count(self, wanted: int, items_each: int) -> int:
+        """How many of the next ``wanted`` evaluations may start (at least one).
 
-        At most ``max_concurrent_evaluations``. With ``max_rollouts`` set, only as many
-        as the one-after-another order would also start: each is counted at the most
-        rollouts it can add (its items times ``repeats``), and the wave also fits
-        ``evaluate_many``'s own rollout check; a single evaluation runs alone, as before.
+        Not capped by ``max_concurrent_evaluations``: the caller submits them
+        all to one ``evaluate_many`` call whose thread pool limits concurrency,
+        so items flow continuously instead of waiting at wave boundaries.  With
+        ``max_rollouts`` set, only as many as the one-after-another order would
+        also start: each is counted at the most rollouts it can add (its items
+        times ``repeats``), and the batch also fits ``evaluate_many``'s own
+        rollout check; a single evaluation runs alone, as before.
         """
-        size = max(1, min(wanted, int(self.config.max_concurrent_evaluations or 1)))
         cap = self.config.max_rollouts
         if cap is None:
-            return size
+            return wanted
         each = max(int(items_each), 1)
         count = 0
-        while (count < size and self.rollouts + count * each * self.config.repeats < cap
+        while (count < wanted
+               and self.rollouts + count * each * self.config.repeats < cap
                and self.rollouts + (count + 1) * each <= cap):
             count += 1
         return max(count, 1)

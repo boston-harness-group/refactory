@@ -516,8 +516,12 @@ options:
                         seed results exported from an earlier run (python -m
                         refactory_dsh.seed_cache export)
   --max-items-in-flight MAX_ITEMS_IN_FLIGHT
-                        run-wide cap on items evaluated at once (default: the
-                        mode&#x27;s data_parallelism)
+                        run-wide ceiling on items evaluated at once (default:
+                        the mode&#x27;s data_parallelism); the adaptive gate can
+                        only lower concurrency below this value (on rate-
+                        limit/overloaded errors or per-item latency rise),
+                        never raise it — set it to the most your backend can
+                        hold and let the gate find the level
   --provider PROVIDER   the provider route for the run&#x27;s model (default: the
                         stored choice)
   --model MODEL         the model id for proposals and agent nodes (default:
