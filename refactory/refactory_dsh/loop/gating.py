@@ -783,6 +783,7 @@ class _GatingMixin:
             record=lambda step_type, **fields: self._journal(
                 "final_evaluation", step_type=step_type, **fields),
             label="default loop",
+            test_passes=getattr(self.config, "test_passes", 1),
         )
         final.load_state_dict(self._strategy_state.get("final_evaluation") or {})
         return final
@@ -877,6 +878,8 @@ class _GatingMixin:
             for extra in (f"{key}_raw", f"{key}_left_out"):
                 if extra in result:
                     report[extra] = result[extra]
+        if result.get("test_statistics"):
+            report["test_statistics"] = result["test_statistics"]
         return report
 
     def _save_strategy_state(self) -> None:

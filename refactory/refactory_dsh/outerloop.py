@@ -1311,9 +1311,11 @@ class FinalEvaluation:
     PHASES = ("final_selection", "baseline_test", "best_test", "final_test", "final_done")
     TEST_PHASES = ("baseline_test", "best_test", "final_test")
 
-    def __init__(self, *, record: Callable[..., Any] | None = None, label: str = "outer loop") -> None:
+    def __init__(self, *, record: Callable[..., Any] | None = None, label: str = "outer loop",
+                 test_passes: int = 1) -> None:
         self.record = record or (lambda step_type, **fields: None)
         self.label = label
+        self.test_passes = max(1, int(test_passes))
         self.result: dict[str, Any] = {}
         self.completed: set[str] = set()
         self.traced: set[str] = set()
@@ -1335,6 +1337,10 @@ class FinalEvaluation:
         scoring, so they may spend the budget's validation reserve (``Run.final_scoring``)."""
         with run.final_scoring():
             self._run(run, gate, seed=seed, save=save)
+            if self.result.get("status") == "done":
+                if self.test_passes > 1:
+                    self._run_extra_passes(run, gate, seed=seed, save=save)
+                self._compute_statistics(run, gate, save=save)
 
     def _run(self, run: Run, gate: ValidationGate, *, seed: int | None, save: Callable[[], None]) -> None:
         if not self.completed:
@@ -1482,6 +1488,100 @@ class FinalEvaluation:
             wrote = True
         if wrote:
             save()
+
+    def _run_extra_passes(
+        self, run: Run, gate: ValidationGate, *, seed: int | None, save: Callable[[], None],
+    ) -> None:
+        """Run passes 1..test_passes-1 for each test candidate and compute statistics."""
+        result = self.result
+        completed_passes = result.get("extra_passes_completed", 0)
+        phases = result.get("test_phases") or {}
+        seed_id = run.seed().id
+        held = {"baseline_test": seed_id, "best_test": gate.best_id,
+                "final_test": gate.current_id}
+
+        for pass_i in range(completed_passes + 1, self.test_passes):
+            pass_seed = (seed or 0) + pass_i
+            for phase in self.TEST_PHASES:
+                entry = phases.get(phase) or {}
+                if entry.get("reused"):
+                    continue
+                cand = self._held(run, held[phase])
+                try:
+                    run.evaluate(cand, part="test", seed=pass_seed)
+                except OuterLoopError:
+                    result["extra_passes_completed"] = pass_i - 1
+                    save()
+                    return
+            result["extra_passes_completed"] = pass_i
+            self.record("test_eval", action="extra_pass", pass_index=pass_i)
+            save()
+
+    def _compute_statistics(
+        self, run: Run, gate: ValidationGate, *, save: Callable[[], None],
+    ) -> None:
+        """Compute CIs and paired comparisons from all test passes."""
+        from refactory_dsh.test_statistics import paired_comparison, score_summary
+
+        result = self.result
+        phases = result.get("test_phases") or {}
+        seed_id = run.seed().id
+        held = {"baseline_test": seed_id, "best_test": gate.best_id,
+                "final_test": gate.current_id}
+
+        stats: dict[str, Any] = {}
+        item_means_by_phase: dict[str, list[float]] = {}
+
+        for phase in self.TEST_PHASES:
+            entry = phases.get(phase) or {}
+            if entry.get("reused"):
+                source = entry.get("from", "")
+                if source in stats:
+                    stats[phase] = dict(stats[source])
+                    item_means_by_phase[phase] = list(item_means_by_phase.get(source, []))
+                continue
+            cand_id = held[phase]
+            item_scores_per_pass = self._collect_test_item_scores(run, cand_id)
+            if not item_scores_per_pass:
+                continue
+            summary = score_summary(item_scores_per_pass)
+            stats[phase] = {
+                "mean": summary["mean"],
+                "ci_low": summary["ci_low"],
+                "ci_high": summary["ci_high"],
+                "n_passes": len(item_scores_per_pass),
+                "n_items": len(item_scores_per_pass[0]) if item_scores_per_pass else 0,
+            }
+            item_means_by_phase[phase] = summary["item_means"]
+
+        baseline_items = item_means_by_phase.get("baseline_test", [])
+        for delta_key, phase in (("best_test_comparison", "best_test"),
+                                 ("final_test_comparison", "final_test")):
+            cand_items = item_means_by_phase.get(phase, [])
+            if cand_items and baseline_items and len(cand_items) == len(baseline_items):
+                if held[phase] != seed_id:
+                    stats[delta_key] = paired_comparison(cand_items, baseline_items)
+
+        result["test_statistics"] = stats
+        save()
+
+    @staticmethod
+    def _collect_test_item_scores(run: Run, candidate_id: str | None) -> list[list[float]]:
+        """Gather per-item scores from all test occasions for a candidate."""
+        if candidate_id is None:
+            return []
+        loop = getattr(run, "_loop", None)
+        if loop is None:
+            return []
+        part_results = getattr(loop, "_part_results", {}).get(candidate_id, {}).get("test", [])
+        passes = []
+        for occ in part_results:
+            if occ.get("budget_stopped") or occ.get("score") is None:
+                continue
+            items = occ.get("item_scores") or []
+            if items:
+                passes.append([float(entry[1]) for entry in items])
+        return passes
 
     def state_dict(self) -> dict[str, Any]:
         return {

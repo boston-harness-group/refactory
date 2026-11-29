@@ -145,6 +145,7 @@
     "refactory_dsh.supervisor",
     "refactory_dsh.target_guard",
     "refactory_dsh.task",
+    "refactory_dsh.test_statistics",
     "refactory_dsh.tool_policy",
     "refactory_dsh.toolchain",
     "refactory_dsh.tools",

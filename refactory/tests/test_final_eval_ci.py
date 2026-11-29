@@ -166,3 +166,126 @@ def test_person_stop_and_abort_constants():
     assert "stop" in PERSON_STOP.lower()
     assert "without test" in PERSON_ABORT.lower()
     assert PERSON_STOP != PERSON_ABORT
+
+
+# ── Part B: test statistics ────────────────────────────────────────────────
+
+def test_wilson_interval_known_case():
+    """Wilson interval on a known case: 7/10 successes."""
+    from refactory_dsh.test_statistics import wilson_interval
+
+    lo, hi = wilson_interval(7, 10)
+    assert 0.35 < lo < 0.50
+    assert 0.85 < hi < 0.95
+    assert lo < 0.7 < hi
+
+
+def test_wilson_interval_all_success():
+    from refactory_dsh.test_statistics import wilson_interval
+
+    lo, hi = wilson_interval(10, 10)
+    assert lo > 0.69
+    assert hi == 1.0
+
+
+def test_wilson_interval_all_fail():
+    from refactory_dsh.test_statistics import wilson_interval
+
+    lo, hi = wilson_interval(0, 10)
+    assert lo == 0.0
+    assert hi < 0.31
+
+
+def test_bootstrap_mean_ci_deterministic():
+    from refactory_dsh.test_statistics import bootstrap_mean_ci
+    import random
+
+    values = [0.8, 0.9, 0.7, 0.85, 0.75]
+    mean, lo, hi = bootstrap_mean_ci(values, rng=random.Random(42))
+    assert math.isclose(mean, 0.8, abs_tol=1e-10)
+    assert lo < mean < hi
+    assert 0.70 < lo
+    assert hi < 0.90
+
+
+def test_paired_bootstrap_ci():
+    from refactory_dsh.test_statistics import paired_bootstrap_ci
+    import random
+
+    a = [1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
+    b = [0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    diff, lo, hi = paired_bootstrap_ci(a, b, rng=random.Random(42))
+    assert diff > 0
+    assert lo < diff < hi
+
+
+def test_mcnemar_exact_all_concordant():
+    """When all items agree, McNemar returns None (no discordant pairs)."""
+    from refactory_dsh.test_statistics import mcnemar_exact_p
+
+    a = [1.0, 1.0, 0.0, 0.0]
+    b = [1.0, 1.0, 0.0, 0.0]
+    p = mcnemar_exact_p(a, b)
+    assert p is None
+
+
+def test_mcnemar_exact_known_case():
+    """McNemar on a known discordant table: b=1, c=9 -> p ≈ 0.021."""
+    from refactory_dsh.test_statistics import mcnemar_exact_p
+
+    # a right, b wrong: 9 items. b right, a wrong: 1 item.
+    a = [1.0] * 9 + [0.0] * 1 + [1.0] * 5 + [0.0] * 5
+    b = [0.0] * 9 + [1.0] * 1 + [1.0] * 5 + [0.0] * 5
+    p = mcnemar_exact_p(a, b)
+    assert p is not None
+    assert p < 0.025
+
+
+def test_score_summary_single_pass():
+    """score_summary with one pass uses Wilson interval."""
+    from refactory_dsh.test_statistics import score_summary
+
+    items = [[1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0]]
+    result = score_summary(items)
+    assert math.isclose(result["mean"], 0.7, abs_tol=1e-10)
+    assert result["ci_low"] < 0.7
+    assert result["ci_high"] > 0.7
+    assert 0.0 <= result["ci_low"]
+    assert result["ci_high"] <= 1.0
+
+
+def test_score_summary_multiple_passes():
+    """score_summary with multiple passes uses bootstrap CI."""
+    from refactory_dsh.test_statistics import score_summary
+
+    items = [
+        [1.0, 0.0, 1.0, 0.0, 1.0],
+        [1.0, 1.0, 1.0, 0.0, 0.0],
+    ]
+    result = score_summary(items)
+    assert len(result["item_means"]) == 5
+    assert math.isclose(result["item_means"][0], 1.0)
+    assert math.isclose(result["item_means"][1], 0.5)
+    assert result["ci_low"] <= result["mean"] <= result["ci_high"]
+
+
+def test_paired_comparison_function():
+    from refactory_dsh.test_statistics import paired_comparison
+
+    cand = [1.0, 1.0, 0.0, 1.0, 0.0]
+    seed = [0.0, 1.0, 0.0, 0.0, 0.0]
+    result = paired_comparison(cand, seed)
+    assert result["diff"] > 0
+    assert result["ci_low"] < result["diff"] < result["ci_high"]
+
+
+def test_test_passes_1_gives_todays_report(tmp_path, monkeypatch):
+    """test_passes=1 gives the same report numbers as before (no regression)."""
+    _, report = _run_default_loop(
+        tmp_path, config_overrides={**_with_test_part(tmp_path), "test_passes": 1},
+    )
+    sr = report["strategy_report"]
+    assert sr["test_eval"] == "done"
+    assert sr["baseline_test"] is not None
+    assert sr["best_test"] is not None
+    assert sr["final_test"] is not None
