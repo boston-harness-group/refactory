@@ -2079,11 +2079,20 @@ def _check_empty_required_inputs(
     if not required:
         return
     info = empty_input.describe(identifier, project_for_nodes())
-    for knob_name in required:
-        value = samples.get(knob_name) or (info.get("values") or {}).get(knob_name)
+    values = info.get("values") or {}
+    for wanted in required:
+        slug = str(wanted).strip().lower()
+        if not slug:
+            continue
+        value = samples.get(wanted)
+        if not value:
+            for knob, knob_val in values.items():
+                if slug in knob.lower() or knob.lower() in slug:
+                    value = knob_val
+                    break
         if not str(value or "").strip():
             raise ValueError(
-                f"required input knob {knob_name!r} is empty; the brief must "
+                f"required input knob {wanted!r} is empty; the brief must "
                 "provide a value or the mode must declare a default"
             )
 
@@ -2196,8 +2205,8 @@ def smoke(ctx: Any) -> dict[str, Any]:
         raise ValueError(f"the new mode did not finish a run{qualifier}: {error or 'it failed without saying why'}")
     _check_artifacts(workdir, samples)
     score = float(result.payload.get("score") or 0.0)
-    _check_unscored_result(identifier, workdir, smoke_score=score)
     ctx.write_json("smoke.json", payload)
+    _check_unscored_result(identifier, workdir, smoke_score=score)
     revised = _revision(ctx, revision, score, not_comparable=(
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
         "is not a score to refuse a revision on" if agent_nodes else ""),

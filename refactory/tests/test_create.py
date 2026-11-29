@@ -19,7 +19,9 @@ from refactory_dsh.create_ops import parse_files
 from refactory_dsh.paths import REPO_ROOT, project_for_nodes
 from test_fast_modes import PLAN, QA_PASS
 from tests_support import (
+    DESIGN_ANSWER,
     FakeModel,
+    PERSPECTIVES_ANSWER,
     RESEARCH_ANSWER,
     REVIEW_ANSWERS,
     baked_data_files,
@@ -197,9 +199,10 @@ def test_create_mode_is_itself_a_mode():
     assert sorted(graph.nodes) == [
         "code_reviewer", "design", "emit", "fork_qa", "gate_overwatch", "gate_qa",
         "gate_research", "gate_strategy", "health_checker", "join_qa", "materialise",
-        "overwatch", "prepare", "qa_director", "record_findings", "register", "report",
-        "research_director", "review", "smoke", "strategy_director", "survey",
-        "synthesize_qa", "synthesize_strategy", "validate",
+        "overwatch", "prepare", "qa_director", "qa_director_rerun", "record_findings",
+        "register", "report", "research_director", "review", "smoke",
+        "strategy_director", "survey", "synthesize_qa", "synthesize_strategy",
+        "validate",
     ], "the graph is create-v2's phases, not v1's"
     assert {node.kind for node in graph.nodes.values()} == {
         "op", "agent", "gate", "fork", "join",
@@ -1259,6 +1262,31 @@ def test_smoke_refuses_empty_required_input(monkeypatch, tmp_path):
         create_ops.smoke(ctx)
 
 
+def test_check_empty_required_inputs_uses_substring_matching(monkeypatch, tmp_path):
+    """R2: requires_input names match knobs via substring, not exact name."""
+    from refactory_dsh import sandbox as sandbox_module
+    from refactory_dsh.nn import RunContext
+
+    monkeypatch.setattr(
+        sandbox_module, "describe_package",
+        lambda name, **kwargs: sandbox_module.SandboxResult(
+            ok=True, payload={"ids": [f"{name}/counter"]}),
+    )
+    monkeypatch.setattr(
+        "refactory_dsh.empty_input.describe",
+        lambda ident, proj, **kw: {
+            "knobs": ["input_images"], "values": {"input_images": "/data/imgs"},
+            "required": [], "writes": [],
+        },
+    )
+    brief = {"requires_input": ["images"]}
+    (tmp_path / "brief.json").write_text(json.dumps(brief))
+    ctx = RunContext(tmp_path, knobs={}, facts={"name": NAME}, task={})
+    ctx._declared = ("smoke.json",)
+    ctx._declared_facts = ("smoke_score", "smoke_ok")
+    create_ops._check_empty_required_inputs(f"{NAME}/counter", {}, ctx)
+
+
 def test_a_review_that_reloops_the_build_says_why_into_the_rebuild(tmp_path):
     """A gate that sends the build back has to hand its reasons to the next attempt.
 
@@ -2154,6 +2182,25 @@ def test_removing_scored_guard_breaks_scored_modes(tmp_path, monkeypatch):
     create_ops._check_unscored_result("test_pkg", workdir, smoke_score=0.5)
 
 
+def test_unscored_check_finds_result_under_passes(tmp_path, monkeypatch):
+    """M7: removing the passes/ search causes a false refusal for data-body modes."""
+    from refactory_dsh import create_ops, empty_input
+
+    workdir = tmp_path / "smoke"
+    workdir.mkdir()
+    item_dir = workdir / "passes" / "data" / "item0"
+    item_dir.mkdir(parents=True)
+    (item_dir / "output.csv").write_text("a,b\n1,2")
+
+    monkeypatch.setattr(
+        empty_input, "describe",
+        lambda name, project, **kw: {
+            "writes": ["output.csv"], "data_body_nodes": ["data"],
+        },
+    )
+    create_ops._check_unscored_result("test_pkg", workdir, smoke_score=None)
+
+
 # ── QA runs enforcement in gate_qa ────────────────────────────────────────
 
 def test_gate_qa_reloops_when_qa_runs_missing(tmp_path):
@@ -2242,12 +2289,12 @@ def test_lowered_focused_qa_lacks_do_not_repeat():
 # ── qa evidence gaps route back to qa_director ────────────────────────────
 
 def test_gate_qa_has_reask_qa_edge():
-    """gate_qa has a reask_qa edge to qa_director for qa evidence gaps."""
+    """gate_qa has a reask_qa edge to qa_director_rerun for qa evidence gaps."""
     graph = CreateMode().build()
     edges = graph.out_edges("gate_qa")
     reask = [e for e in edges if e.condition == "reask_qa"]
     assert len(reask) == 1
-    assert reask[0].target == "qa_director"
+    assert reask[0].target == "qa_director_rerun"
 
 
 def test_qa_runs_not_in_declared_writes():
@@ -2276,6 +2323,64 @@ def test_gate_qa_returns_reask_qa_when_qa_runs_missing():
     assert "qa_director did not write" in verdict.reason
 
 
+def test_reask_qa_walker_routes_through_rerun_node(tmp_path):
+    """Full walker: gate_qa → qa_director_rerun → synthesize_qa → gate_qa → overwatch → report.
+
+    The first qa_director run does not write qa-runs.json, so gate_qa returns
+    reask_qa.  qa_director_rerun writes it, the second gate_qa pass proceeds,
+    and the pipeline completes through overwatch and report.
+    """
+    class SkipFirstQaRunsModel(FakeModel):
+        """Suppresses qa-runs.json side-effect on the first QA call only."""
+        _qa_runs_calls = 0
+        def _answer(self, prompt, workdir=None, **kw):
+            answer = super()._answer(prompt, workdir=workdir, **kw)
+            if workdir and "reviews/qa-runs.json" in (prompt or ""):
+                self._qa_runs_calls += 1
+                if self._qa_runs_calls == 1:
+                    qa_path = Path(workdir) / "reviews" / "qa-runs.json"
+                    if qa_path.exists():
+                        qa_path.unlink()
+            return answer
+
+    base = create_script(NAME, [render(good_files(NAME))])
+    # Insert qa_director_rerun answer before the overwatch answer (last in REVIEW_ANSWERS).
+    answers = base[:-1] + ["qa rerun: ran fresh and literal, both pass"] + base[-1:]
+    model = SkipFirstQaRunsModel(answers)
+    result = create_module.create(
+        _config(name=NAME, brief="count to a target", workdir=tmp_path / "run"),
+        client=model,
+    )
+    assert result.package == NAME
+    assert model._qa_runs_calls >= 2, "qa_director_rerun must have run"
+    visited = [p for p in model.prompts if "re-running because" in p]
+    assert len(visited) == 1, "qa_director_rerun must run exactly once"
+
+
+def test_reask_qa_second_pass_still_catches_missing_kind():
+    """After reask, a second pass still missing a run kind is caught by gate_qa."""
+    from refactory_dsh.nn import RunContext
+
+    workdir = Path(tempfile.mkdtemp())
+    (workdir / "reviews").mkdir()
+    (workdir / "reviews/qa.md").write_text("# QA\nAll checks passed\n")
+    (workdir / "reviews/health-check.md").write_text("# Health\nok\n")
+    (workdir / "reviews/code-review.md").write_text("# Code\nok\n")
+    (workdir / "reviews" / "qa-runs.json").write_text(json.dumps([
+        {"kind": "fresh", "command": "run", "input_copy": "/copy",
+         "exit_code": 0, "output_excerpt": "ok"},
+    ]))
+    ctx = RunContext(workdir, knobs={}, facts={}, task={})
+    ctx._declared = ("reviews/qa-synthesized.md",)
+    ctx._declared_facts = ("qa", "qa_blocking", "qa_missing")
+    create_ops.synthesize_qa(ctx)
+    ctx._declared = ("reviews/qa-gate.txt", "reviews/finding-sources.json")
+    ctx._declared_facts = ("qa_gate",)
+    verdict = create_ops.gate_qa(ctx)
+    assert verdict == "reask_qa", f"expected reask_qa, got {verdict}"
+    assert "literal" in verdict.reason
+
+
 # ── Fast mode: gate_smoke applies, no "do not repeat" ─────────────────────
 
 def test_fast_create_uses_gate_smoke():
@@ -2290,3 +2395,4 @@ def test_fast_edit_uses_gate_smoke():
     from refactory_dsh.fast import EditFastMode
     graph = EditFastMode().build()
     assert graph.nodes["smoke"].evaluator == "refactory_dsh.create_ops:gate_smoke"
+

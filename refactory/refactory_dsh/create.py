@@ -581,6 +581,30 @@ class CreateMode(Mode):
             produces=("qa_review",),
             notes="attack the package against its acceptance criteria",
         ))
+        graph.add(Node(
+            "qa_director_rerun", "agent",
+            prompt_template=(
+                "Brief: {{brief}}\n\n## The strategy\nRead the file `strategy.json` "
+                "in the run directory.\n\n"
+                + _ACCEPTANCE_BASELINE
+                + "You are the QA director, re-running because the previous round "
+                "did not produce valid run evidence. The gate said:\n{{qa_gate}}\n\n"
+                "Run the built mode as required:\n\n"
+                + QA_RUN_RULE + "\n"
+                "Use the smallest input that exercises the mode.\n\n"
+                + QA_CODING_TOOL_RULE + "\n"
+                "Write `reviews/qa-runs.json` with one entry per run: "
+                '`[{"kind":"fresh"|"literal", "command":"<cmd>", '
+                '"input_copy":"<path>", "exit_code":<int>, '
+                '"output_excerpt":"<first 500 chars>"}]`. '
+                "Both `fresh` and `literal` kinds must appear."
+                + " " + SEVERITY_RULE + " " + MARKER_RULE
+            ),
+            reads=("brief.json", "strategy.json", "reviews/qa.md"),
+            writes=("reviews/qa-runs.json",),
+            produces=("qa_review",),
+            notes="re-run the built mode to produce missing qa-runs.json evidence",
+        ))
         graph.add(Node("join_qa", "join",
                        sources=("health_checker", "code_reviewer", "qa_director"),
                        notes="wait for all three reviews"))
@@ -690,7 +714,8 @@ class CreateMode(Mode):
         graph.connect("join_qa", "synthesize_qa")
         graph.connect("synthesize_qa", "gate_qa")
         graph.connect("gate_qa", "emit", condition="reloop")
-        graph.connect("gate_qa", "qa_director", condition="reask_qa")
+        graph.connect("gate_qa", "qa_director_rerun", condition="reask_qa")
+        graph.connect("qa_director_rerun", "synthesize_qa")
         graph.connect("gate_qa", "overwatch", condition="proceed")
         graph.connect("overwatch", "gate_overwatch")
         graph.connect("gate_overwatch", "emit", condition="reloop")
@@ -699,8 +724,15 @@ class CreateMode(Mode):
         graph.connect("register", "smoke")
         graph.connect("smoke", "fork_qa", condition="proceed")
         graph.connect("smoke", "emit", condition="reloop")
-        from refactory_dsh.authoring_evidence import wire_reviews
+        from refactory_dsh.authoring_evidence import wire_reviews, EVIDENCE
         wire_reviews(graph)
+        from dataclasses import replace as _replace
+        rerun = graph.nodes["qa_director_rerun"]
+        graph.nodes["qa_director_rerun"] = _replace(
+            rerun,
+            reads=(*rerun.reads, EVIDENCE),
+            resource_role="final_validation",
+        )
         return graph
 
 
