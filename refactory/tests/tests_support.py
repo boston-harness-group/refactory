@@ -987,3 +987,11 @@ def on_stdin(text: str) -> Iterator[None]:
     finally:
         os.dup2(saved, 0)
         os.close(saved)
+
+
+VALID_QA_RUNS_JSON = json.dumps([
+    {"kind": "fresh", "command": "refactory run", "input_copy": "/tmp/copy",
+     "exit_code": 0, "output_excerpt": "ok"},
+    {"kind": "literal", "command": "refactory run --literal", "input_copy": "/tmp/copy2",
+     "exit_code": 0, "output_excerpt": "ok"},
+])
