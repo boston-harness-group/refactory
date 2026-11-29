@@ -71,8 +71,10 @@ def _node_spec(state: dict[str, Any], limit: int,
              if isinstance(pair, (list, tuple)) and len(pair) == 2}
     shown: dict[str, Any] = {}
     notes: list[str] = []
+    from refactory_dsh.nn.node_schema import INTERNAL_FIELDS
+
     for key, value in state.items():
-        if key == "field_bindings":
+        if key == "field_bindings" or key in INTERNAL_FIELDS:
             continue
         if key == "knobs":
             value = [name for name in value or () if name not in bound.values()]
