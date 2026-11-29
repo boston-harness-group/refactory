@@ -2513,6 +2513,15 @@ def gate_smoke(ctx: Any) -> str:
                               "revision": ctx.read_json("revision.json", None)})
         from refactory_dsh.fast_ops import _repair
         return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
+    except input_guard.InputCopyFailed as exc:
+        # The person's input, not the mode's code: no repair can fix it, and its text
+        # quotes their paths, so it is never classified by its words.
+        evidence.record(ctx, {"status": "input_unavailable", "detail": str(exc),
+                              "revision": ctx.read_json("revision.json", None)})
+        raise ValueError(
+            f"{exc}. Make every file in it readable (or remove the entries that are not) "
+            "and rerun; code repair was not attempted"
+        ) from exc
     except input_guard.InputChanged as exc:
         if exc.repeated:
             paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]

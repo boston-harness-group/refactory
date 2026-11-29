@@ -23,6 +23,14 @@ from pathlib import Path
 from typing import Any
 
 
+class InputCopyFailed(RuntimeError):
+    """The person's input could not be copied for a protected run (C18).
+
+    Not the created mode's defect, so it is never sent to repair, and its text quotes
+    the person's paths, so it is never classified by its words.
+    """
+
+
 class InputChanged(ValueError):
     """The smoke run modified the person's input files (C18)."""
 
@@ -144,10 +152,23 @@ def _hash_path(
                 return True
         return False
 
+    seen: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(path, followlinks=True):
+        real = os.path.realpath(dirpath)
+        if real in seen:
+            # A symlink back into a folder already walked (a loop, or a second link to
+            # the same folder): its files are hashed once, under the first path.
+            dirnames[:] = []
+            continue
+        seen.add(real)
         dirnames[:] = [d for d in dirnames if not _skip_dir(dirpath, d)]
         for name in filenames:
             full = Path(dirpath) / name
+            if full.is_symlink() and not full.exists():
+                # A dangling link has no content; record where it points, so that
+                # retargeting or replacing it still counts as a change.
+                hashes[str(full)] = "symlink:" + os.readlink(full)
+                continue
             try:
                 h = hashlib.sha256()
                 with open(full, "rb") as fh:
@@ -234,22 +255,31 @@ def copy(
                 ignored.add(entry)
             elif full == run_resolved or full.is_relative_to(run_resolved):
                 ignored.add(entry)
-            elif run_resolved.is_relative_to(full):
-                pass
+            elif (d / entry).is_symlink() and not (d / entry).exists():
+                # A dangling link has nothing to copy (the hash records its target).
+                ignored.add(entry)
+            elif (d / entry).is_symlink() and full.is_dir() and d.is_relative_to(full):
+                # A link back into one of its own ancestors would copy forever.
+                ignored.add(entry)
         return ignored
 
     for inp in inputs:
         prefix = "knob" if inp.kind == "knob" else "data"
         copy_dest = dest / f"{prefix}-{inp.name}"
-        if inp.path.is_dir():
-            shutil.copytree(
-                inp.path, copy_dest, symlinks=False, dirs_exist_ok=True,
-                ignore=_ignore,
-            )
-        else:
-            copy_dest.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(inp.path, copy_dest / inp.path.name)
-            copy_dest = copy_dest / inp.path.name
+        try:
+            if inp.path.is_dir():
+                shutil.copytree(
+                    inp.path, copy_dest, symlinks=False, dirs_exist_ok=True,
+                    ignore=_ignore,
+                )
+            else:
+                copy_dest.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(inp.path, copy_dest / inp.path.name)
+                copy_dest = copy_dest / inp.path.name
+        except (shutil.Error, OSError) as exc:
+            raise InputCopyFailed(
+                f"could not copy your input {inp.path} for a protected run: {exc}"
+            ) from exc
 
         if inp.kind == "knob":
             knob_overrides[inp.name] = str(copy_dest)
