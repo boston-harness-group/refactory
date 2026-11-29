@@ -154,9 +154,9 @@ def _running_search(root: Path):
         record.update(status="finished" if (root / 'report.json').exists() else "failed", ended=time.time())
         save()
 
-#: The actions a caller may ask for. `resume` releases a `pause`; `stop` ends the run
-#: with a reason naming the person's request.
-ACTIONS = ("pause", "resume", "stop", "keep", "reject", "adopt")
+#: The actions a caller may ask for. `resume` releases a `pause`; `stop` ends the
+#: search and runs the final test evaluation; `abort` ends the search without it.
+ACTIONS = ("pause", "resume", "stop", "abort", "keep", "reject", "adopt")
 
 #: Actions that name a candidate. Without a target they cannot be honored, and
 #: guessing one -- the leader, say -- would be the opposite of what was asked.
@@ -281,4 +281,11 @@ def _without_time(entry: dict) -> dict:
     return {key: value for key, value in entry.items() if key != "at"}
 
 
-__all__ = ["ACTIONS", "CONTROL", "ONE_SHOT", "TARGETED", "Control", "ControlError"]
+#: A person's stop: ends the search and runs the final test evaluation.
+PERSON_STOP = "a person asked the run to stop"
+
+#: A person's abort: ends the search without the final test evaluation.
+PERSON_ABORT = "a person asked to stop without test evaluation"
+
+__all__ = ["ACTIONS", "CONTROL", "ONE_SHOT", "PERSON_ABORT", "PERSON_STOP", "TARGETED",
+           "Control", "ControlError"]

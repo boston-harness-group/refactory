@@ -932,10 +932,16 @@ class OuterLoop:
             # ends on that budget and the strategy's own ending (finish_strategy) runs.
             run.stop(exc.reason)
         except RunStopped as exc:
-            # A person's stop met inside an optimizer call's retry wait: the search ends
-            # as a stop at an epoch boundary ends it. The open epoch stays open, so a
-            # resume makes its step (the memory pass, the proposal round) again.
-            run.stop(exc.reason)
+            # A person's stop or abort met inside an optimizer call's retry wait:
+            # the search ends as a stop at an epoch boundary ends it. The open
+            # epoch stays open, so a resume makes its step again.
+            from refactory_dsh.control import Control, PERSON_ABORT
+
+            request = Control(self.root).read_request() if hasattr(self, "root") else None
+            if request and str(request.get("action")) == "abort":
+                run.stop(PERSON_ABORT)
+            else:
+                run.stop(exc.reason)
             self._stopped_inside(exc)
         self.finish_strategy(run)
         if run.stopped:

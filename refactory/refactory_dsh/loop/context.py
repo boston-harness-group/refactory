@@ -550,20 +550,28 @@ class _ContextMixin:
 
     # ── the memory pass (``LoopConfig.lessons``; `optim.memory`) ──────────────
     def _stopped_inside(self, exc: BaseException) -> None:
-        """Journal a person's stop met inside a step (`RunStopped`), as the stop it is."""
+        """Journal a person's stop or abort met inside a step (`RunStopped`)."""
+        from refactory_dsh.control import Control
+
+        try:
+            request = Control(self.root).read_request()
+            action = str(request.get("action")) if request else "stop"
+        except Exception:  # noqa: BLE001
+            action = "stop"
         self._journal("stopped_inside_step", epoch=self.epoch, why=str(exc))
-        self._progress("control", action="stop", inside_step=True)
+        self._progress("control", action=action, inside_step=True)
 
     def _stop_requested(self) -> bool:
-        """Whether a person has asked this run to stop (``refactory stop``), read from the
-        control file without consuming the request (`_apply_control` acts on it)."""
+        """Whether a person has asked this run to stop or abort (``refactory stop``),
+        read from the control file without consuming the request (`_apply_control`
+        acts on it)."""
         from refactory_dsh.control import Control
 
         try:
             request = Control(self.root).read_request()
         except Exception:  # noqa: BLE001 - an unreadable request is not a stop
             return False
-        return bool(request) and str(request.get("action")) == "stop"
+        return bool(request) and str(request.get("action")) in ("stop", "abort")
 
     def _memory_on(self) -> bool:
         """Whether this run makes memory notes: the switch on, a model proposer that can

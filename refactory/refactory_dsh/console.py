@@ -1497,7 +1497,11 @@ def _parser() -> argparse.ArgumentParser:
     control.add_argument("--resume", action="store_true", help="release a paused run")
     control.add_argument(
         "--stop", action="store_true",
-        help="end the run at its next boundary, recording that a person asked",
+        help="end the search and run the final test evaluation",
+    )
+    control.add_argument(
+        "--abort", action="store_true",
+        help="end the search without the final test evaluation",
     )
     control.add_argument(
         "--keep", metavar="ID",
@@ -2020,7 +2024,7 @@ def main(argv: list[str] | None = None) -> int:
             # adopt" unwritable, so this only names the act the flags selected.
             asked = (
                 "pause" if args.pause else "resume" if args.resume
-                else "stop" if args.stop else "keep" if args.keep
+                else "stop" if args.stop else "abort" if args.abort else "keep" if args.keep
                 else "reject" if args.reject else "adopt" if args.adopt else None
             )
             payload = _steer(
