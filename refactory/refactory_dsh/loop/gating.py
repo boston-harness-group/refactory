@@ -864,6 +864,7 @@ class _GatingMixin:
             early = self._early_stop_reason()
         self.loss_step()
         self.backward()
+        self._pre_propose(run or Run(_loop=self))
         candidates: list[Candidate] = []
         rejections: list[Rejection] = []
         if not early:
@@ -887,3 +888,10 @@ class _GatingMixin:
         self.close_epoch()
         self._save_strategy_state()
         return another
+
+    def _pre_propose(self, run: Run) -> None:
+        """Hook for strategies to set their decision after evidence is available.
+
+        Called after ``forward`` and ``_gate_population`` have updated the
+        evidence, and before ``optimizer_step`` reads it. The base class does
+        nothing; a strategy that decides from val scores overrides this."""
