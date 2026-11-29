@@ -84,6 +84,8 @@ class _ResumeMixin:
 
     def init(self) -> None:
         """Seed the population and refuse to search a mode that cannot be run."""
+        if self._start_time is None:
+            self._start_time = time.time()
         seed_state = self.mode.state_dict()
         for name, value in self.config.knobs.items():
             # `configure`, not the editor: the search may not move a frozen knob, but
