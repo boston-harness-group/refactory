@@ -403,14 +403,16 @@ NAMES = re.compile(r"\btraces\b|\bitem\.json\b|\bsteps\.json\b")
 OTHER_USES = {
     ("refactory_dsh/nn/executor/items.py", "item.json"): 2,
     ("refactory_dsh/optim/request/context.py", "traces"): 1,
-    ("refactory_dsh/optim/request/objective.py", "traces"): 1,
+    ("refactory_dsh/optim/request/objective.py", "traces"): 3,
+    ("refactory_dsh/optim/request/items.py", "traces"): 3,
     # Prompt prose, no file names: "both full traces", split-evidence #655; #705's memory
     # prompt ("from the comparison and the traces"), the rejected-change comparison ("their
     # traces are not shown"), MEMORY_WEIGHT ("the current traces hold") and the record's
     # rules ("where in the pipeline the traces show it starts", "what the traces show").
     ("refactory_dsh/optim/memory.py", "traces"): 12,
-    # The analysts' summary: "with quotes from the traces".
-    ("refactory_dsh/optim/analysts.py", "traces"): 1,
+    # The analysts' summary and contrast batch: "with quotes from the traces",
+    # "full traces", "passing and failing traces", "need_traces".
+    ("refactory_dsh/optim/analysts.py", "traces"): 5,
     ("refactory_dsh/tools/gen_tutorial.py", "traces"): 2,
     ("refactory_packages/java_build_pack/mode.py", "item.json"): 2,
     ("refactory_packages/java_build_pack/ops.py", "item.json"): 1,
@@ -456,7 +458,7 @@ def test_nothing_but_the_writer_names_the_trace_files():
         if re.search(r"TRACES_DIR|\bimport traces\b|refactory_dsh\.traces\b|from\s+\.+\s+import\s+traces\b|from\s+\.+traces\s+import\b", source):
             importers.append(name)
     assert dict(found) == OTHER_USES, dict(found)
-    assert importers == ["refactory_dsh/loop/evaluate.py", "refactory_dsh/loop/resume.py"], \
+    assert sorted(importers) == ["refactory_dsh/loop/evaluate.py", "refactory_dsh/loop/resume.py"], \
         importers
     loop_source = "".join(p.read_text() for p in sorted((package / "loop").glob("*.py")))
     assert "TRACES_DIR" not in loop_source

@@ -155,11 +155,13 @@ def compute_policy(parsimony: float | None, *, item_mean: bool = False,
 
 
 def answer_instructions(catalogue: Sequence[dict[str, Any]], *, parsimony: float | None = None,
-                        items: int = 0, code_nodes: bool = False) -> str:
+                        items: int = 0, code_nodes: bool = False,
+                        analysts_ran: bool = False) -> str:
     """The answer format and its rules, with examples for what this run permits.
 
     ``items`` is the number of train items when the raw score is known to be their
     mean (0 otherwise): only then does the size cost line compare a node with one item.
+    ``analysts_ran``: when ``True``, the ``need_traces`` field is offered.
     """
     structural = structural_example(catalogue)
     ops = {op.get("op") for op in catalogue}
@@ -185,7 +187,9 @@ def answer_instructions(catalogue: Sequence[dict[str, Any]], *, parsimony: float
            'beside or after what, once it is made>",'] if structural is not None else []),
         '                "prediction": "<expected effect: which steps\' outputs or which '
         'items change, and how>",',
-        '                "confidence": 0.0}]}',
+        '                "confidence": 0.0}]',
+        *((' "need_traces": ["<item id>", ...]',) if analysts_ran else ()),
+        '}',
         "",
         "Rules:",
         '- A parameter move is {"op": "set_knob", "name": "<parameter>", "value": <value>} or, '
@@ -243,6 +247,14 @@ def answer_instructions(catalogue: Sequence[dict[str, Any]], *, parsimony: float
         "  you expect and how you could be wrong.",
         "- If the evidence justifies no change, return an empty proposal list and say why.",
     ]
+    if analysts_ran:
+        lines += [
+            '- `need_traces` (optional): up to 3 item ids whose full traces you want to '
+            'read before your final answer. If you include this field, the traces are sent '
+            'in a follow-up message and your final answer is taken from that turn. At most '
+            'one such request per proposal. Only ask when the table above does not give you '
+            'enough to decide.',
+        ]
     return "\n".join(lines) + "\n"
 
 
