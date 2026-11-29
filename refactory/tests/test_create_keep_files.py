@@ -165,7 +165,7 @@ def test_a_create_holds_only_what_it_wrote(tmp_path, project):
     _emit(ctx, render(good_files(NAME)))
     staged = Path(ctx.facts["package_root"])
     assert sorted(p.name for p in staged.iterdir() if p.name != "__pycache__") == [
-        ".origin.json", "__init__.py", "mode.py", "ops.py"]
+        ".origin.json", "README.md", "__init__.py", "mode.py", "ops.py"]
     _emit(ctx, render({k: v for k, v in good_files(NAME).items()}))
     assert ctx.read_json("staging/manifest.json")["kept"] == []
 

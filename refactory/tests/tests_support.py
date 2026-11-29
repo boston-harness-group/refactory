@@ -249,12 +249,30 @@ _MODE_TAIL = '''\
 '''
 
 
+_GOOD_README = """\
+# {name}
+
+## Overview
+A generated test package.
+
+## Usage
+Run via the factory CLI.
+
+## Outputs
+Produces a numeric score.
+
+## Limitations
+Test-only; not for production use.
+"""
+
+
 def good_files(name: str) -> dict[str, str]:
     """A working generated package under the given name."""
     return {
         "__init__.py": _INIT.format(name=name),
         "ops.py": _OP_HEAD + _OPS,
         "mode.py": _MODE_HEAD.format(name=name) + _MODE_TAIL,
+        "README.md": _GOOD_README.format(name=name),
     }
 
 
@@ -335,6 +353,7 @@ def good_data_files(name: str, task_ref: str) -> dict[str, str]:
         "__init__.py": _DATA_INIT.format(name=name),
         "ops.py": _DATA_OPS,
         "mode.py": _DATA_MODE.format(name=name, task_ref=task_ref),
+        "README.md": _GOOD_README.format(name=name),
     }
 
 
