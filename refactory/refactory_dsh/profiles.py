@@ -644,9 +644,10 @@ CLI_SETTINGS: dict[str, str] = {
     "seed_results": "seed results exported from an earlier run "
                     "(python -m refactory_dsh.seed_cache export)",
     "max_items_in_flight": "run-wide ceiling on items evaluated at once (default: the mode's "
-                           "data_parallelism); the walker's adaptive gate starts here and "
-                           "decreases on rate-limit/overloaded errors or sustained latency "
-                           "rise (AIMD), recovering additively when items complete normally",
+                           "data_parallelism); the adaptive gate can only lower concurrency "
+                           "below this value (on rate-limit/overloaded errors or per-item "
+                           "latency rise), never raise it — set it to the most your backend "
+                           "can hold and let the gate find the level",
     "provider": "the provider route for the run's model (default: the stored choice)",
     "model": "the model id for proposals and agent nodes (default: the stored choice)",
     "effort": "the workers' reasoning effort (default: the backend's)",

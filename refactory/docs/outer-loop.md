@@ -2224,7 +2224,10 @@ builds the default request (`Loop._context`).
 With `batch_size` > 1, a round's smoke checks run concurrently
 (`Loop._smoke_check_batch`): `install` defers the check while each proposal passes
 validation and integrity, then the batch is smoked through a `ThreadPoolExecutor` under the
-run-wide item limit (`max_items_in_flight`) and the same stop-event machinery
+run-wide item limit (`max_items_in_flight`; the walker's adaptive gate can only
+lower concurrency below this ceiling — set it to the most the backend can hold and
+the gate finds the working level via AIMD, backing off on rate-limit/overloaded
+errors or per-item latency rise) and the same stop-event machinery
 `Run.evaluate_many` uses, up to `max_concurrent_evaluations` at once. A candidate that
 fails is refused `E-smoke` and sent to the slim repair call; a repaired candidate is smoked
 individually. `batch_size` 1 keeps the sequential path.
