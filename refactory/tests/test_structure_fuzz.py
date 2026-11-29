@@ -113,7 +113,7 @@ def test_quick_tier_every_accepted_edit_is_sound():
 
 #: The core operators' walk: its edits, and the tests its walker checks are shared over.
 CORE_EDITS = 1500
-CORE_SHARES = 8
+CORE_SHARES = 13
 
 
 def test_the_core_operators_own_checks_are_reached_and_sound():
