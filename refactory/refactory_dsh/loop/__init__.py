@@ -644,8 +644,8 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         #: Reentrant lock protecting concurrent access to post-measure
         #: state mutations (budget counters, records, journal writes).
         self._state_lock: threading.RLock = threading.RLock()
-        #: Run-wide item-in-flight limiter (walker: BoundedSemaphore).
-        self._item_gate: threading.BoundedSemaphore | None = None
+        #: Run-wide item-in-flight limiter (walker: AdaptiveGate).
+        self._item_gate: Any = None
         #: Whether _init_item_gate has been called.
         self._item_gate_initialized: bool = False
         #: When True, ``_smoke_check`` returns the candidate without running it;
@@ -675,10 +675,9 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         The limit is ``max_items_in_flight``, defaulting to the largest
         ``effective_parallelism`` over the data nodes of ``candidate`` (the
         seed), which honours a ``parallelism_knob`` such as LiveMath's
-        ``data_parallelism``; 1 when there is no data node.  The walker gets a
-        ``BoundedSemaphore``; the spine a slot directory, emptied here: nothing
-        is in flight in this Loop yet, and a slot left by an earlier process
-        whose pid was reused would otherwise never be reclaimed.
+        ``data_parallelism``; 1 when there is no data node.  The walker gets an
+        ``AdaptiveGate`` whose AIMD limit starts at this ceiling and can only
+        decrease on throttling; the spine a slot directory, emptied here.
         """
         if self._item_gate_initialized:
             return
@@ -694,7 +693,16 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
             ]
             max_items = max(levels, default=1)
         if self.config.evaluator == "walker":
-            self._item_gate = threading.BoundedSemaphore(max_items)
+            from refactory_dsh.adaptive_gate import AdaptiveGate
+
+            def on_limit_change(old: int, new: int, reason: str) -> None:
+                with self._state_lock:
+                    self._journal("item_limit_change", old_limit=old,
+                                  new_limit=new, reason=reason)
+                self._progress("item_limit", limit=new, reason=reason)
+
+            self._item_gate = AdaptiveGate(ceiling=max_items,
+                                           on_change=on_limit_change)
         else:
             slot_dir = self.root / ".refactory" / "item-slots"
             shutil.rmtree(slot_dir, ignore_errors=True)

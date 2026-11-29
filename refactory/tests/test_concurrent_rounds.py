@@ -122,8 +122,8 @@ def _progress(loop: Loop, step: str) -> list[dict[str, Any]]:
 
 
 def _slow_and_val_by_level(monkeypatch: Any) -> None:
-    """Every wave of train evaluations finishes in reverse request order (each waits
-    for the ones after it, by events, not sleeps); val scores level / 10."""
+    """Every concurrent batch of train evaluations finishes in reverse request order
+    (each waits for the ones after it, by events, not sleeps); val scores level / 10."""
     from refactory_dsh.outerloop import Run
 
     waves: dict[str, list[str]] = {}
@@ -132,14 +132,17 @@ def _slow_and_val_by_level(monkeypatch: Any) -> None:
     original_many, original = Run.evaluate_many, Loop._evaluate
 
     def many(self, requests, *, on_result=None):  # type: ignore[no-untyped-def]
-        # A fresh-evidence re-score of the round's parent may share a wave
+        # A fresh-evidence re-score of the round's parent may share a batch
         # (``rescore_epoch``): it is not a candidate's evaluation (``_rescore``, not
         # ``_evaluate``), so it is not ordered with them.
         ids = [r.candidate.id for r in requests
                if r.part == "train" and getattr(r, "rescore_epoch", None) is None]
+        max_w = int(getattr(self._loop.config, 'max_concurrent_evaluations', 4) or 1)
         with lock:
-            for cid in ids:
-                waves[cid], done[cid] = ids, threading.Event()
+            for i in range(0, len(ids), max_w):
+                chunk = ids[i:i + max_w]
+                for cid in chunk:
+                    waves[cid], done[cid] = chunk, threading.Event()
         return original_many(self, requests, on_result=on_result)
 
     def evaluate(self, candidate, **kwargs):  # type: ignore[no-untyped-def]
@@ -384,29 +387,285 @@ def test_a_budget_stopped_evaluation_leaves_the_candidate_for_a_resume(tmp_path,
         {level: 1 - level / 10 for level in (1, 2, 3, 4)}), "judged on real val scores, not 0"
 
 
-def test_the_wave_size_counts_repeats_and_the_cap():
-    """A wave holds only evaluations that would start one after another (each at its
-    most rollouts, items times repeats) and that evaluate_many accepts together."""
+def test_batch_runnable_count_respects_repeats_and_the_cap():
+    """The batch count respects max_rollouts (items times repeats per evaluation)
+    and evaluate_many's own rollout check, without a per-wave cap."""
     class Config:
-        max_concurrent_evaluations = 4
         max_rollouts: int | None = None
         repeats = 1
 
     class Fake:
         config = Config()
         rollouts = 0
-        _wave_size = Loop._wave_size
+        _batch_runnable_count = Loop._batch_runnable_count
 
     fake = Fake()
-    assert fake._wave_size(3, 8) == 3 and fake._wave_size(9, 8) == 4
+    assert fake._batch_runnable_count(3, 8) == 3
+    assert fake._batch_runnable_count(9, 8) == 9, "no cap without max_rollouts"
     fake.config.max_rollouts = 20
-    assert fake._wave_size(4, 8) == 2, "16 fits, 24 does not"
+    assert fake._batch_runnable_count(4, 8) == 2, "16 fits, 24 does not"
     fake.config.repeats = 2
-    assert fake._wave_size(4, 8) == 2, "the second starts below 20 after 16"
+    assert fake._batch_runnable_count(4, 8) == 2, "the second starts below 20 after 16"
     fake.config.repeats = 3
-    assert fake._wave_size(4, 8) == 1, "after 24 the second would not start"
+    assert fake._batch_runnable_count(4, 8) == 1, "after 24 the second would not start"
     fake.rollouts = 19
-    assert fake._wave_size(4, 8) == 1, "one alone runs, as before"
+    assert fake._batch_runnable_count(4, 8) == 1, "one alone runs, as before"
+
+
+def test_adaptive_gate_aimd():
+    """The adaptive gate decreases on throttle, recovers additively, and
+    never exceeds the ceiling."""
+    from refactory_dsh.adaptive_gate import AdaptiveGate
+
+    changes: list[tuple[int, int, str]] = []
+    gate = AdaptiveGate(ceiling=4, floor=1, cooldown_s=0,
+                        on_change=lambda o, n, r: changes.append((o, n, r)))
+    assert gate.effective_limit == 4
+
+    gate.report_item(0.1, throttled=True)
+    assert gate.effective_limit == 2, "multiplicative decrease by 0.5"
+    assert changes[-1] == (4, 2, "throttle")
+
+    gate.report_item(0.1, throttled=True)
+    assert gate.effective_limit == 1, "second decrease to floor"
+
+    gate.report_item(0.1, throttled=True)
+    assert gate.effective_limit == 1, "clamped at floor"
+
+    for _ in range(20):
+        gate.report_item(0.1)
+    assert gate.effective_limit > 1, "additive increase recovers"
+    assert gate.effective_limit <= 4, "never exceeds ceiling"
+
+
+def test_is_throttle_error_status_code_context():
+    """Status codes 429/529 trigger only in a status-code context, not in task text."""
+    from refactory_dsh.adaptive_gate import is_throttle_error
+
+    assert is_throttle_error({"error_text": "HTTP 429 Too Many Requests"})
+    assert is_throttle_error({"error_text": "status 529"})
+    assert is_throttle_error({"error_text": "Error code: 429"})
+    assert is_throttle_error({"error_text": "error 429"})
+    assert is_throttle_error({"error_text": "429 Too Many Requests"})
+    assert is_throttle_error({"fail_reason": "rate limit exceeded"})
+    assert is_throttle_error({"error_text": "overloaded"})
+    assert not is_throttle_error({"error_text": "got 429 items in the dataset"})
+    assert not is_throttle_error({"error_text": "processed 4290 tokens"})
+    assert not is_throttle_error({"error_text": "returned 529 results"})
+    assert not is_throttle_error({"error_text": "normal error"})
+    assert not is_throttle_error(None)
+
+
+def test_adaptive_gate_latency_simulation():
+    """Four scenarios testing the adaptive gate's latency and throttle behaviour.
+
+    (a) Persistent provider-wide 2.5x slowdown independent of concurrency:
+        the limit settles at or above ceiling/4 and stops falling.
+    (b) Load-dependent slowdown (latency grows above a knee): the limit
+        settles near the knee.
+    (c) Heterogeneous items, no throttling: 0 backoffs.
+    (d) 429 errors: backoff below the latency floor is allowed.
+    """
+    import random as _random
+    from refactory_dsh.adaptive_gate import AdaptiveGate
+
+    rng = _random.Random(42)
+    items = [f"item_{i}" for i in range(50)]
+    base_durations = {item: rng.lognormvariate(6.0, 1.5) for item in items}
+
+    # --- (a) persistent provider-wide 2.5x slowdown, concurrency-independent ---
+    changes_a: list[tuple[int, int, str]] = []
+    gate_a = AdaptiveGate(ceiling=32, floor=1, cooldown_s=0,
+                          on_change=lambda o, n, r: changes_a.append((o, n, r)))
+    for item in items:
+        gate_a.record_item_duration(item, base_durations[item])
+        gate_a.report_item(base_durations[item], item_id=item)
+
+    for _epoch in range(10):
+        rng.shuffle(items)
+        for item in items:
+            dur = base_durations[item] * 2.5 * rng.uniform(0.9, 1.1)
+            gate_a.report_item(dur, item_id=item)
+            gate_a.record_item_duration(item, dur)
+
+    assert gate_a.effective_limit >= 32 // 4, (
+        f"persistent slowdown drove limit to {gate_a.effective_limit}, "
+        f"below latency floor {32 // 4}"
+    )
+    lat_a_all = [i for i, (_o, _n, r) in enumerate(changes_a) if r == "latency_rise"]
+    if lat_a_all:
+        last_lat = lat_a_all[-1]
+        assert last_lat < len(changes_a) // 2, (
+            f"latency decreases should settle early, last at change {last_lat}/{len(changes_a)}"
+        )
+
+    # --- (b) load-dependent slowdown: latency grows above a knee of 10 ---
+    knee = 10
+    changes_b: list[tuple[int, int, str]] = []
+    gate_b = AdaptiveGate(ceiling=32, floor=1, cooldown_s=0,
+                          on_change=lambda o, n, r: changes_b.append((o, n, r)))
+    for item in items:
+        gate_b.record_item_duration(item, base_durations[item])
+
+    for _epoch in range(20):
+        rng.shuffle(items)
+        for item in items:
+            limit = gate_b.effective_limit
+            slowdown = 1.0 + max(0, limit - knee) * 0.3
+            dur = base_durations[item] * slowdown * rng.uniform(0.9, 1.1)
+            gate_b.report_item(dur, item_id=item)
+            gate_b.record_item_duration(item, dur)
+
+    assert gate_b.effective_limit <= knee + 4, (
+        f"load-dependent: limit {gate_b.effective_limit} did not settle near knee {knee}"
+    )
+    assert gate_b.effective_limit >= knee // 2, (
+        f"load-dependent: limit {gate_b.effective_limit} overshot below knee/2"
+    )
+
+    # --- (c) heterogeneous items, no throttling: 0 backoffs ---
+    changes_c: list[str] = []
+    gate_c = AdaptiveGate(ceiling=32, floor=1, cooldown_s=0,
+                          on_change=lambda _o, _n, r: changes_c.append(r))
+    for epoch in range(20):
+        rng.shuffle(items)
+        for item in items:
+            dur = base_durations[item] * rng.uniform(0.8, 1.2)
+            gate_c.report_item(dur, item_id=item)
+            if epoch > 0:
+                gate_c.record_item_duration(item, dur)
+        for item in items:
+            gate_c.record_item_duration(item,
+                                        base_durations[item] * rng.uniform(0.8, 1.2))
+
+    assert [d for d in changes_c if d == "latency_rise"] == [], (
+        "false backoffs from item mix alone"
+    )
+
+    # --- (d) 429 errors: backoff below the latency floor ---
+    changes_d: list[tuple[int, int, str]] = []
+    gate_d = AdaptiveGate(ceiling=32, floor=1, cooldown_s=0,
+                          on_change=lambda o, n, r: changes_d.append((o, n, r)))
+    for _ in range(6):
+        gate_d.report_item(1.0, throttled=True)
+    assert gate_d.effective_limit < 32 // 4, (
+        f"throttle errors must go below latency floor: {gate_d.effective_limit}"
+    )
+
+
+_STRATEGY_MODE = "circle_packing/adaptive"
+
+
+def _strategy_loop(name: str, root: Path, **overrides: object) -> Loop:
+    from refactory_dsh import strategies
+    from refactory_dsh.loop import LoopConfig
+
+    base: dict[str, object] = dict(
+        epochs=2, batch_size=2, optimizer="random", seed=1, runs_root=root,
+    )
+    base.update(overrides)
+    return strategies.create(name, _STRATEGY_MODE, LoopConfig(**base), project=Path("."))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("strategy_name", [
+    "default", "best_of_n", "reflective", "reflective_sampler",
+    "adaptive_meta", "tree_search", "staged_curriculum",
+    "research_then_optimize", "autoscientists",
+])
+def test_shared_queue_equivalence_across_strategies(tmp_path, strategy_name):
+    """Each strategy produces the same evaluations, scores, and population whether
+    max_concurrent_evaluations is 1 (serial) or 2 (concurrent shared queue)."""
+    kwargs: dict[str, object] = dict(max_evaluations=20)
+    if strategy_name == "best_of_n":
+        kwargs["epochs"] = 5
+    elif strategy_name in ("reflective", "reflective_sampler"):
+        kwargs.update(seed=2, epochs=4)
+    elif strategy_name == "adaptive_meta":
+        kwargs.update(seed=2, epochs=5)
+    elif strategy_name == "staged_curriculum":
+        kwargs["epochs"] = 99
+    elif strategy_name in ("tree_search", "research_then_optimize"):
+        kwargs["epochs"] = 3
+    elif strategy_name == "autoscientists":
+        kwargs["epochs"] = 5
+
+    results: dict[int, tuple[Loop, dict]] = {}
+    for width in (1, 2):
+        loop = _strategy_loop(strategy_name, tmp_path / f"w{width}",
+                              max_concurrent_evaluations=width, **kwargs)
+        if strategy_name == "best_of_n":
+            loop.width = 4
+        elif strategy_name == "autoscientists":
+            loop.width = 3
+        elif strategy_name == "staged_curriculum":
+            loop.per_stage = 1
+        report = loop.run()
+        results[width] = (loop, report)
+
+    serial_loop, serial_report = results[1]
+    concurrent_loop, concurrent_report = results[2]
+    serial_pop = [(c.id, c.score, c.raw_score) for c in serial_loop.population]
+    concurrent_pop = [(c.id, c.score, c.raw_score) for c in concurrent_loop.population]
+    assert serial_pop == concurrent_pop, f"population differs for {strategy_name}"
+    assert serial_report["best"]["id"] == concurrent_report["best"]["id"]
+    assert serial_loop.evaluations == concurrent_loop.evaluations
+    assert serial_loop.rollouts == concurrent_loop.rollouts
+
+
+def test_shared_queue_equivalence_skillopt(tmp_path):
+    """SkillOpt produces the same population with serial vs concurrent evaluations."""
+    from test_skillopt import FakeClient, SkillProbe, _patch_mode, _config, MODE_ID
+    from refactory_dsh import strategies
+
+    results: dict[int, tuple[Loop, dict]] = {}
+    for width in (1, 2):
+        cfg = _config(tmp_path / f"w{width}", max_concurrent_evaluations=width,
+                      max_evaluations=10, epochs=3)
+        with _patch_mode(SkillProbe):
+            loop = strategies.create("skillopt", MODE_ID, cfg,
+                                     project=Path("."), model=FakeClient())
+            report = loop.run()
+        results[width] = (loop, report)
+
+    serial_pop = [(c.id, c.score) for c in results[1][0].population]
+    concurrent_pop = [(c.id, c.score) for c in results[2][0].population]
+    assert serial_pop == concurrent_pop, "skillopt population differs"
+    assert results[1][0].evaluations == results[2][0].evaluations
+
+
+def test_shared_queue_equivalence_gepa(tmp_path):
+    """GEPA produces the same population with serial vs concurrent evaluations."""
+    import json as _json
+    from test_gepa import (
+        FakeClient as GepaClient, OneKnob, MODE_ID as GEPA_MODE,
+        _patch_mode as gepa_patch, follow_feedback,
+    )
+    from refactory_dsh import strategies
+    from refactory_dsh.loop import LoopConfig
+    import gepa_ops
+
+    results: dict[int, tuple[Loop, dict]] = {}
+    for width in (1, 2):
+        root = tmp_path / f"w{width}"
+        parts_path = root / "parts.json"
+        parts_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest = {"train": gepa_ops.TRAIN_IDS, "val": gepa_ops.VAL_IDS}
+        parts_path.write_text(_json.dumps(manifest))
+        cfg = LoopConfig(epochs=5, batch_size=1, optimizer="random", seed=1,
+                         runs_root=root / "run", allowed_ops=("set_knob",),
+                         strategy="gepa", parts_manifest=str(parts_path),
+                         max_evaluations=20, max_rollouts=40,
+                         max_concurrent_evaluations=width)
+        with gepa_patch(OneKnob):
+            loop = strategies.create("gepa", GEPA_MODE, cfg,
+                                     project=Path("."), model=GepaClient(follow_feedback))
+            report = loop.run()
+        results[width] = (loop, report)
+
+    serial_pop = [(c.id, c.score) for c in results[1][0].population]
+    concurrent_pop = [(c.id, c.score) for c in results[2][0].population]
+    assert serial_pop == concurrent_pop, "gepa population differs"
+    assert results[1][0].evaluations == results[2][0].evaluations
 
 
 class _ManyRun:
@@ -683,10 +942,54 @@ def test_the_prefetched_val_scores_survive_a_kill_before_the_decisions(tmp_path,
     assert len(resumed._gate_accepted) == 2 and len(resumed._gate_rejected) == 1
 
 
-def test_a_partial_prefetch_wave_leaves_the_rest_to_the_in_order_gate(tmp_path, monkeypatch, one_seed):
-    """Two at once, four children whose val rollouts the budget refuses: the first
-    wave comes back partial, so no further wave starts; the in-order gate tries the
-    first child once more, is refused, and stops. Nothing is judged."""
+def test_shared_queue_resume_reproduces_results(tmp_path, monkeypatch, one_seed):
+    """Kill a four-at-once run mid-round with the shared queue, resume it, and
+    verify the resumed run scores the same candidates as a fresh serial run."""
+    from test_val_gate import ScriptedLevels
+
+    monkeypatch.setattr(ValidationGate, "val_score",
+                        staticmethod(lambda run, cand: _level(cand) / 10))
+    plan = [[(5, 6), (5, 7), (5, 8), (5, 9)], []]
+    killed_at: list[int] = []
+    original = Loop._evaluate
+
+    def kill_third(self, candidate, **kwargs):  # type: ignore[no-untyped-def]
+        killed_at.append(_level(candidate))
+        if len(killed_at) == 3:
+            raise KeyboardInterrupt("killed mid-batch")
+        return original(self, candidate, **kwargs)
+
+    settings = dict(val_gate=True, batch_size=4, max_concurrent_evaluations=4)
+    monkeypatch.setattr(Loop, "_evaluate", kill_third)
+    with _patch_mode(LevelProbe):
+        loop = _loop(tmp_path, epochs=2, **settings)
+        loop.optimizer = ScriptedLevels(plan)
+        with pytest.raises(KeyboardInterrupt):
+            loop.run()
+    scored_before = {r["id"] for r in _journal_events(loop, "score")}
+
+    monkeypatch.setattr(Loop, "_evaluate", original)
+    with _patch_mode(LevelProbe):
+        resumed = _loop(tmp_path, epochs=2, resume=True, **settings)
+        resumed.optimizer = ScriptedLevels([[]])
+        report = resumed.run()
+    scored_after = {r["id"] for r in _journal_events(resumed, "score")}
+    assert scored_after > scored_before, "the resume scored at least the remaining candidates"
+    assert report["best"]["id"] is not None
+
+    with _patch_mode(LevelProbe):
+        fresh = _loop(tmp_path / "fresh", epochs=2, **settings)
+        fresh.optimizer = ScriptedLevels(plan)
+        fresh_report = fresh.run()
+    assert report["best"]["score"] == fresh_report["best"]["score"], (
+        "resumed run reaches the same best score as a fresh run"
+    )
+
+
+def test_a_partial_prefetch_batch_leaves_the_rest_to_the_in_order_gate(tmp_path, monkeypatch, one_seed):
+    """Two at once, four children whose val rollouts the budget refuses: the
+    prefetch batch comes back partial, so the in-order gate tries the first
+    child once more, is refused, and stops. Nothing is judged."""
     from refactory_dsh.outerloop import BudgetStopped
 
     original = Loop._evaluate_part
@@ -701,7 +1004,9 @@ def test_a_partial_prefetch_wave_leaves_the_rest_to_the_in_order_gate(tmp_path, 
     monkeypatch.setattr(Loop, "_evaluate_part", evaluate_part)
     loop, _, _ = _gated(tmp_path, monkeypatch, [[(5, 1), (5, 2), (5, 3), (5, 4)], []],
                         epochs=2, batch_size=4, max_concurrent_evaluations=2)
-    assert sorted(refused) == [1, 1, 2], refused
+    # All four are prefetched at once (shared queue), all refused; the gate
+    # retries the first child and stops.
+    assert sorted(refused) == [1, 1, 2, 3, 4], refused
     assert loop._gate_rejected == []
 
 

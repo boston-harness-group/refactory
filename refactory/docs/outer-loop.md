@@ -187,9 +187,9 @@ rollouts, tokens, wall-clock). The SkillOpt strategy keeps its own gate.
   `rescore_failed` (still counted as an evaluation). The re-score runs in the round
   itself: when an epoch evaluates children of the candidate the last proposal step
   edited, that parent is scored on the epoch's train sample with them. The children
-  keep the `max_concurrent_evaluations` slots: the re-score joins the round's last
-  wave when that wave leaves a slot free (two portfolio children and three slots, the
-  live shape), else it runs after the children, alone. Either way it is a request of a
+  keep the `max_concurrent_evaluations` slots: the re-score joins the round's batch
+  when that batch leaves a concurrent slot free (two portfolio children and three slots,
+  the live shape), else it runs after the children, alone. Either way it is a request of a
   `Run.evaluate_many` batch: its items count against `--max-items-in-flight` with the
   children's, and a stop ends it with them (a child's error is the one raised). It goes
   in only when there is room for every child still to score and it: `--max-evaluations`
@@ -214,7 +214,7 @@ rollouts, tokens, wall-clock). The SkillOpt strategy keeps its own gate.
   rounds. `best_of_n` and `autoscientists` are unchanged.
 - **Each evaluation's tokens and cost** (its `measurements.json` trials, the `score`
   event, the request's `cost_per_item`), under every selection: the run's ledger counted
-  over the evaluation, less what the evaluations running beside it spent then (a wave's
+  over the evaluation, less what the evaluations running beside it spent then (a batch's
   siblings, a parent re-score beside them, a val run beside its train run, the final
   evaluation's test runs). Their workers are told apart by their receipts, so this holds
   for workers that write one (agent nodes and `DshModelClient` calls, on both runtimes);
@@ -2224,7 +2224,10 @@ builds the default request (`Loop._context`).
 With `batch_size` > 1, a round's smoke checks run concurrently
 (`Loop._smoke_check_batch`): `install` defers the check while each proposal passes
 validation and integrity, then the batch is smoked through a `ThreadPoolExecutor` under the
-run-wide item limit (`max_items_in_flight`) and the same stop-event machinery
+run-wide item limit (`max_items_in_flight`; the walker's adaptive gate can only
+lower concurrency below this ceiling — set it to the most the backend can hold and
+the gate finds the working level via AIMD, backing off on rate-limit/overloaded
+errors or per-item latency rise) and the same stop-event machinery
 `Run.evaluate_many` uses, up to `max_concurrent_evaluations` at once. A candidate that
 fails is refused `E-smoke` and sent to the slim repair call; a repaired candidate is smoked
 individually. `batch_size` 1 keeps the sequential path.
