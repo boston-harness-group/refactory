@@ -1499,6 +1499,22 @@ def _collect_session(source: Path, destination: Path) -> None:
         os.close(fd)
 
 
+def salvage_session(workspace: Workspace, workdir: Path, writes: list[str]) -> None:
+    """Collect only the session facts from a failed sealed Claude Code dispatch.
+
+    Called before the workspace context manager cleans up the adapter's file
+    beside it.  Regular collection (`collect`) happens only on success; this
+    ensures a capped or crashed step's facts survive into the pass directory."""
+    if not workspace.runner or workspace.backend != "claude_code":
+        return
+    from refactory_dsh.agent_delivery import _path
+
+    source = session_path(workspace.path)
+    for name in writes[1:]:
+        if is_session_log(name):
+            _collect_session(source, _path(workdir, name))
+
+
 def optional_writes(workspace: Mapping[str, Any] | None, writes: list[str]) -> tuple[str, ...]:
     """The declared writes of a dispatch in ``workspace`` (`Workspace.describe`) that it may
     leave out: a sealed Claude Code step's after its first (its reply), files it leaves in

@@ -491,6 +491,10 @@ class ProposalContext:
     #: What earlier proposals in this run targeted (each: ``{"round", "targets", "change"}``),
     #: for marking analyst findings as already targeted. Empty says nothing.
     proposal_targets: list[dict[str, Any]] = field(default_factory=list)
+    #: Per-candidate score evidence from repeated evaluations
+    #: (``{candidate_id: {"n", "se", "aggregate"}}``), for noise annotations
+    #: beside score comparisons.  Empty when no candidate has been evaluated.
+    score_evidence: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def _settled(self) -> frozenset[str]:
         """The lines an item's step does not repeat (`settled_for`) over this request's
@@ -525,21 +529,31 @@ class ProposalContext:
                     if reply:
                         shown.setdefault(reply, f"under \"{TRAJECTORIES_HEADING[3:]}\", item "
                                                 f"{record.get('id')}, step `{exchange.get('node')}`")
-        return _edit_change_lines(self.edit_pairs, homes=knob_homes(self.knobs), shown=shown)
+        return _edit_change_lines(self.edit_pairs, homes=knob_homes(self.knobs), shown=shown,
+                                   score_evidence=self.score_evidence)
 
     def _leaderboard_lines(self) -> list[str]:
-        """The leaderboard: id, parent, score, structural, gate and cost. A candidate's edits
-        are in "What this run has already tried", one line each, so they are not repeated
-        here; only a candidate that list leaves out (it was truncated) has its edits here."""
+        """The leaderboard: id, parent, score, evidence, structural, gate and cost.
+
+        When any candidate has n > 1 evaluations, an evidence column shows the
+        accumulated score estimate (``evidence`` from ``_row``); otherwise the
+        column is omitted.  A candidate's edits are in "What this run has already
+        tried", one line each, so they are not repeated here; only a candidate that
+        list leaves out (it was truncated) has its edits here."""
         from .edits import _gate_column, compact_edits
         from .objective import _cost_cell, _table, fmt_score
         listed = {c.get("id") for c in self.history}
         missing = [c for c in self.leaderboard if c.get("id") not in listed]
         gate = _gate_column(self.leaderboard)
+        has_evidence = any(c.get("evidence_n", 1) > 1 for c in self.leaderboard)
         return [_table(
-            ["id", "parent", "score", "structural", *(["edits"] if missing else []), *gate,
+            ["id", "parent", "score",
+             *(["evidence"] if has_evidence else []),
+             "structural", *(["edits"] if missing else []), *gate,
              *(["cost per item"] if self.parsimony else [])],
-            [[c["id"], c.get("parent"), fmt_score(c.get("score")), c.get("structural"),
+            [[c["id"], c.get("parent"), fmt_score(c.get("score")),
+              *([c.get("evidence", "")] if has_evidence else []),
+              c.get("structural"),
               *([compact_edits(c.get("edits"), self.seed_knob_values)
                  if c.get("id") not in listed else "(below)"] if missing else []),
               *([c.get("gate", "")] if gate else []),
@@ -591,7 +605,8 @@ class ProposalContext:
             + (". One line each, oldest first: the edits it added to its parent, what they "
                "built (its first pipeline line, `+` new or `~` changed), its train score "
                "beside its parent's, and the gate's decision." if self.history else ""),
-            *_attempt_lines(self.history, self.seed_knob_values, below, elsewhere, homes),
+            *_attempt_lines(self.history, self.seed_knob_values, below, elsewhere, homes,
+                           score_evidence=self.score_evidence),
             "",
             "## Evidence from the traces",
             _table(["what", "value"], _evidence_rows(_trace_rows(
@@ -607,7 +622,8 @@ class ProposalContext:
             predicted = [str(p.get("child")) for p in self.edit_pairs or () if p.get("prediction")]
             lines += ["", *_reasoning_lines(
                 self.reasoning, below, predicted, homes,
-                reviewed={str(e.get("candidate")) for e in self.added_steps or ()})]
+                reviewed={str(e.get("candidate")) for e in self.added_steps or ()},
+                score_evidence=self.score_evidence)]
         lines += _feedback_sections(self)
         if self.prior_runs:
             lines += [

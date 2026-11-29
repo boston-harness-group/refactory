@@ -125,5 +125,5 @@ def session_facts(ctx: Any, path: str = swe_port.SESSION_PATH) -> dict[str, Any]
     calls = [call for call in facts.get("tool_calls") or () if isinstance(call, dict)]
     return {"num_turns": turns if isinstance(turns, int) and not isinstance(turns, bool) else None,
             "max_turns": cap if isinstance(cap, int) and not isinstance(cap, bool) else None,
-            "turn_limit_reached": facts.get("turn_limit_reached") is True,
+            "turn_limit_reached": bool(facts.get("turn_limit_reached")),
             "tool_calls": calls}
