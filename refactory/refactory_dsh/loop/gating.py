@@ -433,18 +433,13 @@ class _GatingMixin:
     def strategy_state_dict(self) -> dict[str, Any]:
         if self._custom_strategy is not None:
             return self._custom_strategy.strategy_state_dict()
-        state = super().strategy_state_dict()
-        deferred = getattr(self, "_deferred_progress", None)
-        if deferred is not None:
-            state["_deferred_progress"] = deferred
-        return state
+        return super().strategy_state_dict()
 
     def load_strategy_state(self, state: dict[str, Any]) -> None:
         if self._custom_strategy is not None:
             return self._custom_strategy.load_strategy_state(state)
         super().load_strategy_state(state)
         self._val_gate = None  # rebuilt from the restored state by _gate()
-        self._deferred_progress = state.get("_deferred_progress")
 
     def _gate(self) -> ValidationGate:
         """The default loop's validation gate, restored from the strategy state.
@@ -784,18 +779,10 @@ class _GatingMixin:
             return
         if self._unevaluated() and not reserved:
             self.forward(epoch=self.epoch + 1)
-            before = (len(self._gate_accepted), len(self._gate_rejected))
             self._gate_population(run)
-            last_gate = {"kept": len(self._gate_accepted) - before[0],
-                         "rejected": len(self._gate_rejected) - before[1],
-                         **({"selection": "checkpoint"}
-                            if self.selection_mode() == "checkpoint" else {})}
-            self._flush_deferred_progress(last_gate)
             # The last batch's scores and gate decisions, which no later epoch's
             # scheduler writes: without this state.json shows them "not gated".
             self._write_state()
-        else:
-            self._flush_deferred_progress({})
         if not run.has_part(task_module.TEST):
             final.skip(run, run.empty_part_reason(task_module.TEST), save)
             return
@@ -866,12 +853,11 @@ class _GatingMixin:
         before = (len(self._gate_accepted), len(self._gate_rejected))
         if self.config.val_gate:
             self._gate_population(run or Run(_loop=self))
-            this_gate = {"kept": len(self._gate_accepted) - before[0],
-                         "rejected": len(self._gate_rejected) - before[1],
-                         **({"selection": "checkpoint"}
-                            if self.selection_mode() == "checkpoint" else {})}
-            self._epoch_gate = this_gate
-            self._flush_deferred_progress(this_gate)
+            # What this epoch's gating decided, for the epoch's progress line.
+            self._epoch_gate = {"kept": len(self._gate_accepted) - before[0],
+                                "rejected": len(self._gate_rejected) - before[1],
+                                **({"selection": "checkpoint"}
+                                   if self.selection_mode() == "checkpoint" else {})}
             # SkillOpt's early stop, checked right after the epoch's gating so a
             # stopping run proposes nothing it will not score.
             self._count_stale_epoch()
@@ -909,16 +895,3 @@ class _GatingMixin:
         Called after ``forward`` and ``_gate_population`` have updated the
         evidence, and before ``optimizer_step`` reads it. The base class does
         nothing; a strategy that decides from val scores overrides this."""
-
-    def _flush_deferred_progress(self, gate_counts: dict[str, Any]) -> None:
-        """Emit the previous epoch's deferred scheduler progress line, now that
-        its proposals have been gated and the gate state reflects them."""
-        deferred = getattr(self, "_deferred_progress", None)
-        if deferred is None:
-            return
-        gate = self._gate()
-        deferred["gate"] = gate_counts
-        deferred["val_best"] = gate.best_score if gate.best_id else None
-        deferred["val_current"] = gate.current_score if gate.current_id else None
-        self._progress("scheduler", **deferred)
-        self._deferred_progress = None

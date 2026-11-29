@@ -459,32 +459,26 @@ class _ProposeMixin:
             # Journaled, not derived: the report states what bound the run, and a
             # run whose steps are separate processes reads that from the log.
             self._journal("bound", bound=self.bound)
+        gate_fields: dict[str, Any] = {}
         if self.config.val_gate and self._custom_strategy is None:
-            # Defer the progress line: its val numbers belong to the candidates
-            # proposed in THIS epoch, which are gated in the NEXT epoch's
-            # gate_population (or in finish_strategy for the last epoch).
-            self._deferred_progress = {
-                "epoch": self.epoch,
-                "best": summary.best,
-                "mean": summary.mean,
-                "improved": summary.improved,
-                "proposed": proposed,
-                "accepted": accepted,
-                "bound": self.bound,
-                "another": not self.bound,
-            }
-        else:
-            self._progress(
-                "scheduler",
-                epoch=self.epoch,
-                best=summary.best,
-                mean=summary.mean,
-                improved=summary.improved,
-                proposed=proposed,
-                accepted=accepted,
-                bound=self.bound,
-                another=not self.bound,
-            )
+            # A person reads this line: say what the gate decided, with its val scores,
+            # rather than a train-score "improved" the gate may have rejected.
+            gate = self._gate()
+            gate_fields = {"gate": dict(getattr(self, "_epoch_gate", {}) or {}),
+                           "val_best": gate.best_score if gate.best_id else None,
+                           "val_current": gate.current_score if gate.current_id else None}
+        self._progress(
+            "scheduler",
+            epoch=self.epoch,
+            best=summary.best,
+            mean=summary.mean,
+            improved=summary.improved,
+            proposed=proposed,
+            accepted=accepted,
+            bound=self.bound,
+            another=not self.bound,
+            **gate_fields,
+        )
         return not self.bound
 
     # ── the loop ───────────────────────────────────────────────────────────

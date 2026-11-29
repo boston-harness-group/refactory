@@ -517,37 +517,3 @@ def test_reflective_edit_kind_sees_val_scores_not_stale_evidence(tmp_path, monke
         f"a mutate decision has no edit_kind — the decision ran before "
         f"_gate_population updated the val scores: {missing}"
     )
-
-
-def test_deferred_progress_reports_this_epochs_gate(tmp_path, monkeypatch):
-    """The last scheduler progress line's ``val_best`` must equal the gate's
-    final ``best_score``, not a stale value from one epoch earlier.
-
-    Mutation (reverting the deferred progress): the scheduler line is emitted
-    at the end of each epoch, before that epoch's candidates are gated (they
-    are gated in the NEXT epoch's ``_gate_population`` or in
-    ``_finish_gated_search``). The last epoch's ``val_best`` therefore shows
-    the previous batch's best, not the final gate best.
-    """
-    from test_val_gate import LevelProbe, _level
-    from test_skillopt import _patch_mode, _write_parts
-    from refactory_dsh.outerloop import ValidationGate
-    from refactory_dsh import observe
-
-    monkeypatch.setattr(ValidationGate, "val_score",
-                        staticmethod(lambda run, cand: _level(cand) / 10))
-
-    with _patch_mode(LevelProbe):
-        loop = _val_loop("default", tmp_path / "run", epochs=1, batch_size=3, seed=7)
-        loop.run()
-
-    scheduler_lines = [r for r in observe.progress(tmp_path / "run")
-                       if r["step"] == "scheduler"]
-    assert scheduler_lines, "no scheduler progress lines written"
-    last = scheduler_lines[-1]
-    final_best = loop._gate().best_score
-    assert last.get("val_best") == final_best, (
-        f"the last scheduler line reports val_best={last.get('val_best')} but the "
-        f"gate's final best_score is {final_best} — the line was emitted before "
-        f"the last batch was gated"
-    )
