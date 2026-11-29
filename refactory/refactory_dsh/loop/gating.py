@@ -433,13 +433,18 @@ class _GatingMixin:
     def strategy_state_dict(self) -> dict[str, Any]:
         if self._custom_strategy is not None:
             return self._custom_strategy.strategy_state_dict()
-        return super().strategy_state_dict()
+        state = super().strategy_state_dict()
+        deferred = getattr(self, "_deferred_progress", None)
+        if deferred is not None:
+            state["_deferred_progress"] = deferred
+        return state
 
     def load_strategy_state(self, state: dict[str, Any]) -> None:
         if self._custom_strategy is not None:
             return self._custom_strategy.load_strategy_state(state)
         super().load_strategy_state(state)
         self._val_gate = None  # rebuilt from the restored state by _gate()
+        self._deferred_progress = state.get("_deferred_progress")
 
     def _gate(self) -> ValidationGate:
         """The default loop's validation gate, restored from the strategy state.
