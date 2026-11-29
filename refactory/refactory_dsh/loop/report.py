@@ -490,6 +490,16 @@ class _ReportMixin:
         gate = self._gate_decision(candidate.id, detail=detail)
         if gate is not None:
             row["gate"] = gate
+        from refactory_dsh.loop.evidence import compute_evidence
+        ev = compute_evidence(candidate.id, self._train_item_records,
+                              self._records_by_epoch)
+        if ev is not None and ev.n >= 1:
+            cost = self.config.parsimony * nodes
+            row["evidence"] = ev.fmt(cost)
+            row["evidence_n"] = ev.n
+            row["evidence_aggregate"] = round(ev.aggregate_score - cost, 6)
+            if ev.se is not None:
+                row["evidence_se"] = ev.se
         return row
 
     def _gate_decision(self, candidate_id: str, *, detail: bool = False) -> str | None:
@@ -1016,10 +1026,14 @@ class _ReportMixin:
             "## Leaderboard",
             "",
             _md_table(
-                ["id", "parent", "score", "raw", "nodes", "structural", "edits", "ok"],
+                ["id", "parent", "score", "raw",
+                 *(["evidence"] if any(c.get("evidence") for c in payload["leaderboard"]) else []),
+                 "nodes", "structural", "edits", "ok"],
                 [
                     [
                         c["id"], c.get("parent"), c.get("score"), c.get("raw_score"),
+                        *([c.get("evidence", "")] if any(
+                            r.get("evidence") for r in payload["leaderboard"]) else []),
                         c.get("nodes"), c.get("structural"),
                         json.dumps(c.get("edits"), default=str), c.get("exit_ok"),
                     ]
