@@ -4,6 +4,12 @@ The third of the three meta-modes. create emits a package of modes; optimize sea
 one; design emits software. The shape is the same as create's -- design, emit, check,
 regenerate with the reasons -- and only the artifact and its gate differ, which is
 what makes it a mode rather than a second program.
+
+Public reusable blocks
+~~~~~~~~~~~~~~~~~~~~~~
+``wire_judged_qa`` — a subgraph builder that adds the seven QA-judging nodes
+(``rerun_probes`` through ``gate_overwatch``) and their internal and boundary
+edges to a graph, alongside ``wire_reviews`` (``authoring_evidence``).
 """
 
 from __future__ import annotations
@@ -521,6 +527,159 @@ EXPLORER_PROMPT = (
     "modules a change here could break). Cite path:line for every entry, and nothing you "
     "did not see in the graph or the code.\n"
 )
+
+
+def wire_judged_qa(
+    graph: Graph,
+    *,
+    back_to: str,
+    report: str,
+    coverage_rerun_target: str,
+) -> None:
+    """Add the QA-judging subgraph to *graph*: seven nodes and their edges.
+
+    Nodes added: ``rerun_probes``, ``synthesize_qa``, ``qa_judge``,
+    ``gate_qa``, ``audit_corrections``, ``overwatch``, ``gate_overwatch``.
+
+    Boundary edges connect ``gate_qa`` and ``gate_overwatch`` to the caller's
+    *back_to* (reloop), *report* (proceed from overwatch) and
+    *coverage_rerun_target* (coverage rerun from gate_qa).  Internal edges
+    wire the seven nodes together.
+
+    This is a public reusable block, alongside ``wire_reviews``
+    (``authoring_evidence``).  The caller must add its own edges into
+    ``rerun_probes`` and from ``coverage_rerun_target`` to ``synthesize_qa``.
+
+    ``wire_reviews`` must run **after** this function, because it accesses
+    the nodes this function adds by name.
+
+    **Design-specific today.** The ops, prompts, and reads are hard-coded for
+    design mode (``design_ops``, ``QA_JUDGE_PROMPT``, ``OVERWATCH_PROMPT``).
+    C10 must parameterize these so create mode can pass its own implementations:
+    an ops module, prompt templates, read declarations, and a
+    ``change_view.for_ctx(ctx)`` factory that returns the right view at runtime.
+
+    **Coupling with ``wire_reviews``.** ``wire_reviews`` calls into nodes this
+    function creates (``audit_node="qa_judge"``, hard-coded report name,
+    ``max_iterations`` reset to 12) and must run after this function. That
+    call-order dependency and the shared node names are the coupling surface.
+
+    **Open item.** ``WorktreeChangeView.revert`` raises ``NotImplementedError``
+    because ``compute_site_reverts`` has no single-site entry point. A future
+    change must add one, or design mode must delegate to ``base_check`` directly.
+    """
+    # ── the verifier's probe files, rerun by deterministic code (refactory_dsh.probe_rerun) ──
+    graph.add(Node(
+        "rerun_probes", "op", call="refactory_dsh.probe_rerun:rerun_probes",
+        # Not reviews/verification.md: the verifier is optional, and a declared input
+        # must exist on the spine. Its probe files are read from its workspace clone.
+        writes=("reviews/probe-results.md", "reviews/probe-results.json"),
+        produces=("probe_results",),
+        resource_role="final_validation",
+        notes="rerun each probe file the verifier wrote on the attempt in a scratch clone "
+              "(120 s each, 600 s total, shared with the base rerun); the same probes "
+              "run on the base in parallel for discrimination (wall-clock seconds in "
+              "probe-results.json); a failing probe is a blocking defect, a PROBED "
+              "claim without a probe file of its own is unverified, a requirement "
+              "no probe tells apart from the base is advisory",
+    ))
+    # ── the reviews report, and two judges decide (refactory_dsh.judges) ──
+    graph.add(Node(
+        "synthesize_qa", "op", call=f"{OPS}:synthesize_qa",
+        # And the QA director's coverage re-run, when one ran (`synthesize_qa` folds
+        # it in): declared, so a reader of the graph sees who uses that file.
+        reads=("reviews/health-check.md", "reviews/code-review.md", "reviews/qa.md",
+               "reviews/verification.md", "reviews/qa-rerun.md", "check-record.json",
+               "design.md"),
+        writes=("reviews/qa-synthesized.md",),
+        # It starts each round's judging: the last round's verdicts are set aside and
+        # the judges' rereads start again.
+        produces=("qa", "qa_missing", "qa_judge_rereads", "qa_judge_reread",
+                  "overwatch_rereads", "overwatch_reread", "correction_audit"),
+        notes="put this attempt's reviews, its check and its scope in one document, "
+              "unread; an absent review is not a passed one",
+    ))
+    graph.add(Node(
+        "qa_judge", "agent",
+        prompt_template=QA_JUDGE_PROMPT,
+        # Not reviews/verification.md: the verifier is optional, and a declared input
+        # must exist on the spine. The synthesis carries its report when it gave one.
+        reads=("brief.json", "design.md", "reviews/qa-synthesized.md"),
+        writes=(judges.QA_JUDGE,),
+        resource_role="final_validation",
+        notes="decide from the reviews whether the change goes on or back to the builder",
+    ))
+    graph.add(Node(
+        "gate_qa", "gate", evaluator=f"{OPS}:gate_qa",
+        reads=(judges.QA_JUDGE, "reviews/health-check.md", "reviews/code-review.md",
+               "reviews/qa.md", "changed-functions.json"),
+        writes=("reviews/qa-gate.txt", "reviews/follow-ups.json", "reviews/follow-ups.md"),
+        produces=("qa_gate", "qa_judge_rereads", "qa_judge_reread", "qa_draft",
+                  "qa_unresolved", "qa_coverage_rerun_done",
+                  "qa_coverage_rerun_ids", "finish_rounds"),
+        knobs=("judge_rereads", "fix_rounds"),
+        max_iterations=6,
+        notes="route on the QA judge's verdict: a redo for what holds the change back goes "
+              "to the builder, or, at the review limit, on as a draft; an unreadable "
+              "verdict is read again once; a coverage re-run adds one pass; "
+              "follow-ups go to the pull request",
+    ))
+    # The correction audit measures the QA judge's evidence map before the overwatch
+    # reads it; it routes nothing.
+    graph.add(Node(
+        "audit_corrections", "op", call=f"{OPS}:audit_corrections",
+        reads=("authoring-evidence.json", "intent-audit.json", "design.md"),
+        writes=("correction-audit.json", "site-revert-results.json"),
+        produces=("correction_audit",),
+        resource_role="final_validation",
+        notes="measure each correction's sites in the diff and their tests, as evidence "
+              "for the overwatch",
+    ))
+    graph.add(Node(
+        "overwatch", "agent",
+        prompt_template=OVERWATCH_PROMPT,
+        # Not qa-judge.json, intent-audit.json or correction-audit.json: a declared input
+        # must exist on the spine, and a QA judge or a correction audit a person skipped
+        # leaves none this round (synthesize_qa sets the last round's aside). The prompt
+        # reads them when they are there.
+        reads=("brief.json", "design.md", "reviews/qa-synthesized.md",
+               "changes.diff"),
+        writes=(judges.OVERWATCH_VERDICT,),
+        produces=("overwatch",),
+        notes="verify acceptance, with the correction audit as evidence, and judge",
+    ))
+    graph.add(Node(
+        "gate_overwatch", "gate", evaluator=f"{OPS}:gate_overwatch",
+        reads=(judges.OVERWATCH_VERDICT, "correction-audit.json"),
+        writes=("reviews/overwatch-gate.txt", "reviews/follow-ups.json", "reviews/follow-ups.md"),
+        produces=("overwatch_review", "overwatch_rereads", "overwatch_reread", "draft_delivery",
+                  "overwatch_unresolved", "finish_rounds"),
+        knobs=("judge_rereads", "fix_rounds"),
+        max_iterations=4,
+        notes="route on the overwatch's verdict: an unmet correction or a redo for what "
+              "holds the change back goes to the builder, or, at the review limit, to the "
+              "report as a draft; a pass to the report; an unreadable verdict is read "
+              "again once; follow-ups go to the pull request",
+    ))
+    # ── internal edges ──
+    graph.connect("rerun_probes", "synthesize_qa")
+    graph.connect("synthesize_qa", "qa_judge")
+    graph.connect("qa_judge", "gate_qa")
+    # A judge-only reread: the QA judge's verdict could not be read, so it is asked
+    # again, with no builder round (`design_ops._read_judge`; `judge_rereads` caps it).
+    graph.connect("gate_qa", "qa_judge", condition="reread")
+    graph.connect("gate_qa", "audit_corrections", condition="proceed")
+    graph.connect("audit_corrections", "overwatch")
+    graph.connect("overwatch", "gate_overwatch")
+    # No `audit` edge back to the overwatch: the evidence map's shape is evidence the
+    # overwatch reads (`design_ops.audit_corrections`), not a free round of its own.
+    # The `reread` edge is the judge-only reread of a verdict that could not be read.
+    graph.connect("gate_overwatch", "overwatch", condition="reread")
+    # ── boundary edges ──
+    graph.connect("gate_qa", back_to, condition="reloop")
+    graph.connect("gate_qa", coverage_rerun_target, condition="coverage_rerun")
+    graph.connect("gate_overwatch", back_to, condition="reloop")
+    graph.connect("gate_overwatch", report, condition="proceed")
 
 
 class DesignMode(Mode):
@@ -1389,99 +1548,6 @@ class DesignMode(Mode):
                                 "early_asks_check", "verifier"),
                        notes="wait for the check, all three reviews, the verifier "
                              "and the early asks judge"))
-        # ── the verifier's probe files, rerun by deterministic code (refactory_dsh.probe_rerun) ──
-        graph.add(Node(
-            "rerun_probes", "op", call="refactory_dsh.probe_rerun:rerun_probes",
-            # Not reviews/verification.md: the verifier is optional, and a declared input
-            # must exist on the spine. Its probe files are read from its workspace clone.
-            writes=("reviews/probe-results.md", "reviews/probe-results.json"),
-            produces=("probe_results",),
-            resource_role="final_validation",
-            notes="rerun each probe file the verifier wrote on the attempt in a scratch clone "
-                  "(120 s each, 600 s total, shared with the base rerun); the same probes "
-                  "run on the base in parallel for discrimination (wall-clock seconds in "
-                  "probe-results.json); a failing probe is a blocking defect, a PROBED "
-                  "claim without a probe file of its own is unverified, a requirement "
-                  "no probe tells apart from the base is advisory",
-        ))
-        # ── the reviews report, and two judges decide (refactory_dsh.judges) ──
-        graph.add(Node(
-            "synthesize_qa", "op", call=f"{OPS}:synthesize_qa",
-            # And the QA director's coverage re-run, when one ran (`synthesize_qa` folds
-            # it in): declared, so a reader of the graph sees who uses that file.
-            reads=("reviews/health-check.md", "reviews/code-review.md", "reviews/qa.md",
-                   "reviews/verification.md", "reviews/qa-rerun.md", "check-record.json",
-                   "design.md"),
-            writes=("reviews/qa-synthesized.md",),
-            # It starts each round's judging: the last round's verdicts are set aside and
-            # the judges' rereads start again.
-            produces=("qa", "qa_missing", "qa_judge_rereads", "qa_judge_reread",
-                      "overwatch_rereads", "overwatch_reread", "correction_audit"),
-            notes="put this attempt's reviews, its check and its scope in one document, "
-                  "unread; an absent review is not a passed one",
-        ))
-        graph.add(Node(
-            "qa_judge", "agent",
-            prompt_template=QA_JUDGE_PROMPT,
-            # Not reviews/verification.md: the verifier is optional, and a declared input
-            # must exist on the spine. The synthesis carries its report when it gave one.
-            reads=("brief.json", "design.md", "reviews/qa-synthesized.md"),
-            writes=(judges.QA_JUDGE,),
-            resource_role="final_validation",
-            notes="decide from the reviews whether the change goes on or back to the builder",
-        ))
-        graph.add(Node(
-            "gate_qa", "gate", evaluator=f"{OPS}:gate_qa",
-            reads=(judges.QA_JUDGE, "reviews/health-check.md", "reviews/code-review.md",
-                   "reviews/qa.md", "changed-functions.json"),
-            writes=("reviews/qa-gate.txt", "reviews/follow-ups.json", "reviews/follow-ups.md"),
-            produces=("qa_gate", "qa_judge_rereads", "qa_judge_reread", "qa_draft",
-                      "qa_unresolved", "qa_coverage_rerun_done",
-                      "qa_coverage_rerun_ids", "finish_rounds"),
-            knobs=("judge_rereads", "fix_rounds"),
-            max_iterations=6,
-            notes="route on the QA judge's verdict: a redo for what holds the change back goes "
-                  "to the builder, or, at the review limit, on as a draft; an unreadable "
-                  "verdict is read again once; a coverage re-run adds one pass; "
-                  "follow-ups go to the pull request",
-        ))
-        # The correction audit measures the QA judge's evidence map before the overwatch
-        # reads it; it routes nothing.
-        graph.add(Node(
-            "audit_corrections", "op", call=f"{OPS}:audit_corrections",
-            reads=("authoring-evidence.json", "intent-audit.json", "design.md"),
-            writes=("correction-audit.json", "site-revert-results.json"),
-            produces=("correction_audit",),
-            resource_role="final_validation",
-            notes="measure each correction's sites in the diff and their tests, as evidence "
-                  "for the overwatch",
-        ))
-        graph.add(Node(
-            "overwatch", "agent",
-            prompt_template=OVERWATCH_PROMPT,
-            # Not qa-judge.json, intent-audit.json or correction-audit.json: a declared input
-            # must exist on the spine, and a QA judge or a correction audit a person skipped
-            # leaves none this round (synthesize_qa sets the last round's aside). The prompt
-            # reads them when they are there.
-            reads=("brief.json", "design.md", "reviews/qa-synthesized.md",
-                   "changes.diff"),
-            writes=(judges.OVERWATCH_VERDICT,),
-            produces=("overwatch",),
-            notes="verify acceptance, with the correction audit as evidence, and judge",
-        ))
-        graph.add(Node(
-            "gate_overwatch", "gate", evaluator=f"{OPS}:gate_overwatch",
-            reads=(judges.OVERWATCH_VERDICT, "correction-audit.json"),
-            writes=("reviews/overwatch-gate.txt", "reviews/follow-ups.json", "reviews/follow-ups.md"),
-            produces=("overwatch_review", "overwatch_rereads", "overwatch_reread", "draft_delivery",
-                      "overwatch_unresolved", "finish_rounds"),
-            knobs=("judge_rereads", "fix_rounds"),
-            max_iterations=4,
-            notes="route on the overwatch's verdict: an unmet correction or a redo for what "
-                  "holds the change back goes to the builder, or, at the review limit, to the "
-                  "report as a draft; a pass to the report; an unreadable verdict is read "
-                  "again once; follow-ups go to the pull request",
-        ))
         graph.add(Node(
             "report", "op", call=f"{OPS}:report_judged",
             writes=("design.json",),
@@ -1622,30 +1688,12 @@ class DesignMode(Mode):
         # An explicit edge would cause advance() to add join_qa to the cursor
         # when one branch completes, before the other branches finish.
         graph.connect("join_qa", "gate_check")
+        wire_judged_qa(graph, back_to="pick_corrections", report="report",
+                       coverage_rerun_target="qa_director_rerun")
         graph.connect("gate_check", "pick_corrections", condition="reloop")
         graph.connect("gate_check", "rerun_probes", condition="proceed")
-        graph.connect("rerun_probes", "synthesize_qa")
         graph.connect("gate_check", "report", condition="draft")
-        graph.connect("synthesize_qa", "qa_judge")
-        graph.connect("qa_judge", "gate_qa")
-        graph.connect("gate_qa", "pick_corrections", condition="reloop")
-        # A judge-only reread: the QA judge's verdict could not be read, so it is asked
-        # again, with no builder round (`design_ops._read_judge`; `judge_rereads` caps it).
-        graph.connect("gate_qa", "qa_judge", condition="reread")
-        # Coverage re-run: unverified requirements trigger a re-run of the QA
-        # director for those requirements, then re-synthesis and re-judge;
-        # still unverified after that is advisory.
-        graph.connect("gate_qa", "qa_director_rerun", condition="coverage_rerun")
         graph.connect("qa_director_rerun", "synthesize_qa")
-        graph.connect("gate_qa", "audit_corrections", condition="proceed")
-        graph.connect("audit_corrections", "overwatch")
-        graph.connect("overwatch", "gate_overwatch")
-        # No `audit` edge back to the overwatch: the evidence map's shape is evidence the
-        # overwatch reads (`design_ops.audit_corrections`), not a free round of its own.
-        # The `reread` edge is the judge-only reread of a verdict that could not be read.
-        graph.connect("gate_overwatch", "pick_corrections", condition="reloop")
-        graph.connect("gate_overwatch", "overwatch", condition="reread")
-        graph.connect("gate_overwatch", "report", condition="proceed")
         graph.connect("report", "deliver")
         graph.connect("deliver", "delivery_gate")
         graph.connect("delivery_gate", "pick_corrections", condition="reloop")
