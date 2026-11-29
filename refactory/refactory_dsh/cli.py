@@ -1073,7 +1073,7 @@ def _cmd_replay_verifier(args: argparse.Namespace) -> int:
 
 def _cmd_final_eval(args: argparse.Namespace) -> int:
     """Run only the final test evaluation on a stopped or killed run."""
-    import hashlib
+    import subprocess as _subprocess
 
     run_dir = Path(args.run_dir).resolve()
     if not run_dir.is_dir():
@@ -1089,29 +1089,46 @@ def _cmd_final_eval(args: argparse.Namespace) -> int:
     config_data = json.loads(config_path.read_text())
     config = LoopConfig.from_dict(config_data)
 
-    snapshot_path = run_dir / "resolved-profile.json"
-    if not args.force and snapshot_path.is_file():
-        snapshot = json.loads(snapshot_path.read_text())
-        recorded_ctx = snapshot.get("evaluation_context") or {}
-        recorded_impl = recorded_ctx.get("implementation", "")
-        mode_id = recorded_ctx.get("mode") or config_data.get("mode", "")
-        if recorded_impl and mode_id:
-            from refactory_dsh import registry
+    if not args.force:
+        recorded_commit = None
+        report_path = run_dir / "report.json"
+        if report_path.is_file():
             try:
-                mode_cls = registry.resolve(mode_id)
-                import inspect
-                source = Path(inspect.getfile(mode_cls))
-                current_impl = hashlib.sha256(source.read_bytes()).hexdigest()
-                if current_impl != recorded_impl:
-                    print(
-                        f"refactory: the mode's implementation has changed since this run "
-                        f"(recorded {recorded_impl[:12]}…, current {current_impl[:12]}…); "
-                        f"pass --force to run anyway",
-                        file=sys.stderr,
-                    )
-                    return 1
-            except Exception:  # noqa: BLE001
+                report_data = json.loads(report_path.read_text())
+                recorded_commit = (report_data.get("run_record") or {}).get("git", {}).get("commit")
+            except (OSError, json.JSONDecodeError):
                 pass
+        if recorded_commit is None:
+            print(
+                "refactory: the run did not record a code commit; "
+                "pass --force to run anyway",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            result = _subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                capture_output=True, text=True, timeout=10,
+            )
+            current_commit = result.stdout.strip() if result.returncode == 0 else None
+        except (OSError, _subprocess.TimeoutExpired):
+            current_commit = None
+        if current_commit is None:
+            print(
+                "refactory: cannot determine current checkout commit; "
+                "pass --force to run anyway",
+                file=sys.stderr,
+            )
+            return 1
+        if current_commit != recorded_commit:
+            print(
+                f"refactory: code commit mismatch — "
+                f"run recorded {recorded_commit[:12]}…, "
+                f"current checkout is {current_commit[:12]}…; "
+                f"pass --force to run anyway",
+                file=sys.stderr,
+            )
+            return 1
 
     if args.test_passes > 0:
         config_data["test_passes"] = args.test_passes

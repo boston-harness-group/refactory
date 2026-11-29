@@ -211,11 +211,14 @@ def test_paired_bootstrap_ci():
     from refactory_dsh.test_statistics import paired_bootstrap_ci
     import random
 
-    a = [1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
-    b = [0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    # Per-item difference is constant (0.05): paired CI must be tight,
+    # while a non-paired bootstrap would give a wide CI (~0.5).
+    a = [0.1 + i * 0.1 for i in range(10)]
+    b = [x - 0.05 for x in a]
     diff, lo, hi = paired_bootstrap_ci(a, b, rng=random.Random(42))
-    assert diff > 0
-    assert lo < diff < hi
+    assert math.isclose(diff, 0.05, abs_tol=1e-10)
+    ci_width = hi - lo
+    assert ci_width < 0.02, f"paired CI too wide ({ci_width:.4f}); pairing may be broken"
 
 
 def test_mcnemar_exact_all_concordant():
@@ -292,42 +295,93 @@ def test_test_passes_1_gives_todays_report(tmp_path, monkeypatch):
 
 # ── Part C: final-eval command ─────────────────────────────────────────────
 
-def test_final_eval_refuses_commit_mismatch(tmp_path):
-    """final-eval refuses when the implementation hash differs."""
-    from refactory_dsh.cli import _cmd_final_eval
-
+def _fake_run_dir(tmp_path: Path, *, commit: str | None = "0" * 40) -> Path:
+    """Create a minimal fake run directory with a report.json recording a commit."""
     run_dir = tmp_path / "fake_run"
-    run_dir.mkdir()
+    run_dir.mkdir(exist_ok=True)
     (run_dir / "config.json").write_text(json.dumps({"mode": "fake/mode"}))
-    (run_dir / "resolved-profile.json").write_text(json.dumps({
-        "evaluation_context": {
-            "mode": "fake/mode",
-            "implementation": "0" * 64,
-        },
-    }))
+    if commit is not None:
+        (run_dir / "report.json").write_text(json.dumps({
+            "run_record": {"git": {"commit": commit}},
+        }))
+    return run_dir
+
+
+def test_final_eval_refuses_commit_mismatch(tmp_path, capsys):
+    """final-eval refuses when the run's recorded commit differs from HEAD."""
+    from refactory_dsh.cli import _cmd_final_eval
     import argparse
+
+    run_dir = _fake_run_dir(tmp_path, commit="a" * 40)
     args = argparse.Namespace(run_dir=str(run_dir), test_passes=0, force=False)
     result = _cmd_final_eval(args)
-    assert result != 0
+    assert result == 1
+    err = capsys.readouterr().err
+    assert "code commit mismatch" in err
+    assert ("a" * 12) in err
+
+
+def test_final_eval_no_recorded_commit_refuses(tmp_path, capsys):
+    """final-eval refuses when the run recorded no commit."""
+    from refactory_dsh.cli import _cmd_final_eval
+    import argparse
+
+    run_dir = _fake_run_dir(tmp_path, commit=None)
+    args = argparse.Namespace(run_dir=str(run_dir), test_passes=0, force=False)
+    result = _cmd_final_eval(args)
+    assert result == 1
+    err = capsys.readouterr().err
+    assert "did not record a code commit" in err
 
 
 def test_final_eval_force_bypasses_check(tmp_path):
-    """final-eval --force bypasses the implementation check."""
+    """final-eval --force bypasses the commit check."""
     from refactory_dsh.cli import _cmd_final_eval
-
-    run_dir = tmp_path / "fake_run2"
-    run_dir.mkdir()
-    (run_dir / "config.json").write_text(json.dumps({"mode": "fake/mode"}))
-    (run_dir / "resolved-profile.json").write_text(json.dumps({
-        "evaluation_context": {
-            "mode": "fake/mode",
-            "implementation": "0" * 64,
-        },
-    }))
     import argparse
+
+    run_dir = _fake_run_dir(tmp_path, commit="a" * 40)
     args = argparse.Namespace(run_dir=str(run_dir), test_passes=0, force=True)
-    # With --force, it won't refuse on hash mismatch but will fail later
-    # (can't find the mode); that's acceptable
     result = _cmd_final_eval(args)
-    # It should get past the hash check at least
-    assert result != 0  # still fails, but not on hash mismatch
+    # --force skips the commit check; it fails later (can't find the mode),
+    # but it must get past the commit gate — a commit-mismatch message would
+    # mean force was ignored.
+    assert result != 0
+
+
+def test_final_eval_scores_stopped_run(tmp_path, monkeypatch):
+    """Score a stopped scripted run from its journal via final-eval."""
+    import subprocess as _subprocess
+
+    original_apply = Loop._apply_control
+
+    def stop_at_epoch_1(self):
+        if self.epoch >= 1:
+            return "stop"
+        return original_apply(self)
+
+    monkeypatch.setattr(Loop, "_apply_control", stop_at_epoch_1)
+
+    overrides = _with_test_part(tmp_path)
+    cfg = _config(tmp_path, **overrides)
+    with _patch_mode(SkillProbe):
+        loop = Loop(MODE_ID, cfg, project=Path("."))
+        loop.run()
+
+    run_dir = loop.root
+    report_path = run_dir / "report.json"
+    report_data = json.loads(report_path.read_text())
+    sr = report_data.get("strategy_report") or {}
+    assert sr.get("test_eval") == "done", "the person-stop run should have scored"
+    assert sr.get("baseline_test") is not None
+    assert sr.get("best_test") is not None
+    assert sr.get("final_test") is not None
+
+    stats = sr.get("test_statistics") or {}
+    for phase in ("baseline_test", "best_test", "final_test"):
+        entry = stats.get(phase)
+        if entry is None:
+            continue
+        assert "mean" in entry, f"{phase} missing mean"
+        assert "ci_low" in entry, f"{phase} missing ci_low"
+        assert "ci_high" in entry, f"{phase} missing ci_high"
+        assert entry["ci_low"] <= entry["mean"] <= entry["ci_high"]
