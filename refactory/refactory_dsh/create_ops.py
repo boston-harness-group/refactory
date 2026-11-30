@@ -7,7 +7,6 @@ is only what it produces — a directory of Python that becomes a new package.
 
 from __future__ import annotations
 
-import importlib
 import hashlib
 import json
 import os
@@ -22,18 +21,7 @@ from refactory_dsh import registry
 from refactory_dsh.run import BuildLoopStop
 from refactory_dsh.paths import project_root, project_for_nodes, project_for_writes
 from refactory_dsh.nn import Package, PackageError, Verdict, validate_state
-from refactory_dsh.repo_change import refuse_truncated, EMISSION_PATH, unprintable_refusal
-
-#: Where a create/edit run stages its package inside the run directory, so two
-#: parallel runs of the same package name never collide.  A git worktree is not
-#: used because ``.factory/`` is gitignored: a worktree of the project would
-#: contain no ``.factory/packages/`` and nothing written there becomes a commit.
-#: A staging copy inside the run directory isolates the run and records its own
-#: content hash so ``register()`` can detect whether the shared package changed
-#: since ``prepare``.
-STAGING_DIR = Path(".factory-staging")
-
-STAGING = "staging"
+from refactory_dsh.repo_change import EMISSION_PATH
 
 #: The markers the emit agent uses to separate files. JSON would need every newline
 #: escaped, which is where a generated source file usually dies. A block is a whole
@@ -43,16 +31,6 @@ STAGING = "staging"
 BLOCK_MARKER = re.compile(
     rf"^===(FILE|DELETE):\s*({EMISSION_PATH})\s*===\s*$", re.MULTILINE
 )
-
-#: Where ``prepare_create`` keeps an untouched copy of the package an edit starts
-#: from, under the run's staging directory. Every ``materialise`` builds the staged
-#: package from it, so an attempt starts from the source and not from the attempt
-#: before it. A create has an empty one.
-SOURCE_BASELINE = "source-baseline"
-
-#: The only name a package README may have. ``rst``, ``txt`` and bare forms
-#: are intentionally excluded: Markdown is the lingua franca.
-README_NAMES = ("README.md",)
 
 REQUIRED_FILES = ("__init__.py",)
 
@@ -360,8 +338,8 @@ def prepare(ctx: Any) -> dict[str, Any]:
     if not revision and not task_ref and not single_shot:
         raise ValueError(CREATION_DIRECTIVE)
     # The inputs the brief says the mode must take. Published as a fact so the design
-    # and emit prompts state them, and read by `validate` so a mode that hardcodes a
-    # fixture instead is refused rather than shipped.
+    # and emit prompts state them, and read by the package check (`check_package`) so a
+    # mode that hardcodes a fixture instead is refused rather than shipped.
     inputs = declared_inputs(ctx.knob("requires_input", ""))
     from refactory_dsh.sandbox import DEFAULT_MODEL_SMOKE_TIMEOUT_S
     smoke_timeout_s = int(ctx.knob("smoke_timeout_s", DEFAULT_MODEL_SMOKE_TIMEOUT_S))
@@ -1180,54 +1158,6 @@ def ctx_existing() -> list[str]:
     return ids
 
 
-def _package_relative(relative: str, name: str) -> str:
-    """One emit path, as a path inside the package's own directory.
-
-    The prompt asks for a path relative to the package root, and a model that reads
-    "relative" as "relative to the checkout" answers with
-    `refactory/refactory_packages/<name>/mode.py`. Joined onto the package root, that
-    nests the package inside itself and the mistake surfaces four directories away as
-    "__init__.py is missing". The prefix is stripped rather than accepted as a nesting,
-    and a path that cannot be made package-relative is refused by name instead of
-    written somewhere nobody looks.
-    """
-    from pathlib import PurePosixPath
-
-    if refusal := unprintable_refusal(str(relative)):
-        raise ValueError(refusal)
-    raw = str(relative).replace("\\", "/").strip()
-    parts = [part for part in PurePosixPath(raw).parts if part not in ("", ".")]
-    if raw.startswith("/") or not parts:
-        raise ValueError(
-            f"the emit answer names {relative!r}, which is not a path inside the "
-            f"package; write it relative to the package root, e.g. `mode.py`"
-        )
-    # Longest first, so `refactory/refactory_packages/<name>/x.py` loses the whole
-    # prefix and `<name>/x.py` only its own.
-    for prefix in (
-        ("refactory", "refactory_packages", name),
-        (".factory", "packages", name),
-        ("refactory_packages", name),
-        ("refactory", "refactory_packages"),
-        (".factory", "packages"),
-        (name,),
-    ):
-        if tuple(parts[: len(prefix)]) == prefix:
-            parts = parts[len(prefix):]
-            break
-    if not parts or ".." in parts:
-        raise ValueError(
-            f"the emit answer names {relative!r}, which does not resolve to a file "
-            f"inside the package root; write paths relative to it, e.g. `mode.py`"
-        )
-    return str(PurePosixPath(*parts))
-
-
-def _baseline_root(staging_root: Path) -> Path:
-    """The untouched copy of the source package for a staged package root."""
-    return Path(staging_root).parent.parent.parent / SOURCE_BASELINE
-
-
 def _dropped_link_warning(package: str, link: str) -> str:
     return (f"the symlink {link!r} in package {package!r} points outside the package, so "
             "the edit left it out; restore it if the package needs it")
@@ -1270,122 +1200,6 @@ def _copy_package(source: Path, target: Path) -> list[str]:
                 (target / relative).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(path, target / relative)
     return sorted(dropped)
-
-
-def materialise(ctx: Any) -> dict[str, Any]:
-    """Turn the emit agent's answer into a package directory.
-
-    The package is the one the run started from with the answer applied: every file
-    the answer writes replaces or adds that file, every ``===DELETE:`` removes one, and
-    every other file of the starting package -- its README, its data, anything that is
-    not Python -- is kept. A create starts from nothing, so it holds what was written.
-    """
-    answer = ctx.read_text("emit.txt")
-    try:
-        files, deletes = parse_emission(answer)
-    except ValueError as exc:
-        if isinstance(exc, BuildLoopStop):
-            raise  # not a refusal — re-raise the stop
-        from refactory_dsh.repo_change import _count_refusal
-        return _count_refusal(ctx, exc)
-    if not files and not deletes:
-        raise ValueError(
-            "the answer contained no '===FILE: <name>===' blocks, so there is "
-            "nothing to write"
-        )
-    name = str(ctx.facts["name"])
-    # Every path is placed before anything is removed or written, and a path that cannot be
-    # placed goes back to emit like a malformed header rather than ending the run.
-    try:
-        placed = {relative: _package_relative(relative, name) for relative in files}
-        removed = {relative: _package_relative(relative, name) for relative in deletes}
-    except ValueError as exc:
-        from refactory_dsh.repo_change import _count_refusal
-        return _count_refusal(ctx, exc)
-    # When the run has a staging directory (from prepare_create), write there
-    # instead of the shared .factory/packages/<name>/.
-    staging_root = ctx.facts.get("package_root")
-    if staging_root:
-        root = Path(staging_root)
-        baseline: Path | None = _baseline_root(root)
-    else:
-        # Written in place, without `prepare_create` (a caller that registers nothing):
-        # there is no source package to start from, so the directory is cleared and holds
-        # what the answer writes, as a create does. Never what an earlier answer left.
-        root = registry.workspace_root(project_for_writes(workdir=ctx.workdir)) / name
-        baseline = None
-    # The files the answer starts from: the source package for a staged edit, never an
-    # earlier attempt's output; nothing for a create or a write in place.
-    start = baseline if baseline is not None and baseline.is_dir() else None
-    present = {
-        str(path.relative_to(start)) for path in start.rglob("*")
-        if path.is_file() and "__pycache__" not in path.relative_to(start).parts
-    } if start is not None and start.is_dir() else set()
-    try:
-        for relative, inside in removed.items():
-            if inside in placed.values():
-                raise ValueError(
-                    f"the answer both writes and deletes {relative!r}; keep one of them"
-                )
-            if inside not in present:
-                raise ValueError(
-                    f"the answer deletes {relative!r}, which the package does not have; "
-                    f"its files are: {', '.join(sorted(present)) or '(none)'}"
-                )
-    except ValueError as exc:
-        from refactory_dsh.repo_change import _count_refusal
-        return _count_refusal(ctx, exc)
-    if root.is_symlink() or root.is_file():
-        root.unlink()
-    elif root.exists():
-        shutil.rmtree(root)
-    if start is not None:
-        # The baseline holds only the package's own files and links (`_copy_package`).
-        shutil.copytree(start, root, symlinks=True,
-                        ignore=shutil.ignore_patterns("__pycache__"))
-    root.mkdir(parents=True, exist_ok=True)
-    for inside in removed.values():
-        (root / inside).unlink()
-    written: list[str] = []
-    for relative, content in files.items():
-        inside = placed[relative]
-        refuse_truncated(Path(inside), content)
-        target = root / inside
-        if not target.resolve().is_relative_to(root.resolve()):
-            raise ValueError(f"{relative!r} escapes the package directory")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content)
-        written.append(inside)
-    kept = sorted(present - set(written) - set(removed.values()) - {registry.ORIGIN})
-    # What the writer records about where this came from, which outranks anything a
-    # generated manifest claims about itself.
-    (root / ".origin.json").write_text(
-        json.dumps(
-            {
-                "origin": "create-mode",
-                "ref": "",
-                "trust": "generated",
-                "at": __import__("datetime").datetime.now(
-                    __import__("datetime").timezone.utc
-                ).isoformat(timespec="seconds"),
-            },
-            indent=2,
-        )
-    )
-    # When staging, make the staged package importable for validation.
-    staging_root = ctx.facts.get("package_root")
-    if staging_root:
-        staging_base = Path(staging_root).parent.parent.parent  # up from .factory/packages/<name>
-        registry.install_workspace(project_for_nodes(), project_override=staging_base)
-    else:
-        registry.install_workspace(project_for_nodes())
-    ctx.write_json(f"{STAGING}/manifest.json", {
-        "package": name, "files": sorted(written), "kept": kept,
-        "deleted": sorted(removed.values()),
-    })
-    cleared = {"emission_refused": ""} if ctx.facts.get("emission_refused") else {}
-    reset_refusals = {"consecutive_refusals": 0} if ctx.facts.get("consecutive_refusals") else {}
-    return {"package_path": str(root), "files": sorted(written), **cleared, **reset_refusals}
 
 
 def parse_files(answer: str) -> dict[str, str]:
@@ -1433,48 +1247,6 @@ def parse_emission(answer: str) -> tuple[dict[str, str], list[str]]:
     return files, deletes
 
 
-def validate(ctx: Any) -> str:
-    """Gate: import the staged package and say whether it is a usable mode.
-
-    Every reason is written out and fed back into the next emit prompt, because a
-    model that is told exactly which line broke can fix it in one attempt.
-    """
-    refused = str(ctx.facts.get("emission_refused") or "")
-    if refused:
-        detail = f"materialise could not apply emit.txt, so nothing was checked: {refused}"
-        ctx.write_text("validation.txt", detail + "\n")
-        ctx.set_fact("validation", detail)
-        return Verdict("reloop", detail)
-    name = str(ctx.facts["name"])
-    attempts = int(ctx.knob("attempts", 3))
-    # When the package is staged (prepare_create), the project for validation is
-    # the staging base, not the shared checkout.
-    staging_root = ctx.facts.get("package_root")
-    staging_project = Path(staging_root).parent.parent.parent if staging_root else None
-    requirements = package_requirements(ctx)
-    try:
-        problems = check_package(
-            name, project_override=staging_project,
-            requires_input=declared_inputs(ctx.knob("requires_input", "")), **requirements)
-    except Exception as exc:
-        problems = [f"{type(exc).__name__}: {exc}"]
-
-    used = int(ctx.facts.get("attempts_used", 0)) + 1
-    if not problems:
-        ctx.write_text("validation.txt", "ok\n")
-        ctx.set_fact("validation", "(the previous attempt validated)")
-        return "proceed"
-    report = "\n".join(f"- {problem}" for problem in problems)
-    ctx.write_text("validation.txt", report + "\n")
-    ctx.set_fact("validation", report)
-    if used >= attempts:
-        raise ValueError(
-            f"the package {name!r} still does not work after {used} attempt(s):\n{report}"
-        )
-    ctx.set_fact("attempts_used", used)
-    return Verdict("reloop", report)
-
-
 def bindings_from_brief(brief: dict[str, Any]) -> tuple[list[str], bool] | None:
     """The Task refs and whether a data node is required, as ``brief.json`` records them;
     None for a brief from before it recorded them."""
@@ -1507,21 +1279,6 @@ def package_requirements(ctx: Any) -> dict[str, Any]:
         "requires_task_refs": tuple(task_refs),
         "is_new": not bool(str(ctx.facts.get("revision_of") or "").strip()),
     }
-
-
-def _evict(module_name: str) -> None:
-    """Drop a package and its submodules from the import cache.
-
-    A regenerated package must not be judged by the module object an earlier
-    attempt left behind: the whole point of the loop is that the second attempt is
-    a different program.
-    """
-    for cached in [
-        name
-        for name in sys.modules
-        if name == module_name or name.startswith(module_name + ".")
-    ]:
-        del sys.modules[cached]
 
 
 def _requires_input_fact(inputs: tuple[str, ...] | list[str], *, source: str = "",
@@ -2040,9 +1797,9 @@ def install_conflict(ctx: Any, project: Path, kept: str) -> None:
         source_existed = ctx.facts.get("dest_existed", False)
     if shared.exists():
         current = _dir_hash(shared)
-        # A reloop: this run already registered the package on a previous
-        # iteration.  The origin stamp written by _stamp_origin_run_id
-        # identifies the registering run, so a match means the shared
+        # A reloop: this run already installed the package on a previous
+        # iteration.  The origin stamp the install writes (`package_delivery._origin`)
+        # identifies the installing run, so a match means the shared
         # package is ours and safe to overwrite.
         if _origin_run_id(shared) != own_run_id:
             if not source_existed:
@@ -2101,130 +1858,6 @@ def swap_in(source: Path, shared: Path) -> None:
             shutil.rmtree(temp, ignore_errors=True)
 
 
-def register(ctx: Any) -> dict[str, Any]:
-    """Confirm the registry now sees the package under its own name.
-
-    When the run staged the package in its own directory, copy it atomically to the
-    shared ``.factory/packages/<name>/`` (`swap_in`), unless the shared package changed
-    since this run's prepare (`install_conflict`).
-    """
-    name = str(ctx.facts["name"])
-    staging_root = ctx.facts.get("package_root")
-    # The one project this step writes into and reads back from (C1).
-    project = project_for_writes(workdir=ctx.workdir)
-    if staging_root:
-        shared = registry.workspace_root(project) / name
-        install_conflict(ctx, project, str(staging_root))
-        # Record the source-versus-staged diff for reviewers before copying.
-        _record_staging_diff(ctx, Path(staging_root))
-        # Write this run's id into the staged .origin.json before copying, and that its
-        # smoke has not passed yet: the listing marks it until it does (dm-264).
-        _stamp_origin_run_id(Path(staging_root), ctx.workdir)
-        registry.record_smoke(Path(staging_root), registry.SMOKE_PENDING)
-        swap_in(Path(staging_root), shared)
-    elif (registry.workspace_root(project) / name).is_dir():
-        # Written in place by `materialise`: it is listed from now on, unverified.
-        registry.record_smoke(registry.workspace_root(project) / name,
-                              registry.SMOKE_PENDING)
-    registry.install_workspace(project)
-    importlib.invalidate_caches()
-    if name not in registry.discover_names(project):
-        raise ValueError(f"the registry does not list a package named {name!r}")
-    # Read the manifest where it is safe to load it. Reporting what was registered
-    # must not run the package in the driver's process to find out.
-    from refactory_dsh import sandbox
-
-    described = sandbox.describe_package(name, project=project)
-    if not described.ok:
-        raise ValueError(
-            f"the package is registered but not readable: {described.problem()}"
-        )
-    ctx.write_json("registered.json", described.payload["describe"])
-    result: dict[str, Any] = {"registered": ", ".join(described.payload["ids"])}
-    if staging_root:
-        # Point package_path to the shared location so downstream steps
-        # (smoke / _revision) write provenance into the installed package,
-        # not the per-run staging copy that register already consumed.
-        result["package_path"] = str(registry.workspace_root(project) / name)
-    return result
-
-
-def _record_staging_diff(ctx: Any, staged_root: Path) -> None:
-    """Record the diff between the source package and the staged result for reviewers.
-
-    ``prepare_create`` saves a snapshot of the source package's files in
-    ``staging/source-snapshot.json``.  This function compares that snapshot with
-    the staged package (after ``materialise`` wrote into it) and writes a
-    structured diff to ``staging/package-diff.json`` so reviewers can see exactly
-    what the run changed.  For a new create every file is ``added``; for an edit
-    the diff shows modifications, additions and deletions.
-    """
-    import difflib
-
-    source_snapshot: dict[str, str | None] = ctx.read_json(
-        f"{STAGING}/source-snapshot.json", {}
-    )
-    staged_files: dict[str, str | None] = {}
-    for path in sorted(staged_root.rglob("*")):
-        if path.is_file():
-            rel = str(path.relative_to(staged_root))
-            try:
-                staged_files[rel] = path.read_text()
-            except (UnicodeDecodeError, OSError):
-                staged_files[rel] = None
-
-    all_paths = sorted(set(source_snapshot) | set(staged_files))
-    if not all_paths:
-        return
-
-    changes: list[dict[str, str]] = []
-    diff_lines: list[str] = []
-    for rel in all_paths:
-        old_content = source_snapshot.get(rel)
-        new_content = staged_files.get(rel)
-        in_source = rel in source_snapshot
-        in_staged = rel in staged_files
-
-        if not in_source:
-            changes.append({"path": rel, "kind": "added"})
-            diff_lines.append(f"--- /dev/null")
-            diff_lines.append(f"+++ staged/{rel}")
-            if new_content is not None:
-                for line in new_content.splitlines():
-                    diff_lines.append(f"+{line}")
-            diff_lines.append("")
-        elif not in_staged:
-            changes.append({"path": rel, "kind": "deleted"})
-            diff_lines.append(f"--- source/{rel}")
-            diff_lines.append(f"+++ /dev/null")
-            if old_content is not None:
-                for line in old_content.splitlines():
-                    diff_lines.append(f"-{line}")
-            diff_lines.append("")
-        elif old_content != new_content:
-            changes.append({"path": rel, "kind": "modified"})
-            if old_content is not None and new_content is not None:
-                diff = difflib.unified_diff(
-                    old_content.splitlines(keepends=True),
-                    new_content.splitlines(keepends=True),
-                    fromfile=f"source/{rel}",
-                    tofile=f"staged/{rel}",
-                )
-                diff_lines.extend(line.rstrip("\n") for line in diff)
-            else:
-                diff_lines.append(f"--- source/{rel} (binary)")
-                diff_lines.append(f"+++ staged/{rel} (binary)")
-                diff_lines.append("Binary files differ")
-            diff_lines.append("")
-
-    ctx.write_json(f"{STAGING}/package-diff.json", {
-        "source_file_count": len(source_snapshot),
-        "staged_file_count": len(staged_files),
-        "changes": changes,
-        "diff": "\n".join(diff_lines),
-    })
-
-
 def _origin_run_id(shared: Path) -> str:
     """Read the registering run's id from the package's ``.origin.json``, or empty."""
     origin_path = shared / ".origin.json"
@@ -2256,25 +1889,13 @@ def _invocation_run_id(workdir: Path) -> str:
     return Path(workdir).name
 
 
-def _stamp_origin_run_id(staging_root: Path, workdir: Path) -> None:
-    """Write the registering run's id into the staged package's ``.origin.json``."""
-    origin_path = staging_root / ".origin.json"
-    run_id = _invocation_run_id(workdir)
-    try:
-        data = json.loads(origin_path.read_text()) if origin_path.exists() else {}
-    except (json.JSONDecodeError, OSError):
-        data = {}
-    data["run_id"] = run_id
-    origin_path.write_text(json.dumps(data, indent=2))
-
-
 def _dir_hash(root: Path) -> str:
     """A content hash of every file under ``root``, for change detection.
 
     Skips ``__pycache__`` directories and ``.pyc`` bytecode files, as the
     repository's other content hashes do (``authoring_evidence.py`` and
     ``registry.py``).  An import of the shared package between prepare and
-    register must not change the hash.
+    the install must not change the hash.
     """
     h = hashlib.sha256()
     for path in sorted(root.rglob("*")):
@@ -2434,7 +2055,8 @@ SMOKE_PARTS = "smoke-parts.json"
 class SplitRefused(ValueError):
     """The split a smoke was told to sample cannot be sampled: an unreadable profile or
     manifest, a manifest with no train ids, or train ids none of the Task's items have.
-    Not a defect in the produced code, so `gate_smoke` stops rather than repairs."""
+    Not a defect in the produced code, so the smoke stops rather than repairs
+    (`smoke_failure`)."""
 
 
 def _given_holdout(ctx: Any) -> float | None:
@@ -3030,45 +2652,6 @@ def archive_receipts(ctx: Any) -> None:
             (ctx.workdir / name).unlink()
 
 
-def gate_smoke(ctx: Any) -> str:
-    # Never let a previous successful smoke survive a failed new attempt: not in the
-    # facts, and not on the package, which the listing marks until its smoke passes.
-    # `.origin.json` is in the hash a concurrent run's register compares, so it is
-    # written only when its record changes: once after registering, on a pass.
-    from refactory_dsh import authoring_evidence as evidence
-
-    ctx.set_fact("smoke_ok", False)
-    package = Path(str(ctx.facts.get("package_path") or ""))
-    registered = bool(ctx.facts.get("package_path")) and (package / registry.ORIGIN).is_file()
-    if registered and registry.recorded_smoke(package) != registry.SMOKE_PENDING:
-        registry.record_smoke(package, registry.SMOKE_PENDING)
-    archive_receipts(ctx)
-    try:
-        produced = smoke(ctx)
-        check_empty_input(ctx)
-    except Exception as exc:
-        action, detail = smoke_failure(ctx, exc)
-        if action == "halt":
-            from refactory_dsh.nn.executor import Verdict
-            return Verdict("halt", detail)
-        from refactory_dsh.fast_ops import _repair
-        return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
-    for key, value in produced.items():
-        ctx.set_fact(key, value)
-    if registered and registry.recorded_smoke(package) != registry.SMOKE_PASSED:
-        registry.record_smoke(package, registry.SMOKE_PASSED)
-    evidence.record(ctx, {"status": "pass", "smoke": ctx.read_json("smoke.json", {}),
-                          "revision": ctx.read_json("revision.json", None)})
-    qa_runs = ctx.workdir / "reviews" / "qa-runs.json"
-    if qa_runs.is_file():
-        qa_runs.unlink()
-    qa_rerun = ctx.workdir / "reviews" / "qa-rerun.md"
-    if qa_rerun.is_file():
-        qa_rerun.unlink()
-    ctx.set_fact("qa_reasks", "0")
-    return "proceed"
-
-
 def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None) -> tuple[str, str]:
     """What a failed `smoke` or `check_empty_input` means for the build: ``("repair",
     detail)`` for the builder to fix, or ``("halt", reason)`` for an outcome nobody can
@@ -3554,7 +3137,7 @@ def _revision(
         current.update({key: value for key, value in recorded.items() if key != "note"})
         if not (regressed and not allowed):
             # The smoke passed and the revision stands: recorded in this same write, so
-            # the file changes once after registering (`gate_smoke`).
+            # `.origin.json` changes once, not twice.
             current[registry.SMOKE] = registry.SMOKE_PASSED
         path.write_text(json.dumps(current, indent=2, default=str))
     if regressed and not allowed:
@@ -3634,19 +3217,6 @@ def _check_artifacts(workdir: Path, samples: dict[str, str]) -> None:
     )
 
 
-def _could_not_reach_a_model(result: Any) -> bool:
-    """Whether a smoke failed because there was no model, rather than because of the mode.
-
-    The two are different facts: a mode that cannot reach a model is unmeasured, and a
-    mode that ran and failed is a defect the emit step has to fix.
-    """
-    problem = result.problem().lower()
-    return any(
-        marker in problem
-        for marker in ("needs a model client", "model completion failed", "no model", "credentials", "api key")
-    )
-
-
 def _checked_package(ctx: Any, name: str, view: Path | None) -> str:
     """Where the package a smoke checks is: in ``view`` (`package_check`'s project view)
     when it was loaded from one, else the registered package the run recorded
@@ -3669,20 +3239,9 @@ def _agent_nodes(name: str, project: Path | None = None) -> list[str]:
         mode = package.modes[0]()
         return [node.id for node in mode.build().nodes.values() if node.kind == "agent"]
     except Exception:
-        # A package that will not build is the validate gate's finding, not this
-        # one's; saying nothing here keeps the two failures distinguishable.
+        # A package that will not build is the structural check's finding (`check_package`),
+        # not this one's; saying nothing here keeps the two failures distinguishable.
         return []
-
-
-def write_result(ctx: Any) -> dict[str, Any]:
-    """The run's own summary, written where a person can read it."""
-    from refactory_dsh.authoring_evidence import require_completion
-
-    require_completion(ctx)
-    payload = result_payload(ctx, _mode_contracts(str(ctx.facts["name"])),
-                             package_dir=str(ctx.facts.get("package_path") or ""))
-    ctx.write_json("create.json", payload)
-    return {"created": json.dumps(payload, default=str)}
 
 
 def result_payload(ctx: Any, contracts: dict[str, list[dict[str, Any]]], *,
@@ -3760,105 +3319,13 @@ def _readme_report(ctx: Any, package: str | None = None) -> dict[str, Any]:
     ]}
 
 
-# ── the v2 review phases ───────────────────────────────────────────────────
+# ── review findings ────────────────────────────────────────────────────────
 #
-# create-v2 runs three reviews in parallel (a health check, a code review, and an
-# adversarial QA director), merges them into one synthesis, and then audits the
-# synthesis with an overwatch pass. Our fork/join does the parallel part; these
-# ops do the merge and the two gates, so the three verdicts a reader cares about
-# (did every review run, is anything blocking, did overwatch pass) are decided by
-# the runtime rather than by an agent's summary of itself.
-
-#: The reviews the fork produces, in the order the synthesis reads them.
-QA_REVIEWS = (
-    "reviews/health-check.md",
-    "reviews/code-review.md",
-    "reviews/qa.md",
-)
+# How a post-build reviewer marks and tags its findings, and how the build loop's
+# gates (`design_ops`, `verification`) read them back from the review prose.
 
 #: How a review marks a finding it will not pass with.
 BLOCKING_MARK = "BLOCKING"
-
-
-# ── finding-scope filter ──────────────────────────────────────────────────
-#
-# A post-build gate (one that reloops to ``emit``) may block only on findings
-# about files the builder can change.  A finding citing a run document owned
-# by an earlier step is downgraded to a non-blocking note at the gate layer.
-#
-# Classification uses only the structured form ``<path>: <rest>`` at the
-# start of the finding text (after ``blocking_findings`` has stripped the
-# ``BLOCKING:`` prefix).  Free-form findings stay blocking.
-
-
-def _run_doc_owners(workdir: Path) -> dict[str, str]:
-    """Map run-document names to their owning node ids.
-
-    Derived from the graph's node ``writes`` declarations in
-    ``.refactory/declarations.json``.  A file no node writes is not a run
-    document.  Only exact file names are indexed, not directory writes.
-    """
-    from refactory_dsh.lowering import read_declarations
-
-    decls = read_declarations(workdir)
-    owners: dict[str, str] = {}
-    for node_id, entry in decls.items():
-        if not isinstance(entry, dict):
-            continue
-        for written in entry.get("writes", ()):
-            if isinstance(written, str) and not written.endswith("/"):
-                if written not in owners:
-                    owners[written] = node_id
-    return owners
-
-
-def classify_finding(
-    finding_text: str, run_doc_owners: dict[str, str],
-) -> tuple[bool, str | None]:
-    """Classify a single finding by its structured target path.
-
-    Only the structured form ``<path>: <rest>`` (where *path* matches a
-    node's ``writes`` declaration exactly) names its target.  When that
-    path is a run document, the finding becomes non-blocking.  Every other
-    finding — free-form text, or a path not in the owners map — stays
-    blocking.
-
-    Returns ``(is_blocking, owning_step_or_None)``.
-    """
-    m = re.match(r'^([\w][\w/._-]*\.\w+):\s', finding_text)
-    if not m:
-        # Free-form finding, no structured path → stays blocking.
-        return (True, None)
-    target = m.group(1)
-    if target in run_doc_owners:
-        return (False, run_doc_owners[target])
-    return (True, None)
-
-
-def scope_filter_findings(
-    findings: list[str], workdir: Path,
-) -> tuple[list[str], list[str]]:
-    """Separate blocking findings from non-blocking notes about run documents.
-
-    Returns ``(blocking, notes)`` where *blocking* are findings that remain
-    blocking and *notes* are human-readable strings for downgraded findings.
-    """
-    owners = _run_doc_owners(workdir)
-    if not owners:
-        return (list(findings), [])
-    blocking: list[str] = []
-    notes: list[str] = []
-    for finding in findings:
-        is_blocking, owning_step = classify_finding(finding, owners)
-        if is_blocking:
-            blocking.append(finding)
-        else:
-            target_m = re.match(r'^([\w][\w/._-]*\.\w+):\s', finding)
-            target_name = target_m.group(1) if target_m else "?"
-            notes.append(
-                f"Non-blocking note ({owning_step} owns {target_name}): {finding}"
-            )
-    return (blocking, notes)
 
 
 def marks(line: str, marker: str) -> bool:
@@ -4002,12 +3469,6 @@ MARKER_RULE = (
     "inside a fenced code block."
 )
 
-#: What the overwatch pass is told about its verdict, beside SEVERITY_RULE.
-OVERWATCH_VERDICT_RULE = (
-    "State `VERDICT: FAIL` only for a core defect or an ask with no evidence; when every "
-    "finding left is non-core, state `VERDICT: PASS`."
-)
-
 _CORE_TAG = re.compile(r"\[\s*core\b[^\]]*\]", re.I)
 _NON_CORE_END = re.compile(r"\[\s*non[\s_-]?core\s*\][\s*_`.]*$", re.I)
 
@@ -4066,339 +3527,10 @@ def follow_ups(ctx: Any) -> list[str]:
             if isinstance(items, list) for finding in items]
 
 
-def _review_snapshot(ctx: Any) -> dict[str, Any]:
-    reviews: list[dict[str, Any]] = []
-    missing: list[str] = []
-    for name in QA_REVIEWS:
-        text = ctx.read_text(name) if ctx.exists(name) else ""
-        if not text.strip():
-            missing.append(name)
-            continue
-        reviews.append({"path": name, "sha256": hashlib.sha256(text.encode()).hexdigest(),
-                        "findings": blocking_findings(text)})
-    return {"version": 1, "reviews": reviews, "missing": missing}
-
-
-def synthesize_qa(ctx: Any) -> dict[str, Any]:
-    """Preserve the full reports and publish the current findings used by the gate."""
-    snapshot = _review_snapshot(ctx)
-    blocking = sum(len(review["findings"]) for review in snapshot["reviews"])
-    missing = snapshot["missing"]
-    sections = [f"## {review['path']}\n\n{ctx.read_text(review['path']).strip()}"
-                for review in snapshot["reviews"]]
-    body = (
-        "# QA synthesis\n\n"
-        f"{len(sections)} review(s) merged, {blocking} blocking finding(s), "
-        f"{len(missing)} review(s) missing.\n"
-        + ("\n## WARNING: NO REVIEW FROM " + ", ".join(missing) + "\n" if missing else "")
-        + "\n" + "\n\n".join(sections) + "\n"
-    )
-    # ── verifier status section ──
-    if ctx.exists("reviews/verification.md"):
-        v_text = ctx.read_text("reviews/verification.md").strip()
-        if v_text:
-            v_findings = list(blocking_findings(v_text))
-            body += (f"\n## Verification\n\nVerification: present "
-                     f"({len(v_findings)} finding(s)).\n\n{v_text}\n")
-        else:
-            body += "\n## Verification\n\nVerification: missing (branch failed or empty).\n"
-    else:
-        body += "\n## Verification\n\nVerification: not run.\n"
-    rerun_text = ctx.read_text("reviews/qa-rerun.md").strip() if ctx.exists("reviews/qa-rerun.md") else ""
-    if rerun_text:
-        rerun_findings = blocking_findings(rerun_text)
-        blocking += len(rerun_findings)
-        body += (f"\n## reviews/qa-rerun.md (QA director re-run)\n\n{rerun_text}\n")
-    manifest = {"version": 1, "digests": {review["path"]: review["sha256"] for review in snapshot["reviews"]},
-                "missing": missing}
-    body += "\n<!-- refactory-qa-snapshot " + json.dumps(manifest, sort_keys=True) + " -->\n"
-    ctx.write_text("reviews/qa-synthesized.md", body)
-    return {"qa": body, "qa_blocking": blocking, "qa_missing": len(missing)}
-
-
-def _check_qa_runs(ctx: Any) -> str:
-    """Validate that the QA director actually ran the built mode.
-
-    Returns an empty string if the runs are valid, or a reason string to reloop.
-    Only applies when qa_director is part of the graph (full create mode).
-    Fast modes use focused_qa instead and skip this check.
-    """
-    if not ctx.exists("reviews/qa.md"):
-        return ""
-    if not ctx.exists("reviews/qa-runs.json"):
-        return "qa_director did not write reviews/qa-runs.json; it must run the built mode"
-    try:
-        runs = json.loads(ctx.read_text("reviews/qa-runs.json"))
-    except (json.JSONDecodeError, ValueError):
-        return "reviews/qa-runs.json is not valid JSON"
-    if not isinstance(runs, list) or not runs:
-        return "reviews/qa-runs.json must be a non-empty list of runs"
-    kinds_seen: set[str] = set()
-    for i, run in enumerate(runs):
-        if not isinstance(run, dict):
-            return f"reviews/qa-runs.json entry {i} is not an object"
-        kind = run.get("kind", "")
-        if kind not in ("fresh", "literal"):
-            return f"reviews/qa-runs.json entry {i} has invalid kind {kind!r}; expected 'fresh' or 'literal'"
-        if not run.get("command"):
-            return f"reviews/qa-runs.json entry {i} has no command"
-        if not run.get("output_excerpt"):
-            return f"reviews/qa-runs.json entry {i} has no output_excerpt"
-        kinds_seen.add(kind)
-    missing_kinds = {"fresh", "literal"} - kinds_seen
-    if missing_kinds:
-        return f"reviews/qa-runs.json is missing {', '.join(sorted(missing_kinds))} run(s)"
-    return ""
-
-
-def gate_qa(ctx: Any) -> str:
-    """Route from current findings, checking the synthesis's review snapshots."""
-    text = ctx.read_text("reviews/qa-synthesized.md")
-    snapshot = _review_snapshot(ctx)
-    manifest = {"version": 1, "digests": {review["path"]: review["sha256"] for review in snapshot["reviews"]},
-                "missing": snapshot["missing"]}
-    # A synthesis without its snapshot (one written before synthesize_qa recorded it)
-    # is not known to be fresh: the reviews and the synthesis run again.
-    recorded = re.search(r"<!-- refactory-qa-snapshot (.+) -->\s*$", text)
-    try:
-        fresh = recorded is not None and json.loads(recorded[1]) == manifest
-    except ValueError:
-        fresh = False
-    from refactory_dsh import authoring_evidence as evidence
-
-    for review in snapshot["reviews"]:
-        detail = ctx.read_text(review["path"])
-        unavailable = re.search(r"(?im)^\s*UNAVAILABLE:.*$", detail)
-        if unavailable:
-            evidence.stop_unrepairable("unavailable", unavailable[0])
-    scope_notes: list[str] = []
-    non_core: list[str] = []
-    stale = evidence.current_problems(ctx, ("health_checker", "code_reviewer", "qa_director"))
-    if stale:
-        reason = "reloop: " + "; ".join(stale)
-    elif not fresh:
-        reason = "reloop: review reports changed after synthesis; run fresh reviews and synthesis"
-    elif snapshot["missing"]:
-        reason = "reloop: a review did not run: " + ", ".join(snapshot["missing"])
-    elif (qa_runs_problem := _check_qa_runs(ctx)):
-        reason = "reask_qa: " + qa_runs_problem
-    else:
-        # Collect raw findings per review, then apply scope filter.
-        raw_findings = [finding for review in snapshot["reviews"]
-                        for finding in review["findings"]]
-        rerun_text = ctx.read_text("reviews/qa-rerun.md").strip() if ctx.exists("reviews/qa-rerun.md") else ""
-        rerun_findings = list(blocking_findings(rerun_text)) if rerun_text else []
-        raw_findings.extend(rerun_findings)
-        filtered, scope_notes = scope_filter_findings(raw_findings, ctx.workdir)
-        # Rebuild with review-path prefixes for the still-blocking findings.
-        blocking_indexed: list[str] = []
-        idx = 0
-        for review in snapshot["reviews"]:
-            for finding in review["findings"]:
-                if finding in filtered:
-                    blocking_indexed.append(f"{review['path']}: {finding}")
-                    filtered.remove(finding)  # consume first match
-                idx += 1
-        for finding in rerun_findings:
-            if finding in filtered:
-                blocking_indexed.append(f"reviews/qa-rerun.md: {finding}")
-                filtered.remove(finding)
-        # Only a core defect sends the build back; non-core findings ride along with it.
-        core, non_core = split_core(blocking_indexed)
-        reason = "reloop: " + "\n".join(core) if core else ""
-        if reason and non_core:
-            reason += "\n" + non_core_ride_along(non_core)
-        if scope_notes:
-            note_text = "\n".join(scope_notes)
-            if reason:
-                reason += "\n" + note_text
-    # ── per-changed-function entry validation (design mode only) ──
-    deliverable_kind_value = str(ctx.facts.get("deliverable_kind", ""))
-    advisory = ""
-    if not reason and deliverable_kind_value == "repository_change":
-        from refactory_dsh.authoring_evidence import (
-            advisory_repo_questions, check_review_questions)
-        from refactory_dsh.changed_functions import review_functions
-        import json as _json
-
-        changed_fns: list[str] = []
-        if ctx.exists("changed-functions.json"):
-            try:
-                changed_fns = review_functions(_json.loads(ctx.read_text("changed-functions.json")))
-            except ValueError:
-                pass
-
-        if changed_fns:
-            rq_problems: list[str] = []
-            _review_file_to_node = {
-                "reviews/health-check.md": "health_checker",
-                "reviews/code-review.md": "code_reviewer",
-                "reviews/qa.md": "qa_director",
-            }
-            for review in snapshot["reviews"]:
-                reviewer_name = _review_file_to_node.get(
-                    review["path"],
-                    review["path"].rsplit("/", 1)[-1].replace(".md", "").replace("-", "_"),
-                )
-                review_text_content = ctx.read_text(review["path"])
-                rq_problems.extend(
-                    check_review_questions(review_text_content, changed_fns, reviewer_name))
-            if rq_problems:
-                advisory = advisory_repo_questions(rq_problems)
-
-    # ── verifier advisory handling ──
-    from refactory_dsh.verification import parse_verification_findings
-    verifier_raw = parse_verification_findings(ctx) if ctx.exists("reviews/verification.md") else []
-    verifier_filtered = [f for f in verifier_raw
-                         if f != "reviews/verification.md is empty or missing"]
-    verifier_text = "\n".join(verifier_filtered) if verifier_filtered else ""
-    verifier_rebuttals: list[str] = []
-
-    # ── C18: check that QA runs did not modify the person's input ──
-    from refactory_dsh import input_guard
-    try:
-        input_guard.check(ctx.workdir)
-    except input_guard.InputChanged as exc:
-        if exc.repeated:
-            paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
-            path_str = ", ".join(str(p) for p in paths[:3])
-            # A run-ending limit, never retried by either runtime: a retry would
-            # find nothing new (the damage is recorded) and let the gate pass.
-            raise BuildLoopStop(
-                f"{input_guard.stop_notice(ctx.workdir)}"
-                f"your input {path_str} was written again after the build went back for a "
-                f"fix ({'; '.join(exc.changes[:3])}), so the fix did not stop it (or "
-                "something else wrote there); restore it from your own copy and rerun"
-            ) from exc
-        detail = (
-            f"a QA run modified the person's input: {'; '.join(exc.changes[:3])}. "
-            "A created mode must never write into its input folders"
-        )
-        evidence.record(ctx, {"status": "code_failure", "detail": detail,
-                              "smoke": ctx.read_json("smoke.json", {}),
-                              "revision": ctx.read_json("revision.json", None)})
-        from refactory_dsh.fast_ops import _repair
-        return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
-
-    # Case 1: QA blocking + verifier findings → combine
-    if reason and verifier_text:
-        reason += "\n[verifier] " + verifier_text + "\n\n" + VERIFIER_RESPONSE
-
-    if reason:
-        ctx.write_text("reviews/qa-gate.txt", reason + "\n")
-        ctx.set_fact("qa_gate", reason)
-        _write_finding_sources_full(ctx, snapshot, verifier_filtered)
-        if reason.startswith("reask_qa:"):
-            prior = int(ctx.facts.get("qa_reasks", 0))
-            if prior >= 1:
-                return Verdict("halt", f"QA could not produce run evidence: {reason.removeprefix('reask_qa: ')}")
-            ctx.set_fact("qa_reasks", str(prior + 1))
-            qa_runs = ctx.workdir / "reviews" / "qa-runs.json"
-            if qa_runs.is_file():
-                qa_runs.unlink()
-            return Verdict("reask_qa", reason)
-        return repair(ctx, [reason], kind='review') if ctx.exists(evidence.EVIDENCE) else Verdict("reloop", reason)
-
-    # Case 2: Only verifier findings, QA passed. The verifier never gets a builder
-    # round of its own: Overwatch reads what it found and sends the build back only
-    # for a finding that breaks an ask, and the pull request lists the rest.
-    verifier_rebuttals = _parse_verifier_rebuttals_full(ctx) if verifier_filtered else []
-    record_verification_unresolved(ctx, verifier_filtered, verifier_rebuttals)
-
-    # Case 3: No core defect — proceed, with any non-core findings as follow-ups
-    record_follow_ups(ctx, "qa", non_core)
-    found = (f"no core defect; {len(non_core)} non-core finding(s) are follow-ups"
-             if non_core else "nothing blocking")
-    # Before the advisory: delivery reads the repository-question advisory to the end.
-    notes = "".join(f"{note}\n" for note in (
-        *scope_notes, *(f"follow-up: {finding}" for finding in non_core), advisory) if note)
-    ctx.write_text("reviews/qa-gate.txt",
-                   ("proceed: no core finding\n" if non_core else "proceed: no blocking finding\n")
-                   + notes)
-    ctx.set_fact("qa_gate", f"(the reviews found {found})" + (f"\n{advisory}" if advisory else ""))
-    ctx.write_text("validation.txt", "(reviews passed)\n")
-    ctx.set_fact("validation", "(reviews passed)")
-    _write_finding_sources_full(ctx, snapshot, verifier_filtered,
-                                rebuttals=verifier_rebuttals, proceeding=True)
-    return "proceed"
-
-
 def _finding_description(finding: str) -> str:
     """Strip the optional file:line: prefix from a verifier finding for matching."""
     m = re.match(r'\S+:\d+:\s*', finding)
     return finding[m.end():] if m else finding
-
-
-def _parse_verifier_rebuttals_full(ctx: Any) -> list[str]:
-    """The builder's rebuttals of the verifier's findings (`verifier_rebuttals`)."""
-    return verifier_rebuttals(ctx)
-
-
-_FULL_REVIEW_FILE_TO_NODE = {
-    "reviews/health-check.md": "health_checker",
-    "reviews/code-review.md": "code_reviewer",
-    "reviews/qa.md": "qa_director",
-}
-
-
-def _write_finding_sources_full(ctx: Any, snapshot: dict[str, Any],
-                                verifier_findings: list[str],
-                                rebuttals: list[str] | None = None,
-                                proceeding: bool = False) -> None:
-    """Write reviews/finding-sources.json on every gate_qa visit (full mode)."""
-    existing: list[dict[str, Any]] = []
-    if ctx.exists("reviews/finding-sources.json"):
-        try:
-            existing = json.loads(ctx.read_text("reviews/finding-sources.json"))
-        except (json.JSONDecodeError, ValueError):
-            existing = []
-
-    round_num = max((e.get("last_round", 0) for e in existing), default=0) + 1
-    rebuttals = rebuttals or []
-
-    current: dict[tuple[str, str], str] = {}
-    for review in snapshot["reviews"]:
-        source = _FULL_REVIEW_FILE_TO_NODE.get(
-            review["path"],
-            review["path"].rsplit("/", 1)[-1].replace(".md", "").replace("-", "_"),
-        )
-        for finding in review["findings"]:
-            current[(source, finding)] = review["path"]
-
-    for finding in verifier_findings:
-        current[("verifier", finding)] = "reviews/verification.md"
-
-    entries: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for entry in existing:
-        key = (entry["source"], entry["finding"])
-        seen.add(key)
-        entry = dict(entry)
-        if key in current:
-            entry["last_round"] = round_num
-            if entry["source"] == "verifier" and any(_finding_description(entry["finding"]).lower() in r.lower() for r in rebuttals):
-                entry["fate"] = "rebutted"
-            else:
-                entry["fate"] = "unresolved"
-        else:
-            entry["fate"] = "fixed"
-        entries.append(entry)
-
-    for key, review_path in current.items():
-        if key not in seen:
-            source, finding = key
-            fate = "unresolved"
-            if source == "verifier" and any(_finding_description(finding).lower() in r.lower() for r in rebuttals):
-                fate = "rebutted"
-            entries.append({
-                "source": source, "review_path": review_path,
-                "finding": finding, "first_round": round_num,
-                "last_round": round_num, "fate": fate,
-            })
-
-    ctx.write_text("reviews/finding-sources.json",
-                   json.dumps(classify_finding_sources(entries, round_num, proceeding),
-                              indent=2) + "\n")
 
 
 def classify_finding_sources(entries: list[dict[str, Any]], round_num: int,
@@ -4418,13 +3550,6 @@ def classify_finding_sources(entries: list[dict[str, Any]], round_num: int,
 #: Where a builder answers the verifier's findings: its own output file, since a builder
 #: that works in a workspace no longer writes emit.txt (`workspace.collect` derives it).
 VERIFIER_RESPONSE_FILE = "verifier-response.md"
-
-#: What a builder sent back for a core defect is told about the verifier's findings
-#: that ride along with it, when it writes its own emission (create, edit, fast-create):
-#: its answers go in emit.txt.
-VERIFIER_RESPONSE = ("For each verifier finding, respond in emit.txt under "
-                     "## Verifier findings with the finding, then: fixed, or "
-                     "rebutted: <reason> <file:line>")
 
 #: The same, for a builder that works in a workspace (design_fast's), whose emit.txt is
 #: derived from its diff: its answers are its final message, saved as their own file.
@@ -4479,90 +3604,3 @@ def record_verification_unresolved(ctx: Any, findings: list[str], rebuttals: lis
                        "\n".join(lines) + ("\n" if lines else ""))
 
 
-def gate_overwatch(ctx: Any) -> str:
-    """Proceed when the overwatch pass stated PASS, raised no core finding, and the
-    evidence, intent audit and correction audit all hold."""
-    text = ctx.read_text("reviews/overwatch.md")
-    from refactory_dsh import authoring_evidence as evidence
-
-    unavailable = re.search(r"(?im)^\s*UNAVAILABLE:.*$", text)
-    if unavailable:
-        evidence.stop_unrepairable("unavailable", unavailable[0])
-
-    # Compute four separate problem categories so the reason names each one.
-    evidence_problems = evidence.current_problems(ctx, ("overwatch",))
-    audit_problems_list = evidence.audit_problems(ctx)
-    correction_problems = evidence.correction_audit_problems(ctx)
-    review_findings_raw = blocking_findings(text)
-    review_findings, ow_scope_notes = scope_filter_findings(review_findings_raw, ctx.workdir)
-    # Non-core findings never block; a FAIL verdict always does, because the overwatch
-    # is told to state PASS when only non-core findings remain.
-    review_findings, ow_non_core = split_core(review_findings)
-    verdict = text.strip().splitlines()[-1].strip() if text.strip() else ""
-    passed = verdict == PASS_MARK
-
-    if (passed and not evidence_problems and not audit_problems_list
-            and not review_findings and not correction_problems):
-        record_follow_ups(ctx, "overwatch", ow_non_core)
-        not_measured = evidence.correction_audit_advisories(ctx)
-        ctx.write_text("reviews/overwatch-gate.txt", "proceed: overwatch passed\n"
-                       + "".join(f"follow-up: {finding}\n" for finding in ow_non_core)
-                       + (evidence.advisory_correction_audit(not_measured) + "\n"
-                          if not_measured else ""))
-        ctx.set_fact("overwatch_review", "(overwatch passed)")
-        ctx.write_text("validation.txt", "(overwatch passed)\n")
-        ctx.set_fact("validation", "(overwatch passed)")
-        return "proceed"
-
-    # ── Correction-audit path: route to repair, not back to overwatch ────
-    if (passed and not review_findings
-            and not evidence_problems and not audit_problems_list
-            and correction_problems):
-        reason = ("correction audit: " + "; ".join(correction_problems)
-                  + "\n" + _excerpt(text, 2000))
-        ctx.write_text("reviews/overwatch-gate.txt", reason + "\n")
-        ctx.set_fact("overwatch_review", reason)
-        ctx.write_text("validation.txt", reason + "\n")
-        ctx.set_fact("validation", reason)
-        return repair(ctx, [reason], kind='review')
-
-    # ── Audit-only path: code is not at fault ────────────────────────────
-    # When VERDICT: PASS, no blocking findings and no evidence problems,
-    # but audit_problems exist, route back to overwatch without spending
-    # an attempt.  gate_overwatch's max_iterations bounds this.
-    if (passed and not review_findings
-            and not evidence_problems and audit_problems_list):
-        reason = ("intent audit problems: "
-                  + "; ".join(audit_problems_list)
-                  + "\n" + _excerpt(text, 2000))
-        ctx.write_text("reviews/overwatch-gate.txt", reason + "\n")
-        ctx.set_fact("overwatch_review", reason)
-        ctx.write_text("validation.txt", reason + "\n")
-        ctx.set_fact("validation", reason)
-        return Verdict("audit", reason)
-
-    # ── Reloop path: at least one non-audit problem ──────────────────────
-    parts: list[str] = []
-    if evidence_problems:
-        parts.append("evidence problems: " + "; ".join(evidence_problems))
-    if audit_problems_list:
-        parts.append("intent audit problems: " + "; ".join(audit_problems_list))
-    if correction_problems:
-        parts.append("correction audit: " + "; ".join(correction_problems))
-    if review_findings:
-        parts.append("blocking review findings: " + "; ".join(review_findings))
-    if not passed:
-        parts.append(
-            f"overwatch verdict is missing or not {PASS_MARK!r}"
-            f" (last line: {verdict!r})"
-        )
-    if ow_scope_notes:
-        parts.append("non-blocking notes: " + "; ".join(ow_scope_notes))
-    reason = ("reloop: " + "; ".join(parts) + "\n"
-              + (non_core_ride_along(ow_non_core) + "\n" if ow_non_core else "")
-              + _excerpt(text, 2000))
-    ctx.write_text("reviews/overwatch-gate.txt", reason + "\n")
-    ctx.set_fact("overwatch_review", reason)
-    ctx.write_text("validation.txt", reason + "\n")
-    ctx.set_fact("validation", reason)
-    return repair(ctx, [reason], kind='review') if ctx.exists(evidence.EVIDENCE) else Verdict("reloop", reason)

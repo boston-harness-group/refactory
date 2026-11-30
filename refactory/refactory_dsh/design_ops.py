@@ -3815,8 +3815,8 @@ def _report_artifact(ctx: Any, require: Any) -> dict[str, Any]:
 # the site the audit looked for (b39b). So in design mode the reviews go, whole, to a
 # QA judge, and the evidence goes to the overwatch, and each judge writes a JSON
 # verdict (`refactory_dsh.judges`) that its gate reads. The check is decided before
-# either judge runs (`gate_check`) and stays binding. create, edit and the fast modes
-# keep `create_ops.gate_qa` and `create_ops.gate_overwatch`.
+# either judge runs (`gate_check`) and stays binding. create and edit run this same tail
+# (`build_loop`); the fast modes keep `fast_ops.gate_qa`.
 
 #: The reviewers that must report on every attempt, with how the QA judge names them.
 DESIGN_QA_REVIEWS = (
@@ -3993,7 +3993,7 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
 
 def _review_questions_advisory(ctx: Any) -> str:
     """The repository questions the reviews left unanswered: listed on the pull request,
-    never a reason to send the change back (as in `create_ops.gate_qa`)."""
+    never a reason to send the change back."""
     if str(ctx.facts.get("deliverable_kind", "")) != "repository_change" or not ctx.exists(
             "changed-functions.json"):
         return ""
@@ -4549,7 +4549,7 @@ def _correction_audit_summary(audit: Any, problems: list[str], map_problems: lis
 def audit_corrections(ctx: Any) -> dict[str, Any]:
     """Op before the overwatch: measure each correction the person gave, as evidence.
 
-    It is the audit `create_ops.gate_overwatch` runs (`authoring_evidence.
+    It is the audit `fast_ops.gate_qa` runs (`authoring_evidence.
     correction_audit_problems`), on the sites the QA judge's evidence map names for each
     correction: whether each site is in the diff, and whether reverting it makes the named
     tests fail. A site whose code the change deletes is reported as removed. A site the

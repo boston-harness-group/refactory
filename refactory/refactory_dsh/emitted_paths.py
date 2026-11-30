@@ -44,9 +44,9 @@ def _unprintable(path: str) -> str:
 def unprintable_refusal(path: str) -> str:
     """Why ``path`` is refused when it holds a character `_unprintable` names; else ``""``.
 
-    The one check for emitted paths: materialise's `repo_change._artifact_paths`, create
-    mode's `create_ops._package_relative` and a workspace's `workspace.collect` use it, and
-    so should any other place that takes a path from an agent.
+    The one check for emitted paths: materialise's `repo_change._artifact_paths` and a
+    workspace's `workspace.collect` use it, and so should any other place that takes a
+    path from an agent.
     """
     found = _unprintable(path)
     return (f"the emitted path {path!r} holds {found}, and no emitted path may hold a control "

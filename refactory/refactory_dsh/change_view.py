@@ -1,9 +1,8 @@
-"""A protocol for what a run changed, and two implementations.
+"""A protocol for what a run changed, and its implementation.
 
 ``ChangeView`` abstracts the diff, the file list and the probe checkout that
 design mode's QA subgraph uses.  ``WorktreeChangeView`` wraps the git worktree
-(design mode); ``StagedChangeView`` wraps the staging directory's
-``package-diff.json`` and ``source-snapshot.json`` (create/edit mode).
+(design mode).
 
 These are public reusable blocks, alongside ``wire_reviews``
 (``authoring_evidence``) and ``wire_judged_qa`` (``design``).  A mode that
@@ -13,12 +12,8 @@ the change.
 
 from __future__ import annotations
 
-import json
-import shutil
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
-
-from refactory_dsh.create_ops import SOURCE_BASELINE, _baseline_root
 
 
 @runtime_checkable
@@ -116,120 +111,3 @@ class WorktreeChangeView:
             "entry point; listed as an open item"
         )
 
-
-# ---------------------------------------------------------------------------
-# StagedChangeView — create / edit mode (not wired yet)
-# ---------------------------------------------------------------------------
-
-
-class StagedChangeView:
-    """Wraps the staging directory for create/edit mode.
-
-    The real layout (``create_ops.py``) is:
-
-    - ``<run_dir>/staging/package-diff.json`` — structured diff
-    - ``<run_dir>/staging/source-snapshot.json`` — text of each source file
-      (``None`` for binary/unreadable)
-    - ``<package_root>`` — the staged package
-      (``<run_dir>/.factory-staging/.factory/packages/<name>``)
-    - ``<package_root>/../../../source-baseline`` — untouched copy of the source
-
-    Create mode does not use the change view yet — this implementation exists
-    so that a future change can wire it in.
-    """
-
-    def __init__(self, run_dir: Path, package_root: Path) -> None:
-        self._run_dir = Path(run_dir)
-        self._package_root = Path(package_root)
-        self._diff_cache: dict[str, Any] | None = None
-        self._snapshot_cache: dict[str, str | None] | None = None
-
-    # -- lazy loaders -------------------------------------------------------
-
-    def _load_diff(self) -> dict[str, Any]:
-        if self._diff_cache is None:
-            path = self._run_dir / "staging" / "package-diff.json"
-            if path.is_file():
-                self._diff_cache = json.loads(path.read_text())
-            else:
-                self._diff_cache = {}
-        return self._diff_cache
-
-    def _load_snapshot(self) -> dict[str, str | None]:
-        if self._snapshot_cache is None:
-            path = self._run_dir / "staging" / "source-snapshot.json"
-            if path.is_file():
-                self._snapshot_cache = json.loads(path.read_text())
-            else:
-                self._snapshot_cache = {}
-        return self._snapshot_cache
-
-    # -- protocol -----------------------------------------------------------
-
-    def diff_stat(self, ctx: Any) -> str:
-        diff = self._load_diff()
-        if not diff:
-            return "no staging diff recorded"
-        changes = diff.get("changes") or []
-        if not isinstance(changes, list):
-            return "0 files changed"
-        counts: dict[str, int] = {}
-        for entry in changes:
-            if not isinstance(entry, dict):
-                continue
-            kind = entry.get("kind", "modified")
-            counts[kind] = counts.get(kind, 0) + 1
-        total = sum(counts.values())
-        parts = [f"{total} files changed"]
-        for kind in ("added", "modified", "deleted"):
-            if kind in counts:
-                parts.append(f"{counts[kind]} {kind}")
-        return parts[0] + (" (" + ", ".join(parts[1:]) + ")" if len(parts) > 1 else "")
-
-    def diff_text(self, ctx: Any) -> str:
-        diff = self._load_diff()
-        return diff.get("diff", "")
-
-    def files(self, workdir: Path) -> Any:
-        return None
-
-    def base_files(self, repo: Path, base: str) -> list[str]:
-        return list(self._load_snapshot().keys())
-
-    def checkout_for_probes(
-        self, workdir: Path, root: Path, label: str, *, facts: dict[str, Any], **kw: Any,
-    ) -> dict[str, Any]:
-        scratch = root / label
-        if scratch.exists():
-            shutil.rmtree(scratch)
-        shutil.copytree(self._package_root, scratch, symlinks=True)
-        return {"path": str(scratch)}
-
-    def revert(self, ctx: Any, site: str) -> None:
-        """Revert *site* to its baseline content.
-
-        Uses the on-disk baseline (``source-baseline``, three levels above the
-        package root via ``create_ops._baseline_root``), not the snapshot JSON,
-        because the snapshot stores ``None`` for binary/unreadable files and
-        cannot restore them.  A file present in the staged package but absent
-        from the baseline (i.e. the run added it) is removed.
-        """
-        pkg_root = self._package_root.resolve()
-        baseline = _baseline_root(self._package_root).resolve()
-        # Check containment via the parent (which is a real directory) so a
-        # symlink's target does not defeat the traversal guard.
-        target = pkg_root / site
-        parent_resolved = target.parent.resolve(strict=False)
-        if not (parent_resolved / target.name).parent.is_relative_to(pkg_root):
-            raise ValueError(f"site {site!r} resolves outside the package root")
-        target = parent_resolved / target.name
-        if target.is_dir() and not target.is_symlink():
-            raise ValueError(f"site {site!r} is a directory, not a file")
-        baseline_file = baseline / site
-        if baseline_file.is_file():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if target.is_symlink():
-                target.unlink()
-            shutil.copy2(baseline_file, target)
-        elif target.exists() or target.is_symlink():
-            target.unlink()

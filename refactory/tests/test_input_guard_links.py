@@ -66,9 +66,11 @@ def test_files_in_the_run_folder_inside_the_input_are_not_changes(tmp_path):
     input_guard.check(run_dir)
 
 
-def _gate_smoke(tmp_path, monkeypatch, data_dir: Path, project: Path):
-    from refactory_dsh import authoring_evidence as evidence, empty_input as _ei, lowering
-    from refactory_dsh.create import CreateMode
+def _smoke(tmp_path, monkeypatch, data_dir: Path, project: Path):
+    """The smoke as the package check runs it (`package_check.check`): `create_ops.smoke`
+    as a node, its failure judged by `create_ops.smoke_failure` -- a halt stops the build,
+    anything else goes back to the builder (recorded in ``repaired``)."""
+    from refactory_dsh import authoring_evidence as evidence, empty_input as _ei, lowering, nn
     from refactory_dsh.run import run_node
     from refactory_dsh.sandbox import SandboxResult
     from test_sandbox import NAME, _stage
@@ -95,28 +97,39 @@ def _gate_smoke(tmp_path, monkeypatch, data_dir: Path, project: Path):
     monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps(
         {"smoke_items": 1, "sample_knobs": json.dumps([f"input_path={data_dir}"])}))
     repaired: list[list[str]] = []
-    monkeypatch.setattr(create_ops, "repair",
-                        lambda ctx, reasons, **k: repaired.append(reasons) or "repaired")
     monkeypatch.chdir(workdir)
-    run = lambda: run_node("refactory_dsh.create_ops:gate_smoke", workdir=workdir, node_id="smoke")
+
+    def run():
+        try:
+            run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+        except BuildLoopStop:
+            raise
+        except Exception as exc:  # noqa: BLE001 - judged as the package check judges it
+            ctx = nn.RunContext(workdir, facts=json.loads((workdir / "facts.json").read_text()),
+                                enforce_writes=False)
+            action, detail = create_ops.smoke_failure(ctx, exc)
+            if action == "halt":
+                raise BuildLoopStop(detail) from exc
+            repaired.append([detail])
+
     return run, calls, repaired
 
 
 @pytest.mark.parametrize("dirname", ["data", "credentials"])
-def test_gate_smoke_runs_with_a_dangling_link_in_the_input(tmp_path, monkeypatch, dirname):
+def test_the_smoke_runs_with_a_dangling_link_in_the_input(tmp_path, monkeypatch, dirname):
     project = tmp_path / "proj"
     data_dir = project / dirname
     data_dir.mkdir(parents=True)
     (data_dir / "file.txt").write_text("original")
     os.symlink(project / "nowhere", data_dir / "stale-link")
-    run, calls, repaired = _gate_smoke(tmp_path, monkeypatch, data_dir, project)
+    run, calls, repaired = _smoke(tmp_path, monkeypatch, data_dir, project)
     run()
     assert calls, "the smoke must run on the copies"
     assert not any("stale-link" in r for reasons in repaired for r in reasons)
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads any file")
-def test_gate_smoke_unreadable_input_stops_plainly_never_word_scanned(tmp_path, monkeypatch):
+def test_an_unreadable_input_stops_the_smoke_plainly_never_word_scanned(tmp_path, monkeypatch):
     """A copy failure is the person's input, not the mode's code: stop with a plain
     message, never repair, and never classify the path words ('credentials')."""
     project = tmp_path / "proj"
@@ -126,7 +139,7 @@ def test_gate_smoke_unreadable_input_stops_plainly_never_word_scanned(tmp_path, 
     secret.write_text("{}")
     secret.chmod(0)
     try:
-        run, calls, repaired = _gate_smoke(tmp_path, monkeypatch, data_dir, project)
+        run, calls, repaired = _smoke(tmp_path, monkeypatch, data_dir, project)
         with pytest.raises(BuildLoopStop) as exc:
             run()
     finally:

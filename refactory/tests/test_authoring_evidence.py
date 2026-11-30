@@ -9,7 +9,6 @@ from refactory_dsh.agent_delivery import begin, finish
 from refactory_dsh.create import CreateMode
 from refactory_dsh.edit import EditMode
 from refactory_dsh.fast import CreateFastMode, EditFastMode
-from refactory_dsh.nn import Verdict
 from refactory_dsh.steering import Ledger
 from tests_support import FakeModel, create_script, good_files, render
 from test_fast_modes import PLAN, QA_PASS
@@ -238,30 +237,30 @@ def deliver_audit(ctx, *, omitted=(), exclusion=None):
     finish(ctx.workdir, "overwatch")
 
 
+def _signoff_problems(ctx):
+    """What stands between an overwatch sign-off and delivery: stale evidence or a stale
+    sign-off, and intent-audit problems."""
+    return evidence.current_problems(ctx, ("overwatch",)) + evidence.audit_problems(ctx)
+
+
 def test_missing_requirement_and_reviewer_waiver_cannot_pass(tmp_path):
     ctx = audit_context(tmp_path)
     deliver_audit(ctx, omitted={"criterion-2"})
-    # Audit-only problems with VERDICT: PASS return the "audit" label, not "reloop".
-    result = create_ops.gate_overwatch(ctx)
-    assert str(result) == "audit"
-    assert "criterion-2: no requirement evidence" in ctx.facts["validation"]
+    assert "criterion-2: no requirement evidence" in "; ".join(evidence.audit_problems(ctx))
     deliver_audit(ctx, exclusion="reviewer says out of scope")
-    result = create_ops.gate_overwatch(ctx)
-    assert str(result) == "audit"
-    assert "reviewers cannot waive" in ctx.facts["validation"]
+    assert "reviewers cannot waive" in "; ".join(evidence.audit_problems(ctx))
 
 
 def test_explicit_user_change_requires_fresh_validation_and_audit(tmp_path):
     ctx = audit_context(tmp_path)
     deliver_audit(ctx)
-    assert create_ops.gate_overwatch(ctx) == "proceed"
+    assert not _signoff_problems(ctx)
     Ledger(tmp_path).note("correction", "I explicitly exclude the explanation; only deliver 42")
-    assert create_ops.gate_overwatch(ctx) == "reloop"
-    assert "user intent changed" in ctx.facts["validation"]
+    assert "user intent changed" in "; ".join(_signoff_problems(ctx))
     evidence.record(ctx, {"status": "pass", "stdout": "42"})
     change = next(item["id"] for item in ctx.read_json(evidence.EVIDENCE)["requirements"] if item.get("kind") == "correction")
     deliver_audit(ctx, exclusion=change)
-    assert create_ops.gate_overwatch(ctx) == "proceed"
+    assert not _signoff_problems(ctx)
 
 
 def test_repair_invalidates_audit_even_after_new_successful_validation(tmp_path):
@@ -270,8 +269,7 @@ def test_repair_invalidates_audit_even_after_new_successful_validation(tmp_path)
     (tmp_path / "artifact/answer.txt").write_text("43")
     assert evidence.current_problems(ctx, ("overwatch",))
     evidence.record(ctx, {"status": "pass", "stdout": "43"})
-    assert create_ops.gate_overwatch(ctx) == "reloop"
-    assert "no current delivery/sign-off" in ctx.facts["validation"]
+    assert "no current delivery/sign-off" in "; ".join(_signoff_problems(ctx))
 
 
 def test_audit_rejects_directory_reference_with_actionable_path(tmp_path):
@@ -331,15 +329,6 @@ def test_waiver_requires_user_quote_and_runtime_output_cannot_be_replaced(tmp_pa
     assert not evidence.current_problems(ctx)
     output.write_text("different\n")
     assert "canonical runtime output files changed" in ";".join(evidence.current_problems(ctx))
-
-
-def test_unavailable_audit_cannot_pass_or_request_code_repair(tmp_path):
-    ctx = audit_context(tmp_path)
-    deliver_audit(ctx)
-    ctx.write_text("reviews/overwatch.md", "UNAVAILABLE: renderer missing; install the requested renderer\nVERDICT: PASS")
-    with pytest.raises(ValueError, match="validation unavailable.*renderer"):
-        create_ops.gate_overwatch(ctx)
-    assert not ctx.facts.get("attempts_used")
 
 
 def test_code_findings_about_timeout_and_local_modules_remain_repairable():
@@ -577,64 +566,6 @@ def test_requirements_excludes_ceo_note_naming_gate_verdict(tmp_path):
     assert not ceo_texts, "CEO note naming a gate verdict must not be a requirement"
 
 
-# ── ask 1: gate_overwatch says what actually failed ───────────────────────
-
-
-def test_gate_overwatch_labels_evidence_problems(tmp_path):
-    """When current_problems exist (stale evidence), the reason names them."""
-    ctx = audit_context(tmp_path)
-    deliver_audit(ctx)
-    # Modify the artifact so evidence is stale.
-    (tmp_path / "artifact" / "answer.txt").write_text("changed")
-    result = create_ops.gate_overwatch(ctx)
-    assert result == "reloop"
-    assert "evidence problems" in ctx.facts["validation"]
-
-
-def test_gate_overwatch_audit_only_returns_audit_label(tmp_path):
-    """When VERDICT: PASS, no evidence problems, no blocking findings, but audit
-    problems exist, the gate returns Verdict('audit', ...) not 'reloop'."""
-    ctx = audit_context(tmp_path)
-    deliver_audit(ctx, omitted={"criterion-2"})
-    result = create_ops.gate_overwatch(ctx)
-    assert isinstance(result, Verdict)
-    assert str(result) == "audit"
-    assert "intent audit problems" in result.reason
-    assert not ctx.facts.get("attempts_used"), "audit-only path must not spend an attempt"
-
-
-def test_gate_overwatch_labels_blocking_findings(tmp_path):
-    """Blocking findings in overwatch.md are labeled 'blocking review findings'."""
-    ctx = audit_context(tmp_path)
-    deliver_audit(ctx)
-    ctx.write_text("reviews/overwatch.md",
-                   "BLOCKING: test failure\nVERDICT: FAIL")
-    result = create_ops.gate_overwatch(ctx)
-    assert result == "reloop"
-    assert "blocking review findings" in ctx.facts["validation"]
-
-
-def test_gate_overwatch_labels_missing_verdict(tmp_path):
-    """A missing verdict is labeled 'overwatch verdict is missing'."""
-    ctx = audit_context(tmp_path)
-    deliver_audit(ctx)
-    ctx.write_text("reviews/overwatch.md", "The review looks good but no verdict line")
-    result = create_ops.gate_overwatch(ctx)
-    assert result == "reloop"
-    assert "overwatch verdict is missing" in ctx.facts["validation"]
-
-
-def test_gate_overwatch_code_reloop_spends_attempt(tmp_path):
-    """A reloop caused by blocking findings calls repair() and increments attempts_used."""
-    ctx = audit_context(tmp_path)
-    deliver_audit(ctx)
-    ctx.write_text("reviews/overwatch.md",
-                   "BLOCKING: test failure\nVERDICT: FAIL")
-    result = create_ops.gate_overwatch(ctx)
-    assert result == "reloop"
-    assert ctx.facts.get("attempts_used", 0) >= 1
-
-
 # ── design-document contract: clause-level audit ─────────────────────────
 
 
@@ -760,7 +691,7 @@ def test_failure_message_count_matches_attempts_used(tmp_path):
 def test_evidence_map_problems_reach_the_design_overwatch_as_evidence(tmp_path, monkeypatch):
     """Design mode has no free audit round: a map that leaves a requirement uncovered is
     listed in the correction audit the overwatch reads, the overwatch runs once, nothing
-    is spent, and its pass decides. (create keeps the round: create_ops.gate_overwatch.)"""
+    is spent, and its pass decides."""
     from refactory_dsh.design import DesignMode
     from test_edit_design import _design_answers
 
@@ -803,7 +734,7 @@ def test_evidence_map_problems_reach_the_design_overwatch_as_evidence(tmp_path, 
 
 def test_process_note_does_not_become_requirement(tmp_path):
     """A constraint with scope='process' is excluded from requirements()
-    and does not block gate_overwatch."""
+    and does not block the sign-off."""
     ctx = audit_context(tmp_path)
     Ledger(tmp_path).note("constraint", "add a row to the audit table", scope="process")
     evidence.record(ctx, {"status": "pass", "command": "test", "stdout": "42"})
@@ -815,8 +746,7 @@ def test_process_note_does_not_become_requirement(tmp_path):
     )
 
     deliver_audit(ctx)
-    result = create_ops.gate_overwatch(ctx)
-    assert str(result) == "proceed", f"process note blocked the gate: {result}"
+    assert not _signoff_problems(ctx), "process note blocked the sign-off"
 
 
 def test_process_note_handling_is_recorded_in_evidence(tmp_path):

@@ -289,34 +289,6 @@ def gate_emit(ctx: Any) -> str:
     return Verdict("reloop", detail)
 
 
-def validate_package(ctx: Any) -> str:
-    refused = str(ctx.facts.get("emission_refused") or "")
-    if refused:
-        detail = f"materialise could not apply emit.txt, so nothing was checked: {refused}"
-        ctx.write_text("validation.txt", detail + "\n")
-        ctx.set_fact("repair_feedback", detail)
-        return Verdict("reloop", detail)
-    brief = ctx.read_json("brief.json", {})
-    # When the package is staged (prepare_create / prepare_package), the project for
-    # validation is the staging base, not the shared checkout.
-    staging_root = ctx.facts.get("package_root")
-    staging_project = Path(staging_root).parent.parent.parent if staging_root else None
-    _is_new = not bool(str(ctx.facts.get("revision_of") or "").strip())
-    try:
-        problems = create_ops.check_package(
-            str(ctx.facts["name"]), requires_data_node=bool(brief.get("data_node")),
-            requires_task_refs=tuple(brief.get("task_refs", ())),
-            requires_input=create_ops.declared_inputs(ctx.knob("requires_input", "")),
-            project_override=staging_project,
-            is_new=_is_new,
-        )
-    except Exception as exc:
-        problems = [f"{type(exc).__name__}: {exc}"]
-    ctx.write_text("validation.txt", "\n".join(problems) + "\n" if problems else "ok\n")
-    ctx.set_fact("validation", "\n".join(problems) if problems else "(structural admission passed)")
-    return _repair(ctx, problems) if problems else "proceed"
-
-
 def focused_check(ctx: Any) -> dict[str, Any]:
     # Initialise pre-pass state so names are always defined (correction item 7).
     from refactory_dsh.failfast import PrepassResult, targeted_prepass, detect_stuck, record_check_history
@@ -1031,13 +1003,6 @@ def _write_finding_sources_fast(ctx: Any, qa: Any, verifier_findings: list[str],
     ctx.write_text("reviews/finding-sources.json",
                    json.dumps(create_ops.classify_finding_sources(entries, round_num, proceeding),
                               indent=2) + "\n")
-
-
-def smoke(ctx: Any) -> dict[str, Any]:
-    budget = getattr(ctx, "budget", None)
-    if budget is not None:
-        budget.checkpoint_node("final_validation")
-    return create_ops.smoke(ctx)
 
 
 def report_package(ctx: Any) -> dict[str, Any]:

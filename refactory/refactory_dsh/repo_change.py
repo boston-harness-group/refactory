@@ -788,8 +788,7 @@ def refuse_truncated(path: Path, text: str) -> None:
 def _count_refusal(ctx: Any, refused: Exception) -> dict[str, Any]:
     """Increment the consecutive-refusal counter and raise ``BuildLoopStop`` at the bound.
 
-    Called from both ``repo_change.materialise`` and ``create_ops.materialise``
-    (the shared helper the brief asks for).  A refusal still spends no attempt
+    Called from ``repo_change.materialise``.  A refusal still spends no attempt
     (#330 E5); the bound is separate.
     """
     count = int(ctx.facts.get("consecutive_refusals", 0)) + 1
