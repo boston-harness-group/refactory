@@ -791,6 +791,8 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
         "requires_input": [str(name) for name in brief.get("requires_input") or ()],
         "is_new": not str(facts.get("revision_of") or "").strip(),
         "keep": edit_keeps(SimpleNamespace(workdir=Path(workdir), facts=facts)),
+        # The design's success check as the person's corrections left it (C57).
+        "requires_success": create_ops.adopt_success_check(workdir),
     }
     (root / CONTEXT).write_text(json.dumps(context))
     from refactory_dsh.targeted_tests import BIN
@@ -855,7 +857,8 @@ def main(argv: list[str] | None = None) -> int:
         requires_task_refs=tuple(context.get("requires_task_refs") or ()),
         requires_input=tuple(context.get("requires_input") or ()),
         is_new=bool(context.get("is_new", True)),
-        requires_adversarial=bool(context.get("is_new", True)))
+        requires_adversarial=bool(context.get("is_new", True)),
+        requires_success=context.get("requires_success") or None)
     if problems:
         print(f"{COMMAND}: {len(problems)} problem(s) in {name}; the build's check would send "
               "it back for these:")

@@ -838,7 +838,6 @@ def review_design(ctx: Any) -> str:
     ctx.set_fact("strategy_review_status", strategy_review_status(problems))
     ctx.set_fact("strategy_review_advisory", "\n".join(advisories))
     _adopt_strategy_inputs(ctx, raw)
-    _adopt_strategy_output(ctx, raw)
     return "proceed"
 
 
@@ -945,31 +944,36 @@ def strategy_review_status(problems: list[str]) -> str:
     return "\n".join([head, *(f"- {problem}" for problem in problems)])
 
 
-def _adopt_strategy_output(ctx: Any, raw_strategy: str) -> None:
-    """Record the plan's ``output`` -- what the package produces, and when it has
-    succeeded -- in ``brief.json`` as ``output_kind`` and ``success_condition`` (C57).
+def adopt_success_check(workdir: Path | str) -> dict[str, Any] | None:
+    """Record the run's success check (`success_check.read`) in ``brief.json`` as
+    ``output_kind`` and ``success_condition``, and return it (C57).
 
-    The builder passes them to `verification.wire_verification`, so the run's verifier
-    judges the output against the package's own condition. A plan that declares none, or
-    an unknown kind, leaves them out, and the built package falls back to a verifier that
-    judges against the brief, with a warning at each run.
+    Called where the builder is about to work -- each dispatch's package-check context
+    (`package_check.install`) and each structural check (`package_requirements`) --
+    so it always holds the approved design's ``## Success check`` as the person's
+    corrections left it, never the plan's copy from before them. Nothing declared, the
+    fields are dropped, and the built package keeps a verifier that judges against the
+    brief, with a warning at each run.
     """
-    from refactory_dsh.verification import OUTPUT_KINDS
+    from refactory_dsh import success_check
 
-    brief = ctx.read_json("brief.json", {}) or {}
+    path = Path(workdir) / "brief.json"
     try:
-        payload = json.loads(raw_strategy[raw_strategy.index("{"): raw_strategy.rindex("}") + 1])
-    except (ValueError, json.JSONDecodeError):
-        payload = {}
-    output = payload.get("output") if isinstance(payload, dict) else None
-    kind = str(output.get("kind") or "").strip() if isinstance(output, dict) else ""
-    condition = str(output.get("success") or "").strip() if isinstance(output, dict) else ""
-    if kind in OUTPUT_KINDS:
-        brief.update({"output_kind": kind, "success_condition": condition or OUTPUT_KINDS[kind]})
+        brief = json.loads(path.read_text())
+    except (OSError, ValueError):
+        brief = {}
+    if not isinstance(brief, dict):
+        brief = {}
+    found = success_check.read(workdir)
+    declared = found if found and found.get("kind") else None
+    if declared:
+        brief.update({"output_kind": declared["kind"], "success_condition": declared["condition"]})
     else:
         brief.pop("output_kind", None)
         brief.pop("success_condition", None)
-    ctx.write_json("brief.json", brief)
+    if path.exists() or declared:
+        path.write_text(json.dumps(brief, indent=2, default=str))
+    return {"kind": declared["kind"], "condition": declared["condition"]} if declared else None
 
 
 def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
@@ -1315,6 +1319,8 @@ def package_requirements(ctx: Any) -> dict[str, Any]:
         "requires_data_node": requires_data,
         "requires_task_refs": tuple(task_refs),
         "is_new": not bool(str(ctx.facts.get("revision_of") or "").strip()),
+        # The design's success check as corrected, which the package's verifier must declare.
+        "requires_success": adopt_success_check(ctx.workdir),
     }
 
 
@@ -1701,6 +1707,7 @@ def check_package(
     project_override: Path | None = None,
     is_new: bool = True,
     requires_adversarial: bool = False,
+    requires_success: dict[str, Any] | None = None,
 ) -> list[str]:
     """Everything wrong with a staged package, as a list of reasons.
 
@@ -1721,6 +1728,8 @@ def check_package(
     The README's run commands are held to the CLI (`readme_command_problems`; a new
     package must show one), and the package's adversarial cases (`adversarial.FILE`) to
     their declaration, which ``requires_adversarial`` makes required (C33).
+    ``requires_success`` (``kind``, ``condition``: the design's success check, C57) holds
+    each mode that wires the generic verifier to declaring it (`verification.wire_verification`).
     """
     from refactory_dsh import sandbox
 
@@ -1769,6 +1778,7 @@ def check_package(
         requires_task_refs=requires_task_refs,
         requires_input=requires_input,
         is_new=is_new,
+        requires_success=requires_success,
     )
     problems.extend(checked.payload.get("problems") or [])
     from refactory_dsh import adversarial

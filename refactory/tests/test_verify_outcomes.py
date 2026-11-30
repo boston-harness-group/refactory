@@ -104,38 +104,92 @@ def test_the_verifier_reads_the_whole_brief_and_its_condition(repo, tmp_path):
     assert verification.VERIFICATION_INPUTS in verifier_prompt
 
 
-def test_the_plan_declares_the_output_and_create_keeps_it(tmp_path):
-    from refactory_dsh import create_ops
-
-    ctx = nn.RunContext(tmp_path)
-    ctx.enforce_writes = False
-    ctx.write_json("brief.json", {"brief": "write a test that reproduces the bug"})
-    plan = {"output": {"kind": "writes_test", "success": "it fails on today's code for the bug"}}
-    create_ops._adopt_strategy_output(ctx, json.dumps(plan))
-    brief = ctx.read_json("brief.json")
-    assert (brief["output_kind"], brief["success_condition"]) == ("writes_test", "it fails on today's code for the bug")
-    create_ops._adopt_strategy_output(ctx, json.dumps({"output": {"kind": "fixes_things"}}))
-    assert "output_kind" not in ctx.read_json("brief.json")
-    assert '"output": {"kind": "changes_code|writes_test|writes_check|writes_report"' in create_ops.STRATEGY_SCHEMA
-
-
-def test_the_strategy_review_keeps_the_plans_output(tmp_path):
-    """The review gate that lets the plan go on (`create_ops.review_design`) records it."""
-    from refactory_dsh import create_ops
-
-    # No sends-back: the review lets the plan go on whatever it finds, as it does once
-    # they are spent.
-    ctx = nn.RunContext(tmp_path, knobs={"design_attempts": 0})
-    ctx.enforce_writes = False
-    ctx.write_json("brief.json", {"name": "repro", "brief": "write a test that reproduces the bug"})
-    ctx.write_text("strategy.json", json.dumps({
+def _plan(tmp_path: Path, condition: str) -> None:
+    (tmp_path / "strategy.json").write_text(json.dumps({
         "considered": [{"approach": "a", "why_not": ""}, {"approach": "b", "why_not": ""}],
         "chosen": "a", "why": "simpler", "will_not": [], "closest_existing": "none",
         "knobs": [], "nodes": [{"id": "write", "kind": "op", "call": "ops:write", "writes": ["t.py"]}],
         "edges": [], "start": "write", "score": "none", "inputs": [], "findings": {},
-        "output": {"kind": "writes_test", "success": "it fails on today's code for the bug"}}))
+        "output": {"kind": "writes_test", "success": condition}}))
+
+
+def test_the_success_check_is_the_designs_section_after_corrections_else_the_plans(tmp_path):
+    from refactory_dsh import success_check
+
+    assert success_check.read(tmp_path) is None
+    _plan(tmp_path, "it fails on today's code")
+    assert success_check.read(tmp_path) == {"kind": "writes_test", "condition": "it fails on today's code",
+                                            "source": "strategy.json"}
+    (tmp_path / "design.md").write_text("# Repro\n\n## Summary\nx\n\n## Success check\nKind: writes_test\n"
+                                        "The test fails on today's code with the off-by-one.\n\n## Changes\ny\n")
+    assert success_check.read(tmp_path) == {"kind": "writes_test", "source": "design.md",
+                                            "condition": "The test fails on today's code with the off-by-one."}
+
+
+def test_the_review_gate_no_longer_copies_the_plans_output(tmp_path):
+    """The copy into brief.json waits for the corrections: the plan's is not the approved one."""
+    from refactory_dsh import create_ops
+
+    ctx = nn.RunContext(tmp_path, knobs={"design_attempts": 0})
+    ctx.enforce_writes = False
+    ctx.write_json("brief.json", {"name": "repro", "brief": "write a test that reproduces the bug"})
+    _plan(tmp_path, "it fails on today's code")
     assert create_ops.review_design(ctx) == "proceed"
-    assert ctx.read_json("brief.json")["output_kind"] == "writes_test"
+    assert "output_kind" not in ctx.read_json("brief.json")
+    assert '"output": {"kind": "changes_code|writes_test|writes_check|writes_report"' in create_ops.STRATEGY_SCHEMA
+
+
+def _staged_fix_pack(tmp_path: Path, name: str, condition: str) -> None:
+    """fix_pack, copied as the workspace package ``name``, declaring ``condition``."""
+    from refactory_dsh import registry as packages
+
+    source = REPO_ROOT / "refactory" / "refactory_packages" / "fix_pack"
+    root = packages.workspace_root(tmp_path) / name
+    root.mkdir(parents=True)
+    for file in ("__init__.py", "mode.py", "ops.py"):
+        text = (source / file).read_text().replace("fix_pack", name)
+        if file == "mode.py":
+            text = text.replace('output_kind="changes_code"', 'output_kind="writes_test"')
+            text = text.replace('success_condition="the check command passes on the changed code, and the change "\n'
+                                '                                            "does what the brief asks"',
+                                f"success_condition={condition!r}")
+        (root / file).write_text(text)
+    packages.install_workspace(tmp_path)
+
+
+def test_a_gate_correction_to_the_success_condition_reaches_the_verifier(tmp_path, monkeypatch):
+    """The plan said one condition; the person corrected it at the gate, which rewrote the
+    design's section. brief.json then holds the corrected one, and a package whose
+    verifier still declares the plan's is sent back; one declaring the corrected passes."""
+    from refactory_dsh import create_ops
+
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "brief.json").write_text(json.dumps({"name": "repro", "brief": "a test for the bug"}))
+    _plan(run, "the test fails on today's code")
+    corrected = "the test fails on today's code, at the off-by-one in answer()"
+    (run / "design.md").write_text(f"# Repro\n\n## Success check\nKind: writes_test\n{corrected}\n")
+    declared = create_ops.adopt_success_check(run)
+    assert declared == {"kind": "writes_test", "condition": corrected}
+    assert json.loads((run / "brief.json").read_text())["success_condition"] == corrected
+    # Both checks the builder meets read it: the structural check's requirements, and the
+    # package-check command written for each dispatch.
+    from refactory_dsh import package_check
+
+    ctx = nn.RunContext(run, facts={"name": "repro"})
+    assert create_ops.package_requirements(ctx)["requires_success"] == declared
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    package_check.install(run, tools, {"path": str(tmp_path / "clone")}, {"name": "repro"})
+    assert json.loads((tools / package_check.CONTEXT).read_text())["requires_success"] == declared
+
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    _staged_fix_pack(tmp_path, "stale_repro", "the test fails on today's code")
+    _staged_fix_pack(tmp_path, "kept_repro", corrected)
+    stale = create_ops.check_package("stale_repro", is_new=False, requires_success=declared)
+    assert any("its verifier does not declare the design success check" in p and corrected in p for p in stale), stale
+    kept = create_ops.check_package("kept_repro", is_new=False, requires_success=declared)
+    assert not [p for p in kept if "success check" in p], kept
 
 
 # ── C60: done, unverified ───────────────────────────────────────────────────

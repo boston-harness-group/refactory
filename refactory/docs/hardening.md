@@ -1778,9 +1778,16 @@ and the unresolved findings; on the walker `RunResult.verified` is false and
 the run finished.
 
 **The verifier judges the package's own success condition (C57).** A package declares
-what its output is and when it has succeeded: create's plan has an `output` (`kind`, one
-of `changes_code`, `writes_test`, `writes_check`, `writes_report`, and `success`), kept in
-`brief.json` as `output_kind` and `success_condition`, and the package passes them to
+what its output is and when it has succeeded. The one source of truth is the approved
+design's `## Success check` section, which the person approves and corrects at the gate
+(`apply_corrections` rewrites `design.md`); before it exists, create's plan's `output`
+(`kind`, one of `changes_code`, `writes_test`, `writes_check`, `writes_report`, and
+`success`) stands in. `success_check.read(run)` reads it (a stand-in for C55's parser,
+same name and fallback). It is copied into `brief.json` as `output_kind` and
+`success_condition` where the builder is about to work, after the corrections -- each
+dispatch's package-check command and each structural check (`create_ops.adopt_success_check`)
+-- never at the plan's review gate, and the package check sends back a package whose
+verifier does not declare it. The package passes it to
 `wire_verification(..., output_kind=, success_condition=)`. The verifier is then told the
 kind and the condition and to judge the output by them -- a test written to reproduce a
 bug is correct when it fails on the code as it is, for that bug -- and a

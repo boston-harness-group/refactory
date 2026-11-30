@@ -1430,6 +1430,7 @@ def verify_sandboxed(
     requires_task_refs: tuple[str, ...] = (),
     requires_input: tuple[str, ...] = (),
     is_new: bool = True,
+    requires_success: dict[str, Any] | None = None,
     **kwargs: Any,
 ) -> SandboxResult:
     """Everything wrong with a package, checked without importing it here.
@@ -1474,6 +1475,7 @@ def verify_sandboxed(
         f"requires_data_node = {bool(requires_data_node)!r}\n"
         f"required_tasks = {required_tasks!r}\n"
         f"required_inputs = {tuple(requires_input)!r}\n"
+        f"required_success = {dict(requires_success or {})!r}\n"
         f"package = registry.load({name!r}, Path({str(project)!r}))\n"
         f"expected = {name!r}\n"
         # Concatenation, not a nested f-string: `{name!r}` inside one would insert
@@ -1529,6 +1531,18 @@ def verify_sandboxed(
         "        for node in mode.graph().nodes.values()\n"
         "        for read in node.reads\n"
         "    ]\n"
+        # The design's success check (C57): a mode that wires the generic verifier
+        # declares it, so the verifier judges what the person approved and corrected.
+        "    verifier = mode.graph().nodes.get('verifier')\n"
+        "    if required_success and 'gate_verification' in mode.graph().nodes and verifier is not None:\n"
+        "        said = ' '.join(str(verifier.prompt_template or '').split())\n"
+        "        wanted_condition = ' '.join(str(required_success.get('condition') or '').split())\n"
+        "        if ('Output kind: ' + str(required_success.get('kind')) not in said\n"
+        "                or (wanted_condition and wanted_condition not in said)):\n"
+        "            problems.append(identifier + ': its verifier does not declare the design success check; '\n"
+        "                            'call wire_verification(..., output_kind=' + repr(required_success.get('kind'))\n"
+        "                            + ', success_condition=' + repr(required_success.get('condition')) + '), '\n"
+        "                            'as brief.json output_kind and success_condition say')\n"
         "    for wanted in required_inputs:\n"
         "        slug = str(wanted).strip().lower()\n"
         "        if slug and not any(slug in entry or entry in slug for entry in surface):\n"
