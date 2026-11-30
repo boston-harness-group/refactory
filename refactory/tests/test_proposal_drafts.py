@@ -389,6 +389,39 @@ class TestExtractDrafts:
         assert ds.chosen == (0,)
         assert ds.mode == "self"
 
+    def test_chosen_are_draft_indices_not_proposal_indices(self):
+        """With n=3 proposals and K=2 drafts, chosen must index into drafts
+        (max index 1), never into proposals (which would reach index 2)."""
+        proposals = [
+            Proposal(edit={"op": "set_knob", "name": "a", "value": 1}, rationale="a"),
+            Proposal(edit={"op": "set_knob", "name": "b", "value": 2}, rationale="b"),
+            Proposal(edit={"op": "set_knob", "name": "c", "value": 3}, rationale="c"),
+        ]
+        payload = {
+            "drafts": [
+                {"draft": {"edit": {"op": "set_knob", "name": "a", "value": 1}},
+                 "critique": "good", "rank": 1},
+                {"draft": {"edit": {"op": "set_knob", "name": "b", "value": 2}},
+                 "critique": "ok", "rank": 2},
+            ],
+            "ranking_reasoning": "a is best",
+        }
+        ds = _extract_drafts(payload, 2, proposals)
+        assert all(i < len(ds.drafts) for i in ds.chosen)
+        assert 2 not in ds.chosen
+        assert ds.chosen == (0, 1)
+
+    def test_chosen_empty_when_no_edit_match(self):
+        used = [Proposal(edit={"op": "set_knob", "name": "unrelated", "value": 999})]
+        payload = {
+            "drafts": [
+                {"draft": {"edit": {"op": "set_knob", "name": "a", "value": 1}},
+                 "critique": "ok", "rank": 1},
+            ],
+        }
+        ds = _extract_drafts(payload, 2, used)
+        assert ds.chosen == ()
+
     def test_k3_disagreement_warning(self):
         used = [Proposal(edit={"op": "set_knob", "name": "used", "value": 99})]
         payload = {
@@ -728,6 +761,17 @@ class TestConfigIntegration:
         with pytest.raises(ProfileError, match="proposal_drafts"):
             normalize({"proposal_drafts": "three"})
 
+    def test_loop_config_validates_proposal_drafts(self):
+        from refactory_dsh.loop.config import LoopConfig
+        with pytest.raises(ValueError, match="proposal_drafts"):
+            LoopConfig(proposal_drafts=0)
+        with pytest.raises(ValueError, match="proposal_drafts"):
+            LoopConfig(proposal_drafts=10)
+        with pytest.raises(ValueError, match="proposal_drafts"):
+            LoopConfig(proposal_drafts=-1)
+        LoopConfig(proposal_drafts=1)
+        LoopConfig(proposal_drafts=5)
+
 
 # ---------------------------------------------------------------------------
 # Resume: proposal_drafts does not change evaluation context
@@ -760,34 +804,14 @@ class TestResume:
             again.run()
         assert again.report()["epochs"] >= 2
 
-    def test_run_from_before_field_existed_resumes(self, tmp_path, monkeypatch):
-        """A run started before proposal_drafts existed (the field is absent
-        from its snapshot) still resumes."""
-        from refactory_dsh.outerloop import ValidationGate
-        from test_val_gate import LevelProbe, _loop
-        from test_gate_aware_context import Recording, _passes_by_level, _val
-        from test_skillopt import _patch_mode
-
-        monkeypatch.setattr(ValidationGate, "val_score", staticmethod(_val))
-        monkeypatch.setattr("refactory_dsh.loop.Loop._seed_population", lambda self, seed: None)
-        _passes_by_level(monkeypatch)
-
-        with _patch_mode(LevelProbe):
-            loop = _loop(tmp_path, epochs=2, val_gate=False, max_evaluations=50)
-            loop.optimizer = Recording([[(5, 3)], []])
-            loop.run()
-
-        # Remove proposal_drafts from the snapshot to simulate an old run
-        run_root = loop.root
-        snapshot_path = run_root / "evaluation_context.json"
-        if snapshot_path.exists():
-            snapshot = json.loads(snapshot_path.read_text())
-            snapshot.get("settings", {}).pop("proposal_drafts", None)
-            snapshot_path.write_text(json.dumps(snapshot))
-
-        with _patch_mode(LevelProbe):
-            again = _loop(tmp_path, epochs=3, val_gate=False, max_evaluations=50,
-                          proposal_drafts=2, resume=True)
-            again.optimizer = Recording([[(3, 2)], []])
-            again.run()
-        assert again.report()["epochs"] >= 2
+    def test_digest_unchanged_by_proposal_drafts(self):
+        """The settings digest must be identical regardless of proposal_drafts,
+        because proposal_drafts is excluded from evaluation_fields."""
+        from refactory_dsh import profiles
+        base = profiles.resolve(Path("."), MODE_ID)
+        with_k1 = profiles.resolve(Path("."), MODE_ID, overrides={"proposal_drafts": 1})
+        with_k3 = profiles.resolve(Path("."), MODE_ID, overrides={"proposal_drafts": 3})
+        d_base = base["evaluation_context"]["settings"]
+        d_k1 = with_k1["evaluation_context"]["settings"]
+        d_k3 = with_k3["evaluation_context"]["settings"]
+        assert d_base == d_k1 == d_k3

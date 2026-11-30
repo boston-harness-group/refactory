@@ -549,6 +549,10 @@ class LoopConfig:
     #: single-proposal behaviour. At most 5.
     proposal_drafts: int = 1
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.proposal_drafts, int) or not 1 <= self.proposal_drafts <= 5:
+            raise ValueError("proposal_drafts must be an integer from 1 to 5")
+
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["runs_root"] = str(self.runs_root)

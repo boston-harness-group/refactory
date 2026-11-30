@@ -303,8 +303,9 @@ class DraftSet:
       any source (K calls, an agent, a swarm).  Plug a ranker into
       ``Optimizer.select_from_drafts`` with ``mode="judge"``.
 
-    ``chosen`` lists the 0-based indices of drafts whose proposals the caller
-    should use.  ``ranking_reasoning`` is why the top-ranked draft is best.
+    ``chosen`` lists the 0-based indices into ``drafts`` whose edits match
+    the proposals the caller actually used.  Empty when none match.
+    ``ranking_reasoning`` is why the top-ranked draft is best.
     ``warning`` is non-empty when the drafts section was malformed or missing.
     """
 

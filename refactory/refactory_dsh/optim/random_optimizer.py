@@ -1274,9 +1274,12 @@ def _extract_drafts(payload: dict[str, Any], k: int,
         return DraftSet(ranking_reasoning=ranking_reasoning, requested=k, mode="self",
                         warning="drafts section present but empty or unreadable")
 
-    # Record which proposals were actually used (always from the reply's proposals field).
+    # Record which *draft* indices match the used proposals (by edit equality).
     used = used_proposals or []
-    chosen_indices = tuple(range(len(used))) if used else (0,)
+    chosen_indices = tuple(
+        i for i, d in enumerate(drafts)
+        if any(d.proposal.edit == p.edit for p in used)
+    )
 
     # Check for disagreement: the rank-1 draft's edit vs the used proposal's edit.
     warning = ""
