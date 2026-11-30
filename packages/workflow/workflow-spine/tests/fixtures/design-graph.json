@@ -137,6 +137,12 @@
       "max_iterations": 8,
       "_type": "GateNode"
     },
+    "gate_probes": {
+      "id": "gate_probes",
+      "evaluator_type": "fn",
+      "max_iterations": 12,
+      "_type": "GateNode"
+    },
     "gate_research": {
       "id": "gate_research",
       "evaluator_type": "fn",
@@ -228,6 +234,12 @@
     "record_graph_context": {
       "id": "record_graph_context",
       "_type": "FnNode"
+    },
+    "repair_probes": {
+      "id": "repair_probes",
+      "role": "code_reviewer",
+      "max_iterations": 1,
+      "_type": "AgentNode"
     },
     "report": {
       "id": "report",
@@ -423,6 +435,16 @@
       "condition": "proceed"
     },
     {
+      "source": "gate_probes",
+      "target": "repair_probes",
+      "condition": "repair"
+    },
+    {
+      "source": "gate_probes",
+      "target": "synthesize_qa",
+      "condition": "proceed"
+    },
+    {
       "source": "gate_research",
       "target": "classify_scale",
       "condition": "proceed"
@@ -528,13 +550,18 @@
       "condition": null
     },
     {
+      "source": "repair_probes",
+      "target": "rerun_probes",
+      "condition": null
+    },
+    {
       "source": "report",
       "target": "deliver",
       "condition": null
     },
     {
       "source": "rerun_probes",
-      "target": "synthesize_qa",
+      "target": "gate_probes",
       "condition": null
     },
     {

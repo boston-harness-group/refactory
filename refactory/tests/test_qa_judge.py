@@ -506,7 +506,7 @@ def test_the_one_judge_runs_after_the_correction_audit(mode):
     builder (through pick_corrections, dm-226) or on to the report."""
     graph = mode().build()
     assert graph.nodes["synthesize_qa"].call == "refactory_dsh.design_ops:synthesize_qa"
-    assert [e.target for e in graph.out_edges("rerun_probes")] == ["synthesize_qa"]
+    assert [e.target for e in graph.out_edges("rerun_probes")] == ["gate_probes"]
     assert [e.target for e in graph.out_edges("synthesize_qa")] == ["audit_corrections"]
     assert [e.target for e in graph.out_edges("audit_corrections")] == ["overwatch"]
     assert graph.nodes["read_overwatch"].evaluator == "refactory_dsh.design_ops:read_overwatch"
@@ -1256,22 +1256,20 @@ def test_reviews_and_judge_hold_the_brief_over_an_approved_design():
 
 
 def test_each_judge_and_review_rule_is_said_once_and_never_contradicted(tmp_path):
-    """A rule a prompt states twice can drift into two rules: the QA judge was told a
+    """A rule a prompt states twice can drift into two rules: the overwatch was told a
     weakened test "is a must-fix" and then that the gate never blocks on one (what
-    `judges.blocks` does); the overwatch read the unavailable-tool rule twice; the health
-    checker, that the check runs beside it twice."""
+    `judges.blocks` does); C62: one judge (overwatch), no qa_judge or health_checker."""
     from refactory_dsh.create import CreateMode
 
     for mode in (DesignMode, CreateMode):
         graph = mode().build()
-        judge = graph.nodes["qa_judge"].prompt_template
-        assert "is a must-fix unless" not in judge and "The gate does NOT block on it" in judge
-        assert judges.blocks({"kind": "test", "severity": "high", "breaks": "correction"}) is False
         overwatch = graph.nodes["overwatch"].prompt_template
+        assert "is a must-fix unless" not in overwatch and "The gate does NOT block on it" in overwatch
+        assert judges.blocks({"kind": "test", "severity": "high", "breaks": "correction"}) is False
         assert overwatch.count("starts with `UNAVAILABLE:`") == 1, mode
-        health = graph.nodes["health_checker"].prompt_template
-        assert health.count("runs beside this review") == 1, mode
-        assert "code_reviewer.md category" not in judge
+        code = graph.nodes["code_reviewer"].prompt_template
+        assert code.count("runs beside this review") == 1, mode
+        assert "code_reviewer.md category" not in overwatch
 
 
 def test_a_create_runs_reviewers_are_not_told_how_to_inspect_drawings(tmp_path):

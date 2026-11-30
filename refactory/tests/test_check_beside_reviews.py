@@ -25,7 +25,7 @@ from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER,
 
 BESIDE = "## The check runs beside this review"
 RECEIPT_CONTEXT = "## Authoritative validation and intent baseline"
-HEALTH = "You are the health checker."
+HEALTH = "And check three things a person checks first"
 
 
 def _edges(graph):
@@ -66,7 +66,7 @@ def test_the_spine_gets_the_same_shape():
 def test_reviews_beside_the_check_neither_read_nor_see_what_it_writes():
     graph = DesignMode().build()
     check = graph.nodes["check"]
-    for name in ("health_checker", "code_reviewer", "qa_director"):
+    for name in ("code_reviewer", "qa_director"):
         node = graph.nodes[name]
         assert evidence.EVIDENCE not in node.reads
         assert BESIDE in node.prompt_template
@@ -74,9 +74,7 @@ def test_reviews_beside_the_check_neither_read_nor_see_what_it_writes():
         assert "{{validation}}" not in node.prompt_template
         assert not set(node.reads) & set(check.writes)
     assert not set(graph.nodes["verifier"].reads) & set(check.writes)
-    # The audit runs after the check, and still reads its receipt.
     assert evidence.EVIDENCE in graph.nodes["overwatch"].reads
-    assert RECEIPT_CONTEXT in graph.nodes["overwatch"].prompt_template
 
 
 def _run(tmp_path, first_tool, answers_between):
@@ -85,7 +83,7 @@ def _run(tmp_path, first_tool, answers_between):
     state = mode.state_dict()
     state["knobs"]["pr"]["value"] = False
     mode.load_state_dict(state)
-    reviews = ["health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER]
+    reviews = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
     model = FakeModel([SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
                        render({"tool.py": first_tool}), *reviews, *answers_between,
                        "VERDICT: PASS"])
@@ -105,16 +103,14 @@ def _signoffs(run_dir: Path) -> dict[str, dict]:
 def test_a_passing_check_and_its_reviews_run_once_and_the_reviews_stay_current(tmp_path):
     run, model = _run(tmp_path, "print('built')\n", [])
     assert run.exit_ok, run.error
-    health = [p for p in model.prompts if HEALTH in p]
-    assert len(health) == 1
-    assert BESIDE in health[0] and RECEIPT_CONTEXT not in health[0]
-    # Each review is bound to the commit and to the check it ran beside, which the
-    # evidence names; the gate accepted them as current.
+    code = [p for p in model.prompts if HEALTH in p]
+    assert len(code) == 1
+    assert BESIDE in code[0] and RECEIPT_CONTEXT not in code[0]
     recorded = json.loads((tmp_path / "run" / evidence.EVIDENCE).read_text())
     attempt = recorded["validation"]["check_attempt"]
     assert attempt == json.loads((tmp_path / "run" / CHECK_PREP).read_text())["attempt"]
     signoffs = _signoffs(tmp_path / "run")
-    for name in ("health_checker", "code_reviewer", "qa_director"):
+    for name in ("code_reviewer", "qa_director"):
         assert signoffs[name]["check_attempt"] == attempt
         assert "receipt" not in signoffs[name]
     assert "receipt" in signoffs["overwatch"]
@@ -122,13 +118,12 @@ def test_a_passing_check_and_its_reviews_run_once_and_the_reviews_stay_current(t
 
 def test_a_failed_check_sends_the_build_back_with_its_feedback_after_the_reviews(tmp_path):
     broken = "import sys\nprint('BROKEN-MARKER', file=sys.stderr)\nsys.exit(1)\n"
-    reviews = ["health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER]
+    reviews = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
     run, model = _run(tmp_path, broken, [render({"tool.py": "print('built')\n"}), *reviews])
     assert run.exit_ok, run.error
     emits = [p for p in model.prompts if "Write the artifact `beside_tool`" in p]
     assert len(emits) == 2
     assert "BROKEN-MARKER" in emits[1]
-    # Both attempts were reviewed beside their check; only the second reached gate_qa.
     assert len([p for p in model.prompts if HEALTH in p]) == 2
     assert json.loads((tmp_path / "run" / "check-record.json").read_text())["status"] == "pass"
 

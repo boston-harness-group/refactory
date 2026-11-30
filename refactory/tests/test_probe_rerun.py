@@ -1192,7 +1192,7 @@ def _probe_package(tmp_path: Path, probes: dict[str, str]) -> dict:
     return probe_rerun.run_probes(out, repo, "", base=base, env=env)
 
 
-@pytest.mark.skip(reason="C50 classify_failure not ported yet")@pytest.mark.parametrize("probe", [STUBBED_PYTEST_PROBE, STUBBED_SCRIPT_PROBE],
+@pytest.mark.parametrize("probe", [STUBBED_PYTEST_PROBE, STUBBED_SCRIPT_PROBE],
                          ids=["pytest", "script"])
 def test_a_probe_that_stubs_refactory_dsh_is_broken_not_a_defect(tmp_path, probe):
     """d2_m6: seven probes replaced refactory_dsh with an empty module, crashed on the
@@ -1238,7 +1238,7 @@ def test_a_crash_in_the_products_code_is_a_defect(tmp_path, probe):
     assert len(probe_rerun.defects(results)) == 1
 
 
-@pytest.mark.skip(reason="C50 classify_failure not ported yet")@pytest.mark.parametrize("probe, kind", [
+@pytest.mark.parametrize("probe, kind", [
     ("# R1: x\nfrom ops import prepare\n\n\ndef test_it():\n    assert prepare(undefined_target) == 3\n",
      "NameError"),
     ("# R1: x\nimport pytest\nfrom ops import prepare\n\n\n@pytest.fixture\ndef target():\n"
@@ -1254,7 +1254,7 @@ def test_a_probes_own_mistake_is_broken_not_a_defect(tmp_path, probe, kind):
     assert probe_rerun.defects(results) == []
 
 
-@pytest.mark.skip(reason="C50 classify_failure not ported yet")def test_a_missing_attribute_of_the_product_stays_a_defect(tmp_path):
+def test_a_missing_attribute_of_the_product_stays_a_defect(tmp_path):
     """The probe uses what the change was to add, and the product lacks it."""
     probe = "# R1: x\nimport ops\n\n\ndef test_it():\n    assert ops.finish(3) == 3\n"
     results = _probe_package(tmp_path, {"R1-1.py": probe})
@@ -1271,7 +1271,7 @@ def _broken_round(tmp_path: Path, commit: str = "c1", **facts) -> nn.RunContext:
     return ctx
 
 
-@pytest.mark.skip(reason="C50 gate_probes/repair_probes not ported yet")def test_a_broken_probe_goes_back_to_the_verifier_once_then_is_dropped(tmp_path):
+def test_a_broken_probe_goes_back_to_the_verifier_once_then_is_dropped(tmp_path):
     ctx = _broken_round(tmp_path)
     assert probe_rerun.gate_probes(ctx) == "repair"
     ask = ctx.facts["probe_repair_ask"]
@@ -1289,13 +1289,13 @@ def _broken_round(tmp_path: Path, commit: str = "c1", **facts) -> nn.RunContext:
     assert probe_rerun.gate_probes(ctx) == "repair"
 
 
-@pytest.mark.skip(reason="C50 gate_probes not ported yet")def test_no_broken_probe_proceeds_without_asking(tmp_path):
+def test_no_broken_probe_proceeds_without_asking(tmp_path):
     ctx = nn.RunContext(tmp_path / "run", facts={"commit": "c1"})
     probe_rerun.write_results(Path(ctx.workdir), {"probes": [], "unverified": []})
     assert probe_rerun.gate_probes(ctx) == "proceed" and ctx.facts["probe_repair_ask"] == ""
 
 
-@pytest.mark.skip(reason="C50 gate_probes not ported yet")@pytest.mark.parametrize("runtime", ["walker", "spine"])
+@pytest.mark.parametrize("runtime", ["walker", "spine"])
 def test_the_probe_gate_routes_the_same_on_both_runtimes(tmp_path, runtime):
     import os
     import sys
@@ -1320,7 +1320,7 @@ def test_the_probe_gate_routes_the_same_on_both_runtimes(tmp_path, runtime):
     assert verdict == "repair"
 
 
-@pytest.mark.skip(reason="C50 REPAIR_NODE not ported yet")def test_the_rerun_takes_the_repaired_probes_only_for_this_attempt(tmp_path, monkeypatch):
+def test_the_rerun_takes_the_repaired_probes_only_for_this_attempt(tmp_path, monkeypatch):
     """After a repair on this commit, the repair's files replace the verifier's; a repair
     left from another attempt is ignored."""
     ctx = _setup(tmp_path, monkeypatch, "", {"R1-1.py": "# R1: old\nassert False\n"})
@@ -1337,7 +1337,7 @@ def test_the_probe_gate_routes_the_same_on_both_runtimes(tmp_path, runtime):
     assert "old" in (Path(ctx.workdir) / probe_rerun.PROBES / "R1-1.py").read_text()
 
 
-@pytest.mark.skip(reason="C50 python kwarg for run_probes not ported yet")def test_a_package_runs_its_probes_on_refactorys_interpreter(tmp_path, monkeypatch):
+def test_a_package_runs_its_probes_on_refactorys_interpreter(tmp_path, monkeypatch):
     import sys
 
     seen = []
@@ -1355,16 +1355,16 @@ def test_the_probe_gate_routes_the_same_on_both_runtimes(tmp_path, runtime):
     assert seen[0] is None and seen[-1] == sys.executable
 
 
-@pytest.mark.skip(reason="C50 PROBE_REPAIR_PROMPT/repair_probes not ported yet")
 def test_the_verifier_is_told_not_to_stub_refactory_modules_and_the_repair_too():
     from refactory_dsh.verification import DESIGN_VERIFIER_PROMPT
 
-    assert "Never stub refactory modules in a probe" in DESIGN_VERIFIER_PROMPT    assert "never stub or replace `refactory_dsh`" in probe_rerun.PROBE_REPAIR_PROMPT
+    assert "Never stub refactory modules in a probe" in DESIGN_VERIFIER_PROMPT
+    assert "never stub or replace `refactory_dsh`" in probe_rerun.PROBE_REPAIR_PROMPT
     graph = DesignMode().graph()
     assert graph.nodes["repair_probes"].prompt_template == probe_rerun.PROBE_REPAIR_PROMPT
 
 
-@pytest.mark.skip(reason="C50 classify_failure not ported yet")def test_a_real_failure_beside_a_probes_own_mistake_is_still_a_defect(tmp_path):
+def test_a_real_failure_beside_a_probes_own_mistake_is_still_a_defect(tmp_path):
     """One test's assertion fails on the product; another has a mistake of its own. The
     assertion decides: a defect."""
     probe = ("# R1: prepare\nfrom ops import prepare\n\n\ndef test_real():\n    assert prepare(3) == 4\n\n\n"
@@ -1374,7 +1374,7 @@ def test_the_verifier_is_told_not_to_stub_refactory_modules_and_the_repair_too()
     assert len(probe_rerun.defects(results)) == 1
 
 
-@pytest.mark.skip(reason="C50 classify_failure not ported yet — probe_error status not available")def test_only_a_probe_failing_for_the_product_on_the_run_s_copy_is_confirmed(tmp_path, monkeypatch):
+def test_only_a_probe_failing_for_the_product_on_the_run_s_copy_is_confirmed(tmp_path, monkeypatch):
     """`confirmed_on_run_copies` (C52's interface): true only for a probe this rerun found
     failing for the product's reason on the run's own copy of the attempt -- an
     assertion -- and false for a pass, a probe broken by its own error, and a probe that

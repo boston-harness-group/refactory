@@ -145,7 +145,8 @@ def _correction_sites(cwd: Path, answer: str) -> str:
 
 def _correction_overwatch(cwd: Path) -> None:
     # The overwatch writes the evidence map too (C52).
-    _intent_audit(cwd)    run = _run_dir(cwd)
+    _intent_audit(cwd)
+    run = _run_dir(cwd)
     baseline = json.loads((run / "authoring-evidence.json").read_text())
     audit = json.loads((run / "correction-audit.json").read_text())
     by_id = {item.get("id"): item for item in audit if isinstance(item, dict)}

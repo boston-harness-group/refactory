@@ -861,6 +861,7 @@ def test_on_the_spine_the_judge_runs_through_the_worker_and_its_verdict_decides(
 # ── combined sendback: check failures + early-asks findings, no attempt spent ─
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped")
 def test_combined_sendback_carries_check_failures_and_review_findings(tmp_path, monkeypatch):
     """When the check fails AND the early asks judge finds items not built, gate_check
     composes one combined send-back with both. combined_sendback_count is incremented,
@@ -1111,6 +1112,7 @@ def test_no_attempt_sendback_through_graph_to_draft(tmp_path, monkeypatch):
 # ── fix 4: send-back names failing test and review finding ────────────────────
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped — test relies on early_asks findings in sendback")
 def test_sendback_names_failing_test_and_review_finding(tmp_path, monkeypatch):
     """The combined send-back message names both a failing test (from the check)
     and a review finding extracted by ``create_ops.blocking_findings``.  Fails on
@@ -1143,9 +1145,8 @@ def test_sendback_names_failing_test_and_review_finding(tmp_path, monkeypatch):
     # Write review files with findings parseable by blocking_findings
     reviews_dir = run / "reviews"
     reviews_dir.mkdir(exist_ok=True)
-    (reviews_dir / "health-check.md").write_text(
-        "# Health check\nBLOCKING: tool.py: the tool does not print 'built'\n")
-    (reviews_dir / "code-review.md").write_text("# Code review\nNo issues.\n")
+    (reviews_dir / "code-review.md").write_text(
+        "# Code review\nBLOCKING: tool.py: the tool does not print 'built'\nNo other issues.\n")
     (reviews_dir / "qa.md").write_text("# QA\nAll adversarial checks passed.\n")
     (reviews_dir / "verification.md").write_text("# Verification\nBLOCKING: tool.py: missing import\n")
     # Write early-asks verdict
@@ -1157,7 +1158,7 @@ def test_sendback_names_failing_test_and_review_finding(tmp_path, monkeypatch):
     # The combined message must name the failing test
     assert "test_pin" in out, "check failure must appear in combined sendback"
     # The combined message must name the review findings
-    assert "the tool does not print" in out, "health-check finding must appear"
+    assert "the tool does not print" in out, "code-review finding must appear"
     assert "missing import" in out, "verification finding must appear"
     # Early asks findings also present
     assert "not built" in out and HELPER in out

@@ -100,7 +100,7 @@ BUILDER_RETRY = {"on": ["timeout"], "times": 1, "timeout_factor": 1, "keep_works
 #: and three checks a person makes when a tool is handed to them.
 HEALTH_DUTIES = (
     "Then run it the way a user would: targeted checks for requirements nothing else covers "
-    "(the check itself runs beside this review, so do not run it again). And check three "
+    "(the check runs at the same time, so do not run it again). And check three "
     "things a person checks first:\n"
     "1. The person's own files and repository are unchanged: diff them against how they "
     "were (git status and git diff in the person's checkout, and the input folders the "
@@ -453,8 +453,9 @@ OVERWATCH_PROMPT = (
     "and say what would unblock it: an unverified requirement is listed for the person, "
     "and holds the change back only when an ask is in fact not built.\n\n"
     "A test that was updated to pass after failing — one whose assertions were "
-    "removed, weakened, or made trivially true — is a must-fix unless the update "
-    "legitimately follows an ask or correction that retires the pinned behaviour. The "
+    "removed, weakened, or made trivially true — is a weakened existing test (the "
+    "rule below) unless the update legitimately follows an ask or correction that "
+    "retires the pinned behaviour. The "
     "updated-tests section of qa-synthesized.md lists which tests were modified after "
     "failing.\n\n"
     "The correction audit is evidence, not a verdict. For each correction it took the "
@@ -755,7 +756,10 @@ def wire_judged_qa(
               "to the pull request",
     ))
     # ── internal edges ──
-    graph.connect("rerun_probes", "synthesize_qa")
+    graph.connect("rerun_probes", "gate_probes")
+    graph.connect("gate_probes", "synthesize_qa", condition="proceed")
+    graph.connect("gate_probes", REPAIR_NODE, condition="repair")
+    graph.connect(REPAIR_NODE, "rerun_probes")
     graph.connect("synthesize_qa", "audit_corrections")
     graph.connect("audit_corrections", "overwatch")
     graph.connect("overwatch", "read_overwatch")
@@ -763,7 +767,8 @@ def wire_judged_qa(
     # for, so the judge alone is asked again, with no builder round (`judge_rereads`).
     graph.connect("read_overwatch", "overwatch", condition="reread")
     graph.connect("read_overwatch", "gate_judges", condition="proceed")
-    # ── boundary edges ──    graph.connect("gate_judges", back_to, condition="reloop")
+    # ── boundary edges ──
+    graph.connect("gate_judges", back_to, condition="reloop")
     graph.connect("gate_judges", report, condition="proceed")
 
 
@@ -895,7 +900,8 @@ def wire_build_loop(
                            "self_check_fixup_count", "total_self_check_fixups_used",
                            "builder_tests", "draft_delivery", "early_asks_rereads",
                            "early_asks_reread", "finish_rounds", "fix_now",
-                           "resume_session_of")    graph.add(Node(
+                           "resume_session_of")
+    graph.add(Node(
         "prepare_check", "gate", evaluator=f"{OPS}:prepare_check", role="validation",
         resource_role="final_validation",
         reads=("brief.json",),
@@ -970,7 +976,8 @@ def wire_build_loop(
                    targets=("code_reviewer", "qa_director", "verifier", "check"),
                    optional_targets=("verifier",),
                    notes="start the code review, the QA director's live runs, the "
-                         "advisory verifier and the binding check (C62)"))    graph.add(Node(
+                         "advisory verifier and the binding check (C62)"))
+    graph.add(Node(
         "code_reviewer", "agent",
         prompt_template=(
             ("## Pitfalls\n{{pitfalls}}\n\n"
