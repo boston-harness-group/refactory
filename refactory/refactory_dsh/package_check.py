@@ -14,11 +14,17 @@ checked instead, against the attempt's commit rather than a registered package:
 2. **The structural check** (`create_ops.check_package` with the view as its project):
    files, README, parse, baked items, unfeedable data nodes, and the sandboxed
    construction, score and contract checks. No model.
+   It also holds the README's run commands to the CLI and, for a new package, requires
+   its adversarial cases (`adversarial`, C33).
 3. **The smoke and the empty-input run** (`create_ops.smoke`, `create_ops.check_empty_input`
-   with ``project=`` the view), on the brief's samples, with the input guard (C18).
+   with ``project=`` the view), on the brief's samples, with the input guard (C18), which
+   also checks the smoke's copies of the input: a write into them goes back (C33).
    Their receipts (``smoke.json``, ``empty-input.json``) are the run directory's, as the
    smoke gate's are, and a failure is judged as the smoke gate judges it
    (`create_ops.smoke_failure`).
+4. **The adversarial cases** (`create_ops.check_adversarial`): each case the package
+   declares to tempt a false success runs the smoke's protected way; one the mode reports
+   as a success goes back (receipt ``adversarial.json``).
 
 The check runs beside the reviews, and a reviewer may run the mode on the person's input
 while it does. So each guarded run takes its own input baseline just before it starts
@@ -80,16 +86,17 @@ SELF_CHECK = ".self"
 #: Where a passing self-check leaves what it ran on and its receipts (`_keep_pass`), for
 #: the check of the same commit beside the reviews to reuse (`_reusable`).
 SELF_CHECK_PASS = "self-check-pass.json"
-#: The receipts a reused smoke and empty-input run stand for.
-REUSED_RECEIPTS = ("smoke.json", "empty-input.json", "revision.json")
+#: The receipts a reused smoke, empty-input run and adversarial cases stand for.
+REUSED_RECEIPTS = ("smoke.json", "empty-input.json", "revision.json", "adversarial.json")
 #: What the self-check is, in its record.
 SELF_CHECK_SAYS = ("the package check: its structure, then the mode run on the brief's "
-                   "samples and with its input empty")
+                   "samples, with its input empty and on its adversarial cases")
 #: What the self-check found, by the stage of the package check that failed (`check`).
 STAGE_SAYS = {
     "structure": "the package check found problems in its structure",
     "smoke": "the mode failed when run on the brief's samples",
     "empty-input": "the mode failed the run with its input empty",
+    "adversarial": "the mode failed one of its adversarial cases",
 }
 
 
@@ -240,8 +247,9 @@ def structural(ctx: Any, view: Path) -> list[str]:
         inputs = tuple(brief.get("requires_input")
                        or create_ops.declared_inputs(ctx.knob("requires_input", "")))
         kept = kept_problems(registry.workspace_root(view) / name, edit_keeps(ctx))
-        return kept + create_ops.check_package(name, project_override=view,
-                                               requires_input=inputs, **requirements)
+        return kept + create_ops.check_package(
+            name, project_override=view, requires_input=inputs,
+            requires_adversarial=requirements["is_new"], **requirements)
     except Exception as exc:  # noqa: BLE001 - a check that cannot run is the package's finding
         return [f"{type(exc).__name__}: {exc}"]
 
@@ -261,11 +269,12 @@ def problems_text(problems: list[str]) -> str:
 def check(ctx: Any, *, attempt: str = "") -> Any:
     """The whole package check on the attempt's commit, as a `SandboxResult`.
 
-    The structural check first; then, only when it passed, the smoke and the empty-input
-    run, each in its own input-guard window. See the module's docstring for what passes,
+    The structural check first; then, only when it passed, the smoke, the empty-input
+    run and the adversarial cases, each in its own input-guard window (or, beside the
+    reviews, a passing self-check's of the same tree: `_reusable`). See the module's docstring for what passes,
     what goes back to the builder, and what is raised.
     """
-    from refactory_dsh import create_ops
+    from refactory_dsh import adversarial, create_ops
     from refactory_dsh.budgets import BudgetExhausted
     from refactory_dsh.run import BuildLoopStop
     from refactory_dsh.sandbox import SandboxResult
@@ -291,19 +300,24 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     window = guard / "smoke"
     reused = None if attempt.endswith(SELF_CHECK) else _reusable(ctx, window)
     if reused is not None:
-        # The self-check ran the smoke and the empty-input run on this very tree, with the
-        # same samples and settings, and the person's input is as it was then.
+        # The self-check ran the smoke, the empty-input run and the adversarial cases on
+        # this very tree, with the same samples and settings, and the person's input is as
+        # it was then.
         for name, receipt in reused["receipts"].items():
             ctx.write_json(name, receipt)
-        return result(True, reused["detail"] + f" (the smoke and the empty-input run were "
-                      f"the self-check's, {reused['attempt']}, on the same commit)",
+        return result(True, reused["detail"] + f" (the smoke, the empty-input run and the "
+                      f"adversarial cases were the self-check's, {reused['attempt']}, on the "
+                      f"same commit)",
                       stage="pass", reused_from=reused["attempt"],
                       smoke=reused["receipts"].get("smoke.json") or {},
-                      empty_input=reused["receipts"].get("empty-input.json") or {})
+                      empty_input=reused["receipts"].get("empty-input.json") or {},
+                      adversarial=reused["receipts"].get(adversarial.RECEIPT) or {})
     try:
         create_ops.smoke(ctx, project=view, guard=window)
         window = guard / "empty-input"
         create_ops.check_empty_input(ctx, project=view, guard=window)
+        window = guard / "adversarial"
+        create_ops.check_adversarial(ctx, project=view, guard=window)
     except BudgetExhausted:
         raise
     except Exception as exc:  # noqa: BLE001 - judged as the smoke gate judges it
@@ -313,17 +327,20 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
         return result(False, detail, stage=window.name)
     smoke = ctx.read_json("smoke.json", {}) or {}
     empty = ctx.read_json("empty-input.json", {}) or {}
+    cases = ctx.read_json(adversarial.RECEIPT, {}) or {}
     detail = (f"the package check passed: the structure is sound; the smoke of "
               f"{smoke.get('mode')} finished (score {smoke.get('score')}); the empty-input "
-              f"check: {empty.get('status') or 'not run'}")
+              f"check: {empty.get('status') or 'not run'}; the adversarial cases: "
+              f"{cases.get('status') or 'none declared'}")
     if attempt.endswith(SELF_CHECK):
         _keep_pass(ctx, attempt, guard / "smoke", detail)
-    return result(True, detail, stage="pass", smoke=smoke, empty_input=empty)
+    return result(True, detail, stage="pass", smoke=smoke, empty_input=empty,
+                  adversarial=cases)
 
 
 def _run_key(ctx: Any) -> dict[str, Any] | None:
-    """What a package check's smoke and empty-input run depend on, besides the person's
-    input: the tree of the commit, the brief, the samples and the settings the smoke
+    """What a package check's smoke, empty-input run and adversarial cases depend on,
+    besides the person's input: the tree of the commit, the brief, the samples and the settings the smoke
     reads. None for a run without a worktree, whose files have no tree to compare."""
     from refactory_dsh import build_loop, create_ops, worktree
 
@@ -562,7 +579,8 @@ def main(argv: list[str] | None = None) -> int:
         requires_data_node=bool(context.get("requires_data_node")),
         requires_task_refs=tuple(context.get("requires_task_refs") or ()),
         requires_input=tuple(context.get("requires_input") or ()),
-        is_new=bool(context.get("is_new", True)))
+        is_new=bool(context.get("is_new", True)),
+        requires_adversarial=bool(context.get("is_new", True)))
     if problems:
         print(f"{COMMAND}: {len(problems)} problem(s) in {name}; the build's check would send "
               "it back for these:")
@@ -570,7 +588,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"- {problem}")
         return 1
     print(f"{COMMAND}: {name} passes the structural check. The build's check also runs it "
-          "on the brief's samples and with its input empty.")
+          "on the brief's samples, with its input empty, and on its adversarial cases.")
     return 0
 
 

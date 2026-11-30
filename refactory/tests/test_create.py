@@ -589,7 +589,7 @@ def _valid_package(name: str) -> dict[str, str]:
         ),
         "README.md": (
             "# Overview\nA counter mode for testing.\n"
-            "# Usage\nRun via the refactory CLI.\n"
+            f"# Usage\nRun `refactory ceo {name}/counter`.\n"
             "# Output\nProduces a best.json with the target value.\n"
             "# Limitations\nTest-only; not for production.\n"
         ),
@@ -2408,7 +2408,8 @@ def test_check_package_passes_with_readme(tmp_path, monkeypatch):
     """check_package passes when a compliant README is present."""
     files = _valid_package(NAME)
     files["README.md"] = (
-        "# Overview\nWhat.\n# Usage\nRun.\n# Output\nResults.\n# Limitations\nNone.\n"
+        f"# Overview\nWhat.\n# Usage\nRun `refactory ceo {NAME}/counter`.\n# Output\n"
+        "Results.\n# Limitations\nNone.\n"
     )
     _stage(tmp_path, NAME, files)
     monkeypatch.chdir(tmp_path)
@@ -3565,7 +3566,8 @@ def test_qa_director_prompt_carries_coding_tool_checks():
     graph = CreateMode().build()
     prompt = graph.nodes["qa_director"].prompt_template
     assert "check FAILS on a deliberately wrong answer" in prompt
-    assert "crash or exception in model-written code is never reported as success" in prompt
+    # The crash rule is said once, by the built-tool review rules (C33's (b)).
+    assert "never counted as success or as detection (raise one on purpose" in prompt
     assert "model-written code never receives the person's real path" in prompt
 
 

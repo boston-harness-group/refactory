@@ -56,9 +56,10 @@ PACKAGE_CHECK_KNOBS = ("smoke_timeout_s", "smoke_items", "sample_knobs", "profil
                        "parts_manifest", "allow_regression")
 
 #: The receipts a package check writes in the run directory (`package_check.check`): the
-#: smoke's, an edit's comparison, the empty-input run's, and the input guard's record of
-#: damage to the person's input.
-PACKAGE_CHECK_WRITES = ("smoke.json", "revision.json", "empty-input.json", "input-damage.json")
+#: smoke's, an edit's comparison, the empty-input run's, the adversarial cases', and the
+#: input guard's record of damage to the person's input.
+PACKAGE_CHECK_WRITES = ("smoke.json", "revision.json", "empty-input.json", "adversarial.json",
+                        "input-damage.json")
 
 #: What design mode's builder reads (`wire_build_loop`'s ``emit_reads``). A declared input
 #: must exist on the spine, so a mode whose front writes no code map leaves it out.

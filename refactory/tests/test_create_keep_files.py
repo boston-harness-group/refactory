@@ -186,7 +186,8 @@ def test_a_create_holds_only_what_it_wrote(tmp_path, project, monkeypatch):
     assert _tree(ctx) == sorted(good_files(NAME))
     shared = _install(ctx)
     assert sorted(p.name for p in shared.iterdir() if p.name != "__pycache__") == [
-        ".origin.json", "README.md", "__init__.py", "mode.py", "ops.py"]
+        ".origin.json", "README.md", "__init__.py", "adversarial_samples.json", "mode.py",
+        "ops.py"]
 
 
 def test_a_deletion_of_a_file_the_package_lacks_goes_back_to_emit(tmp_path, project, monkeypatch):

@@ -19,7 +19,8 @@ builder within the loop's bounds; what no builder can fix stops the run with its
 
 The check is deterministic. A model's package is parsed, its graph is built in a
 subprocess, every call it names is resolved, and its score is checked to be real; then
-it runs on the brief's samples, on copies, and with its input empty.
+it runs on the brief's samples, on copies, with its input empty and on the cases the
+package declares to tempt a false success (`adversarial`).
 """
 
 from __future__ import annotations
@@ -78,8 +79,8 @@ QA_RUN_RULE = (
     "(b) the brief's literal input form — for example a plain folder when the "
     "brief gives a folder, not a git repo.\n"
     "Record each command and its full output. Check the result against the "
-    "brief's asks. Checksum (`sha256`) the person's real inputs before and "
-    "after every run; any change is BLOCKING.\n"
+    "brief's asks. Checksum (`sha256`) the person's real inputs and the copy each run "
+    "gets, before and after it: a change to either breaks rule (d) below.\n"
 )
 
 #: Coding-tool checks the QA director must run when they apply.
@@ -87,8 +88,6 @@ QA_CODING_TOOL_RULE = (
     "Coding-tool checks (run each that applies):\n"
     "- If the mode has its own check or gate, show that the check FAILS on a "
     "deliberately wrong answer; a check that passes on wrong output is BLOCKING.\n"
-    "- Show that a crash or exception in model-written code is never reported "
-    "as success; catch a deliberate raise and confirm exit != 0.\n"
     "- Show that model-written code never receives the person's real path; "
     "it must receive a copy. Any real path in a model-written command is BLOCKING.\n"
 )
@@ -164,8 +163,7 @@ PACKAGE_RULES = (
     "a path that repeats its directory buries the package inside itself. Write "
     "`__init__.py` (with `PACKAGE = nn.Package(...)`), a `README.md`, the ops module, and "
     "any module the ops or the mode need. The README must have sections covering: what "
-    "the mode does, how to run it, its outputs and its limits. Never write into the "
-    "person's input folders: a mode reads them, never modifies them. Use the declared ops "
+    "the mode does, how to run it, its outputs and its limits. Use the declared ops "
     "module path in every `call` and `evaluator`.\n"
     "A revision starts from the package it revises, already in your workspace: change "
     "only what the brief asks for, with targeted edits, and keep every other file as it "
@@ -173,16 +171,64 @@ PACKAGE_RULES = (
     "the brief asks for it to go.\n\n"
 )
 
+#: What a built tool must guarantee, so it never lies about success (C33): in create's and
+#: edit's builder prompts (and their fast variants'), beside `BUILT_TOOL_REVIEW` for the
+#: reviewers. The package check enforces (d), the cases and the run command.
+BUILT_TOOL_RULES = (
+    "## What the built tool must guarantee\n"
+    "- (a) It checks the brief's success condition itself and reports failure when it does "
+    "not hold. No proxy: \"pytest passed\" or exit 0 is not the condition (a migration "
+    "finds every remaining old call by name, whatever import brought it in).\n"
+    "- (b) A step, test or check that errors (an exception, a collection error) is "
+    "reported as an error: never as success, never as a detected defect.\n"
+    "- (c) What it produces (tests, checks, patches) works in the person's own repo and "
+    "CI: normal imports and pytest's `tmp_path`, no hard-coded sibling folder or run path.\n"
+    "- (d) It never writes into its inputs (no `git init`, commit, chmod or edit there): it "
+    "works on a copy or scratch repository and hands back files, a patch or a branch. "
+    "The package check runs it on copies and sends back any write into them.\n\n"
+    "## Adversarial cases\n"
+    "A new package declares one or two cases that tempt a false success for this brief "
+    "(an edit keeps and updates its package's): a crashing check for a check writer, an "
+    "unusual import or call form for a migration, a non-reproducing report for a patcher. "
+    "Write them in `adversarial_samples.json` at the package root as a JSON list of "
+    "`{\"name\", \"why\": <the false success it tempts>, \"knobs\": {<knob>: <value>}, "
+    "\"expect\": \"fail\" | \"no_success\"}`; a value starting `./` is a small, non-empty "
+    "fixture you ship in the package. `fail`: the run must stop with an error; "
+    "`no_success`: it errors or finishes scoring 0 or below. The package check runs each "
+    "on copies and sends back a mode that claims success on one.\n\n"
+    "## The README's run command\n"
+    "Document it exactly as `refactory ceo {{name}}/<mode> --knob <name>=<value>`, with "
+    "knobs the mode declares; there is no `refactory run`.\n\n"
+)
+
+#: The reviewers' half of `BUILT_TOOL_RULES` (`wire_build_loop`'s ``review_notes``).
+BUILT_TOOL_REVIEW = (
+    "\n## Honest built tools\n"
+    "Each of these, broken, is BLOCKING against the file that breaks it: (a) the mode "
+    "checks the brief's success condition directly and refuses to report done when it does "
+    "not hold (a proxy such as \"pytest passed\" is a finding); (b) a crash or error is told "
+    "from a real failure and never counted as success or as detection (raise one on "
+    "purpose and see it reported as an error); (c) the tests, "
+    "checks or patches it produces work in the person's own repo and CI (normal imports, "
+    "pytest `tmp_path`, no hard-coded sibling paths: run one from a fresh copy of the repo "
+    "to see); (d) it never writes into its inputs. `adversarial_samples.json` must hold one "
+    "or two cases matched to the brief that tempt a false success (a crashing check, an "
+    "unusual import or call form, a report that does not reproduce); a missing, trivial or "
+    "off-brief case is a finding. The README's run command is `refactory ceo "
+    "{{name}}/<mode> --knob <name>=<value>`.\n"
+)
+
+
 #: How create's builder checks its package before it stops (`package_check.COMMAND`), and
 #: what the run checks next (`design_ops._package_self_check`, `fast_ops.focused_check`).
 PACKAGE_SELF_CHECK = (
     "Before you stop, run `refactory-package-check` in your workspace and fix what it "
     "reports. It checks the package the way the build's check does, without running it "
     "or calling a model: its files, README, graph and contracts. As soon as you stop, the "
-    "run itself runs the mode on the brief's samples (on copies, with a model) and with "
-    "its input empty, before any review: a mode that fails there comes back to you to fix. "
-    "So write it to take the brief's samples as they are, in the form the brief gives "
-    "them. Never run the mode on the person's input itself.\n"
+    "run itself runs the mode on the brief's samples (on copies, with a model), with its "
+    "input empty and on its adversarial cases, before any review: a mode that fails there "
+    "comes back to you to fix. So write it to take the brief's samples as they are, in the "
+    "form the brief gives them. Never run the mode on the person's input itself.\n"
 )
 
 #: create's builder prompt (`build_loop.wire_build_loop`'s ``emit_prompt``): the build
@@ -203,6 +249,7 @@ CREATE_EMIT_PROMPT = (
     "## What the reviews refused\n{{qa_gate}}\n{{overwatch_review}}\n\n"
     + ACCEPTANCE_BASELINE
     + PACKAGE_RULES
+    + BUILT_TOOL_RULES
     + WORKSPACE_INTRO
     + PACKAGE_SELF_CHECK
     + WORKSPACE_STOP
@@ -658,10 +705,10 @@ class CreateMode(build_loop.LoopLimits, Mode):
             emit_reads=CREATE_EMIT_READS,
             # Create's front has no pitfalls step.
             pitfalls=False,
-            review_notes={"health_checker": PACKAGE_VIEW_NOTE,
-                          "code_reviewer": PACKAGE_VIEW_NOTE,
-                          "qa_director": QA_DIRECTOR_PACKAGE_NOTE,
-                          "qa_director_rerun": QA_DIRECTOR_PACKAGE_NOTE},
+            review_notes={"health_checker": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW,
+                          "code_reviewer": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW,
+                          "qa_director": QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW,
+                          "qa_director_rerun": QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW},
             report_writes=("create.json",),
             report_produces=("created",),
         )

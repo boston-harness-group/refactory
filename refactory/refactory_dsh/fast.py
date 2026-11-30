@@ -10,8 +10,9 @@ from dataclasses import replace
 
 from refactory_dsh import delivery, repo_change
 from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE
-from refactory_dsh.create import (HARNESS_RULES, PACKAGE_RULES,
-                                  PACKAGE_SELF_CHECK, PACKAGE_VIEW_NOTE, CreateMode,
+from refactory_dsh.create import (BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, HARNESS_RULES,
+                                  PACKAGE_RULES, PACKAGE_SELF_CHECK, PACKAGE_VIEW_NOTE,
+                                  CreateMode,
                                   create_delivery_nodes)
 from refactory_dsh.design import TEST_REVIEW_RULES, TEST_RULES, DesignMode
 from refactory_dsh.edit import EditMode
@@ -133,7 +134,7 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False, package: bo
         + " A check of something non-core that fails ends its name with `[non-core]`.\n"
         + (TEST_REVIEW_RULES if design else "")
         + (ARTIFACT_QA if artifact else "")
-        + (PACKAGE_VIEW_NOTE if package else "")
+        + (PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW if package else "")
         + ("{{review_instructions}}\nChanged functions:\n{{changed_functions}}\n\n"
            if design else "")
         + (REVIEW_CONTEXT if design else QA_DIRECTOR_FAST_REVIEW_CONTEXT) + AUDIT_INSTRUCTIONS
@@ -296,6 +297,7 @@ class CreateFastMode(CreateMode):
                 "The package check and one focused QA stage follow.\n\n"
                 + HARNESS_RULES
                 + PACKAGE_RULES
+                + BUILT_TOOL_RULES
                 + WORKSPACE_INTRO_FAST
                 + PACKAGE_SELF_CHECK
                 + WORKSPACE_STOP

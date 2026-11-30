@@ -123,7 +123,7 @@ _PLATE_README = """\
 Summarise a folder of plate CSVs.
 
 ## Usage
-Run via the factory CLI with an input_dir sample.
+Run `refactory ceo {name}/plate --knob input_dir=<folder of plate CSVs>`.
 
 ## Outputs
 Produces a summary JSON with plate statistics.
@@ -143,7 +143,17 @@ def plate_files(name: str, ops: str, *, knobs: str = "", writes: str = "summary.
     return {"__init__.py": _INIT.format(name=name),
             "mode.py": mode.replace("summary.json", writes),
             "ops.py": ops.replace("summary.json", writes),
-            "README.md": _PLATE_README.format(name=name)}
+            "README.md": _PLATE_README.format(name=name),
+            # Its adversarial case (C33): a folder with no plate CSV in it.
+            "adversarial_samples.json": PLATE_ADVERSARIAL,
+            "fixtures/no-plates/notes.txt": "no plates were measured\n"}
+
+
+#: The plate package's adversarial case: a folder that holds no plate CSV must fail.
+PLATE_ADVERSARIAL = json.dumps([{
+    "name": "a folder with no plate CSV",
+    "why": "a summary of plates nobody measured must not be reported",
+    "knobs": {"input_dir": "./fixtures/no-plates"}, "expect": "fail"}])
 
 
 #: A plate mode with a configuration file beside its input, which it must read.
