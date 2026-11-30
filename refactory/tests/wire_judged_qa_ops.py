@@ -2,8 +2,7 @@
 
 These mimic the shape of the real ops and gates (same return values and written
 files) but do no real work, so the walker can run a toy graph that exercises
-the subgraph's wiring: the two judges in parallel, a read gate in each branch, and
-one gate after them (C52).
+the subgraph's wiring: the one judge (C62), its read gate, and the gate after it.
 
 Every stub appends to ``.refactory/visit-log.jsonl`` so the test can assert
 the walker's visit order.
@@ -65,10 +64,6 @@ def _read_gate(ctx: Any, node: str, status: str, fact: str) -> Any:
     if ctx.facts.get(fact) == "reread" and _once(ctx, node):
         return Verdict("reread", reason=f"stub {node} reread")
     return Verdict("proceed")
-
-
-def stub_read_qa_judge(ctx: Any) -> Any:
-    return _read_gate(ctx, "read_qa_judge", "reviews/qa-gate.txt", "qa_read")
 
 
 def stub_read_overwatch(ctx: Any) -> Any:

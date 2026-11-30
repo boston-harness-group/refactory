@@ -305,7 +305,7 @@ def test_a_finish_updates_the_same_pull_request_on_each_runtime(worlds, runtime)
     pull = _pull(world)
     items = {item.id: item for item in open_items.parse(pull["body"])}
     assert items["qa-1"].status == "resolved"
-    assert items["qa-1"].results == (f"finish run at `{head[:12]}`: the QA judge confirmed it met "
+    assert items["qa-1"].results == (f"finish run at `{head[:12]}`: the judge confirmed it met "
                                      "(tests/test_pin.py::test_pin)",)
     assert items["cf-2"].status == "open" and "attempted, not confirmed" in items["cf-2"].results[-1]
     assert items["env-1"].status == "resolved" and "passed, so the failure did not recur" in items["env-1"].results[-1]

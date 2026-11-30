@@ -2,9 +2,8 @@
 
 ``wire_judged_qa`` is wired into a small graph with stubbed ops and agent answers. The
 walker runs it end to end: the probe rerun, the synthesis and the correction audit, then
-the QA judge and the overwatch in parallel (C52), each branch ending in its read gate, and
-``gate_judges`` after both, which goes on to ``report`` or back to the caller's
-``back_to``.
+the one judge (C62, ``overwatch``), its read gate, and ``gate_judges``, which goes on to
+``report`` or back to the caller's ``back_to``.
 
 The visit-order tests use a log file written by every stub, and the model's prompts, so
 the assertions see the walker's actual path, not just the final gate verdicts.
@@ -27,7 +26,6 @@ STUBS = "wire_judged_qa_ops"
 #: Minimal facts the QA subgraph's agent templates need to render.
 _FACTS: dict[str, object] = {
     "judges_verdict": "proceed",
-    "qa_read": "proceed",
     "overwatch_read": "proceed",
     "name": "test_tool",
     "brief": "a tool",
@@ -48,15 +46,14 @@ _FACTS: dict[str, object] = {
     "base": "abc123",
 }
 
-QA_PROMPT, OVERWATCH_PROMPT = "Stub QA judge.", "Stub overwatch."
+OVERWATCH_PROMPT = "Stub judge."
 
 
 def _build_toy_graph() -> Graph:
     """A small graph that exercises ``wire_judged_qa`` end to end::
 
-        start → rerun_probes → synthesize_qa → audit_corrections → fork_judges
-              → [qa_judge → read_qa_judge] ∥ [overwatch → read_overwatch]
-              → join_judges → gate_judges → report → done
+        start → rerun_probes → synthesize_qa → audit_corrections → overwatch
+              → read_overwatch → gate_judges → report → done
                                   ↓ reloop
                               back_to → rerun_probes
     """
@@ -79,11 +76,10 @@ def _build_toy_graph() -> Graph:
     wire_judged_qa(graph, back_to="back_to", report="report")
 
     stubs = {"rerun_probes": "call", "synthesize_qa": "call", "audit_corrections": "call",
-             "read_qa_judge": "evaluator", "read_overwatch": "evaluator",
+             "read_overwatch": "evaluator",
              "gate_judges": "evaluator"}
     for name, field in stubs.items():
         graph.nodes[name] = replace(graph.nodes[name], **{field: f"{STUBS}:stub_{name}"})
-    graph.nodes["qa_judge"] = replace(graph.nodes["qa_judge"], prompt_template=QA_PROMPT, reads=())
     graph.nodes["overwatch"] = replace(graph.nodes["overwatch"], prompt_template=OVERWATCH_PROMPT,
                                        reads=())
 
@@ -111,8 +107,6 @@ class _StubModel:
     def complete(self, prompt: str, *, system: str = "", workdir: object = None,
                  cwd: object = None, env: object = None, confine: bool = False) -> str:
         self.prompts.append(prompt)
-        if QA_PROMPT in prompt:
-            return '{"verdict": "proceed", "must_fix": [], "follow_ups": [], "dismissed": []}'
         if OVERWATCH_PROMPT in prompt:
             if workdir is not None:
                 (Path(str(workdir)) / "intent-audit.json").write_text('{"requirements": []}')
@@ -132,40 +126,36 @@ def _run(tmp_path: Path, graph: Graph | None = None, **facts: str):
 
 
 def test_wire_judged_qa_end_to_end_proceed(tmp_path: Path):
-    """The walker runs the audit before both judges, both judges once, both read gates,
-    and gate_judges once, to the report."""
+    """The walker runs the audit, then the one judge once, its read gate and gate_judges
+    once, to the report."""
     result, model, log = _run(tmp_path)
     assert result.exit_ok, result.error
     assert result.facts.get("designed") is True
     assert result.gate_verdicts.get("gate_judges") == "proceed"
-    assert (model.asked(QA_PROMPT), model.asked(OVERWATCH_PROMPT)) == (1, 1)
-    assert log == ["rerun_probes", "synthesize_qa", "audit_corrections", *log[3:5],
+    assert model.asked(OVERWATCH_PROMPT) == 1
+    assert log == ["rerun_probes", "synthesize_qa", "audit_corrections", "read_overwatch",
                    "gate_judges", "report"]
-    assert sorted(log[3:5]) == ["read_overwatch", "read_qa_judge"]
 
 
 def test_wire_judged_qa_reloop_routes_to_back_to(tmp_path: Path):
-    """One reloop from gate_judges goes back to back_to; both judges judge the next round."""
+    """One reloop from gate_judges goes back to back_to; the judge judges the next round."""
     result, model, log = _run(tmp_path, judges_verdict="reloop")
     assert result.exit_ok, result.error
     assert result.facts.get("designed") is True
     gates = [i for i, n in enumerate(log) if n == "gate_judges"]
     backs = [i for i, n in enumerate(log) if n == "back_to"]
     assert len(gates) == 2 and len(backs) == 1 and gates[0] < backs[0] < gates[1], log
-    assert (model.asked(QA_PROMPT), model.asked(OVERWATCH_PROMPT)) == (2, 2)
+    assert model.asked(OVERWATCH_PROMPT) == 2
 
 
-@pytest.mark.parametrize("fact, judge, other", [("qa_read", QA_PROMPT, OVERWATCH_PROMPT),
-                                                ("overwatch_read", OVERWATCH_PROMPT, QA_PROMPT)])
-def test_a_reread_asks_only_its_own_judge_again(tmp_path: Path, fact, judge, other):
-    """A read gate's reread goes back to its judge alone: that judge runs twice, the other
-    once, gate_judges once, and nothing reaches the builder."""
-    result, model, log = _run(tmp_path, **{fact: "reread"})
+def test_a_reread_asks_the_judge_again(tmp_path: Path):
+    """The read gate's reread goes back to the judge alone: it runs twice, gate_judges once,
+    and nothing reaches the builder."""
+    result, model, log = _run(tmp_path, overwatch_read="reread")
     assert result.exit_ok, result.error
-    assert (model.asked(judge), model.asked(other)) == (2, 1)
+    assert model.asked(OVERWATCH_PROMPT) == 2
     assert log.count("gate_judges") == 1 and "back_to" not in log
-    read = "read_qa_judge" if fact == "qa_read" else "read_overwatch"
-    assert log.count(read) == 2
+    assert log.count("read_overwatch") == 2
 
 
 def test_wire_judged_qa_wrong_reloop_target_fails(tmp_path: Path):
@@ -190,9 +180,9 @@ def test_wire_judged_qa_missing_reloop_edge(tmp_path: Path):
 
 
 def test_wire_judged_qa_missing_reread_edge(tmp_path: Path):
-    """Without read_qa_judge's reread edge, a reread verdict has nowhere to go."""
+    """Without read_overwatch's reread edge, a reread verdict has nowhere to go."""
     graph = _build_toy_graph()
     graph.edges = [e for e in graph.edges
-                   if not (e.source == "read_qa_judge" and e.condition == "reread")]
-    result, _, _ = _run(tmp_path, graph, qa_read="reread")
+                   if not (e.source == "read_overwatch" and e.condition == "reread")]
+    result, _, _ = _run(tmp_path, graph, overwatch_read="reread")
     assert not result.exit_ok or result.facts.get("designed") is not True

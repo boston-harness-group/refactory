@@ -70,8 +70,8 @@ FOLLOW_UP_KINDS = ("test", "docs", "style")
 #: judge re-ran that shows the finding is not real, and what it showed; ``demoted_to`` says
 #: where a finding it kept but lowered went (a follow-up, a lower severity); ``not_a_finding``
 #: marks a line that only quotes a format, an example or a tally (`unproven`).
-DISMISSED_KEYS = ("source", "finding", "why", "probe", "conflicts_with", "rerun", "demoted_to",
-                  "not_a_finding")
+DISMISSED_KEYS = ("finding_id", "source", "finding", "why", "probe", "conflicts_with", "rerun",
+                  "demoted_to", "not_a_finding")
 
 
 class Unreadable(ValueError):
@@ -148,8 +148,8 @@ def _must_fix(value: Any) -> dict[str, str]:
     """A must-fix item. A severity it does not give, or one it misspells, is high, and
     a kind it does not give, or one it misspells, is a defect: a missing label never lets a
     defect through. What it breaks defaults to nothing."""
-    item = _record(value, ("source", "where", "what", "why", "kind", "severity", "breaks"),
-                   "what")
+    item = _record(value, ("finding_id", "source", "where", "what", "why", "kind", "severity",
+                           "breaks"), "what")
     kind = item["kind"].lower()
     item["kind"] = kind if kind in KINDS else "defect"
     severity = item["severity"].lower()
@@ -305,43 +305,17 @@ def conflict_for(item: dict[str, str], conflicts: dict[str, dict[str, str]],
     return None
 
 
-def _plain(text: str) -> str:
-    """``text`` lowered, without markdown and marker noise, spaces collapsed."""
-    text = re.sub(r"[`*_]|\*\*BLOCKING:\*\*|BLOCKING:|\[(?:non-)?core\]", " ", str(text or ""))
-    return " ".join(text.lower().split())
-
-
-def _same_finding(quoted: str, finding: str) -> bool:
-    """Whether a judge's quote names a reviewer's finding: one holds the other, or both
-    hold the same first 60 characters of what they say."""
-    left, right = _plain(quoted), _plain(finding)
-    if len(left) < 12 or len(right) < 12:
-        return False
-    return left in right or right in left or left[:60] == right[:60]
-
-
-def unproven(judgment: Judgment, core: list[str]) -> list[str]:
-    """The reviewers' core findings (``core``) this judge dismissed or demoted without
-    re-running a check that shows they are not real (C52 follow-up, 2026-11-30).
-
-    A finding counts as dismissed when a ``dismissed`` entry quotes it, and as demoted when
-    a follow-up names it while no must-fix item does. Either needs that entry's ``rerun``
-    (the command and what it showed); a line the judge marks ``not_a_finding`` (a quoted
-    format, an example, a reviewer's tally) needs none. A finding the judge keeps as
-    must-fix is not in question."""
-    kept = [f"{item.get('where', '')} {item.get('what', '')}" for item in judgment.must_fix]
-    proven = [item for item in judgment.dismissed
-              if str(item.get("rerun") or "").strip() or _met(item.get("not_a_finding"))]
-    left: list[str] = []
-    for finding in core:
-        if any(_same_finding(text, finding) for text in kept):
-            continue
-        dismissed = any(_same_finding(item.get("finding", ""), finding) for item in judgment.dismissed)
-        demoted = any(_same_finding(text, finding) for text in judgment.follow_ups)
-        if (dismissed or demoted) and not any(_same_finding(item.get("finding", ""), finding)
-                                              for item in proven):
-            left.append(finding)
-    return left
+def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
+    """The finding ids (``ids``, `design_ops.design_findings`) the verdict does not account
+    for (C62): a finding is accounted for when a must-fix item names it (``finding_id``),
+    or a ``dismissed`` entry names it with the check the judge re-ran (``rerun``), or marks
+    it ``not_a_finding``. A dismissal or a demotion without a re-run does not account for
+    it, and a follow-up line never does: the judge may not dismiss or demote a reviewer's
+    core finding on reading alone."""
+    kept = {item.get("finding_id", "").strip() for item in judgment.must_fix}
+    set_aside = {item.get("finding_id", "").strip() for item in judgment.dismissed
+                 if str(item.get("rerun") or "").strip() or _met(item.get("not_a_finding"))}
+    return [key for key in ids if key not in kept | set_aside]
 
 
 def must_fix_line(item: dict[str, str]) -> str:

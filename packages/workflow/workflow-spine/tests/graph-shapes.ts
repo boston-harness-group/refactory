@@ -324,13 +324,11 @@ export const designGraph: ShapeEntry = {
   // proceed): the design phase's gate_research, widen_research (a lean research widened
   // once at full scope, back to research_director), gate_pitfalls, gate_design_review (a
   // design with no Changes; there is no design reviewer since #499) and the person's
-  // gate_strategy, then the build's prepare_check, gate_check and gate_judges.
-  // The two judges (qa_judge, overwatch) run in parallel in fork_judges (C52); each
-  // branch ends in a read gate (read_qa_judge, read_overwatch) whose `reread` asks that
-  // judge alone again when its verdict could not be read (bounded in code by the
-  // judge_rereads knob; this driver proceeds, parallel-judges.spec drives the reread).
-  // gate_judges routes on both verdicts: one reloop to the builder, or proceed. The
-  // correction audit (audit_corrections) runs once, before the fork.
+  // gate_strategy, then the build's prepare_check, gate_check and gate_judges. The one
+  // judge (overwatch, C62) has a read gate (read_overwatch) whose `reread` asks it alone
+  // again (bounded in code by the judge_rereads knob; this driver proceeds, one-judge.spec
+  // drives the reread). gate_judges routes on the verdict: one reloop to the builder, or
+  // proceed. The correction audit (audit_corrections) runs once, before the judge.
   gatesWithReloop: ['gate_research', 'widen_research', 'gate_pitfalls', 'gate_design_review', 'gate_strategy', 'prepare_check', 'gate_check', 'gate_judges'],
   // A full design: the perspectives step runs. No reviewer sits between the design and
   // the person's gate at either scale.
@@ -474,7 +472,7 @@ const createSnapshot = JSON.parse(readFileSync(join(__dirname, '..', '..', '..',
   'tests', 'lowering_snapshots', 'default_pack-create.graph.json'), 'utf8')) as WorkflowGraph
 
 /** Create mode's lowered graph: its own front, then design's build loop with the two
- *  judges in parallel. The build loop's gates reloop once each; the front's are left to
+ *  one judge (C62). The build loop's gates reloop once each; the front's are left to
  *  proceed (its reloops are design's, driven by designGraph). */
 export const createGraph: ShapeEntry = {
   name: 'createGraph',

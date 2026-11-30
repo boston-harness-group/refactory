@@ -84,7 +84,7 @@ INVOCATION = Path('.refactory/invocation.json')
 CONSOLE_FILE = "console.json"
 
 #: The nodes whose delivery must carry authoring evidence.
-REVIEWERS = ("health_checker", "code_reviewer", "qa_director", "overwatch", "focused_qa")
+REVIEWERS = ("code_reviewer", "qa_director", "overwatch", "focused_qa")
 
 #: The callable names of delivery's entry points, used by graph_control to find
 #: the deliver node by its callable rather than by its id or a command substring.

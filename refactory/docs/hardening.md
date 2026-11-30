@@ -3834,3 +3834,49 @@ its fallbacks), `test_fix_round_runs.py` (design and create runs on the walker: 
 round, a full round, a failed fix round followed by a full one, the cap; `gate_judges` and
 the builder's prompt on the spine node by node; the session resumed through the walker's
 and the spine worker's dispatch), and `test_create_loop.py` (the self-check's fix-up).
+
+## 35. One judge, two reviewers, every finding accounted for (C62)
+
+**What it was.** A review round ran six branches beside the check (the health checker, the
+code reviewer, the QA director, the verifier, the early asks judge) and then two judges in
+parallel (section 33): about 29 minutes and seven agent calls a round. The early asks judge
+found nothing in 15 runs and said "built" while a build was broken; the health checker and
+the code reviewer read the same files; a failing verifier probe could send the build back
+on its own; and a judge could leave a reviewer's finding out of its verdict without saying
+why, so the finding was neither fixed nor listed.
+
+**What it is.**
+
+- **Two reviewers.** `code_reviewer` takes the health checker's duties (`HEALTH_DUTIES`): it
+  runs the artifact the way a user would, and checks that the person's own files and
+  repository are unchanged (diffed), that the README's run command works as written (run),
+  and that every declared knob is read. `qa_director` runs the built pipeline end to end
+  itself, one or two live runs (`QA_LIVE_RUN`), and reads the self-check's smoke,
+  empty-input and adversarial outputs instead of redoing them. Its scope is bounded by the
+  number of runs, never by time.
+- **The verifier is advisory** (`VERIFIER_ADVISORY_NOTE`, `design_ops._probe_items`): a
+  failing probe never sends the build back by itself. It is a follow-up unless the judge
+  keeps it, or the runtime confirmed it on the run's own copies
+  (`confirmed_on_run_copies`, builder L's C50) and the judge set it aside without a re-run.
+- **No early asks judge.** `gate_check` routes on the binding check alone, as before.
+- **One judge** (`overwatch`): the QA judge's duties (what holds the change back, with the
+  form rule and the re-test rule of section 33) and the overwatch's (acceptance, the
+  evidence map, the corrections) in one verdict, `overwatch-verdict.json`, read by
+  `read_overwatch` and decided by `gate_judges`.
+- **Every finding accounted for, by id.** `synthesize_qa` lists each core finding of the
+  code review (`R1`, `R2`...) and the QA director's report (`Q1`...) under `## Findings to
+  account for`, and in `reviews/findings.json` (`design_ops.design_findings`). The judge
+  accounts for each by its `finding_id`: kept in a must-fix item, or set aside in a
+  `dismissed` entry with the check it re-ran (`rerun`) or `not_a_finding`. A dismissal or a
+  demotion on reading alone, or a follow-up line, does not account for it
+  (`judges.unaccounted`). One the verdict leaves unaccounted for asks the judge alone again,
+  once (`read_overwatch`, the `judge_rereads` knob, no builder round); still unaccounted for,
+  it goes to the builder as must-fix (`design_ops._kept_findings`). The binding check needs
+  no account: a failing check never reaches the judge (`gate_check`).
+- **Agent calls a round:** 7 → 4 (two reviewers, the verifier, the judge), plus the check.
+
+**Tests that hold it.** `test_one_judge.py` (the ids, the accounting, the reread and the
+must-fix after it, the advisory verifier, on the walker), `test_qa_judge.py`,
+`test_wire_judged_qa_e2e.py`, `one-judge.spec.ts` and `spine.spec.ts` (the wiring and the
+reread on the spine, for design and create), `test_runtime_equivalence.py` (both runtimes
+take the same path).

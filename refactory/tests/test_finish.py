@@ -696,7 +696,7 @@ def test_each_item_is_resolved_only_on_its_own_evidence(tmp_path):
     ctx = _checked(tmp_path, "pass", confirmed=("qa-1",), inherited=("tests/test_two.py::test_two",))
     ask = OpenItem("ask-2", "unfinished_ask", "the --two flag", ("brief: 'add --two'",))
     result = finish.results(ctx, _fact(QA, CHANGE, ask), draft=None)
-    assert result["qa-1"] == ("resolved", "finish run at `aaaaaaaaaaaa`: the QA judge confirmed it met (qa-1.py:1)")
+    assert result["qa-1"] == ("resolved", "finish run at `aaaaaaaaaaaa`: the judge confirmed it met (qa-1.py:1)")
     assert result["cf-2"][0] == "open" and "attempted, not confirmed" in result["cf-2"][1]
     assert "tests/test_two.py::test_two still failed, excused" in result["cf-2"][1]
     # The judge answered for ask-2, with evidence, but not met.
@@ -805,7 +805,7 @@ def test_a_finish_fixes_its_items_and_updates_the_same_pull_request(opened_pull,
     [pull] = _pulls(opened_pull.github, "acme/app")
     items = {item.id: item for item in open_items.parse(pull["body"])}
     assert items["qa-1"].status == "resolved" and items["qa-1"].results == (
-        f"finish run at `{found.head[:12]}`: the QA judge confirmed it met (tool.py:1)",)
+        f"finish run at `{found.head[:12]}`: the judge confirmed it met (tool.py:1)",)
     assert items["env-1"].status == "resolved" and "did not recur" in items["env-1"].results[-1]
     block = pull["body"][pull["body"].index(open_items.START):]
     ticked = open_items.render([QA, ENV, JUDGMENT, CF9]).replace("- [ ] **cf-9**", "- [x] **cf-9**")

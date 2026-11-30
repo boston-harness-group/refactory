@@ -936,10 +936,10 @@ def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "o
     check writes while they run, and they get `BESIDE_CHECK_REVIEW_CONTEXT`. The
     overwatch runs after the check either way and reads its receipt.
 
-    ``audit_node`` is the node that writes the evidence map (`AUDIT`): the overwatch. In
-    the build loop it judges beside the QA judge (C52), and the correction audit has
-    already measured the sites the code reviewer named (`CORRECTION_SITES`,
-    `design_ops.audit_corrections`) before either starts. It runs after the check too, and
+    ``audit_node`` is the node that writes the evidence map (`AUDIT`): the overwatch, which
+    in the build loop is its one judge (C62); the correction audit has already measured
+    the sites the code reviewer named (`CORRECTION_SITES`, `design_ops.audit_corrections`)
+    before it starts. It runs after the check too, and
     reads its receipt.
 
     ``judge_nodes`` are reviewers that write a JSON verdict instead of a report (design
@@ -949,7 +949,7 @@ def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "o
 
     # A repair must re-enter work admission rather than spend validation reserve.
     graph.nodes["emit"] = replace(graph.nodes["emit"], resource_role="work")
-    for name in ("fork_qa", "join_qa", "synthesize_qa", "join_judges", "gate_judges", "report"):
+    for name in ("fork_qa", "join_qa", "synthesize_qa", "gate_judges", "report"):
         graph.nodes[name] = replace(graph.nodes[name], resource_role="final_validation")
     for name in dict.fromkeys((*REVIEWERS[:-1], audit_node)):
         node = graph.nodes[name]

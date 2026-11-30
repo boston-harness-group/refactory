@@ -78,7 +78,7 @@ def test_the_narrow_facts_give_each_reviewer_only_its_own_items():
     assert facts["fix_files"] == "pkg/check.py, pkg/mode.py, pkg/ops.py"
     assert facts["fix_for_code_reviewer"].count("\n- ") == 0 and "wrong score" in facts["fix_for_code_reviewer"]
     assert "crashes" in facts["fix_for_qa_director"] and "wrong score" not in facts["fix_for_qa_director"]
-    assert facts["fix_for_health_checker"] == ""
+    assert "fix_for_health_checker" not in facts  # C62: merged into the code reviewer
     assert all(line.startswith("- ") for line in facts["fix_items"].splitlines())
     assert set(fix_tier.cleared()) == set(facts) and not any(fix_tier.cleared().values())
 
@@ -110,7 +110,7 @@ def test_a_reviewer_in_a_fix_round_re_reviews_only_its_items(tmp_path):
     mine = render(template, RunContext(tmp_path, facts=facts))
     assert "returns the wrong score" in mine and "git diff abc..HEAD" in mine
     assert "FULL REVIEW" not in mine
-    other = render(fix_tier.reviewer_template("health_checker", "FULL", "reviews/health-check.md"),
+    other = render(fix_tier.reviewer_template("qa_director", "FULL", "reviews/qa.md"),
                    RunContext(tmp_path, facts=facts))
     assert other.strip().endswith("`No finding of mine was fixed this round.` and stop.")
     assert required_slots(template) == {"artifact"}

@@ -45,7 +45,7 @@ RUN_DOCUMENTS = ("design.md", "brief.json", "strategy.json", "strategy-plan.json
 RUN_FOLDERS = ("reviews/", "strategy/", "research/", ".refactory/")
 
 #: The reviewers whose items a narrow round re-reviews, and the facts that carry each one's.
-REVIEWERS = ("health_checker", "code_reviewer", "qa_director")
+REVIEWERS = ("code_reviewer", "qa_director")
 REVIEWER_FACT = {name: f"fix_for_{name}" for name in REVIEWERS}
 
 #: The facts a send-back sets for the next round (`facts_for`, `cleared`): the round's
@@ -167,8 +167,8 @@ def cleared() -> dict[str, str]:
 
 
 #: Which review file each reviewer writes, as an item's ``source`` may name it.
-_SOURCES = {"health_checker": ("health_checker", "health-check", "health checker"),
-            "code_reviewer": ("code_reviewer", "code-review", "code reviewer"),
+_SOURCES = {"code_reviewer": ("code_reviewer", "code-review", "code reviewer", "health_checker",
+                              "health-check", "health checker"),
             "qa_director": ("qa_director", "reviews/qa.md", "qa director", "qa")}
 
 
