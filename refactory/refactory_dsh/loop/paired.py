@@ -45,6 +45,7 @@ from refactory_dsh.outerloop import (
     Run,
     ValidationGate,
 )
+from refactory_dsh.loop.gating import _val_occasion_mean
 
 
 # ── McNemar exact one-sided test (binary outcomes) ─────────────────────
@@ -375,16 +376,17 @@ class PairedSelector:
                 "holm_reject": rejections[i],
             }
 
+        best_val = loop.reported_val(gate.best_id, gate.best_score)
         loop._journal("paired_decision", epoch=loop.epoch,
                       alpha=self.alpha,
                       accepted=[c.id for c in accepted],
                       rejected=[c.id for c in rejected],
                       evidence=evidence_summary,
-                      best=gate.best_id, best_val=gate.best_score)
+                      best=gate.best_id, best_val=best_val)
         loop._progress("paired_decision",
                        accepted=[c.id for c in accepted],
                        rejected=[c.id for c in rejected],
-                       best_val=gate.best_score)
+                       best_val=best_val)
 
         self._store_evidence(loop)
 
