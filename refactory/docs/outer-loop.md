@@ -1159,41 +1159,84 @@ The strategies that deliberately ask one call for *N* proposals keep the single 
 via `strategy_decision["samples"]`).  The `portfolio` round's one-per-edit-level
 behaviour is preserved: each slot is told which level to propose.
 
-### Self-ranked drafts (`proposal_drafts`)
+### Drafts and ranking (`proposal_drafts`, `proposal_ranker`)
 
-`proposal_drafts: K` (profile setting, default 1, max 5; refused outside that range)
-asks the model proposer to write K genuinely different draft proposals per call, critique
-each against the evidence, rank them, and return the best in the normal `proposals`
-output. The `proposals` field is authoritative: the loop always reads it exactly as
-today's parser does, with all fields (parent, confidence, addresses, flow_change). It is
-a single model call: no extra evaluation, no extra workflow run. The drafts, critiques
-and ranking are recorded in `optimizer_trace.jsonl` (the call's `draft_set` field) for
-analysis and are NOT shown to later rounds (no new information flow into the loop).
+The loop separates *producing* drafts from *choosing* among them.
 
-With K = 1 (the default) the request text and the parsed result are identical to today's.
+**Drafts source.** `Optimizer.propose_drafts(ctx, k, n, parents) -> DraftSet` produces
+K draft proposals.  *k* is the number of drafts requested; *n* is the batch size the
+loop wants (how many proposals to install).  The base default calls
+`self.propose(ctx, max(k, n), parents)` and wraps each proposal as an unranked draft.
+`AutoresearchOptimizer` overrides it: one model call writes K drafts with critiques and
+a self-ranking; the `propose()` return values are the chosen entries (identity preserved),
+and extra parsed drafts are appended for ranking context.  `PickedParent` forwards to
+its proposer.
 
-A reply whose `drafts` section is malformed or missing but whose `proposals` list is
-valid is used as normal, with a warning recorded in the trace. When the rank-1 draft
-disagrees with `proposals`, a disagreement warning is recorded but `proposals` is still
-used. Everything downstream (validator, repair, gates, journal) sees the same `Proposal`
-objects as before.
+**Ranking step.** `rank_drafts(run, ctx, drafts, n)` in the loop delegates to the
+configured `DraftRanker` (`optim.ranking`).  The ranker receives the round's
+`ProposalContext`, so a future judge sees the same evidence the proposer saw.  It
+returns the `DraftSet` with ranks filled, `chosen` set, and `mode` = the ranker's
+name.
 
-**Typed record.** The drafts are stored as a `DraftSet` (`optim.types`), which holds a
-tuple of `Draft` objects (each a `Proposal` + critique + rank), the `chosen` indices
-(which proposals from `proposals` were actually used), `ranking_reasoning`, `mode`, and
-an optional `warning`. The structure is proposer-agnostic: any optimizer can build a
-`DraftSet` and pass it through `Optimizer.select_from_drafts`.
+**Config.** `proposal_drafts: K` (1–5, default 1) sets how many drafts the proposer
+writes.  `proposal_ranker` (default `"self"`) names the ranker, resolved like
+`parent_picker`: built-in names plus `Package.rankers`.  With K = 1 the plain
+`optimizer.propose` path runs and the ranker is not called; a non-default ranker with
+K = 1 logs a warning.
 
-**Ranking modes.** The `mode` field on `DraftSet` says who ranked:
+**Built-in ranker: `SelfRanker` ("self").**  Uses the proposer's marked choice if it
+set `chosen`; otherwise by the ranks the drafts carry; otherwise source order.
 
-- `"self"` — the proposer generated, critiqued and ranked the drafts in its own output
-  (the default for `AutoresearchOptimizer` with `proposal_drafts > 1`). The model's
-  `proposals` field is authoritative; `select_from_drafts` is not called.
-- `"judge"` — a separate component chose from drafts that have no self-chosen answer.
-  Override `Optimizer.select_from_drafts` to implement a judge ranker: it receives the
-  full `DraftSet` (all drafts with critiques), returns the winning `Proposal` objects
-  and their indices. Skipped for now: falling back to the rank-2 draft when the chosen
-  one is refused.
+**Planned rankers** (not built in this change):
+- A separate judge model that sees the round's evidence and the `ProposalContext`.
+- Consistency ranking: pick the draft most consistent with independently sampled others.
+- Minibatch evaluation: run each draft on a small train sample (needs `Run`) and keep
+  the best.
+
+**Writing a ranker.** Subclass `DraftRanker` (`optim.ranking`), set `name`, implement
+`rank`, and register through `Package.rankers`.  The example below picks the draft
+whose proposal has the highest confidence:
+
+```python
+from refactory_dsh.optim.ranking import DraftRanker
+from refactory_dsh.optim.types import DraftSet
+
+class HighConfidenceRanker(DraftRanker):
+    """Pick the draft whose proposal.confidence is highest."""
+
+    name = "high_confidence"
+
+    def rank(self, ctx, drafts, n):
+        scored = sorted(
+            enumerate(drafts.drafts),
+            key=lambda pair: pair[1].proposal.confidence or 0,
+            reverse=True,
+        )
+        chosen = tuple(i for i, _ in scored[:n])
+        return DraftSet(
+            drafts=drafts.drafts,
+            chosen=chosen,
+            mode=self.name,
+            requested=drafts.requested,
+        )
+```
+
+Register it in a package so the config can reference it by name:
+
+```python
+from refactory_dsh.nn.package import Package
+
+Package(
+    name="my_rankers",
+    rankers=(HighConfidenceRanker,),
+)
+```
+
+Then set `proposal_ranker: high_confidence` in the run config.
+
+**Record.** The ranked `DraftSet` is recorded in `optimizer_trace.jsonl` as a following
+row with `kind="ranked_drafts"`, and the journal `proposal` record names the ranker
+when K > 1.  Drafts are NOT shown to later rounds.
 
 ### Item traces as files (`traces/`, written, not read)
 

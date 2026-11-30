@@ -21,6 +21,7 @@ from .base import (
     candidate_id,
 )
 from .types import Draft, DraftSet
+from .ranking import DraftRanker, SelfRanker, RANKER_REGISTRY, resolve_ranker, ranker_names
 from .random_optimizer import AutoresearchOptimizer, RandomOptimizer, extract_json
 from .policies import (
     ArchiveSelector,
@@ -147,14 +148,18 @@ def create(name: str, project: Path | None = None, **kwargs: object) -> Optimize
 
 __all__ = [
     "REGISTRY",
+    "RANKER_REGISTRY",
     "available",
     "is_picker",
     "is_population",
     "package_optimizers",
     "register",
     "resolve",
+    "resolve_ranker",
+    "ranker_names",
     "AutoresearchOptimizer",
     "Candidate",
+    "DraftRanker",
     "Optimizer",
     "PickedParent",
     "Proposal",
@@ -162,6 +167,7 @@ __all__ = [
     "ProposalContext",
     "RandomOptimizer",
     "Rejection",
+    "SelfRanker",
     "candidate_id",
     "create",
     "extract_json",

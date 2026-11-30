@@ -116,6 +116,7 @@
     "refactory_dsh.optim.pareto",
     "refactory_dsh.optim.policies",
     "refactory_dsh.optim.random_optimizer",
+    "refactory_dsh.optim.ranking",
     "refactory_dsh.optim.repair",
     "refactory_dsh.optim.request_summary",
     "refactory_dsh.outerloop",

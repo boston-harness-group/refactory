@@ -23,6 +23,7 @@ from .base import (
     ProposalContext,
     considered_text, trajectory_groups, unreadable_proposal,
 )
+from .types import Draft
 
 def text_only(model: Any) -> Any:
     """``model`` with ``tool_policy="none"``, when the client supports one.
@@ -997,6 +998,36 @@ class AutoresearchOptimizer(Optimizer):
         or ``None`` when it keeps it (or the call fails)."""
         return _review_wiring(self, ctx, proposal, warnings, parent)
 
+    def propose_drafts(
+        self, ctx: ProposalContext, k: int, n: int, parents: Sequence[Candidate]
+    ) -> DraftSet:
+        """One model call with K self-ranked drafts.
+
+        Calls ``propose(ctx, n, parents)`` and returns a ``DraftSet`` whose
+        *chosen* entries are the ``Proposal`` objects ``propose`` returned
+        (identity-preserved, placeholders included).  The remaining parsed
+        drafts are appended for the ranker and the trace.
+        """
+        self._last_draft_set = None
+        proposals = self.propose(ctx, n, parents)
+        chosen_drafts = tuple(Draft(proposal=p, rank=0) for p in proposals)
+        extra: tuple[Draft, ...] = ()
+        if self._last_draft_set is not None and self._last_draft_set.drafts:
+            proposed_edits = [p.edit for p in proposals]
+            extra = tuple(d for d in self._last_draft_set.drafts
+                          if d.proposal.edit not in proposed_edits)
+        all_drafts = chosen_drafts + extra
+        return DraftSet(
+            drafts=all_drafts,
+            chosen=tuple(range(len(chosen_drafts))),
+            ranking_reasoning=(self._last_draft_set.ranking_reasoning
+                               if self._last_draft_set else ""),
+            mode="self",
+            requested=k,
+            warning=(self._last_draft_set.warning
+                     if self._last_draft_set else ""),
+        )
+
     def propose(
         self, ctx: ProposalContext, n: int, parents: Sequence[Candidate]
     ) -> list[Proposal]:
@@ -1153,6 +1184,7 @@ class AutoresearchOptimizer(Optimizer):
 
         # --- drafts extraction (proposal_drafts > 1): trace only ---
         draft_set = _extract_drafts(payload, ctx.proposal_drafts, proposals)
+        self._last_draft_set = draft_set
 
         proposals = [*unreadable, *proposals[: max(1, n)]]
         self.record_call(**call, reply=text, proposals=len(proposals) - len(unreadable),

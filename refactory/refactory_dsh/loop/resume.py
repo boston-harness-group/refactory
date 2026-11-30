@@ -297,7 +297,9 @@ class _ResumeMixin:
         for key, name, attribute, core in (
                 ("strategy", self.config.strategy, "strategies", strategies.STRATEGIES),
                 ("optimizer", self.config.optimizer, "optimizers", optim.REGISTRY),
-                ("parent_picker", self.config.parent_picker, "optimizers", optim.REGISTRY)):
+                ("parent_picker", self.config.parent_picker, "optimizers", optim.REGISTRY),
+                ("proposal_ranker", self.config.proposal_ranker, "rankers",
+                 optim.RANKER_REGISTRY)):
             if not name or name in core:
                 continue
             entry = registry.contributions(attribute, self.project).get(name)

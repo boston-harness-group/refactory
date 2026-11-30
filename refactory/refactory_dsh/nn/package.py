@@ -88,6 +88,9 @@ class Package:
     #: (the ``optimizer`` setting), each selected by its class-level ``name``
     #: (``optim.resolve``), found the way ``strategies`` are.
     optimizers: tuple[type, ...] = ()
+    #: Draft rankers (``optim.DraftRanker`` subclasses) the package contributes,
+    #: each selected by its class-level ``name`` (``optim.resolve_ranker``).
+    rankers: tuple[type, ...] = ()
 
     def __post_init__(self) -> None:
         _check(self.name, "package")
@@ -102,7 +105,8 @@ class Package:
             if name in seen:
                 raise PackageError(f"{self.name}: two modes are both named {name!r}")
             seen.add(name)
-        for label, classes in (("strategy", self.strategies), ("optimizer", self.optimizers)):
+        for label, classes in (("strategy", self.strategies), ("optimizer", self.optimizers),
+                                ("ranker", self.rankers)):
             for cls in classes:
                 if not str(getattr(cls, "name", "") or ""):
                     raise PackageError(

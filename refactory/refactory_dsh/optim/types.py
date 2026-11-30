@@ -296,12 +296,11 @@ class DraftSet:
     Recorded in the optimizer trace/journal for analysis.  NOT shown to later
     rounds (no new information flow).
 
-    ``mode`` says who ranked them:
+    ``mode`` is the ranker's name (``DraftRanker.name``):
 
-    - ``"self"``: the proposer generated, critiqued and ranked in one call.
-    - ``"judge"``: a separate ranking component chose from drafts produced by
-      any source (K calls, an agent, a swarm).  Plug a ranker into
-      ``Optimizer.select_from_drafts`` with ``mode="judge"``.
+    - ``"self"``: the proposer's own choice (``SelfRanker``).
+    - Any other value: a ranker contributed by a package or registered in
+      ``ranking.RANKER_REGISTRY``.
 
     ``chosen`` lists the 0-based indices into ``drafts`` whose edits match
     the proposals the caller actually used.  Empty when none match.

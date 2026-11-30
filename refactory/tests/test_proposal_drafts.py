@@ -1,9 +1,9 @@
-"""Self-ranked drafts: typed DraftSet record and select_from_drafts.
+"""Self-ranked drafts: typed DraftSet record and SelfRanker.
 
-Tests the proposer-agnostic DraftSet/Draft types, the base Optimizer's default
-``select_from_drafts``, the ``_extract_drafts`` parser, the real
-``AutoresearchOptimizer.propose`` integration with K = 1 and K = 3, resume
-across a ``proposal_drafts`` change, and profile validation.
+Tests the proposer-agnostic DraftSet/Draft types, the ``SelfRanker``,
+the ``_extract_drafts`` parser, the real ``AutoresearchOptimizer.propose``
+integration with K = 1 and K = 3, resume across a ``proposal_drafts``
+change, and profile validation.
 
 Mutation checks verify that:
   (a2) bypassing ``proposals`` in the real proposer changes the result,
@@ -22,6 +22,7 @@ import pytest
 
 from refactory_dsh.optim import Candidate, Optimizer, Proposal, ProposalContext
 from refactory_dsh.optim.types import Draft, DraftSet
+from refactory_dsh.optim.ranking import DraftRanker, SelfRanker
 from refactory_dsh.optim.random_optimizer import (
     AutoresearchOptimizer, _extract_drafts, _rank_value,
 )
@@ -233,87 +234,82 @@ class TestDraftSetTypes:
 
 
 # ---------------------------------------------------------------------------
-# select_from_drafts (default: use the proposer's ranking)
+# SelfRanker (replaces select_from_drafts)
 # ---------------------------------------------------------------------------
 
 
-class TestSelectFromDrafts:
+class TestSelfRanker:
 
-    def _optimizer(self) -> Optimizer:
-        class Noop(Optimizer):
-            name = "noop"
-            def propose(self, ctx: ProposalContext, n: int, parents: Sequence[Candidate]) -> list[Proposal]:
-                return []
-        return Noop()
+    def _ctx_stub(self):
+        return type("Ctx", (), {"epoch": 1, "generation": 1})()
 
-    def test_picks_rank_1_and_returns_index(self):
+    def test_picks_chosen_index(self):
         d1 = _draft("set_knob", "a", 1, rank=2)
         d2 = _draft("set_knob", "b", 2, rank=1)
         d3 = _draft("set_knob", "c", 3, rank=3)
         ds = DraftSet(drafts=(d1, d2, d3), chosen=(1,), mode="self", requested=3)
-        selected, indices = self._optimizer().select_from_drafts(ds, 1)
-        assert len(selected) == 1
-        assert selected[0].edit["name"] == "b"
-        assert indices == (1,)
+        ranked = SelfRanker().rank(self._ctx_stub(), ds, 1)
+        assert ranked.chosen == (1,)
+        assert ranked.mode == "self"
 
-    def test_picks_top_n(self):
+    def test_falls_back_to_rank(self):
         d1 = _draft("set_knob", "a", 1, rank=3)
         d2 = _draft("set_knob", "b", 2, rank=1)
         d3 = _draft("set_knob", "c", 3, rank=2)
-        ds = DraftSet(drafts=(d1, d2, d3), chosen=(1,), mode="self", requested=3)
-        selected, indices = self._optimizer().select_from_drafts(ds, 2)
-        assert len(selected) == 2
-        assert selected[0].edit["name"] == "b"
-        assert selected[1].edit["name"] == "c"
-        assert indices == (1, 2)
+        ds = DraftSet(drafts=(d1, d2, d3), requested=3)
+        ranked = SelfRanker().rank(self._ctx_stub(), ds, 2)
+        assert ranked.chosen == (1, 2)
 
-    def test_empty_drafts_returns_empty(self):
+    def test_empty_drafts(self):
         ds = DraftSet()
-        selected, indices = self._optimizer().select_from_drafts(ds, 1)
-        assert selected == []
-        assert indices == ()
+        ranked = SelfRanker().rank(self._ctx_stub(), ds, 1)
+        assert ranked.chosen == ()
 
     def test_rank_zero_treated_as_unranked(self):
         d1 = _draft("set_knob", "a", 1, rank=0)
         d2 = _draft("set_knob", "b", 2, rank=1)
-        ds = DraftSet(drafts=(d1, d2), chosen=(1,), mode="self", requested=2)
-        selected, _ = self._optimizer().select_from_drafts(ds, 1)
-        assert selected[0].edit["name"] == "b"
+        ds = DraftSet(drafts=(d1, d2), requested=2)
+        ranked = SelfRanker().rank(self._ctx_stub(), ds, 1)
+        assert ranked.chosen == (1,)
+
+    def test_source_order_when_no_ranks(self):
+        d1 = _draft("set_knob", "a", 1, rank=0)
+        d2 = _draft("set_knob", "b", 2, rank=0)
+        ds = DraftSet(drafts=(d1, d2), requested=2)
+        ranked = SelfRanker().rank(self._ctx_stub(), ds, 1)
+        assert ranked.chosen == (0,)
 
 
 # ---------------------------------------------------------------------------
-# Judge ranker seam: override select_from_drafts
+# Custom ranker seam: DraftRanker subclass
 # ---------------------------------------------------------------------------
 
 
-class TestJudgeRankerSeam:
+class TestCustomRankerSeam:
 
-    def test_judge_overrides_self_ranking(self):
-        """A subclass can re-rank drafts (the 'judge' seam)."""
+    def test_custom_ranker_overrides_self_ranking(self):
+        """A DraftRanker subclass can re-rank drafts."""
 
-        class JudgeOptimizer(Optimizer):
-            name = "judge-test"
-            def propose(self, ctx: ProposalContext, n: int, parents: Sequence[Candidate]) -> list[Proposal]:
-                return []
-            def select_from_drafts(self, drafts: DraftSet, n: int) -> tuple[list[Proposal], tuple[int, ...]]:
-                reversed_indexed = sorted(enumerate(drafts.drafts), key=lambda p: -(p[1].rank or 0))
-                picked = reversed_indexed[:max(1, n)]
-                return [d.proposal for _, d in picked], tuple(i for i, _ in picked)
+        class ReverseRanker(DraftRanker):
+            name = "reverse"
+            def rank(self, ctx, drafts, n):
+                indexed = sorted(enumerate(drafts.drafts), key=lambda p: -(p[1].rank or 0))
+                chosen = tuple(i for i, _ in indexed[:max(1, n)])
+                return DraftSet(drafts=drafts.drafts, chosen=chosen,
+                                mode=self.name, requested=drafts.requested)
 
         d1 = _draft("set_knob", "a", 1, rank=1)
         d2 = _draft("set_knob", "b", 2, rank=2)
         d3 = _draft("set_knob", "c", 3, rank=3)
         ds = DraftSet(drafts=(d1, d2, d3), chosen=(0,), mode="self", requested=3)
 
-        default_opt = TestSelectFromDrafts()._optimizer()
-        default_selected, default_indices = default_opt.select_from_drafts(ds, 1)
-        assert default_selected[0].edit["name"] == "a"
-        assert default_indices == (0,)
+        ctx = type("Ctx", (), {"epoch": 1, "generation": 1})()
+        self_ranked = SelfRanker().rank(ctx, ds, 1)
+        assert self_ranked.chosen == (0,)
 
-        judge_opt = JudgeOptimizer()
-        judge_selected, judge_indices = judge_opt.select_from_drafts(ds, 1)
-        assert judge_selected[0].edit["name"] == "c"
-        assert judge_indices == (2,)
+        reverse_ranked = ReverseRanker().rank(ctx, ds, 1)
+        assert reverse_ranked.chosen == (2,)
+        assert reverse_ranked.mode == "reverse"
 
 
 # ---------------------------------------------------------------------------
@@ -324,9 +320,8 @@ class TestJudgeRankerSeam:
 class TestNonModelProposerDrafts:
 
     def test_scripted_optimizer_with_drafts(self, tmp_path):
-        """A non-model optimizer can build a DraftSet, pass it through
-        select_from_drafts, and record it — the structure is not baked into
-        the model's prompt+parse."""
+        """A non-model optimizer can build a DraftSet via propose_drafts
+        and record it — the structure is not baked into the model's prompt+parse."""
 
         class DraftingOptimizer(Optimizer):
             name = "drafting"
@@ -338,9 +333,11 @@ class TestNonModelProposerDrafts:
                     ranking_reasoning="20 targets the gap better",
                     mode="self", requested=2,
                 )
-                selected, indices = self.select_from_drafts(ds, max(1, n))
-                self.record_call(kind="propose", draft_set=ds.to_dict())
-                return selected
+                ranker = SelfRanker()
+                ranked = ranker.rank(ctx, ds, max(1, n))
+                self.record_call(kind="propose", draft_set=ranked.to_dict())
+                return [ranked.drafts[i].proposal for i in ranked.chosen
+                        if i < len(ranked.drafts)]
 
         trace_file = tmp_path / "trace.jsonl"
         opt = DraftingOptimizer()
@@ -707,23 +704,24 @@ class TestMalformedDraftsKeepReply:
 class TestMutationChecks:
 
     def test_ignoring_ranking_gives_wrong_proposal(self):
-        """If select_from_drafts ignored the ranking and always picked the first
+        """If the ranker ignored the ranking and always picked the first
         draft, the test would get a different proposal."""
         d1 = _draft("set_knob", "a", 1, rank=3)
         d2 = _draft("set_knob", "b", 2, rank=1)
         d3 = _draft("set_knob", "c", 3, rank=2)
         ds = DraftSet(drafts=(d1, d2, d3), chosen=(1,), mode="self", requested=3)
 
-        class IgnoreRanking(Optimizer):
-            name = "ignore-ranking"
-            def propose(self, ctx, n, parents): return []
-            def select_from_drafts(self, drafts: DraftSet, n: int) -> tuple[list[Proposal], tuple[int, ...]]:
-                return [d.proposal for d in drafts.drafts[:max(1, n)]], (0,)
+        class IgnoreRanker(DraftRanker):
+            name = "ignore"
+            def rank(self, ctx, drafts, n):
+                return DraftSet(drafts=drafts.drafts, chosen=(0,),
+                                mode=self.name, requested=drafts.requested)
 
-        default_opt = TestSelectFromDrafts()._optimizer()
-        correct, _ = default_opt.select_from_drafts(ds, 1)
-        broken, _ = IgnoreRanking().select_from_drafts(ds, 1)
-        assert correct[0].edit["name"] != broken[0].edit["name"]
+        ctx = type("Ctx", (), {"epoch": 1, "generation": 1})()
+        correct = SelfRanker().rank(ctx, ds, 1)
+        broken = IgnoreRanker().rank(ctx, ds, 1)
+        assert correct.drafts[correct.chosen[0]].proposal.edit["name"] != \
+               broken.drafts[broken.chosen[0]].proposal.edit["name"]
 
     def test_draft_set_not_in_later_rounds(self):
         """DraftSet is recorded in the trace but NOT fed back through rejections
