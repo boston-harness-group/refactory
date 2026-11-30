@@ -73,6 +73,9 @@ class RunContext:
         self.memory = memory
         self.enforce_writes = enforce_writes
         self.iteration = 0
+        #: This node's visit in the run, counted from 1 (`count_attempt`): a gate that
+        #: sends work back reads its limit from a knob and compares it with this (C59).
+        self.attempt = 1
         self.node_id = ""
         self._declared: tuple[str, ...] = ()
         self._declared_reads: tuple[str, ...] = ()
@@ -452,3 +455,29 @@ def _render_conditionals(template: str, values: dict[str, Any]) -> str:
     if _emitting():
         result.append(template[pos:])
     return "".join(result)
+
+
+#: Each node's visits in a run, by node id (`count_attempt`).
+ATTEMPTS_FILE = ".refactory/attempts.json"
+
+
+def count_attempt(workdir: Path, node_id: str) -> int:
+    """Count one more visit of ``node_id`` in the run at ``workdir`` and return it, from 1.
+
+    Kept on disk, so the walker and the spine (one process per node) count alike, and a
+    resumed run goes on counting."""
+    import json
+
+    path = Path(workdir) / ATTEMPTS_FILE
+    try:
+        counts = json.loads(path.read_text())
+        counts = counts if isinstance(counts, dict) else {}
+    except (OSError, ValueError):
+        counts = {}
+    counts[node_id] = int(counts.get(node_id) or 0) + 1
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(counts, sort_keys=True))
+    except OSError:
+        pass
+    return counts[node_id]

@@ -410,7 +410,7 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     the stage's own window), or ``("", None, "")``: a budget run out first, then a write
     into the person's input (one found again after a fix first), then the first failure
     in `STAGES` order."""
-    from refactory_dsh import claim_check, create_ops, input_guard, sandbox
+    from refactory_dsh import claim_check, create_ops, hygiene, input_guard, sandbox
 
     name = str(ctx.facts["name"])
     try:
@@ -431,8 +431,10 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     def smoke_job() -> Any:
         ran = create_ops.smoke(ctx, project=view, guard=guard / "smoke", described=described,
                                check_input=False, agent_nodes=agent_nodes)
-        # A claim-driven tool kept a before-run showing its claim held (C56).
+        # A claim-driven tool kept a before-run showing its claim held (C56); the score
+        # measures something and the change stays in its declared scope (C59).
         claim_check.check_before(ctx)
+        hygiene.check_smoke(ctx)
         return ran
 
     def mode_jobs(mode: str, about: Any) -> dict[str, Any]:

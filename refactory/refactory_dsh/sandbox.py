@@ -1433,6 +1433,20 @@ def smoke(
         "    _irp.write_text(json.dumps(list(result.item_records), default=str))\n"
         # The knob values the run used, so a comparison can say what differed (dm-263).
         # Reported after the run, so a mode that cannot report them still passes.
+        # C59: score() on an empty run (no facts, an empty folder) beside the real one, so
+        # the package check can tell a score that measures nothing; and the change the run
+        # made (repo_change's ``files``) beside the scope the mode declares.
+        "try:\n"
+        "    import tempfile as _tempfile\n"
+        "    from refactory_dsh.nn import RunResult as _RunResult\n"
+        f"    _empty = Path(_tempfile.mkdtemp(prefix='degraded-', dir={str(Path(workdir))!r}))\n"
+        "    degraded_score = mode.score(_RunResult(facts={}, exit_ok=True, workdir=_empty))\n"
+        "except Exception as _exc:\n"
+        "    degraded_score = 'error: ' + type(_exc).__name__\n"
+        "scored = bool(mode.is_scored()) and not getattr(mode, 'unscored_reason', '')\n"
+        "_files = (getattr(result, 'facts', None) or {}).get('files')\n"
+        "changed = [str(f) for f in _files] if isinstance(_files, (list, tuple)) else None\n"
+        "output_scope = list(getattr(mode, 'output_scope', ()) or ())\n"
         "try:\n"
         "    knobs = {name: entry.get('value') for name, entry in"
         " (mode.state_dict().get('knobs') or {}).items() if isinstance(entry, dict)}\n"
@@ -1441,6 +1455,8 @@ def smoke(
         "print(json.dumps({'exit_ok': result.exit_ok, 'error': result.error,"
         " 'score': result.score, 'iterations': result.iterations, 'knobs': knobs,"
         " 'model_calls': getattr(result, 'model_calls', None),"
+        " 'degraded_score': degraded_score, 'scored': scored, 'changed': changed,"
+        " 'output_scope': output_scope,"
         " 'timeout_kind': getattr(result, 'timeout_kind', None),"
         " 'item_limit': sample.get('item_limit'), 'sample': sample}, default=str))\n"
     )
@@ -1540,6 +1556,9 @@ def verify_sandboxed(
         # Each constructed mode's knobs, for the checks made outside the sandbox (the
         # README's run command, the adversarial cases: `create_ops.check_package`).
         "modes = {}\n"
+        # Per mode, what reads a knob outside the ops' code (a field binding, a prompt's
+        # slot) and which gates loop back, for the hygiene check outside (C59, `hygiene`).
+        "knob_use = {}\n"
         f"requires_data_node = {bool(requires_data_node)!r}\n"
         f"required_tasks = {required_tasks!r}\n"
         f"required_inputs = {tuple(requires_input)!r}\n"
@@ -1566,6 +1585,21 @@ def verify_sandboxed(
         "        problems.append(f'{identifier}: cannot be constructed: {exc}')\n"
         "        continue\n"
         "    modes[identifier] = sorted((mode.state_dict().get('knobs') or {}).keys())\n"
+        "    try:\n"
+        "        import re as _re\n"
+        "        from refactory_dsh.nn.loops import loop_edges as _loop_edges\n"
+        "        _graph = mode.graph()\n"
+        "        _bound = set()\n"
+        "        for _node in _graph.nodes.values():\n"
+        "            _bound.update(_knob for _field, _knob in _node.field_bindings)\n"
+        "            for _text in (_node.prompt_template or '', getattr(_node, 'system_prompt_template', '') or ''):\n"
+        "                _bound.update(_re.findall(r'\\{\\{\\s*(\\w+)\\s*\\}\\}', _text))\n"
+        "        _loops = {_source for _source, _target, _cond in _loop_edges(_graph)}\n"
+        "        knob_use[identifier] = {'knobs': modes[identifier], 'bound': sorted(_bound),\n"
+        "            'gates': sorted([_id, _node.evaluator] for _id, _node in _graph.nodes.items()\n"
+        "                            if _node.kind == 'gate' and _node.evaluator and _id in _loops)}\n"
+        "    except Exception:\n"
+        "        pass\n"
         "    if not mode.is_scored() and not getattr(mode, 'unscored_reason', ''):\n"
         "        problems.append(f'{identifier} does not override score(), so it produces no signal')\n"
         "    if not mode.parameters():\n"
@@ -1682,7 +1716,8 @@ def verify_sandboxed(
         "                problems.append(msg)\n"
         "            else:\n"
         "                warnings.append(msg)\n"
-        "print(json.dumps({'problems': problems, 'warnings': warnings, 'modes': modes}))\n"
+        "print(json.dumps({'problems': problems, 'warnings': warnings, 'modes': modes,"
+        " 'knob_use': knob_use}))\n"
     )
     return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)
 

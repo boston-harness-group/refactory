@@ -165,6 +165,11 @@ class Mode:
     #: inference ("it happens not to override score") into a declaration the
     #: registry, the sandbox and a reader can all check.
     unscored_reason: ClassVar[str] = ""
+    #: The paths a run's change may touch, as globs relative to what it changes (C59):
+    #: the package check refuses a change outside them (a stray ``explanation.txt``),
+    #: and a mode that makes a change without declaring them. Empty for a mode that
+    #: makes no change.
+    output_scope: ClassVar[tuple[str, ...]] = ()
     #: What `upgrade_state` changed in the state this instance loaded, one note each;
     #: empty for a state that needed nothing (a fresh build among them).
     state_upgrades: tuple[str, ...] = ()

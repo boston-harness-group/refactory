@@ -2089,7 +2089,15 @@ def check_package(
         requires_success=requires_success,
     )
     problems.extend(checked.payload.get("problems") or [])
-    from refactory_dsh import adversarial
+    from refactory_dsh import adversarial, hygiene
+    # Knobs nothing reads, loops bound to no knob (C59): refused in a new package, warned
+    # of in an edit, as an output cap is.
+    for found in hygiene.knob_problems(root, checked.payload.get("knob_use") or {}):
+        if is_new:
+            problems.append(found)
+        else:
+            from refactory_dsh import target_guard
+            target_guard.warn(f"hygiene (non-blocking): {found}")
     modes = checked.payload.get("modes") if checked.ok else None
     problems.extend(readme_command_problems(root, name, modes, required=is_new))
     problems.extend(adversarial.problems(root, required=requires_adversarial, modes=modes,
@@ -2931,6 +2939,9 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
         "described": described,
         "timeout_kind": _timeout_kind,
         "item_limit": result.payload.get("item_limit"),
+        # What the package check's hygiene reads (C59, `hygiene`).
+        **{key: result.payload.get(key) for key in (
+            "degraded_score", "scored", "changed", "output_scope", "model_calls")},
         # The split sampled and the items each Task-bound node ran, so a reader can see
         # that no val or test item ran (`_smoke_split`, `sandbox.smoke_sample`).
         "split": split_record,
@@ -3124,11 +3135,11 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
     (`package_check`), whose ``guard`` folder holds the smoke's own input baseline.
     """
     from refactory_dsh import adversarial, authoring_evidence as evidence, claim_check, empty_input, input_guard
-    from refactory_dsh import input_probe, reach_scan
+    from refactory_dsh import hygiene, input_probe, reach_scan
 
     if isinstance(exc, (empty_input.Finding, adversarial.Finding, claim_check.Finding,
-                        input_guard.InputCopyChanged, reach_scan.ReachedOutside,
-                        input_probe.ProbeFinding)):
+                        hygiene.Finding, input_guard.InputCopyChanged,
+                        reach_scan.ReachedOutside, input_probe.ProbeFinding)):
         # A typed, repairable code finding: its reason quotes file names the mode chose,
         # so it is never classified by its words (`evidence.failure_kind`). The empty-input
         # run reported on no input; an adversarial case was reported as a success; the

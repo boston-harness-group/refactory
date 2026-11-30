@@ -17,7 +17,7 @@ from ..graph import PROCEED, Graph, Node, op_io
 from ..loops import loop_edges
 from ..mode import RunResult
 from ..record import RunRecord
-from .context import ModelClient, RunContext, Step, Verdict, _SENTINEL, render
+from .context import ModelClient, RunContext, Step, Verdict, _SENTINEL, count_attempt, render
 from .failures import (
     ExecutionError,
     GateStop,
@@ -619,6 +619,7 @@ class Executor:
 
             self.ctx.iteration = len(self.steps)
             self.ctx.node_id = current
+            self.ctx.attempt = count_attempt(self.ctx.workdir, current)
             # As authored, as the spine hands them to its ops (`graph.op_io`).
             self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
             self.ctx._produced = set()  # noqa: SLF001
@@ -797,6 +798,7 @@ class Executor:
                 continue
             self.ctx.iteration = len(self.steps)
             self.ctx.node_id = current
+            self.ctx.attempt = count_attempt(self.ctx.workdir, current)
             # As authored, as the spine hands them to its ops (`graph.op_io`).
             self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
             self.ctx._produced = set()  # noqa: SLF001
@@ -1066,6 +1068,7 @@ class Executor:
             "read_renames": dict((node.renames or {}).get("reads") or {}),
             "memory": self.ctx.memory,
             "iteration": self.ctx.iteration,
+            "attempt": self.ctx.attempt,
             "verdicts": dict(self.ctx.verdicts),
             "enforce_writes": self.ctx.enforce_writes,
         }

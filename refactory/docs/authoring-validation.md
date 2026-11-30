@@ -219,6 +219,20 @@ the before-check the claim is already satisfied (`outcomes.PROBE_ENV`): it must 
 call, so the reproduction runs before any paid agent. Both are repairable findings; the
 receipt is `claim-check.json`. A tool with no claim is not asked.
 
+The package check's **hygiene** (`refactory_dsh.hygiene`, C59). The smoke also reports
+what `score()` gives on an empty run (no facts, an empty folder): the same number as on
+the smoke's output means the score measures nothing, refused unless the mode declares
+itself unscored (`unscored_reason`). A run that changed files (repo_change's `files`)
+must declare where its change may go, `Mode.output_scope` (globs; `dir/` covers what is
+under it), and stay there: a stray `explanation.txt` committed beside a fix is refused.
+The structural check names a declared knob nothing reads (no `ctx.knob`, field binding or
+prompt slot) and a gate that sends work back comparing a retry counter with a number in
+its code while reading no knob, in a new package (an edit is warned). Each op and gate
+gets its visit in the run, counted from 1, as `ctx.attempt` (both runtimes; kept in
+`.refactory/attempts.json`), to compare with a knob. The QA director turns each README or
+report claim, and each stated constraint, into a probe; a rule said only in a prompt, or
+a test guard that misses `conftest.py` or pytest config, is unbacked.
+
 The structural check also holds the README's run commands to the CLI (C33). Every
 `refactory ...` line of a fenced code block, and every inline code span starting with
 `refactory` (after a `$` prompt, `uv run` or `VAR=value` settings), is read as a shell

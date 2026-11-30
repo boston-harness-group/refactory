@@ -90,6 +90,9 @@ QA_CODING_TOOL_RULE = (
     "deliberately wrong answer; a check that passes on wrong output is BLOCKING.\n"
     "- Show that model-written code never receives the person's real path; "
     "it must receive a copy. Any real path in a model-written command is BLOCKING.\n"
+    "- Turn each claim in the README or report, and each stated constraint, into a probe "
+    "and run it. A rule said only in a prompt (\"do not edit tests\") or a test guard that "
+    "misses conftest.py or pytest config is unbacked: BLOCKING when an ask relies on it.\n"
 )
 
 #: How a reviewer runs the package: it is installed nowhere until the reviews pass, so
@@ -227,7 +230,10 @@ BUILT_TOOL_RULES = (
     "Give an agent "
     "what it needs as a declared read or in its prompt, never by having it search. The "
     "package check runs the mode with each input script swapped for a probe, and sends "
-    "back a run on the person's folder or an agent that reached outside its run.\n\n"
+    "back a run on the person's folder or an agent that reached outside its run.\n"
+    "- (f) Every knob is read; a loop's limit is a knob, compared with `ctx.attempt` "
+    "(from 1). A mode that changes files declares `output_scope` (globs) and stays in it; "
+    "score() must differ on an empty run.\n\n"
     "## Test and script verdicts\n"
     "Decide a verdict on a Python test or script failing with `refactory_dsh.outcomes`, "
     "never its exit code: a crash exits 1 too.\n"
