@@ -393,15 +393,19 @@ def test_the_workspace_builder_runs_the_tests_its_change_touches_not_the_full_su
     design_fast's builders are told to run the tests their change touches and the brief's
     own example, and that the check runs the full suite after they answer (approved
     2026-10-27); design's still reverts each change and reruns its test. No other mode's
-    builder is told this."""
+    builder is told this. design_fast's builder has the briefing with the fast modes' rule
+    on subagents (it works alone)."""
+    from refactory_dsh.build_loop import WORKSPACE_BRIEFING_FAST
     from refactory_dsh.design import EMIT_CHECKLIST, WORKSPACE_BRIEFING
     from test_lowering_smoke import _mode_classes
 
     modes = dict(_mode_classes())
     told = {key: cls().build().nodes.get("emit") for key, cls in modes.items()}
-    assert sorted(key for key, node in told.items()
-                  if node is not None and WORKSPACE_BRIEFING in node.prompt_template) == [
-        "default_pack-design", "default_pack-design_fast"]
+    briefed = {key: briefing for key, node in told.items() for briefing in
+               (WORKSPACE_BRIEFING, WORKSPACE_BRIEFING_FAST)
+               if node is not None and briefing in node.prompt_template}
+    assert briefed == {"default_pack-design": WORKSPACE_BRIEFING,
+                       "default_pack-design_fast": WORKSPACE_BRIEFING_FAST}
     for key in ("default_pack-design", "default_pack-design_fast"):
         emit = told[key].prompt_template
         for line in ("Run there, as often as you need, the tests your change touches",
@@ -420,7 +424,7 @@ def test_the_workspace_builder_runs_the_tests_its_change_touches_not_the_full_su
                      "read that file instead of rerunning"):
             assert line in emit, (key, line)
         assert "targeted edits" in emit, (key, "targeted edits")
-        assert "subagents only for short" in emit, (key, "subagents only for short")
+        assert ("subagents only for short" in emit) == (key == "default_pack-design"), key
         # The only mention of the whole suite is the one telling the builder not to run it,
         # and no timeout is suggested for the targeted command.
         assert emit.count("whole test suite") == 1, key

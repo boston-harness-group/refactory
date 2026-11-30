@@ -85,19 +85,34 @@ QA_DIRECTOR_PACKAGE_NOTE = (
     + QA_CODING_TOOL_RULE
 )
 
-#: A harness is for a class of work (create's emit prompt, kept for the build loop's).
-HARNESS_RULES = (
+#: How a Task-bound or data-fed harness takes its items, stated once (create's and
+#: create_fast's emit prompts). Rendered only when the run's harness has a `data` node:
+#: `prepare` publishes ``data_node`` as "yes" when a Task is named or a data node asked
+#: for (`create_ops._binding_metadata`).
+TASK_BINDING_RULES = (
+    "{% if data_node == 'yes' %}"
+    "## The Task and the `data` node\n"
     "A harness is for a class of work, not for one instance of it. When a "
     "Task is bound, the harness reads its input from that Task's item — the "
     "`data` node writes `current_item.json` before each pass — or accepts "
     "it as one of the declared inputs below, and it must not hardcode a "
-    "single sample. The `data` node is the input port and stays feedable at "
+    "single sample. Bound to a Task, the mode accepts that Task's per-item prompt as its "
+    "input and produces what its `verify()` scores, and the graph's start node is the "
+    "`data` node, whose `subgraph_entry` and `subgraph_exit` delimit the per-item "
+    "subgraph. The "
+    "`data` node is the input port and stays feedable at "
     "run time: declare `task_ref`, or `source_path` with a `source_format` "
     "of `directory`, `jsonl` or `csv`, and never `inline_items`. Any item "
     "of the class may arrive, with whatever path or fields it names, so "
     "assume nothing about a particular one.\n\n"
-    "Keep each required ungraded deliverable's producer in invariants(); "
-    "do not let successful numeric grading conceal a missing explanation. "
+    "{% endif %}"
+)
+
+#: What a harness's code must hold to (create's emit prompt, kept for the build loop's).
+#: Protecting ungraded deliverables with invariants() and refusing missing input are the
+#: API's to say (`create_ops.API`, the ``api`` fact both emit prompts show).
+HARNESS_RULES = TASK_BINDING_RULES + (
+    "Do not let successful numeric grading conceal a missing explanation. "
     "If the required content is absent, fail or retry instead of publishing "
     "a success-shaped fallback. Treat the Task input's documented JSON "
     "values and strings as data; do not reject ordinary quoted prose just "
@@ -105,10 +120,7 @@ HARNESS_RULES = (
     "the promised structure and substantive content. Identify unresolved "
     "fields in their actual template context; punctuation, braces, or "
     "ordinary words alone are not evidence of a placeholder. Keep guards "
-    "small and specific to a stated contract violation. When the run's "
-    "input is missing or empty, raise an error naming what is missing (a "
-    "non-zero exit) and write no results file, not even a report that there "
-    "was no input; never fabricate, simulate or sample stand-in input data.\n\n"
+    "small and specific to a stated contract violation.\n\n"
 )
 
 #: Where a package's files go and what it must hold (create's emit prompt, for a builder
@@ -124,10 +136,7 @@ PACKAGE_RULES = (
     "any module the ops or the mode need. The README must have sections covering: what "
     "the mode does, how to run it, its outputs and its limits. Never write into the "
     "person's input folders: a mode reads them, never modifies them. Use the declared ops "
-    "module path in every `call` and `evaluator`. When a Task is bound, the mode must "
-    "accept that Task's per-item prompt as its input and produce what its `verify()` "
-    "scores, and the graph's start node is a `data` node whose `subgraph_entry` and "
-    "`subgraph_exit` delimit the per-item subgraph.\n"
+    "module path in every `call` and `evaluator`.\n"
     "A revision starts from the package it revises, already in your workspace: change "
     "only what the brief asks for, with targeted edits, and keep every other file as it "
     "is, its README, data and other non-Python files included. Remove a file only when "
@@ -511,9 +520,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "operation, every node, every knob, and what score() reads. Be concrete "
                 "and complete — the next step writes the code from your design alone. "
                 "For each required deliverable, name its meaningful content, producer, "
-                "run-time check, and whether score() measures it. Protect required "
-                "ungraded producers with Mode.invariants(), using artifact_produced "
-                "where appropriate. A placeholder or same-named fallback is not the "
+                "run-time check, and whether score() measures it. A placeholder or "
+                "same-named fallback is not the "
                 "requested output. Preserve mathematical reasoning in the delivered "
                 "document, not only in transient programs or execution metadata. "
                 "Design for the whole class of work, not for one sample: when a Task is "

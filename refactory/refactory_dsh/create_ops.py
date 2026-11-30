@@ -156,13 +156,12 @@ The context offers `ctx.knob(name, default)`, `ctx.read_json(name, default)`,
 
 Missing input is an error, never a reason to invent one. When the input a run is
 given is missing or empty -- an input folder with no files, an empty file, a Task item
-with no data -- the operation raises an error naming what is missing. It never
-fabricates, simulates or samples stand-in input data and never reports on a
-substitute: a run on invented data that exits 0 reads as a result and is not one.
-When required input is missing or empty, the mode stops with an error naming what is
-missing (a non-zero exit) and writes no results file -- not even a report that there
-was no input. Canonical validation runs the mode once more with its input empty and
-refuses a mode that then exits 0, whatever it wrote or reported.
+with no data -- the operation raises an error naming what is missing, so the mode stops
+with a non-zero exit and writes no results file -- not even a report that there was no
+input. It never fabricates, simulates or samples stand-in input data and never reports
+on a substitute: a run on invented data that exits 0 reads as a result and is not one.
+Canonical validation runs the mode once more with its input empty and refuses a mode
+that then exits 0, whatever it wrote or reported.
 
 An agent's reply is text, and a model wraps more than JSON around its answer: prose, a
 fence, even a tool-call transcript it invented. An operation that reads an agent's JSON
@@ -509,19 +508,16 @@ def research_problems(ctx: Any, raw: str, research_scope: str, *,
                 problems.append(f"{label}: {path} is missing or empty")
             elif slug and RESEARCH_SLUG.fullmatch(slug) and ctx.exists(path):
                 content = ctx.read_text(path)
-                from refactory_dsh.findings_coverage import definitions
+                from refactory_dsh.findings_coverage import definitions, slug_mismatch
                 defs = definitions(content)
                 if content.strip() and not defs:
                     problems.append(
                         f"{label}: {path} has no FND-<slug>-<n> finding ids"
                     )
                 else:
-                    for fid, fslug, _fn, _line_text in defs:
-                        if fslug != slug:
-                            problems.append(
-                                f"{label}: {path} has id {fid} with slug "
-                                f"'{fslug}' but the file's slug is '{slug}'"
-                            )
+                    mismatch = slug_mismatch(path, slug, defs)
+                    if mismatch:
+                        problems.append(f"{label}: {mismatch}")
                     seen_fids: set[str] = set()
                     for fid, _fslug, _fn, _line_text in defs:
                         if fid in seen_fids:
@@ -743,9 +739,24 @@ def survey(ctx: Any) -> dict[str, Any]:
                 lines.append(f"    {mode['name']} (unusable: {mode['problem']})")
                 continue
             lines.append(
-                f"    {mode['id']}: knobs {mode['knobs']}; nodes {mode['nodes']}"
+                f"    {mode['id']}: knobs {_authored_knobs(mode)}; nodes {mode['nodes']}"
             )
     return {"survey": "\n".join(lines), "existing": [e["package"] for e in installed]}
+
+
+#: The knob every agent node is given for its system prompt (`nn.Mode`'s
+#: ``_auto_system_prompt_knobs``): ``<node id>__system_prompt``.
+_AUTO_SYSTEM_PROMPT = "__system_prompt"
+
+
+def _authored_knobs(mode: dict[str, Any]) -> list[str]:
+    """A surveyed mode's knobs as the survey text lists them: without the system-prompt
+    knob each agent node is given, which says nothing about what the mode offers and
+    was most of the list for the large modes (survey.json keeps every knob)."""
+    nodes = set(mode["nodes"])
+    return [knob for knob in mode["knobs"]
+            if not (knob.endswith(_AUTO_SYSTEM_PROMPT)
+                    and knob[:-len(_AUTO_SYSTEM_PROMPT)] in nodes)]
 
 
 def review_design(ctx: Any) -> str:

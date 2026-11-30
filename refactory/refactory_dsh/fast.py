@@ -271,7 +271,8 @@ class CreateFastMode(CreateMode):
                           notes="record only the explicitly requested reference; fast mode does not research other packages"))
         if self.plan_first:
             _strategy_node(graph, artifact=False)
-        from refactory_dsh.build_loop import BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_INTRO, WORKSPACE_STOP
+        from refactory_dsh.build_loop import (BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_INTRO_FAST,
+                                              WORKSPACE_STOP)
         graph.add(Node(
             "emit", "agent", role="builder", resource_role="work",
             prompt_template=(
@@ -287,11 +288,11 @@ class CreateFastMode(CreateMode):
                 "only to resolve a concrete missing dependency or detail; do not search for "
                 "other packages, read framework internals, delivery receipts or prior "
                 "acceptance histories. Preserve Task bindings, feedable inputs and required "
-                "artifact invariants. Do not delegate or launch research or review subagents. "
+                "artifact invariants. "
                 "The package check and one focused QA stage follow.\n\n"
                 + HARNESS_RULES
                 + PACKAGE_RULES
-                + WORKSPACE_INTRO
+                + WORKSPACE_INTRO_FAST
                 + PACKAGE_SELF_CHECK
                 + WORKSPACE_STOP
             ), reads=("brief.json", "survey.json", "repair.txt", "check-record.json")
@@ -409,7 +410,7 @@ class DesignFastMode(DesignMode):
             notes="read the artifact brief, and say where the run works",
         ))
         _strategy_node(graph, artifact=True)
-        from refactory_dsh.design import BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_BRIEFING
+        from refactory_dsh.build_loop import BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_BRIEFING_FAST
         from refactory_dsh.create_ops import VERIFIER_RESPONSE_FILE
         graph.add(Node(
             "emit", "agent", role="builder", resource_role="work",
@@ -421,9 +422,8 @@ class DesignFastMode(DesignMode):
                 "Repair feedback: {{repair_feedback}}\n"
                 "Implement the smallest complete change. Read the relevant project files to make "
                 "the change. Do not read framework internals, worker receipts, graph configuration "
-                "or prior acceptance histories. Do not delegate or launch research, reviewer agents "
-                "or an optimizer.\n"
-                + WORKSPACE_BRIEFING
+                "or prior acceptance histories. Do not launch an optimizer.\n"
+                + WORKSPACE_BRIEFING_FAST
                 + "\n## Writing tests\n" + TEST_RULES
                 + "The runtime runs the requested check and one focused QA review next. Preserve all "
                 "requested behavior. Do not invoke downstream graph operations yourself. When the "

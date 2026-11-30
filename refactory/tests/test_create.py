@@ -4338,3 +4338,62 @@ def test_fast_gate_qa_input_change_path_words_not_classified(tmp_path, monkeypat
     joined = " ".join(str(f) for f in repaired[0])
     assert "modified the person's input" in joined
     assert subpath.split("/")[0] in joined
+
+
+# ── create's emit prompt says each rule once ────────────────────────────────
+
+def _rendered_emit(mode_class, tmp_path, task_refs, data_node):
+    from refactory_dsh.nn import RunContext
+    from refactory_dsh.nn.executor import render
+
+    facts = {"api": create_ops.API, **create_ops._binding_metadata(task_refs, data_node)}
+    ctx = RunContext(tmp_path, knobs={"data_node": False}, facts=facts)
+    return render(mode_class().build().nodes["emit"].prompt_template, ctx)
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_the_emit_prompt_states_each_harness_rule_once(tmp_path, fast):
+    """Refusing missing input and protecting ungraded deliverables with invariants() are the
+    API's to say (the emit prompt shows it); the harness rules and the API said each again."""
+    from refactory_dsh.fast import CreateFastMode
+
+    prompt = _rendered_emit(CreateFastMode if fast else CreateMode, tmp_path, ["pkg.tasks:T"], True)
+    assert prompt.count("naming what is missing") == 1
+    assert prompt.count("producer in invariants()") == 1
+    assert prompt.count("subgraph_entry") == 1 and prompt.count("never `inline_items`") == 1
+    # The design prompt reads the same API, and no longer says it again either.
+    assert "Protect required ungraded producers" not in CreateMode().build().nodes["design"].prompt_template
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_the_task_block_is_shown_only_when_the_harness_has_a_data_node(tmp_path, fast):
+    """How a harness takes a Task's items is for a harness with a `data` node: a Task-bound
+    or data-fed one (`prepare`'s ``data_node`` fact, which outranks the knob), not a
+    single-shot one."""
+    from refactory_dsh.fast import CreateFastMode
+
+    cls = CreateFastMode if fast else CreateMode
+    for refs, data_node in ((["pkg.tasks:T"], True), ([], True)):
+        prompt = _rendered_emit(cls, tmp_path, refs, data_node)
+        assert prompt.count("## The Task and the `data` node") == 1
+        assert "per-item prompt" in prompt and "{%" not in prompt
+    single = _rendered_emit(cls, tmp_path, [], False)
+    assert "## The Task and the `data` node" not in single
+    assert "subgraph_entry" not in single and "inline_items" not in single and "{%" not in single
+
+
+def test_the_survey_text_leaves_out_each_nodes_system_prompt_knob(tmp_path, monkeypatch):
+    """Every agent node has a `<node>__system_prompt` knob; listed for each mode, they were
+    most of the survey create's strategy prompts read. survey.json keeps every knob."""
+    from refactory_dsh.nn import RunContext
+
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    ctx = RunContext(tmp_path)
+    text = create_ops.survey(ctx)["survey"]
+    line = next(row for row in text.splitlines() if row.strip().startswith("default_pack/create:"))
+    assert "__system_prompt" not in text
+    assert "'builder_timeout_s'" in line and "'emit'" in line
+    recorded = json.loads((tmp_path / "survey.json").read_text())
+    create = next(mode for package in recorded["packages"] if package["package"] == "default_pack"
+                  for mode in package["modes"] if mode["id"] == "default_pack/create")
+    assert "emit__system_prompt" in create["knobs"]
