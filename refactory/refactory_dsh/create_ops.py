@@ -2157,7 +2157,13 @@ def _smoke_split(ctx: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     _check_manifest_disjoint(manifest, source)
     record["parts_manifest"] = str(path)
     copy = ctx.workdir / SMOKE_PARTS
-    copy.write_text(json.dumps(manifest, indent=2))
+    # Replaced whole, never rewritten in place: the package check's runs draw it at once
+    # (`package_check._run_stages`), and one must never read another's half-written copy.
+    import uuid
+
+    staged = copy.with_name(f"{copy.name}.{uuid.uuid4().hex}.tmp")
+    staged.write_text(json.dumps(manifest, indent=2))
+    os.replace(staged, copy)
     return {"holdout": holdout, "parts_manifest": copy.resolve()}, record
 
 
@@ -2356,14 +2362,20 @@ def guarded_inputs(ctx: Any, identifier: str, project: Path, *, timeout_s: int,
                                run_root=ctx.workdir)
 
 
-def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None) -> dict[str, Any]:
+def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
+          described: Any = None, check_input: bool = True) -> dict[str, Any]:
     """One canonical execution of the revision, followed by optional comparison.
 
     ``project`` is the project the package is loaded from, when that is not the person's
     (`project_for_nodes`): a view holding a commit's package (`package_check`). The
     person's input is still found and judged against their own project, and the source of
     a revision is still theirs. ``guard`` is a folder for this smoke's own input baseline
-    (`input_guard.window_baseline`) instead of the run's.
+    (`input_guard.window_baseline`) instead of the run's. ``described`` is what describing
+    the mode for the input guard found, when the caller has it (the package check describes
+    it once for the smoke and the cases); else the smoke describes it. ``check_input``
+    False leaves checking the person's input against ``guard`` to the caller, which runs
+    the smoke at once with other runs and checks every window once all are done
+    (`package_check._run_stages`); the smoke's copies are still checked here.
     """
     from refactory_dsh import sandbox
     from refactory_dsh.authoring_evidence import failure_kind
@@ -2400,7 +2412,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None) -
         context["budget_ledger"] = str(budget.path)
     from refactory_dsh import input_guard
 
-    described = describe_for_guard(identifier, project, timeout_s=timeout_s)
+    if described is None:
+        described = describe_for_guard(identifier, project, timeout_s=timeout_s)
     guard_inputs = guarded_inputs(ctx, identifier, project, timeout_s=timeout_s,
                                   described=described)
     if guard is None:
@@ -2424,7 +2437,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None) -
         smoke_items=smoke_items, **split,
     )
     try:
-        input_guard.check(ctx.workdir, at=guard)
+        if check_input:
+            input_guard.check(ctx.workdir, at=guard)
     except input_guard.InputChanged as exc:
         ctx.write_json("smoke.json", {
             "mode": identifier, "ok": False, "score": None, "sandboxed": True,
@@ -2447,7 +2461,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None) -
                 model=bool(agent_nodes), knobs=smoke_knobs or None,
                 model_context=context, timeout_s=timeout_s,
             )
-            input_guard.check(ctx.workdir, at=guard)
+            if check_input:
+                input_guard.check(ctx.workdir, at=guard)
         had_incidents = bool(excluded_ids) or any(
             r.get("incident_reruns") for r in item_records)
     copy_writes = input_guard.copy_changes(copies_before, input_guard.snapshot_copies(copies_dir))
@@ -2655,7 +2670,8 @@ def archive_receipts(ctx: Any) -> None:
             (ctx.workdir / name).unlink()
 
 
-def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None) -> tuple[str, str]:
+def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
+                  who: str = "") -> tuple[str, str]:
     """What a failed `smoke` or `check_empty_input` means for the build: ``("repair",
     detail)`` for the builder to fix, or ``("halt", reason)`` for an outcome nobody can
     call (a timeout); a failure no repair can fix is raised (`BuildLoopStop`, or the
@@ -2700,10 +2716,12 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None) -> tup
                 "something else wrote there); restore it from your own copy and rerun"
             ) from exc
         # Named by the window that caught it (`package_check.WINDOWS`): the smoke's, the
-        # empty-input run's or, beside the reviews, the adversarial cases'.
+        # empty-input run's or the adversarial cases'; ``who`` when the caller knows better
+        # (the package check's runs ran at once, so any of them could have written).
         from refactory_dsh.package_check import WINDOWS
 
-        who = WINDOWS.get(guard.name, WINDOWS["smoke"]) if guard is not None else WINDOWS["smoke"]
+        who = who or (WINDOWS.get(guard.name, WINDOWS["smoke"]) if guard is not None
+                      else WINDOWS["smoke"])
         detail = (
             f"{who} modified the person's input: {'; '.join(exc.changes[:3])}. "
             "A created mode must never write into its input folders"
@@ -2755,11 +2773,14 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None) -> tup
 
 
 def check_empty_input(ctx: Any, *, project: Path | None = None,
-                      guard: Path | None = None) -> dict[str, Any]:
+                      guard: Path | None = None, identifier: str = "",
+                      check_input: bool = True) -> dict[str, Any]:
     """Run the new mode once more with its input empty; refuse it if it reports anyway.
 
     ``project`` and ``guard`` are `smoke`'s: where the mode is loaded from, and a folder
-    for this run's own input baseline.
+    for this run's own input baseline. ``identifier`` is the mode, when the smoke has not
+    written it yet (the package check runs the two at once); else the smoke's.
+    ``check_input`` is `smoke`'s.
 
     Called by the smoke gate after the canonical smoke passed, on either runtime. The
     receipt is ``empty-input.json``. A finding is raised as `empty_input.Finding`, which
@@ -2771,7 +2792,7 @@ def check_empty_input(ctx: Any, *, project: Path | None = None,
     from refactory_dsh import empty_input, sandbox, target_guard
     import uuid
 
-    identifier = str(ctx.read_json("smoke.json", {}).get("mode") or "")
+    identifier = identifier or str(ctx.read_json("smoke.json", {}).get("mode") or "")
     if not identifier:
         return {}
     name = str(ctx.facts["name"])
@@ -2784,7 +2805,7 @@ def check_empty_input(ctx: Any, *, project: Path | None = None,
         budget.checkpoint()
         context["budget_ledger"] = str(budget.path)
     # The canonical smoke's own sample: a Task-bound node runs the same train items,
-    # never a val or test item. The smoke has just drawn it, so it cannot be refused here.
+    # never a val or test item. The smoke draws it too, and is refused first when it cannot.
     split, _record = _smoke_split(ctx)
     person = project_for_nodes()
     view = Path(project) if project is not None else None
@@ -2807,7 +2828,8 @@ def check_empty_input(ctx: Any, *, project: Path | None = None,
         model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
     )
     try:
-        input_guard.check(ctx.workdir, at=guard)
+        if check_input:
+            input_guard.check(ctx.workdir, at=guard)
     except input_guard.InputChanged as exc:
         ctx.write_json(empty_input.RECEIPT, {
             **receipt, "status": "input_changed", "error": str(exc),
@@ -2830,7 +2852,23 @@ def check_empty_input(ctx: Any, *, project: Path | None = None,
 def check_adversarial(ctx: Any, *, project: Path | None = None,
                       guard: Path | None = None) -> dict[str, Any]:
     """Run each case the package declares to tempt a false success (`adversarial`), after
-    the smoke passed, and refuse the mode if it reports success on one (C33).
+    the smoke ran, and refuse the mode if it reports success on one (C33): `run_adversarial`
+    on the smoke's mode, then `judge_adversarial` against the smoke's score. The package
+    check runs the two halves itself, the cases beside the smoke (`package_check.check`)."""
+    smoke_record = ctx.read_json("smoke.json", {}) or {}
+    ran = run_adversarial(ctx, project=project, guard=guard,
+                          identifier=str(smoke_record.get("mode") or ""),
+                          described=smoke_record.get("described"))
+    return judge_adversarial(ctx, ran, smoke_score=smoke_record.get("score"))
+
+
+def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
+                    identifier: str, described: Any = None,
+                    only: set[str] | None = None,
+                    check_input: bool = True) -> dict[str, Any] | None:
+    """Run each case the package declares to tempt a false success (`adversarial`), and
+    check the person's input and the cases' copies after; `judge_adversarial` gives the
+    verdicts. None when there is nothing to run.
 
     ``project`` and ``guard`` are `smoke`'s. Each case runs as the smoke runs, but on one
     item and within `adversarial.TIMEOUT_S` (or the smoke's limit, when shorter), and the
@@ -2838,22 +2876,21 @@ def check_adversarial(ctx: Any, *, project: Path | None = None,
     (`input_guard.copy`) and its copies checked after (`input_guard.snapshot_copies`). A
     case's fixture is the package's, not the person's: it is copied like an input, and a
     write into it is a write into the copy. One window of the guard covers the person's
-    input for all the cases, checked once they are done. The mode is described once, by
-    the smoke (``smoke.json``'s ``described``), for the smoke's mode.
+    input for all the cases, checked once they are done. ``identifier`` is the smoke's
+    mode, and ``described`` what describing it for the input guard found (described here
+    when not given), so the cases need not wait for the smoke. ``only`` names the cases to
+    run, when not all (the check beside the reviews runs only those a reused self-check
+    did not judge). ``check_input`` is `smoke`'s.
 
-    The receipt is `adversarial.RECEIPT`. A case the mode reports as a success is raised
-    as `adversarial.Finding`, which goes back to the builder with the reason; an
-    inconclusive case is a run warning. A package that declares no case has nothing to run.
+    A write into the person's input or into a case's copy is raised here
+    (`input_guard.InputChanged`, `input_guard.InputCopyChanged`), with the receipt written.
     """
     from concurrent.futures import ThreadPoolExecutor
 
-    from refactory_dsh import adversarial, input_guard, sandbox, target_guard
+    from refactory_dsh import adversarial, input_guard, sandbox
     from refactory_dsh.items import write_source
-    from refactory_dsh.optim.base import pipeline_item_errors
     import uuid
 
-    smoke_record = ctx.read_json("smoke.json", {}) or {}
-    identifier = str(smoke_record.get("mode") or "")
     name = str(ctx.facts["name"])
     person = project_for_nodes()
     view = Path(project) if project is not None else None
@@ -2863,8 +2900,10 @@ def check_adversarial(ctx: Any, *, project: Path | None = None,
         cases = adversarial.load(root) or []
     except ValueError:
         cases = []  # the structural check refused it already
+    if only is not None:
+        cases = [case for case in cases if case.get("name") in only]
     if not identifier or not cases:
-        return {}
+        return None
     brief = ctx.read_json("brief.json", {}) or {}
     declared = tuple(brief.get("requires_input") or declared_inputs(ctx.knob("requires_input", "")))
     context = _model_context(ctx)
@@ -2876,10 +2915,10 @@ def check_adversarial(ctx: Any, *, project: Path | None = None,
         context["budget_ledger"] = str(budget.path)
     split, _record = _smoke_split(ctx)
     model = bool(_agent_nodes(name) if view is None else _agent_nodes(name, view))
-    smoke_score = smoke_record.get("score")
-    described_by_mode = {identifier: smoke_record.get("described")}
+    if described is None:
+        described = describe_for_guard(identifier, project, timeout_s=timeout_s)
+    described_by_mode = {identifier: described}
     package_root = root.resolve()
-
     # Each case's inputs; the person's are guarded in one window, the package's fixtures
     # are only copied (and checked through their copies).
     planned: list[dict[str, Any]] = []
@@ -2936,7 +2975,8 @@ def check_adversarial(ctx: Any, *, project: Path | None = None,
                         "workdir": str(entry["workdir"].resolve()),
                         "elapsed_s": result.elapsed_s})
     try:
-        input_guard.check(ctx.workdir, at=guard)
+        if check_input:
+            input_guard.check(ctx.workdir, at=guard)
     except input_guard.InputChanged as exc:
         receipt.update(status="input_changed", changes=exc.changes)
         ctx.write_json(adversarial.RECEIPT, receipt)
@@ -2949,6 +2989,30 @@ def check_adversarial(ctx: Any, *, project: Path | None = None,
         receipt.update(status="input_copy_changed", changes=written)
         ctx.write_json(adversarial.RECEIPT, receipt)
         raise input_guard.InputCopyChanged(written)
+    return {"receipt": receipt, "planned": planned, "results": results,
+            "outcomes": outcomes}
+
+
+def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
+                      kept: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The verdicts on `run_adversarial`'s runs, against the smoke's ``smoke_score``: the
+    receipt (`adversarial.RECEIPT`) is written, a case the mode reports as a success (or
+    whose score cannot tell success from failure) is raised as `adversarial.Finding`, which
+    goes back to the builder with the reason, and an inconclusive case is a run warning.
+    ``kept`` are the verdicts a reused self-check already gave (`package_check.check`),
+    carried into the receipt as they are. Each case's ``ran`` says whether it ran at all (a
+    platform failure leaves it unjudged), so a reuse runs it again."""
+    from refactory_dsh import adversarial, target_guard
+    from refactory_dsh.optim.base import pipeline_item_errors
+
+    kept = list(kept or [])
+    if ran is None:
+        if not kept:
+            return {}
+        ran = {"receipt": {"mode": kept[0].get("mode", ""), "cases": []}, "planned": [],
+               "results": [], "outcomes": []}
+    receipt, planned, results, outcomes = (ran["receipt"], ran["planned"], ran["results"],
+                                           ran["outcomes"])
     finding = ""
     for plan, entry, outcome in zip(planned, results, outcomes):
         result, case = outcome["result"], plan["case"]
@@ -2964,13 +3028,16 @@ def check_adversarial(ctx: Any, *, project: Path | None = None,
             smoke_score=smoke_score, returncode=result.returncode)
         entry.update(status=status, reason=reason, exit_ok=ok, score=score, error=error,
                      timed_out=result.timed_out, returncode=result.returncode)
+        entry["ran"] = not (status == "inconclusive" and not result.timed_out)
         if status == "finding" and not finding:
             finding = reason
         if status == "inconclusive":
             target_guard.warn(f"an adversarial case was inconclusive for {entry['mode']}: "
                               f"{reason}")
+    budget = getattr(ctx, "budget", None)
     if budget is not None:
         budget.checkpoint()
+    receipt["cases"] = results = [*kept, *results]
     if finding:
         receipt.update(status="finding", reason=finding)
         ctx.write_json(adversarial.RECEIPT, receipt)

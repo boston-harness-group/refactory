@@ -581,8 +581,8 @@ def test_the_built_tool_rules_reach_the_fast_builder_and_its_qa(name):
 
 @pytest.mark.parametrize("name", ["create", "edit", "create_fast", "edit_fast"])
 def test_each_builder_is_told_when_its_adversarial_cases_run(name):
-    """The full loop runs the cases beside the reviews; a fast mode's focused check runs
-    them before its focused QA. Each builder is told its own."""
+    """The full loop's self-check runs the cases before any review; a fast mode's focused
+    check runs them before its focused QA. Each builder is told its own."""
     from refactory_dsh import fast
     from refactory_dsh.create import PACKAGE_SELF_CHECK, PACKAGE_SELF_CHECK_FAST
 
@@ -594,14 +594,14 @@ def test_each_builder_is_told_when_its_adversarial_cases_run(name):
         assert "during the review" not in emit and "before the focused QA" in emit
     else:
         assert PACKAGE_SELF_CHECK in emit and PACKAGE_SELF_CHECK_FAST not in emit
-        assert "Its adversarial cases run during the review" in emit
+        assert "on its adversarial cases, all at once, before any review" in emit
 
 
-def test_a_false_success_on_an_adversarial_case_goes_back_from_gate_check(tmp_path, project):
-    """The self-check runs no adversarial case (d2_m3: one ran 1180 s while the builder
-    waited), so a mode that claims success on its case passes it and reaches the reviews.
-    The check beside the reviews runs the case, fails with its reason, and `gate_check`
-    sends the build back with it; the fixed mode is installed."""
+def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path, project):
+    """m5: with the cases beside the reviews, a false success cost a send-back from
+    gate_check each time, and two halted three runs of four. The self-check runs the
+    cases, so the builder fixes it before any review, spending no send-back; the fixed
+    attempt is the only one reviewed, and the check beside the reviews stands on it."""
     from test_empty_input_check import REFUSES, plate_files
     from test_package_check import COUNTS_ANY_FILE
 
@@ -610,22 +610,25 @@ def test_a_false_success_on_an_adversarial_case_goes_back_from_gate_check(tmp_pa
     (plates / "p1.csv").write_text("well,value\nA1,0.1\nA2,0.2\n")
     claims = plate_files(NAME, COUNTS_ANY_FILE)
     fixed = {"ops.py": plate_files(NAME, REFUSES)["ops.py"]}
-    model = FakeModel(script(render(claims), render(fixed)))
+    model = FakeModel([*script()[:4], render(claims), render(fixed), *PASSING_REVIEWS,
+                       OVERWATCH_PASS])
     create_module.create(_config(tmp_path, requires_input="input_dir",
                                  samples=[f"input_dir={plates}"]), client=model)
 
     builds = _builder_prompts(model)
     assert len(builds) == 2
-    assert "Its adversarial cases run during the review" in builds[0]
+    assert "on its adversarial cases, all at once, before any review" in builds[0]
     told = builds[1].split("## What went wrong last time", 1)[1].split("## What the reviews", 1)[0]
     assert "the case 'a folder with no plate CSV', declared to fail" in told
+    reviews = [i for i, p in enumerate(model.prompts) if "You are the health checker." in p]
+    assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])
     run = tmp_path / "run"
     records = [json.loads(line) for line in (run / "self-check-record.jsonl").read_text().splitlines()]
-    # Both self-checks passed: the case was never on the builder's path. The one send-back
-    # was gate_check's, for the failing check.
-    assert [r["outcome"] for r in records] == ["pass", "pass"]
+    assert [(r["outcome"], r.get("stage")) for r in records] == [("fixup", "adversarial"),
+                                                                 ("pass", "pass")]
     from refactory_dsh.run import _read_facts
-    assert int(_read_facts(run).get("combined_sendback_count") or 0) == 1
+    assert int(_read_facts(run).get("combined_sendback_count") or 0) == 0
+    assert json.loads((run / "check-record.json").read_text()).get("reused_from", "").endswith(".self")
     assert json.loads((run / "adversarial.json").read_text())["status"] == "pass"
     assert json.loads((run / "create.json").read_text())["installed"] is True
     assert sorted(p.name for p in plates.iterdir()) == ["p1.csv"]

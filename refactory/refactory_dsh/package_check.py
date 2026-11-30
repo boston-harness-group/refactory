@@ -25,9 +25,14 @@ checked instead, against the attempt's commit rather than a registered package:
 4. **The adversarial cases** (`create_ops.check_adversarial`): each case the package
    declares to tempt a false success runs the smoke's protected way; one the mode reports
    as a success goes back (receipt ``adversarial.json``), and an inconclusive one is a
-   warning. Only the check beside the reviews runs them, in its own input-guard window,
-   so their minutes overlap the review round; the self-check before the reviews does not
-   (a case can run for many minutes, and the builder would wait on it).
+   warning.
+
+Steps 3 and 4 run at once, each in its own input-guard window (`_run_stages`), and the
+check waits for all of them: it takes as long as the slowest run, not their sum. The
+self-check runs the whole check, so a case the builder's fix must pass is a fix-up, not a
+send-back (m5: C38 moved the cases beside the reviews, and two send-backs on cases halted
+three of four runs). The check beside the reviews stands on the self-check's runs and
+verdicts on the same tree (`_reusable`), and runs only a case the self-check did not judge.
 
 The check runs beside the reviews, and a reviewer may run the mode on the person's input
 while it does. So each guarded run takes its own input baseline just before it starts
@@ -49,11 +54,10 @@ finish, and the unrepairable stop's `ValueError` for a model that cannot be reac
 
 The builder runs the structural part itself before it hands over: ``refactory-package-check``
 (`COMMAND`) is put on its clone's PATH (`install`, called by `clones.prepare`) and checks
-the clone's working tree the same way, in seconds. The run then runs the structure, the
-smoke and the empty-input run on each attempt as its self-check, before any review
-(`design_ops._package_self_check`), so a mode that fails on the brief's samples goes back
-to the builder as a fix-up; the adversarial cases are left to the check beside the
-reviews.
+the clone's working tree the same way, in seconds. The run then runs the whole check on
+each attempt as its self-check, before any review (`design_ops._package_self_check`), so a
+mode that fails on the brief's samples or on one of its adversarial cases goes back to the
+builder as a fix-up.
 """
 
 from __future__ import annotations
@@ -91,16 +95,18 @@ SELF_CHECK = ".self"
 #: Where a passing self-check leaves what it ran on and its receipts (`_keep_pass`), for
 #: the check of the same commit beside the reviews to reuse (`_reusable`).
 SELF_CHECK_PASS = "self-check-pass.json"
-#: The receipts a reused smoke and empty-input run stand for.
-REUSED_RECEIPTS = ("smoke.json", "empty-input.json", "revision.json")
-#: What the self-check is, in its record. The adversarial cases run beside the reviews.
+#: The receipts a reused smoke, empty-input run and adversarial cases stand for.
+REUSED_RECEIPTS = ("smoke.json", "empty-input.json", "revision.json", "adversarial.json")
+#: What the self-check is, in its record.
 SELF_CHECK_SAYS = ("the package check: its structure, then the mode run on the brief's "
-                   "samples and with its input empty")
+                   "samples, with its input empty and on its adversarial cases, at once")
 #: What the self-check found, by the stage of the package check that failed (`check`).
 STAGE_SAYS = {
     "structure": "the package check found problems in its structure",
     "smoke": "the mode failed when run on the brief's samples",
     "empty-input": "the mode failed the run with its input empty",
+    "adversarial": ("the mode reported success on one of its adversarial cases, or its "
+                    "score there could not tell success from failure"),
 }
 
 
@@ -273,13 +279,11 @@ def problems_text(problems: list[str]) -> str:
 def check(ctx: Any, *, attempt: str = "") -> Any:
     """The whole package check on the attempt's commit, as a `SandboxResult`.
 
-    The structural check first; then, only when it passed, the smoke and the empty-input
-    run, each in its own input-guard window (beside the reviews, a passing self-check's of
-    the same tree stands for them: `_reusable`); then, beside the reviews only, the
-    adversarial cases in a window of their own. The self-check (``attempt`` ending in
-    `SELF_CHECK`) leaves the cases to the check beside the reviews, so the builder never
-    waits on them. See the module's docstring for what passes, what goes back to the
-    builder, and what is raised.
+    The structural check first; then, only when it passed, the smoke, the empty-input run
+    and the adversarial cases at once, each in its own input-guard window (`_run_stages`).
+    Beside the reviews, a passing self-check of the same tree stands for them
+    (`_reusable`), and only a case it did not judge runs. See the module's docstring for
+    what passes, what goes back to the builder, and what is raised.
     """
     from refactory_dsh import adversarial, create_ops
     from refactory_dsh.budgets import BudgetExhausted
@@ -305,46 +309,167 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
         return result(False, problems_text(problems), stage="structure", problems=problems)
     self_check = attempt.endswith(SELF_CHECK)
     guard = view.parent / f"{attempt}.guard"
-    window = guard / "smoke"
-    reused = None if self_check else _reusable(ctx, window)
+    reused = None if self_check else _reusable(ctx, guard / "smoke")
+    kept: list[dict[str, Any]] = []
+    only: set[str] | None = None
     if reused is not None:
-        # The self-check ran the smoke and the empty-input run on this very tree, with the
-        # same samples and settings, and the person's input is as it was then.
+        # The self-check ran the smoke, the empty-input run and the adversarial cases on
+        # this very tree, with the same samples and settings, and the person's input is as
+        # it was then. A case it did not judge (one declared since, or one that could not
+        # run) runs here.
         for name, receipt in reused["receipts"].items():
             ctx.write_json(name, receipt)
+        judged = (reused["receipts"].get(adversarial.RECEIPT) or {}).get("cases") or []
+        kept = [case for case in judged if case.get("ran", True) and case.get("status")]
+        only = _declared_cases(ctx, view) - {str(case.get("name")) for case in kept}
     reuse = {"reused_from": reused["attempt"]} if reused is not None else {}
-    try:
-        if reused is None:
-            create_ops.smoke(ctx, project=view, guard=window)
-            window = guard / "empty-input"
-            create_ops.check_empty_input(ctx, project=view, guard=window)
-        if not self_check:
-            # Beside the reviews only, so a slow case overlaps the review round.
-            window = guard / "adversarial"
-            create_ops.check_adversarial(ctx, project=view, guard=window)
-    except BudgetExhausted:
-        raise
-    except Exception as exc:  # noqa: BLE001 - judged as the smoke gate judges it
-        action, detail = create_ops.smoke_failure(ctx, exc, guard=window)
+    stage, exc, who = _run_stages(ctx, view, guard, smoke=reused is None, only=only,
+                                  kept=kept)
+    if exc is not None:
+        if isinstance(exc, BudgetExhausted):
+            raise exc
+        action, detail = create_ops.smoke_failure(ctx, exc, guard=guard / stage, who=who)
         if action == "halt":
             raise BuildLoopStop(detail) from exc
-        return result(False, detail, stage=window.name, **reuse)
+        return result(False, detail, stage=stage, **reuse)
     smoke = ctx.read_json("smoke.json", {}) or {}
     empty = ctx.read_json("empty-input.json", {}) or {}
+    cases = ctx.read_json(adversarial.RECEIPT, {}) or {}
     detail = (f"the package check passed: the structure is sound; the smoke of "
               f"{smoke.get('mode')} finished (score {smoke.get('score')}); the empty-input "
-              f"check: {empty.get('status') or 'not run'}")
+              f"check: {empty.get('status') or 'not run'}; the adversarial cases: "
+              f"{cases.get('status') or 'none declared'}")
     if self_check:
         _keep_pass(ctx, attempt, guard / "smoke", detail)
-        return result(True, detail + "; the adversarial cases run beside the reviews",
-                      stage="pass", smoke=smoke, empty_input=empty)
-    cases = ctx.read_json(adversarial.RECEIPT, {}) or {}
-    detail += f"; the adversarial cases: {cases.get('status') or 'none declared'}"
     if reused is not None:
-        detail += (f" (the smoke and the empty-input run were the self-check's, "
-                   f"{reused['attempt']}, on the same commit)")
+        ran_here = len(only or ())
+        detail += (f" (the smoke, the empty-input run and the adversarial cases were the "
+                   f"self-check's, {reused['attempt']}, on the same commit"
+                   + (f"; {ran_here} case(s) it had not judged ran here" if ran_here else "")
+                   + ")")
     return result(True, detail, stage="pass", smoke=smoke, empty_input=empty,
                   adversarial=cases, **reuse)
+
+
+#: The package check's runs of the mode, each in its own input-guard window, in the order
+#: their failures are reported.
+STAGES = ("smoke", "empty-input", "adversarial")
+
+#: Each stage's receipt, which says when the person's input changed in its window.
+_RECEIPTS = {"smoke": "smoke.json", "empty-input": "empty-input.json",
+             "adversarial": "adversarial.json"}
+
+
+def _mark_input_changed(ctx: Any, stage: str, exc: Any) -> None:
+    """Record on ``stage``'s receipt that the person's input changed in its window, as the
+    stage records it when it checks its own window."""
+    name = _RECEIPTS[stage]
+    receipt = ctx.read_json(name, {}) or {}
+    ctx.write_json(name, {**receipt, "ok": False, "status": "input_changed",
+                          "error": str(exc), "changes": exc.changes})
+
+
+def _declared_cases(ctx: Any, view: Path) -> set[str]:
+    """The names of the adversarial cases the attempt's package declares."""
+    from refactory_dsh import adversarial, registry
+
+    try:
+        cases = adversarial.load(registry.workspace_root(view) / str(ctx.facts["name"])) or []
+    except ValueError:
+        return set()
+    return {str(case.get("name")) for case in cases}
+
+
+def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str] | None,
+                kept: list[dict[str, Any]]) -> tuple[str, BaseException | None, str]:
+    """Run the smoke, the empty-input run and the adversarial cases at once, each in its
+    own window under ``guard`` (`STAGES`), and wait for all of them: the check takes as long
+    as the slowest, not their sum (d2_m3: a case ran 1180 s). The cases are judged against
+    the smoke's score once both are done (`create_ops.judge_adversarial`). Their windows
+    overlap, so each is checked against the person's input once all are done, in `STAGES`
+    order, and a write found there is named as any of the runs' (`WINDOWS` ``runs``) when
+    more than one ran.
+
+    ``smoke`` False (a reused self-check's smoke and empty-input run, restored) runs only
+    the cases named in ``only`` and keeps the reused verdicts ``kept``. Returns the stage
+    whose failure the builder is told, its exception and who the failure names (empty for
+    the stage's own window), or ``("", None, "")``: a write into the person's input first,
+    whichever run found it, else the first failure in `STAGES` order."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from refactory_dsh import create_ops, input_guard, sandbox
+    from refactory_dsh.budgets import BudgetExhausted
+
+    identifier, described = "", None
+    if smoke:
+        # The mode, described once for the input guard, for the smoke and the cases alike:
+        # neither waits for the other. A package that cannot be described leaves the smoke
+        # to say so.
+        found = sandbox.describe_package(str(ctx.facts["name"]), project=view)
+        if found.ok and found.payload.get("ids"):
+            identifier = str(found.payload["ids"][0])
+            timeout_s = int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S))
+            try:
+                described = create_ops.describe_for_guard(identifier, view, timeout_s=timeout_s)
+            except Exception:  # noqa: BLE001 - the smoke describes it again and reports
+                described = None
+    else:
+        record = ctx.read_json("smoke.json", {}) or {}
+        identifier, described = str(record.get("mode") or ""), record.get("described")
+    jobs: dict[str, Any] = {}
+    if smoke:
+        jobs["smoke"] = lambda: create_ops.smoke(ctx, project=view, guard=guard / "smoke",
+                                                 described=described, check_input=False)
+        if identifier:
+            jobs["empty-input"] = lambda: create_ops.check_empty_input(
+                ctx, project=view, guard=guard / "empty-input", identifier=identifier,
+                check_input=False)
+    if identifier and (only is None or only):
+        jobs["adversarial"] = lambda: create_ops.run_adversarial(
+            ctx, project=view, guard=guard / "adversarial", identifier=identifier,
+            described=described, only=only, check_input=False)
+    outcomes: dict[str, Any] = {}
+    failures: dict[str, BaseException] = {}
+    with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
+        futures = {stage: pool.submit(job) for stage, job in jobs.items()}
+        for stage, future in futures.items():
+            try:
+                outcomes[stage] = future.result()
+            except BaseException as exc:  # noqa: BLE001 - judged below, in order
+                failures[stage] = exc
+    # The person's input, against each window, once every run is done: a write the runs
+    # all saw is found once, by the first window, and is not "written again" at the next
+    # (as it would be if one run's window checked while another was still writing).
+    for stage in STAGES:
+        window = guard / stage
+        if stage not in jobs or not (window / input_guard.BASELINE_FILE).is_file():
+            continue
+        try:
+            input_guard.check(ctx.workdir, at=window)
+        except input_guard.InputChanged as exc:
+            _mark_input_changed(ctx, stage, exc)
+            failures[stage] = exc
+            break
+    for exc in failures.values():
+        if isinstance(exc, BudgetExhausted):
+            return "", exc, ""
+    person = [stage for stage in STAGES if isinstance(
+        failures.get(stage), (input_guard.InputChanged, input_guard.InputCopyFailed))]
+    failed = [stage for stage in STAGES if stage in failures]
+    if person:
+        return person[0], failures[person[0]], WINDOWS["runs"] if len(jobs) > 1 else ""
+    if failed:
+        return failed[0], failures[failed[0]], ""
+    if "adversarial" in jobs:
+        smoke_score = (ctx.read_json("smoke.json", {}) or {}).get("score")
+        try:
+            create_ops.judge_adversarial(ctx, outcomes.get("adversarial"),
+                                         smoke_score=smoke_score, kept=kept)
+        except BudgetExhausted as exc:
+            return "", exc, ""
+        except Exception as exc:  # noqa: BLE001 - a finding, judged as the smoke gate's
+            return "adversarial", exc, ""
+    return "", None, ""
 
 
 #: The model route fields a smoke's model calls depend on (`DshModelClient.context`).
@@ -390,8 +515,8 @@ def _linked_state(ctx: Any) -> str:
 
 
 def _run_key(ctx: Any) -> dict[str, Any] | None:
-    """What a package check's smoke and empty-input run depend on, besides the person's
-    input: the tree of the commit, the brief, the samples, the
+    """What a package check's smoke, empty-input run and adversarial cases depend on,
+    besides the person's input: the tree of the commit, the brief, the samples, the
     settings the smoke reads, the model route, and the files the view links in from the
     person's project. None for a run without a worktree, whose files have no tree to
     compare."""
@@ -450,8 +575,7 @@ def _reusable(ctx: Any, window: Path) -> dict[str, Any] | None:
 # ── the review rounds' input windows ─────────────────────────────────────────────────
 
 #: The input-guard windows a package attempt's runs are judged in, by who ran the package
-#: there: the check's own (``smoke``, ``empty-input``, and beside the reviews
-#: ``adversarial``), the review round (``reviews``: the three reviews, the
+#: there: the check's own (``smoke``, ``empty-input``, ``adversarial``), the review round (``reviews``: the three reviews, the
 #: verifier and the early asks judge, opened by ``prepare_check`` and closed by
 #: ``gate_check``), and the judging after it (``judging``: the probe rerun, a QA coverage
 #: re-run, the QA judge and the overwatch, opened by ``gate_check`` and closed by
@@ -459,6 +583,10 @@ def _reusable(ctx: Any, window: Path) -> dict[str, Any] | None:
 #: its step is told, for the builder.
 WINDOWS = {
     "smoke": "the smoke run",
+    # The check's runs at once (`_run_stages`): a write into the person's input seen by
+    # their overlapping windows could be any one's.
+    "runs": ("one of the package check's runs (the smoke, the empty-input run and the "
+             "adversarial cases ran at once)"),
     "empty-input": "the empty-input run",
     "adversarial": "the adversarial cases' run",
     "reviews": "a review run of the package",

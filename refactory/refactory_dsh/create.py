@@ -231,15 +231,15 @@ _SAMPLES_AS_GIVEN = (
 )
 
 #: How create's builder checks its package before it stops, and what the run checks next:
-#: the self-check before any review (`design_ops._package_self_check`), then the
-#: adversarial cases beside the reviews (`package_check.check`).
+#: the whole package check as its self-check, before any review
+#: (`design_ops._package_self_check`).
 PACKAGE_SELF_CHECK = (
     _PACKAGE_STRUCTURE_CHECK
     + "As soon as you stop, the run itself runs the mode on the brief's samples (on "
-    "copies, with a model) and with its input empty, before any review: a mode that fails "
-    "there comes back to you to fix. " + _SAMPLES_AS_GIVEN
-    + "Its adversarial cases run during the review, and one it reports as a success "
-    "sends the build back. Never run the mode on the person's input itself.\n"
+    "copies, with a model), with its input empty and on its adversarial cases, all at "
+    "once, before any review: a mode that fails there, or reports success on one of its "
+    "cases, comes back to you to fix. " + _SAMPLES_AS_GIVEN
+    + "Never run the mode on the person's input itself.\n"
 )
 
 #: The fast builder's: its focused check (`fast_ops.focused_check`, the whole
