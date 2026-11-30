@@ -840,16 +840,23 @@ def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, 
 
 def _named_in(value: str, text: str) -> bool:
     """Whether *text* names *value* whole: not as part of a longer path or word
-    (``/data/repo`` is not named by ``/data/repo2``, nor ``B1`` by ``B12.txt``)."""
+    (``/data/repo`` is not named by ``/data/repo2``, nor ``B1`` by ``B12.txt``). A
+    trailing ``/`` and sentence punctuation after it are allowed."""
+
+    def char(at: int) -> str:
+        return text[at] if 0 <= at < len(text) else " "
+
+    def ends_here(at: int) -> bool:
+        after, later = char(at), char(at + 1)
+        return (after.isspace() or after in ",;:)]}\"'`>"
+                or (after in ".?!" and (later.isspace() or later in ",;:)]}\"'`>")))
+
     start = text.find(value)
     while start != -1:
-        before = text[start - 1] if start else " "
         end = start + len(value)
-        after = text[end] if end < len(text) else " "
-        later = text[end + 1] if end + 1 < len(text) else " "
-        if (before.isspace() or before in "([{\"'`=<") and (
-                after.isspace() or after in ",;:)]}\"'`>"
-                or (after in ".?!" and later.isspace())):
+        before = char(start - 1)
+        if (before.isspace() or before in "([{\"'`=<:") and (
+                ends_here(end) or (char(end) == "/" and ends_here(end + 1))):
             return True
         start = text.find(value, start + 1)
     return False

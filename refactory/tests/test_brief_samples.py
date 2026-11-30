@@ -294,3 +294,32 @@ def test_the_plan_cannot_adopt_a_truncated_sample(tmp_path):
         ["target", "bug_report"],
         {"target": "/data/fixtures/c1/repo", "bug_report": "/data/r/B1"}))
     assert "samples" not in ctx.read_json("brief.json")
+
+
+def test_a_small_folder_linking_to_a_big_one_is_not_taken_for_small(tmp_path, monkeypatch):
+    from refactory_dsh import target_guard
+
+    project = _project_with_package(tmp_path)
+    big = tmp_path / "big"
+    big.mkdir()
+    for i in range(4):
+        (big / f"{i}.csv").write_text("1\n")
+    small = project / "data"
+    small.mkdir()
+    (small / "readme.txt").write_text("x\n")
+    (small / "all").symlink_to(big, target_is_directory=True)
+    monkeypatch.setattr(input_guard, "_UNDECLARED_MAX_FILES", 3)
+    warned: list[str] = []
+    monkeypatch.setattr(target_guard, "warn", warned.append)
+    found = input_guard.resolve("p/m", project, {"values": {"data": str(small)}},
+                                run_root=tmp_path / "run")
+    assert found == [] and len(warned) == 1
+
+
+@pytest.mark.parametrize(("value", "brief"), [
+    ("/data/repo", "repo:/data/repo and report"),
+    ("/data/repo", "the repo is /data/repo/ today"),
+    ("/data/repo", "the repo is /data/repo/."),
+])
+def test_common_spellings_around_a_whole_sample_still_name_it(value, brief):
+    assert create_ops._named_in(value, brief)

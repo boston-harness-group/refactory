@@ -178,9 +178,18 @@ def _cache_roots() -> tuple[Path, ...]:
 
 
 def _small_enough(folder: Path) -> bool:
-    """Whether *folder* is under the copy limits; stops walking once over them."""
+    """Whether *folder* is under the copy limits; stops walking once over them.
+
+    Follows folder links as ``copy()`` does (each real folder counted once), so a
+    small folder linking to a big one is not taken for small."""
     files = size = 0
-    for dirpath, dirnames, filenames in os.walk(folder):
+    seen: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(folder, followlinks=True):
+        real = os.path.realpath(dirpath)
+        if real in seen:
+            dirnames[:] = []
+            continue
+        seen.add(real)
         dirnames[:] = [d for d in dirnames if d not in _SKIP_NAMES]
         for filename in filenames:
             files += 1
