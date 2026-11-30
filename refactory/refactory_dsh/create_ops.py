@@ -915,8 +915,9 @@ def review_design(ctx: Any) -> str:
 
 
 def _reference_for_strategy(ctx: Any, raw: str) -> None:
-    """A new package's worked example, picked again with the approved strategy's approach
-    (its ``chosen`` and ``why``), which settles a brief whose words name no kind."""
+    """A new package's worked example, picked again once a plan exists: by the output kind
+    the plan declares (C57's ``output.kind``, or brief.json's ``output_kind``), else by the
+    plan's approach (its ``chosen`` and ``why``) beside the brief's words."""
     from refactory_dsh import examples
 
     brief = ctx.read_json("brief.json", {}) or {}
@@ -926,9 +927,11 @@ def _reference_for_strategy(ctx: Any, raw: str) -> None:
         strategy = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
     except ValueError:
         strategy = {}
-    approach = " ".join(str(strategy.get(key) or "") for key in ("chosen", "why")) if isinstance(
-        strategy, dict) else ""
-    ctx.set_fact("reference", examples.write_reference(ctx, str(brief.get("brief") or ""), approach))
+    strategy = strategy if isinstance(strategy, dict) else {}
+    kind = examples.declared_kind(strategy) or examples.declared_kind(brief)
+    approach = " ".join(str(strategy.get(key) or "") for key in ("chosen", "why"))
+    ctx.set_fact("reference", examples.write_reference(ctx, str(brief.get("brief") or ""), approach,
+                                                       kind=kind))
 
 
 def scope_strategy_reloop(ctx: Any) -> Any:

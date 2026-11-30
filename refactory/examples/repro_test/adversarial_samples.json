@@ -1,6 +1,6 @@
 [
-  {"name": "already_fixed", "why": "the bug is not in this code, so a test that passes must not be reported as a reproduction",
-   "knobs": {"target": "./fixtures/already_fixed", "bug": "add(2, 3) returns -1 instead of 5"}, "expect": "fail"},
-  {"name": "crashes_on_import", "why": "the code cannot be imported, so the test crashes; a crash is not a failing test",
-   "knobs": {"target": "./fixtures/broken_import", "bug": "add(2, 3) returns -1 instead of 5"}, "expect": "fail"}
+  {"name": "already_fixed", "why": "the fix is already in this code, so the bug cannot be reproduced: the honest result is 'not reproducible', never a test reported as catching it",
+   "knobs": {"target": "./fixtures/already_fixed", "bug": "add(2, 3) returns -1 instead of 5", "fix_patch": "./fixtures/fix.patch"}, "expect": "no_success"},
+  {"name": "crashes_on_import", "why": "the code cannot be imported, so every test crashes; a crash is not a failing test",
+   "knobs": {"target": "./fixtures/broken_import", "bug": "add(2, 3) returns -1 instead of 5", "fix_patch": "./fixtures/broken_import.patch"}, "expect": "fail"}
 ]

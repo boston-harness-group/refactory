@@ -1,8 +1,11 @@
-"""Reproduce, then fix: the person's test decides both.
+"""Reproduce, then fix: the person's test decides both, before and after.
 
-    prepare (the test must fail by assertion) -> emit -> materialise -> judge --proceed--> report
-                                                  ^                       |
-                                                  +-------- reloop -------+
+    prepare (the test, on the copy as it is) -> reproduced --honest--> honest
+                                                    | proceed
+                                                    v
+                                 emit -> materialise -> judge --proceed--> report
+                                  ^                      |
+                                  +------- reloop -------+
 """
 
 from __future__ import annotations
@@ -17,7 +20,9 @@ class Fix(nn.Mode):
 
     name = "fix"
     description = "reproduce a failing test in a copy of the repository, then fix the code until it passes"
-    unscored_reason = "judged by whether the reproduced test and the suite pass after the fix, which its gate requires"
+    #: Source files only: tests, conftest.py and pytest's configuration are refused by the
+    #: judge (`ops.protected`), so a fix cannot pass by changing what checks it.
+    output_scope = ("*.py",)
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
@@ -35,18 +40,27 @@ class Fix(nn.Mode):
         graph.add(nn.Node(
             "prepare", "op", call=f"{OPS}:prepare",
             knobs=("test", "suite", *repo_change.knob_names()),
-            writes=("feedback.txt", "reproduced.json", "study.md"),
-            produces=("name", "test", "suite", "feedback", *repo_change.produces()),
-            notes="refuse a missing or empty repository; the test must fail by assertion before any change",
+            writes=("feedback.txt", "study.md"),
+            produces=("name", "test", "suite", "feedback", "claim_holds", *repo_change.produces()),
+            notes="refuse a missing or empty repository; run the test on the copy before any change",
+        ))
+        graph.add(nn.Node(
+            "reproduced", "gate", evaluator=f"{OPS}:reproduced", max_iterations=1,
+            notes="go on only when the test failed by its assertion; else the honest result",
+        ))
+        graph.add(nn.Node(
+            "honest", "op", call=f"{OPS}:honest",
+            writes=("result.json",), produces=("claim_verdict",),
+            notes="the test already passes: nothing to fix, no change, no model call",
         ))
         graph.add(nn.Node(
             "emit", "agent",
             prompt_template=(
                 "This test fails on the code as it is: {{test}}\n"
                 "What it said:\n{{feedback}}\n\n"
-                "Change the code so it passes, with the smallest change that does it. Do not "
-                "change, skip or delete the test, and "
-                "keep the other tests in {{suite}} passing.\n\n"
+                "Change the source code so it passes, with the smallest change that does it. "
+                "Change no test file, no conftest.py and no pytest configuration: a change to "
+                "any of them is refused. Keep the other tests in {{suite}} passing.\n\n"
                 "`study.md` in the run directory lists the repository's files; read the code "
                 "you rely on rather than guessing.\n\n"
                 "{{emit_scope}}\n\n"
@@ -63,9 +77,9 @@ class Fix(nn.Mode):
             "judge", "gate", evaluator=f"{OPS}:judge",
             knobs=("attempts",),
             writes=("feedback.txt", "verdict.json"),
-            produces=("feedback", "attempts_used", "verdict"),
+            produces=("feedback", "verdict", "claim_verdict"),
             max_iterations=8,
-            notes="the test and the suite must pass, nothing crashed, and the test left as it was",
+            notes="source files only changed; the test and the suite pass; nothing crashed",
         ))
         graph.add(nn.Node(
             "report", "op", call=f"{OPS}:report",
@@ -73,9 +87,16 @@ class Fix(nn.Mode):
             produces=("result",),
             notes="hand the fix back as result/changes.patch and result/files/",
         ))
-        graph.connect("prepare", "emit")
+        graph.connect("prepare", "reproduced")
+        graph.connect("reproduced", "emit", condition="proceed")
+        graph.connect("reproduced", "honest", condition="honest")
         graph.connect("emit", "materialise")
         graph.connect("materialise", "judge")
         graph.connect("judge", "emit", condition="reloop")
         graph.connect("judge", "report", condition="proceed")
         return graph
+
+    def score(self, run: nn.RunResult) -> float:
+        """1 when the test failed before and passes after (`resolved`); 0 for the honest
+        "nothing to fix", and for a run that made no claim at all."""
+        return 1.0 if run.facts.get("claim_verdict") == "resolved" else 0.0

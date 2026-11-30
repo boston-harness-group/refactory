@@ -1,8 +1,12 @@
-"""Read, then report: the model finds, the gate checks every quote against the input.
+"""Scan, then report: a deterministic scan decides which lines the report covers, the
+model says what each one is, and the gate checks every quote against the input.
 
-    prepare -> emit -> materialise -> judge (every quote is in its file) --proceed--> report
-                ^                       |
-                +-------- reloop -------+
+    prepare (scan for the pattern) -> found --honest--> honest (nothing to report)
+                                        | proceed
+                                        v
+             emit -> materialise -> judge (every match covered, every quote a whole line) --proceed--> report
+              ^                       |
+              +-------- reloop -------+
 """
 
 from __future__ import annotations
@@ -13,22 +17,24 @@ OPS = "refactory_packages.input_report.ops"
 
 #: The report's stated format, in the prompt and in the README.
 FORMAT = ('a JSON list, and nothing else: [{"finding": "<what it is>", "file": "<path relative '
-          'to the folder>", "quote": "<text copied exactly from that file>"}]; an empty list '
-          'when the folder holds nothing the question asks about')
+          'to the folder>", "quote": "<a whole line copied exactly from that file>"}]')
 
 
 class Report(nn.Mode):
-    """Findings in the person's files, each one quoted from where it is."""
+    """Findings in the person's files, every matching line covered and quoted whole."""
 
     name = "report"
-    description = "answer a question about a folder of files with findings that each quote their file"
-    unscored_reason = "judged by whether every finding quotes the file it names, which its gate requires"
+    description = "report every line of a folder that matches a pattern, each finding quoting its line"
+    #: The report and nothing else (`ops.judge` checks the diff).
+    output_scope = ("report.json",)
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
         return {
             "question": nn.Knob("", "str", frozen=True, required=True,
-                                description="what to look for, e.g. 'every TODO left in the code'"),
+                                description="what to say about each line, e.g. 'what is left to do'"),
+            "pattern": nn.Knob("", "str", frozen=True, required=True,
+                               description="a regular expression for the lines to report, e.g. 'TODO'"),
             "attempts": nn.Knob(2, "int", lo=1, hi=5, description="how many reports may be tried"),
             **repo_change.knobs(),
         }
@@ -37,24 +43,35 @@ class Report(nn.Mode):
         graph = nn.Graph()
         graph.add(nn.Node(
             "prepare", "op", call=f"{OPS}:prepare",
-            knobs=("question", *repo_change.knob_names()),
-            writes=("feedback.txt", "study.md"),
-            produces=("name", "question", "feedback", "format", *repo_change.produces()),
-            notes="refuse a missing or empty folder; list what the run's copy holds",
+            knobs=("question", "pattern", *repo_change.knob_names()),
+            writes=("feedback.txt", "study.md", "matches.json"),
+            produces=("name", "question", "feedback", "format", "claim_holds", *repo_change.produces()),
+            notes="refuse a missing or empty folder or a file that is not text; scan for the pattern",
+        ))
+        graph.add(nn.Node(
+            "found", "gate", evaluator=f"{OPS}:found", max_iterations=1,
+            notes="no line matches: the honest empty result, no model call",
+        ))
+        graph.add(nn.Node(
+            "honest", "op", call=f"{OPS}:honest",
+            writes=("result.json",), produces=("claim_verdict",),
+            notes="nothing in the folder matches: an empty report, checked, not invented",
         ))
         graph.add(nn.Node(
             "emit", "agent",
             prompt_template=(
-                "Answer this about the files in the folder: {{question}}\n"
-                "`study.md` in the run directory lists them. Read each file you cite; do not "
-                "guess. Write `report.json` at the folder's root as {{format}}. Every quote is "
-                "checked against its file, and a finding whose quote is not there sends the "
-                "report back. Change no other file.\n\n"
+                "Answer this about each line listed in `matches.json` in the run directory: "
+                "{{question}}\n"
+                "Write `report.json` at the folder's root as {{format}}, with one finding for "
+                "every line listed there. Each quote is that whole line, copied exactly. Read "
+                "the files around those lines; do not guess. Every quote is checked against "
+                "its file, and a listed line no finding quotes sends the report back. Change "
+                "no other file.\n\n"
                 "## What the last check said\n{{feedback}}\n\n"
                 "{{emit_scope}}\n\n"
                 "Write the block into emit.txt and return a one-line message.\n"
             ),
-            reads=("feedback.txt", "study.md"),
+            reads=("feedback.txt", "study.md", "matches.json"),
             writes=("emit.txt",),
             produces=("emit",),
             route={"max_completion_tokens": 16000},
@@ -63,11 +80,12 @@ class Report(nn.Mode):
         graph.add(repo_change.materialise_node())
         graph.add(nn.Node(
             "judge", "gate", evaluator=f"{OPS}:judge",
+            reads=("matches.json",),
             knobs=("attempts",),
             writes=("feedback.txt", "verdict.json"),
-            produces=("feedback", "attempts_used", "verdict"),
+            produces=("feedback", "verdict", "claim_verdict"),
             max_iterations=6,
-            notes="report.json is the only change, in the stated format, every quote in its file",
+            notes="report.json is the only change; every match covered; every quote a whole line",
         ))
         graph.add(nn.Node(
             "report", "op", call=f"{OPS}:report",
@@ -75,9 +93,15 @@ class Report(nn.Mode):
             produces=("result",),
             notes="hand the report back as result/files/report.json",
         ))
-        graph.connect("prepare", "emit")
+        graph.connect("prepare", "found")
+        graph.connect("found", "emit", condition="proceed")
+        graph.connect("found", "honest", condition="honest")
         graph.connect("emit", "materialise")
         graph.connect("materialise", "judge")
         graph.connect("judge", "emit", condition="reloop")
         graph.connect("judge", "report", condition="proceed")
         return graph
+
+    def score(self, run: nn.RunResult) -> float:
+        """1 for a checked report with findings; 0 for the honest "nothing matches"."""
+        return 1.0 if run.facts.get("claim_verdict") == "reported" else 0.0

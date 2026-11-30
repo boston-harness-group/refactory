@@ -1,18 +1,18 @@
-"""The operations `fix` calls: reproduce, judge the fix, report it.
+"""The operations `fix` calls: reproduce before any model call, judge the fix, report.
 Borrowed from remote-factory's contributed workflows (`swebench`, `legacybench`): a
 deterministic study of the repository first, the minimal fix that leaves tests alone,
 and a bounded reloop with the test output. Not borrowed: their gates grep the
 builder's account and `auto_merge` copies the fix into the real checkout; here
-`outcomes` decides and the fix comes back as a patch.
+`outcomes` decides, the diff is checked file by file, and the fix comes back as a patch.
 """
 
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
-from refactory_dsh import repo_change, worktree
+from refactory_dsh import outcomes, repo_change, worktree
 from refactory_dsh.nn import Verdict
 from refactory_dsh.outcomes import run_tests
 
@@ -20,10 +20,23 @@ FEEDBACK = "feedback.txt"
 #: pytest without its cache, so a run leaves nothing in its copy but the fix.
 QUIET = ["-p", "no:cacheprovider"]
 ENV = {"PYTHONDONTWRITEBYTECODE": "1"}
+#: Files that decide how tests run, wherever they are: changing one can make a test pass
+#: without fixing anything (a conftest.py that monkeypatches the code under test).
+CONFIG = frozenset({"conftest.py", "pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml",
+                    "noxfile.py", ".coveragerc", "sitecustomize.py", "usercustomize.py"})
+TEST_DIRS = frozenset({"test", "tests", "testing"})
+
+
+def protected(path: str) -> bool:
+    """A test file, a file under a test folder, or a file that configures how tests run."""
+    name = PurePosixPath(path)
+    return (name.name in CONFIG or name.name.startswith("test_") or name.name.endswith("_test.py")
+            or any(part in TEST_DIRS for part in name.parts[:-1]))
 
 
 def prepare(ctx: Any) -> dict[str, Any]:
-    """Refuse an empty target, work in the run's copy, and reproduce the failure there."""
+    """Refuse an empty target, work in the run's copy, and run the test there before any
+    change: the claim ("this test fails") is checked, and kept, before a model is called."""
     task = dict(getattr(ctx, "task", {}) or {})
     target = str(task.get("target") or ctx.knob("target", "") or "").strip()
     folder = Path(target).expanduser() if target else None
@@ -37,48 +50,66 @@ def prepare(ctx: Any) -> dict[str, Any]:
     copy = Path(worktree.recorded(ctx.workdir).path)
     files = sorted(str(p.relative_to(copy)) for p in copy.rglob("*") if p.is_file() and ".git" not in p.parts)
     ctx.write_text("study.md", "# The repository's files\n\n" + "\n".join(f"- {f}" for f in files) + "\n")
-    found = worktree.recorded(ctx.workdir)
-    outcome = run_tests([*QUIET, test], cwd=found.path, env=ENV, judge=[test])
-    ctx.write_json("reproduced.json", {"summary": outcome.summary, "crashed": outcome.crashed})
-    if outcome.crashed:
-        raise ValueError(f"the test crashes on today's code, so it reproduces nothing: {outcome.summary}")
-    if not outcome.failed_for_the_right_reason:
-        raise ValueError(f"the test does not fail on today's code, so there is nothing to fix: {outcome.summary}")
-    said = outcome.tail[-4000:]
+    before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.claim_from_tests(
+        run_tests([*QUIET, test], cwd=copy, env=ENV, judge=[test])))
+    if before.crashed:
+        raise ValueError(f"the test crashes on today's code, so it shows nothing to fix: {before.detail}")
+    said = before.output[-4000:]
     ctx.write_text(FEEDBACK, said + "\n")
     return {"name": "fix_repro", "test": test, "suite": str(ctx.knob("suite", "tests")),
-            "feedback": said, **located}
+            "feedback": said, "claim_holds": before.holds, **located}
+
+
+def reproduced(ctx: Any) -> str:
+    """On to the model only when the test failed by its assertion before any change."""
+    return "proceed" if ctx.facts.get("claim_holds") else "honest"
+
+
+def honest(ctx: Any) -> dict[str, Any]:
+    """The test passes on the code as it is: report "not reproducible", change nothing."""
+    before = outcomes.read_claim(ctx.workdir, outcomes.BEFORE)
+    verdict = outcomes.not_reproducible(ctx.workdir, before)
+    ctx.write_json("result.json", {"test": ctx.facts["test"], **verdict,
+                                   "said": "the test does not fail on today's code: nothing to fix"})
+    return {"claim_verdict": verdict["verdict"]}
 
 
 def judge(ctx: Any) -> Any:
-    """Proceed only when the test is unchanged and it and the suite pass, nothing crashed."""
+    """Proceed only when the change touches source files alone and the test and the
+    suite pass, nothing crashed. The test's run after the change is kept as the claim's
+    after-run (`result/claim-after.json`, `result/claim.json`)."""
     refused = repo_change.refused(ctx)
     if refused:
         return _again(ctx, f"emit.txt could not be applied ({refused}); before that: "
                            f"{ctx.facts.get('feedback')}")
     found = worktree.recorded(ctx.workdir)
     test, suite = str(ctx.facts["test"]), str(ctx.facts["suite"])
-    changed = worktree.git(Path(found.path), "diff", "--name-only", found.base, "HEAD").split()
-    if test.split("::", 1)[0] in changed:
-        return _again(ctx, f"the fix changed the test {test.split('::', 1)[0]}; fix the code instead")
+    changes = [line.split("\t") for line in worktree.git(
+        Path(found.path), "diff", "--name-status", "--no-renames", found.base, "HEAD").splitlines() if line]
+    refused_paths = [path for status, path in changes
+                     if status.startswith("D") or protected(path) or not path.endswith(".py")]
+    if refused_paths or not changes:
+        return _again(ctx, "only source files may change (no test, conftest.py, pytest "
+                           f"configuration or deletion); this attempt changed {refused_paths or 'nothing'}")
     target = run_tests([*QUIET, test], cwd=found.path, env=ENV, judge=[test])
     rest = run_tests([*QUIET, suite], cwd=found.path, env=ENV)
+    after = outcomes.record_claim(ctx.workdir, outcomes.AFTER, outcomes.claim_from_tests(target))
     ctx.write_json("verdict.json", {"test": target.summary, "suite": rest.summary})
     ctx.set_fact("verdict", f"{test}: {target.summary}; {suite}: {rest.summary}")
-    if target.all_passed and rest.all_passed:
+    if target.all_passed and rest.all_passed and not after.holds:
+        ctx.set_fact("claim_verdict", outcomes.RESOLVED)
         return "proceed"
     return _again(ctx, f"not fixed yet. {test}: {target.summary}. {suite}: {rest.summary}\n"
                        f"{(target.tail + rest.tail)[-4000:]}")
 
 
 def _again(ctx: Any, feedback: str) -> Verdict:
-    """Another attempt with what went wrong, until the attempts run out; then an error."""
-    used = int(ctx.facts.get("attempts_used", 1))
-    if used >= int(ctx.knob("attempts", 3)):
-        raise ValueError(f"not fixed after {used} attempt(s): {feedback[:2000]}")
+    """Another attempt with what went wrong, until this gate's visits (`ctx.attempt`, from
+    1) reach the `attempts` knob; then an error."""
+    if ctx.attempt >= int(ctx.knob("attempts", 3)):
+        raise ValueError(f"not fixed after {ctx.attempt} attempt(s): {feedback[:2000]}")
     ctx.write_text(FEEDBACK, feedback + "\n")
     ctx.set_fact("feedback", feedback)
-    ctx.set_fact("attempts_used", used + 1)
     return Verdict("reloop", feedback[:2000])
 
 
@@ -86,5 +117,5 @@ def report(ctx: Any) -> dict[str, Any]:
     """The fix as `result/changes.patch` and `result/files/`, and what the tests said."""
     payload = repo_change.report(ctx, "result.json", {
         "test": ctx.facts["test"], "verdict": ctx.facts.get("verdict"),
-        "attempts": int(ctx.facts.get("attempts_used", 1))})
+        "claim": ctx.facts.get("claim_verdict")})
     return {"result": json.dumps(payload, default=str)}

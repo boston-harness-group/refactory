@@ -282,30 +282,38 @@ finding. The create run's own ending names the same command and folder
 ### Worked examples
 
 A new package that names no reference (`--extends`) is shown a worked example of its
-brief's kind: `refactory_dsh.examples` picks it from the brief's words, with no model call,
-and `create_ops.write_reference` puts its whole source (code, README, adversarial cases and
-fixtures) in `reference.md` with the reason and "adapt this pattern; don't search other
-checkouts". The builder's prompt has one line pointing at the file. When the brief's words
-name no kind, the strategy review picks again with the approved strategy's approach
-(`chosen`, `why`); when nothing fits, the file says so and holds the closest example. In
-the C1 and D1 runs before this, a third of the builder's first round went to hunting for
-`fix_pack` in other checkouts, and C1, a test writer, then adapted a code changer.
+output kind, from `refactory_dsh/data/examples` (package data, so an installed refactory
+has them). `refactory_dsh.examples` picks it with no model call: at prepare by the brief's
+words, and again at the strategy review by the output kind the plan declares (C57's
+`output.kind`), which wins; only a plan that declares none is read for its words, beside
+its approach (`chosen`, `why`). `create_ops.write_reference` puts the pick in
+`reference.md` with the reason and "adapt this pattern; don't search other checkouts":
+one example whole (code, README, adversarial cases and fixtures), and, when the brief
+also names a second kind, that kind's `ops.py` only. When nothing fits, the file holds the
+safe parts every example shares (`examples.SKELETON`), not a pattern of another kind. The
+builder's prompt has one line pointing at the file.
 
-| kind | example | its verdict |
+| output kind | example | its verdict |
 |---|---|---|
-| changes code | `fix_repro/fix` | the person's test fails by assertion before the change; it and the suite pass after, the test unchanged |
-| writes tests | `repro_test/write_test` | the new test is the only change and fails by its own assertion on today's code |
-| writes a check | `check_writer/write_check` | the script fails on purpose on the defect and exits 0 with the fix applied |
-| writes a report | `input_report/report` | `report.json` in the stated format, every quote found in the file it names |
+| `changes_code` | `fix_repro/fix` | the person's test fails by assertion before any model call; the change touches source files only (no test, `conftest.py` or pytest configuration); the test and the suite pass after |
+| `writes_test` | `repro_test/write_test` | one new test file; every assertion in a judged test is about a value the code produced, no float compared with `==`; it fails by assertion on today's code, and passes once a given fix is applied |
+| `writes_check` | `check_writer/write_check` | the fix patch applies before any model call; the new script is the only change, fails on purpose on the defect and exits 0 with the fix applied |
+| `writes_report` | `input_report/report` | a scan for the pattern finds the lines before any model call; `report.json` is the only change, covers every line found, each quote a whole line (12 characters or more) of a file in the folder |
 
-Each works on the run's own copy of its input (`repo_change.locate`), hands its result back
-under `result/` (`repo_change.report`), refuses an empty input, and declares two
-adversarial cases, one of them a crash. `tests/test_worked_examples.py` runs each through
-create's own package check (the structure, the smoke on its sample on the spine, the
-empty-input run and its cases) and on the walker. They borrow structure from
-remote-factory's contributed workflows (a deterministic study of the input before the
-model works, a bounded reloop with the last run's output), and not their gates, which
-grep the builder's own account. Design mode never reads them.
+Each checks its claim before any model call and keeps that run
+(`outcomes.record_claim`); a claim that does not hold ends the run with the honest
+result, "not reproducible" (`outcomes.not_reproducible`), no change and score 0, which
+the package check's "claim already satisfied" run and the `no_success` adversarial cases
+require (C56). Each works on the run's own copy of its input (`repo_change.locate`),
+hands its result back under `result/` (`repo_change.report`), declares its
+`output_scope`, refuses an empty input, counts its gate's visits with `ctx.attempt`
+against an `attempts` knob, and declares two adversarial cases, one of them a crash.
+`tests/test_worked_examples.py` runs each through create's own package check (the
+structure, the smoke on its sample on the spine, the empty-input run, the claim checks
+and its cases), on the walker, and against the replies that fooled their earlier versions.
+They borrow structure from remote-factory's contributed workflows (a deterministic study
+of the input before the model works, a bounded reloop with the last run's output), and
+not their gates, which grep the builder's own account. Design mode never reads them.
 
 ### Verdicts from tests and scripts (`refactory_dsh.outcomes`)
 

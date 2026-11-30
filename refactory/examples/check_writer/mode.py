@@ -1,8 +1,11 @@
 """Write a check: the model writes it, two script runs decide.
 
-    prepare -> emit -> materialise -> judge (defect: fails on purpose; fixed: passes) --proceed--> report
-                ^                       |
-                +-------- reloop -------+
+    prepare (the fix patch must apply to the copy) -> reproduced --honest--> honest
+                                                          | proceed
+                                                          v
+    emit -> materialise -> judge (defect: fails on purpose; fixed: passes) --proceed--> report
+     ^                       |
+     +-------- reloop -------+
 """
 
 from __future__ import annotations
@@ -17,7 +20,8 @@ class WriteCheck(nn.Mode):
 
     name = "write_check"
     description = "write a check script that fails on purpose on a defect and passes once the fix is applied"
-    unscored_reason = "judged by whether its check fails on the defect and passes on the fix, which its gate requires"
+    #: The new check script and nothing else (`ops.judge` checks the diff).
+    output_scope = ("checks/",)
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
@@ -27,7 +31,7 @@ class WriteCheck(nn.Mode):
             "fix_patch": nn.Knob("", "str", frozen=True, required=True,
                                  description="a patch file that fixes the defect; the check must pass with it applied"),
             "check_file": nn.Knob("checks/check_defect.py", "str", frozen=True,
-                                  description="the check script, relative to the repository"),
+                                  description="the check script, under checks/ in the repository"),
             "attempts": nn.Knob(2, "int", lo=1, hi=5, description="how many checks may be tried"),
             **repo_change.knobs(),
         }
@@ -38,8 +42,17 @@ class WriteCheck(nn.Mode):
             "prepare", "op", call=f"{OPS}:prepare",
             knobs=("defect", "fix_patch", "check_file", *repo_change.knob_names()),
             writes=("feedback.txt", "fix.patch", "study.md"),
-            produces=("name", "defect", "check_file", "feedback", *repo_change.produces()),
-            notes="refuse a missing or empty repository or patch; keep a copy of the fix",
+            produces=("name", "defect", "check_file", "feedback", "claim_holds", *repo_change.produces()),
+            notes="refuse a missing or empty repository or patch; the patch must apply before any model call",
+        ))
+        graph.add(nn.Node(
+            "reproduced", "gate", evaluator=f"{OPS}:reproduced", max_iterations=1,
+            notes="a fix already in the code: the honest result, no model call",
+        ))
+        graph.add(nn.Node(
+            "honest", "op", call=f"{OPS}:honest",
+            writes=("result.json",), produces=("claim_verdict",),
+            notes="the defect is not in this code: report 'not reproducible', change nothing",
         ))
         graph.add(nn.Node(
             "emit", "agent",
@@ -67,7 +80,7 @@ class WriteCheck(nn.Mode):
             reads=("fix.patch",),
             knobs=("attempts",),
             writes=("feedback.txt", "verdict.json"),
-            produces=("feedback", "attempts_used", "verdict"),
+            produces=("feedback", "verdict", "claim_verdict"),
             max_iterations=6,
             notes="the check must fail on purpose on the defect and pass on the fixed copy",
         ))
@@ -77,9 +90,16 @@ class WriteCheck(nn.Mode):
             produces=("result",),
             notes="hand the check back as result/changes.patch and result/files/",
         ))
-        graph.connect("prepare", "emit")
+        graph.connect("prepare", "reproduced")
+        graph.connect("reproduced", "emit", condition="proceed")
+        graph.connect("reproduced", "honest", condition="honest")
         graph.connect("emit", "materialise")
         graph.connect("materialise", "judge")
         graph.connect("judge", "emit", condition="reloop")
         graph.connect("judge", "report", condition="proceed")
         return graph
+
+    def score(self, run: nn.RunResult) -> float:
+        """1 when the check fails on the defect and passes on the fix (`resolved`); 0 for
+        the honest "not reproducible"."""
+        return 1.0 if run.facts.get("claim_verdict") == "resolved" else 0.0
