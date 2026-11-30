@@ -253,3 +253,96 @@ def test_pause_stops_the_builder_keeps_its_work_and_carry_on_tells_it(tmp_path, 
     assert "## You were interrupted" in told and "- ops.py" in told
     created = json.loads((world.run / "create.json").read_text())
     assert created["installed"] is True
+
+
+SEND_BACK_READING = json.dumps({"action": "send_back", "corrections": ["PROBE count with a queue"],
+                                "question": "", "confidence": "high", "mixed": False,
+                                "understood": "send it back"})
+DRAFT_READING = json.dumps({"action": "deliver_draft", "corrections": [], "question": "",
+                            "confidence": "high", "mixed": False, "understood": "a draft"})
+
+
+def _started(world: World):
+    import subprocess
+
+    flags = ["--name", NAME, "--single", "--workdir", str(world.run), "--omit-steering"]
+    return subprocess.Popen([REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *flags],
+                            env=world.env, cwd=world.project, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+
+
+def _asked(world: World, node: str) -> bool:
+    return (world.dsh / "calls.jsonl").exists() and any(call["node"] == node for call in world.calls())
+
+
+def test_on_the_spine_a_send_back_while_building_redoes_the_design_and_builds_it(tmp_path):
+    from test_create_runtimes import FILES
+    from tests_support import render
+
+    world = World(tmp_path / "spine")
+    (world.dsh / "scenario.json").write_text(json.dumps({
+        **SCRIPT, "read_reply": [SEND_BACK_READING],
+        "emit": [{"text": render(FILES), "hold_s": 60}, render(FILES)],
+        "classify_reloop": ['{"scope": "document", "reason": "the counting"}'],
+        "design": [SCRIPT["design"][0], SCRIPT["design"][0]],
+        # The send-back's words are the person's correction: the scripted build cannot be
+        # measured against them, so the overwatch says they are met.
+        "overwatch": [{"judge": "corrections_met"}],
+    }))
+    (world.dsh / "owner-script.json").write_text(json.dumps({"answers": ["proceed", "proceed"]}))
+    started = _started(world)
+    try:
+        _until(lambda: _asked(world, "emit"), "the build")
+        assert _say(world, "No, redo the design: PROBE count with a queue")["reply"]["status"] == "pending"
+        done = _say(world, "yes")
+        started.communicate(timeout=120)
+    finally:
+        if started.poll() is None:
+            started.kill()
+    assert done["text"].startswith('Understood: send it back ("PROBE count with a queue"). '
+                                   "The run stopped; the design is being redone.")
+    _settled(world, "done")
+    calls = world.calls()
+    [classify] = [call for call in calls if call["node"] == "classify_reloop"]
+    assert "PROBE count with a queue" in classify["prompt"]
+    assert [call["node"] for call in calls].count("design") == 2
+    assert [call["node"] for call in calls].count("emit") == 2
+    assert json.loads((world.run / "create.json").read_text())["installed"] is True
+    ledger = (world.run / "intent-ledger.md").read_text()
+    assert "verdict: reloop" in ledger and "consumed: used" in ledger.split("verdict: reloop", 1)[1][:200]
+
+
+def test_on_the_spine_a_draft_while_judging_keeps_the_checked_package(tmp_path):
+    world = World(tmp_path / "spine")
+    (world.dsh / "scenario.json").write_text(json.dumps({
+        **SCRIPT, "read_reply": [DRAFT_READING],
+        "overwatch": [{"judge": "correction_overwatch", "hold_s": 60}],
+    }))
+    (world.dsh / "owner-script.json").write_text(json.dumps({"answers": ["proceed"]}))
+    started = _started(world)
+    try:
+        _until(lambda: _asked(world, "overwatch"), "the overwatch")
+        assert _say(world, "just give me what you have")["reply"]["status"] == "pending"
+        done = _say(world, "yes")
+        started.communicate(timeout=120)
+    finally:
+        if started.poll() is None:
+            started.kill()
+    assert done["text"].startswith("Understood: deliver what exists now as a draft.")
+    _settled(world, "halted")
+    created = json.loads((world.run / "create.json").read_text())
+    assert created["draft"] is True and created["installed"] is False
+    assert created["draft_reason"].startswith("the person asked for what exists now")
+    assert not (world.project / ".factory" / "packages" / NAME).exists()
+
+
+def _settled(world: World, status: str) -> None:
+    """Until the run's owner has gone and the run ended as ``status``."""
+    from refactory_dsh.run_state import owner_pid
+
+    def ended() -> bool:
+        pid = owner_pid(world.run)
+        return _status(world) in ("done", "halted", "failed") and (pid is None or not is_alive(pid))
+
+    _until(ended, "the reopened run's end", timeout=600)
+    assert _status(world) == status, (world.run / ".refactory/spine-status.json").read_text()

@@ -173,9 +173,13 @@ def request(root: Path, action: str, *, node: str = '', text: str = '', revision
         (directory / f'{identifier}.json').write_text(json.dumps(payload))
         emit(root, 'control_requested', state='queued', summary='skip', node_id=node)
         return payload
-    if action not in ('pause', 'pause-now', 'resume', 'stop', 'rerun', 'redeliver'):
+    if action == 'reopen':
+        # A person's reopen (`reply`): the run goes on from this node, wherever it was.
+        if node not in (saved.get('graph', {}).get('nodes') or {}):
+            raise ValueError(f'unknown node {node!r}')
+    if action not in ('pause', 'pause-now', 'resume', 'stop', 'rerun', 'redeliver', 'reopen'):
         raise ValueError(f'unsupported graph control {action!r}; '
-                         f'supported: pause, pause-now, resume, stop, rerun, redeliver, acknowledge, amend-command, withdraw, confirm-completion, skip')
+                         f'supported: pause, pause-now, resume, stop, rerun, redeliver, reopen, acknowledge, amend-command, withdraw, confirm-completion, skip')
     if action == 'rerun':
         if text and text.strip():
             graph_nodes = saved.get('graph', {}).get('nodes', {})
@@ -210,6 +214,8 @@ def request(root: Path, action: str, *, node: str = '', text: str = '', revision
         'status': 'queued',
         'message': 'Takes effect at the next graph boundary; no in-flight termination is claimed.',
     }
+    if action == 'reopen':
+        result['message'] = f'The run goes on from {node} at the next boundary.'
     if action == 'pause-now':
         # The owner watches for it while steps run, and stops them at once
         # (`interruption`): their work is kept and they run again on resume.

@@ -1831,6 +1831,31 @@ export class Spine {
       restartData: [...affected].filter(id => this.nodes.get(id)?._type === 'DataNode') }
   }
 
+  /**
+   * A person's reopen: the run goes on from `node`, wherever it was. What the person asked
+   * for there -- the approval question put again for their send-back, or the step a draft
+   * is delivered from -- is decided by them, not by the cursor: every step due now is
+   * dropped from it (a pause stopped them first), and `node` and what follows it are
+   * invalidated, as a redo invalidates them. Iteration counts are kept, so a reopen buys
+   * no extra rounds. Refused inside a data pass. `whilePaused` as for {@link planRedo}.
+   * @param node - the node the run goes on from.
+   * @param opts - `whilePaused` lets a person reopen behind their own pause.
+   * @returns the next state.
+   */
+  reopenAt(node: string, opts?: { whilePaused?: boolean }): SpineNext {
+    if (this.isPaused() && !opts?.whilePaused) throw new Error(`run paused before ${this.pausedAt().join(', ')}; explicitly unpause before reopening work`)
+    if (!this.nodes.has(node)) throw new Error(`unknown node ${node}`)
+    if (this.pass !== undefined) throw new Error(`the run is inside the data pass of ${this.pass.node}; it cannot be reopened at ${node} there`)
+    const affected = this.descendants(node, undefined, { skipRetryEdges: true, followContinuations: true })
+    affected.add(node)
+    this.invalidateNodes(affected, true, true)
+    this.cursor = [node]
+    this.afters.clear()
+    this.halted = undefined
+    this.log.push(`a person reopened the run at ${node}; invalidated ${[...affected].join(', ')}`)
+    return this.next()
+  }
+
   /** Reopen a due node with a command correction and invalidate forward descendants; `whilePaused` as for {@link planRedo}. */
   redoCommandCorrection(node: string, opts?: { whilePaused?: boolean }): SpineNext {
     const plan = this.planRedo(node, { commandCorrection: true, whilePaused: opts?.whilePaused })

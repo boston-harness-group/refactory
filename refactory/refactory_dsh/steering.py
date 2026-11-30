@@ -1005,6 +1005,13 @@ def main() -> int:
                       # What the person corrected while this question asked: it is put
                       # again with them shown (`reply.noted_at_gate`).
                       "noted": noted_at_gate(Path.cwd(), gate)}
+            if result["verdict"] == "reloop":
+                # A send-back given before the question was put (a steer, or a send-back
+                # while the run worked): its words are the feedback the reloop carries,
+                # as an answer at the question carries its own.
+                from refactory_dsh.design_ops import _gate_reloop_feedback
+
+                result["feedback"] = _gate_reloop_feedback(Path.cwd(), gate)
         elif request["action"] in ("read", "confirm"):
             # The person's own words at the question (`reply`): read, then applied at once
             # with the review it was asked for, or kept waiting for their yes.

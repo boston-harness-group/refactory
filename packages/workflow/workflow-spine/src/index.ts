@@ -1419,6 +1419,13 @@ export function apply(ctx: Context, config: Config): void {
           }
         }
         else if (request.action === 'resume') for (const node of state.pause_before as string[]) spine.pauseBefore(node, false)
+        else if (request.action === 'reopen') {
+          // A person's reopen (`reply`: a send-back while the run works, or a draft):
+          // the run goes on from the target, behind their own pause.
+          const target = String(request.target ?? '')
+          spine.reopenAt(target, { whilePaused: true })
+          receipt.message = `Reopened at ${target}.`
+        }
         else if (request.action === 'stop') { spine.stopAtBoundary(); receipt.message = 'Stopped at graph boundary; no further nodes will dispatch.' }
         else if (request.action === 'rerun') {
           const target = String(request.target)
@@ -2606,7 +2613,10 @@ export function apply(ctx: Context, config: Config): void {
     const prior = gateCommand !== '' && workdir !== undefined
       ? runtimeBridge(gateCommand, workdir, commandEnv, { ...request, action: 'begin' })
       : undefined
-    if (typeof prior?.verdict === 'string' && prior.verdict !== '') return { verdict: prior.verdict, feedback: '' }
+    if (typeof prior?.verdict === 'string' && prior.verdict !== '') {
+      // A send-back given before the question was put carries its words (the bridge's `feedback`).
+      return { verdict: prior.verdict, feedback: typeof prior.feedback === 'string' ? prior.feedback : '' }
+    }
     const stateBefore = JSON.stringify(spine.state())
     const userQuestions = userQuestionsService()
     if (userQuestions === undefined) {

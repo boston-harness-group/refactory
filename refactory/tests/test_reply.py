@@ -495,14 +495,6 @@ def test_a_pause_waits_for_yes_and_then_asks_the_run_to_pause(tmp_path, judge, m
     assert done.echo == 'Understood: pause the run. Paused; nothing is lost. Say "go on" to carry on.'
 
 
-def test_a_send_back_while_the_run_works_is_refused_for_now(tmp_path, judge):
-    run = _working_run(tmp_path)
-    judge.answers = [said("send_back", "use a queue")]
-    held = reply.respond(run, "use a queue instead, redo the design")
-    with pytest.raises(ReplyError, match="not supported yet"):
-        reply.confirm(run, held.id)
-
-
 # ── the window: said after the design was written, before the question ───────
 
 
@@ -720,3 +712,125 @@ def test_the_run_end_sweep_keeps_a_paused_steps_workspace(tmp_path):
     workspace.sweep(run)
     assert (run / workspace.ROOT / "emit" / "repo" / "work.py").is_file()
     assert not (run / workspace.ROOT / "verifier").exists()
+
+
+# ── (d) a send-back or a draft while the run works ───────────────────────────
+
+
+def _create_paused_at(tmp_path, monkeypatch, marker: str, answers: list):
+    """A create run on the walker, approved up front and paused where ``marker`` is asked."""
+    from refactory_dsh import create
+    from test_walker_gate_core import _patch_model
+
+    run = tmp_path / "run"
+    fake = _paused_mid_build(answers, run, marker)
+    _patch_model(monkeypatch, fake)
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    monkeypatch.chdir(project)
+    assert create.main(["--name", "looped_pkg", "--brief", "count to a target", "--single",
+                        "--workdir", str(run), "--verdict", "gate_strategy=proceed"]) == 2
+    assert json.loads((run / ".refactory/spine-status.json").read_text())["status"] == "paused"
+    return run, fake
+
+
+def test_a_send_back_while_create_builds_puts_the_approval_again_with_the_words(tmp_path, monkeypatch, judge):
+    from refactory_dsh import create
+    from tests_support import (DESIGN_ANSWER, PERSPECTIVES_ANSWER, RESEARCH_ANSWER, strategy_answer)
+
+    run, fake = _create_paused_at(tmp_path, monkeypatch, "Write the package `",
+                                  [RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer("looped_pkg"),
+                                   DESIGN_ANSWER])
+    judge.answers = [said("send_back", "count with a queue instead")]
+    held = reply.respond(run, "No, count with a queue instead")
+    assert held.status == "pending"
+    done = reply.respond(run, "yes")
+    assert done.status == "applied" and done.applied["reopened"] == "gate_strategy"
+    assert done.echo == ('Understood: send it back ("count with a queue instead"). '
+                         "The run stopped; the design is being redone.")
+    assert "--resume" in done.applied["resume_command"]
+    progress = json.loads((run / ".refactory/progress.json").read_text())
+    assert progress["node"] == "gate_strategy" and "gate_strategy" not in progress["completed"]
+    # The stopped builder's work was for the design being redone: set aside, not resumed.
+    assert not (run / ".refactory/interrupted/emit.json").exists()
+    fake.answers = ['{"scope": "document", "reason": "the counting"}', DESIGN_ANSWER]
+    assert create.main(["--resume", str(run)]) == 2  # the redone design waits for approval
+    classify = [p for p in fake.prompts if "Classify whether they want" in p]
+    assert len(classify) == 1 and "count with a queue instead" in classify[0]
+    # The redone design is written with the send-back's words as its feedback.
+    redone = [p for p in fake.prompts if "## Approval gate feedback" in p][-1]
+    assert "count with a queue instead" in redone.split("## Approval gate feedback", 1)[1][:200]
+    status = json.loads((run / ".refactory/spine-status.json").read_text())
+    assert status["status"] == "refused" and "gate_strategy" in status["nodes"]
+
+
+def test_a_send_back_while_design_builds_puts_the_approval_again(tmp_path, monkeypatch, judge):
+    from refactory_dsh import design
+    from test_walker_gate_core import POST_GATE_RELOOP, PRE_GATE, _patch_model
+    from tests_support import DESIGN_DOC_ANSWER
+
+    run = tmp_path / "run"
+    fake = _paused_mid_build([*PRE_GATE, DESIGN_DOC_ANSWER], run, "Write the artifact `")
+    _patch_model(monkeypatch, fake)
+    monkeypatch.chdir(tmp_path)
+    assert design.main(["--name", "probe_tool", "--brief", "a tool", "--check", "python tool.py",
+                        "--no-worktree", "--workdir", str(run), "--verdict", "gate_strategy=proceed"]) == 2
+    judge.answers = [said("send_back", "use argparse")]
+    reply.respond(run, "redo it, use argparse")
+    assert reply.respond(run, "yes").applied["reopened"] == "gate_strategy"
+    fake.answers = list(POST_GATE_RELOOP)
+    assert design.main(["--resume", str(run)]) == 2
+    redone = [p for p in fake.prompts if "## Strategy gate feedback" in p][-1]
+    assert "use argparse" in redone.split("## Strategy gate feedback", 1)[1][:200]
+
+
+def test_a_send_back_before_anything_was_approved_is_refused(tmp_path, judge):
+    run = _working_run(tmp_path, nodes=("research_director",))
+    (run / "graphs").mkdir()
+    (run / "graphs/x.graph.json").write_text(json.dumps({"nodes": {
+        "gate_strategy": {"_type": "GateNode", "evaluator_type": "user"}}, "edges": []}))
+    judge.answers = [said("send_back", "use a queue")]
+    held = reply.respond(run, "use a queue, redo it")
+    with pytest.raises(ReplyError, match="nothing has been approved yet"):
+        reply.confirm(run, held.id)
+
+
+def test_a_draft_while_create_is_judged_delivers_the_checked_package_as_a_draft(tmp_path, monkeypatch, judge):
+    from refactory_dsh import create
+    from test_create_loop import PASSING_REVIEWS
+    from tests_support import (DESIGN_ANSWER, PERSPECTIVES_ANSWER, RESEARCH_ANSWER, good_files, render,
+                               strategy_answer)
+
+    # Paused where the overwatch is asked: the package is built and checked by then.
+    run, fake = _create_paused_at(tmp_path, monkeypatch, "Write `overwatch-verdict.json`",
+                                  [RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer("looped_pkg"),
+                                   DESIGN_ANSWER, render(good_files("looped_pkg")), *PASSING_REVIEWS])
+    judge.answers = [said("deliver_draft")]
+    held = reply.respond(run, "just give me what you have")
+    done = reply.confirm(run, held.id)
+    assert done.applied["reopened"] == "report"
+    assert done.echo == ("Understood: deliver what exists now as a draft. "
+                         "The run stopped; what exists is being delivered as a draft.")
+    facts = json.loads((run / "facts.json").read_text())
+    assert facts["draft_delivery"]["reason"].startswith("the person asked for what exists now")
+    assert create.main(["--resume", str(run)]) == 2  # a draft is kept, not installed
+    created = json.loads((run / "create.json").read_text())
+    assert created.get("draft") is True and created["installed"] is False
+    assert "Write `overwatch-verdict.json`" not in "".join(fake.prompts)
+
+
+def test_a_draft_with_nothing_checked_is_refused_before_anything_stops(tmp_path, judge, monkeypatch):
+    from refactory_dsh import graph_control
+
+    asked: list[str] = []
+    monkeypatch.setattr(graph_control, "request", lambda root, action, **_: asked.append(action) or {})
+    run = _working_run(tmp_path, nodes=("emit",))
+    (run / "graphs").mkdir()
+    (run / "graphs/x.graph.json").write_text(json.dumps({"nodes": {}, "edges": [
+        {"source": "gate_check", "target": "report", "condition": "draft"}]}))
+    judge.answers = [said("deliver_draft")]
+    held = reply.respond(run, "give me what you have")
+    with pytest.raises(ReplyError, match="nothing checked has been built yet"):
+        reply.confirm(run, held.id)
+    assert asked == []

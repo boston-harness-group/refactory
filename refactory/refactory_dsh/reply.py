@@ -559,8 +559,275 @@ def _mid_run(root: Path, reading: Reading, place: dict[str, Any]) -> tuple[str, 
         return 'Paused; nothing is lost. Say "go on" to carry on.', _pause(root, place)
     if reading.action == "resume":
         return _resume(root, place)
-    raise ReplyError("sending the design back or taking a draft while the run works is not "
-                     "supported yet; pause it, or say it at the next question")
+    if reading.action == "send_back":
+        return _send_back(root, reading, place)
+    return _deliver_draft(root, place)
+
+
+# ── reopening the run: a send-back or a draft while it works ───────────────
+
+
+def _lowered(root: Path) -> dict[str, Any]:
+    """The run's own lowered graph, as both runtimes installed it (``graphs/``)."""
+    found = sorted((root / "graphs").glob("*.graph.json"))
+    if len(found) != 1:
+        raise ReplyError("the run's graph cannot be read, so it cannot be reopened")
+    graph = json.loads(found[0].read_text())
+    if not isinstance(graph, dict):
+        raise ReplyError("the run's graph cannot be read, so it cannot be reopened")
+    return graph
+
+
+def _after(graph: dict[str, Any], start: str) -> set[str]:
+    """``start`` and every node reachable from it, loops included."""
+    edges = [edge for edge in graph.get("edges") or [] if isinstance(edge, dict)]
+    nodes = graph.get("nodes") or {}
+    seen, todo = {start}, [start]
+    while todo:
+        node = todo.pop()
+        body = nodes.get(node) if isinstance(nodes, dict) else None
+        targets = [str(edge.get("target")) for edge in edges if edge.get("source") == node]
+        if isinstance(body, dict):
+            targets += [str(target) for target in (body.get("targets") or [])]
+        for target in targets:
+            if target not in seen:
+                seen.add(target)
+                todo.append(target)
+    return seen
+
+
+def _completed(root: Path) -> list[str]:
+    from refactory_dsh.run_state import _status_record
+
+    completed = _status_record(root).get("completed")
+    return [str(node) for node in completed] if isinstance(completed, list) else []
+
+
+def _approval_gate(root: Path, graph: dict[str, Any]) -> str:
+    """The `user` gate the run already went on from: the approval a send-back reopens."""
+    nodes = graph.get("nodes") or {}
+    passed = [node for node in _completed(root)
+              if isinstance(nodes.get(node), dict) and nodes[node].get("_type") == "GateNode"
+              and nodes[node].get("evaluator_type") == "user"]
+    if not passed:
+        raise ReplyError("nothing has been approved yet, so there is nothing to send back; say what "
+                         "to change and every step from here works with it")
+    return passed[-1]
+
+
+def _draft_step(graph: dict[str, Any]) -> str:
+    """The step a draft is delivered from: where the build loop's ``draft`` edges lead."""
+    targets = {str(edge.get("target")) for edge in graph.get("edges") or []
+               if isinstance(edge, dict) and edge.get("condition") == "draft"}
+    if len(targets) != 1:
+        raise ReplyError("this run has no way to deliver a draft")
+    return targets.pop()
+
+
+def _draft(root: Path, *, restore: bool) -> dict[str, Any] | None:
+    """What a draft of the run delivers: its latest applied commit with current check
+    evidence, as a limit stop makes one (`design_ops._draft_for_stop`); None when there
+    is none. With ``restore``, the receipts that stop restores are put back first."""
+    from refactory_dsh.design_ops import _draft_for_stop
+    from refactory_dsh.nn import RunContext
+
+    try:
+        facts = json.loads((root / "facts.json").read_text())
+    except (OSError, ValueError):
+        return None
+    ctx = RunContext(root, facts=facts if isinstance(facts, dict) else {}, knobs=_run_knobs(root),
+                     enforce_writes=False)
+    try:
+        return _draft_for_stop(ctx, ValueError("the person asked for what exists now"), restore=restore)
+    except (OSError, ValueError):
+        return None
+
+
+def _run_knobs(root: Path) -> dict[str, Any]:
+    """The run's knobs, as its steps see them: a walked run's progress record keeps them;
+    a spine run's steps get them from the owner's environment, so its check evidence's
+    own record of the settings it was taken under stands for them. The report step checks
+    the evidence again with the run's real knobs before anything is delivered."""
+    from refactory_dsh.authoring_evidence import EVIDENCE
+    from refactory_dsh.nn.executor.walker import PROGRESS
+
+    try:
+        knobs = json.loads((root / PROGRESS).read_text()).get("knobs")
+        if isinstance(knobs, dict) and knobs:
+            return knobs
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        settings = json.loads((root / EVIDENCE).read_text()).get("settings")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return dict(settings) if isinstance(settings, dict) else {}
+
+
+def _wait_paused(root: Path, *, timeout_s: float = 300) -> None:
+    """Until the owner has applied the pause (or has gone): its steps are stopped."""
+    import time
+
+    from refactory_dsh.run_state import spine_status
+
+    deadline = time.monotonic() + timeout_s
+    while _owner_alive(root) and spine_status(root) not in ("paused", "done", "halted", "failed"):
+        if time.monotonic() > deadline:
+            raise ReplyError("the run did not pause in time; nothing was changed. Try again")
+        time.sleep(0.2)
+
+
+def _reopen(root: Path, place: dict[str, Any], target: str, prepare: Any) -> dict[str, Any]:
+    """Stop the run, ``prepare`` what the reopened step needs, and go on from ``target``.
+
+    The spine: a live owner is paused now (`pause-now`), then the reopen and a resume are
+    queued for it, which it applies together at its boundary; a stopped one is given the
+    reopen and started again. A walked run: stopped, its progress record moved to
+    ``target`` (and what follows it no longer counted done), and its resume command named.
+    """
+    from refactory_dsh import graph_control
+
+    stopped = str(place.get("status") or "") in ("paused", "refused", "halted", "failed", "done")
+    if place.get("walked"):
+        if _owner_alive(root) and not stopped:
+            _pause(root, place)
+        prepared = prepare()
+        _set_aside_reopened(root, target)
+        _move_walked(root, target, prepared)
+        return {"reopened": target, **_continue(root, {**place, "status": "paused"}, live=False)}
+    done: dict[str, Any] = {"reopened": target}
+    if _owner_alive(root) and not stopped:
+        done["paused"] = graph_control.request(root, "pause-now")
+        _wait_paused(root)
+    prepared = prepare()
+    if prepared:
+        from refactory_dsh.run import update_facts
+
+        update_facts(root, prepared)
+    _set_aside_reopened(root, target)
+    graph_control.request(root, "reopen", node=target)
+    if _owner_alive(root):
+        done.update(_resume_live(root))
+    else:
+        done.update(_continue(root, {**place, "status": "paused"}, live=False))
+    return done
+
+
+def _resume_live(root: Path, *, grace_s: float = 10) -> dict[str, Any]:
+    """Resume a spine run whose owner was alive at the pause. A driven owner applies the
+    queued controls at its next step; a headless owner ends on a pause without reading
+    them, so once it has gone the run is started again (`graph_control` resume)."""
+    import time
+
+    from refactory_dsh import graph_control
+
+    result = graph_control.request(root, "resume")
+    if "pid" in result:
+        return {"resumed": result}
+    queued = root / ".refactory" / "graph-controls"
+    deadline = time.monotonic() + grace_s
+    while time.monotonic() < deadline and _owner_alive(root) and any(queued.glob("*.json")):
+        time.sleep(0.2)
+    if not _owner_alive(root) and any(queued.glob("*.json")):
+        return {"resumed": graph_control.request(root, "resume")}
+    return {"control": result}
+
+
+def _set_aside_reopened(root: Path, target: str) -> None:
+    """A step the pause stopped that the reopen runs again from scratch (it follows
+    ``target``) does not carry on from its stopped work: that work was for what is being
+    redone. Its workspace is moved under ``.refactory/set-aside/``, not deleted, and it is
+    not told it was interrupted."""
+    import shutil
+    from datetime import datetime, timezone
+
+    from refactory_dsh import interruption
+    from refactory_dsh.workspace import ROOT, _slug
+
+    after = _after(_lowered(root), target)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    import hashlib
+
+    aside = root / ".refactory" / "set-aside" / stamp
+    for node in interruption.marked(root) & after:
+        interruption.take(root, node)
+        # Its delivery record went with the pause's stop: the step runs afresh.
+        record = root / ".refactory/agent-delivery/pending" / (hashlib.sha256(node.encode()).hexdigest() + ".json")
+        if record.is_file():
+            (aside / "pending").mkdir(parents=True, exist_ok=True)
+            record.rename(aside / "pending" / record.name)
+        kept = root / ROOT / _slug(node)
+        if kept.is_dir():
+            (aside / "workspaces").mkdir(parents=True, exist_ok=True)
+            shutil.move(str(kept), str(aside / "workspaces" / _slug(node)))
+
+
+def _move_walked(root: Path, target: str, facts: dict[str, Any] | None) -> None:
+    """A stopped walked run goes on from ``target``: its progress record names it, and
+    ``target`` and what follows it are no longer counted done."""
+    from refactory_dsh.nn.executor.walker import PROGRESS
+
+    path = root / PROGRESS
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise ReplyError("the run's progress cannot be read, so it cannot be reopened") from exc
+    after = _after(_lowered(root), target)
+    record.update(node=target, error=None, outcome="pending")
+    record["completed"] = [node for node in record.get("completed") or [] if node not in after]
+    if facts:
+        record["facts"] = {**(record.get("facts") or {}), **facts}
+    path.write_text(json.dumps(record))
+    if facts:
+        from refactory_dsh.run import update_facts
+
+        update_facts(root, facts)
+
+
+def _send_back(root: Path, reading: Reading, place: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The design sent back while the run builds: the run stops, and the approval question
+    is put again with the person's send-back already given -- so it routes as a send-back
+    at the question does (``classify_reloop`` sorts it), with their words as its feedback."""
+    graph = _lowered(root)
+    gate = _approval_gate(root, graph)
+    labels = [str(edge.get("condition")).lower() for edge in graph.get("edges") or []
+              if isinstance(edge, dict) and edge.get("source") == gate and edge.get("condition")]
+    if SEND_BACK not in labels:
+        raise ReplyError("that question does not take a send-back")
+    if not reading.corrections:
+        reading.corrections = [" ".join(reading.text.split())]
+
+    def prepare() -> None:
+        from refactory_dsh.steering import Ledger
+
+        Ledger(root).verdict(gate, SEND_BACK)
+        _note_corrections(root, reading, source=reading.source)
+
+    done = _reopen(root, place, gate, prepare)
+    done["notes"] = list(reading.corrections)
+    return "The run stopped; the design is being redone.", done
+
+
+def _deliver_draft(root: Path, place: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """What exists, delivered as a draft while the run works: the latest commit whose
+    check ran, as a draft (a draft pull request, or a package kept and not installed),
+    listing what is unresolved. Refused, before anything stops, when nothing checked has
+    been built yet."""
+    graph = _lowered(root)
+    step = _draft_step(graph)
+    if _draft(root, restore=False) is None:
+        raise ReplyError("nothing checked has been built yet, so there is no draft to deliver; "
+                         "say \"go on\" or wait for the first check")
+
+    def prepare() -> dict[str, Any]:
+        draft = _draft(root, restore=True)
+        if draft is None:
+            raise ReplyError("what was built changed while the run stopped, so there is no checked "
+                             "draft now; say \"go on\" to carry on")
+        return {"draft_delivery": draft}
+
+    done = _reopen(root, place, step, prepare)
+    return "The run stopped; what exists is being delivered as a draft.", done
 
 
 # ── the one entry ──────────────────────────────────────────────────────────

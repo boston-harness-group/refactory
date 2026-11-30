@@ -102,6 +102,27 @@ pause is never a halt: nothing is deleted. `steer` continues a spine run it answ
 of it is in `.refactory/replies.jsonl`; a live terminal prints each one's line, whichever way
 it was said. A reply that cannot be read changes nothing and says so; the flags always work.
 
+### Sending the design back, or taking a draft, while the run works
+
+"Send it back" while the run builds (after the design was approved) stops the run, then puts
+the approval question again with the send-back already given: it routes as a send-back at
+the question does (`classify_reloop` sorts document or approach), with the person's words as
+its feedback, and the redone design asks for approval again. Before anything is approved it
+is refused, and a correction is suggested instead. A step the pause stopped that the reopen
+runs again from scratch does not carry on from its stopped work: its workspace is moved under
+`.refactory/set-aside/`, not deleted.
+
+"Give me what you have" stops the run and delivers its latest commit whose check ran, as a
+draft, the way a limit stop makes one (`design_ops._draft_for_stop`): a draft pull request in
+design mode, a package kept and not installed in create mode, listing what is unresolved and
+saying the person asked for it. When nothing checked has been built yet it is refused before
+anything stops. Both always ask first.
+
+Both reopen the run at a step: the spine's `reopen` control (`Spine.reopenAt`: the steps due
+are dropped, the step and what follows it are no longer counted done, and reloop counts are
+kept, so a reopen buys no extra rounds), and on the walker its progress record moved to that
+step.
+
 ### Pause now
 
 "Pause" (in words, or `refactory graph-control pause-now --run <dir>`) stops the steps that are

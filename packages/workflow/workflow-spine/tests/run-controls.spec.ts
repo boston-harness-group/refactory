@@ -662,3 +662,69 @@ describe('pause now: the person stops the steps that are running, keeping their 
     expect(statusOf(workdir).completed).toContain('build')
   }, 60_000)
 })
+
+describe('reopen: the person sends the run back to an earlier step, or on to a later one', () => {
+  /** approve → build → check → report, with the check able to send the build back. */
+  function buildGraph(): WorkflowGraph {
+    return {
+      name: 't', start_node: 'approve',
+      nodes: {
+        approve: { _type: 'GateNode', id: 'approve', evaluator_type: 'user', gate_prompt: 'ok?', reads: [] },
+        build: { _type: 'AgentNode', id: 'build', role: 'builder', prompt_template: 'B', writes: [], reads: [] },
+        check: { _type: 'GateNode', id: 'check', evaluator_type: 'fn', evaluator_command: 'true', reads: [], max_iterations: 3 },
+        report: { _type: 'AgentNode', id: 'report', role: 'builder', prompt_template: 'R', writes: [], reads: [] },
+        redo: { _type: 'AgentNode', id: 'redo', role: 'builder', prompt_template: 'D', writes: [], reads: [] },
+      },
+      edges: [
+        { source: 'approve', target: 'build', condition: 'proceed' },
+        { source: 'approve', target: 'redo', condition: 'reloop' },
+        { source: 'build', target: 'check' },
+        { source: 'check', target: 'build', condition: 'reloop' },
+        { source: 'check', target: 'report', condition: 'draft' },
+        { source: 'check', target: 'report', condition: 'proceed' },
+      ],
+    }
+  }
+
+  it('reopens a completed user gate behind the person\'s pause, dropping what was due', () => {
+    const spine = new Spine(buildGraph())
+    spine.verdict('approve', 'proceed')
+    spine.complete('build')
+    spine.verdict('check', 'reloop', 'fix it')
+    expect(ids(spine)).toEqual(['build'])
+    spine.pauseBefore('build', true)
+    spine.reopenAt('approve', { whilePaused: true })
+    spine.pauseBefore('build', false)
+    expect(ids(spine)).toEqual(['approve'])
+    const state = spine.state()
+    expect(state.completed).not.toContain('approve')
+    // The check's spent round is kept: a reopen buys no extra rounds.
+    expect((state.iterations as Record<string, number>).check).toBe(1)
+  })
+
+  it('reopens at a later step the run has not reached', () => {
+    const spine = new Spine(buildGraph())
+    spine.verdict('approve', 'proceed')
+    expect(ids(spine)).toEqual(['build'])
+    spine.reopenAt('report')
+    expect(ids(spine)).toEqual(['report'])
+    expect(spine.state().completed).toContain('approve')
+  })
+
+  it('refuses while paused unless the person reopens, and refuses an unknown step', () => {
+    const spine = new Spine(buildGraph())
+    spine.pauseBefore('approve', true)
+    expect(() => spine.reopenAt('report')).toThrow(/paused/)
+    expect(() => spine.reopenAt('nowhere', { whilePaused: true })).toThrow(/unknown node/)
+  })
+
+  it('applies a queued reopen control at the boundary', async () => {
+    const workdir = scratch()
+    const ctx = await mount(buildGraph(), { workdir })
+    await call(ctx, 'wf_next')
+    writeControl(workdir, `${String(Date.now()).padStart(20, '0')}-o`, { action: 'reopen', target: 'report' })
+    const next = await call(ctx, 'wf_next') as { nodes: Array<{ id: string }> }
+    expect(next.nodes.map(node => node.id)).toEqual(['report'])
+    expect(receiptOf(workdir)).toMatchObject({ action: 'reopen', status: 'applied' })
+  })
+})
