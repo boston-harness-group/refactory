@@ -98,8 +98,8 @@ def _snapshot_git_state(repo_path: Path) -> dict[str, Any]:
 # ── design_probe_steps tests ─────────────────────────────────────────────────
 
 def test_design_probe_steps_all_modes():
-    """design_probe_steps selects exactly design_doc for DesignMode on both build()
-    and to_workflow(), and nothing for other modes.
+    """design_probe_steps selects exactly design_doc for DesignMode and create's design
+    writer on both build() and to_workflow(), and nothing for the fast modes.
     """
     from refactory_dsh.design import DesignMode
     from refactory_dsh.fast import DesignFastMode
@@ -127,12 +127,13 @@ def test_design_probe_steps_all_modes():
         lowering.to_workflow(dfm.state_dict(), name="design_fast")
     ) == {}
 
-    # CreateMode — no match: nothing checks its strategy between the writer and its gate
+    # CreateMode — its design writer, since C36-3 put design's claims check between it and
+    # the design review, and the person's gate reads design.md, as in design mode
     cm = CreateMode()
-    assert steering.design_probe_steps(cm.build()) == {}
+    assert steering.design_probe_steps(cm.build()) == {"design": "writer"}
     assert steering.design_probe_steps(
         lowering.to_workflow(cm.state_dict(), name="create")
-    ) == {}
+    ) == {"design": "writer"}
 
 
 def test_for_run_injects_probe_line(tmp_path):

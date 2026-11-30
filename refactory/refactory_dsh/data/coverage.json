@@ -116,8 +116,8 @@
         "cli": "refactory ceo default_pack/create",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
-      "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the approved strategy and design it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names.",
-      "reviewed_schema": "2bfc1df3f33dd30739e5cb8bd91042b45eadde7cd75ef4eb38ec840be3b44f15"
+      "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names.",
+      "reviewed_schema": "86557082bc2662f5dcf4a78a9e617abe6beafe2e76552e3a39fdc95619a2a040"
     },
     "default_pack/create_fast": {
       "doc": "refactory/docs/authoring-validation.md",
@@ -237,7 +237,7 @@
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory.",
-      "reviewed_schema": "f1cf39679c091786fc98db85ada688f8705de633001f12be8bc02233ad4297dc"
+      "reviewed_schema": "18077d6166ce9ddc6fcbbe1c2cef2e261704645028839efe752ba2b5fee67dcf"
     },
     "default_pack/edit_fast": {
       "doc": "refactory/docs/authoring-validation.md",

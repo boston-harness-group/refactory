@@ -23,7 +23,8 @@ from refactory_dsh.code_graph import EXPLORER_MARK, EXPLORER_MISSING, GRAPH_CONT
 from refactory_dsh.create_ops import API, RESEARCH_SCHEMA
 from refactory_dsh.model import DEFAULT_TIMEOUT_S
 from refactory_dsh.nn import Graph, Knob, Mode, Node, RunResult
-from refactory_dsh.design_ops import SIZER_MARK, SIZER_MISSING, SIZING
+from refactory_dsh.design_ops import (DESIGN_RELOOP_SCOPES, SIZER_MARK, SIZER_MISSING, SIZING,
+                                     reloop_classifier_prompt)
 # The build loop's names, re-exported: tests and other modules import them from here.
 from refactory_dsh.build_loop import (  # noqa: F401
     ACCEPTANCE_BASELINE, BESIDE_CHECK_VERIFIER_NOTE, BUILDER_RETRY, BUILDER_TIMEOUT_S,
@@ -472,7 +473,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
             produces=("findings_recorded",),
             notes="write each direction's finding where the reviews will look for it",
         ))
-        # Design mode's own research gate: it never fails the run (create's still does).
+        # Design mode's research gate, which create and edit use too: it never fails the run.
         graph.add(Node(
             "gate_research", "gate", evaluator=f"{OPS}:gate_design_research",
             reads=("research-plan.json",),
@@ -707,22 +708,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
         graph.add(Node(
             "classify_reloop", "agent",
             tool_policy="none",
-            prompt_template=(
-                "The person reviewed the design and sent it back with feedback.\n"
-                "Read their feedback above.\n\n"
-                "Classify whether they want:\n"
-                "- **document**: the feedback is about wording, formatting, structure, "
-                "missing details, a site, or a test in design.md — the technical "
-                "approach itself is fine.\n"
-                "- **approach**: the feedback rejects or changes the strategy, "
-                "architecture, algorithm choice, or component boundaries.\n\n"
-                "When in doubt, choose approach.\n\n"
-                "Write exactly one JSON object with two fields:\n"
-                "```json\n"
-                '{"scope": "document" | "approach", '
-                '"reason": "one-line reason"}\n'
-                "```"
-            ),
+            prompt_template=reloop_classifier_prompt("design", DESIGN_RELOOP_SCOPES),
             writes=("reloop-scope.json",),
             notes="classify the person's strategy-gate feedback as document or approach",
         ))

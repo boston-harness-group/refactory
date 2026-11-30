@@ -469,9 +469,9 @@ def research_problems(ctx: Any, raw: str, research_scope: str, *,
                       count: str = "required") -> list[str]:
     """What is wrong with a research plan, one line each; [] when nothing is.
 
-    Create's `gate_research` refuses a plan on these; design mode's
-    `design_ops.gate_design_research` lists them as advice (``count="suggested"``) and
-    proceeds.
+    Design's research gate (`design_ops.gate_design_research`), which create and edit
+    use too, lists them as advice (``count="suggested"``) and proceeds; it uses the first
+    one as the reason to re-ask when the plan does not parse.
     """
     problems: list[str] = []
     entries = _plan(raw)
@@ -534,37 +534,6 @@ def research_problems(ctx: Any, raw: str, research_scope: str, *,
                             )
                         seen_fids.add(fid)
     return problems
-
-
-def gate_research(ctx: Any) -> str:
-    """Proceed only when the plan is a plan and its findings are on disk.
-
-    The stage exists to ground the design in facts, and a node that narrates its
-    intent instead of producing the array satisfies ``writes=("research-plan.json",)``
-    with any bytes at all: two real runs wrote a prose status message about subagents
-    "running in the background", left ``research/`` empty, and the design proceeded on
-    unverified assumptions. The reasons go to `research-review.txt` and back into the
-    next attempt's prompt, exactly as the design review's do.
-    """
-    raw = ctx.read_text("research-plan.json")
-    allowed = int(ctx.knob("research_attempts", 3))
-    # Read research_scope from the run's facts, NOT from knobs.
-    research_scope = ctx.facts.get("research_scope", "full")
-    problems = research_problems(ctx, raw, research_scope)
-    used = int(ctx.facts.get("research_attempts_used", 0)) + 1
-    report = "\n".join(f"- {problem}" for problem in problems)
-    ctx.write_text("research-review.txt", report or "ok\n")
-    ctx.set_fact(
-        "research_review", report or "(every direction is answered and written down)"
-    )
-    if not problems:
-        return "proceed"
-    if used >= allowed:
-        raise ValueError(
-            f"the research is still not usable after {used} attempt(s):\n{report}"
-        )
-    ctx.set_fact("research_attempts_used", used)
-    return Verdict("reloop", report)
 
 
 def _revision_source(identifier: str) -> str:
@@ -691,6 +660,14 @@ Rules:
   the work is either done or it is not.
 """
 
+#: Create's and edit's copy of the plan's shape: create never sizes a change, so it has
+#: no scoped rule, and design's research gate makes the count advice (C36-2).
+_SCOPED_COUNT_RULE = ("Between three and five directions for a full design, or one to three "
+                      "for a scoped change. The research scope is a fact set by the prepare step.")
+assert _SCOPED_COUNT_RULE in RESEARCH_SCHEMA
+CREATE_RESEARCH_SCHEMA = RESEARCH_SCHEMA.replace(
+    _SCOPED_COUNT_RULE, "Usually three to five directions; you decide how many.")
+
 #: What the emit and review prompts show for the review gates' verdicts before any
 #: gate has refused anything. A fact no gate has produced yet would otherwise reach
 #: the worker as a raw ``{{qa_gate}}``, which reads as text to act on, not as "none".
@@ -752,6 +729,12 @@ def survey(ctx: Any) -> dict[str, Any]:
     return {"survey": "\n".join(lines), "existing": [e["package"] for e in installed]}
 
 
+#: The most times create's strategy review may send a plan back (``design_attempts``,
+#: default 1 as design's ``design_review_attempts``): the person reads the strategy at
+#: the gate, so a plan still wrong after that goes to them with its problems shown.
+STRATEGY_SENDBACKS_CAP = 2
+
+
 def review_design(ctx: Any) -> str:
     """Gate: check the intended graph before any code is written.
 
@@ -759,31 +742,153 @@ def review_design(ctx: Any) -> str:
     it needs no new machinery: it is the same validator the loop uses, applied to
     the design's declared nodes and knobs rather than to a built graph. Calls are not
     resolved, because the package that will define them does not exist yet.
+
+    Only those structural problems (`_review`) send the strategy back, at most
+    ``design_attempts`` times (default 1, at most `STRATEGY_SENDBACKS_CAP`); sends-back
+    are counted, not visits, so a plan the person sends back at ``gate_strategy`` gets
+    only the ones it has not had. Out of them, the plan goes on to the design as it is,
+    and the person's gate after it shows ``Strategy review: FAIL, N unresolved`` and the
+    problems on the card (``strategy_review_status``, under design's headline): the
+    review never stops the run, as design's `design_ops.gate_design_review` never does.
+    Research coverage is advisory, as at design's gate: a finding the strategy's
+    ``findings`` field does not map to a declared node or knob, or set aside with
+    ``[set-aside: reason]``, is listed on the card (``strategy_review_advisory``) and
+    never costs a strategy pass (C34).
     """
-    raw = ctx.read_text("strategy.json")
-    attempts_allowed = int(ctx.knob("design_attempts", 2))
-    problems = _review(raw)
     from refactory_dsh import findings_coverage
-    problems.extend(findings_coverage.gate_problems(ctx, document='strategy.json'))
-    used = int(ctx.facts.get("design_attempts_used", 0)) + 1
+    from refactory_dsh.design_ops import _advisory_block
+
+    raw = ctx.read_text("strategy.json")
+    allowed = int(ctx.knob("design_attempts", 1))
+    problems = _review(raw)
+    try:
+        coverage = findings_coverage.gate_problems(ctx, document='strategy.json')
+    except Exception as exc:  # a strategy whose nodes or knobs are not lists (`_review`)
+        coverage = [f"the findings could not be checked against the strategy: "
+                    f"{type(exc).__name__}: {exc}"]
+    advisories = [f"- {_finding_source(problem)}: {_finding_advisory(problem)}"
+                  for problem in coverage]
+    sent = int(ctx.facts.get("design_attempts_used", 0) or 0)
     report = "\n".join(f"- {problem}" for problem in problems)
-    ctx.write_text("strategy-review.txt", report or "ok\n")
+    # A rewrite also shows what is advisory, to fix while it is there, as design's does.
+    advisory_block = _advisory_block([line[2:] for line in advisories])
+    ctx.write_text("strategy-review.txt", (report or "ok") + advisory_block + "\n")
+    if problems and sent < min(allowed, STRATEGY_SENDBACKS_CAP):
+        ctx.set_fact("design_attempts_used", sent + 1)
+        ctx.set_fact("design_review", report + advisory_block)
+        ctx.set_fact("strategy_review_status", "")
+        ctx.set_fact("strategy_review_advisory", "")
+        return Verdict("reloop", report)
+    # Passed, or out of sends-back: the person decides at the gate after the design, its
+    # card (`design_ops.design_review_status`) showing what is unresolved and advisory.
     ctx.set_fact("design_review", report or "(the intended design is coherent)")
-    if not problems:
-        _adopt_strategy_inputs(ctx, raw)
-        return "proceed"
-    if used >= attempts_allowed:
-        raise ValueError(
-            f"the design is still not coherent after {used} attempt(s):\n{report}"
-        )
-    ctx.set_fact("design_attempts_used", used)
-    return Verdict("reloop", report)
+    ctx.set_fact("strategy_review_status", strategy_review_status(problems))
+    ctx.set_fact("strategy_review_advisory", "\n".join(advisories))
+    _adopt_strategy_inputs(ctx, raw)
+    return "proceed"
+
+
+def scope_strategy_reloop(ctx: Any) -> Any:
+    """Route a send-back at create's ``gate_strategy`` as design's `scope_reloop` does
+    (`design_ops.route_gate_reloop`, C36-8): ``document`` revises design.md only, told so
+    as design's writer is (`design_ops.DOCUMENT_REVISION`); ``approach`` (the default)
+    plans again at synthesize_strategy from the research and perspectives already there;
+    ``research`` redoes the research, then the perspectives (C36-3)."""
+    from refactory_dsh.design_ops import DOCUMENT_REVISION, route_gate_reloop
+
+    verdict = route_gate_reloop(ctx, ("document", "approach", "research"),
+                                instructions={"document": DOCUMENT_REVISION})
+    if verdict == "research":
+        _supersede_research(ctx)
+    return verdict
+
+
+#: Where a research the person sent back for goes, so the new round writes afresh.
+RESEARCH_SUPERSEDED = "research-superseded"
+
+
+def _supersede_research(ctx: Any) -> None:
+    """Move the research and perspectives a ``research`` send-back replaces aside, into
+    ``research-superseded/<n>/``, as design's `widen_research` moves a lean round's: the
+    new round writes its plans and notes afresh (`record_findings` keeps a note it finds),
+    and a finding of the old round cannot read as unmapped in the new strategy."""
+    root = ctx.path(RESEARCH_SUPERSEDED)
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / str(1 + sum(1 for entry in root.iterdir() if entry.is_dir()))
+    target.mkdir()
+    for folder in ("research", "strategy"):
+        source = ctx.path(folder)
+        if source.is_dir():
+            (target / folder).mkdir()
+            for note in sorted(source.glob("*.md")):
+                note.rename(target / folder / note.name)
+    for plan in ("research-plan.json", "strategy-plan.json"):
+        if ctx.exists(plan):
+            ctx.path(plan).rename(target / plan)
+
+
+def check_package_claims(ctx: Any) -> dict[str, Any]:
+    """Design's claims check (`design_claims.check_design_claims`) for an edit, whose
+    design cites the package it revises (the run's worktree starts from it). A new
+    package has no existing code to cite, so the check is skipped with that reason
+    recorded, as design's modes skip a check that does not apply (C36-3)."""
+    if str(ctx.facts.get("revision_of") or "").strip():
+        from refactory_dsh.design_claims import check_design_claims
+
+        return check_design_claims(ctx)
+    return {"claims_check": {"skipped": CLAIMS_SKIPPED},
+            "claims_check_feedback": f"(claims check skipped: {CLAIMS_SKIPPED})"}
+
+
+#: The design step's and approval card's facts before they run (`prepare_create`).
+DESIGN_FRONT_FACTS = {
+    "design_review_feedback": "(no design review has run yet)",
+    "design_review_status": "",
+    "claims_check_feedback": "",
+    "gate_strategy_feedback": "",
+    "gate_revision_instruction": "",
+}
+
+#: Why a new package's design is not claims-checked.
+CLAIMS_SKIPPED = "a new package has no existing code for its design to cite"
+
+
+#: How `findings_coverage` words an unmapped finding; the card says what is missing.
+_UNMAPPED_FINDING = "research/perspective finding not addressed: "
+
+
+def _finding_source(problem: str) -> str:
+    """Where a finding-coverage problem's finding came from, as the card labels it: a
+    perspective's file (``strategy/*.md``) or the research (``research/*.md``)."""
+    return "perspective" if "(from strategy/" in problem else "research"
+
+
+def _finding_advisory(problem: str) -> str:
+    """A finding-coverage problem as the approval card words it."""
+    if problem.startswith(_UNMAPPED_FINDING):
+        return ("finding not mapped to a node or knob, nor [set-aside: reason]: "
+                + problem.removeprefix(_UNMAPPED_FINDING))
+    return problem
+
+
+def strategy_review_status(problems: list[str]) -> str:
+    """What create's strategy review left unresolved, as design's
+    `design_ops.design_review_status` words a review: ``Strategy review: PASS``, or
+    ``Strategy review: FAIL, N unresolved`` and a ``- `` line for each structural problem
+    still there when the sends-back ran out. Design's card shows it under its own
+    headline, at the gate after the design (C36-3)."""
+    head = (f"Strategy review: FAIL, {len(problems)} unresolved" if problems
+            else "Strategy review: PASS")
+    return "\n".join([head, *(f"- {problem}" for problem in problems)])
 
 
 def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
     """Record the strategy's declared inputs in ``brief.json`` and the fact.
 
-    Called when the design review passes, before the person's gate.  ``--input``
+    Called whenever the strategy review lets the strategy go on: when it passes, and when
+    its sends-back ran out with problems left (FAIL). Adopting on FAIL is deliberate: the
+    design and the person's gate read the inputs, and the person approves or corrects
+    them there, with the review's problems on the card.  ``--input``
     wins: when ``brief.json`` already carries a non-empty ``requires_input`` list
     (set by ``prepare_create`` from ``--input``), the strategy's list is ignored.
     """
@@ -791,6 +896,8 @@ def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
     try:
         payload = json.loads(raw_strategy[raw_strategy.index("{"): raw_strategy.rindex("}") + 1])
     except (ValueError, json.JSONDecodeError):
+        return
+    if not isinstance(payload, dict):
         return
     if brief.get("requires_input_source") == "--input":
         _adopt_strategy_samples(ctx, brief, payload, brief.get("requires_input") or [])
@@ -880,15 +987,54 @@ def _smoke_samples(ctx: Any) -> dict[str, str]:
 
 
 def _review(raw: str) -> list[str]:
-    from refactory_dsh.nn import Graph, Issue, Knob, validate
+    """What is structurally wrong with a strategy answer, one line each; [] when nothing.
 
+    Never raises (C34): an answer of any shape -- not JSON, a field of the wrong type, an
+    entry that is not an object -- is a problem the strategy is sent back for, within the
+    review's cap, and then shown on the card. A crash here stopped the run, and the
+    driver restarted the step: the unbounded loop the owner ruled out.
+    """
+    try:
+        return _structural_problems(raw)
+    except Exception as exc:  # a shape no check above foresaw: still the strategy's problem
+        return [f"the strategy could not be reviewed: {type(exc).__name__}: {exc}"]
+
+
+def _list_field(payload: dict[str, Any], field: str, problems: list[str], *,
+                of_objects: bool = True) -> list[Any]:
+    """``payload[field]`` as a list (absent or null is empty), its non-object entries named
+    as problems and left out; a value that is not a list is a problem and reads as empty."""
+    value = payload.get(field)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        problems.append(f"`{field}` must be a list, not {type(value).__name__}")
+        return []
+    if not of_objects:
+        return value
+    kept = []
+    for index, entry in enumerate(value):
+        if isinstance(entry, dict):
+            kept.append(entry)
+        else:
+            problems.append(f"`{field}` entry {index + 1} must be an object, not "
+                            f"{type(entry).__name__}: {_excerpt(json.dumps(entry), 80)}")
+    return kept
+
+
+def _structural_problems(raw: str) -> list[str]:
+    from refactory_dsh.nn import Graph, Knob, validate
+
+    raw = str(raw or "")
     try:
         payload = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
     except (ValueError, json.JSONDecodeError) as exc:
         return [f"the strategy answer is not a JSON object: {exc}"]
+    if not isinstance(payload, dict):
+        return ["the strategy answer is not a JSON object"]
 
     problems: list[str] = []
-    considered = payload.get("considered") or []
+    considered = _list_field(payload, "considered", problems, of_objects=False)
     if len(considered) < 2:
         problems.append(
             f"only {len(considered)} approach was considered; a choice needs at least two"
@@ -906,7 +1052,7 @@ def _review(raw: str) -> list[str]:
         )
 
     knobs: dict[str, Knob] = {}
-    for entry in payload.get("knobs") or ():
+    for entry in _list_field(payload, "knobs", problems):
         try:
             knobs[str(entry["name"])] = Knob.from_spec({
                 "default": entry.get("default"),
@@ -922,20 +1068,28 @@ def _review(raw: str) -> list[str]:
     if not knobs:
         problems.append("the strategy declares no knobs, so there is nothing to optimize")
 
+    nodes = _list_field(payload, "nodes", problems)
+    unnamed = [index + 1 for index, node in enumerate(nodes) if "id" not in node]
+    if unnamed:
+        problems.append(f"`nodes` entr{'y' if len(unnamed) == 1 else 'ies'} "
+                        f"{', '.join(map(str, unnamed))} name{'s' if len(unnamed) == 1 else ''} "
+                        "no `id`")
+    edges = _list_field(payload, "edges", problems)
     try:
         graph = Graph.from_state({
             "start": str(payload.get("start") or ""),
-            "nodes": {str(n["id"]): n for n in payload.get("nodes") or ()},
-            "edges": list(payload.get("edges") or ()),
+            "nodes": {str(n["id"]): n for n in nodes if "id" in n},
+            "edges": edges,
         })
     except Exception as exc:
         return problems + [f"the declared graph does not build: {exc}"]
 
-    for issue in validate(
-        graph, {name: knob.default for name, knob in knobs.items()},
-        declared_knobs=knobs, resolve_calls=False,
-    ):
-        problems.append(str(issue))
+    try:
+        issues = validate(graph, {name: knob.default for name, knob in knobs.items()},
+                          declared_knobs=knobs, resolve_calls=False)
+    except Exception as exc:
+        return problems + [f"the declared graph cannot be checked: {exc}"]
+    problems.extend(str(issue) for issue in issues)
     return problems
 
 
@@ -1976,6 +2130,8 @@ def prepare_create(ctx: Any) -> dict[str, Any]:
                                   "check": package_check.COMMAND})
     planned = package_delivery.plan(project, name, revision_of)
     ctx.write_text("delivery.md", package_delivery.delivery_md(planned, located))
+    ctx.write_text("reviews/design-review-feedback.txt",
+                   "not run: initial design pass; no prior review\n")
     return {
         **prepared,
         **loop,
@@ -1986,6 +2142,9 @@ def prepare_create(ctx: Any) -> dict[str, Any]:
         # A finish run's open items, which design's prepare reads (`finish.prepare`): a
         # package run is never a finish, and the QA judge's prompt reads it empty.
         "finish_items_check": "",
+        # What the design prompt and the approval card read before their steps have
+        # run (C36-3), as design's prepare sets them.
+        **DESIGN_FRONT_FACTS,
         "source_hash": source_hash,
         "source_existed": source_existed,
         "dest_hash": dest_hash,

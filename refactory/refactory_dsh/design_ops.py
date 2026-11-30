@@ -653,6 +653,36 @@ def route_strategy(ctx: Any) -> Any:
     return Verdict("proceed", "a full design weighs perspectives before the plan")
 
 
+def reloop_classifier_prompt(subject: str, scopes: tuple[tuple[str, str], ...],
+                             default: str = "approach") -> str:
+    """The prompt of the agent that sorts a person's send-back at an approval gate
+    (``classify_reloop``): each scope with what it covers, and the JSON to write.
+    Design's gate (`DESIGN_RELOOP_SCOPES`) and create's (`create.CREATE_RELOOP_SCOPES`)
+    use it; `route_gate_reloop` routes on the answer."""
+    kinds = "".join(f"- **{name}**: {covers}\n" for name, covers in scopes)
+    names = " | ".join(f'"{name}"' for name, _ in scopes)
+    return (
+        f"The person reviewed the {subject} and sent it back with feedback.\n"
+        "Read their feedback above.\n\n"
+        f"Classify whether they want:\n{kinds}\n"
+        f"When in doubt, choose {default}.\n\n"
+        "Write exactly one JSON object with two fields:\n"
+        "```json\n"
+        f'{{"scope": {names}, '
+        '"reason": "one-line reason"}\n'
+        "```"
+    )
+
+
+#: How design's gate sorts a send-back: the document, or the approach behind it.
+DESIGN_RELOOP_SCOPES = (
+    ("document", "the feedback is about wording, formatting, structure, missing details, "
+                 "a site, or a test in design.md — the technical approach itself is fine."),
+    ("approach", "the feedback rejects or changes the strategy, architecture, algorithm "
+                 "choice, or component boundaries."),
+)
+
+
 def scope_reloop(ctx: Any) -> Any:
     """Route a strategy-gate reloop based on classify_reloop's classification.
 
@@ -664,13 +694,31 @@ def scope_reloop(ctx: Any) -> Any:
     Returns Verdict('document') or Verdict('approach').
     Defaults to 'approach' on any failure.
     """
-    DEFAULT = "approach"
-    DEFAULT_REASON = "unclear classification — defaulting to approach"
-    REVISE_ONLY = (
-        "design.md in your working directory is the document to revise: read it first. "
-        "Revise only what the feedback above asks for; produce the full document. "
-        "Do not reconsider the strategy."
-    )
+    return route_gate_reloop(ctx, ("document", "approach"),
+                             instructions={"document": DOCUMENT_REVISION})
+
+
+#: What the design writer is told on a ``document`` send-back (design's and create's).
+DOCUMENT_REVISION = (
+    "design.md in your working directory is the document to revise: read it first. "
+    "Revise only what the feedback above asks for; produce the full document. "
+    "Do not reconsider the strategy."
+)
+
+
+def route_gate_reloop(ctx: Any, scopes: tuple[str, ...], *,
+                      instructions: dict[str, str] | None = None,
+                      default: str = "approach") -> Any:
+    """Route a send-back at ``gate_strategy`` to the scope classify_reloop chose.
+
+    The scope is read from reloop-scope.json; one outside *scopes*, or no readable answer,
+    is *default*. The person's exact feedback comes from the intent ledger
+    (`_gate_reloop_feedback`), not from the classifier. Sets the facts reloop_scope,
+    reloop_scope_reason, gate_strategy_feedback and gate_revision_instruction (the
+    scope's entry in *instructions*, or ''), and returns ``Verdict(<scope>)``.
+    """
+    default_reason = f"unclear classification — defaulting to {default}"
+    instructions = instructions or {}
 
     # ── read the person's exact feedback from the intent ledger ──
     feedback = _gate_reloop_feedback(ctx.workdir, "gate_strategy")
@@ -678,11 +726,11 @@ def scope_reloop(ctx: Any) -> Any:
     try:
         text = ctx.read_text("reloop-scope.json")
     except (OSError, UnicodeDecodeError):
-        ctx.set_fact("reloop_scope", DEFAULT)
-        ctx.set_fact("reloop_scope_reason", DEFAULT_REASON)
+        ctx.set_fact("reloop_scope", default)
+        ctx.set_fact("reloop_scope_reason", default_reason)
         ctx.set_fact("gate_strategy_feedback", feedback)
         ctx.set_fact("gate_revision_instruction", "")
-        return Verdict(DEFAULT, DEFAULT_REASON)
+        return Verdict(default, default_reason)
 
     try:
         obj = json.loads(text) if isinstance(text, str) else {}
@@ -692,14 +740,14 @@ def scope_reloop(ctx: Any) -> Any:
     scope = obj.get("scope", "") if isinstance(obj, dict) else ""
     reason = obj.get("reason", "") if isinstance(obj, dict) else ""
 
-    if scope not in ("document", "approach"):
-        scope = DEFAULT
-        reason = reason or DEFAULT_REASON
+    if scope not in scopes:
+        scope = default
+        reason = reason or default_reason
 
     ctx.set_fact("reloop_scope", scope)
     ctx.set_fact("reloop_scope_reason", reason or f"classified as {scope}")
     ctx.set_fact("gate_strategy_feedback", feedback)
-    ctx.set_fact("gate_revision_instruction", REVISE_ONLY if scope == "document" else "")
+    ctx.set_fact("gate_revision_instruction", instructions.get(scope, ""))
     return Verdict(scope, reason or f"classified as {scope}")
 
 
@@ -1241,6 +1289,9 @@ def design_review_status(facts: dict) -> str:
 
     - ``Design review: PASS``, or ``Design review: FAIL, N unresolved`` and the line
       naming the section the build needs that is still missing;
+    - in create and edit, ``Strategy review: PASS`` or ``Strategy review: FAIL, N
+      unresolved`` and the structural problems its sends-back did not fix
+      (``strategy_review_status``, `create_ops.review_design`);
     - ``Scale: <scoped|full> — <reason>``, and when a sizer sized the change before
       research, `` (before research: <scope> — <reason>)`` on the same line, naming
       the widening when a lean research was widened;
@@ -1251,8 +1302,8 @@ def design_review_status(facts: dict) -> str:
     - ``Unverified claims (high, advisory): N``, one ``- unverified claim: …`` line each:
       what the claims check could not confirm;
     - ``Claims check (advisory): N notes``: where a drifted quote was found;
-    - ``Other advisories: N``: the gate's other items, and what the research and
-      pitfalls gates let through.
+    - ``Other advisories: N``: the gate's other items, create's strategy findings
+      (``strategy_review_advisory``), and what the research and pitfalls gates let through.
 
     Only the headline's unresolved lines sent the design back; nothing below them did.
     """
@@ -1267,6 +1318,8 @@ def design_review_status(facts: dict) -> str:
                   if ln.startswith("- ")]
     lines = ["Design review: " + (f"FAIL, {len(unresolved)} unresolved" if unresolved else "PASS"),
              *unresolved]
+    # Create's strategy review (`create_ops.review_design`), which design mode has not.
+    lines.extend(ln for ln in str(facts.get("strategy_review_status") or "").splitlines() if ln)
     reason = facts.get("research_scope_reason")
     if reason:
         before = ""
@@ -1290,16 +1343,21 @@ def design_review_status(facts: dict) -> str:
     if notes:
         lines.append(f"Claims check (advisory): {len(notes)} note{'s' if len(notes) != 1 else ''}")
         lines.extend(f"- {note}" for note in notes)
-    advisories = [ln for ln in str(facts.get("design_review_advisory") or "").splitlines()
-                  if ln.startswith("- ")]
+    advisories = [ln for key in ("design_review_advisory", "strategy_review_advisory")
+                  for ln in str(facts.get(key) or "").splitlines() if ln.startswith("- ")]
     for step in ("research", "pitfalls"):
         advisories.extend(f"- {step}: {ln[2:]}"
                           for ln in str(facts.get(f"{step}_advisory") or "").splitlines()
                           if ln.startswith("- "))
-    if advisories:
-        lines.append(f"Other advisories: {len(advisories)}")
-        lines.extend(advisories)
+    lines.extend(advisory_lines(advisories))
     return "\n".join(lines)
+
+
+def advisory_lines(advisories: list[str]) -> list[str]:
+    """The card's ``Other advisories: N`` heading and its ``- `` items, or [] when there
+    are none. Design's approval card (`design_review_status`) and create's
+    (`create_ops.strategy_card`) list what their gates let through this way."""
+    return [f"Other advisories: {len(advisories)}", *advisories] if advisories else []
 
 
 def design_card(facts: dict, design_text: str = "") -> str:
@@ -1339,6 +1397,13 @@ def design_card(facts: dict, design_text: str = "") -> str:
             lines.extend(f"- {entry}" for entry in entries)
         else:
             lines.append(f"Pitfalls: {coverage}")
+    return card_text(lines)
+
+
+def card_text(lines: list[str]) -> str:
+    """An approval card's lines as plain text (dm-163): each item and the ``- `` lines
+    under it are one paragraph, set apart by a blank line, so the question card, which
+    renders it as text, keeps the lines apart."""
     paragraphs: list[list[str]] = []
     for line in lines:
         if line.startswith("- ") and paragraphs:
@@ -1381,8 +1446,8 @@ def _resend_once(ctx: Any, used_fact: str, review_file: str, review_fact: str,
 def gate_design_research(ctx: Any) -> Any:
     """Design mode's research gate: research guides the design and never fails the run.
 
-    Create mode keeps `create_ops.gate_research`, which refuses a plan it cannot use. Here
-    the plan is sent back once only when research-plan.json holds no parseable plan at
+    Create and edit use it too (C36-2), their advisories on create's card
+    (`create_ops.review_design`). The plan is sent back once only when research-plan.json holds no parseable plan at
     all; then the run proceeds with whatever exists. Everything else that gate checks --
     three to five directions for a full plan (a scoped plan's size is left to the
     model), empty fields, slugs, the findings files -- is guidance: it is listed as advisory (``research_advisory``) on

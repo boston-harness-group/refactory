@@ -332,21 +332,21 @@ def test_pitfalls_with_bad_entries_proceed_with_the_problems_listed(tmp_path):
     assert "entry 1: not a JSON object" in advisory
 
 
-def test_create_research_gate_is_unchanged(tmp_path):
+def test_create_uses_designs_research_gate(tmp_path):
+    """C36-2: create's research gate is design's: a plan outside three to five directions
+    proceeds, the count listed as advice, and nothing is raised."""
     from refactory_dsh.create import CreateMode
 
     assert CreateMode().build().nodes["gate_research"].evaluator == (
-        "refactory_dsh.create_ops:gate_research")
+        "refactory_dsh.design_ops:gate_design_research")
     assert DesignMode().build().nodes["gate_research"].evaluator == (
         "refactory_dsh.design_ops:gate_design_research")
-    ctx = nn.RunContext(tmp_path, knobs={"research_attempts": 2})
+    ctx = nn.RunContext(tmp_path)
     ctx.write_text("research-plan.json", ONE_DIRECTION)
     ctx.write_text("research/printing.md", "### FND-printing-1 — tool.py prints nothing\n")
-    verdict = create_ops.gate_research(ctx)
-    assert verdict == "reloop"
-    assert "the plan has 1 direction(s); three to five are required" in verdict.reason
-    with pytest.raises(ValueError, match="the research is still not usable after 2 attempt"):
-        create_ops.gate_research(ctx)
+    assert design_ops.gate_design_research(ctx) == "proceed"
+    assert ctx.facts["research_advisory"] == (
+        "- the plan has 1 direction(s); three to five are suggested")
 
 
 def test_only_design_modes_builder_checks_each_correction_fails_without_its_change():

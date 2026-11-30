@@ -208,7 +208,9 @@ def test_create_mode_is_itself_a_mode():
     mode = CreateMode()
     graph = mode.graph()
     front = {"prepare", "survey", "research_director", "record_findings", "gate_research",
-             "strategy_director", "synthesize_strategy", "review", "gate_strategy", "design"}
+             "strategy_director", "synthesize_strategy", "review", "design",
+             "check_design_claims", "gate_design_review", "gate_strategy",
+             "classify_reloop", "scope_reloop"}
     loop = (LOOP_NODES - {"deliver", "delivery_gate"}) | {"install", "install_gate"}
     assert set(graph.nodes) == front | loop, "the graph is create's front and design's loop"
     assert {node.kind for node in graph.nodes.values()} == {
@@ -505,17 +507,21 @@ def test_review_refuses_an_answer_that_is_not_json():
     )
 
 
-def test_the_gate_reloops_then_fails_loudly(tmp_path):
-    """A design that never holds together is refused, with its reasons."""
+def test_the_gate_reloops_once_then_the_person_decides_with_its_reasons(tmp_path):
+    """A design that never holds together is sent back once, then goes to the person's
+    gate with its reasons on the card; the review never stops the run (C34)."""
     bad = _coherent()
     bad["considered"] = []
     model = FakeModel([RESEARCH_ANSWER, json.dumps(bad), json.dumps(bad), json.dumps(bad),
-                       "a design", render(good_files(NAME))])
-    with pytest.raises(CreateError, match="design is still not coherent"):
-        create_module.create(
-            _config(name=NAME, brief="count", attempts=1, workdir=tmp_path / "run"),
-            client=model,
-        )
+                       DESIGN_ANSWER, render(good_files(NAME))])
+    result = create_module.create(
+        CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run"),
+        client=model,
+    )
+    assert result.gate_stop == "gate_strategy", result.error
+    facts = json.loads((tmp_path / "run" / "facts.json").read_text())
+    assert facts["strategy_review_status"].startswith("Strategy review: FAIL, 1 unresolved\n"
+                                                      "- only 0 approach was considered")
 
 
 def test_a_bad_design_is_retried_with_its_reasons(tmp_path):
@@ -523,7 +529,7 @@ def test_a_bad_design_is_retried_with_its_reasons(tmp_path):
     bad["considered"] = [{"approach": "one", "why_not": ""}]
     model = FakeModel([
         *create_script(NAME, [render(good_files(NAME))])[:2],
-        json.dumps(bad), strategy_answer(NAME), "a design", render(good_files(NAME)),
+        json.dumps(bad), strategy_answer(NAME), DESIGN_ANSWER, render(good_files(NAME)),
         *REVIEW_ANSWERS,
     ])
     result = create_module.create(
@@ -977,15 +983,24 @@ def _research_ctx(workdir: Path, plan: str) -> object:
 
     workdir.mkdir(parents=True, exist_ok=True)
     (workdir / "research-plan.json").write_text(plan)
-    ctx = RunContext(workdir, knobs={"research_attempts": 2}, facts={}, task={})
+    ctx = RunContext(workdir, knobs={}, facts={}, task={})
     ctx._declared = ("research/", "research-review.txt")
     ctx._declared_facts = ("findings_recorded",)
     return ctx
 
 
-def test_the_research_gate_refuses_prose_in_the_plan(tmp_path):
+def _gate_research(ctx):
+    """Create's research gate, as its graph calls it: design's (C36-2)."""
+    from refactory_dsh.nn.resolve import resolve
+
+    node = CreateMode().build().nodes["gate_research"]
+    assert node.evaluator == "refactory_dsh.design_ops:gate_design_research"
+    return resolve(node.evaluator)(ctx)
+
+
+def test_the_research_gate_re_asks_once_for_prose_in_the_plan(tmp_path):
     ctx = _research_ctx(tmp_path, "research: the subagents are running in the background")
-    verdict = create_ops.gate_research(ctx)
+    verdict = _gate_research(ctx)
     assert verdict == "reloop"
     assert "running in the background" in verdict.reason
     review = (tmp_path / "research-review.txt").read_text()
@@ -996,18 +1011,19 @@ def test_the_research_gate_refuses_prose_in_the_plan(tmp_path):
     assert "running in the background" in ctx.facts["research_review"]
 
 
-def test_a_plan_whose_findings_were_never_written_is_refused(tmp_path):
+def test_a_plan_whose_findings_were_never_written_proceeds_with_them_on_the_card(tmp_path):
     plan = json.dumps([
         {"focus": "one", "slug": "one", "finding": "answered"},
         {"focus": "two", "slug": "two", "finding": "answered"},
         {"focus": "three", "slug": "three", "finding": "answered"},
     ])
     ctx = _research_ctx(tmp_path, plan)
-    # `record_findings` is what puts them on disk; without it the gate refuses.
-    assert create_ops.gate_research(ctx) == "reloop"
-    assert "research/one.md is missing or empty" in (tmp_path / "research-review.txt").read_text()
+    # Without `record_findings` the gate still proceeds, the gap listed as advice.
+    assert _gate_research(ctx) == "proceed"
+    assert "research/one.md is missing or empty" in ctx.facts["research_advisory"]
     create_ops.record_findings(ctx)
-    assert create_ops.gate_research(ctx) == "proceed"
+    assert _gate_research(ctx) == "proceed"
+    assert ctx.facts["research_advisory"] == ""
     assert (tmp_path / "research/one.md").read_text().strip().endswith("answered")
 
 
@@ -1023,11 +1039,231 @@ def test_a_finding_a_subagent_already_wrote_is_left_alone(tmp_path):
     assert "long form" in (tmp_path / "research/one.md").read_text()
 
 
-def test_a_plan_that_stops_being_a_plan_fails_loudly(tmp_path):
+def test_a_plan_that_stops_being_a_plan_proceeds_to_the_gate_with_it_listed(tmp_path):
+    """C36-2: create's research gate raised after its attempts, and the driver restarted
+    it. Design's re-asks once, then proceeds with the problem on the person's card."""
     ctx = _research_ctx(tmp_path, "still prose")
-    assert create_ops.gate_research(ctx) == "reloop"
-    with pytest.raises(ValueError, match="still not usable after 2 attempt"):
-        create_ops.gate_research(ctx)
+    assert _gate_research(ctx) == "reloop"
+    assert _gate_research(ctx) == "proceed"
+    assert "not a JSON array" in ctx.facts["research_advisory"]
+
+
+def test_research_problems_reach_the_strategy_card_and_never_stop_the_run(tmp_path):
+    """C36-2: a research plan the old gate refused (one direction, not three to five)
+    proceeds to the person's gate, with the problem on create's card as a ``research:``
+    advisory, the way design's card shows its research gate's. No ValueError."""
+    from refactory_dsh.nn.executor import RunContext, render as render_notes
+
+    one = json.dumps(json.loads(RESEARCH_ANSWER)[:1])
+    model = FakeModel([one, PERSPECTIVES_ANSWER, strategy_answer(NAME)])
+    result = create_module.create(
+        CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run"),
+        client=model,
+    )
+    assert result.gate_stop == "gate_strategy", result.error
+    assert len([p for p in model.prompts if "You are the research director" in p]) == 1
+    ctx = RunContext(tmp_path / "run")
+    ctx.facts = json.loads((tmp_path / "run" / "facts.json").read_text())
+    question = render_notes(CreateMode().build().nodes["gate_strategy"].notes, ctx)
+    assert "- research: the plan has 1 direction(s); three to five are suggested" in question
+
+
+def test_the_removed_research_attempts_knob_is_refused_by_name(tmp_path):
+    """C36-2: `research_attempts` went with create's own research gate."""
+    assert "research_attempts" not in CreateMode.declare()
+    model = FakeModel([])
+    with pytest.raises(CreateError, match="no knob 'research_attempts'"):
+        create_module.create(_config(name=NAME, brief="count", workdir=tmp_path / "run",
+                                     knobs=["research_attempts=3"]), client=model)
+    assert model.prompts == []
+
+
+def test_creates_research_shape_has_no_scoped_rule():
+    """Create never sizes a change, so its research prompt promises no scoped rule."""
+    prompt = CreateMode().build().nodes["research_director"].prompt_template
+    assert "scoped" not in prompt and "Usually three to five directions" in prompt
+
+
+#: What marks each front agent's prompt, to count how often each was asked.
+FRONT_STEPS = {"research": "You are the research director",
+               "perspectives": "You are the strategy director",
+               "synthesize": "Compile the perspectives into one strategy",
+               "design": "write the design for the package",
+               "classify": "Classify whether they want"}
+
+
+def _front_steps(prompts: list[str]) -> dict[str, int]:
+    return {step: sum(marker in prompt for prompt in prompts)
+            for step, marker in FRONT_STEPS.items()}
+
+
+def _reloop_at_the_gate(tmp_path, scope: str, note: str, answers: list[str]):
+    """A create run stops at its gate, the person sends it back with *note*, the
+    classifier says *scope*, and the run resumes on *answers* to the gate again."""
+    from refactory_dsh.steering import Ledger
+
+    run = tmp_path / "run"
+    first = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME),
+                       DESIGN_ANSWER])
+    stopped = create_module.create(
+        CreateConfig(name=NAME, brief="count", single_shot=True, workdir=run), client=first)
+    assert stopped.gate_stop == "gate_strategy", stopped.error
+    ledger = Ledger(run)
+    ledger.verdict("gate_strategy", "reloop")
+    ledger.note("correction", note)
+    second = FakeModel([json.dumps({"scope": scope, "reason": "test"}), *answers])
+    again = CreateMode.resume(run, model=second)
+    assert again.gate_stop == "gate_strategy", (again.error, again.gate_stop)
+    return second, again
+
+
+def test_an_approach_send_back_plans_again_without_the_perspectives(tmp_path):
+    """C36-8: a send-back about the approach re-runs synthesize_strategy only; the
+    perspectives and the research are not fanned out again."""
+    second, again = _reloop_at_the_gate(
+        tmp_path, "approach", "RELOOP-NOTE: use a single counting node",
+        [strategy_answer(NAME), DESIGN_ANSWER])
+    assert _front_steps(second.prompts) == {"research": 0, "perspectives": 0,
+                                            "synthesize": 1, "design": 1, "classify": 1}
+    [synthesize] = [p for p in second.prompts if FRONT_STEPS["synthesize"] in p]
+    # The person's words, from the ledger, in the prompt's own section, as design's.
+    assert "## Approval gate feedback\nRELOOP-NOTE: use a single counting node" in synthesize
+
+
+def test_a_send_back_asking_for_new_research_redoes_the_research(tmp_path):
+    """C36-8: only a request for something to be learned re-runs research, then the
+    perspectives, then the plan."""
+    second, again = _reloop_at_the_gate(
+        tmp_path, "research", "RELOOP-NOTE: read the annealing package first",
+        [RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME), DESIGN_ANSWER])
+    assert _front_steps(second.prompts) == {"research": 1, "perspectives": 1,
+                                            "synthesize": 1, "design": 1, "classify": 1}
+
+
+def test_the_gate_send_back_router_defaults_to_the_approach(tmp_path):
+    """Design's router with create's scopes: a document send-back gets design's revise-only
+    instruction; anything unclear plans the approach again."""
+    from refactory_dsh.design_ops import DOCUMENT_REVISION
+    from refactory_dsh.nn import RunContext
+
+    ctx = RunContext(tmp_path, knobs={}, facts={}, task={})
+    for answer, scope in (('{"scope": "research", "reason": "r"}', "research"),
+                          ('{"scope": "document", "reason": "d"}', "document"),
+                          ('{"scope": "wording", "reason": "w"}', "approach"),
+                          ("not json", "approach")):
+        ctx.write_text("reloop-scope.json", answer)
+        assert create_ops.scope_strategy_reloop(ctx) == scope
+        assert ctx.facts["gate_revision_instruction"] == (
+            DOCUMENT_REVISION if scope == "document" else "")
+    graph = CreateMode().build()
+    routes = {(e.source, e.condition): e.target for e in graph.edges}
+    assert routes[("gate_strategy", "reloop")] == "classify_reloop"
+    assert routes[("scope_reloop", "document")] == "design"
+    assert routes[("scope_reloop", "approach")] == "synthesize_strategy"
+    assert routes[("scope_reloop", "research")] == "research_director"
+
+
+# ── C36-3: the person approves design.md, after design's checks ────────────
+
+
+def test_the_gate_comes_after_the_design_and_its_checks():
+    from refactory_dsh.build_loop import ENTRY
+
+    graph = CreateMode().build()
+    routes = {(e.source, e.condition): e.target for e in graph.edges}
+    assert routes[("review", "proceed")] == "design"
+    assert routes[("design", None)] == "check_design_claims"
+    assert routes[("check_design_claims", None)] == "gate_design_review"
+    assert routes[("gate_design_review", "reloop")] == "design"
+    assert routes[("gate_design_review", "proceed")] == "gate_strategy"
+    assert routes[("gate_strategy", "proceed")] == ENTRY
+    assert graph.nodes["gate_design_review"].evaluator == (
+        "refactory_dsh.design_ops:gate_design_review")
+    assert "design.md" in graph.nodes["gate_strategy"].reads
+
+
+def test_the_card_shows_the_designs_summary_both_reviews_and_the_advisories(tmp_path):
+    from refactory_dsh.nn.executor import RunContext, render as render_notes
+
+    one = json.dumps(json.loads(RESEARCH_ANSWER)[:1])
+    model = FakeModel([one, PERSPECTIVES_ANSWER, strategy_answer(NAME), DESIGN_ANSWER])
+    result = create_module.create(
+        CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run"),
+        client=model)
+    assert result.gate_stop == "gate_strategy", result.error
+    ctx = RunContext(tmp_path / "run")
+    ctx.facts = json.loads((tmp_path / "run" / "facts.json").read_text())
+    question = render_notes(CreateMode().build().nodes["gate_strategy"].notes, ctx)
+    assert question.startswith(
+        "Design: A package with one mode that counts up to a target and scores how close "
+        "it lands.\n\nDesign review: PASS, nothing blocks the build\n\n"
+        "Strategy review: PASS\n\nOther advisories: 1\n"
+        "- research: the plan has 1 direction(s); three to five are suggested"), question
+    assert "Approve the design before any code is written? It is in design.md" in question
+
+
+def test_a_design_without_changes_goes_back_once_then_to_the_gate_with_fail(tmp_path):
+    """Design's design review: a design missing ## Changes is rewritten once (default
+    ``design_review_attempts``), then the person decides with the gap on the card."""
+    from refactory_dsh.nn.executor import RunContext, render as render_notes
+
+    no_changes = DESIGN_ANSWER.split("## Changes")[0] + "## Tests\n\n- run it\n"
+    model = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME),
+                       no_changes, no_changes])
+    result = create_module.create(
+        CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run"),
+        client=model)
+    assert result.gate_stop == "gate_strategy", result.error
+    designs = [p for p in model.prompts if FRONT_STEPS["design"] in p]
+    assert len(designs) == 2
+    assert "missing the section the build needs" in designs[1]
+    ctx = RunContext(tmp_path / "run")
+    ctx.facts = json.loads((tmp_path / "run" / "facts.json").read_text())
+    question = render_notes(CreateMode().build().nodes["gate_strategy"].notes, ctx)
+    assert "Design review: FAIL, 1 unresolved\n- the design is missing the section the " \
+           "build needs, or it is empty: ## Changes" in question, question
+    knob = CreateMode.declare()["design_review_attempts"]
+    assert (knob.default, knob.hi) == (1, 2)
+
+
+def test_an_edit_checks_its_designs_claims_and_a_new_package_skips_with_a_reason(tmp_path):
+    from refactory_dsh.nn import RunContext
+    from refactory_dsh.nn.executor import render as render_notes
+    from refactory_dsh.nn.executor import RunContext as RenderContext
+
+    graph = CreateMode().build()
+    assert graph.nodes["check_design_claims"].call == "refactory_dsh.create_ops:check_package_claims"
+    claim = "- `count()` at `ops.py:1`: `def count(target):`\n"
+    (tmp_path / "ops.py").write_text("def count(target):\n    return target\n")
+    ctx = RunContext(tmp_path, knobs={}, facts={"source": str(tmp_path)}, task={})
+    ctx.write_text("design.md", DESIGN_ANSWER + claim + "- `gone()` at `missing.py:3`: `x`\n")
+    skipped = create_ops.check_package_claims(ctx)
+    assert skipped["claims_check"] == {"skipped": create_ops.CLAIMS_SKIPPED}
+    assert create_ops.CLAIMS_SKIPPED in skipped["claims_check_feedback"]
+    ctx.facts["revision_of"] = "looped_pkg/counter"
+    checked = create_ops.check_package_claims(ctx)
+    assert len(checked["claims_check"]["unverified"]) == 1
+    assert "missing.py" in checked["claims_check"]["unverified"][0]
+    # An edit's design writer is told the form the check reads; a new package's is not.
+    prompt = graph.nodes["design"].prompt_template
+    shown = RenderContext(tmp_path)
+    shown.facts = {"revision_of": "looped_pkg/counter"}
+    assert "subject-at-citation-quote" in render_notes(prompt, shown)
+    shown.facts = {"revision_of": ""}
+    assert "subject-at-citation-quote" not in render_notes(prompt, shown)
+
+
+def test_a_document_send_back_revises_only_the_design(tmp_path):
+    from refactory_dsh.design_ops import DOCUMENT_REVISION
+
+    second, again = _reloop_at_the_gate(
+        tmp_path, "document", "RELOOP-NOTE: name the score in the summary", [DESIGN_ANSWER])
+    assert _front_steps(second.prompts) == {"research": 0, "perspectives": 0,
+                                            "synthesize": 0, "design": 1, "classify": 1}
+    [design] = [p for p in second.prompts if FRONT_STEPS["design"] in p]
+    assert "RELOOP-NOTE" in design and DOCUMENT_REVISION in design
+    # The design review clears the send-back's instruction for the next pass.
+    assert again.facts["gate_revision_instruction"] == ""
 
 
 def test_the_research_prompt_states_the_shape_and_the_retry(tmp_path):

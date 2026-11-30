@@ -678,8 +678,15 @@ the design does not cite are recorded in the `finding_coverage` fact and not lis
 all. When its rewrite is spent the gate proceeds to `gate_strategy` with the gap shown —
 it never reads a review and never fails the run. In design mode the research and
 pitfalls gates never fail the run either: each sends its step back once only when it
-produced nothing parseable, and lists anything else it finds on the card (create mode's
-research gate is unchanged). docs/hardening.md, "One design pass", has the measurements
+produced nothing parseable, and lists anything else it finds on the card. Create and
+edit use design's research gate too (C36-2), its findings listed on create's card as
+`research:` advisories; create has no `research_attempts` knob and no scoped research rule.
+Create's person approves `design.md`, as in design mode (C36-3): after the strategy and its
+review come `design`, `check_design_claims` (an edit's; a new package's is skipped with a
+reason) and design's `gate_design_review`, then `gate_strategy` with design's card. A
+send-back there is sorted as design's is (`classify_reloop`, `scope_reloop`): `document`
+re-runs `design` only, `approach` re-runs `synthesize_strategy`, and `research` moves the old
+research and perspectives aside and redoes them. docs/hardening.md, "One design pass", has the measurements
 behind this.
 
 **Design scale.** Scale is decided after research by a deterministic `classify_scale`
@@ -795,7 +802,7 @@ its findings ride along with a core repair, and otherwise go to Overwatch, which
 the build back only for one that breaks an ask, and to the pull request (see
 docs/hardening.md §15). It is bounded at ten minutes on both runtimes.
 
-**Finding coverage.** Each research and perspective file carries finding ids in the format `FND-<slug>-<n>` (e.g. `FND-api-surface-1`). `gate_design_review` records, in the `finding_coverage` fact, which finding ids from `research/*.md` and `strategy/*.md` the design cites, read from the detail files rather than the summaries (`research-plan.json`, `strategy-plan.json`). A design cites a finding only where it changes a decision, so an uncited finding is neither listed at the person's gate nor a reason to send the design back; the findings stay in their files for the reviewer. Create mode's `review_design` gate runs the same check against the `findings` field of `strategy.json`; create's review raises when its attempts run out.
+**Finding coverage.** Each research and perspective file carries finding ids in the format `FND-<slug>-<n>` (e.g. `FND-api-surface-1`). `gate_design_review` records, in the `finding_coverage` fact, which finding ids from `research/*.md` and `strategy/*.md` the design cites, read from the detail files rather than the summaries (`research-plan.json`, `strategy-plan.json`). A design cites a finding only where it changes a decision, so an uncited finding is neither listed at the person's gate nor a reason to send the design back; the findings stay in their files for the reviewer. Create mode's `review_design` gate runs the same check against the `findings` field of `strategy.json`, but only as advice: an unmapped or free-text finding is listed on the approval card under `Other advisories: N`, labelled `research:` or `perspective:` by its source, never a reason to send the strategy back. Only the graph validator's structural problems send it back, at most `design_attempts` times (default 1, at most 2); a malformed strategy is such a problem, never a crash. Out of sends-back the strategy goes on, and the card shows `Strategy review: FAIL, N unresolved` with the problems; the run never stops there.
 
 All authoring review uses the original brief, approved design and explicit user steering
 as its acceptance baseline. User-approved non-goals remain valid; an author or

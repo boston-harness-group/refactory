@@ -3424,8 +3424,9 @@ design go straight to the person's gate, and that gate is the design check.
   (`design_ops.gate_design_research`) and `gate_pitfalls` each send their step back once
   only when it produced nothing parseable, then proceed with whatever exists. Everything
   else — a plan outside 3–5 directions, an empty field, a pitfall with bad evidence — is
-  listed on the card (`research_advisory`, `pitfalls_advisory`). Create mode keeps
-  `create_ops.gate_research` exactly as it was; both use `create_ops.research_problems`.
+  listed on the card (`research_advisory`, `pitfalls_advisory`). Create and edit use
+  the same gate (C36-2; create's own `gate_research`, which failed the run after three
+  tries, and its `research_attempts` knob are gone); it uses `create_ops.research_problems`.
   `research_attempts` and `pitfalls_attempts` are gone from design mode.
 - **Optional sections stay optional for corrections and pitfalls.** Delivery restores
   the pre-correction design only when it had `## Summary` or `## Changes` and the
