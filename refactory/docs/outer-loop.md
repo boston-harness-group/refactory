@@ -1157,6 +1157,34 @@ The strategies that deliberately ask one call for *N* proposals keep the single 
 via `strategy_decision["samples"]`).  The `portfolio` round's one-per-edit-level
 behaviour is preserved: each slot is told which level to propose.
 
+### Self-ranked drafts (`proposal_drafts`)
+
+`proposal_drafts: K` (profile setting, default 1, max 5) asks the model proposer to
+write K genuinely different draft proposals per call, critique each against the evidence,
+rank them, and return the best as the normal `proposals` output. It is a single model
+call: no extra evaluation, no extra workflow run. The drafts, critiques and ranking are
+recorded in `optimizer_trace.jsonl` (the call's `draft_set` field) for analysis and are
+NOT shown to later rounds (no new information flow into the loop).
+
+With K = 1 (the default) the request text and the parsed result are identical to today's.
+
+A reply whose `drafts` section is malformed or missing but whose `proposals` list is
+valid is used as normal, with a warning recorded in the trace. Everything downstream
+(validator, repair, gates, journal) sees the same `Proposal` objects as before.
+
+**Typed record.** The drafts are stored as a `DraftSet` (`optim.types`), which holds a
+tuple of `Draft` objects (each a `Proposal` + critique + rank), the chosen indices,
+ranking reasoning, and a `mode` field. The structure is proposer-agnostic: any optimizer
+can build a `DraftSet` and pass it through `Optimizer.select_from_drafts`.
+
+**Ranking modes.** The `mode` field on `DraftSet` says who ranked:
+
+- `"self"` — the proposer generated, critiqued and ranked the drafts in its own output
+  (the default for `AutoresearchOptimizer` with `proposal_drafts > 1`).
+- `"judge"` — a separate component re-ranked the drafts. Override
+  `Optimizer.select_from_drafts` to implement a judge ranker: it receives the full
+  `DraftSet` (all drafts with critiques) and returns the winning `Proposal` objects.
+
 ### Item traces as files (`traces/`, written, not read)
 
 After every evaluation (a candidate's train evaluation, a re-score, a memory rollout, a

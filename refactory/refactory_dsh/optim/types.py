@@ -1,4 +1,4 @@
-"""Core data types: Proposal, Candidate, Rejection, RunStopped, candidate_id."""
+"""Core data types: Proposal, Candidate, Rejection, Draft, DraftSet, RunStopped, candidate_id."""
 
 
 from __future__ import annotations
@@ -246,3 +246,97 @@ class Candidate:
         if include_reports:
             d["edit_reports"] = self.edit_reports
         return d
+
+
+# ---------------------------------------------------------------------------
+# Self-ranked drafts: a proposer-agnostic record of K draft proposals
+# with critiques and a ranking.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Draft:
+    """One draft proposal with its critique.
+
+    ``proposal`` is a full ``Proposal`` (edits + rationale + prediction).
+    ``critique`` is what this draft fixes, what it risks, and whether it changes
+    behaviour or only wording.  ``rank`` is the proposer's or ranker's ordering
+    (1 = best).
+    """
+
+    proposal: Proposal
+    critique: str = ""
+    rank: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "draft": {"edit": self.proposal.edit,
+                      "rationale": self.proposal.rationale,
+                      "prediction": self.proposal.prediction},
+            "critique": self.critique,
+            "rank": self.rank,
+        }
+
+
+@dataclass(frozen=True)
+class DraftSet:
+    """K draft proposals, critiqued and ranked, with the chosen winner(s).
+
+    Recorded in the optimizer trace/journal for analysis.  NOT shown to later
+    rounds (no new information flow).
+
+    ``mode`` says who ranked them:
+
+    - ``"self"``: the proposer generated, critiqued and ranked in one call.
+    - ``"judge"``: a separate ranking component chose from drafts produced by
+      any source (K calls, an agent, a swarm).  Plug a ranker into
+      ``Optimizer.select_from_drafts`` with ``mode="judge"``.
+
+    ``chosen`` lists the 0-based indices of drafts whose proposals the caller
+    should use.  ``ranking_reasoning`` is why the top-ranked draft is best.
+    ``warning`` is non-empty when the drafts section was malformed or missing.
+    """
+
+    drafts: tuple[Draft, ...] = ()
+    chosen: tuple[int, ...] = ()
+    ranking_reasoning: str = ""
+    mode: str = "self"
+    requested: int = 1
+    warning: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "drafts": [d.to_dict() for d in self.drafts],
+            "chosen": list(self.chosen),
+            "ranking_reasoning": self.ranking_reasoning,
+            "mode": self.mode,
+            "requested": self.requested,
+        }
+        if self.warning:
+            out["warning"] = self.warning
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "DraftSet":
+        drafts = []
+        for entry in data.get("drafts") or ():
+            if not isinstance(entry, dict):
+                continue
+            raw = entry.get("draft") or {}
+            drafts.append(Draft(
+                proposal=Proposal(
+                    edit=raw.get("edit", {}),
+                    rationale=str(raw.get("rationale", "") or ""),
+                    prediction=str(raw.get("prediction", "") or ""),
+                ),
+                critique=str(entry.get("critique", "") or ""),
+                rank=int(entry.get("rank") or 0),
+            ))
+        return cls(
+            drafts=tuple(drafts),
+            chosen=tuple(data.get("chosen") or ()),
+            ranking_reasoning=str(data.get("ranking_reasoning", "") or ""),
+            mode=str(data.get("mode", "self") or "self"),
+            requested=int(data.get("requested") or 1),
+            warning=str(data.get("warning", "") or ""),
+        )

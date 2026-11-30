@@ -1111,6 +1111,9 @@ class AutoresearchOptimizer(Optimizer):
 
         self.last_diagnosis = str(payload.get("diagnosis", "") or "")
         self.last_considered = considered_text(payload.get("considered"))
+
+        # --- drafts extraction (proposal_drafts > 1) ---
+        draft_set = _extract_drafts(payload, ctx.proposal_drafts)
         parent_ids = {parent.id for parent in parents}
         # A proposal that names no parent belongs to the pipeline the request showed
         # ("The pipeline you may edit" is ``ctx.parent``'s). Left unset, the loop
@@ -1123,31 +1126,40 @@ class AutoresearchOptimizer(Optimizer):
         # the next request says why. Listed first, so a batch filled by the readable
         # ones cannot skip it.
         unreadable: list[Proposal] = []
-        listed, missing = _answered_proposals(payload)
-        if missing:
-            unreadable.append(unreadable_proposal(payload, missing))
-        for raw in listed:
-            steps, why = _proposal_edits(raw)
-            if not steps:
-                unreadable.append(unreadable_proposal(raw, why))
-                continue
-            parent = raw.get("parent")
-            proposals.append(
-                Proposal(
-                    edits=tuple(steps),
-                    rationale=str(raw.get("rationale", "") or ""),
-                    prediction=str(raw.get("prediction", "") or ""),
-                    confidence=_confidence(raw.get("confidence")),
-                    parent=parent if parent in parent_ids else described,
-                    addresses=str(raw.get("addresses", "") or ""),
-                    flow_change=str(raw.get("flow_change", "") or ""),
+
+        if draft_set and draft_set.drafts and not draft_set.warning:
+            selected = self.select_from_drafts(draft_set, max(1, n))
+            for prop in selected:
+                parent = prop.parent
+                proposals.append(replace(
+                    prop, parent=parent if parent in parent_ids else described))
+        else:
+            listed, missing = _answered_proposals(payload)
+            if missing:
+                unreadable.append(unreadable_proposal(payload, missing))
+            for raw in listed:
+                steps, why = _proposal_edits(raw)
+                if not steps:
+                    unreadable.append(unreadable_proposal(raw, why))
+                    continue
+                parent = raw.get("parent")
+                proposals.append(
+                    Proposal(
+                        edits=tuple(steps),
+                        rationale=str(raw.get("rationale", "") or ""),
+                        prediction=str(raw.get("prediction", "") or ""),
+                        confidence=_confidence(raw.get("confidence")),
+                        parent=parent if parent in parent_ids else described,
+                        addresses=str(raw.get("addresses", "") or ""),
+                        flow_change=str(raw.get("flow_change", "") or ""),
+                    )
                 )
-            )
         proposals = [*unreadable, *proposals[: max(1, n)]]
         self.record_call(**call, reply=text, proposals=len(proposals) - len(unreadable),
                          unreadable=len(unreadable),
                          diagnosis=self.last_diagnosis, considered=self.last_considered,
-                         error=None)
+                         error=None,
+                         **({"draft_set": draft_set.to_dict()} if draft_set else {}))
         return proposals
 
 
@@ -1207,6 +1219,50 @@ def _review_wiring(optimizer: AutoresearchOptimizer, ctx: ProposalContext, propo
                           error=None if fixed or not malformed else why,
                           kept=fixed is None, proposals=1 if fixed else 0)
     return fixed
+
+
+def _extract_drafts(payload: dict[str, Any], k: int) -> "DraftSet | None":
+    """Extract the ``drafts`` section from a proposal reply when ``proposal_drafts > 1``.
+
+    Returns a :class:`DraftSet` for the optimizer trace or ``None`` when K == 1.
+    A malformed drafts section is recorded as a warning; the chosen proposal in
+    ``proposals`` is still used as normal."""
+    from .types import Draft, DraftSet, Proposal
+
+    if k <= 1:
+        return None
+    raw_drafts = payload.get("drafts") if isinstance(payload, dict) else None
+    ranking_reasoning = str(payload.get("ranking_reasoning", "") or "") if isinstance(payload, dict) else ""
+    if not isinstance(raw_drafts, list):
+        return DraftSet(ranking_reasoning=ranking_reasoning, requested=k,
+                        warning="drafts section missing or not a list; using proposals as given")
+    drafts: list[Draft] = []
+    for entry in raw_drafts[:k]:
+        if not isinstance(entry, dict):
+            continue
+        raw = entry.get("draft", {})
+        if not isinstance(raw, dict):
+            raw = {}
+        steps, _why = _proposal_edits(raw)
+        drafts.append(Draft(
+            proposal=Proposal(
+                edits=tuple(steps) if steps else (),
+                edit=raw.get("edit", {}) if not steps else {},
+                rationale=str(raw.get("rationale", "") or ""),
+                prediction=str(raw.get("prediction", "") or ""),
+                confidence=_confidence(raw.get("confidence")),
+                addresses=str(raw.get("addresses", "") or ""),
+                flow_change=str(raw.get("flow_change", "") or ""),
+            ),
+            critique=str(entry.get("critique", "") or ""),
+            rank=int(entry.get("rank") or 0),
+        ))
+    if not drafts:
+        return DraftSet(ranking_reasoning=ranking_reasoning, requested=k,
+                        warning="drafts section present but empty or unreadable")
+    chosen = tuple(i for i, d in enumerate(drafts) if d.rank == 1) or (0,)
+    return DraftSet(drafts=tuple(drafts), chosen=chosen,
+                    ranking_reasoning=ranking_reasoning, mode="self", requested=k)
 
 
 def _parse_edit(edit: Any) -> dict[str, Any] | None:

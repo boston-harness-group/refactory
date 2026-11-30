@@ -20,6 +20,7 @@ from .base import (
     Rejection,
     candidate_id,
 )
+from .types import Draft, DraftSet
 from .random_optimizer import AutoresearchOptimizer, RandomOptimizer, extract_json
 from .policies import (
     ArchiveSelector,

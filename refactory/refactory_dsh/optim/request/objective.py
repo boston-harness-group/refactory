@@ -156,12 +156,15 @@ def compute_policy(parsimony: float | None, *, item_mean: bool = False,
 
 def answer_instructions(catalogue: Sequence[dict[str, Any]], *, parsimony: float | None = None,
                         items: int = 0, code_nodes: bool = False,
-                        analysts_ran: bool = False) -> str:
+                        analysts_ran: bool = False,
+                        proposal_drafts: int = 1) -> str:
     """The answer format and its rules, with examples for what this run permits.
 
     ``items`` is the number of train items when the raw score is known to be their
     mean (0 otherwise): only then does the size cost line compare a node with one item.
     ``analysts_ran``: when ``True``, the ``need_traces`` field is offered.
+    ``proposal_drafts``: when > 1, the answer format asks for K drafts with critiques
+    and ranking, returning the best as the normal ``proposals`` output.
     """
     structural = structural_example(catalogue)
     ops = {op.get("op") for op in catalogue}
@@ -255,7 +258,41 @@ def answer_instructions(catalogue: Sequence[dict[str, Any]], *, parsimony: float
             'one such request per proposal. Only ask when the table above does not give you '
             'enough to decide.',
         ]
+    if proposal_drafts > 1:
+        lines += _drafts_instructions(proposal_drafts)
     return "\n".join(lines) + "\n"
+
+
+def _drafts_instructions(k: int) -> list[str]:
+    """Extra answer-format lines for self-ranked drafts (K > 1)."""
+    return [
+        "",
+        f"**Self-ranked drafts.** Write {k} genuinely different draft proposals "
+        "(different mechanisms, not rewordings). For each draft, critique it against "
+        "the evidence: which failing items it should fix and why, which passing items "
+        "it risks, and whether it changes the workflow's behaviour or only its wording. "
+        "Rank the drafts and place the best proposal(s) in `proposals` as above.",
+        "",
+        "Include a `drafts` section in your answer alongside the normal fields:",
+        "",
+        '{"diagnosis": "...",',
+        ' "drafts": [',
+        '   {"draft": {"edit": {"op": "...", ...}, "rationale": "...", "prediction": "..."},',
+        '    "critique": "<what this draft fixes, what it risks, behaviour vs wording>",',
+        '    "rank": 1},',
+        '   {"draft": {"edit": {"op": "...", ...}, "rationale": "...", "prediction": "..."},',
+        '    "critique": "<...>",',
+        '    "rank": 2},',
+        "   ...",
+        " ],",
+        ' "ranking_reasoning": "<why the top-ranked draft is best>",',
+        ' "proposals": [<the best draft\'s proposal, as above>]}',
+        "",
+        f"Each draft must try a different mechanism for fixing the diagnosed problem. "
+        f"The `rank` is 1 for the best. The `proposals` list holds the winning draft's "
+        f"proposal(s) exactly as the normal format above requires. The `drafts` section "
+        f"is recorded for analysis and is not shown in later rounds.",
+    ]
 
 
 # ANSWER_INSTRUCTIONS is defined after cross-module imports, below.

@@ -325,6 +325,8 @@ from .types import (  # noqa: F401, E402
     NODE_OBJECT_FIELDS,
     REASONING_FIELDS,
     Candidate,
+    Draft,
+    DraftSet,
     Proposal,
     Rejection,
     RunStopped,
@@ -461,6 +463,24 @@ class Optimizer:
             low, high = knob.range()
             return (high if high is not None else 0.0) > (low if low is not None else 0.0)
         return bool(knob.alternatives(current))
+
+    # ── self-ranked drafts ──────────────────────────────────────────────────
+    def select_from_drafts(self, drafts: "DraftSet", n: int) -> list[Proposal]:
+        """Choose the best ``n`` proposals from a set of ranked drafts.
+
+        The default uses the ranking the proposer (or an external judge) already
+        set: the drafts whose ``rank`` is lowest win, ties broken by order.
+
+        **Seam for a judge ranker.** Override this to re-rank the drafts with a
+        separate model call or component, set ``DraftSet.mode`` to ``"judge"``,
+        and return the winning proposals.  The ``DraftSet`` carries the full
+        evidence (each draft's proposal and critique), so a judge can compare
+        them without seeing the original request.
+        """
+        if not drafts.drafts:
+            return []
+        ranked = sorted(drafts.drafts, key=lambda d: (d.rank or len(drafts.drafts) + 1))
+        return [d.proposal for d in ranked[:max(1, n)]]
 
     # ── the part a subclass writes ─────────────────────────────────────────
     def propose(

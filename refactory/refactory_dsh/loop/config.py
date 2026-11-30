@@ -541,6 +541,13 @@ class LoopConfig:
     #: on, each with a different seed. 1 (the default) is today's single pass;
     #: more gives a mean and 95% confidence interval in the report.
     test_passes: int = 1
+    #: Self-ranked drafts per proposal call. When K > 1, the model writes K
+    #: genuinely different candidate proposals, critiques each against the
+    #: evidence, ranks them, and returns the best as the normal proposal output.
+    #: The drafts, critiques and ranking are recorded in the optimizer trace for
+    #: analysis but are not shown to later rounds. 1 (the default) is today's
+    #: single-proposal behaviour. At most 5.
+    proposal_drafts: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
