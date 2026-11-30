@@ -3684,9 +3684,9 @@ def test_eval_test_true_without_a_test_part_is_refused_before_spending(tmp_path,
         SkillOptLoop().configure(model=FakeClient(), eval_test="yes")
 
 
-def test_no_post_training_evaluation_after_a_stopped_run(tmp_path, monkeypatch):
-    """A run a person stopped did not finish training: no test rollouts, and the
-    report says training ended on the stop. Fails when the gate is reverted."""
+def test_post_training_evaluation_after_a_stopped_run(tmp_path, monkeypatch):
+    """A run a person stopped runs the final test evaluation.
+    An abort skips it. Fails when the gate is reverted."""
     calls = _spy_part_evaluations(monkeypatch)
     from refactory_dsh.outerloop import Run
 
@@ -3694,20 +3694,19 @@ def test_no_post_training_evaluation_after_a_stopped_run(tmp_path, monkeypatch):
     _, report = _run_loop(
         tmp_path, config_overrides=_with_test_part(tmp_path), skillopt_options={"max_epochs": 2},
     )
-    assert not [c for c in calls if c[0] == "test"]
-    assert report["strategy_report"]["test_eval"] == "skipped"
-    assert "control_stop" in report["strategy_report"]["test_eval_reason"]
+    assert [c for c in calls if c[0] == "test"], "stop should run test eval"
+    assert report["strategy_report"]["test_eval"] == "done"
 
 
-def test_a_stopped_run_resumed_to_the_end_reports_a_clean_evaluation(tmp_path, monkeypatch):
-    """Stopped by a person, then resumed and finished: the evaluation runs and the
-    report carries no stale skip reason from the stop. Fails when the earlier
+def test_an_aborted_run_resumed_to_the_end_reports_a_clean_evaluation(tmp_path, monkeypatch):
+    """Aborted by a person (no test), then resumed and finished: the evaluation
+    runs and the report carries no stale skip reason. Fails when the earlier
     outcome is carried over."""
     from refactory_dsh.outerloop import Run
 
     overrides = _with_test_part(tmp_path)
     original = Run.check_control
-    monkeypatch.setattr(Run, "check_control", lambda self: "stop")
+    monkeypatch.setattr(Run, "check_control", lambda self: "abort")
     _, stopped = _run_loop(tmp_path, config_overrides=overrides, skillopt_options={"max_epochs": 1})
     assert stopped["strategy_report"]["test_eval"] == "skipped"
     monkeypatch.setattr(Run, "check_control", original)

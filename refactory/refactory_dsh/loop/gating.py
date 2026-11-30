@@ -247,10 +247,16 @@ class _GatingMixin:
             self.forward(epoch=self.epoch + 1)
 
     def _search(self, run: Run) -> None:
-        """Epochs until a bound, a stop reason or a person's stop."""
+        """Epochs until a bound, a stop reason or a person's stop/abort."""
+        from refactory_dsh.control import PERSON_ABORT, PERSON_STOP
+
         while True:
-            if self._apply_control() == "stop":
-                run.stop("a person asked the run to stop")
+            action = self._apply_control()
+            if action == "stop":
+                run.stop(PERSON_STOP)
+                return
+            if action == "abort":
+                run.stop(PERSON_ABORT)
                 return
             reason = self.should_stop(run)
             if reason:
@@ -297,9 +303,9 @@ class _GatingMixin:
                 # the only reading of the file.
                 control.clear()
                 return None
-            if action == "stop":
-                self._progress("control", action="stop")
-                return "stop"
+            if action in ("stop", "abort"):
+                self._progress("control", action=action)
+                return action
             outcome = self._honor(request)
             if action in ONE_SHOT:
                 control.clear()
@@ -777,6 +783,7 @@ class _GatingMixin:
             record=lambda step_type, **fields: self._journal(
                 "final_evaluation", step_type=step_type, **fields),
             label="default loop",
+            test_passes=getattr(self.config, "test_passes", 1),
         )
         final.load_state_dict(self._strategy_state.get("final_evaluation") or {})
         return final
@@ -791,14 +798,18 @@ class _GatingMixin:
         saved, so a resumed run continues where it stopped; a search resumed with
         more epochs evaluates again. A search stopped by a time or token budget that
         held a validation reserve back (``validation_reserve_s``/``_tokens``) leaves
-        its last proposals unscored and runs the final evaluation on the reserve. A
-        search that ended any other way is not scored further, and the evaluation
+        its last proposals unscored and runs the final evaluation on the reserve.
+        A person's stop (``control.PERSON_STOP``) ends the search and runs the
+        final evaluation; a person's abort (``control.PERSON_ABORT``) skips it.
+        A search that ended any other way is not scored further, and the evaluation
         records why it was skipped.
         """
         from refactory_dsh.budgets import RESERVE_RETAINED
+        from refactory_dsh.control import PERSON_STOP
 
         ended = self._ended(run)
         reserved = ended.endswith(RESERVE_RETAINED)
+        person_stop = ended == PERSON_STOP
         state = self._strategy_state
         if (state.get("final_evaluation") or {}).get("search_epoch") != self.epoch:
             state.pop("final_evaluation", None)
@@ -811,7 +822,7 @@ class _GatingMixin:
 
         if final.result.get("status") == "done":
             return
-        if ended not in self._TRAINED + self.normal_ends and not reserved:
+        if ended not in self._TRAINED + self.normal_ends and not reserved and not person_stop:
             final.result = {"status": "skipped",
                             "reason": f"the search did not finish: it ended on {ended!r}"}
             save()
@@ -867,6 +878,8 @@ class _GatingMixin:
             for extra in (f"{key}_raw", f"{key}_left_out"):
                 if extra in result:
                     report[extra] = result[extra]
+        if result.get("test_statistics"):
+            report["test_statistics"] = result["test_statistics"]
         return report
 
     def _save_strategy_state(self) -> None:

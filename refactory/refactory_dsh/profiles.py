@@ -153,6 +153,8 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
             raise ProfileError(f"{key} must be a positive integer")
     if not isinstance(result["repeats"], int) or not 1 <= result["repeats"] <= 10:
         raise ProfileError("repeats must be an integer from 1 to 10")
+    if not isinstance(result.get("test_passes", 1), int) or not 1 <= result.get("test_passes", 1) <= 20:
+        raise ProfileError("test_passes must be an integer from 1 to 20")
     for key in ("holdout", "parsimony", "max_elapsed_s", "max_tokens", "validation_reserve_s", "validation_reserve_tokens", "max_rollouts"):
         value = result.get(key)
         if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value < 0):
@@ -457,7 +459,7 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
         "max_concurrent_evaluations", "max_items_in_flight",
         "early_stop_patience", "early_stop_at_full_val", "train_minibatch",
         "selection", "pool_size",
-        "paired_alpha",
+        "paired_alpha", "test_passes",
         # What the proposer is shown, not how anything is scored (optim.feedback,
         # optim.analysts).
         "run_ledger", "lessons", "step_review", "structure_guidance",

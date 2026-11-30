@@ -341,7 +341,7 @@ The two extension points: what proposes, and what runs the search.
 |---|---|---|
 | class | `BudgetStopped` | `(message: 'str', *, reason: 'str' = '') -> 'None'` |
 | class | `EvalRequest` | `(candidate: 'Candidate', part: 'str' = 'train', items: 'list[str] \| None' = None, seed: 'int \| None' = None, rescore_epoch: 'int \| None' = None, gold_feedback: 'bool' = False, beside: 'bool' = False) -> None` |
-| class | `FinalEvaluation` | `(*, record: 'Callable[..., Any] \| None' = None, label: 'str' = 'outer loop') -> 'None'` |
+| class | `FinalEvaluation` | `(*, record: 'Callable[..., Any] \| None' = None, label: 'str' = 'outer loop', test_passes: 'int' = 1) -> 'None'` |
 | class | `OuterLoop` | `()` |
 | class | `OuterLoopError` | `` |
 | class | `RoundStopped` | `(accepted: 'list[Any]', rejected: 'list[Any]', error: 'Exception') -> 'None'` |
