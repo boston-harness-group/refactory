@@ -19,7 +19,8 @@ from refactory_dsh.nn import edits as nn_edits
 from . import evidence
 from .evidence import keeping
 from .base import (
-    READER_CONCURRENCY, UNREADABLE_PROPOSAL, Candidate, Optimizer, Proposal, ProposalContext,
+    READER_CONCURRENCY, UNREADABLE_PROPOSAL, Candidate, DraftSet, Optimizer, Proposal,
+    ProposalContext,
     considered_text, trajectory_groups, unreadable_proposal,
 )
 
