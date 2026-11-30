@@ -92,13 +92,10 @@ SCRIPT: dict[str, list[Any]] = {
     "design_doc": [DESIGN_DOC_ANSWER],
     "emit": [_files({"tool.py": "VERSION = 2\n",
                      "tests/test_pin.py": "import tool\n\n\ndef test_pin():\n    assert tool.VERSION == 2\n"})],
-    "early_asks_check": [{"judge": "early_asks"}],
-    "health_checker": [{"text": REVIEW_ANSWERS[0], "repo_questions": True}],
     "code_reviewer": [{"text": REVIEW_ANSWERS[1], "repo_questions": True}],
     "qa_director": [{"text": REVIEW_ANSWERS[2], "repo_questions": True}],
     "verifier": [VERIFICATION_ANSWER],
-    "qa_judge": [{"text": QA_PROCEED}],  # the overwatch writes the evidence map (C52)
-    "overwatch": [{"judge": "correction_overwatch"}],
+    "overwatch": [{"text": QA_PROCEED, "judge": "intent_audit"}],
     # Never asked: a finish skips them. An answer is here so a run that wrongly asks one
     # fails on the assertion that names it, not on a missing script.
     "pitfalls_researcher": [PITFALLS_ANSWER],
@@ -221,19 +218,15 @@ def _asked(runtime: str, world: World, *extra: str) -> None:
     assert runtime == "walker" or _status(world) == "refused"
 
 
-#: The early asks judge finds the brief's ask not built on the first attempt.
-NOT_BUILT = json.dumps({"items": [{"id": "ask-1", "kind": "ask", "text": "the brief", "built": False,
-                                   "missing": "qa-1's test of VERSION 2"}]})
-
 #: One sealed world per runtime and case: what its pull request lists, what its agents
 #: answer beyond `SCRIPT`, and how the finish is driven.
 #: - ``fixed``: a QA finding the QA judge confirms (resolved), a change failure whose test
 #:   still fails (open) and an environment item (resolved).
 #: - ``review``: the design review is out of rewrites, so the gate is left to a person.
 #: - ``judgment``: --items names a judgment call too, so the gate is left to a person.
-#: - ``rounds``: the early asks judge finds the first build lacking (gate_check sends it
-#:   back: the round), and the second build breaks a test the self-check runs, which would
-#:   send it back again: no second round, a draft.
+#: - ``rounds``: the overwatch sends the first build back (the round), and the second
+#:   build breaks a test the self-check runs, which would send it back again: no second
+#:   round, a draft.
 CASES: dict[str, tuple[str, dict[str, list[Any]], Any, tuple[str, ...]]] = {
     "fixed": (_body(QA, CHANGE, ENV), {}, _finished, ()),
     "review": (_body(QA, ENV), {"design_doc": [NO_CHANGES]}, _asked, ()),
@@ -241,7 +234,10 @@ CASES: dict[str, tuple[str, dict[str, list[Any]], Any, tuple[str, ...]]] = {
     "rounds": (_body(QA, ENV), {
         "emit": [SCRIPT["emit"][0],
                  _files({"tests/test_pin.py": "import tool\n\n\ndef test_pin():\n    assert tool.VERSION == 3\n"})],
-        "early_asks_check": [NOT_BUILT, {"judge": "early_asks"}],
+        "overwatch": [{"text": json.dumps({"verdict": "redo", "must_fix": [
+            {"source": "qa_director", "where": "tool.py:1", "what": "missing migration script", "why": "ask 1"}
+        ], "follow_ups": [], "dismissed": []}), "judge": "intent_audit"},
+                      SCRIPT["overwatch"][0]],
     }, _finished, ()),
 }
 RUNTIMES = ("walker", "spine")
@@ -295,7 +291,7 @@ def test_a_finish_updates_the_same_pull_request_on_each_runtime(worlds, runtime)
     [design] = world.prompts("design_doc")
     [build] = world.prompts("emit")
     assert QA.summary in design and finish.FIX_PLAN in design
-    [judge] = world.prompts("qa_judge")
+    [judge] = world.prompts("overwatch")
     assert finish.JUDGE_ASK in judge and QA.summary in judge and CHANGE.summary in judge
     for prompt in (design, build, judge):
         assert ENV.summary not in prompt and "test_disk" not in prompt
@@ -332,14 +328,14 @@ def test_a_judgment_call_leaves_the_gate_to_a_person_on_each_runtime(worlds, run
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
 def test_a_finish_gets_one_fix_round_on_each_runtime(worlds, runtime):
-    """gate_check's send-back for an ask not built is the round; the second build breaks a
-    test, which the self-check would otherwise send back once more (its own limits allow
-    it): the run is a draft instead, and the builder is asked twice, never three times."""
+    """The overwatch's redo verdict is the round; the second build breaks a test, which the
+    self-check would otherwise send back once more (its own limits allow it): the run is a
+    draft instead, and the builder is asked twice, never three times."""
     world = worlds[f"rounds-{runtime}"]
     facts = _facts(world, runtime)
     nodes = world.nodes()
     assert nodes.count("emit") == 2, nodes
-    assert facts["finish_rounds"] == 1 and facts["early_asks_sendback_count"] == 1
+    assert facts["finish_rounds"] == 1
     assert finish.ROUND_SPENT in facts["draft_delivery"]["reason"], facts["draft_delivery"]
     pull = _pull(world)
     assert pull["draft"] is True

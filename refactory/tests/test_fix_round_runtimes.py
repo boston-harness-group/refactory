@@ -75,7 +75,6 @@ UPDATED_PIN = "import tool\n\n\ndef test_pin():\n    assert tool.VERSION == 2\n"
 GOOD_EMIT_1 = _files({"tool.py": "VERSION = 2\n", "tests/test_pin.py": UPDATED_PIN})
 GOOD_EMIT_2 = _files({"tool.py": '"""tool"""\nVERSION = 2\n', "tests/test_pin.py": UPDATED_PIN})
 
-HEALTH_OK = {"text": REVIEW_ANSWERS[0], "repo_questions": True}
 CODE_OK = {"text": REVIEW_ANSWERS[1], "repo_questions": True}
 QA_FAIL = {"text": QA_REVIEW_FAIL, "repo_questions": True}
 
@@ -94,14 +93,11 @@ SCRIPT: dict[str, list[Any]] = {
     "design_doc": [DESIGN_DOC_ANSWER],
     "apply_corrections": [DESIGN_DOC_ANSWER],
     "emit": [GOOD_EMIT_1, GOOD_EMIT_2],
-    "early_asks_check": [{"judge": "early_asks"}, {"judge": "early_asks"}],
-    "health_checker": [HEALTH_OK, HEALTH_OK],
     "code_reviewer": [CODE_OK, CODE_OK],
     "qa_director": [QA_FAIL, QA_FAIL],
     "verifier": [VERIFICATION_ANSWER, VERIFICATION_ANSWER],
-    "qa_judge": [{"text": QA_REDO, "judge": "intent_audit"},
-                 {"text": QA_REDO, "judge": "intent_audit"}],
-    "overwatch": [{"judge": "correction_overwatch"}],
+    "overwatch": [{"text": QA_REDO, "judge": "intent_audit"},
+                  {"text": QA_REDO, "judge": "intent_audit"}],
 }
 
 

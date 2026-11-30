@@ -4629,6 +4629,13 @@ def audit_corrections(ctx: Any) -> dict[str, Any]:
         ctx.write_json("site-revert-results.json", {})
     unread = [f"the code review's correction sites could not be read ({problem}), so no "
               "site was measured"] if problem else []
+    if not rows and not problem and not unread:
+        has_corrections = any(row.get("kind") in ("correction", "constraint")
+                             for row in evidence.requirements(ctx))
+        if has_corrections:
+            unread = ["the code reviewer did not report correction_sites, so no "
+                      "correction site was measured; the judge must decide each "
+                      "correction from the code and the diff alone"]
     summary = _correction_audit_summary(ctx.read_json("correction-audit.json", []), problems,
                                         unread, evidence.correction_audit_advisories(ctx))
     return {"correction_audit": summary}

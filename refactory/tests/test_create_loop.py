@@ -388,14 +388,13 @@ def test_refactorys_own_rules_never_reach_a_packages_reviewers(mode):
     from refactory_dsh.verification import RUNTIMES_SWEEP
 
     nodes = mode().build().nodes
-    for node in ("health_checker", "code_reviewer", "qa_director",
-                 "verifier", "qa_judge", "overwatch", "early_asks_check"):
+    for node in ("code_reviewer", "qa_director",
+                 "verifier", "overwatch"):
         prompt = nodes[node].prompt_template
         for word in ("walker", "spine", "CI time budget"):
             assert word not in prompt, (node, word)
     design = DesignMode().build().nodes
     assert build_loop.TEST_REVIEW_RULES in design["code_reviewer"].prompt_template
-    assert build_loop.RUNTIME_CLAUSE in design["qa_judge"].prompt_template
     assert build_loop.RUNTIME_CLAUSE in design["overwatch"].prompt_template
     assert RUNTIMES_SWEEP in design["verifier"].prompt_template
 

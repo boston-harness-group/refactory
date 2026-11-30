@@ -33,8 +33,7 @@ on a known-buggy commit showed why the file matters: where the bugs were, it wro
   aside. Its entry in ``probe-results.json`` says ``confirmed_on_run_copies: true``
   (`CONFIRMED`): it failed for the product's reason when this rerun ran it on the run's
   own copy of the attempt, not only in the verifier's workspace. Every other entry says
-  false. A probe the two judges disagree on blocks only when it is confirmed;
-- the same probes run on the base at the same time (`rerun_probes`): a requirement none of
+  false. A confirmed probe the judge sets aside without a re-run blocks;- the same probes run on the base at the same time (`rerun_probes`): a requirement none of
   whose passing probes fails there -- they pass with the change reverted, declare only
   preserved behaviour, or could not run on the base -- is an advisory finding for the
   person (`base_revert_findings`), never a re-run or a reloop.
@@ -1074,22 +1073,6 @@ def rerun_probes(ctx: Any) -> dict[str, Any]:
                                         only=repair_names)
         results = head.result()
         base_results = base_side.result() if base_side is not None else {"probes": [], "note": base_note}
-    # Merge selective rerun results with previous full results.
-    if prev is not None:
-        rerun_files = {e["file"] for e in results.get("probes", [])}
-        for entry in prev.get("probes", []):
-            if entry["file"] not in rerun_files:
-                stripped = {k: v for k, v in entry.items()
-                            if k not in ("discriminating", "base_exit_code", "base_unavailable")}
-                results["probes"].append(stripped)
-        results["probes"].sort(key=lambda e: e["file"])
-        results["unverified"] = _check_probed_claims(results["probes"], report)
-        base_rerun_files = {e["file"] for e in base_results.get("probes", [])}
-        prev_base = prev.get("base_run", {})
-        for entry in prev_base.get("probes", []):
-            if entry["file"] not in base_rerun_files:
-                base_results["probes"].append(entry)
-        base_results["probes"].sort(key=lambda e: e["file"])
     # Confirmed on the run's own copy of the attempt: a probe this rerun found failing for
     # the product's reason, not one broken by its own error, stopped or not run.
     for entry in results.get("probes", []):

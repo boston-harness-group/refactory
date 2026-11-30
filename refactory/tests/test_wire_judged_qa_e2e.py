@@ -35,7 +35,6 @@ _FACTS: dict[str, object] = {
     "gate_corrections": "",
     "review_feedback": "",
     "correction_audit": "",
-    "qa_judge_reread": "",
     "overwatch_reread": "",
     "finish_items_check": "",
     "review_instructions": "",

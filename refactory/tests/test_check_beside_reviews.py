@@ -40,7 +40,6 @@ def test_the_check_is_a_branch_of_the_review_fork():
     assert ("prepare_check", "fork_qa", "proceed") in edges
     assert "check" in graph.nodes["fork_qa"].targets
     assert "check" in graph.nodes["join_qa"].sources
-    assert "early_asks_check" in graph.nodes["join_qa"].sources
     assert "verifier" in graph.nodes["join_qa"].sources
     # The check sends the run nowhere: like the reviews, its branch drains into the join.
     assert not [e for e in edges if e[0] == "check"]

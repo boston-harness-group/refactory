@@ -481,6 +481,7 @@ def test_gate_check_blocks_second_round_on_a_plain_design_run(tmp_path):
         design_ops._gate_check_combined_sendback(spent, "the check failed")
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped")
 def test_the_early_asks_send_back_once_on_a_finish(tmp_path):
     """gate_check's send-back for an ask the early asks judge found not built, on a finish."""
     not_built = json.dumps({"items": [{"id": "ask-1", "kind": "ask", "text": "the brief", "built": False,
@@ -497,6 +498,7 @@ def test_the_early_asks_send_back_once_on_a_finish(tmp_path):
         design_ops._gate_check_early_asks(ctx("b", {"finish": _fact(QA), "finish_rounds": 1}))
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped")
 def test_early_asks_block_second_round_on_a_plain_design_run(tmp_path):
     """A non-finish design run with its fix round spent cannot send back via early asks."""
     not_built = json.dumps({"items": [{"id": "ask-1", "kind": "ask", "text": "the brief", "built": False,

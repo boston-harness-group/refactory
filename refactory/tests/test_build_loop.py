@@ -14,12 +14,12 @@ from refactory_dsh.nn import Graph, Node
 
 #: The nodes of the build loop, emit through done, as design mode has them.
 LOOP_NODES = {
-    "emit", "materialise", "prepare_check", "early_asks_check", "check", "gate_check",
-    "verifier", "fork_qa", "health_checker", "code_reviewer", "qa_director",
-    "join_qa", "rerun_probes", "synthesize_qa", "audit_corrections", "fork_judges",
-    "qa_judge", "read_qa_judge", "overwatch", "read_overwatch", "join_judges", "gate_judges",
-    "report", "pick_corrections",    "apply_corrections", "deliver", "delivery_gate", "done",
-}
+    "emit", "materialise", "prepare_check", "check", "gate_check",
+    "verifier", "fork_qa", "code_reviewer", "qa_director",
+    "join_qa", "rerun_probes", "synthesize_qa", "audit_corrections",
+    "overwatch", "read_overwatch", "gate_judges",
+    "report", "pick_corrections",
+    "apply_corrections", "deliver", "delivery_gate", "done",}
 
 
 def _design_loop(mode: DesignMode, **overrides) -> Graph:
@@ -143,7 +143,7 @@ def test_the_review_and_report_seams():
     mode = DesignMode()
     graph = _design_loop(
         mode, emit_reads=("brief.json", "design.md"), pitfalls=False,
-        review_notes={"qa_director": "\nRUN IT TWICE\n", "health_checker": "\nVIEW\n"},
+        review_notes={"qa_director": "\nRUN IT TWICE\n"},
         report_writes=("create.json",), report_produces=("created",))
     base = _design_loop(mode)
     assert graph.nodes["emit"].reads == ("brief.json", "design.md")
@@ -154,7 +154,6 @@ def test_the_review_and_report_seams():
     # After the loop's own text (`wire_reviews` adds its evidence rules after both).
     assert "Changed functions:\n{{changed_functions}}\n\n\nRUN IT TWICE\n" in (
         graph.nodes["qa_director"].prompt_template)
-    assert "\nVIEW\n" in graph.nodes["health_checker"].prompt_template
     assert "RUN IT TWICE" not in base.nodes["qa_director"].prompt_template
     # The full review (behind a narrow round's prompt, C51) differs only by the pitfalls.
     def full(node):
@@ -197,7 +196,7 @@ def test_who_may_change_the_asks_is_said_once_to_each_reviewer_and_judge():
     baseline, still reads it in its review context."""
     graphs = _graphs()
     for key in FULL:
-        for node in ("health_checker", "code_reviewer", "qa_director", "qa_judge", "overwatch"):
+        for node in ("code_reviewer", "qa_director", "overwatch"):
             prompt = graphs[key].nodes[node].prompt_template
             assert prompt.count("cannot waive") == 1, (key, node)
     for key in FAST:
@@ -211,7 +210,7 @@ def test_only_reviewers_are_told_to_mark_noncompliance_blocking():
     for node in ("synthesize_strategy", "design_doc"):
         assert BLOCKING_LINE not in graphs["design"].nodes[node].prompt_template, node
     for key in FULL:
-        for node in ("health_checker", "code_reviewer", "qa_director"):
+        for node in ("code_reviewer", "qa_director"):
             assert graphs[key].nodes[node].prompt_template.count(BLOCKING_LINE) == 1, (key, node)
 
 
@@ -223,7 +222,7 @@ def test_a_finding_about_the_design_has_one_rule_for_where_it_goes():
     for key in FULL:
         for node_id, node in graphs[key].nodes.items():
             assert "scope_filter_findings" not in (node.prompt_template or ""), (key, node_id)
-        for node in ("health_checker", "code_reviewer", "qa_director"):
+        for node in ("code_reviewer", "qa_director"):
             prompt = graphs[key].nodes[node].prompt_template
             assert prompt.count(build_loop.FINDING_PATH_RULE) == 1, (key, node)
             assert "not against design.md" not in prompt, (key, node)

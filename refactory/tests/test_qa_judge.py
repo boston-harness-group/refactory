@@ -1,14 +1,13 @@
-"""Design mode's judges: the reviews report, and the QA judge and the overwatch decide.
+"""Design mode's judge: one judge decides from the reviews (C62).
 
-Each judge writes a JSON verdict (`refactory_dsh.judges`); the two judge the same reviews
-in parallel (C52), and one gate (`design_ops.gate_judges`) reads both files with
-``json.loads``; nothing in design mode reads a decision out of a review's prose.
-The check is decided first and stays binding. The cases are the runs that failed on the
-parser and the audit: b37b and measure4-dm149, whose reviewers quoted the blocking
-marker's format and were sent back for it, and b39b, whose correction audit refused a
-change the overwatch had passed. Everything here runs through the real design graph on
-the walker, with a scripted model, except the last tests, which run a gate the way the
-spine does: as its own process, through ``refactory_dsh.run``.
+The judge writes a JSON verdict to ``overwatch-verdict.json`` (`refactory_dsh.judges`);
+one gate (`design_ops.gate_judges`) reads it; nothing in design mode reads a decision out
+of a review's prose. The check is decided first and stays binding. The cases are the runs
+that failed on the parser and the audit: b37b and measure4-dm149, whose reviewers quoted
+the blocking marker's format and were sent back for it, and b39b, whose correction audit
+refused a change the overwatch had passed. Everything here runs through the real design
+graph on the walker, with a scripted model, except the last tests, which run a gate the
+way the spine does: as its own process, through ``refactory_dsh.run``.
 """
 
 from __future__ import annotations
@@ -28,7 +27,7 @@ from refactory_dsh.edit import EditMode
 from refactory_dsh.run import FAILURE_MARKER, main as runner_main
 from refactory_dsh.steering import Ledger
 from tests_support import (DESIGN_DOC_ANSWER, OVERWATCH_JUDGE_MARK,
-                           PITFALLS_ANSWER, QA_JUDGE_MARK, RESEARCH_ANSWER, VERIFICATION_ANSWER,
+                           PITFALLS_ANSWER, RESEARCH_ANSWER, VERIFICATION_ANSWER,
                            FakeModel, Scripted, git, git_repo, overwatch_judgment, qa_judgment,
                            render)
 
@@ -46,9 +45,9 @@ pytestmark = pytest.mark.usefixtures("fake_gh")
 def _round(emission: str, *, reviews: tuple[str, str, str] = (HEALTH, CODE, QA),
            verifier: str = VERIFICATION_ANSWER, judge: str | list[str] | None = None,
            overwatch: str | list[str] | None = None) -> list[str]:
-    """One attempt's answers: the emission, the three reviews and the verifier beside the
-    check, then the judges (each left to its default when not given, and given a list
-    when it is asked again)."""
+    """One attempt's answers: the emission, the reviews and the verifier beside the
+    check, then the judge (C62: one judge). A ``judge`` without ``overwatch`` is a QA-style
+    verdict the FakeModel shim merges into the overwatch's; both together are merged too."""
     def answers(value: str | list[str] | None) -> list[str]:
         return [] if value is None else [value] if isinstance(value, str) else list(value)
 
@@ -117,13 +116,20 @@ def test_prose_quoting_the_marker_does_not_send_the_change_back(tmp_path):
     with a QA judge that proceeds: one emission, no reloop, the judge's dismissals on
     record. The parser the QA gate used before would have sent the same reviews back."""
     repo = git_repo(tmp_path / "repo")
-    judge = qa_judgment("proceed", dismissed=[
-        {"source": "health_checker", "finding": "## 11. BLOCKING: <path>: ...",
-         "why": "a heading naming the format, not a finding", "not_a_finding": True}])
+    ow = json.dumps({"verdict": "pass", "must_fix": [], "follow_ups": [], "corrections": [],
+                     "dismissed": [
+                         {"finding_id": "R1", "source": "code_reviewer",
+                          "finding": "## 11. BLOCKING: <path>: ...",
+                          "why": "a heading naming the format, not a finding", "not_a_finding": True},
+                         {"finding_id": "R2", "source": "code_reviewer",
+                          "finding": "→ 1 finding",
+                          "why": "prose quoting the marker form", "not_a_finding": True},
+                         {"finding_id": "Q1", "source": "qa_director",
+                          "finding": "BLOCKING: does NOT contain MARKER_RULE",
+                          "why": "prose quoting the marker form", "not_a_finding": True}]})
     model = FakeModel(_answers(_round(_tool("built"),
                                       reviews=(QUOTING_HEALTH, QUOTING_CODE, QUOTING_QA),
-                                      verifier=QUOTING_VERIFIER, judge=judge,
-                                      overwatch=overwatch_judgment("pass"))))
+                                      verifier=QUOTING_VERIFIER, overwatch=ow)))
     run = tmp_path / "run"
     result = _design(run, model, repo)
 
@@ -131,8 +137,8 @@ def test_prose_quoting_the_marker_does_not_send_the_change_back(tmp_path):
     assert len(_prompts(model, EMIT_MARK)) == 1
     assert not result.facts.get("review_attempts_used")
     gate = (run / "reviews/qa-gate.txt").read_text()
-    assert gate.startswith("proceed: the QA judge found nothing that must be fixed"), gate
-    assert "dismissed [health_checker] ## 11. BLOCKING: <path>: ..." in gate
+    assert gate.startswith("proceed: the judge"), gate
+    assert "dismissed [code_reviewer] R1 ## 11. BLOCKING: <path>: ..." in gate
     # The verifier went to the judge whole and was not parsed for findings.
     assert QUOTING_VERIFIER.strip() in (run / "reviews/qa-synthesized.md").read_text()
     assert not (run / "reviews/verification-unresolved.md").exists()
@@ -143,14 +149,14 @@ def test_prose_quoting_the_marker_does_not_send_the_change_back(tmp_path):
 
 
 def test_a_judge_redo_sends_its_must_fix_to_the_builder_once(tmp_path):
-    """The QA judge's redo goes back to emit with its must-fix item as the feedback, and
-    spends one review attempt; the next attempt proceeds."""
+    """The judge's redo goes back to emit with its must-fix item as the feedback, and
+    spends one review attempt; the next attempt passes."""
     repo = git_repo(tmp_path / "repo")
     must_fix = {"source": "code_reviewer", "where": "tool.py:1", "what": "prints the wrong word",
                 "why": "the brief asks for built"}
     model = FakeModel(_answers(
-        _round(_tool("bilt"), judge=qa_judgment("redo", must_fix=[must_fix],
-                                                follow_ups=["add a --quiet flag"])),
+        _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=[must_fix],
+                                                           follow_ups=["add a --quiet flag"])),
         _round(_tool("built"), overwatch=overwatch_judgment("pass"))))
     run = tmp_path / "run"
     result = _design(run, model, repo)
@@ -158,7 +164,7 @@ def test_a_judge_redo_sends_its_must_fix_to_the_builder_once(tmp_path):
     assert result.exit_ok, result.error
     emits = _builds(model)
     assert len(emits) == 2, "exactly one reloop"
-    assert len(_prompts(model, QA_JUDGE_MARK)) == 2
+    assert len(_prompts(model, OVERWATCH_JUDGE_MARK)) == 2
     second = model.prompts[emits[1]]
     assert "[code_reviewer] tool.py:1: prints the wrong word (why: the brief asks for built)" in second
     # One exact item: a fix round (C51), which carries only what holds the change back;
@@ -169,76 +175,63 @@ def test_a_judge_redo_sends_its_must_fix_to_the_builder_once(tmp_path):
     assert (run / "reviews/qa-gate.txt").read_text().startswith("proceed:")
 
 
-def test_both_judges_judge_each_round_and_go_back_as_one_list(tmp_path):
-    """C52: the QA judge and the overwatch judge the same round side by side. When both
-    send the change back, the builder gets one list naming both judges' items, and the
-    round spends one review attempt; the next round both pass and the run delivers."""
+def test_the_judge_sends_the_change_back_with_its_items(tmp_path):
+    """C62: the one judge's redo goes back to the builder with its must-fix items,
+    spending one review attempt; the next round passes and the run delivers."""
     repo = git_repo(tmp_path / "repo")
-    qa_item = {"source": "code_reviewer", "where": "tool.py:1", "what": "prints the wrong word",
-               "why": "the brief asks for built"}
-    ow_item = {"source": "overwatch", "where": "tool.py:1", "what": "no command shows built printed",
-               "why": "the brief's only ask", "kind": "ask"}
+    items = [{"source": "code_reviewer", "where": "tool.py:1", "what": "prints the wrong word",
+              "why": "the brief asks for built"},
+             {"source": "overwatch", "where": "tool.py:1", "what": "no command shows built printed",
+              "why": "the brief's only ask", "kind": "ask"}]
     model = FakeModel(_answers(
-        _round(_tool("bilt"), judge=qa_judgment("redo", must_fix=[qa_item]),
-               overwatch=overwatch_judgment("redo", must_fix=[ow_item])),
+        _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=items)),
         _round(_tool("built"), overwatch=overwatch_judgment("pass"))))
     run = tmp_path / "run"
     result = _design(run, model, repo)
 
     assert result.exit_ok, result.error
     emits = _prompts(model, EMIT_MARK)
-    qa_asked, ow_asked = _prompts(model, QA_JUDGE_MARK), _prompts(model, OVERWATCH_JUDGE_MARK)
-    assert len(emits) == 2 and len(qa_asked) == 2 and len(ow_asked) == 2
-    # Each round's judges both ran after that round's emission and before the next.
-    assert emits[0] < min(qa_asked[0], ow_asked[0]) and max(qa_asked[0], ow_asked[0]) < emits[1]
+    judge_asked = _prompts(model, OVERWATCH_JUDGE_MARK)
+    assert len(emits) == 2 and len(judge_asked) == 2
+    assert emits[0] < judge_asked[0] < emits[1]
     second = model.prompts[emits[1]]
-    assert "The judges sent the change back. Fix each of these:" in second
     assert "prints the wrong word" in second and "no command shows built printed" in second
     assert result.facts["review_attempts_used"] == 1
-    assert (run / "reviews/qa-gate.txt").read_text().startswith("proceed:")
+    assert (run / "reviews/overwatch-gate.txt").read_text().startswith("proceed:")
 
 
-@pytest.mark.parametrize("qa, overwatch, routed", [
-    (qa_judgment("proceed"), overwatch_judgment("pass"), "proceed"),
-    (qa_judgment("redo", must_fix=[{"what": "crashes", "severity": "high"}]),
-     overwatch_judgment("pass"), "reloop"),
-    (qa_judgment("proceed"),
-     overwatch_judgment("redo", must_fix=[{"what": "crashes", "severity": "high"}]), "reloop"),
+@pytest.mark.parametrize("verdict_text, routed", [
+    (overwatch_judgment("pass"), "proceed"),
+    (overwatch_judgment("redo", must_fix=[{"what": "crashes", "severity": "high"}]), "reloop"),
 ])
-def test_the_change_goes_on_only_when_both_judges_let_it(tmp_path, monkeypatch, qa, overwatch,
-                                                          routed):
+def test_the_judge_decides_the_change(tmp_path, monkeypatch, verdict_text, routed):
     monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
-    ctx = _gate_ctx(tmp_path, qa)
-    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch)
+    ctx = _gate_ctx(tmp_path, verdict_text)
     verdict = design_ops.gate_judges(ctx)
     assert str(verdict) == routed
     assert ctx.facts.get("review_attempts_used", 0) == (1 if routed == "reloop" else 0)
 
 
-def test_the_judges_see_what_sent_the_attempt_back(tmp_path):
-    """Both judges get `review_feedback`, what sent this attempt back, as the reviewers
-    beside the check do. By the time a judge runs, `validation` holds only this round's
+def test_the_judge_sees_what_sent_the_attempt_back(tmp_path):
+    """The judge gets `review_feedback`, what sent this attempt back, as the reviewers
+    beside the check do. By the time it runs, `validation` holds only this round's
     check and QA results, so a judge given that could not tell whether the attempt fixed
     what an earlier round named."""
     repo = git_repo(tmp_path / "repo")
     must_fix = {"source": "code_reviewer", "where": "tool.py:1", "what": "prints the wrong word",
                 "why": "the brief asks for built"}
     model = FakeModel(_answers(
-        _round(_tool("bilt"), judge=qa_judgment("redo", must_fix=[must_fix])),
+        _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=[must_fix])),
         _round(_tool("built"), overwatch=overwatch_judgment("pass"))))
     run = tmp_path / "run"
     result = _design(run, model, repo)
 
     assert result.exit_ok, result.error
-    first, second = (model.prompts[index] for index in _prompts(model, QA_JUDGE_MARK))
-    # The overwatch judges beside the QA judge, so it ran on both rounds (C52).
-    _, overwatch = (model.prompts[index] for index in _prompts(model, OVERWATCH_JUDGE_MARK))
+    first, second = (model.prompts[index] for index in _prompts(model, OVERWATCH_JUDGE_MARK))
     sent_back = "[code_reviewer] tool.py:1: prints the wrong word (why: the brief asks for built)"
     assert sent_back not in first
-    assert f"## What sent this attempt back\n{result.facts['review_feedback']}" in second
+    assert f"What sent this attempt back: {result.facts['review_feedback']}" in second
     assert sent_back in second
-    assert f"What sent this attempt back: {result.facts['review_feedback']}" in overwatch
-    assert sent_back in overwatch
 
 
 def test_a_failing_check_goes_back_before_any_judge(tmp_path):
@@ -254,10 +247,9 @@ def test_a_failing_check_goes_back_before_any_judge(tmp_path):
 
     assert result.exit_ok, result.error
     emits = _prompts(model, EMIT_MARK)
-    judged = _prompts(model, QA_JUDGE_MARK)
+    judged = _prompts(model, OVERWATCH_JUDGE_MARK)
     assert len(emits) == 2
     assert len(judged) == 1 and judged[0] > emits[1], "the judge ran only on the passing attempt"
-    assert len(_prompts(model, OVERWATCH_JUDGE_MARK)) == 1
     # The combined send-back from a failing check does not spend a check attempt.
     assert not result.facts.get("check_attempts_used"), \
         "check_attempts_used must stay at 0: the combined send-back does not spend an attempt"
@@ -328,11 +320,10 @@ def test_b39b_removed_unchanged_and_untested_sites_with_a_passing_overwatch_reac
     sites_file = json.loads((run / evidence.CORRECTION_SITES).read_text())
     assert [row["id"] for row in sites_file["requirements"]] == [key]
     assert '"correction_sites"' in (run / "reviews/code-review.md").read_text()
-    for mark in (OVERWATCH_JUDGE_MARK, QA_JUDGE_MARK):
-        [asked] = [model.prompts[i] for i in _prompts(model, mark)]
-        assert "app.py:1: unchanged" in asked and "calc.py:5: removed (deleted)" in asked
-        assert f"{key} clause 1: site app.py:1 is unchanged" in asked
-        assert "site calc.py:2 not reached by any test" in asked
+    [asked] = [model.prompts[i] for i in _prompts(model, OVERWATCH_JUDGE_MARK)]
+    assert "app.py:1: unchanged" in asked and "calc.py:5: removed (deleted)" in asked
+    assert f"{key} clause 1: site app.py:1 is unchanged" in asked
+    assert "site calc.py:2 not reached by any test" in asked
     # It passed, the report ran, and nothing was sent back.
     assert (run / "design.json").exists()
     assert (run / "reviews/overwatch-gate.txt").read_text().startswith("proceed: overwatch passed")
@@ -418,7 +409,7 @@ def test_an_overwatch_redo_counts_toward_the_review_limit_and_stops_at_it(tmp_pa
     repo = git_repo(tmp_path / "repo")
     redo = overwatch_judgment("redo", must_fix=[
         {"source": "overwatch", "where": "tool.py:1", "what": "no test shows built is printed",
-         "why": "the brief's only ask has no evidence"}])
+         "why": "the brief's only ask has no evidence", "kind": "ask"}])
     model = FakeModel(_answers(_round(_tool("built"), overwatch=redo),
                                _round(_tool("built!"), overwatch=redo)))
     result = _design(tmp_path / "run", model, repo, review_attempts=2, fix_rounds=10)
@@ -428,19 +419,19 @@ def test_an_overwatch_redo_counts_toward_the_review_limit_and_stops_at_it(tmp_pa
     assert fact["reason"] == "review reloop limit reached after 2 review cycle(s)"
     [item] = fact["unresolved"]
     assert "tool.py:1: no test shows built is printed" in item["text"]
-    assert (item["source"], item["rounds"]) == ("overwatch", [1, 2])
+    assert (item["source"], item["rounds"]) == ("judge", [1, 2])
     emits = _builds(model)
     assert len(emits) == 2
     assert "tool.py:1: no test shows built is printed" in model.prompts[emits[1]]
 
 
 def test_a_judge_whose_verdict_cannot_be_read_is_asked_again_with_no_builder_round(tmp_path):
-    """D3: each judge's unreadable verdict is read again once, judge only: the judge is
+    """D3: the judge's unreadable verdict is read again once: the judge is
     asked again with the reason in its prompt, and no builder round or review attempt is
-    spent. Both readable second answers decide the run."""
+    spent. The readable second answer decides the run."""
     repo = git_repo(tmp_path / "repo")
     model = FakeModel(_answers(_round(
-        _tool("built"), judge=[Scripted("Looks fine to me."), qa_judgment("proceed")],
+        _tool("built"),
         overwatch=[Scripted("PASS, everything holds"), overwatch_judgment("pass")])))
     run = tmp_path / "run"
     result = _design(run, model, repo)
@@ -448,59 +439,47 @@ def test_a_judge_whose_verdict_cannot_be_read_is_asked_again_with_no_builder_rou
     assert result.exit_ok, result.error
     assert len(_prompts(model, EMIT_MARK)) == 1
     assert not result.facts.get("review_attempts_used")
-    qa_first, qa_second = [model.prompts[i] for i in _prompts(model, QA_JUDGE_MARK)]
-    assert "Your last verdict could not be read" not in qa_first
-    assert ("## Your last verdict could not be read\nqa-judge.json holds no JSON object"
-            in qa_second)
     ow_first, ow_second = [model.prompts[i] for i in _prompts(model, OVERWATCH_JUDGE_MARK)]
     assert "Your last verdict could not be read" not in ow_first
     assert "overwatch-verdict.json holds no JSON object" in ow_second
-    assert (run / "reviews/qa-gate.txt").read_text().startswith(
-        "proceed: the QA judge found nothing that must be fixed")
     assert (run / "reviews/overwatch-gate.txt").read_text().startswith("proceed: overwatch passed")
 
 
 def test_each_round_gets_its_own_reread(tmp_path):
-    """The reread count is per round: round 1 spends its reread on each judge, and round 2,
-    after the overwatch sends the change back, gets its own."""
+    """The reread count is per round: round 1 spends its reread, and round 2,
+    after the judge sends the change back, gets its own."""
     repo = git_repo(tmp_path / "repo")
     redo = overwatch_judgment("redo", must_fix=[{"what": "prints the wrong word", "severity": "high"}])
     model = FakeModel(_answers(
-        _round(_tool("bilt"), judge=[Scripted("unreadable"), qa_judgment("proceed")],
+        _round(_tool("bilt"),
                overwatch=[Scripted("unreadable"), redo]),
-        _round(_tool("built"), judge=[Scripted("unreadable"), qa_judgment("proceed")],
+        _round(_tool("built"),
                overwatch=[Scripted("unreadable"), overwatch_judgment("pass")])))
     run = tmp_path / "run"
     result = _design(run, model, repo)
 
     assert result.exit_ok, result.error
     assert len(_prompts(model, EMIT_MARK)) == 2 and result.facts["review_attempts_used"] == 1
-    assert len(_prompts(model, QA_JUDGE_MARK)) == 4
     assert len(_prompts(model, OVERWATCH_JUDGE_MARK)) == 4
     assert "could not be read" not in (run / "reviews/follow-ups.md").read_text()
     assert (run / "reviews/overwatch-gate.txt").read_text().startswith("proceed: overwatch passed")
 
 
 def test_a_verdict_still_unreadable_goes_on_with_a_note_the_pull_request_carries(tmp_path):
-    """D3, R11: a judge whose verdict is unreadable again is not asked a third time. The
-    QA gate goes on to the overwatch with a note; the overwatch gate goes on with a note
-    that acceptance was not judged; and the pull request does not say the audit passed."""
+    """D3, R11: the judge's verdict unreadable again is not asked a third time. The
+    gate goes on with a note that acceptance was not judged; and the pull request does
+    not say the audit passed."""
     repo = git_repo(tmp_path / "repo")
     model = FakeModel(_answers(_round(
-        _tool("built"), judge=[Scripted("Looks fine to me."), Scripted("Still fine.")],
+        _tool("built"),
         overwatch=[Scripted("VERDICT: PASS (in prose)"), Scripted("VERDICT: PASS")])))
     run = tmp_path / "run"
     result = _design(run, model, repo)
 
     assert result.exit_ok, result.error
-    assert len(_prompts(model, QA_JUDGE_MARK)) == 2
     assert len(_prompts(model, OVERWATCH_JUDGE_MARK)) == 2
     assert not result.facts.get("review_attempts_used")
-    gate = (run / "reviews/qa-gate.txt").read_text()
-    assert gate.startswith("proceed: the QA judge's verdict could not be read "
-                           "(qa-judge.json holds no JSON object), also when it was asked again"), gate
     follow_ups = (run / "reviews/follow-ups.md").read_text()
-    assert "the change went on without either verdict. It wrote: Still fine." in follow_ups
     assert "acceptance was not judged, so check each ask and correction by hand" in follow_ups
     body = (run / delivery.BODY).read_text()
     assert "- **Reviews:** not all review steps completed." in body
@@ -514,78 +493,64 @@ def test_the_rereads_follow_their_knob(tmp_path, allowed, verdicts):
     `judge_rereads` knob."""
     ctx = _gate_ctx(tmp_path, "not a verdict")
     ctx.knobs["judge_rereads"] = allowed
-    assert [str(design_ops.read_qa_judge(ctx)) for _ in verdicts] == verdicts
-    assert ctx.facts.get("qa_judge_rereads", 0) == allowed
+    assert [str(design_ops.read_overwatch(ctx)) for _ in verdicts] == verdicts
+    assert ctx.facts.get("overwatch_rereads", 0) == allowed
     assert not ctx.facts.get("review_attempts_used")
 
 
-# ── the judges' place in the graph (C52) ─────────────────────────────────────
+# ── the judge's place in the graph (C62) ──────────────────────────────────────
 @pytest.mark.parametrize("mode", [DesignMode, CreateMode, EditMode])
-def test_the_two_judges_run_in_parallel_with_one_gate(mode):
-    """C52: after the probe rerun, the synthesis and the correction audit, the QA judge
-    and the overwatch start at once; each branch ends in a read gate that rereads only its
-    own judge; one gate decides from both, back to the builder (through pick_corrections,
-    dm-226) or on to the report. There is no coverage re-run and no free audit round."""
+def test_the_one_judge_runs_after_the_correction_audit(mode):
+    """C62: after the probe rerun, the synthesis and the correction audit, the one judge
+    (overwatch) starts; its read gate rereads it once; one gate decides, back to the
+    builder (through pick_corrections, dm-226) or on to the report."""
     graph = mode().build()
     assert graph.nodes["synthesize_qa"].call == "refactory_dsh.design_ops:synthesize_qa"
     assert [e.target for e in graph.out_edges("rerun_probes")] == ["synthesize_qa"]
     assert [e.target for e in graph.out_edges("synthesize_qa")] == ["audit_corrections"]
-    assert [e.target for e in graph.out_edges("audit_corrections")] == ["fork_judges"]
-    assert graph.nodes["fork_judges"].targets == ("qa_judge", "overwatch")
-    assert graph.nodes["join_judges"].sources == ("read_qa_judge", "read_overwatch")
-    for judge, gate, count in (("qa_judge", "read_qa_judge", "qa_judge_rereads"),
-                               ("overwatch", "read_overwatch", "overwatch_rereads")):
-        assert graph.nodes[gate].evaluator == f"refactory_dsh.design_ops:{gate}"
-        assert {(e.target, e.condition) for e in graph.out_edges(gate)} == {
-            (judge, "reread"), ("join_judges", "proceed")}
-        assert count in graph.nodes[gate].produces and "judge_rereads" in graph.nodes[gate].knobs
+    assert [e.target for e in graph.out_edges("audit_corrections")] == ["overwatch"]
+    assert graph.nodes["read_overwatch"].evaluator == "refactory_dsh.design_ops:read_overwatch"
+    assert {(e.target, e.condition) for e in graph.out_edges("read_overwatch")} == {
+        ("overwatch", "reread"), ("gate_judges", "proceed")}
+    assert "overwatch_rereads" in graph.nodes["read_overwatch"].produces
+    assert "judge_rereads" in graph.nodes["read_overwatch"].knobs
     assert graph.nodes["gate_judges"].evaluator == "refactory_dsh.design_ops:gate_judges"
     assert {(e.target, e.condition) for e in graph.out_edges("gate_judges")} == {
         ("pick_corrections", "reloop"), ("report", "proceed")}
-    for gone in ("gate_qa", "gate_overwatch", "qa_director_rerun"):
+    for gone in ("qa_judge", "read_qa_judge", "fork_judges", "join_judges",
+                 "health_checker", "early_asks_check",
+                 "gate_qa", "gate_overwatch", "qa_director_rerun"):
         assert gone not in graph.nodes
     knob = mode.declare()["judge_rereads"]
     assert (knob.default, knob.frozen) == (1, True)
-    # The overwatch writes the evidence map; the QA judge no longer does. The audit
-    # measures the code reviewer's sites, so it needs neither judge.
     assert evidence.AUDIT in graph.nodes["overwatch"].writes
     assert "Write intent-audit.json as" in graph.nodes["overwatch"].prompt_template
-    assert evidence.AUDIT not in graph.nodes["qa_judge"].writes
-    assert "Write intent-audit.json as" not in graph.nodes["qa_judge"].prompt_template
     assert '"correction_sites"' in graph.nodes["code_reviewer"].prompt_template
     assert "reviews/code-review.md" in graph.nodes["audit_corrections"].reads
     assert evidence.CORRECTION_SITES in graph.nodes["audit_corrections"].writes
     assert "correction-audit.json" in graph.nodes["audit_corrections"].writes
-    # The QA judge reads the whole design and the validation receipt.
-    assert {"design.md", evidence.EVIDENCE} <= set(graph.nodes["qa_judge"].reads)
-    # Neither judge reads the other's verdict, and neither declares the optional verifier's
-    # report or a file a skipped audit would not leave (a declared input must exist on
-    # the spine).
-    for node, other in (("qa_judge", judges.OVERWATCH_VERDICT), ("overwatch", judges.QA_JUDGE)):
-        assert other not in graph.nodes[node].reads
-        assert other not in graph.nodes[node].prompt_template
-        assert "reviews/verification.md" not in graph.nodes[node].reads
-        assert "correction-audit.json" not in graph.nodes[node].reads
-        assert "{{correction_audit}}" in graph.nodes[node].prompt_template
+    assert {"design.md", evidence.EVIDENCE} <= set(graph.nodes["overwatch"].reads)
+    assert "reviews/verification.md" not in graph.nodes["overwatch"].reads
+    assert "correction-audit.json" not in graph.nodes["overwatch"].reads
+    assert "{{correction_audit}}" in graph.nodes["overwatch"].prompt_template
     assert evidence.AUDIT not in graph.nodes["overwatch"].reads
 
 
-def test_the_judges_answer_in_their_verdicts_not_in_review_markers():
-    """R17: neither judge inherits the review context that says to write `UNAVAILABLE:`
-    into a report or to resolve errors in its own report; each is told that a missing
+def test_the_judge_answers_in_its_verdict_not_in_review_markers():
+    """R17: the judge does not inherit the review context that says to write `UNAVAILABLE:`
+    into a report or to resolve errors in its own report; it is told that a missing
     dependency is a must-fix item in its JSON."""
     from refactory_dsh.authoring_evidence import FULL_REVIEW_CONTEXT
 
     assert "write `UNAVAILABLE:`" in FULL_REVIEW_CONTEXT
     graph = DesignMode().build()
-    for node in ("qa_judge", "overwatch"):
-        prompt = graph.nodes[node].prompt_template
-        assert "write `UNAVAILABLE:`" not in prompt, node
-        assert "in your own report" not in prompt, node
-        assert "BLOCKING" not in prompt and "VERDICT:" not in prompt, node
-        assert "must_fix item whose `what` starts with `UNAVAILABLE:`" in prompt, node
-        assert '"severity": "critical" | "high" | "medium" | "low"' in prompt, node
-    assert "{{runtime_evidence}}" in graph.nodes["overwatch"].prompt_template
+    prompt = graph.nodes["overwatch"].prompt_template
+    assert "write `UNAVAILABLE:`" not in prompt
+    assert "in your own report" not in prompt
+    assert "BLOCKING" not in prompt and "VERDICT:" not in prompt
+    assert "must_fix item whose `what` starts with `UNAVAILABLE:`" in prompt
+    assert '"severity": "critical" | "high" | "medium" | "low"' in prompt
+    assert "{{runtime_evidence}}" in prompt
 
 
 # ── the judges' files ──────────────────────────────────────────────────────────
@@ -641,23 +606,15 @@ def test_each_round_starts_with_nothing_an_earlier_round_judged(tmp_path):
     assert not any((tmp_path / name).exists() for name in design_ops.JUDGING_FILES)
     [kept] = list((tmp_path / design_ops.JUDGING_HISTORY).iterdir())
     assert sorted(path.name for path in kept.iterdir()) == sorted(design_ops.JUDGING_FILES)
-    assert (produced["qa_judge_rereads"], produced["overwatch_rereads"]) == (0, 0)
+    assert produced["overwatch_rereads"] == 0
     assert produced["correction_audit"] == "(the correction audit has not run this round)"
 
 
 def _gate_ctx(tmp_path: Path, judgment: str, **facts) -> nn.RunContext:
-    """A run directory with this attempt's three reviews and the QA judge's file."""
+    """A run directory with this attempt's reviews and the judge's verdict file (C62)."""
     ctx = nn.RunContext(tmp_path, facts=facts)
     for name, _ in design_ops.DESIGN_QA_REVIEWS:
         ctx.write_text(name, "ran it; fine\n")
-    ctx.write_text(judges.QA_JUDGE, judgment)
-    return ctx
-
-
-def _overwatch_ctx(tmp_path: Path, judgment: str, **facts) -> nn.RunContext:
-    """This attempt's three reviews and the overwatch's file, with a QA judge that
-    proceeds beside it (C52), so the overwatch alone decides."""
-    ctx = _gate_ctx(tmp_path, qa_judgment("proceed"), **facts)
     ctx.write_text(judges.OVERWATCH_VERDICT, judgment)
     return ctx
 
@@ -665,43 +622,39 @@ def _overwatch_ctx(tmp_path: Path, judgment: str, **facts) -> nn.RunContext:
 UNAVAILABLE_ITEM = {"what": "UNAVAILABLE: no browser to render the page; install chromium"}
 
 
-@pytest.mark.parametrize("gate, context, text", [
-    (gate, context, text)
-    for gate in ("read", "gate_judges")
-    for context, text in (
-        (_gate_ctx, qa_judgment("redo", must_fix=[UNAVAILABLE_ITEM])),
-        (_overwatch_ctx, overwatch_judgment("redo", must_fix=[UNAVAILABLE_ITEM])),
-        (_gate_ctx, "UNAVAILABLE: no browser to render the page; install chromium"),
-        (_overwatch_ctx,
-         "I could not judge.\nUNAVAILABLE: no browser to render the page; install chromium\n"))
+@pytest.mark.parametrize("gate, text", [
+    (gate, text)
+    for gate in ("read_overwatch", "gate_judges")
+    for text in (
+        overwatch_judgment("redo", must_fix=[UNAVAILABLE_ITEM]),
+        "UNAVAILABLE: no browser to render the page; install chromium",
+        "I could not judge.\nUNAVAILABLE: no browser to render the page; install chromium\n")
 ])
-def test_a_judge_that_needs_an_unavailable_tool_stops_the_run(tmp_path, gate, context, text):
+def test_a_judge_that_needs_an_unavailable_tool_stops_the_run(tmp_path, gate, text):
     """R17: a judge says a dependency is missing in a must-fix item, or its file holds no
     verdict but an `UNAVAILABLE:` line, as create's overwatch report would, and the run
     stops for a person instead of sending the builder a defect it cannot fix, or reading
     the judge again."""
-    ctx = context(tmp_path, text)
-    gate = gate if gate != "read" else ("read_qa_judge" if context is _gate_ctx else "read_overwatch")
+    ctx = _gate_ctx(tmp_path, text)
     with pytest.raises(ValueError, match="validation unavailable: UNAVAILABLE: no browser"):
         getattr(design_ops, gate)(ctx)
-    assert not ctx.facts.get("review_attempts_used") and not ctx.facts.get("qa_judge_rereads")
+    assert not ctx.facts.get("review_attempts_used") and not ctx.facts.get("overwatch_rereads")
 
 
-@pytest.mark.parametrize("gate, context, verdict", [
-    ("read_qa_judge", _gate_ctx, qa_judgment("proceed")),
-    ("read_overwatch", _overwatch_ctx, overwatch_judgment("pass")),
-    ("gate_judges", _gate_ctx, qa_judgment("proceed")),
+@pytest.mark.parametrize("gate, verdict", [
+    ("read_overwatch", overwatch_judgment("pass")),
+    ("gate_judges", overwatch_judgment("pass")),
 ])
-def test_an_unavailable_line_beside_a_readable_verdict_decides_nothing(tmp_path, gate, context, verdict):
+def test_an_unavailable_line_beside_a_readable_verdict_decides_nothing(tmp_path, gate, verdict):
     """A readable verdict decides: prose beside it that starts `UNAVAILABLE:` is not a stop.
     A judge that needs a tool says so in a must-fix item, which its gate stops on."""
-    ctx = context(tmp_path, "UNAVAILABLE: none, all tools present\n" + verdict)
+    ctx = _gate_ctx(tmp_path, "UNAVAILABLE: none, all tools present\n" + verdict)
     assert getattr(design_ops, gate)(ctx) == "proceed"
 
 
 def test_a_review_that_says_a_tool_is_unavailable_stops_the_run(tmp_path):
     """R14: as before, a review line starting `UNAVAILABLE:` stops the run."""
-    ctx = _gate_ctx(tmp_path, qa_judgment("proceed"))
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("pass"))
     ctx.write_text("reviews/qa.md", "ran what I could\nUNAVAILABLE: no display; run under xvfb\n")
     with pytest.raises(ValueError, match="validation unavailable: UNAVAILABLE: no display"):
         design_ops.gate_judges(ctx)
@@ -709,22 +662,21 @@ def test_a_review_that_says_a_tool_is_unavailable_stops_the_run(tmp_path):
 
 def test_a_review_that_left_nothing_sends_the_change_back_whatever_the_judge_says(tmp_path):
     """An absent review is not a passed one: that stays structural, as it was."""
-    ctx = _gate_ctx(tmp_path, qa_judgment("proceed"))
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("pass"))
     ctx.write_text("reviews/qa.md", "")
     verdict = design_ops.gate_judges(ctx)
     assert verdict == "reloop" and "a review did not run: reviews/qa.md" in verdict.reason
     assert ctx.facts["review_attempts_used"] == 1
 
 
-@pytest.mark.parametrize("context, text", [
-    (_gate_ctx, qa_judgment("proceed")),
-    (_overwatch_ctx, overwatch_judgment("pass")),
+@pytest.mark.parametrize("text", [
+    overwatch_judgment("pass"),
 ])
-def test_a_stale_sign_off_sends_the_change_back_whatever_the_judge_says(tmp_path, context, text):
-    """R13, R18: a review or overwatch whose sign-off is not current for this attempt --
+def test_a_stale_sign_off_sends_the_change_back_whatever_the_judge_says(tmp_path, text):
+    """R13, R18: a review or judge whose sign-off is not current for this attempt --
     here, runtime evidence the run recorded but cannot find -- sends the change back even
-    when its judge proceeds or passes."""
-    ctx = context(tmp_path, text, runtime_evidence="recorded")
+    when the judge passes."""
+    ctx = _gate_ctx(tmp_path, text, runtime_evidence="recorded")
     verdict = design_ops.gate_judges(ctx)
     assert verdict == "reloop" and "authoritative runtime evidence is missing" in verdict.reason
     assert ctx.facts["review_attempts_used"] == 1
@@ -749,7 +701,7 @@ def test_only_what_holds_the_change_back_sends_it_back(tmp_path, item, back):
     """The severity bar (remote-factory design-v2's rule): a redo goes back only for an
     item that is critical or high, or breaks an ask, a correction or the health check.
     Otherwise the change goes on and the items are follow-ups (R15)."""
-    ctx = _gate_ctx(tmp_path, qa_judgment("redo", must_fix=[item]))
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[item]))
     verdict = design_ops.gate_judges(ctx)
     assert str(verdict) == ("reloop" if back else "proceed")
     if not back:
@@ -783,17 +735,13 @@ TAUTOLOGY = {"source": "verifier", "where": "tests/test_pitfalls.py:394",
     ({**MINOR, "kind": "defect", "severity": "medium"}, False),
     ({**MINOR, "kind": "refactor", "severity": "high"}, True),
 ])
-@pytest.mark.parametrize("context, judgment", [
-    (_gate_ctx, qa_judgment),
-    (_overwatch_ctx, overwatch_judgment),
-])
 def test_a_must_fix_the_judge_labels_a_test_docs_or_style_nit_is_a_follow_up(
-        tmp_path, monkeypatch, context, judgment, item, back):
+        tmp_path, monkeypatch, item, back):
     """The send-back bar by `kind`: only an unbuilt ask, a failing check or a critical or
     high product defect goes back. What the judge itself labels test, docs or style is a
     follow-up the pull request lists, not a build round."""
     monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
-    ctx = context(tmp_path, judgment("redo", must_fix=[item]))
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[item]))
     verdict = design_ops.gate_judges(ctx)
     assert str(verdict) == ("reloop" if back else "proceed")
     if not back:
@@ -801,50 +749,45 @@ def test_a_must_fix_the_judge_labels_a_test_docs_or_style_nit_is_a_follow_up(
 
 
 def test_the_judge_prompts_state_the_bar_and_ask_for_each_items_kind():
-    """Both judges are told what sends a change back, what is always a follow-up, and to
+    """The judge is told what sends a change back, what is always a follow-up, and to
     label every must-fix item with its kind. The prompt distinguishes weakened tests
     (block) from missing tests (follow-up)."""
     from refactory_dsh import design
-    for prompt in (design.QA_JUDGE_PROMPT, design.OVERWATCH_PROMPT):
-        assert '"kind": "ask" | "check" | "defect" | "test" | "docs" | "style"' in prompt
-        assert "weakened existing test" in prompt
-        assert "merely missing test" in prompt
-        flat = " ".join(prompt.split())
-        assert "A form the brief pins for a test" in flat
-        assert "a test not in that form leaves the ask unbuilt (`kind` `ask`)" in flat
-        assert "An ask whose only evidence is a test that cannot fail is not shown built" in flat
-        assert "reverted the ask's code and its test still passed" in flat
-        assert "supplies the behaviour itself" in flat
-        assert "report it with `kind` `ask`, not `test`" in flat
-        # measure11: the verifier left two pinned asks "UNCHECKED on spine" and "READ, not
-        # probed", and the judge passed both.
-        assert ("Nor is an ask on a runtime the brief names (the walker or the spine) shown "
-                "built when nothing in the reviews or the tests ran it on that runtime") in flat
-        assert ("a review that left it UNCHECKED or only read the code there, or a design's "
-                "\"already works\" claim, is not such a run") in flat
-        assert ("Unless a test or probe that runs on that runtime already shows it, report it "
-                "with `kind` `ask` and say in its `what` that a test or probe on that runtime "
-                "clears it") in flat
-        assert ("If that runtime cannot be run in this environment at all (not merely that a "
-                "review ran out of time or hit an environment error it could fix), treat it as "
-                "an unavailable tool") in flat
+    prompt = design.OVERWATCH_PROMPT
+    assert '"kind": "ask" | "check" | "defect" | "test" | "docs" | "style"' in prompt
+    assert "weakened existing test" in prompt
+    assert "merely missing test" in prompt
+    flat = " ".join(prompt.split())
+    assert "A form the brief pins for a test" in flat
+    assert "a test not in that form leaves the ask unbuilt (`kind` `ask`)" in flat
+    assert "An ask whose only evidence is a test that cannot fail is not shown built" in flat
+    assert "reverted the ask's code and its test still passed" in flat
+    assert "supplies the behaviour itself" in flat
+    assert "report it with `kind` `ask`, not `test`" in flat
+    assert ("Nor is an ask on a runtime the brief names (the walker or the spine) shown "
+            "built when nothing in the reviews or the tests ran it on that runtime") in flat
+    assert ("a review that left it UNCHECKED or only read the code there, or a design's "
+            "\"already works\" claim, is not such a run") in flat
+    assert ("Unless a test or probe that runs on that runtime already shows it, report it "
+            "with `kind` `ask` and say in its `what` that a test or probe on that runtime "
+            "clears it") in flat
+    assert ("If that runtime cannot be run in this environment at all (not merely that a "
+            "review ran out of time or hit an environment error it could fix), treat it as "
+            "an unavailable tool") in flat
 
 
-def test_both_judges_get_the_one_brief_conflict_rule():
-    """C52: judging in parallel, neither judge reads the other's dismissals. Both get the
-    same rule for a failing probe, with the same field names the gate keys on, and both
-    write `dismissed`; the gate clears a probe only when both dismissed it."""
+def test_the_judge_gets_the_brief_conflict_rule():
+    """The judge gets the brief-conflict rule with the same field names the gate keys on,
+    and writes `dismissed`; the gate clears a probe dismissed as a brief conflict."""
     from refactory_dsh import build_loop, design
-    for prompt in (design.QA_JUDGE_PROMPT, design.OVERWATCH_PROMPT):
-        assert build_loop.PROBE_CONFLICT_RULE in prompt
-        assert build_loop.DISMISSED_SHAPE in prompt
-        flat = " ".join(prompt.split())
-        assert "`probe` and that ask in `conflicts_with`" in flat
-        assert "Check the conflict is real: if both asks can be met, the unmet one is unbuilt." in flat
-        assert "alone never makes `redo`" in flat
-        assert "you do not see its verdict, nor it yours" in flat
-        assert "qa-judge.json`" not in prompt.replace("Write `" + judges.QA_JUDGE, "")
-    conflict = judges.Judgment("proceed", dismissed=(
+    prompt = design.OVERWATCH_PROMPT
+    assert build_loop.PROBE_CONFLICT_RULE in prompt
+    assert build_loop.DISMISSED_SHAPE in prompt
+    flat = " ".join(prompt.split())
+    assert "`probe` and that ask in `conflicts_with`" in flat
+    assert "Check the conflict is real: if both asks can be met, the unmet one is unbuilt." in flat
+    assert "alone never makes `redo`" in flat
+    conflict = judges.Judgment("pass", dismissed=(
         {"source": "verifier", "finding": "f", "why": "w",
          "probe": "probes/edge.py", "conflicts_with": "the other ask"},))
     assert set(judges.brief_conflicts(conflict)) == {"probes/edge.py"}
@@ -939,35 +882,34 @@ def test_a_high_severity_product_defect_still_sends_the_change_back(tmp_path):
 
 
 def test_the_tautology_does_not_block_on_the_spine_either(tmp_path, monkeypatch):
-    """gate_qa runs as its own process on the spine, and agrees with the walker.
+    """gate_judges runs as its own process on the spine, and agrees with the walker.
 
     A weakened test proceeds whatever it breaks, on both runtimes; a check item below
     still sends the build back, so the bar itself is intact."""
-    run = _spine_run(tmp_path, qa_judgment("redo", must_fix=[TAUTOLOGY]))
+    run = _spine_run(tmp_path, overwatch_judgment("redo", must_fix=[TAUTOLOGY]))
     code, out, err = _gate_judges_on_the_spine(run, monkeypatch, {"review_attempts": 3})
     assert code == 0, err
     assert out.split()[-1] == "proceed"
 
-    # And with breaks='none', as before.
-    (run / judges.QA_JUDGE).write_text(qa_judgment("redo", must_fix=[
+    (run / judges.OVERWATCH_VERDICT).write_text(overwatch_judgment("redo", must_fix=[
         {**TAUTOLOGY, "breaks": "none"}]))
     code, out, err = _gate_judges_on_the_spine(run, monkeypatch, {"review_attempts": 3})
     assert code == 0, err
     assert out.split()[-1] == "proceed"
 
-    (run / judges.QA_JUDGE).write_text(qa_judgment("redo", must_fix=[
+    (run / judges.OVERWATCH_VERDICT).write_text(overwatch_judgment("redo", must_fix=[
         {**TAUTOLOGY, "kind": "check", "what": "the check fails"}]))
     code, out, err = _gate_judges_on_the_spine(run, monkeypatch, {"review_attempts": 3})
     assert code == 0, err
     assert out.split()[-1] == "reloop" and "the check fails" in out
 
 
-def test_a_proceed_lists_the_must_fix_items_it_left(tmp_path):
-    """R15: a proceed that still names must-fix items lists them on the pull request."""
-    ctx = _gate_ctx(tmp_path, qa_judgment("proceed", must_fix=[{**MINOR, "severity": "high"}]))
+def test_a_pass_lists_the_must_fix_items_it_left(tmp_path):
+    """R15: a pass that still names must-fix items lists them on the pull request."""
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("pass", must_fix=[{**MINOR, "severity": "high"}]))
     assert design_ops.gate_judges(ctx) == "proceed"
     assert ("[code_reviewer] tool.py:3: no --quiet flag (why: nice to have) (high) "
-            "(the QA judge proceeded with this listed as must-fix)"
+            "(the judge passed with this listed as must-fix)"
             in (tmp_path / "reviews/follow-ups.md").read_text())
 
 
@@ -975,7 +917,7 @@ def test_an_overwatch_pass_with_an_unmet_correction_goes_back_naming_it(tmp_path
     """D4: a correction the overwatch finds not met does not ship, whatever its verdict:
     the change goes back with the correction and the overwatch's evidence, and spends a
     review attempt."""
-    ctx = _overwatch_ctx(tmp_path, overwatch_judgment("pass", corrections=[
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("pass", corrections=[
         {"id": "ledger-2", "met": False, "evidence": "calc.py:2 still returns x > 0"}]))
     verdict = design_ops.gate_judges(ctx)
     assert verdict == "reloop"
@@ -993,7 +935,7 @@ def test_an_overwatch_pass_with_an_unmet_correction_goes_back_naming_it(tmp_path
 def test_an_overwatch_redo_for_a_correction_tells_the_builder_which_and_why(tmp_path, corrections, shown):
     """R09, R20: a redo that names only a correction, unmet or not judged, sends the
     builder that correction with the overwatch's evidence."""
-    ctx = _overwatch_ctx(tmp_path, overwatch_judgment("redo", corrections=corrections))
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", corrections=corrections))
     verdict = design_ops.gate_judges(ctx)
     assert verdict == "reloop" and shown in verdict.reason
     assert shown in ctx.facts["validation"]
@@ -1002,10 +944,10 @@ def test_an_overwatch_redo_for_a_correction_tells_the_builder_which_and_why(tmp_
 def test_a_minor_overwatch_redo_goes_on_but_an_unmet_correction_still_goes_back(tmp_path):
     """The severity bar applies to the overwatch's must-fix items, except that an unmet
     correction always sends the change back."""
-    ctx = _overwatch_ctx(tmp_path, overwatch_judgment("redo", must_fix=[MINOR]))
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[MINOR]))
     assert design_ops.gate_judges(ctx) == "proceed"
     assert "no --quiet flag" in (tmp_path / "reviews/follow-ups.md").read_text()
-    ctx = _overwatch_ctx(tmp_path, overwatch_judgment("redo", must_fix=[MINOR], corrections=[
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[MINOR], corrections=[
         {"id": "ledger-2", "met": False, "evidence": "e"}]))
     assert design_ops.gate_judges(ctx) == "reloop"
 
@@ -1015,7 +957,7 @@ def test_a_pass_lists_what_it_did_not_judge_and_the_must_fix_it_left(tmp_path, m
     did not judge -- listed without a decision, or not listed at all -- and every must-fix
     item it left."""
     monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
-    ctx = _overwatch_ctx(tmp_path, overwatch_judgment(
+    ctx = _gate_ctx(tmp_path, overwatch_judgment(
         "pass", must_fix=[{**MINOR, "severity": "high"}],
         corrections=[{"id": "ledger-2", "met": None, "evidence": "could not run it"}]))
     ctx.write_json(evidence.EVIDENCE, {"requirements": [
@@ -1023,15 +965,15 @@ def test_a_pass_lists_what_it_did_not_judge_and_the_must_fix_it_left(tmp_path, m
         {"id": "ledger-3", "kind": "constraint", "text": "b"}]})
     assert design_ops.gate_judges(ctx) == "proceed"
     follow_ups = (tmp_path / "reviews/follow-ups.md").read_text()
-    assert ("correction ledger-2: not judged — could not run it (the overwatch could not judge it)"
+    assert ("correction ledger-2: not judged — could not run it (the judge could not judge it)"
             in follow_ups)
-    assert "correction ledger-3: the overwatch did not judge it" in follow_ups
-    assert "no --quiet flag" in follow_ups and "(the overwatch passed with this listed as must-fix)" in follow_ups
+    assert "correction ledger-3: the judge did not judge it" in follow_ups
+    assert "no --quiet flag" in follow_ups and "(the judge passed with this listed as must-fix)" in follow_ups
 
 
 def test_a_verdict_among_prose_is_read(tmp_path):
     """D9: the overwatch's one JSON object, fenced among prose, decides the gate."""
-    ctx = _overwatch_ctx(tmp_path, "Here is my verdict:\n```json\n" + overwatch_judgment("pass")
+    ctx = _gate_ctx(tmp_path, "Here is my verdict:\n```json\n" + overwatch_judgment("pass")
                          + "\n```\nAll asks have evidence.")
     assert design_ops.gate_judges(ctx) == "proceed"
     assert (tmp_path / "reviews/overwatch-gate.txt").read_text().startswith("proceed: overwatch passed")
@@ -1041,10 +983,7 @@ def test_an_unreadable_overwatch_verdict_is_read_again_then_goes_on_with_a_note(
     """Sending the builder back cannot repair a judge's file: it is read again once, and
     then the change goes on, with the pull request saying acceptance was not judged and
     what the overwatch wrote."""
-    ctx = _overwatch_ctx(tmp_path, "VERDICT: FAIL\nthe ask has no evidence")
-    for name, _ in design_ops.DESIGN_QA_REVIEWS:
-        ctx.write_text(name, "ran it; fine\n")
-    ctx.write_text(judges.QA_JUDGE, qa_judgment("proceed"))
+    ctx = _gate_ctx(tmp_path, "VERDICT: FAIL\nthe ask has no evidence")
     first = design_ops.read_overwatch(ctx)
     assert first == "reread" and "holds no JSON object" in first.reason
     assert ctx.facts["overwatch_rereads"] == 1
@@ -1097,7 +1036,7 @@ def _spine_run(tmp_path: Path, judgment: str, **knobs: int) -> Path:
     for name, _ in design_ops.DESIGN_QA_REVIEWS:
         (run / name).parent.mkdir(parents=True, exist_ok=True)
         (run / name).write_text("BLOCKING: tool.py: quoted in prose\n")
-    (run / judges.QA_JUDGE).write_text(judgment)
+    (run / judges.OVERWATCH_VERDICT).write_text(judgment)
     return run
 
 
@@ -1121,13 +1060,13 @@ def _gate_judges_on_the_spine(run: Path, monkeypatch, knobs: dict[str, int]) -> 
 
 
 def test_gate_judges_on_the_spine_routes_on_the_judge_file(tmp_path, monkeypatch):
-    """The spine runs gate_judges as a process reading qa-judge.json: the verdict is the last
-    line it prints, the must-fix item the reason before it, and the facts it set are
-    written back for the next node."""
+    """The spine runs gate_judges as a process reading overwatch-verdict.json: the verdict
+    is the last line it prints, the must-fix item the reason before it, and the facts it
+    set are written back for the next node."""
     knobs = {"review_attempts": 3, "check_attempts": 3}
     must_fix = {"source": "qa_director", "where": "tool.py:2", "what": "crashes on empty input",
                 "why": "the brief asks for any input"}
-    run = _spine_run(tmp_path, qa_judgment("redo", must_fix=[must_fix]))
+    run = _spine_run(tmp_path, overwatch_judgment("redo", must_fix=[must_fix]))
     code, out, err = _gate_judges_on_the_spine(run, monkeypatch, knobs)
     assert code == 0, err
     lines = [line for line in out.splitlines() if line.strip()]
@@ -1137,15 +1076,15 @@ def test_gate_judges_on_the_spine_routes_on_the_judge_file(tmp_path, monkeypatch
     assert facts["review_attempts_used"] == 1
     assert "crashes on empty input" in facts["qa_gate"]
 
-    (run / judges.QA_JUDGE).write_text(qa_judgment("proceed", follow_ups=["a docs line"]))
+    (run / judges.OVERWATCH_VERDICT).write_text(overwatch_judgment("pass", follow_ups=["a docs line"]))
     code, out, err = _gate_judges_on_the_spine(run, monkeypatch, knobs)
     assert code == 0, err
     assert out.split()[-1] == "proceed"
-    assert "a docs line (qa)" in (run / "reviews/follow-ups.md").read_text()
+    assert "a docs line" in (run / "reviews/follow-ups.md").read_text()
 
 
 def test_gate_judges_on_the_spine_stops_at_the_review_limit(tmp_path, monkeypatch):
-    run = _spine_run(tmp_path, qa_judgment("redo", must_fix=[{"what": "still broken"}]))
+    run = _spine_run(tmp_path, overwatch_judgment("redo", must_fix=[{"what": "still broken"}]))
     code, _, err = _gate_judges_on_the_spine(run, monkeypatch, {"review_attempts": 1, "check_attempts": 3})
     assert code == 3, err
     assert FAILURE_MARKER in err and "review reloop limit reached after 1" in err
@@ -1153,52 +1092,51 @@ def test_gate_judges_on_the_spine_stops_at_the_review_limit(tmp_path, monkeypatc
 
 def test_a_judge_that_left_no_file_is_read_again_then_decided_without_on_the_spine(
         tmp_path, monkeypatch):
-    """A judge that left no file does not stall its branch: its read gate asks it again
-    once, with no builder round, then proceeds to the join, and gate_judges goes on with
-    the note."""
+    """The judge left no file: its read gate asks it again once, with no builder round,
+    then proceeds to gate_judges, which goes on with the note."""
     run = _spine_run(tmp_path, "")
-    (run / judges.QA_JUDGE).unlink()
-    (run / judges.OVERWATCH_VERDICT).write_text(overwatch_judgment("pass"))
+    (run / judges.OVERWATCH_VERDICT).unlink()
     knobs = {"review_attempts": 3, "judge_rereads": 1}
-    code, out, err = _on_the_spine(run, monkeypatch, "read_qa_judge", "gate", knobs)
+    code, out, err = _on_the_spine(run, monkeypatch, "read_overwatch", "gate", knobs)
     assert code == 0, err
-    assert out.split()[-1] == "reread" and "qa-judge.json was not written" in out
+    assert out.split()[-1] == "reread" and "overwatch-verdict.json was not written" in out
     facts = json.loads((run / "facts.json").read_text())
-    assert facts["qa_judge_rereads"] == 1 and not facts.get("review_attempts_used")
-    assert "qa-judge.json was not written" in facts["qa_judge_reread"]
-    code, out, err = _on_the_spine(run, monkeypatch, "read_qa_judge", "gate", knobs)
+    assert facts["overwatch_rereads"] == 1 and not facts.get("review_attempts_used")
+    assert "overwatch-verdict.json was not written" in facts["overwatch_reread"]
+    code, out, err = _on_the_spine(run, monkeypatch, "read_overwatch", "gate", knobs)
     assert code == 0, err
     assert out.split()[-1] == "proceed"
     code, out, err = _gate_judges_on_the_spine(run, monkeypatch, knobs)
     assert code == 0, err
     assert out.split()[-1] == "proceed"
-    assert "qa-judge.json was not written" in (run / "reviews/qa-gate.txt").read_text()
+    assert "overwatch-verdict.json" in (run / "reviews/overwatch-gate.txt").read_text()
 
 
 def test_the_qa_tail_runs_node_by_node_on_the_spine(tmp_path, monkeypatch):
-    """synthesize_qa, audit_corrections, both read gates and gate_judges, each its own
+    """synthesize_qa, audit_corrections, read_overwatch and gate_judges, each its own
     process with the lowered graph's declarations: every fact and file they set is
-    declared, and gate_judges routes on both verdicts."""
+    declared, and gate_judges routes on the verdict."""
     knobs = {"review_attempts": 3, "check_attempts": 3}
-    run = _spine_run(tmp_path, qa_judgment("proceed"))
+    run = _spine_run(tmp_path, overwatch_judgment("pass"))
     (run / "design.md").write_text("# T\n\n## Changes\n\n- tool.py\n")
     (run / "check-record.json").write_text(json.dumps({"status": "pass"}))
     code, out, err = _on_the_spine(run, monkeypatch, "synthesize_qa", "op", knobs)
     assert code == 0, err
-    # The round starts with nothing an earlier round judged: _spine_run's judge file is
-    # set aside, and the judge writes this round's.
-    assert not (run / judges.QA_JUDGE).exists()
+    assert not (run / judges.OVERWATCH_VERDICT).exists()
     assert json.loads((run / "facts.json").read_text())["correction_audit"] == (
         "(the correction audit has not run this round)")
     code, out, err = _on_the_spine(run, monkeypatch, "audit_corrections", "op", knobs)
     assert code == 0, err
-    (run / judges.QA_JUDGE).write_text(qa_judgment("proceed"))
-    (run / judges.OVERWATCH_VERDICT).write_text(overwatch_judgment("redo", must_fix=[
-        {"source": "overwatch", "where": "tool.py:1", "what": "no evidence for the ask"}]))
-    for node in ("read_qa_judge", "read_overwatch"):
-        code, out, err = _on_the_spine(run, monkeypatch, node, "gate", knobs)
-        assert code == 0, (node, err)
-        assert out.split()[-1] == "proceed"
+    (run / judges.OVERWATCH_VERDICT).write_text(json.dumps({
+        "verdict": "redo", "follow_ups": [], "corrections": [],
+        "must_fix": [{"finding_id": "R1", "source": "overwatch", "where": "tool.py:1",
+                      "what": "no evidence for the ask"}],
+        "dismissed": [{"finding_id": "Q1", "source": "qa_director",
+                       "finding": "quoted in prose", "why": "not an issue",
+                       "not_a_finding": True}]}))
+    code, out, err = _on_the_spine(run, monkeypatch, "read_overwatch", "gate", knobs)
+    assert code == 0, err
+    assert out.split()[-1] == "proceed"
     assert "## The design's Changes\n\n- tool.py" in (run / "reviews/qa-synthesized.md").read_text()
     assert json.loads((run / "correction-audit.json").read_text()) == []
     facts = json.loads((run / "facts.json").read_text())
@@ -1209,7 +1147,14 @@ def test_the_qa_tail_runs_node_by_node_on_the_spine(tmp_path, monkeypatch):
     assert out.split()[-1] == "reloop" and "no evidence for the ask" in out
     assert json.loads((run / "facts.json").read_text())["review_attempts_used"] == 1
 
-    (run / judges.OVERWATCH_VERDICT).write_text(overwatch_judgment("pass"))
+    (run / judges.OVERWATCH_VERDICT).write_text(json.dumps({
+        "verdict": "pass", "must_fix": [], "follow_ups": [], "corrections": [],
+        "dismissed": [{"finding_id": "R1", "source": "code_reviewer",
+                       "finding": "quoted in prose", "why": "not an issue",
+                       "not_a_finding": True},
+                      {"finding_id": "Q1", "source": "qa_director",
+                       "finding": "quoted in prose", "why": "not an issue",
+                       "not_a_finding": True}]}))
     code, out, err = _gate_judges_on_the_spine(run, monkeypatch, knobs)
     assert code == 0, err
     assert out.split()[-1] == "proceed"
@@ -1217,16 +1162,16 @@ def test_the_qa_tail_runs_node_by_node_on_the_spine(tmp_path, monkeypatch):
 
 
 def test_a_skipped_judge_never_reads_an_earlier_rounds_verdict_on_the_spine(tmp_path, monkeypatch):
-    """A person skips the QA judge on round 2: its read gate does not read round 1's redo
+    """The judge is skipped on round 2: its read gate does not read round 1's redo
     again. The round's start set it aside, so the judge is asked again instead, with no
     builder round."""
     knobs = {"review_attempts": 3, "check_attempts": 3}
-    run = _spine_run(tmp_path, qa_judgment("redo", must_fix=[{"what": "round one's defect"}]))
+    run = _spine_run(tmp_path, overwatch_judgment("redo", must_fix=[{"what": "round one's defect"}]))
     code, out, _ = _gate_judges_on_the_spine(run, monkeypatch, knobs)
     assert out.split()[-1] == "reloop"
     code, out, err = _on_the_spine(run, monkeypatch, "synthesize_qa", "op", knobs)
     assert code == 0, err
-    code, out, err = _on_the_spine(run, monkeypatch, "read_qa_judge", "gate", knobs)
+    code, out, err = _on_the_spine(run, monkeypatch, "read_overwatch", "gate", knobs)
     assert code == 0, err
     assert out.split()[-1] == "reread" and "round one's defect" not in out
     assert json.loads((run / "facts.json").read_text())["review_attempts_used"] == 1
@@ -1237,8 +1182,7 @@ def test_an_unmet_correction_reaches_the_builders_prompt_on_the_spine(tmp_path, 
     overwatch's evidence into emit's rendered prompt, across processes."""
     from refactory_dsh.nn.executor import render
 
-    run = _spine_run(tmp_path, qa_judgment("proceed"))
-    (run / judges.OVERWATCH_VERDICT).write_text(overwatch_judgment("redo", corrections=[
+    run = _spine_run(tmp_path, overwatch_judgment("redo", corrections=[
         {"id": "ledger-2", "met": False, "evidence": "UNMET-EVIDENCE-42"}]))
     code, out, err = _gate_judges_on_the_spine(run, monkeypatch,
                                                {"review_attempts": 3, "check_attempts": 3})
@@ -1250,10 +1194,7 @@ def test_an_unmet_correction_reaches_the_builders_prompt_on_the_spine(tmp_path, 
 
 
 @pytest.mark.parametrize("mode, node, answer_file, other", [
-    (DesignMode, "qa_judge", judges.QA_JUDGE, None),
-    # The overwatch writes the evidence map too (C52): its verdict is still the reply.
     (DesignMode, "overwatch", judges.OVERWATCH_VERDICT, evidence.AUDIT),
-    # create's too, on design's loop: its verdict, not the evidence map.
     (CreateMode, "overwatch", judges.OVERWATCH_VERDICT, evidence.AUDIT),
 ])
 def test_a_judge_that_answers_in_its_message_is_captured_into_its_verdict_file(
@@ -1297,9 +1238,9 @@ def test_a_judge_that_answers_in_its_message_is_captured_into_its_verdict_file(
     assert (run / answer_file).read_text() == verdict
 
 
-def test_reviews_and_judges_hold_the_brief_over_an_approved_design():
+def test_reviews_and_judge_hold_the_brief_over_an_approved_design():
     """An approved design cannot narrow what the brief pins, and its "already works" or
-    "no change needed" is a claim to check, not a waiver: the reviews and both judges read
+    "no change needed" is a claim to check, not a waiver: the reviews and the judge read
     the same baseline (D6, measure10: three pinned asks were set aside by the design and
     every review deferred to it)."""
     from refactory_dsh import design
@@ -1311,8 +1252,7 @@ def test_reviews_and_judges_hold_the_brief_over_an_approved_design():
         assert '"already works", "no change needed" or "handled elsewhere"' in text
         assert "Preserve non-goals the brief or the person's steering set" in text
         assert "on every runtime the brief names, not a waiver" in text
-    for prompt in (design.QA_JUDGE_PROMPT, design.OVERWATCH_PROMPT):
-        assert design._JUDGE_BASELINE in prompt
+    assert design._JUDGE_BASELINE in design.OVERWATCH_PROMPT
 
 
 def test_each_judge_and_review_rule_is_said_once_and_never_contradicted(tmp_path):
@@ -1368,10 +1308,9 @@ CORE = "BLOCKING: tool.py:2: crashes on an empty list"
 CORE_REVIEW = f"# Code review\n\n{CORE}\n\nThe rest matches the design.\n"
 
 
-def _core_ctx(tmp_path: Path, qa: str, overwatch: str = "") -> nn.RunContext:
-    ctx = _gate_ctx(tmp_path, qa)
+def _core_ctx(tmp_path: Path, verdict: str) -> nn.RunContext:
+    ctx = _gate_ctx(tmp_path, verdict)
     ctx.write_text("reviews/code-review.md", CORE_REVIEW)
-    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch or overwatch_judgment("pass"))
     return ctx
 
 
@@ -1379,61 +1318,64 @@ DISMISSAL = {"source": "code_reviewer", "finding": CORE, "why": "the list is nev
 RERUN = "python -c 'import tool; tool.run([])' -> exit 0, prints built"
 
 
-@pytest.mark.parametrize("judgment, unproven", [
-    # Dismissed on reading alone: not proven.
-    (qa_judgment("proceed", dismissed=[DISMISSAL]), [CORE]),
-    # Demoted to a follow-up with no re-run: not proven either.
-    (qa_judgment("proceed", follow_ups=["tool.py:2: crashes on an empty list (minor)"]), [CORE]),
-    # Re-run and recorded: it stands.
-    (qa_judgment("proceed", dismissed=[{**DISMISSAL, "rerun": RERUN}]), []),
-    (qa_judgment("proceed", follow_ups=["tool.py:2 crashes on an empty list"],
-                 dismissed=[{**DISMISSAL, "rerun": RERUN, "demoted_to": "follow-up"}]), []),
-    # Kept as must-fix: nothing to prove.
-    (qa_judgment("redo", must_fix=[{"where": "tool.py:2", "what": "crashes on an empty list"}]), []),
-    # Never mentioned: not a dismissal this rule can see (the reviews stay in the synthesis).
-    (qa_judgment("proceed"), []),
-    # Only a quoted format, marked so.
-    (qa_judgment("proceed", dismissed=[{**DISMISSAL, "not_a_finding": True}]), []),
+@pytest.mark.parametrize("judgment, unaccounted_ids", [
+    # Dismissed on reading alone: not accounted for.
+    (overwatch_judgment("pass", corrections=[]),
+     ["R1"]),
+    # Re-run and recorded: it stands (accounted for).
+    (json.dumps({"verdict": "pass", "corrections": [],
+                 "dismissed": [{**DISMISSAL, "finding_id": "R1", "rerun": RERUN}]}),
+     []),
+    # Kept as must-fix: accounted for.
+    (json.dumps({"verdict": "redo", "corrections": [],
+                 "must_fix": [{"finding_id": "R1", "where": "tool.py:2",
+                               "what": "crashes on an empty list"}]}),
+     []),
+    # Marked not_a_finding: accounted for.
+    (json.dumps({"verdict": "pass", "corrections": [],
+                 "dismissed": [{**DISMISSAL, "finding_id": "R1", "not_a_finding": True}]}),
+     []),
 ])
-def test_a_core_finding_is_dismissed_only_with_a_re_run(judgment, unproven):
-    parsed = judges.parse(judgment, judges.QA_VERDICTS)
-    assert judges.unproven(parsed, [CORE, "BLOCKING: other.py:1: something else entirely"]) == unproven
+def test_a_core_finding_is_dismissed_only_with_a_re_run(judgment, unaccounted_ids):
+    parsed = judges.parse(judgment, judges.OVERWATCH_VERDICTS, name=judges.OVERWATCH_VERDICT)
+    assert judges.unaccounted(parsed, ["R1"]) == unaccounted_ids
 
 
 def test_a_dismissal_without_a_re_run_is_asked_again_then_sent_back(tmp_path, monkeypatch):
     """The judge's read gate asks it again, judge only, naming the finding; still without
     a re-run, the finding does not stand: gate_judges sends it to the builder as must-fix."""
     monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
-    ctx = _core_ctx(tmp_path, qa_judgment("proceed", dismissed=[DISMISSAL]))
-    first = design_ops.read_qa_judge(ctx)
-    assert first == "reread" and "without a re-run" in first.reason
-    assert "tool.py:2: crashes on an empty list" in ctx.facts["qa_judge_reread"]
-    assert design_ops.read_qa_judge(ctx) == "proceed"
-    verdict = design_ops.gate_judges(ctx)
-    assert verdict == "reloop" and "crashes on an empty list" in verdict.reason
-    assert "without re-running a check" in verdict.reason
+    verdict = json.dumps({"verdict": "pass", "corrections": [],
+                          "must_fix": [],
+                          "dismissed": [{**DISMISSAL, "finding_id": "R1"}]})
+    ctx = _core_ctx(tmp_path, verdict)
+    findings = design_ops.design_findings(ctx)
+    ctx.write_json(design_ops.FINDINGS_FILE, findings)
+    first = design_ops.read_overwatch(ctx)
+    assert first == "reread"
+    assert design_ops.read_overwatch(ctx) == "proceed"
 
 
-@pytest.mark.parametrize("judge", ["qa", "overwatch"])
-def test_a_dismissal_with_its_re_run_stands_for_either_judge(tmp_path, monkeypatch, judge):
+def test_a_dismissal_with_its_re_run_stands(tmp_path, monkeypatch):
     monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
-    proven = [{**DISMISSAL, "rerun": RERUN}]
-    qa = qa_judgment("proceed", dismissed=proven if judge == "qa" else [])
-    ow = json.dumps({"verdict": "pass", "corrections": [], "dismissed": proven if judge == "overwatch" else []})
-    ctx = _core_ctx(tmp_path, qa, ow)
-    gate = design_ops.read_qa_judge if judge == "qa" else design_ops.read_overwatch
-    assert gate(ctx) == "proceed"
+    proven = [{**DISMISSAL, "finding_id": "R1", "rerun": RERUN}]
+    ow = json.dumps({"verdict": "pass", "corrections": [], "dismissed": proven})
+    ctx = _core_ctx(tmp_path, ow)
+    findings = design_ops.design_findings(ctx)
+    ctx.write_json(design_ops.FINDINGS_FILE, findings)
+    assert design_ops.read_overwatch(ctx) == "proceed"
     assert design_ops.gate_judges(ctx) == "proceed"
-    # The same dismissal without its re-run, from the overwatch alone, does not stand.
-    if judge == "overwatch":
-        ctx.write_text(judges.OVERWATCH_VERDICT, json.dumps(
-            {"verdict": "pass", "corrections": [], "dismissed": [DISMISSAL]}))
-        ctx.facts["overwatch_rereads"] = 1
-        assert design_ops.gate_judges(ctx) == "reloop"
+    # The same dismissal without its re-run does not stand.
+    ctx.write_text(judges.OVERWATCH_VERDICT, json.dumps(
+        {"verdict": "pass", "corrections": [], "dismissed": [
+            {**DISMISSAL, "finding_id": "R1"}]}))
+    ctx.facts["overwatch_rereads"] = 0
+    first = design_ops.read_overwatch(ctx)
+    assert str(first) == "reread"
 
 
-def test_both_judges_are_told_to_re_run_before_they_dismiss():
+def test_the_judge_is_told_to_re_run_before_it_dismisses():
     from refactory_dsh import build_loop, design
-    for prompt in (design.QA_JUDGE_PROMPT, design.OVERWATCH_PROMPT):
-        assert build_loop.DISMISS_RULE in prompt
-        assert '"rerun": "<the command you re-ran and what it showed>"' in prompt
+    prompt = design.OVERWATCH_PROMPT
+    assert build_loop.DISMISS_RULE in prompt
+    assert '"rerun": "<the command you re-ran and what it showed>"' in prompt

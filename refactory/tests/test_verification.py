@@ -101,15 +101,13 @@ def test_graph_shape_full_mode():
     edges = [(e.source, e.target, e.condition) for e in graph.edges]
     assert ("check", "verifier", "proceed") not in edges
     assert ("prepare_check", "fork_qa", "proceed") in edges
-    # No explicit edge from verifier or early_asks_check to join_qa: the
-    # fork→join drains all targets, and join_qa.sources includes both for
-    # uncompleteBetween.  An explicit edge would let advance() fire join_qa
-    # before all branches complete (the defect the brief's item 3 describes).
+    # No explicit edge from verifier to join_qa: the fork→join drains all
+    # targets, and join_qa.sources includes it for uncompleteBetween.  An
+    # explicit edge would let advance() fire join_qa before all branches
+    # complete (the defect the brief's item 3 describes).
     assert ("verifier", "join_qa", None) not in edges
-    assert ("early_asks_check", "join_qa", None) not in edges
     join = graph.nodes["join_qa"]
     assert "verifier" in join.sources
-    assert "early_asks_check" in join.sources
 
 
 def test_graph_shape_fast_mode():
@@ -197,7 +195,7 @@ def test_fix_pack_has_verifier():
 def test_reviewer_independence():
     """No reviewer reads reviews/verification.md or has it in its prompt."""
     graph = DesignMode().build()
-    for name in ("health_checker", "code_reviewer", "qa_director"):
+    for name in ("code_reviewer", "qa_director"):
         node = graph.nodes[name]
         assert "reviews/verification.md" not in node.reads, f"{name} reads verification.md"
         assert "reviews/verification.md" not in node.prompt_template, (
@@ -469,7 +467,7 @@ def test_crashed_branch_full_mode(tmp_path, monkeypatch, crash, survives):
     if survives:
         assert "proceed" in (tmp_path / "run" / "reviews" / "qa-gate.txt").read_text()
     else:
-        assert "health_checker" in (result.error or "")
+        assert "code_reviewer" in (result.error or "")
 
 
 @pytest.mark.parametrize("crash, survives", [(_VERIFIER_MARK, True),

@@ -368,10 +368,11 @@ PROBE_CONFLICT_RULE = (
     "its permissions or its environment differ from how the run itself runs the artifact), "
     "is dismissed too: its file in `probe`, `conflicts_with` empty, and in `why` the "
     "evidence that the run's own copies behave otherwise. "
-    + "A review's form is never a finding: a PROBED line that names no probe file, a probe "
-    "that checks nothing, or a step reported without its transcript is a follow-up, not "
-    "must_fix and not a reason to look again. Only a requirement that nothing really "
-    "verifies, where the ask is in fact not built, holds the change back."
+    + "A review's form is never a finding: a PROBED line that names no probe file, or a "
+    "step reported without its transcript, is a follow-up, not must_fix. But if the ask "
+    "it was for has no real verification — a probe that checks nothing, or a test that "
+    "supplies the behaviour itself — the ask is unbuilt (`kind` `ask`), not the probe's "
+    "form."
 )
 
 #: The ``dismissed`` list both judges write (`judges.Judgment.dismissed`).

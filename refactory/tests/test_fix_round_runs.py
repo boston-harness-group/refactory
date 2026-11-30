@@ -14,7 +14,7 @@ from refactory_dsh import design_ops, fix_tier, judges, lowering, nn, workers
 from refactory_dsh.design import DesignMode
 from refactory_dsh.run import main as runner_main
 from tests_support import (DESIGN_DOC_ANSWER, OVERWATCH_JUDGE_MARK, PITFALLS_ANSWER,
-                           QA_JUDGE_MARK, RESEARCH_ANSWER, VERIFICATION_ANSWER, FakeModel,
+                           RESEARCH_ANSWER, VERIFICATION_ANSWER, FakeModel,
                            git_repo, overwatch_judgment, qa_judgment, render)
 
 pytestmark = pytest.mark.usefixtures("fake_gh")
@@ -81,9 +81,8 @@ def test_an_exact_send_back_is_a_fix_round_with_narrow_reviews_and_judges(tmp_pa
     assert len(narrow) == 1 and "prints the wrong word" in narrow[0]
     assert len(_asked(model, IDLE_REVIEW)) == 2
     assert len(_asked(model, "A fix round: nothing for you to do.")) == 2
-    for mark in (QA_JUDGE_MARK, OVERWATCH_JUDGE_MARK):
-        last = _asked(model, mark)[-1]
-        assert "## A fix round" in last and "prints the wrong word" in last
+    last = _asked(model, OVERWATCH_JUDGE_MARK)[-1]
+    assert "## A fix round" in last and "prints the wrong word" in last
     assert result.facts["review_attempts_used"] == 1 and result.facts["finish_rounds"] == 1
     # The round passed: nothing is narrowed any more.
     assert not any(result.facts.get(name) for name in fix_tier.FACTS)
@@ -154,8 +153,7 @@ def test_the_judges_gate_sets_the_fix_round_and_the_builder_renders_it_on_the_sp
     for name, _ in design_ops.DESIGN_QA_REVIEWS:
         (run / name).parent.mkdir(parents=True, exist_ok=True)
         (run / name).write_text("ran it\n")
-    (run / judges.QA_JUDGE).write_text(qa_judgment("redo", must_fix=[DEFECT]))
-    (run / judges.OVERWATCH_VERDICT).write_text(overwatch_judgment("pass"))
+    (run / judges.OVERWATCH_VERDICT).write_text(overwatch_judgment("redo", must_fix=[DEFECT]))
     from refactory_dsh import authoring_evidence
 
     monkeypatch.setattr(authoring_evidence, "current_problems", lambda ctx, workers: [])

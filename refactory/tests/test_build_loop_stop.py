@@ -527,19 +527,18 @@ def test_the_refusal_bound_after_an_applied_commit_goes_to_the_report_on_the_spi
     assert hashlib.sha256((run / "check.txt").read_bytes()).hexdigest() == receipt
 
 
-#: The judging's gates as the spine runs them after both judges (C52): each read gate in
-#: its branch, then the one gate.
-_JUDGING = (("refactory_dsh.design_ops:read_qa_judge", "read_qa_judge", "gate"),
-            ("refactory_dsh.design_ops:read_overwatch", "read_overwatch", "gate"),
+#: The judging's gates as the spine runs them after the one judge (C62): its read gate,
+#: then the main gate.
+_JUDGING = (("refactory_dsh.design_ops:read_overwatch", "read_overwatch", "gate"),
             ("refactory_dsh.design_ops:gate_judges", "gate_judges", "gate"))
 
 
 def _judged(run: Path) -> None:
-    """Both judges' verdicts for the attempt: the QA judge proceeds, the overwatch passes."""
+    """The one judge's verdict for the attempt (C62): the overwatch passes."""
     from refactory_dsh import judges
 
-    (run / judges.QA_JUDGE).write_text(json.dumps({"verdict": "proceed"}))
-    (run / judges.OVERWATCH_VERDICT).write_text(json.dumps({"verdict": "pass", "corrections": []}))
+    (run / judges.OVERWATCH_VERDICT).write_text(json.dumps(
+        {"verdict": "pass", "must_fix": [], "follow_ups": [], "corrections": []}))
 
 
 def test_a_review_limit_at_gate_judges_goes_to_the_report_as_a_draft_on_the_spine(tmp_path, monkeypatch):
@@ -549,15 +548,15 @@ def test_a_review_limit_at_gate_judges_goes_to_the_report_as_a_draft_on_the_spin
     _walk_on_the_spine(run, monkeypatch, *_ATTEMPT)
     _judged(run)
     assert _walk_on_the_spine(run, monkeypatch, *_JUDGING, _REPORT) == [
-        ("read_qa_judge", 0, "proceed"), ("read_overwatch", 0, "proceed"),
+        ("read_overwatch", 0, "proceed"),
         ("gate_judges", 0, "proceed"), ("report", 0, "")]
     facts = json.loads((run / "facts.json").read_text())
     assert facts["draft_delivery"]["reason"] == "review reloop limit reached after 1 review cycle(s)"
     # No review signed off: the gate names each, on attempt 1, in one send-back's draft.
     unresolved = facts["draft_delivery"]["unresolved"]
-    assert sorted({item["source"] for item in unresolved}) == ["QA gate", "overwatch gate"]
+    assert sorted({item["source"] for item in unresolved}) == ["overwatch gate"]
     assert all(item["rounds"] == [1] for item in unresolved), unresolved
-    assert any("health_checker has no current delivery" in item["text"] for item in unresolved)
+    assert any("code_reviewer has no current delivery" in item["text"] for item in unresolved)
     assert facts["review_attempts_used"] == 1 and facts["attempts_used"] == 1
     assert json.loads((run / "design.json").read_text())["draft"] is True
 
@@ -747,14 +746,14 @@ def test_a_redo_of_the_overwatch_comes_back_to_the_same_draft(tmp_path, monkeypa
     _judged(run)
     _walk_on_the_spine(run, monkeypatch, *_JUDGING)
     assert json.loads((run / "facts.json").read_text())["draft_delivery"]
-    items.command_reset(run, {"nodes": ["overwatch", "read_overwatch", "join_judges", "gate_judges",
+    items.command_reset(run, {"nodes": ["overwatch", "read_overwatch", "gate_judges",
                                         "report", "pick_corrections", "deliver", "delivery_gate",
                                         "done"],
                               "start": "overwatch", "preserveAttemptFacts": True})
     assert "draft_delivery" not in json.loads((run / "facts.json").read_text())
-    assert _walk_on_the_spine(run, monkeypatch, *_JUDGING[1:], _REPORT) == [
+    assert _walk_on_the_spine(run, monkeypatch, *_JUDGING, _REPORT) == [
         ("read_overwatch", 0, "proceed"), ("gate_judges", 0, "proceed"), ("report", 0, "")]
     facts = json.loads((run / "facts.json").read_text())
     assert facts["draft_delivery"]["reason"].startswith("review reloop limit reached")
-    assert "QA gate" in {item["source"] for item in facts["draft_delivery"]["unresolved"]}
+    assert "overwatch gate" in {item["source"] for item in facts["draft_delivery"]["unresolved"]}
     assert json.loads((run / "design.json").read_text())["draft"] is True

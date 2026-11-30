@@ -7676,7 +7676,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": null,
       "source": "audit_corrections",
-      "target": "fork_judges"
+      "target": "overwatch"
     },
     {
       "condition": null,
@@ -7697,11 +7697,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "condition": null,
       "source": "emit",
       "target": "materialise"
-    },
-    {
-      "condition": null,
-      "source": "fork_judges",
-      "target": "join_judges"
     },
     {
       "condition": null,
@@ -7780,11 +7775,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "condition": null,
-      "source": "join_judges",
-      "target": "gate_judges"
-    },
-    {
-      "condition": null,
       "source": "join_qa",
       "target": "gate_check"
     },
@@ -7829,29 +7819,14 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "target": "report"
     },
     {
-      "condition": null,
-      "source": "qa_judge",
-      "target": "read_qa_judge"
-    },
-    {
       "condition": "proceed",
       "source": "read_overwatch",
-      "target": "join_judges"
+      "target": "gate_judges"
     },
     {
       "condition": "reread",
       "source": "read_overwatch",
       "target": "overwatch"
-    },
-    {
-      "condition": "proceed",
-      "source": "read_qa_judge",
-      "target": "join_judges"
-    },
-    {
-      "condition": "reread",
-      "source": "read_qa_judge",
-      "target": "qa_judge"
     },
     {
       "condition": null,
@@ -7957,10 +7932,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "user": false
     },
     {
-      "id": "read_qa_judge",
-      "user": false
-    },
-    {
       "id": "review",
       "user": false
     },
@@ -8034,7 +8005,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "knobs": [
         "code_reviewer__system_prompt"
       ],
-      "notes": "review the emitted files against the design",
+      "notes": "review the emitted files against the design, and run them: the person's files untouched, the README's command, every knob read (C62)",
       "role": "ceo"
     },
     {
@@ -8057,16 +8028,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "call": "",
-      "id": "early_asks_check",
-      "kind": "agent",
-      "knobs": [
-        "early_asks_check__system_prompt"
-      ],
-      "notes": "judge whether the attempt builds each ask and correction",
-      "role": "ceo"
-    },
-    {
-      "call": "",
       "id": "emit",
       "kind": "agent",
       "knobs": [
@@ -8078,18 +8039,10 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "call": "",
-      "id": "fork_judges",
-      "kind": "fork",
-      "knobs": [],
-      "notes": "start the QA judge and the overwatch at once, on the same reviews",
-      "role": "ceo"
-    },
-    {
-      "call": "",
       "id": "fork_qa",
       "kind": "fork",
       "knobs": [],
-      "notes": "start the three reviews, the verifier, the check and the early asks judge",
+      "notes": "start the code review, the QA director's live runs, the advisory verifier and the binding check (C62)",
       "role": "ceo"
     },
     {
@@ -8110,7 +8063,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
         "allow_regression",
         "fix_rounds"
       ],
-      "notes": "compose one send-back from check failures and review findings without spending an attempt; the combined send-back names every failing test and every review finding of the round; a failing check skips the QA judge and overwatch by graph topology (gate_check \u2192 pick_corrections bypasses synthesize_qa \u2192 qa_judge \u2192 overwatch); at its limit, deliver the attempt as a draft marked check failing; when the check and all reviews passed, proceed",
+      "notes": "compose one send-back from check failures and review findings without spending an attempt; the combined send-back names every failing test and every review finding of the round; a failing check skips the judge by graph topology (gate_check \u2192 pick_corrections bypasses synthesize_qa \u2192 overwatch); at its limit, deliver the attempt as a draft marked check failing; when the check and all reviews passed, proceed",
       "role": "validation"
     },
     {
@@ -8133,7 +8086,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
         "fix_rounds",
         "review_attempts"
       ],
-      "notes": "one decision from both judges: what either holds the change back for goes to the builder as one list, or, at the review limit, on as a draft; the change goes on only when neither holds it back; unverified requirements and follow-ups go to the pull request",
+      "notes": "decide from the judge's verdict: what it holds the change back for, and any finding it left unaccounted for, goes to the builder as one list, or, at the review limit, on as a draft; unverified requirements and follow-ups go to the pull request",
       "role": "ceo"
     },
     {
@@ -8155,16 +8108,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "ceo"
     },
     {
-      "call": "",
-      "id": "health_checker",
-      "kind": "agent",
-      "knobs": [
-        "health_checker__system_prompt"
-      ],
-      "notes": "run the artifact and record what happened, command by command",
-      "role": "ceo"
-    },
-    {
       "call": "refactory_dsh.package_delivery:install_package",
       "id": "install",
       "kind": "op",
@@ -8183,18 +8126,10 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "call": "",
-      "id": "join_judges",
-      "kind": "join",
-      "knobs": [],
-      "notes": "wait for both judges' verdicts",
-      "role": "ceo"
-    },
-    {
-      "call": "",
       "id": "join_qa",
       "kind": "join",
       "knobs": [],
-      "notes": "wait for the check, all three reviews, the verifier and the early asks judge",
+      "notes": "wait for the check, the two reviews and the verifier",
       "role": "ceo"
     },
     {
@@ -8214,7 +8149,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "knobs": [
         "overwatch__system_prompt"
       ],
-      "notes": "verify acceptance, with the correction audit as evidence, map every requirement to its evidence, and judge",
+      "notes": "judge the reviews' findings, every one accounted for, verify acceptance with the correction audit as evidence, map every requirement to its evidence, and decide",
       "role": "ceo"
     },
     {
@@ -8278,16 +8213,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "ceo"
     },
     {
-      "call": "",
-      "id": "qa_judge",
-      "kind": "agent",
-      "knobs": [
-        "qa_judge__system_prompt"
-      ],
-      "notes": "decide from the reviews whether the change goes on or back to the builder",
-      "role": "ceo"
-    },
-    {
       "call": "refactory_dsh.design_ops:read_overwatch",
       "gate_kind": "fn",
       "id": "read_overwatch",
@@ -8295,18 +8220,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "knobs": [
         "judge_rereads"
       ],
-      "notes": "ask the overwatch again, once, when its verdict could not be read; a dependency it says is unavailable stops the run",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.design_ops:read_qa_judge",
-      "gate_kind": "fn",
-      "id": "read_qa_judge",
-      "kind": "gate",
-      "knobs": [
-        "judge_rereads"
-      ],
-      "notes": "ask the QA judge again, once, when its verdict could not be read; a dependency it says is unavailable stops the run",
+      "notes": "ask the judge again, once, when its verdict could not be read or leaves a finding unaccounted for; a dependency it says is unavailable stops the run",
       "role": "ceo"
     },
     {
@@ -8567,18 +8481,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "value": 1,
       "values": []
     },
-    "early_asks_check__system_prompt": {
-      "default": "",
-      "description": "system prompt for early_asks_check",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
     "emit__system_prompt": {
       "default": "",
       "description": "system prompt for emit",
@@ -8601,18 +8503,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
         10
       ],
       "value": 1,
-      "values": []
-    },
-    "health_checker__system_prompt": {
-      "default": "",
-      "description": "system prompt for health_checker",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
       "values": []
     },
     "holdout": {
@@ -8690,18 +8580,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     "qa_director__system_prompt": {
       "default": "",
       "description": "system prompt for qa_director",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "qa_judge__system_prompt": {
-      "default": "",
-      "description": "system prompt for qa_judge",
       "frozen": false,
       "kind": "str",
       "range": [
@@ -8912,7 +8790,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names.",
-    "reviewed_schema": "60d66c1db62d9d1c71b6453e5aa4e760325020df0bd1f2f0aed7761c2e2121da"
+    "reviewed_schema": "6173067d194c20d0dbc386a0aea80a7da331d2fc01b52ab21352a04547cf5295"
   }
 }
 ```
@@ -9493,7 +9371,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": null,
       "source": "audit_corrections",
-      "target": "fork_judges"
+      "target": "overwatch"
     },
     {
       "condition": null,
@@ -9554,11 +9432,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "condition": null,
       "source": "fork_explore",
       "target": "join_explore"
-    },
-    {
-      "condition": null,
-      "source": "fork_judges",
-      "target": "join_judges"
     },
     {
       "condition": null,
@@ -9642,11 +9515,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "condition": null,
-      "source": "join_judges",
-      "target": "gate_judges"
-    },
-    {
-      "condition": null,
       "source": "join_qa",
       "target": "gate_check"
     },
@@ -9706,29 +9574,14 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "target": "research_director"
     },
     {
-      "condition": null,
-      "source": "qa_judge",
-      "target": "read_qa_judge"
-    },
-    {
       "condition": "proceed",
       "source": "read_overwatch",
-      "target": "join_judges"
+      "target": "gate_judges"
     },
     {
       "condition": "reread",
       "source": "read_overwatch",
       "target": "overwatch"
-    },
-    {
-      "condition": "proceed",
-      "source": "read_qa_judge",
-      "target": "join_judges"
-    },
-    {
-      "condition": "reread",
-      "source": "read_qa_judge",
-      "target": "qa_judge"
     },
     {
       "condition": null,
@@ -9853,10 +9706,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "user": false
     },
     {
-      "id": "read_qa_judge",
-      "user": false
-    },
-    {
       "id": "route_refine_design",
       "user": false
     },
@@ -9970,7 +9819,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "knobs": [
         "code_reviewer__system_prompt"
       ],
-      "notes": "review the emitted files against the design",
+      "notes": "review the emitted files against the design, and run them: the person's files untouched, the README's command, every knob read (C62)",
       "role": "ceo"
     },
     {
@@ -10015,16 +9864,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "call": "",
-      "id": "early_asks_check",
-      "kind": "agent",
-      "knobs": [
-        "early_asks_check__system_prompt"
-      ],
-      "notes": "judge whether the attempt builds each ask and correction",
-      "role": "ceo"
-    },
-    {
-      "call": "",
       "id": "emit",
       "kind": "agent",
       "knobs": [
@@ -10054,18 +9893,10 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "call": "",
-      "id": "fork_judges",
-      "kind": "fork",
-      "knobs": [],
-      "notes": "start the QA judge and the overwatch at once, on the same reviews",
-      "role": "ceo"
-    },
-    {
-      "call": "",
       "id": "fork_qa",
       "kind": "fork",
       "knobs": [],
-      "notes": "start the three reviews, the verifier, the check and the early asks judge",
+      "notes": "start the code review, the QA director's live runs, the advisory verifier and the binding check (C62)",
       "role": "ceo"
     },
     {
@@ -10087,7 +9918,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
         "check_attempt_cap",
         "fix_rounds"
       ],
-      "notes": "compose one send-back from check failures and review findings without spending an attempt; the combined send-back names every failing test and every review finding of the round; a failing check skips the QA judge and overwatch by graph topology (gate_check \u2192 pick_corrections bypasses synthesize_qa \u2192 qa_judge \u2192 overwatch); at its limit, deliver the attempt as a draft marked check failing; when the check and all reviews passed, proceed",
+      "notes": "compose one send-back from check failures and review findings without spending an attempt; the combined send-back names every failing test and every review finding of the round; a failing check skips the judge by graph topology (gate_check \u2192 pick_corrections bypasses synthesize_qa \u2192 overwatch); at its limit, deliver the attempt as a draft marked check failing; when the check and all reviews passed, proceed",
       "role": "validation"
     },
     {
@@ -10110,7 +9941,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
         "fix_rounds",
         "review_attempts"
       ],
-      "notes": "one decision from both judges: what either holds the change back for goes to the builder as one list, or, at the review limit, on as a draft; the change goes on only when neither holds it back; unverified requirements and follow-ups go to the pull request",
+      "notes": "decide from the judge's verdict: what it holds the change back for, and any finding it left unaccounted for, goes to the builder as one list, or, at the review limit, on as a draft; unverified requirements and follow-ups go to the pull request",
       "role": "ceo"
     },
     {
@@ -10142,16 +9973,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "call": "",
-      "id": "health_checker",
-      "kind": "agent",
-      "knobs": [
-        "health_checker__system_prompt"
-      ],
-      "notes": "run the artifact and record what happened, command by command",
-      "role": "ceo"
-    },
-    {
-      "call": "",
       "id": "join_explore",
       "kind": "join",
       "knobs": [],
@@ -10160,18 +9981,10 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "call": "",
-      "id": "join_judges",
-      "kind": "join",
-      "knobs": [],
-      "notes": "wait for both judges' verdicts",
-      "role": "ceo"
-    },
-    {
-      "call": "",
       "id": "join_qa",
       "kind": "join",
       "knobs": [],
-      "notes": "wait for the check, all three reviews, the verifier and the early asks judge",
+      "notes": "wait for the check, the two reviews and the verifier",
       "role": "ceo"
     },
     {
@@ -10199,7 +10012,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "knobs": [
         "overwatch__system_prompt"
       ],
-      "notes": "verify acceptance, with the correction audit as evidence, map every requirement to its evidence, and judge",
+      "notes": "judge the reviews' findings, every one accounted for, verify acceptance with the correction audit as evidence, map every requirement to its evidence, and decide",
       "role": "ceo"
     },
     {
@@ -10281,16 +10094,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "role": "ceo"
     },
     {
-      "call": "",
-      "id": "qa_judge",
-      "kind": "agent",
-      "knobs": [
-        "qa_judge__system_prompt"
-      ],
-      "notes": "decide from the reviews whether the change goes on or back to the builder",
-      "role": "ceo"
-    },
-    {
       "call": "refactory_dsh.design_ops:read_overwatch",
       "gate_kind": "fn",
       "id": "read_overwatch",
@@ -10298,18 +10101,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "knobs": [
         "judge_rereads"
       ],
-      "notes": "ask the overwatch again, once, when its verdict could not be read; a dependency it says is unavailable stops the run",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.design_ops:read_qa_judge",
-      "gate_kind": "fn",
-      "id": "read_qa_judge",
-      "kind": "gate",
-      "knobs": [
-        "judge_rereads"
-      ],
-      "notes": "ask the QA judge again, once, when its verdict could not be read; a dependency it says is unavailable stops the run",
+      "notes": "ask the judge again, once, when its verdict could not be read or leaves a finding unaccounted for; a dependency it says is unavailable stops the run",
       "role": "ceo"
     },
     {
@@ -10632,18 +10424,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "value": 1,
       "values": []
     },
-    "early_asks_check__system_prompt": {
-      "default": "",
-      "description": "system prompt for early_asks_check",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
     "emit__system_prompt": {
       "default": "",
       "description": "system prompt for emit",
@@ -10708,18 +10488,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "default": "",
       "description": "a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
       "frozen": true,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "health_checker__system_prompt": {
-      "default": "",
-      "description": "system prompt for health_checker",
-      "frozen": false,
       "kind": "str",
       "range": [
         null,
@@ -10803,18 +10571,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     "qa_director__system_prompt": {
       "default": "",
       "description": "system prompt for qa_director",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "qa_judge__system_prompt": {
-      "default": "",
-      "description": "system prompt for qa_judge",
       "frozen": false,
       "kind": "str",
       "range": [
@@ -11072,7 +10828,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt \u2014 first or fix-up \u2014 runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch; a `target` that is a plain folder, in no git repository, is snapshotted into the run and only read, and its change comes back as result/changes.patch and the changed files under result/files/, with no pull request), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the \"code_graph\" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.",
-    "reviewed_schema": "c31b6622b02bcfe6d535a70e29b129df413608fb28b4987cfd47e3ec8ab99842"
+    "reviewed_schema": "3f7b994743b8cefa4d20f4847408742e243754168bbd096184b4908189358b36"
   }
 }
 ```
@@ -11596,7 +11352,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": null,
       "source": "audit_corrections",
-      "target": "fork_judges"
+      "target": "overwatch"
     },
     {
       "condition": null,
@@ -11617,11 +11373,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "condition": null,
       "source": "emit",
       "target": "materialise"
-    },
-    {
-      "condition": null,
-      "source": "fork_judges",
-      "target": "join_judges"
     },
     {
       "condition": null,
@@ -11700,11 +11451,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "condition": null,
-      "source": "join_judges",
-      "target": "gate_judges"
-    },
-    {
-      "condition": null,
       "source": "join_qa",
       "target": "gate_check"
     },
@@ -11749,29 +11495,14 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "target": "report"
     },
     {
-      "condition": null,
-      "source": "qa_judge",
-      "target": "read_qa_judge"
-    },
-    {
       "condition": "proceed",
       "source": "read_overwatch",
-      "target": "join_judges"
+      "target": "gate_judges"
     },
     {
       "condition": "reread",
       "source": "read_overwatch",
       "target": "overwatch"
-    },
-    {
-      "condition": "proceed",
-      "source": "read_qa_judge",
-      "target": "join_judges"
-    },
-    {
-      "condition": "reread",
-      "source": "read_qa_judge",
-      "target": "qa_judge"
     },
     {
       "condition": null,
@@ -11877,10 +11608,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "user": false
     },
     {
-      "id": "read_qa_judge",
-      "user": false
-    },
-    {
       "id": "review",
       "user": false
     },
@@ -11954,7 +11681,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "knobs": [
         "code_reviewer__system_prompt"
       ],
-      "notes": "review the emitted files against the design",
+      "notes": "review the emitted files against the design, and run them: the person's files untouched, the README's command, every knob read (C62)",
       "role": "ceo"
     },
     {
@@ -11977,16 +11704,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "call": "",
-      "id": "early_asks_check",
-      "kind": "agent",
-      "knobs": [
-        "early_asks_check__system_prompt"
-      ],
-      "notes": "judge whether the attempt builds each ask and correction",
-      "role": "ceo"
-    },
-    {
-      "call": "",
       "id": "emit",
       "kind": "agent",
       "knobs": [
@@ -11998,18 +11715,10 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "call": "",
-      "id": "fork_judges",
-      "kind": "fork",
-      "knobs": [],
-      "notes": "start the QA judge and the overwatch at once, on the same reviews",
-      "role": "ceo"
-    },
-    {
-      "call": "",
       "id": "fork_qa",
       "kind": "fork",
       "knobs": [],
-      "notes": "start the three reviews, the verifier, the check and the early asks judge",
+      "notes": "start the code review, the QA director's live runs, the advisory verifier and the binding check (C62)",
       "role": "ceo"
     },
     {
@@ -12030,7 +11739,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
         "allow_regression",
         "fix_rounds"
       ],
-      "notes": "compose one send-back from check failures and review findings without spending an attempt; the combined send-back names every failing test and every review finding of the round; a failing check skips the QA judge and overwatch by graph topology (gate_check \u2192 pick_corrections bypasses synthesize_qa \u2192 qa_judge \u2192 overwatch); at its limit, deliver the attempt as a draft marked check failing; when the check and all reviews passed, proceed",
+      "notes": "compose one send-back from check failures and review findings without spending an attempt; the combined send-back names every failing test and every review finding of the round; a failing check skips the judge by graph topology (gate_check \u2192 pick_corrections bypasses synthesize_qa \u2192 overwatch); at its limit, deliver the attempt as a draft marked check failing; when the check and all reviews passed, proceed",
       "role": "validation"
     },
     {
@@ -12053,7 +11762,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
         "fix_rounds",
         "review_attempts"
       ],
-      "notes": "one decision from both judges: what either holds the change back for goes to the builder as one list, or, at the review limit, on as a draft; the change goes on only when neither holds it back; unverified requirements and follow-ups go to the pull request",
+      "notes": "decide from the judge's verdict: what it holds the change back for, and any finding it left unaccounted for, goes to the builder as one list, or, at the review limit, on as a draft; unverified requirements and follow-ups go to the pull request",
       "role": "ceo"
     },
     {
@@ -12075,16 +11784,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "ceo"
     },
     {
-      "call": "",
-      "id": "health_checker",
-      "kind": "agent",
-      "knobs": [
-        "health_checker__system_prompt"
-      ],
-      "notes": "run the artifact and record what happened, command by command",
-      "role": "ceo"
-    },
-    {
       "call": "refactory_dsh.package_delivery:install_package",
       "id": "install",
       "kind": "op",
@@ -12103,18 +11802,10 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "call": "",
-      "id": "join_judges",
-      "kind": "join",
-      "knobs": [],
-      "notes": "wait for both judges' verdicts",
-      "role": "ceo"
-    },
-    {
-      "call": "",
       "id": "join_qa",
       "kind": "join",
       "knobs": [],
-      "notes": "wait for the check, all three reviews, the verifier and the early asks judge",
+      "notes": "wait for the check, the two reviews and the verifier",
       "role": "ceo"
     },
     {
@@ -12134,7 +11825,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "knobs": [
         "overwatch__system_prompt"
       ],
-      "notes": "verify acceptance, with the correction audit as evidence, map every requirement to its evidence, and judge",
+      "notes": "judge the reviews' findings, every one accounted for, verify acceptance with the correction audit as evidence, map every requirement to its evidence, and decide",
       "role": "ceo"
     },
     {
@@ -12198,16 +11889,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "ceo"
     },
     {
-      "call": "",
-      "id": "qa_judge",
-      "kind": "agent",
-      "knobs": [
-        "qa_judge__system_prompt"
-      ],
-      "notes": "decide from the reviews whether the change goes on or back to the builder",
-      "role": "ceo"
-    },
-    {
       "call": "refactory_dsh.design_ops:read_overwatch",
       "gate_kind": "fn",
       "id": "read_overwatch",
@@ -12215,18 +11896,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "knobs": [
         "judge_rereads"
       ],
-      "notes": "ask the overwatch again, once, when its verdict could not be read; a dependency it says is unavailable stops the run",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.design_ops:read_qa_judge",
-      "gate_kind": "fn",
-      "id": "read_qa_judge",
-      "kind": "gate",
-      "knobs": [
-        "judge_rereads"
-      ],
-      "notes": "ask the QA judge again, once, when its verdict could not be read; a dependency it says is unavailable stops the run",
+      "notes": "ask the judge again, once, when its verdict could not be read or leaves a finding unaccounted for; a dependency it says is unavailable stops the run",
       "role": "ceo"
     },
     {
@@ -12487,18 +12157,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "value": 1,
       "values": []
     },
-    "early_asks_check__system_prompt": {
-      "default": "",
-      "description": "system prompt for early_asks_check",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
     "emit__system_prompt": {
       "default": "",
       "description": "system prompt for emit",
@@ -12521,18 +12179,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
         10
       ],
       "value": 1,
-      "values": []
-    },
-    "health_checker__system_prompt": {
-      "default": "",
-      "description": "system prompt for health_checker",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
       "values": []
     },
     "holdout": {
@@ -12610,18 +12256,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
     "qa_director__system_prompt": {
       "default": "",
       "description": "system prompt for qa_director",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "qa_judge__system_prompt": {
-      "default": "",
-      "description": "system prompt for qa_judge",
       "frozen": false,
       "kind": "str",
       "range": [
@@ -12832,7 +12466,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory.",
-    "reviewed_schema": "75f99d11386d514c11ab0fd6914cf55e023ed3e50c36d5c10a20de00f59c346c"
+    "reviewed_schema": "f241280b389e03fc5c91d84e12cdf0fbf1bca4e0da601f4243fadcf4a92b8ca2"
   }
 }
 ```

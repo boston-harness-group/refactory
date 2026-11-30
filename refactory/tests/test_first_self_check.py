@@ -87,6 +87,7 @@ def _edges(edges) -> set[tuple]:
     return {(edge.source, edge.target, edge.condition) for edge in edges}
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped")
 def test_the_judge_is_an_agent_node_beside_the_first_self_check_only():
     """The new graph shape: no fork_self_check/join_self_check/gate_self_check nodes;
     early_asks_check is an optional target of fork_qa; prepare_check → fork_qa (proceed)
@@ -120,6 +121,7 @@ def test_the_judge_is_an_agent_node_beside_the_first_self_check_only():
 # ── the judge's verdict ───────────────────────────────────────────────────────
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped")
 @pytest.mark.parametrize("text, problem", [
     ("", "is empty"),
     ("all built", "holds 0 JSON objects"),
@@ -135,6 +137,7 @@ def test_a_verdict_that_judged_nothing_is_unreadable_never_everything_built(text
         design_ops.parse_early_asks(text, corrections_given=False)
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped")
 def test_a_verdict_lists_the_corrections_when_the_person_gave_some():
     only_asks = early_asks_judgment()
     assert design_ops.parse_early_asks(only_asks, corrections_given=False)[0]["built"] is True
@@ -524,6 +527,7 @@ class _BareCtx:
         (self.root / name).write_text(text)
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped")
 def test_the_early_asks_send_back_has_its_own_bound_and_is_not_a_check_failure(
         tmp_path, monkeypatch):
     """The check passes every round; only the early asks judge finds items not built. Those
@@ -823,6 +827,7 @@ def _gate(run: Path, monkeypatch) -> tuple[int, str, str]:
                    monkeypatch)
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped")
 def test_on_the_spine_the_judge_runs_through_the_worker_and_its_verdict_decides(tmp_path, monkeypatch):
     """The judge is dispatched as every agent node is: its worker renders the prompt from the
     run's facts, calls the model, and its answer becomes early-asks.json, which

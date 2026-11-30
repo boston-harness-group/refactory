@@ -272,12 +272,12 @@ def test_create_non_core_only_review_proceeds_with_follow_ups(tmp_path, _clean_c
 @pytest.mark.parametrize("mode_path, reviewers", [
     # Design mode's overwatch is a judge (refactory_dsh.judges): it tags nothing.
     ("refactory_dsh.design:DesignMode",
-     ("health_checker", "code_reviewer", "qa_director")),
+     ("code_reviewer", "qa_director")),
     # create and edit run design's build loop: the same reviewers and the same judges.
     ("refactory_dsh.create:CreateMode",
-     ("health_checker", "code_reviewer", "qa_director")),
+     ("code_reviewer", "qa_director")),
     ("refactory_dsh.edit:EditMode",
-     ("health_checker", "code_reviewer", "qa_director")),
+     ("code_reviewer", "qa_director")),
     ("refactory_dsh.fast:DesignFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:CreateFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:EditFastMode", ("focused_qa",)),
@@ -299,12 +299,12 @@ def test_every_post_build_reviewer_is_told_to_tag_its_findings(tmp_path, mode_pa
     # Design mode has no design reviewer, and its overwatch is a judge that writes JSON:
     # neither carries the marker rule.
     ("refactory_dsh.design:DesignMode",
-     ("health_checker", "code_reviewer", "qa_director")),
+     ("code_reviewer", "qa_director")),
     # create and edit run design's build loop: the same reviewers and the same judges.
     ("refactory_dsh.create:CreateMode",
-     ("health_checker", "code_reviewer", "qa_director")),
+     ("code_reviewer", "qa_director")),
     ("refactory_dsh.edit:EditMode",
-     ("health_checker", "code_reviewer", "qa_director")),
+     ("code_reviewer", "qa_director")),
     ("refactory_dsh.fast:DesignFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:CreateFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:EditFastMode", ("focused_qa",)),
@@ -420,11 +420,11 @@ def test_verifier_prompt_carries_marker_rule():
 
 @pytest.mark.parametrize("mode_path, reviewers", [
     ("refactory_dsh.design:DesignMode",
-     ("health_checker", "code_reviewer", "qa_director", "overwatch")),
+     ("code_reviewer", "qa_director", "overwatch")),
     ("refactory_dsh.create:CreateMode",
-     ("health_checker", "code_reviewer", "qa_director", "overwatch")),
+     ("code_reviewer", "qa_director", "overwatch")),
     ("refactory_dsh.edit:EditMode",
-     ("health_checker", "code_reviewer", "qa_director", "overwatch")),
+     ("code_reviewer", "qa_director", "overwatch")),
     ("refactory_dsh.fast:DesignFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:CreateFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:EditFastMode", ("focused_qa",)),

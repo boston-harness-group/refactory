@@ -42,9 +42,8 @@ def stub_rerun_probes(ctx: Any) -> dict[str, Any]:
 def stub_synthesize_qa(ctx: Any) -> dict[str, Any]:
     _log_visit(ctx, "synthesize_qa")
     ctx.write_text("reviews/qa-synthesized.md", "synthesized\n")
-    return {"qa": "synthesized", "qa_missing": "", "qa_judge_rereads": 0,
-            "qa_judge_reread": "", "overwatch_rereads": 0, "overwatch_reread": "",
-            "correction_audit": ""}
+    return {"qa": "synthesized", "qa_missing": "", "overwatch_rereads": 0,
+            "overwatch_reread": "", "correction_audit": ""}
 
 
 def stub_audit_corrections(ctx: Any) -> dict[str, Any]:
