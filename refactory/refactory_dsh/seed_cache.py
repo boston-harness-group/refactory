@@ -90,7 +90,7 @@ SEARCH_ONLY_FIELDS = {
          "early_stop_at_full_val", "selection", "pool_size", "paired_alpha",
          "run_ledger", "lessons", "step_review", "structure_guidance",
          "analysts", "analyst_group_size", "analyst_merge_batch_size", "analyst_max_batches",
-         "integrity_judge"),
+         "integrity_judge", "proposal_drafts"),
         "decides what is proposed, re-scored or kept, not what the seed scores"),
     "val_gate": ("decides what is kept; the train rollout seed it implies is checked "
                  "per part instead (the cached part's seed against the rollout's)"),
