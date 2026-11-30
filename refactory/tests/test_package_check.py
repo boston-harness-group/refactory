@@ -728,6 +728,29 @@ def test_the_builders_command_checks_its_working_tree(tmp_path, project, monkeyp
     assert (clone / ".refactory" / "package-check" / "view").is_dir()
 
 
+def test_a_package_workspace_s_python_imports_refactory_dsh(tmp_path, project):
+    """C50 (d2_m6): the verifier's `python` could not import refactory_dsh, so it stubbed
+    it. A package workspace's `python` and `python3` are refactory's own interpreter."""
+    clone = tmp_path / "node" / "repo"
+    _commit(clone, plate_files(NAME, REFUSES))
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / "brief.json").write_text(json.dumps({"task_refs": [], "data_node": False}))
+    prepared = {"path": str(clone), "base": "", "env": {"PATH": "/usr/bin:/bin"}}
+    package_check.install(workdir, tmp_path / "node", prepared,
+                          {"name": NAME, "acceptance": "package"})
+    env = {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", "VIRTUAL_ENV")}
+    env["PATH"] = prepared["env"]["PATH"]
+    import sys
+
+    for name in ("python", "python3"):
+        done = subprocess.run(
+            [name, "-c", "import sys, refactory_dsh.nn as nn; print(nn.Mode.__name__, sys.executable)"],
+            cwd=clone, env=env, capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.split() == ["Mode", sys.executable], done.stdout
+
+
 @pytest.mark.parametrize("revision_of, blocks", [("", True), (f"{NAME}/plate", False)],
                          ids=["create", "edit"])
 def test_the_builders_command_follows_create_or_edit_on_the_readme(tmp_path, project,

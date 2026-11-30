@@ -316,6 +316,15 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     // The probe rerun sits between the gate and the QA synthesis.
     expect(ids(s)).toEqual(['rerun_probes'])
     s.complete('rerun_probes')
+    // A probe broken by its own error goes back to the verifier once (C50), then the
+    // probes run again; past that the gate proceeds to the synthesis.
+    expect(ids(s)).toEqual(['gate_probes'])
+    s.verdict('gate_probes', 'repair')
+    expect(ids(s)).toEqual(['repair_probes'])
+    s.complete('repair_probes')
+    expect(ids(s)).toEqual(['rerun_probes'])
+    s.complete('rerun_probes')
+    s.verdict('gate_probes', 'proceed')
     expect(ids(s)).toContain('synthesize_qa')
     s.complete('synthesize_qa')
     // The QA judge reads the merged reviews and writes the verdict gate_qa routes on.
@@ -332,6 +341,7 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     s.complete('join_qa')
     s.verdict('gate_check', 'proceed')
     s.complete('rerun_probes')
+    s.verdict('gate_probes', 'proceed')
     s.complete('synthesize_qa')
     s.complete('qa_judge')
     s.verdict('gate_qa', 'proceed')
@@ -354,6 +364,7 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     s.complete('join_qa')
     s.verdict('gate_check', 'proceed')
     s.complete('rerun_probes')
+    s.verdict('gate_probes', 'proceed')
     s.complete('synthesize_qa')
     s.complete('qa_judge')
     s.verdict('gate_qa', 'reread', 'qa-judge.json holds no JSON object')
@@ -377,6 +388,7 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     s.complete('join_qa')
     s.verdict('gate_check', 'proceed')
     s.complete('rerun_probes')
+    s.verdict('gate_probes', 'proceed')
     s.complete('synthesize_qa')
     s.complete('qa_judge')
     s.verdict('gate_qa', 'reloop', 'the QA judge sent it back')
@@ -477,6 +489,7 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     s.complete('join_qa')
     s.verdict('gate_check', 'proceed')
     s.complete('rerun_probes')
+    s.verdict('gate_probes', 'proceed')
     s.complete('synthesize_qa')
     s.complete('qa_judge')
     s.verdict('gate_qa', 'proceed')

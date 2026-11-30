@@ -48,7 +48,8 @@ def test_the_check_is_a_branch_of_the_review_fork():
     assert ("gate_check", "pick_corrections", "reloop") in edges
     # On to the synthesis, through the rerun of the verifier's probe files.
     assert ("gate_check", "rerun_probes", "proceed") in edges
-    assert ("rerun_probes", "synthesize_qa", None) in edges
+    assert ("rerun_probes", "gate_probes", None) in edges
+    assert ("gate_probes", "synthesize_qa", "proceed") in edges
     assert graph.nodes["check"].kind == "op"
     assert graph.nodes["check"].call.endswith("design_ops:check_beside_reviews")
 

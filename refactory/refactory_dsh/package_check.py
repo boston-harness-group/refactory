@@ -770,7 +770,8 @@ def review_window_damage(ctx: Any, attempt: str) -> str:
 
 
 def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str, Any]) -> None:
-    """Put `COMMAND` on the PATH of the clone that ``prepared`` describes (`clones.prepare`).
+    """Put `COMMAND`, and ``python``/``python3`` that run refactory's interpreter, on the
+    PATH of the clone that ``prepared`` describes (`clones.prepare`).
 
     Its inputs are written afresh on every dispatch: the package's name, the person's
     project, the clone, and what the package is held to, read from the run's brief.
@@ -805,6 +806,17 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
         f"PYTHONDONTWRITEBYTECODE=1 exec {shlex.quote(sys.executable)} -I -m "
         f"refactory_dsh.package_check {shlex.quote(str(root / CONTEXT))} \"$@\"\n")
     script.chmod(0o755)
+    # The package runs on refactory's interpreter, so the agent's `python` is that one: its
+    # probes and checks import `refactory_dsh` for real. d2_m6's verifier, whose `python`
+    # did not, stubbed it with an empty module and every probe crashed on the stand-in.
+    for name in ("python", "python3"):
+        shim = directory / name
+        shim.write_text(
+            "#!/bin/sh\n"
+            "# Written by refactory (package_check.py): the package's interpreter, which\n"
+            "# imports refactory_dsh.\n"
+            f"exec {shlex.quote(sys.executable)} \"$@\"\n")
+        shim.chmod(0o755)
     env = prepared.setdefault("env", {})
     ambient = env.get("PATH") or ""
     if str(directory) not in ambient.split(":"):

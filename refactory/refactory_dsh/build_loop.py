@@ -583,8 +583,8 @@ def wire_judged_qa(
     *runtime_rules* off leaves refactory's own runtime rule out of both judges' prompts
     (`judge_rule`): a package a create run builds has no walker or spine.
 
-    Nodes added: ``rerun_probes``, ``synthesize_qa``, ``qa_judge``,
-    ``gate_qa``, ``audit_corrections``, ``overwatch``, ``gate_overwatch``.
+    Nodes added: ``rerun_probes``, ``gate_probes``, ``repair_probes``, ``synthesize_qa``,
+    ``qa_judge``, ``gate_qa``, ``audit_corrections``, ``overwatch``, ``gate_overwatch``.
 
     Boundary edges connect ``gate_qa`` and ``gate_overwatch`` to the caller's
     *back_to* (reloop), *report* (proceed from overwatch) and
@@ -624,9 +624,38 @@ def wire_judged_qa(
         notes="rerun each probe file the verifier wrote on the attempt in a scratch clone "
               "(120 s each, 600 s total, shared with the base rerun); the same probes "
               "run on the base in parallel for discrimination (wall-clock seconds in "
-              "probe-results.json); a failing probe is a blocking defect, a PROBED "
+              "probe-results.json); a probe failing for the product is a blocking "
+              "defect, one failing of its own error goes back to the verifier, a PROBED "
               "claim without a probe file of its own is unverified, a requirement "
               "no probe tells apart from the base is advisory",
+    ))
+    # A probe that failed of its own error goes back to the verifier once (C50).
+    from refactory_dsh.probe_rerun import PROBE_REPAIR_PROMPT, REPAIR_NODE
+    from refactory_dsh.verification import DESIGN_VERIFIER_TIMEOUT_S
+    graph.add(Node(
+        "gate_probes", "gate", evaluator="refactory_dsh.probe_rerun:gate_probes",
+        reads=("reviews/probe-results.json",),
+        writes=("reviews/probe-results.md", "reviews/probe-results.json"),
+        produces=("probe_repair_ask", "probe_repairs_used", "probe_repairs_commit"),
+        max_iterations=12,
+        notes="a probe that failed of its own error (an import of a module it faked, a "
+              "setup or name error in its own code) goes back to the verifier to repair, "
+              "once an attempt; past that it is dropped with a note; never to the builder",
+    ))
+    graph.add(Node(
+        REPAIR_NODE, "agent",
+        retry=TIMEOUT_RETRY, outputs_only=True,
+        workspace={"kind": "clone", "of": "attempt", "collect": "files"},
+        prompt_template=PROBE_REPAIR_PROMPT,
+        timeout_s=DESIGN_VERIFIER_TIMEOUT_S,
+        reads=("reviews/probe-results.md",),
+        writes=("reviews/probe-repair.md",),
+        # Its reply (what it fixed in each probe): the rerun's table shows the repaired
+        # probes themselves.
+        produces=("probe_repair",),
+        role="code_reviewer",
+        resource_role="final_validation",
+        notes="the verifier repairs its broken probes, in a clone of the attempt",
     ))
     # ── the reviews report, and two judges decide (refactory_dsh.judges) ──
     graph.add(Node(
@@ -708,7 +737,10 @@ def wire_judged_qa(
               "again once; follow-ups go to the pull request",
     ))
     # ── internal edges ──
-    graph.connect("rerun_probes", "synthesize_qa")
+    graph.connect("rerun_probes", "gate_probes")
+    graph.connect("gate_probes", "synthesize_qa", condition="proceed")
+    graph.connect("gate_probes", REPAIR_NODE, condition="repair")
+    graph.connect(REPAIR_NODE, "rerun_probes")
     graph.connect("synthesize_qa", "qa_judge")
     graph.connect("qa_judge", "gate_qa")
     # A judge-only reread: the QA judge's verdict could not be read, so it is asked

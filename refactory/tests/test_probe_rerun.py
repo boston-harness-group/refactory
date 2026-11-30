@@ -402,7 +402,11 @@ def test_the_rerun_runs_before_the_synthesis_on_both_runtimes():
     assert node.kind == "op" and node.call == "refactory_dsh.probe_rerun:rerun_probes"
     edges = {(edge.source, edge.target, edge.condition) for edge in graph.edges}
     assert ("gate_check", "rerun_probes", "proceed") in edges
-    assert ("rerun_probes", "synthesize_qa", None) in edges
+    # Through the probe gate (C50): a broken probe goes back to the verifier, once.
+    assert ("rerun_probes", "gate_probes", None) in edges
+    assert ("gate_probes", "synthesize_qa", "proceed") in edges
+    assert ("gate_probes", "repair_probes", "repair") in edges
+    assert ("repair_probes", "rerun_probes", None) in edges
     assert ("gate_check", "synthesize_qa", "proceed") not in edges
 
 
@@ -1086,3 +1090,231 @@ def test_a_non_discriminating_requirement_proceeds_to_delivery_with_no_extra_age
     follow_ups = pull_request.split("## Follow-ups\n\n", 1)[1]
     assert ("- unverified: probes pass on the base too: R1 (R1-1.py pass with the change "
             "reverted, so they do not show the change works) (qa)") in follow_ups
+
+
+# ── C50: a probe's own error is not the product's defect ─────────────────────────────
+
+#: A package as create builds one: its mode subclasses `nn.Mode`, its op raises on a bad input.
+_PACKAGE_FILES = {
+    "mode.py": "from refactory_dsh import nn\n\n\nclass Counter(nn.Mode):\n    name = 'counter'\n",
+    "ops.py": ("import mode\n\n\ndef prepare(target):\n    if target < 1:\n"
+               "        raise ValueError('target must be at least 1')\n    return target\n"),
+}
+#: d2_m6 (reviews/probes/R1-3.py): stand-ins for refactory_dsh, then the package's ops.
+_STUB = ("import sys\nimport types\n\nnn_mod = types.ModuleType('refactory_dsh.nn')\n"
+         "sys.modules.setdefault('refactory_dsh', types.ModuleType('refactory_dsh'))\n"
+         "sys.modules['refactory_dsh'].nn = nn_mod\nsys.modules['refactory_dsh.nn'] = nn_mod\n\n")
+STUBBED_PYTEST_PROBE = ("# R1: prepare works with a sample target\n" + _STUB + "from ops import prepare\n\n\n"
+                        "def test_prepare():\n    assert prepare(3) == 3\n")
+STUBBED_SCRIPT_PROBE = ("# R1: prepare works with a sample target\n" + _STUB + "from ops import prepare\n"
+                        "assert prepare(3) == 3\n")
+
+
+def _package_checkout(tmp_path: Path) -> tuple[Path, str]:
+    repo = tmp_path / "package"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@t")
+    _git(repo, "config", "user.name", "t")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+    base = _git(repo, "rev-parse", "HEAD")
+    for name, text in _PACKAGE_FILES.items():
+        (repo / name).write_text(text)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "attempt")
+    return repo, base
+
+
+def _probe_package(tmp_path: Path, probes: dict[str, str]) -> dict:
+    """Each probe run on the package on refactory's own interpreter, as a package run's are."""
+    import sys
+
+    repo, base = _package_checkout(tmp_path)
+    out = tmp_path / "probes"
+    out.mkdir()
+    for name, text in probes.items():
+        (out / name).write_text(text)
+    env = {key: value for key, value in __import__("os").environ.items() if key != "PYTHONPATH"}
+    return probe_rerun.run_probes(out, repo, "", base=base, env=env, python=sys.executable)
+
+
+@pytest.mark.parametrize("probe", [STUBBED_PYTEST_PROBE, STUBBED_SCRIPT_PROBE],
+                         ids=["pytest", "script"])
+def test_a_probe_that_stubs_refactory_dsh_is_broken_not_a_defect(tmp_path, probe):
+    """d2_m6: seven probes replaced refactory_dsh with an empty module, crashed on the
+    stand-in at import (mode.py: AttributeError) and became the builder's must-fix items."""
+    results = _probe_package(tmp_path, {"R1-1.py": probe})
+    [entry] = results["probes"]
+    assert entry["status"] == "probe_error", entry
+    assert entry["probe_error"].startswith(
+        "probe broken: it replaces refactory_dsh with a stand-in of its own")
+    assert "AttributeError" in entry["probe_error"]
+    assert probe_rerun.defects(results) == []
+    table = probe_rerun.render(results)
+    assert "probe broken (not counted)" in table and "## Broken probes" in table
+    assert "Failing probes" not in table
+
+
+def test_the_same_probe_without_its_stub_imports_refactory_dsh_and_passes(tmp_path):
+    """The root cause: a package's probe runs on refactory's interpreter, so it needs no
+    stand-in."""
+    probe = STUBBED_PYTEST_PROBE.replace(_STUB, "")
+    [entry] = _probe_package(tmp_path, {"R1-1.py": probe})["probes"]
+    assert entry["status"] == "pass", entry["tail"]
+
+
+def test_a_package_probe_whose_assertion_fails_is_still_a_defect(tmp_path):
+    probe = ("# R1: prepare(3)\nfrom ops import prepare\n\n\n"
+             "def test_prepare():\n    assert prepare(3) == 4\n")
+    results = _probe_package(tmp_path, {"R1-1.py": probe})
+    assert results["probes"][0]["status"] == "fail"
+    assert len(probe_rerun.defects(results)) == 1
+
+
+@pytest.mark.parametrize("probe", [
+    "# R1: prepare(0) is rejected politely\nfrom ops import prepare\n\n\n"
+    "def test_prepare_zero():\n    assert prepare(0) == 0\n",
+    "# R1: prepare(0) is rejected politely\nfrom ops import prepare\nprepare(0)\n",
+], ids=["pytest", "script"])
+def test_a_crash_in_the_products_code_is_a_defect(tmp_path, probe):
+    """The ValueError is raised in the package's ops.py: the product's, so a defect."""
+    results = _probe_package(tmp_path, {"R1-1.py": probe})
+    [entry] = results["probes"]
+    assert entry["status"] == "fail", entry
+    assert len(probe_rerun.defects(results)) == 1
+
+
+@pytest.mark.parametrize("probe, kind", [
+    ("# R1: x\nfrom ops import prepare\n\n\ndef test_it():\n    assert prepare(undefined_target) == 3\n",
+     "NameError"),
+    ("# R1: x\nimport pytest\nfrom ops import prepare\n\n\n@pytest.fixture\ndef target():\n"
+     "    return {}['missing']\n\n\ndef test_it(target):\n    assert prepare(target) == 3\n",
+     "KeyError"),
+    ("# R1: x\nfrom ops import prepare\n\n\ndef test_it(:\n    assert prepare(3) == 3\n", "SyntaxError"),
+], ids=["name-error", "fixture-error", "syntax-error"])
+def test_a_probes_own_mistake_is_broken_not_a_defect(tmp_path, probe, kind):
+    results = _probe_package(tmp_path, {"R1-1.py": probe})
+    [entry] = results["probes"]
+    assert entry["status"] == "probe_error", entry
+    assert entry["probe_error"].startswith(f"probe broken: {kind} in the probe's own code")
+    assert probe_rerun.defects(results) == []
+
+
+def test_a_missing_attribute_of_the_product_stays_a_defect(tmp_path):
+    """The probe uses what the change was to add, and the product lacks it."""
+    probe = "# R1: x\nimport ops\n\n\ndef test_it():\n    assert ops.finish(3) == 3\n"
+    results = _probe_package(tmp_path, {"R1-1.py": probe})
+    assert results["probes"][0]["status"] == "fail"
+
+
+def _broken_round(tmp_path: Path, commit: str = "c1", **facts) -> nn.RunContext:
+    ctx = nn.RunContext(tmp_path / "run", facts={"commit": commit, **facts})
+    probe_rerun.write_results(Path(ctx.workdir), {"probes": [
+        {"file": "R1-1.py", "requirement": "R1", "header": "R1: x", "status": "probe_error",
+         "exit_code": 2, "tail": "", "probe_error": "probe broken: it replaces refactory_dsh"},
+        {"file": "R2-1.py", "requirement": "R2", "header": "R2: y", "status": "fail",
+         "exit_code": 1, "tail": "AssertionError"}], "unverified": []})
+    return ctx
+
+
+def test_a_broken_probe_goes_back_to_the_verifier_once_then_is_dropped(tmp_path):
+    ctx = _broken_round(tmp_path)
+    assert probe_rerun.gate_probes(ctx) == "repair"
+    ask = ctx.facts["probe_repair_ask"]
+    assert "`reviews/probes/R1-1.py`" in ask and "replaces refactory_dsh" in ask
+    assert "R2-1.py" not in ask  # a real failure is the builder's, not the verifier's
+    assert (ctx.facts["probe_repairs_used"], ctx.facts["probe_repairs_commit"]) == (1, "c1")
+    # Repaired and still broken: dropped with a note, and the run goes on.
+    assert probe_rerun.gate_probes(ctx) == "proceed"
+    results = probe_rerun.read_results(ctx)
+    assert results["probes"][0]["dropped"] is True
+    assert "probe broken: it replaces refactory_dsh (dropped)" in ctx.read_text(probe_rerun.RESULTS_MD)
+    assert [item["where"] for item in probe_rerun.defects(results)] == ["reviews/probes/R2-1.py"]
+    # The next attempt has its own repair.
+    ctx.set_fact("commit", "c2")
+    assert probe_rerun.gate_probes(ctx) == "repair"
+
+
+def test_no_broken_probe_proceeds_without_asking(tmp_path):
+    ctx = nn.RunContext(tmp_path / "run", facts={"commit": "c1"})
+    probe_rerun.write_results(Path(ctx.workdir), {"probes": [], "unverified": []})
+    assert probe_rerun.gate_probes(ctx) == "proceed" and ctx.facts["probe_repair_ask"] == ""
+
+
+@pytest.mark.parametrize("runtime", ["walker", "spine"])
+def test_the_probe_gate_routes_the_same_on_both_runtimes(tmp_path, runtime):
+    import os
+    import sys
+
+    ctx = _broken_round(tmp_path)
+    if runtime == "walker":
+        verdict = probe_rerun.gate_probes(ctx)
+    else:
+        from refactory_dsh import lowering
+        from refactory_dsh.run import NODE_ENV, WORKDIR_ENV
+
+        state = DesignMode().state_dict()
+        lowering.write_declarations(state, Path(ctx.workdir))
+        command = lowering.to_workflow(state).nodes["gate_probes"].evaluator_command
+        ctx.write_text("facts.json", json.dumps({"commit": "c1"}))
+        env = {**os.environ, WORKDIR_ENV: str(ctx.workdir),
+               NODE_ENV: json.dumps({"id": "gate_probes", "type": "GateNode"})}
+        proc = subprocess.run([sys.executable, *command.split()[1:]], cwd=ctx.workdir, env=env,
+                              capture_output=True, text=True, timeout=120)
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        verdict = [line for line in proc.stdout.splitlines() if line.strip()][-1]
+    assert verdict == "repair"
+
+
+def test_the_rerun_takes_the_repaired_probes_only_for_this_attempt(tmp_path, monkeypatch):
+    """After a repair on this commit, the repair's files replace the verifier's; a repair
+    left from another attempt is ignored."""
+    ctx = _setup(tmp_path, monkeypatch, "", {"R1-1.py": "# R1: old\nassert False\n"})
+    repaired = Path(ctx.workdir) / ROOT / probe_rerun.REPAIR_NODE / "repo" / probe_rerun.PROBES
+    repaired.mkdir(parents=True)
+    (repaired / "R1-1.py").write_text("# R1: repaired\nfrom calc import double\nassert double(3) == 6\n")
+    head = json.loads((Path(ctx.workdir) / worktree.RECORD).read_text())["head"]
+    ctx.facts.update({"commit": head, "probe_repairs_used": 1, "probe_repairs_commit": head})
+    probe_rerun.rerun_probes(ctx)
+    assert "repaired" in (Path(ctx.workdir) / probe_rerun.PROBES / "R1-1.py").read_text()
+    assert probe_rerun.read_results(ctx)["probes"][0]["status"] == "pass"
+    ctx.facts["probe_repairs_commit"] = "another"
+    probe_rerun.rerun_probes(ctx)
+    assert "old" in (Path(ctx.workdir) / probe_rerun.PROBES / "R1-1.py").read_text()
+
+
+def test_a_package_runs_its_probes_on_refactorys_interpreter(tmp_path, monkeypatch):
+    import sys
+
+    seen = []
+    real = probe_rerun.run_probes
+
+    def recorded(*args, **kwargs):
+        seen.append(kwargs.get("python"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(probe_rerun, "run_probes", recorded)
+    ctx = _setup(tmp_path, monkeypatch, "", {"R1-1.py": OWN_PROBE})
+    probe_rerun.rerun_probes(ctx)
+    ctx.facts["acceptance"] = "package"
+    probe_rerun.rerun_probes(ctx)
+    assert seen[0] is None and seen[-1] == sys.executable
+
+
+def test_the_verifier_is_told_not_to_stub_refactory_modules_and_the_repair_too():
+    from refactory_dsh.verification import DESIGN_VERIFIER_PROMPT
+
+    assert "Never stub refactory modules in a probe" in DESIGN_VERIFIER_PROMPT
+    assert "never stub or replace `refactory_dsh`" in probe_rerun.PROBE_REPAIR_PROMPT
+    graph = DesignMode().graph()
+    assert graph.nodes["repair_probes"].prompt_template == probe_rerun.PROBE_REPAIR_PROMPT
+
+
+def test_a_real_failure_beside_a_probes_own_mistake_is_still_a_defect(tmp_path):
+    """One test's assertion fails on the product; another has a mistake of its own. The
+    assertion decides: a defect."""
+    probe = ("# R1: prepare\nfrom ops import prepare\n\n\ndef test_real():\n    assert prepare(3) == 4\n\n\n"
+             "def test_mistake():\n    assert prepare(undefined_target) == 3\n")
+    results = _probe_package(tmp_path, {"R1-1.py": probe})
+    assert results["probes"][0]["status"] == "fail"
+    assert len(probe_rerun.defects(results)) == 1

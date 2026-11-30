@@ -107,6 +107,8 @@ class TestCase:
     error_type: str = ""
     message: str = ""
     judged: bool = True
+    #: The report's traceback for a test that did not pass (its frames say where it broke).
+    details: str = ""
 
 
 @dataclass
@@ -268,6 +270,19 @@ def run_script(cmd: str | Sequence[str], cwd: str | os.PathLike[str],
                          stopped=ran.stopped)
 
 
+def script_crash(returncode: int | None, output: str) -> tuple[str, str]:
+    """How a script that exited ``returncode``, printing ``output`` on stderr, crashed, as
+    ``(type, message)``, or ``("", "")`` when it ended on its own terms (`run_script`'s
+    rules), for a caller that ran it itself (`probe_rerun`)."""
+    return _crash_of(_Ran(returncode, "", output, "", 0.0))
+
+
+def read_report(report: Path) -> list[TestCase] | None:
+    """Every test in a pytest JUnit XML report, classified as `run_tests` classifies them;
+    None when it cannot be read, [] when there is none."""
+    return _read_report(Path(report))
+
+
 def _crash_of(ran: _Ran) -> tuple[str, str]:
     """How a script's run crashed, as ``(type, message)``, or ``("", "")`` when it ended
     on its own terms (an exit of 0, or a non-zero exit it chose)."""
@@ -329,18 +344,20 @@ def _nodeid(case: ET.Element) -> str:
 def _classify(nodeid: str, children: list[ET.Element]) -> TestCase:
     for child in children:
         message = (child.get("message") or "").strip()
+        details = child.text or ""
         if child.tag == "error":
             # A fixture's setup or teardown, or collection: never the test's assertion.
             return TestCase(nodeid, CRASHED, _error_type(message, child.text) or "Error",
-                            _first_line(message))
+                            _first_line(message), details=details)
         if child.tag == "failure":
             if message.startswith("[XPASS(strict)]"):
                 return TestCase(nodeid, FAILED, "UnexpectedPass",
                                 "a strict xfail passed unexpectedly")
             kind = _error_type(message, child.text)
             if kind in RIGHT_REASON:
-                return TestCase(nodeid, FAILED, kind, _first_line(message))
-            return TestCase(nodeid, CRASHED, kind or "Unknown", _first_line(message))
+                return TestCase(nodeid, FAILED, kind, _first_line(message), details=details)
+            return TestCase(nodeid, CRASHED, kind or "Unknown", _first_line(message),
+                            details=details)
         if child.tag == "skipped":
             xfail = child.get("type") == "pytest.xfail"
             return TestCase(nodeid, XFAILED if xfail else SKIPPED, "", _first_line(message))

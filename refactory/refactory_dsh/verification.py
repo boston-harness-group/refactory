@@ -186,9 +186,9 @@ is a comment stating the requirement, the failure point and the expected outcome
 delete any `reviews/probes/` an earlier attempt left. A probe file must not just call an
 existing repository test (pytest on an existing test id, or importing and calling a test
 function): it makes its own check. Each PROBED line in reviews/verification.md names its
-probe file (`reviews/probes/<file>`). After you finish, the runtime reruns every probe
+probe file (`reviews/probes/<file>`). Never stub refactory modules in a probe (no `sys.modules` stand-in for `refactory_dsh`): they import for real here. After you finish, the runtime reruns every probe
 file on this attempt in a fresh checkout (""" + str(PROBE_TIMEOUT_S) + """ s each,
-""" + str(PROBES_TOTAL_S) + """ s in all): a probe that fails is a blocking defect, and a
+""" + str(PROBES_TOTAL_S) + """ s in all): a probe that fails on the product is a blocking defect, and a
 PROBED line whose file is missing or only calls an existing test is UNVERIFIED.
 
 Each probe states the exact command you ran and its output. If a probe fails

@@ -16,7 +16,8 @@ from refactory_dsh.nn import Graph, Node
 LOOP_NODES = {
     "emit", "materialise", "prepare_check", "early_asks_check", "check", "gate_check",
     "verifier", "fork_qa", "health_checker", "code_reviewer", "qa_director",
-    "qa_director_rerun", "join_qa", "rerun_probes", "synthesize_qa", "qa_judge", "gate_qa",
+    "qa_director_rerun", "join_qa", "rerun_probes", "gate_probes", "repair_probes",
+    "synthesize_qa", "qa_judge", "gate_qa",
     "audit_corrections", "overwatch", "gate_overwatch", "report", "pick_corrections",
     "apply_corrections", "deliver", "delivery_gate", "done",
 }
