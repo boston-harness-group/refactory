@@ -1472,6 +1472,16 @@ def _parser() -> argparse.ArgumentParser:
     steer = add(
         sub.add_parser("steer", help="what this run is for, and what has been said since")
     )
+    steer.add_argument(
+        "words", nargs="?", default=None, metavar="TEXT",
+        help="what you want, in your own words (approve, correct, send back, pause, carry on, "
+             "ask, or take what exists as a draft); read, said back in one line, then done, or "
+             "held for your yes when it is unclear or costs work",
+    )
+    steer.add_argument("--confirm", default=None, metavar="ID",
+                       help="do the reply that is waiting for your yes")
+    steer.add_argument("--decline", default=None, metavar="ID",
+                       help="drop the reply that is waiting for your yes")
     steer.add_argument("--seed", default=None, help="the request this run is for")
     steer.add_argument("--note", default=None, help="something said while it runs")
     steer.add_argument(
@@ -1764,6 +1774,64 @@ def _forward_error(payload: dict[str, Any]) -> str:
     return f"the {payload.get('verb')} entry point failed (exit {payload.get('exit_code')})"
 
 
+def _steer_words(args: argparse.Namespace, project: Path) -> dict[str, Any]:
+    """``steer "<text>"``, ``--confirm ID`` or ``--decline ID``: a reply in the person's
+    words, read and acted on by `reply` (or held for their yes), on the run inferred when
+    ``--run`` names none (`infer_run`)."""
+    from refactory_dsh import readable, reply
+
+    given = [name for name, value in (
+        ("--note", args.note), ("--seed", args.seed), ("--verdict", args.verdict or None),
+        ("--pause", args.pause), ("--resume", args.resume), ("--stop", args.stop),
+        ("--abort", args.abort), ("--keep", args.keep), ("--reject", args.reject),
+        ("--adopt", args.adopt)) if value]
+    if given:
+        raise ConsoleError(f"say it in words or with flags, not both: drop {', '.join(given)}")
+    if sum(bool(value) for value in (args.words is not None, args.confirm, args.decline)) != 1:
+        raise ConsoleError("give one of: the reply in words, --confirm ID, --decline ID")
+    root = _root_for(args, project) if args.run else infer_run(project)
+    try:
+        if args.confirm:
+            reading = reply.confirm(root, args.confirm)
+        elif args.decline:
+            reading = reply.decline(root, args.decline)
+        else:
+            reading = reply.respond(root, args.words, source=args.source)
+    except reply.ReplyError as error:
+        raise ConsoleError(str(error)) from error
+    payload = _steer(root)
+    payload["reply"] = reading.to_dict()
+    payload["text"] = readable.format_reply(reading, root)
+    return payload
+
+
+def infer_run(project: Path, cwd: Path | None = None) -> Path:
+    """The run a ``steer`` with no ``--run`` is for: the run directory the command is
+    run in (or under), else the one run of the project still going or waiting for a
+    person. Refuses when there is none, or more than one, naming them."""
+    here = Path(cwd or Path.cwd()).resolve()
+    for directory in (here, *here.parents):
+        if (directory / ".refactory" / "run-config.json").is_file() or (
+                directory / ".refactory" / "spine-status.json").is_file():
+            return directory
+    candidates: list[Path] = []
+    for entry in runs(project=project, limit=200):
+        root = Path(entry["root"])
+        record = _read_json(root / ".refactory/spine-status.json")
+        state = str(record.get("status") or "")
+        pid = record.get("owner_pid")
+        live = isinstance(pid, int) and _alive(pid) and state not in ("done", "failed", "halted")
+        if live or state in ("waiting_user", "refused", "paused") or entry.get("pending_questions"):
+            if root.resolve() not in candidates:
+                candidates.append(root.resolve())
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        raise ConsoleError("no run of this project is going or waiting for you; name one with --run")
+    raise ConsoleError("more than one run is going or waiting; name one with --run: "
+                       + ", ".join(str(path) for path in candidates))
+
+
 def _root_for(args: argparse.Namespace, project: Path) -> Path:
     if not args.run:
         raise ConsoleError("this verb needs --run <run id or directory>")
@@ -2037,6 +2105,8 @@ def main(argv: list[str] | None = None) -> int:
             payload = leaderboard(_root_for(args, project), limit=args.limit)
         elif args.verb == "candidate":
             payload = candidate(_root_for(args, project), args.candidate)
+        elif args.verb == "steer" and (args.words is not None or args.confirm or args.decline):
+            payload = _steer_words(args, project)
         elif args.verb == "steer":
             # One flag, one act: the mutually exclusive group already makes "pause and
             # adopt" unwritable, so this only names the act the flags selected.

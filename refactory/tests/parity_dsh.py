@@ -24,8 +24,9 @@ completion, or an object:
 - ``files``: ``{path: text}`` written relative to the completion's working directory
   first, as an agent with tools writes beside its answer;
 - ``judge``: a judgment built from what the run holds — ``early_asks`` (every ask built,
-  and every correction the prompt gives) or ``intent_audit`` (every requirement of
-  `authoring-evidence.json` passed, written to `intent-audit.json`);
+  and every correction the prompt gives), ``intent_audit`` (every requirement of
+  `authoring-evidence.json` passed, written to `intent-audit.json`) or ``corrections_met``
+  (the overwatch's verdict, each correction met whatever the audit measured);
 - ``hold_s``: take that long to answer;
 - ``meet``: node ids whose completions of the same visit this one waits for before it
   answers (at most ``meet_timeout_s``, default 120), so nodes asked at once overlap
@@ -122,7 +123,7 @@ def _intent_audit(cwd: Path) -> None:
 
 
 
-def _correction_overwatch(cwd: Path) -> None:
+def _correction_overwatch(cwd: Path, *, met_by_scenario: bool = False) -> None:
     run = _run_dir(cwd)
     baseline = json.loads((run / "authoring-evidence.json").read_text())
     audit = json.loads((run / "correction-audit.json").read_text())
@@ -132,7 +133,9 @@ def _correction_overwatch(cwd: Path) -> None:
         if requirement.get("kind") not in ("correction", "constraint"):
             continue
         item = by_id.get(requirement["id"], {})
-        met = item.get("status") in ("pass", "advisory")
+        # ``corrections_met``: the scenario says each correction is built, whatever the
+        # audit measured on a build that was scripted before the correction was given.
+        met = met_by_scenario or item.get("status") in ("pass", "advisory")
         corrections.append({"id": requirement["id"], "met": met,
                             "evidence": f"correction-audit.json reports {item.get('status', 'missing')}"})
     verdict = "pass" if all(item["met"] for item in corrections) else "redo"
@@ -259,6 +262,8 @@ def main(argv: list[str]) -> int:
         _intent_audit(cwd)
     elif judge == "correction_overwatch":
         _correction_overwatch(cwd)
+    elif judge == "corrections_met":
+        _correction_overwatch(cwd, met_by_scenario=True)
     if answer.get("meet"):
         _meet(scenario, node, visit, answer["meet"], float(answer.get("meet_timeout_s", 120)))
     if answer.get("hold_s"):

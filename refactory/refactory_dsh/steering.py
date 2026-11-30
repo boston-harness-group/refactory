@@ -935,6 +935,38 @@ __all__ = [
 ]
 
 
+def _gate_reply(request: dict[str, Any], review: str) -> dict[str, Any]:
+    """The gate bridge's ``read`` and ``confirm``: a reply in words at the question.
+
+    Returns the reading's ``status`` and its one-line ``echo``; with an applied approval or
+    send-back, the ``verdict`` the spine routes on and the send-back's ``feedback``. A
+    reply that cannot be read or done is ``refused`` with the echo saying why, never an
+    error: the question is put again.
+    """
+    from refactory_dsh import reply
+
+    live = {"gate": str(request["gate"]), "labels": list(request["labels"]), "review": review,
+            "ask": str(request.get("ask") or "")}
+    try:
+        if request["action"] == "read":
+            reading = reply.respond(Path.cwd(), str(request.get("text") or ""),
+                                    source=str(request.get("source") or "user-relayed"), live=live)
+        elif request.get("yes") is True:
+            reading = reply.confirm(Path.cwd(), str(request.get("id") or ""), live=live)
+        else:
+            reading = reply.decline(Path.cwd(), str(request.get("id") or ""))
+    except reply.ReplyError as exc:
+        return {"status": reply.REFUSED, "echo": str(exc)}
+    result: dict[str, Any] = {"id": reading.id, "status": reading.status, "echo": reading.echo,
+                              "action": reading.action}
+    verdict = reading.applied.get("verdict") if reading.status == reply.APPLIED else None
+    if verdict:
+        result["verdict"] = verdict
+        if verdict == reply.SEND_BACK:
+            result["feedback"] = "\n\n".join(reading.corrections)
+    return result
+
+
 def main() -> int:
     """Private JSON bridge used by both terminal and GUI workflow user gates."""
     try:
@@ -944,8 +976,19 @@ def main() -> int:
         review = ledger.review(gate, request["reads"])
         labels = request["labels"]
         if request["action"] == "begin":
+            from refactory_dsh.reply import noted_at_gate
+
             review = ledger.visit(gate, request["reads"])
-            result = {"review": review, "verdict": ledger.take_verdict(gate, review, labels)}
+            result = {"review": review, "verdict": ledger.take_verdict(gate, review, labels),
+                      # What the person corrected while this question asked: it is put
+                      # again with them shown (`reply.noted_at_gate`).
+                      "noted": noted_at_gate(Path.cwd(), gate)}
+        elif request["action"] in ("read", "confirm"):
+            # The person's own words at the question (`reply`): read, then applied at once
+            # with the review it was asked for, or kept waiting for their yes.
+            if review != request["review"]:
+                raise SteeringError(f"gate {gate!r} review inputs changed while awaiting the answer; ask again")
+            result = _gate_reply(request, review)
         elif request["action"] == "poll":
             if review != request["review"]:
                 raise SteeringError(f"gate {gate!r} inputs changed while awaiting the answer")

@@ -153,6 +153,25 @@ def _resume_command(root: Any) -> str:
     return resume_cmd
 
 
+def format_reply(reading: Any, run: Any) -> str:
+    """What ``steer "<text>"`` says: the one-line echo, then how to confirm a reply that
+    waits for a yes, or how to continue a run another command continues."""
+    from refactory_dsh import reply
+
+    lines = [reading.echo]
+    if reading.status == reply.PENDING:
+        lines.append(f'Nothing done yet. Reply "yes" to do it, or run: '
+                     f'refactory steer --run {run} --confirm {reading.id}')
+    applied = reading.applied if isinstance(reading.applied, dict) else {}
+    if applied.get("resume_command"):
+        lines.append("Continue the run:")
+        lines.append(f"  {applied['resume_command']}")
+    if applied.get("resume_error"):
+        lines.append(f"The run did not continue by itself: {applied['resume_error']}")
+        lines.append(f"  {_resume_command(str(run))}")
+    return "\n".join(line for line in lines if line)
+
+
 def format_steer(payload: dict[str, Any]) -> str:
     """Readable steer output showing only what this call recorded."""
     lines: list[str] = []

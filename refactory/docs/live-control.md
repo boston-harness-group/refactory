@@ -57,6 +57,43 @@ uv run refactory steer --run /absolute/run --verdict gate_name=proceed --note "u
 
 The allowed verdict comes from that gate. The answer is scoped to the run and invocation, not to whichever chat is visible. Reading or answering a persisted question does not grant a second session permission to drive the graph. Each CEO session owns its workflow; concurrent runs need distinct work directories. A native question left pending after a disconnect stays pending until a valid answer reaches the owner. A restarted owner must pass the recovery checks below.
 
+### Answering in your own words
+
+Anywhere a run asks or listens, you can say what you want in plain words instead of a verdict
+and flags: at the question in the terminal (type it instead of an option number), or with
+
+```bash
+refactory steer "Looks good, but use Decimal for money"
+refactory steer --run <dir> "No, redo the design with a queue"
+```
+
+Without `--run`, `steer` uses the run directory it is run in, else the one run of the project
+that is going or waiting for you, and refuses (naming them) when there are several.
+
+A model reads the words once (`refactory_dsh.reply`, no tools, the run's own model route) and
+says what it understood as one structured reading: approve, correct, send back, pause, carry
+on, a question, or "give me what you have" (a draft). The corrections are your own words: a
+correction the reader did not copy word for word from what you wrote is replaced by your whole
+reply. The reading drives nothing by itself: the code records the same answer and notes the
+flags record (`--verdict`, `--note`, `--resume`), and the graph routes on them as before, on
+either runtime, in design mode and create mode alike.
+
+It says what it understood in one line, for example
+`Understood: approve, with 1 correction ("use Decimal"). Going ahead.`, and acts at once. It
+asks first (`Do that? (yes/no)`) when it is not sure, when your reply points two ways ("looks
+good but redo the design"), or when the step costs work: a send-back, a pause or a draft. At
+the terminal that is a second question; with `steer`, nothing is done until you reply `yes`
+(or say it again), or run `refactory steer --confirm <id>` (`--decline <id>` drops it).
+
+At the approval question: an approval with corrections goes ahead and the corrections are built
+into the design (as `--verdict gate_strategy=proceed --note ...`); a send-back redoes it with
+your words as the feedback (as `reloop`); a correction with no approval is noted, and the
+question is put again showing what you have corrected so far, applied when you approve. A
+pause is never a halt: nothing is deleted. `steer` continues a spine run it answered (as
+`--resume` does), and prints the main that continues a walked run. Every reply and what became
+of it is in `.refactory/replies.jsonl`; a live terminal prints each one's line, whichever way
+it was said. A reply that cannot be read changes nothing and says so; the flags always work.
+
 ### Steering note kinds
 
 Steering notes added with `refactory steer --kind info` record context that agents

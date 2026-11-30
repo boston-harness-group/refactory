@@ -14,8 +14,9 @@
  * routes user gates, as a CEO following the spine's driving contract does.
  *
  * FILE holds `answers`: what the person answers at user gates, in the order the run
- * asks them, across every owner of the run. Each is a verdict, or `{ selected, custom }`
- * for a verdict with a note. A gate asked with no answer left cannot be asked here, as a
+ * asks them, across every owner of the run. Each is a verdict, `{ selected, custom }`
+ * for a verdict with a note, or `{ text }` for an answer in their own words (a "yes"
+ * or "no" to the question that confirms one is the next answer). A gate asked with no answer left cannot be asked here, as a
  * headless owner's cannot: the question is refused, the spine records the run `refused`
  * with the commands that answer it elsewhere, and the owner exits. Each question is
  * appended to `questions.log` beside FILE.
@@ -62,9 +63,12 @@ ctx.on('user-questions/request', request => {
   for (const question of request.questions) appendFileSync(questions, `${question.id}\n`)
   const answer = answers[asked]
   if (answer === undefined) return Promise.reject(new Error('nobody is at this run to answer'))
-  const { selected, custom } = typeof answer === 'string' ? { selected: answer, custom: '' } : answer
+  // `{ text }` is an answer in the person's own words, typed instead of choosing an option.
+  const { selected, custom } = typeof answer === 'string' ? { selected: answer, custom: '' }
+    : answer.text !== undefined ? { selected: undefined, custom: answer.text } : answer
   return Promise.resolve({
-    answers: request.questions.map(question => ({ id: question.id, selected: [selected], custom: custom ?? '' })),
+    answers: request.questions.map(question => ({
+      id: question.id, selected: selected === undefined ? [] : [selected], custom: custom ?? '' })),
   })
 })
 /** One command, without blocking the event loop, so concurrent dispatches run at once. */

@@ -25,6 +25,9 @@ export const name = 'graph-answerer'
 /** The service a `user` gate is asked through. */
 export const inject = ['userQuestions']
 
+/** The header of the question that confirms what the runtime understood (`answerInWords`). */
+export const CONFIRM_HEADER = 'Confirm'
+
 /** Read a multi-line note from the terminal, terminated by a line containing only `.`. */
 async function readNote(rl: ReturnType<typeof createInterface>): Promise<string> {
   process.stdout.write('Add a note (end with a line containing only ".", or press Enter to skip):\n')
@@ -45,8 +48,8 @@ async function readNote(rl: ReturnType<typeof createInterface>): Promise<string>
  * paragraphs kept: the spine keeps the question itself to the one-line ask.
  */
 async function askTerminal(
-  question: { id: string; question: string; detail?: string; options?: Array<{ label: string }> },
-): Promise<{ selected: string; custom: string }> {
+  question: { id: string; header?: string; question: string; detail?: string; options?: Array<{ label: string }> },
+): Promise<{ selected: string | undefined; custom: string }> {
   const options = question.options ?? []
   if (question.detail !== undefined && question.detail.trim() !== '') {
     process.stdout.write(`\n${question.detail.trim()}\n`)
@@ -69,10 +72,13 @@ async function askTerminal(
       const matched = options.find(option => option.label === line)
       if (matched !== undefined) { selected = matched.label; break }
       if (options.length === 0) { selected = line; break }
-      process.stdout.write(`choose 1-${options.length}, or one of: ${options.map(o => o.label).join(', ')}\n`)
+      // Anything else is the person's answer in their own words: the runtime reads it
+      // (`refactory_dsh.reply`) and says back what it understood.
+      return { selected: undefined, custom: line }
     }
-    // After choosing the verdict, offer a multi-line note.
-    const custom = await readNote(rl)
+    // After choosing the verdict, offer a multi-line note; a yes or no to what the runtime
+    // understood from the person's words (`CONFIRM_HEADER`) takes none.
+    const custom = question.header === CONFIRM_HEADER ? '' : await readNote(rl)
     return { selected, custom }
   } finally {
     rl.close()
@@ -99,7 +105,7 @@ export function apply(ctx: Context): void {
     const answers = []
     for (const question of request.questions) {
       const { selected, custom } = await askTerminal(question)
-      answers.push({ id: question.id, selected: [selected], ...(custom ? { custom } : {}) })
+      answers.push({ id: question.id, selected: selected === undefined ? [] : [selected], ...(custom ? { custom } : {}) })
     }
     return { answers }
   })

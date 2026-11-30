@@ -1,0 +1,569 @@
+"""A person's plain words to a run: one reader, one way of acting on them.
+
+Every place a person talks to a run comes here: the terminal at a gate (the spine asks
+through the gate bridge, `steering.main`), ``refactory steer "<text>"`` (`console`), the
+panel (the console's ``steer`` with ``text``) and the CEO's ``wf_steer`` with ``text``.
+Design mode and create mode are read the same way: nothing here knows which mode a run
+is.
+
+**The judge reads, the code acts.** One model call with no tools (:func:`judge`) reads
+the reply and answers with a structured reading (:class:`Reading`): the action, the
+corrections word for word, its confidence and whether the reply pointed two ways. It
+routes nothing. :func:`apply` turns a reading into the same ledger entries and controls
+the flags write (``--verdict``, ``--note``, ``--resume``), and the graph routes on those
+as it always has: a gate's edges on the verdict (`Ledger.take_verdict`), the build on the
+corrections (`design_ops.gate_corrections_due`), a send-back's scope on
+``classify_reloop``. So both runtimes take the same decision from the same entries.
+
+**Corrections are the person's words.** A correction the judge gives that is not in the
+reply, word for word, is not used: the whole reply is the correction instead
+(:func:`_verbatim`). A paraphrase never becomes a requirement.
+
+**When it asks first** (:meth:`Reading.needs_confirmation`): when the judge is less than
+sure, when the reply points two ways, or when the action costs work (`COSTLY`). Otherwise
+it acts and says what it understood in one line (:func:`echo`). An unconfirmed reading
+waits in the run's reply log (`LOG`) until a "yes" (`confirm`) or a new reply replaces it.
+
+Every reading and what became of it is appended to ``.refactory/replies.jsonl``: the
+terminal prints each new echo from there, whichever entry point wrote it.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+#: What a reply can ask for.
+ACTIONS: tuple[str, ...] = ("approve", "correct", "send_back", "stop", "resume", "question",
+                            "deliver_draft")
+
+#: The actions that cost work, which are always confirmed first.
+COSTLY: frozenset[str] = frozenset({"stop", "send_back", "deliver_draft"})
+
+#: How sure the judge is. Only ``high`` acts without asking.
+CONFIDENCES: tuple[str, ...] = ("high", "medium", "low")
+
+#: The run's reply log, one JSON object per line: each reading, and each change of its
+#: status, the latest line for an id being its current state.
+LOG = Path(".refactory") / "replies.jsonl"
+
+#: The node id the judge's model call is made under (its worker receipt names it).
+JUDGE_NODE = "read_reply"
+
+#: Where the judge's call keeps its worker receipt, inside the run's own directory.
+JUDGE_DIR = Path(".refactory") / "reply-judge"
+
+#: The verdict an approval answers a gate with, and a send-back's.
+APPROVE, SEND_BACK = "proceed", "reloop"
+
+#: A bare reply that confirms, or declines, the reading waiting for a yes.
+YES = frozenset({"y", "yes", "yeah", "yep", "ok", "okay", "sure", "do it", "go ahead", "confirm"})
+NO = frozenset({"n", "no", "nope", "cancel", "don't", "dont", "do not"})
+
+#: Statuses a reading moves through.
+PENDING, APPLIED, DECLINED, REPLACED, REFUSED = "pending", "applied", "declined", "replaced", "refused"
+
+
+class ReplyError(ValueError):
+    """A reply that cannot be read or acted on; nothing was applied."""
+
+
+@dataclass
+class Reading:
+    """What the judge understood a reply to ask for, and where the run was."""
+
+    text: str
+    action: str
+    corrections: list[str] = field(default_factory=list)
+    question: str = ""
+    confidence: str = "low"
+    mixed: bool = False
+    understood: str = ""
+    source: str = "user-relayed"
+    #: The `user` gate due when the reply was read, and the verdicts it takes; empty mid-run.
+    gate: str = ""
+    labels: list[str] = field(default_factory=list)
+    id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    status: str = PENDING
+    echo: str = ""
+    #: What applying it did: the verdict recorded, the notes, the control.
+    applied: dict[str, Any] = field(default_factory=dict)
+
+    def needs_confirmation(self) -> bool:
+        """Ask before acting: an unsure or mixed reading, or one that costs work."""
+        return self.confidence != "high" or self.mixed or self.action in COSTLY
+
+    def same_as(self, other: Reading) -> bool:
+        """The same request: the same action, corrections and place."""
+        return (self.action, [_norm(c) for c in self.corrections], self.gate) == (
+            other.action, [_norm(c) for c in other.corrections], other.gate)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Reading:
+        known = {name for name in cls.__dataclass_fields__}
+        return cls(**{key: value for key, value in data.items() if key in known})
+
+
+# ── where the run is ───────────────────────────────────────────────────────
+
+
+def situation(run_root: Path) -> dict[str, Any]:
+    """Where the run stands for a reply: the `user` gate due (with its ask and verdicts),
+    or none, and the run's status. Read from the run's own status and lowered graph
+    (`console.gates`), which both runtimes write."""
+    from refactory_dsh import console, run_state
+
+    root = Path(run_root)
+    gates = console.gates(root)
+    gate = gates[0] if gates else {}
+    prompt = str(gate.get("prompt") or "")
+    # The ask is the prompt's last paragraph; the card before it is long and not needed.
+    ask = prompt.strip().split("\n\n")[-1] if prompt.strip() else ""
+    return {
+        "gate": str(gate.get("id") or ""),
+        "labels": [str(label) for label in gate.get("verdicts") or []],
+        "ask": ask[:1500],
+        "status": run_state.spine_status(root),
+        "walked": run_state.walked(root),
+    }
+
+
+def _where(place: dict[str, Any]) -> str:
+    if place.get("gate"):
+        return (f"The run is waiting for the person at the question {place['gate']!r}: "
+                f"{place.get('ask') or '(no question text)'}")
+    status = place.get("status") or "unknown"
+    return f"No question is waiting for the person; the run's status is {status!r}."
+
+
+# ── the judge ──────────────────────────────────────────────────────────────
+
+PROMPT = """You read one message a person sent to a running workflow, and say what they want done.
+You do not answer them and you do not do anything yourself.
+
+{where}
+{pending}
+The message, exactly as they wrote it:
+<<<
+{text}
+>>>
+
+The actions:
+- approve: they accept what the waiting question asks them to approve. Changes they ask for in
+  the same message are its corrections.
+- correct: they want something changed or added, without approving or rejecting anything.
+- send_back: they reject the plan or design and want it redone.
+- stop: they want the run paused now.
+- resume: they want a paused run to carry on.
+- question: they are asking something, not deciding anything.
+- deliver_draft: they want what exists now delivered as it is ("give me what you have").
+
+Fields:
+- corrections: each change they ask for, copied word for word from the message: an exact
+  substring, nothing added or reworded. Empty when they ask for no change.
+- question: their question, word for word, when the action is question; otherwise "".
+- confidence: "high" when the message clearly asks for one action; "medium" or "low" otherwise.
+- mixed: true when the message points two ways (for example "looks good but redo the design").
+- understood: one plain sentence saying what you understood.
+
+Answer with exactly one JSON object and nothing else:
+{{"action": "...", "corrections": [], "question": "", "confidence": "high", "mixed": false, "understood": "..."}}
+"""
+
+
+def prompt(text: str, place: dict[str, Any], waiting: Reading | None = None) -> str:
+    pending = ""
+    if waiting is not None:
+        pending = (f"\nTheir previous message was read as: {waiting.echo or waiting.action}. They "
+                   "have not confirmed it. Read this message on its own; if it restates the same "
+                   "request, give the same reading.\n")
+    return PROMPT.format(where=_where(place), pending=pending, text=text)
+
+
+def _norm(text: str) -> str:
+    return " ".join(str(text).split()).lower().strip(" \"'“”‘’.")
+
+
+def _verbatim(corrections: list[str], text: str) -> list[str]:
+    """The corrections, each in the person's own words: every one the reply contains word
+    for word, else the whole reply as the one correction."""
+    kept = [" ".join(str(c).split()).strip(" \"'“”‘’") for c in corrections if str(c).strip()]
+    if not kept:
+        return []
+    reply = _norm(text)
+    if all(_norm(c) and _norm(c) in reply for c in kept):
+        return kept
+    return [" ".join(text.split())]
+
+
+def parse(answer: str, text: str, place: dict[str, Any], *, source: str = "user-relayed") -> Reading:
+    """The judge's answer as a :class:`Reading`, or :class:`ReplyError` when it is not one."""
+    from refactory_dsh.agent_json import parse_agent_json
+
+    try:
+        data = parse_agent_json(answer, expect=("action",))
+    except ValueError as exc:
+        raise ReplyError(f"the reply could not be read: {exc}") from exc
+    action = str(data.get("action") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if action not in ACTIONS:
+        raise ReplyError(f"the reply was read as {action!r}, which is not something a run can do")
+    raw = data.get("corrections") or []
+    corrections = _verbatim([str(c) for c in raw] if isinstance(raw, list) else [str(raw)], text)
+    confidence = str(data.get("confidence") or "low").strip().lower()
+    return Reading(
+        text=text, action=action, corrections=corrections,
+        question=" ".join(str(data.get("question") or "").split()),
+        confidence=confidence if confidence in CONFIDENCES else "low",
+        mixed=data.get("mixed") is True,
+        understood=" ".join(str(data.get("understood") or "").split())[:300],
+        source=source, gate=str(place.get("gate") or ""),
+        labels=list(place.get("labels") or []),
+    )
+
+
+def _client(run_root: Path) -> Any:
+    """The run's own model route, with no tools: the route its agents run on."""
+    from refactory_dsh.model import DshModelClient
+
+    try:
+        config = json.loads((Path(run_root) / ".refactory/run-config.json").read_text())
+    except (OSError, ValueError):
+        config = {}
+    context = config.get("model_context") if isinstance(config, dict) else None
+    if isinstance(context, dict) and context:
+        client = DshModelClient(**context)
+    else:
+        from refactory_dsh.interactive import require_route
+
+        project = config.get("project") if isinstance(config, dict) else None
+        client = DshModelClient(**require_route(DshModelClient(
+            project=Path(project) if project else None).context()))
+    return client.for_node(JUDGE_NODE, role="judge").with_tool_policy("none")
+
+
+def judge(run_root: Path, text: str, place: dict[str, Any], *, source: str = "user-relayed",
+          waiting: Reading | None = None, model: Any = None) -> Reading:
+    """One model call reading ``text``; :class:`ReplyError` when it fails or is unreadable."""
+    root = Path(run_root)
+    work = root / JUDGE_DIR
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        client = model if model is not None else _client(root)
+        answer = client.complete(prompt(text, place, waiting), workdir=work, cwd=work)
+    except ReplyError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - any failure means nothing is applied
+        raise ReplyError(f"the reply could not be read ({type(exc).__name__}: {exc})") from exc
+    return parse(str(answer), text, place, source=source)
+
+
+# ── the log ────────────────────────────────────────────────────────────────
+
+
+def _save(run_root: Path, reading: Reading) -> None:
+    path = Path(run_root) / LOG
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as handle:
+        handle.write(json.dumps(reading.to_dict()) + "\n")
+
+
+def readings(run_root: Path) -> list[Reading]:
+    """Every reading, in the order first read, each in its latest state."""
+    path = Path(run_root) / LOG
+    if not path.is_file():
+        return []
+    latest: dict[str, Reading] = {}
+    for line in path.read_text().splitlines():
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and data.get("id"):
+            latest[str(data["id"])] = Reading.from_dict(data)
+    return list(latest.values())
+
+
+def waiting(run_root: Path, place: dict[str, Any] | None = None) -> Reading | None:
+    """The reading waiting for a yes, when it still fits where the run is."""
+    found = next((r for r in reversed(readings(run_root)) if r.status == PENDING), None)
+    if found is None:
+        return None
+    if place is not None and found.gate != str(place.get("gate") or ""):
+        return None
+    return found
+
+
+def find(run_root: Path, identifier: str) -> Reading:
+    for reading in readings(run_root):
+        if reading.id == identifier:
+            return reading
+    raise ReplyError(f"no reply {identifier!r} in this run")
+
+
+# ── the echo ───────────────────────────────────────────────────────────────
+
+
+def _quote(text: str, limit: int = 80) -> str:
+    one = " ".join(str(text).split())
+    return f'"{one if len(one) <= limit else one[:limit - 1] + "…"}"'
+
+
+def _corrections(reading: Reading) -> str:
+    count = len(reading.corrections)
+    if not count:
+        return ""
+    noun = "correction" if count == 1 else "corrections"
+    return f"{count} {noun} ({', '.join(_quote(c) for c in reading.corrections)})"
+
+
+def understood(reading: Reading) -> str:
+    """What was understood, in plain words: the part of the echo before what happens."""
+    said = _corrections(reading)
+    if reading.action == "approve":
+        return f"approve, with {said}" if said else "approve"
+    if reading.action == "correct":
+        return said or "a correction"
+    if reading.action == "send_back":
+        return f"send it back ({', '.join(_quote(c) for c in reading.corrections)})" if said else "send it back"
+    if reading.action == "stop":
+        return "pause the run"
+    if reading.action == "resume":
+        return "carry on"
+    if reading.action == "question":
+        return f"a question ({_quote(reading.question or reading.text)})"
+    return "deliver what exists now as a draft"
+
+
+def echo(reading: Reading, then: str) -> str:
+    """One line: ``Understood: <what>. <what happens>``."""
+    return f"Understood: {understood(reading)}. {then}".strip()
+
+
+# ── acting on a reading ────────────────────────────────────────────────────
+
+
+def _owner_alive(root: Path) -> bool:
+    from refactory_dsh.run_state import is_alive, owner_pid
+
+    pid = owner_pid(root)
+    return pid is not None and is_alive(pid)
+
+
+def _note_corrections(root: Path, reading: Reading, *, source: str) -> list[str]:
+    from refactory_dsh.steering import Ledger
+
+    ledger = Ledger(root)
+    texts = reading.corrections
+    for text in texts:
+        ledger.note("correction", text, scope="product", source=source)
+    return list(texts)
+
+
+def _continue(root: Path, place: dict[str, Any], *, live: bool) -> dict[str, Any]:
+    """After an answer at a gate given from outside the run: continue it when nothing is
+    asking any more, as ``steer --resume`` does; a walked run names its own command."""
+    if live or _owner_alive(root) and place.get("status") == "waiting_user":
+        return {}  # the run is asking now, and reads the answer itself
+    if place.get("walked"):
+        try:
+            config = json.loads((root / ".refactory/run-config.json").read_text())
+        except (OSError, ValueError):
+            config = {}
+        command = str(config.get("resume_command") or "") if isinstance(config, dict) else ""
+        return {"resume_command": command} if command else {}
+    from refactory_dsh import graph_control
+
+    try:
+        return {"resumed": graph_control.request(root, "resume")}
+    except (ValueError, OSError) as exc:
+        return {"resume_error": str(exc)}
+
+
+def _at_gate(root: Path, reading: Reading, place: dict[str, Any], *,
+             live: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:
+    """Apply a reading at the `user` gate due: ``(what happens, what was recorded)``."""
+    from refactory_dsh.steering import Ledger
+
+    gate = reading.gate
+    labels = [label.lower() for label in reading.labels]
+    ledger = Ledger(root)
+
+    def verdict(value: str) -> dict[str, Any]:
+        if live is not None:
+            entry = ledger.verdict(gate, value, review=str(live.get("review") or ""), answered=True)
+        else:
+            entry = ledger.verdict(gate, value)
+        return {"verdict": value, "verdict_id": entry.get("id", "")}
+
+    if reading.action in ("approve", "send_back"):
+        value = APPROVE if reading.action == "approve" else SEND_BACK
+        if value not in labels:
+            raise ReplyError(f"this question does not take that answer; it takes {', '.join(labels)}")
+        done = verdict(value)
+        corrections = reading.corrections
+        if reading.action == "send_back" and not corrections:
+            # What was wrong is the reply itself: the send-back's feedback.
+            corrections = [" ".join(reading.text.split())]
+            reading.corrections = corrections
+        done["notes"] = _note_corrections(root, reading, source=reading.source)
+        done.update(_continue(root, place, live=live is not None))
+        then = "Going ahead." if value == APPROVE else "Redoing it."
+        return then, done
+    if reading.action == "correct":
+        notes = _note_corrections(root, reading, source=reading.source)
+        return ("Noted; it is applied when you approve. The question is still waiting for your "
+                "answer."), {"notes": notes}
+    if reading.action == "stop":
+        if live is None and not _owner_alive(root):
+            return "The run is already waiting here; nothing is lost.", {}
+        from refactory_dsh import graph_control
+
+        result = graph_control.request(root, "pause")
+        return 'Paused here; nothing is lost. Say "go on" to carry on.', {"control": result}
+    if reading.action == "resume":
+        if place.get("status") == "paused":
+            from refactory_dsh import graph_control
+
+            return "Carrying on.", {"control": graph_control.request(root, "resume")}
+        return "The question is still waiting: approve it, or send it back?", {}
+    if reading.action == "deliver_draft":
+        raise ReplyError("nothing is built yet, so there is no draft to deliver; the design is in "
+                         "design.md. Approve it, send it back, or pause the run")
+    return "The question is still waiting for your answer.", {}
+
+
+def apply(run_root: Path, reading: Reading, *, live: dict[str, Any] | None = None) -> Reading:
+    """Act on ``reading`` and record what it did. ``live`` is the gate's own request when
+    the run asked the question itself (the gate bridge): the answer is then used at once,
+    scoped to that review, as the bridge's ``answer`` records it."""
+    root = Path(run_root)
+    place = situation(root) if live is None else {
+        "gate": reading.gate, "labels": reading.labels, "status": "waiting_user", "walked": False}
+    if reading.gate != str(place.get("gate") or ""):
+        reading.status = REFUSED
+        reading.echo = echo(reading, "The run has moved on since; say it again.")
+        _save(root, reading)
+        raise ReplyError(reading.echo)
+    try:
+        if reading.source == "ceo":
+            raise ReplyError("the CEO's own words are notes, never decisions")
+        if reading.gate:
+            then, done = _at_gate(root, reading, place, live=live)
+        else:
+            then, done = _mid_run(root, reading, place)
+    except ReplyError as exc:
+        reading.status = REFUSED
+        reading.echo = echo(reading, f"Not done: {exc}.")
+        _save(root, reading)
+        raise ReplyError(reading.echo) from exc
+    reading.status, reading.applied = APPLIED, done
+    reading.echo = echo(reading, then)
+    _save(root, reading)
+    return reading
+
+
+def _mid_run(root: Path, reading: Reading, place: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Apply a reading while no question is waiting."""
+    raise ReplyError("no question is waiting, and replies between questions are not read yet")
+
+
+# ── the one entry ──────────────────────────────────────────────────────────
+
+
+def _bare(text: str) -> str:
+    return re.sub(r"[\s.!]+$", "", " ".join(text.split()).lower())
+
+
+def respond(run_root: Path, text: str, *, source: str = "user-relayed",
+            live: dict[str, Any] | None = None, model: Any = None) -> Reading:
+    """Read ``text`` and act on it, or keep it waiting for a yes.
+
+    A bare yes or no answers the reading waiting for one. The CEO's own words
+    (``source`` ``ceo``) are recorded as its note and never read as a decision. ``live``
+    is the gate's request when the run itself is asking (see :func:`apply`).
+    """
+    root = Path(run_root)
+    body = " ".join(str(text or "").split())
+    if not body:
+        raise ReplyError("an empty reply says nothing")
+    if source == "ceo":
+        from refactory_dsh.steering import Ledger
+
+        Ledger(root).note("info", body, scope="product", source="ceo")
+        reading = Reading(text=body, action="correct", confidence="high", source="ceo",
+                          status=APPLIED, applied={"note": "ceo"})
+        reading.echo = "Noted as the CEO's observation."
+        _save(root, reading)
+        return reading
+    place = situation(root) if live is None else {
+        "gate": str(live.get("gate") or ""), "labels": [str(x) for x in live.get("labels") or []],
+        "ask": str(live.get("ask") or ""), "status": "waiting_user", "walked": False}
+    held = waiting(root, place)
+    if held is not None and _bare(body) in YES:
+        return confirm(root, held.id, live=live)
+    if held is not None and _bare(body) in NO:
+        return decline(root, held.id)
+    reading = judge(root, body, place, source=source, waiting=held, model=model)
+    if held is not None:
+        held.status = REPLACED
+        _save(root, held)
+        if reading.same_as(held):
+            # Said again: that is the confirmation.
+            return apply(root, reading, live=live)
+    if reading.needs_confirmation():
+        reading.echo = echo(reading, "Do that? (yes/no)")
+        _save(root, reading)
+        return reading
+    return apply(root, reading, live=live)
+
+
+def confirm(run_root: Path, identifier: str, *, live: dict[str, Any] | None = None) -> Reading:
+    """Apply the reading waiting for a yes."""
+    reading = find(run_root, identifier)
+    if reading.status != PENDING:
+        raise ReplyError(f"that reply was already {reading.status}")
+    return apply(run_root, reading, live=live)
+
+
+def decline(run_root: Path, identifier: str) -> Reading:
+    reading = find(run_root, identifier)
+    if reading.status != PENDING:
+        raise ReplyError(f"that reply was already {reading.status}")
+    reading.status = DECLINED
+    reading.echo = "Okay, not doing that. Say what you want instead."
+    _save(run_root, reading)
+    return reading
+
+
+def noted_at_gate(run_root: Path, gate: str) -> list[str]:
+    """The person's corrections given while ``gate`` has been asking (since its first ask
+    after the last answer): applied when they approve, so the question shows them."""
+    from refactory_dsh.design_ops import _field
+    from refactory_dsh.steering import Ledger
+
+    asking = False
+    noted: list[str] = []
+    for entry in Ledger(run_root).entries():
+        kind = entry.get("kind", "")
+        if kind == "verdict":
+            asking, noted = False, []
+        elif kind == "gate-visit":
+            if _field(entry, "gate") == gate and not asking:
+                asking, noted = True, []
+        elif (asking and kind in ("correction", "constraint") and entry.get("scope") == "product"
+              and entry.get("source") == "user-relayed" and entry["text"] not in noted):
+            noted.append(entry["text"])
+    return noted if asking else []
+
+
+__all__ = ["ACTIONS", "COSTLY", "LOG", "Reading", "ReplyError", "apply", "confirm", "decline",
+           "echo", "judge", "noted_at_gate", "parse", "readings", "respond", "situation", "waiting"]

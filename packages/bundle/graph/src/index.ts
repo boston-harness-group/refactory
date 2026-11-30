@@ -111,6 +111,43 @@ function flushStepTransitions(
   return { completed, nodes }
 }
 
+/**
+ * Print the one-line echo of each reply the run read since the last flush
+ * (`.refactory/replies.jsonl`, written by `refactory_dsh.reply`), whichever way the
+ * person said it: here at a question, with `refactory steer "<text>"`, or in the panel.
+ * Returns the replies' states printed so far, `id:status`, so each is printed once.
+ */
+export function flushReplies(
+  workdir: string,
+  printed: ReadonlySet<string>,
+  io: { stderr: { write(chunk: string): unknown } },
+): Set<string> {
+  const seen = new Set(printed)
+  const path = join(workdir, '.refactory', 'replies.jsonl')
+  if (!existsSync(path)) return seen
+  let lines: string[]
+  try { lines = readFileSync(path, 'utf8').split('\n') } catch { return seen }
+  for (const line of lines) {
+    if (line.trim() === '') continue
+    let entry: { id?: unknown; status?: unknown; echo?: unknown }
+    try { entry = JSON.parse(line) } catch { continue }
+    const key = `${String(entry.id)}:${String(entry.status)}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    // A replaced reading said nothing new; the reading that replaced it is printed.
+    if (entry.status === 'replaced' || typeof entry.echo !== 'string' || entry.echo === '') continue
+    io.stderr.write(`⟩ ${entry.echo}\n`)
+  }
+  return seen
+}
+
+/**
+ * The replies whose echo this session already printed (`flushReplies`). Undefined until
+ * the session's first turn, which takes those already in the run as printed: a resumed
+ * run does not say again what it said before.
+ */
+let printedReplies: Set<string> | undefined
+
 /** Flush new assistant messages from the session log and return the new offset. */
 function flushMessages(
   agent: Agent,
@@ -148,10 +185,12 @@ async function whenIdleWithProgress(
   let lastCompleted: string[] = []
   let lastNodes: string[] = []
   let lastSeq = seqBefore
+  printedReplies ??= flushReplies(startup.workdir, new Set(), { stderr: { write: () => true } })
   const poll = setInterval(() => {
     const result = flushStepTransitions(startup.workdir, lastCompleted, lastNodes, io)
     lastCompleted = result.completed
     lastNodes = result.nodes
+    printedReplies = flushReplies(startup.workdir, printedReplies ?? new Set(), io)
     // Print new assistant messages as they appear.
     lastSeq = flushMessages(agent, lastSeq, io)
   }, 500)
@@ -162,6 +201,7 @@ async function whenIdleWithProgress(
   }
   // Flush step transitions and messages the poll may not have reached.
   flushStepTransitions(startup.workdir, lastCompleted, lastNodes, io)
+  printedReplies = flushReplies(startup.workdir, printedReplies ?? new Set(), io)
   flushMessages(agent, lastSeq, io)
 }
 

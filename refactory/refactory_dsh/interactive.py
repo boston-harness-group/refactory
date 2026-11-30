@@ -622,6 +622,8 @@ def run(
                 print(f"  {act} it with a correction for the design and continue the run:", file=sys.stderr)
                 print(f"    {steer}{approve} --note \"...\" --resume", file=sys.stderr)
                 print(f"  Accepted verdicts: {verdicts_str}; give another in place of {approve} to answer differently.", file=sys.stderr)
+                print(f"  Or say it in your own words, which answers it and continues the run:", file=sys.stderr)
+                print(f"    refactory steer --run {workdir} \"looks good, but ...\"", file=sys.stderr)
         except (OSError, ValueError, KeyError, TypeError):
             pass  # gate diagnostic; do not mask the run's exit code
         # A run that stopped short of its end names the nodes it never reached;

@@ -333,8 +333,8 @@ export function nodeErrorLine(stderr: string): string {
  * when the run was halted, paused or changed while the question was open.
  */
 type UserGateResult =
-  | { verdict: string; feedback: string }
-  | { status: 'replied'; gate: string; text: string }
+  | { verdict: string; feedback: string; echo?: string }
+  | { status: 'replied'; gate: string; text: string; echo?: string; action?: string; reply?: string }
   | undefined
 
 /**
@@ -1150,7 +1150,8 @@ export function apply(ctx: Context, config: Config): void {
   function answerElsewhere(gate: string, labels: readonly string[], workdir: string | undefined): string {
     const run = workdir ?? '<run directory>'
     const label = labels.length === 0 ? '<label>' : `<${labels.join('|')}>`
-    return `answer it with \`refactory steer --run ${run} --verdict ${gate}=${label} [--note "…"]\`, `
+    return `answer it in words with \`refactory steer --run ${run} "…"\`, or with `
+      + `\`refactory steer --run ${run} --verdict ${gate}=${label} [--note "…"]\`, `
       + `then \`refactory graph-control resume --run ${run}\``
   }
 
@@ -2551,6 +2552,13 @@ export function apply(ctx: Context, config: Config): void {
       const left = reloopsLeft(spine, gate)
       const questionText = left === undefined ? ask : `${ask} ${left}`
       const details = detail === undefined ? [] : [detail]
+      // What the person corrected while this question asked, applied when they approve:
+      // the question is put again with them shown (`reply.noted_at_gate`).
+      const noted = Array.isArray(prior?.noted) ? (prior.noted as unknown[]).map(String) : []
+      if (noted.length > 0) {
+        details.push('--- Your corrections so far (applied when you approve) ---\n'
+          + noted.map(item => `- ${item}`).join('\n'))
+      }
       if (config.steerCommand !== '' && workdir !== undefined) {
         try {
           const steerResult = spawnSync(config.steerCommand, [...config.steerArgs, workdir], {
@@ -2624,6 +2632,11 @@ export function apply(ctx: Context, config: Config): void {
       const typed = (chosen.custom ?? '').trim()
       const read = readGateAnswer(typed, labels)
       if (read === undefined) {
+        // The person's own words: read by the reply judge through the gate bridge, then
+        // routed as the verdict it records, or kept waiting for their yes (`reply`).
+        if (gateCommand !== '' && workdir !== undefined) {
+          return await answerInWords(gate, spine, typed, request, labels, prior?.review, exec, workdir, stateBefore)
+        }
         // Anything but an outcome is conversation: the CEO replies, and the gate stays due.
         recordStatus(spine, workdir, 'ready')
         return { status: 'replied', gate, text: typed }
@@ -2639,6 +2652,54 @@ export function apply(ctx: Context, config: Config): void {
       })
     }
     return { verdict, feedback }
+  }
+
+  /**
+   * A person's answer in their own words at a `user` gate.
+   *
+   * The gate bridge's `read` has the reply judge read it (`refactory_dsh.reply`): an
+   * approval or a send-back it is sure of comes back as the verdict it recorded, and is
+   * routed; one that is unclear, mixed or costly comes back waiting for a yes, which is
+   * asked here as a second question whose text is the one-line echo, and the bridge's
+   * `confirm` applies or drops it. Anything else -- a correction, a question, a pause, a
+   * reply that could not be read -- leaves the gate due, and the question is put again.
+   */
+  async function answerInWords(
+    gate: string, spine: Spine, typed: string,
+    request: { gate: string; reads: string[]; labels: string[] }, labels: string[],
+    review: unknown, exec: ToolExec, workdir: string, stateBefore: string,
+  ): Promise<UserGateResult> {
+    const { gateCommand, commandEnv } = requireRun(exec)
+    const ask = { ...request, labels, review }
+    let reading = runtimeBridge(gateCommand, workdir, commandEnv, { ...ask, action: 'read', text: typed })
+    if (reading.status === 'pending') {
+      const userQuestions = userQuestionsService()
+      let yes = false
+      if (userQuestions !== undefined) {
+        const confirmLifetime = new AbortController()
+        const signal = exec.signal === undefined ? confirmLifetime.signal : AbortSignal.any([exec.signal, confirmLifetime.signal])
+        try {
+          const answer = await userQuestions.ask({
+            // `Confirm` is the header the terminal answerer asks no note for.
+            questions: [{ id: `${gate}.confirm`, header: 'Confirm', question: String(reading.echo ?? ''),
+              options: [{ label: 'yes' }, { label: 'no' }] }],
+            ...(exec.agent === undefined ? {} : { agent: exec.agent }),
+            signal,
+          })
+          const chosen = answer.answers.find(entry => entry.id === `${gate}.confirm`)
+          const said = String(chosen?.selected?.[0] ?? chosen?.custom ?? '').trim().toLowerCase()
+          yes = said === 'yes' || said === 'y'
+        } catch { yes = false } finally { confirmLifetime.abort() }
+      }
+      reading = runtimeBridge(gateCommand, workdir, commandEnv, { ...ask, action: 'confirm', id: reading.id, yes })
+    }
+    if (JSON.stringify(spine.state()) !== stateBefore) throw new Error(`gate ${gate} changed while awaiting the answer; ask again`)
+    const echo = typeof reading.echo === 'string' ? reading.echo : ''
+    if (typeof reading.verdict === 'string' && reading.verdict !== '') {
+      return { verdict: reading.verdict, feedback: typeof reading.feedback === 'string' ? reading.feedback : '', echo }
+    }
+    recordStatus(spine, workdir, 'ready')
+    return { status: 'replied', gate, text: typed, echo, action: String(reading.action ?? ''), reply: String(reading.status ?? '') }
   }
 
   // The driving contract. The spine enforces "what is next" structurally (it
@@ -3038,6 +3099,14 @@ export function apply(ctx: Context, config: Config): void {
             ...(state.halted === undefined ? {} : { halted: state.halted }) })
         }
         if ('status' in result) {
+          if (result.echo !== undefined) {
+            // Read in words (`reply`): what was understood, and the gate still due.
+            return json({
+              status: 'replied', gate: args.gate, text: result.text, understood: result.echo,
+              ...(result.action === undefined ? {} : { action: result.action }),
+              note: 'The person answered in words, and the runtime read them: `understood` is what it understood and did. The gate remains due. Tell them in one line, answer any question they asked, then call this tool again with the gate alone straight away, so the question is shown again. Never answer the gate for them.',
+            })
+          }
           return json({
             status: 'replied', gate: args.gate, text: result.text,
             note: 'The person answered with text that is none of the gate\'s outcomes. The gate was asked correctly and remains due. Answer what they wrote in conversation, then call this tool again with the gate alone straight away, so the question is shown again under your reply. Do not ask them to type an outcome in chat, ask the gate\'s question yourself, or recommend an outcome.',
@@ -3052,6 +3121,7 @@ export function apply(ctx: Context, config: Config): void {
         return json({
           status: 'routed', gate: args.gate, verdict: result.verdict, answered_by: 'user',
           ...(result.feedback ? { feedback: result.feedback } : {}),
+          ...(result.echo ? { understood: result.echo } : {}),
           ...(spine.isHalted() ? { halted: true } : {}),
           ...(limit === undefined ? {} : { message: limit }),
         })

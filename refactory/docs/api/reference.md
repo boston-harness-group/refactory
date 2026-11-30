@@ -1044,6 +1044,7 @@ Driving a run from a GUI: the catalogue, a live run, and what it produced.
 | function | `comparison` | `(run_root: 'Path') -> 'dict[str, Any]'` |
 | function | `gates` | `(run_root: 'Path') -> 'list[dict[str, Any]]'` |
 | function | `holdout` | `(run_root: 'Path') -> 'dict[str, Any] \| None'` |
+| function | `infer_run` | `(project: 'Path', cwd: 'Path \| None' = None) -> 'Path'` |
 | function | `leaderboard` | `(run_root: 'Path', *, limit: 'int' = 20) -> 'list[dict[str, Any]]'` |
 | function | `level_two` | `(project: 'Path \| None' = None) -> 'dict[str, Any]'` |
 | function | `list_projects` | `() -> 'list[dict[str, Any]]'` |
@@ -1062,6 +1063,7 @@ Driving a run from a GUI: the catalogue, a live run, and what it produced.
 - **`comparison`** — Compare measured and unmeasured states without promoting missing metrics.
 - **`gates`** — The `user` gates this run is stopped at, and the verdicts each accepts.
 - **`holdout`** — The held-out audit a run recorded, or ``None`` when it recorded none.
+- **`infer_run`** — The run a ``steer`` with no ``--run`` is for: the run directory the command is
 - **`leaderboard`** — The candidates by score, with each one's diff against its parent.
 - **`level_two`** — The three level-2 seams by name, each with what it says it is.
 - **`list_projects`** — The registered projects, as the GUI's target picker needs them.

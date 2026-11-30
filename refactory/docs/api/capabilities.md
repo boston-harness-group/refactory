@@ -4773,7 +4773,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
 ## steer
 
-Read or append to the run’s intent ledger. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. A stop ends the search and still runs the final test evaluation; abort stops without it.
+Read or append to the run’s intent ledger, or say something to the run in plain words (the positional text): it is read, said back in one line, and done — or held for a yes when it is unclear or costs work (--confirm ID / --decline ID). Without --run, the run is the one the command is run in, else the project’s one run going or waiting. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. A stop ends the search and still runs the final test evaluation; abort stops without it.
 
 Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
@@ -4815,6 +4815,13 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
         "run": "/tmp/example-run"
       },
       "explanation": "Read or append to the run\u2019s intent ledger. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. Use --source ceo for the CEO\u2019s own observations (context only, not auditable); the CLI default is user-relayed (the person\u2019s words, auditable)."
+    },
+    {
+      "arguments": {
+        "run": "/tmp/example-run",
+        "words": "Looks good, but use Decimal for money"
+      },
+      "explanation": "The person\u2019s answer in their own words: here an approval with one correction, done at once and said back as one line. A send-back, a pause or a draft waits for their yes."
     }
   ],
   "interfaces": {
@@ -4850,6 +4857,28 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "description": "with --adopt, the package name to write (default: <package>_adopted)",
       "flags": [
         "--as"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "confirm": {
+      "default": null,
+      "description": "do the reply that is waiting for your yes",
+      "flags": [
+        "--confirm"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "decline": {
+      "default": null,
+      "description": "drop the reply that is waiting for your yes",
+      "flags": [
+        "--decline"
       ],
       "nargs": null,
       "positional": false,
@@ -5047,10 +5076,20 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "positional": false,
       "required": false,
       "type": "array"
+    },
+    "words": {
+      "default": null,
+      "description": "what you want, in your own words (approve, correct, send back, pause, carry on, ask, or take what exists as a draft); read, said back in one line, then done, or held for your yes when it is unclear or costs work",
+      "flags": [],
+      "nargs": "?",
+      "position": 0,
+      "positional": true,
+      "required": false,
+      "type": "string"
     }
   },
-  "purpose": "Read or append to the run\u2019s intent ledger. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. A stop ends the search and still runs the final test evaluation; abort stops without it.",
-  "reviewed_schema": "485c08f23fdd3f17cd075d2e7d4cbd1ce6934f8d94580293156b82b20354e9ba"
+  "purpose": "Read or append to the run\u2019s intent ledger, or say something to the run in plain words (the positional text): it is read, said back in one line, and done \u2014 or held for a yes when it is unclear or costs work (--confirm ID / --decline ID). Without --run, the run is the one the command is run in, else the project\u2019s one run going or waiting. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. A stop ends the search and still runs the final test evaluation; abort stops without it.",
+  "reviewed_schema": "59557dc3a0208319cf7feeb131327c4175e871b85dcd01cd7a9e6c4f3ad43fa0"
 }
 ```
 

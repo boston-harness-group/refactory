@@ -1726,6 +1726,13 @@
             "run": "/tmp/example-run"
           },
           "explanation": "Read or append to the run\u2019s intent ledger. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. Use --source ceo for the CEO\u2019s own observations (context only, not auditable); the CLI default is user-relayed (the person\u2019s words, auditable)."
+        },
+        {
+          "arguments": {
+            "words": "Looks good, but use Decimal for money",
+            "run": "/tmp/example-run"
+          },
+          "explanation": "The person\u2019s answer in their own words: here an approval with one correction, done at once and said back as one line. A send-back, a pause or a draft waits for their yes."
         }
       ],
       "interfaces": {
@@ -1733,8 +1740,8 @@
         "cli": "python -m refactory_dsh.console steer",
         "panel": "Steering and user gate controls."
       },
-      "purpose": "Read or append to the run\u2019s intent ledger. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. A stop ends the search and still runs the final test evaluation; abort stops without it.",
-      "reviewed_schema": "485c08f23fdd3f17cd075d2e7d4cbd1ce6934f8d94580293156b82b20354e9ba"
+      "purpose": "Read or append to the run\u2019s intent ledger, or say something to the run in plain words (the positional text): it is read, said back in one line, and done \u2014 or held for a yes when it is unclear or costs work (--confirm ID / --decline ID). Without --run, the run is the one the command is run in, else the project\u2019s one run going or waiting. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. A stop ends the search and still runs the final test evaluation; abort stops without it.",
+      "reviewed_schema": "59557dc3a0208319cf7feeb131327c4175e871b85dcd01cd7a9e6c4f3ad43fa0"
     },
     "stop": {
       "chat": {
