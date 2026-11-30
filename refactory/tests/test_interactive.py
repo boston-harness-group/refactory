@@ -446,7 +446,7 @@ def _gate_ctx(tmp_path, *, research_scope, direction_count):
     facts = {"research_scope": research_scope, "research_attempts_used": 0}
     return SimpleNamespace(
         workdir=workdir,
-        knob=lambda name, default="": {"research_attempts": 3}.get(name, default),
+        knob=lambda name, default="": default,
         read_text=lambda name: (workdir / name).read_text()
             if (workdir / name).exists() else "",
         exists=lambda name: (workdir / name).exists(),
@@ -456,45 +456,38 @@ def _gate_ctx(tmp_path, *, research_scope, direction_count):
     )
 
 
-def test_gate_research_accepts_two_directions_when_scoped(tmp_path):
-    """gate_research with research_scope='scoped' and 2 directions → proceed."""
+def _problems(ctx, **kwargs):
+    """The research plan checks create's gate used to refuse on, and design's research
+    gate (which create now uses, C36-2) lists as advice: `create_ops.research_problems`."""
     from refactory_dsh import create_ops
+    return create_ops.research_problems(
+        ctx, ctx.read_text("research-plan.json"), ctx.facts["research_scope"], **kwargs)
+
+
+def test_research_problems_accept_two_directions_when_scoped(tmp_path):
     ctx = _gate_ctx(tmp_path, research_scope="scoped", direction_count=2)
-    verdict = create_ops.gate_research(ctx)
-    assert verdict == "proceed"
+    assert _problems(ctx) == []
 
 
-def test_gate_research_refuses_two_directions_when_full(tmp_path):
-    """gate_research with research_scope='full' and 2 directions → refusal."""
-    from refactory_dsh import create_ops
-    from refactory_dsh.nn import Verdict
+def test_research_problems_name_two_directions_when_full(tmp_path):
     ctx = _gate_ctx(tmp_path, research_scope="full", direction_count=2)
-    verdict = create_ops.gate_research(ctx)
-    assert isinstance(verdict, Verdict)
-    assert "three to five" in str(verdict.reason)
+    assert any("three to five" in problem for problem in _problems(ctx))
 
 
-def test_gate_research_refuses_zero_directions_when_scoped(tmp_path):
-    """gate_research with research_scope='scoped' and 0 entries → refusal."""
-    from refactory_dsh import create_ops
-    from refactory_dsh.nn import Verdict
+def test_research_problems_name_zero_directions_when_scoped(tmp_path):
     ctx = _gate_ctx(tmp_path, research_scope="scoped", direction_count=0)
-    verdict = create_ops.gate_research(ctx)
-    # 0 entries means _plan() returned empty list, so the error is the JSON array check
-    assert isinstance(verdict, Verdict)
+    # 0 entries means _plan() returned empty list, so the problem is the JSON array check
+    assert "not a JSON array" in _problems(ctx)[0]
 
 
-def test_gate_research_reads_facts_not_knobs(tmp_path):
-    """gate_research reads ctx.facts, NOT ctx.knob('research_scope', ...).
-
-    The _gate_ctx does NOT set research_scope as a knob. If gate_research
-    called ctx.knob('research_scope', 'full'), it would get 'full' (the
-    dict does not contain it), and a 2-direction scoped plan would be refused.
-    """
-    from refactory_dsh import create_ops
+def test_design_research_gate_reads_the_scope_from_facts_not_knobs(tmp_path):
+    """The gate reads ctx.facts["research_scope"], NOT a knob: a scoped 2-direction plan
+    is not told it needs three to five."""
+    from refactory_dsh import design_ops
     ctx = _gate_ctx(tmp_path, research_scope="scoped", direction_count=2)
-    verdict = create_ops.gate_research(ctx)
-    assert verdict == "proceed"
+    ctx.path = lambda name: ctx.workdir / name
+    assert design_ops.gate_design_research(ctx) == "proceed"
+    assert ctx.facts["research_advisory"] == ""
 
 
 def test_interactive_run_refuses_when_the_profile_links_to_another_checkout(

@@ -678,8 +678,9 @@ the design does not cite are recorded in the `finding_coverage` fact and not lis
 all. When its rewrite is spent the gate proceeds to `gate_strategy` with the gap shown —
 it never reads a review and never fails the run. In design mode the research and
 pitfalls gates never fail the run either: each sends its step back once only when it
-produced nothing parseable, and lists anything else it finds on the card (create mode's
-research gate is unchanged). docs/hardening.md, "One design pass", has the measurements
+produced nothing parseable, and lists anything else it finds on the card. Create and
+edit use design's research gate too (C36-2), its findings listed on create's card as
+`research:` advisories; create has no `research_attempts` knob and no scoped research rule. docs/hardening.md, "One design pass", has the measurements
 behind this.
 
 **Design scale.** Scale is decided after research by a deterministic `classify_scale`

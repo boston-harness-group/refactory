@@ -257,8 +257,9 @@ def test_collect_findings_dashed_slugs(tmp_path):
     assert not blocking
 
 
-def test_gate_research_rejects_files_with_no_ids(tmp_path):
-    """12: gate_research reloops when a research file has no FND ids."""
+def test_research_problems_name_files_with_no_ids(tmp_path):
+    """12: a research file with no FND ids is a research problem (advice at design's
+    research gate, which create uses too)."""
     from refactory_dsh import create_ops
     workdir = tmp_path / 'run'
     workdir.mkdir()
@@ -271,8 +272,7 @@ def test_gate_research_rejects_files_with_no_ids(tmp_path):
         'research_scope': 'scoped', 'research_attempts_used': 0}
     ctx = type('Ctx', (), {
         'workdir': workdir,
-        'knob': lambda self, name, default='': (
-            {'research_attempts': 3}.get(name, default)),
+        'knob': lambda self, name, default='': default,
         'read_text': lambda self, name: (workdir / name).read_text()
             if (workdir / name).exists() else '',
         'exists': lambda self, name: (workdir / name).exists(),
@@ -280,9 +280,9 @@ def test_gate_research_rejects_files_with_no_ids(tmp_path):
         'set_fact': lambda self, name, value: facts.update({name: value}),
         'facts': facts,
     })()
-    verdict = create_ops.gate_research(ctx)
-    assert isinstance(verdict, Verdict)
-    assert 'no FND' in verdict.reason or 'finding ids' in verdict.reason
+    problems = create_ops.research_problems(
+        ctx, (workdir / 'research-plan.json').read_text(), 'scoped')
+    assert any('no FND' in p or 'finding ids' in p for p in problems)
 
 
 def test_file_with_no_ids_becomes_path_finding(tmp_path):

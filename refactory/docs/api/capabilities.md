@@ -8067,14 +8067,12 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.create_ops:gate_research",
+      "call": "refactory_dsh.design_ops:gate_design_research",
       "gate_kind": "fn",
       "id": "gate_research",
       "kind": "gate",
-      "knobs": [
-        "research_attempts"
-      ],
-      "notes": "proceed only when the plan is a plan and its findings exist",
+      "knobs": [],
+      "notes": "reloop once only when there is no parseable plan; otherwise proceed, with what is off listed on the approval card",
       "role": "ceo"
     },
     {
@@ -8626,18 +8624,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "value": "",
       "values": []
     },
-    "research_attempts": {
-      "default": 3,
-      "description": "how many times the research step may be retried when its plan is not a plan or its findings were never written",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        1,
-        8
-      ],
-      "value": 3,
-      "values": []
-    },
     "research_director__system_prompt": {
       "default": "",
       "description": "system prompt for research_director",
@@ -8815,7 +8801,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the approved strategy and design it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names.",
-    "reviewed_schema": "1e297c4c9cc59dafff9088beb2c6ce93005f8204d2ae1f7bae74ca8df93a16c4"
+    "reviewed_schema": "e17b5c85199dd5d846cda6740092e8ed79060ddc6d18ef4de8ceba2afd6e0aec"
   }
 }
 ```
@@ -11884,14 +11870,12 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.create_ops:gate_research",
+      "call": "refactory_dsh.design_ops:gate_design_research",
       "gate_kind": "fn",
       "id": "gate_research",
       "kind": "gate",
-      "knobs": [
-        "research_attempts"
-      ],
-      "notes": "proceed only when the plan is a plan and its findings exist",
+      "knobs": [],
+      "notes": "reloop once only when there is no parseable plan; otherwise proceed, with what is off listed on the approval card",
       "role": "ceo"
     },
     {
@@ -12443,18 +12427,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "value": "",
       "values": []
     },
-    "research_attempts": {
-      "default": 3,
-      "description": "how many times the research step may be retried when its plan is not a plan or its findings were never written",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        1,
-        8
-      ],
-      "value": 3,
-      "values": []
-    },
     "research_director__system_prompt": {
       "default": "",
       "description": "system prompt for research_director",
@@ -12632,7 +12604,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory.",
-    "reviewed_schema": "b8f85d477982f7c7d16edb6250e5aa9cddd4af0d525befd4e508adfec2877df7"
+    "reviewed_schema": "8e19252313e1516fb23807fe0f0957df24b89c337f433a81f55194168477be2f"
   }
 }
 ```

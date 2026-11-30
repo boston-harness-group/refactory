@@ -285,8 +285,8 @@
       "blocking": true,
       "evaluator_type": "fn",
       "evaluator_role": null,
-      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.create_ops:gate_research",
-      "gate_prompt": "proceed only when the plan is a plan and its findings exist",
+      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_design_research",
+      "gate_prompt": "reloop once only when there is no parseable plan; otherwise proceed, with what is off listed on the approval card",
       "max_iterations": 8,
       "_type": "GateNode"
     },
@@ -598,7 +598,7 @@
       "blocking": true,
       "role": "ceo",
       "model": "",
-      "prompt_template": "{{intent}}\n\nPackage name: {{name}}\nBrief: {{brief}}\n\n## What already exists\n{{survey}}\n\nYou are the research director. Decide what has to be learned before this package can be designed: between three and five questions, each one answerable from this checkout, from the reference package, or from the API below. Spawn one subagent per question and have each write its findings to `research/<slug>.md` under the run directory, then write `research-plan.json` yourself.\n\n## What was wrong with the last plan\n{{research_review}}\n\n## The plan's shape\nWrite one JSON array and nothing else, one object per direction:\n\n[{\"focus\": \"<the question this direction answers>\",\n  \"slug\": \"<a file-name-safe name for it>\",\n  \"finding\": \"<what the answer is, in one paragraph>\",\n  \"ids\": [\"FND-<slug>-1\", \"FND-<slug>-2\"]}]\n\nRules:\n- Between three and five directions for a full design, or one to three for a scoped change. The research scope is a fact set by the prepare step.\n- `slug` is lower-case letters, digits and dashes only, and `research/<slug>.md` is\n  where that direction's long form belongs.\n- `finding` states what the answer *is*. A direction nobody could answer says so in\n  the finding (\"not answered: <why>\") rather than being dropped or invented.\n- Each finding in `research/<slug>.md` is a heading `### FND-<slug>-<n> \u2014 <the finding>`,\n  numbered from 1 within the file, and `ids` lists them.\n- A plan that says subagents are still working is not a plan: by the time you answer,\n  the work is either done or it is not.\n\n## API\n{{api}}\n\n## Reference package\n{{reference}}\n",
+      "prompt_template": "{{intent}}\n\nPackage name: {{name}}\nBrief: {{brief}}\n\n## What already exists\n{{survey}}\n\nYou are the research director. Decide what has to be learned before this package can be designed: between three and five questions, each one answerable from this checkout, from the reference package, or from the API below. Spawn one subagent per question and have each write its findings to `research/<slug>.md` under the run directory, then write `research-plan.json` yourself.\n\n## What was wrong with the last plan\n{{research_review}}\n\n## The plan's shape\nWrite one JSON array and nothing else, one object per direction:\n\n[{\"focus\": \"<the question this direction answers>\",\n  \"slug\": \"<a file-name-safe name for it>\",\n  \"finding\": \"<what the answer is, in one paragraph>\",\n  \"ids\": [\"FND-<slug>-1\", \"FND-<slug>-2\"]}]\n\nRules:\n- Usually three to five directions; you decide how many.\n- `slug` is lower-case letters, digits and dashes only, and `research/<slug>.md` is\n  where that direction's long form belongs.\n- `finding` states what the answer *is*. A direction nobody could answer says so in\n  the finding (\"not answered: <why>\") rather than being dropped or invented.\n- Each finding in `research/<slug>.md` is a heading `### FND-<slug>-<n> \u2014 <the finding>`,\n  numbered from 1 within the file, and `ids` lists them.\n- A plan that says subagents are still working is not a plan: by the time you answer,\n  the work is either done or it is not.\n\n## API\n{{api}}\n\n## Reference package\n{{reference}}\n",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -967,7 +967,6 @@
     "self_check_fixups": 2.0,
     "self_check_timeout_s": 300.0,
     "builder_timeout_s": 14400.0,
-    "research_attempts": 3.0,
     "design_attempts": 1.0,
     "task_ref": "",
     "single_shot": 0.0,
@@ -1107,17 +1106,6 @@
       "values": [],
       "frozen": true,
       "description": "the most wall time the builder's model session may take (a backstop: it is stopped sooner after 10 minutes with no model output and no running command); its retry gets the same",
-      "required": false
-    },
-    "research_attempts": {
-      "default": 3,
-      "kind": "int",
-      "lo": 1,
-      "hi": 8,
-      "enum": [],
-      "values": [],
-      "frozen": false,
-      "description": "how many times the research step may be retried when its plan is not a plan or its findings were never written",
       "required": false
     },
     "design_attempts": {

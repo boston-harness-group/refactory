@@ -981,15 +981,24 @@ def _research_ctx(workdir: Path, plan: str) -> object:
 
     workdir.mkdir(parents=True, exist_ok=True)
     (workdir / "research-plan.json").write_text(plan)
-    ctx = RunContext(workdir, knobs={"research_attempts": 2}, facts={}, task={})
+    ctx = RunContext(workdir, knobs={}, facts={}, task={})
     ctx._declared = ("research/", "research-review.txt")
     ctx._declared_facts = ("findings_recorded",)
     return ctx
 
 
-def test_the_research_gate_refuses_prose_in_the_plan(tmp_path):
+def _gate_research(ctx):
+    """Create's research gate, as its graph calls it: design's (C36-2)."""
+    from refactory_dsh.nn.resolve import resolve
+
+    node = CreateMode().build().nodes["gate_research"]
+    assert node.evaluator == "refactory_dsh.design_ops:gate_design_research"
+    return resolve(node.evaluator)(ctx)
+
+
+def test_the_research_gate_re_asks_once_for_prose_in_the_plan(tmp_path):
     ctx = _research_ctx(tmp_path, "research: the subagents are running in the background")
-    verdict = create_ops.gate_research(ctx)
+    verdict = _gate_research(ctx)
     assert verdict == "reloop"
     assert "running in the background" in verdict.reason
     review = (tmp_path / "research-review.txt").read_text()
@@ -1000,18 +1009,19 @@ def test_the_research_gate_refuses_prose_in_the_plan(tmp_path):
     assert "running in the background" in ctx.facts["research_review"]
 
 
-def test_a_plan_whose_findings_were_never_written_is_refused(tmp_path):
+def test_a_plan_whose_findings_were_never_written_proceeds_with_them_on_the_card(tmp_path):
     plan = json.dumps([
         {"focus": "one", "slug": "one", "finding": "answered"},
         {"focus": "two", "slug": "two", "finding": "answered"},
         {"focus": "three", "slug": "three", "finding": "answered"},
     ])
     ctx = _research_ctx(tmp_path, plan)
-    # `record_findings` is what puts them on disk; without it the gate refuses.
-    assert create_ops.gate_research(ctx) == "reloop"
-    assert "research/one.md is missing or empty" in (tmp_path / "research-review.txt").read_text()
+    # Without `record_findings` the gate still proceeds, the gap listed as advice.
+    assert _gate_research(ctx) == "proceed"
+    assert "research/one.md is missing or empty" in ctx.facts["research_advisory"]
     create_ops.record_findings(ctx)
-    assert create_ops.gate_research(ctx) == "proceed"
+    assert _gate_research(ctx) == "proceed"
+    assert ctx.facts["research_advisory"] == ""
     assert (tmp_path / "research/one.md").read_text().strip().endswith("answered")
 
 
@@ -1027,11 +1037,49 @@ def test_a_finding_a_subagent_already_wrote_is_left_alone(tmp_path):
     assert "long form" in (tmp_path / "research/one.md").read_text()
 
 
-def test_a_plan_that_stops_being_a_plan_fails_loudly(tmp_path):
+def test_a_plan_that_stops_being_a_plan_proceeds_to_the_gate_with_it_listed(tmp_path):
+    """C36-2: create's research gate raised after its attempts, and the driver restarted
+    it. Design's re-asks once, then proceeds with the problem on the person's card."""
     ctx = _research_ctx(tmp_path, "still prose")
-    assert create_ops.gate_research(ctx) == "reloop"
-    with pytest.raises(ValueError, match="still not usable after 2 attempt"):
-        create_ops.gate_research(ctx)
+    assert _gate_research(ctx) == "reloop"
+    assert _gate_research(ctx) == "proceed"
+    assert "not a JSON array" in ctx.facts["research_advisory"]
+
+
+def test_research_problems_reach_the_strategy_card_and_never_stop_the_run(tmp_path):
+    """C36-2: a research plan the old gate refused (one direction, not three to five)
+    proceeds to the person's gate, with the problem on create's card as a ``research:``
+    advisory, the way design's card shows its research gate's. No ValueError."""
+    from refactory_dsh.nn.executor import RunContext, render as render_notes
+
+    one = json.dumps(json.loads(RESEARCH_ANSWER)[:1])
+    model = FakeModel([one, PERSPECTIVES_ANSWER, strategy_answer(NAME)])
+    result = create_module.create(
+        CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run"),
+        client=model,
+    )
+    assert result.gate_stop == "gate_strategy", result.error
+    assert len([p for p in model.prompts if "You are the research director" in p]) == 1
+    ctx = RunContext(tmp_path / "run")
+    ctx.facts = json.loads((tmp_path / "run" / "facts.json").read_text())
+    question = render_notes(CreateMode().build().nodes["gate_strategy"].notes, ctx)
+    assert "- research: the plan has 1 direction(s); three to five are suggested" in question
+
+
+def test_the_removed_research_attempts_knob_is_refused_by_name(tmp_path):
+    """C36-2: `research_attempts` went with create's own research gate."""
+    assert "research_attempts" not in CreateMode.declare()
+    model = FakeModel([])
+    with pytest.raises(CreateError, match="no knob 'research_attempts'"):
+        create_module.create(_config(name=NAME, brief="count", workdir=tmp_path / "run",
+                                     knobs=["research_attempts=3"]), client=model)
+    assert model.prompts == []
+
+
+def test_creates_research_shape_has_no_scoped_rule():
+    """Create never sizes a change, so its research prompt promises no scoped rule."""
+    prompt = CreateMode().build().nodes["research_director"].prompt_template
+    assert "scoped" not in prompt and "Usually three to five directions" in prompt
 
 
 def test_the_research_prompt_states_the_shape_and_the_retry(tmp_path):

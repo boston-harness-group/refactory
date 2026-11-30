@@ -1393,8 +1393,8 @@ def _resend_once(ctx: Any, used_fact: str, review_file: str, review_fact: str,
 def gate_design_research(ctx: Any) -> Any:
     """Design mode's research gate: research guides the design and never fails the run.
 
-    Create mode keeps `create_ops.gate_research`, which refuses a plan it cannot use. Here
-    the plan is sent back once only when research-plan.json holds no parseable plan at
+    Create and edit use it too (C36-2), their advisories on create's card
+    (`create_ops.review_design`). The plan is sent back once only when research-plan.json holds no parseable plan at
     all; then the run proceeds with whatever exists. Everything else that gate checks --
     three to five directions for a full plan (a scoped plan's size is left to the
     model), empty fields, slugs, the findings files -- is guidance: it is listed as advisory (``research_advisory``) on

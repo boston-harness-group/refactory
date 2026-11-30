@@ -472,7 +472,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
             produces=("findings_recorded",),
             notes="write each direction's finding where the reviews will look for it",
         ))
-        # Design mode's own research gate: it never fails the run (create's still does).
+        # Design mode's research gate, which create and edit use too: it never fails the run.
         graph.add(Node(
             "gate_research", "gate", evaluator=f"{OPS}:gate_design_research",
             reads=("research-plan.json",),

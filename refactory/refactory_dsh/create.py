@@ -29,7 +29,7 @@ from typing import Any
 
 from refactory_dsh import build_loop, registry, repo_change
 from refactory_dsh.paths import project_root, project_for_nodes
-from refactory_dsh.create_ops import (CREATION_DIRECTIVE, RESEARCH_SCHEMA, STRATEGY_SCHEMA,
+from refactory_dsh.create_ops import (CREATE_RESEARCH_SCHEMA, CREATION_DIRECTIVE, STRATEGY_SCHEMA,
                                      STRATEGY_SENDBACKS_CAP)
 from refactory_dsh.build_loop import (ACCEPTANCE_BASELINE, WORKSPACE_INTRO, WORKSPACE_STOP,
                                       build_loop_knobs, wire_build_loop)
@@ -222,11 +222,6 @@ class CreateMode(build_loop.LoopLimits, Mode):
         return {
             # The build loop's knobs (`build_loop.build_loop_knobs`), as design declares them.
             **loop,
-            "research_attempts": Knob(
-                3, "int", lo=1, hi=8,
-                description="how many times the research step may be retried when its "
-                            "plan is not a plan or its findings were never written",
-            ),
             "design_attempts": Knob(
                 1, "int", lo=0, hi=STRATEGY_SENDBACKS_CAP,
                 description="how many times a strategy whose intended graph does not "
@@ -389,7 +384,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "findings to `research/<slug>.md` under the run directory, then write "
                 "`research-plan.json` yourself.\n\n"
                 "## What was wrong with the last plan\n{{research_review}}\n\n"
-                "## The plan's shape\n" + RESEARCH_SCHEMA + "\n"
+                "## The plan's shape\n" + CREATE_RESEARCH_SCHEMA + "\n"
                 "## API\n{{api}}\n\n## Reference package\n{{reference}}\n"
             ),
             reads=("brief.json", "survey.json", "research-review.txt"),
@@ -408,14 +403,17 @@ class CreateMode(build_loop.LoopLimits, Mode):
             produces=("findings_recorded",),
             notes="write each direction's finding where the reviews will look for it",
         ))
+        # Design's research gate (`design_ops.gate_design_research`, C36): it re-asks once
+        # only when there is no parseable plan, then proceeds; what is off goes on the
+        # approval card as ``research:`` advisories (`create_ops.review_design`).
         graph.add(Node(
-            "gate_research", "gate", evaluator=f"{OPS}:gate_research",
+            "gate_research", "gate", evaluator="refactory_dsh.design_ops:gate_design_research",
             reads=("research-plan.json",),
             writes=("research-review.txt",),
-            produces=("research_review", "research_attempts_used"),
-            knobs=("research_attempts",),
+            produces=("research_review", "research_attempts_used", "research_advisory"),
             max_iterations=8,
-            notes="proceed only when the plan is a plan and its findings exist",
+            notes="reloop once only when there is no parseable plan; otherwise proceed, "
+                  "with what is off listed on the approval card",
         ))
         graph.add(Node(
             "strategy_director", "agent",

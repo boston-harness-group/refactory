@@ -465,9 +465,9 @@ def research_problems(ctx: Any, raw: str, research_scope: str, *,
                       count: str = "required") -> list[str]:
     """What is wrong with a research plan, one line each; [] when nothing is.
 
-    Create's `gate_research` refuses a plan on these; design mode's
-    `design_ops.gate_design_research` lists them as advice (``count="suggested"``) and
-    proceeds.
+    Design's research gate (`design_ops.gate_design_research`), which create and edit
+    use too, lists them as advice (``count="suggested"``) and proceeds; it uses the first
+    one as the reason to re-ask when the plan does not parse.
     """
     problems: list[str] = []
     entries = _plan(raw)
@@ -530,37 +530,6 @@ def research_problems(ctx: Any, raw: str, research_scope: str, *,
                             )
                         seen_fids.add(fid)
     return problems
-
-
-def gate_research(ctx: Any) -> str:
-    """Proceed only when the plan is a plan and its findings are on disk.
-
-    The stage exists to ground the design in facts, and a node that narrates its
-    intent instead of producing the array satisfies ``writes=("research-plan.json",)``
-    with any bytes at all: two real runs wrote a prose status message about subagents
-    "running in the background", left ``research/`` empty, and the design proceeded on
-    unverified assumptions. The reasons go to `research-review.txt` and back into the
-    next attempt's prompt, exactly as the design review's do.
-    """
-    raw = ctx.read_text("research-plan.json")
-    allowed = int(ctx.knob("research_attempts", 3))
-    # Read research_scope from the run's facts, NOT from knobs.
-    research_scope = ctx.facts.get("research_scope", "full")
-    problems = research_problems(ctx, raw, research_scope)
-    used = int(ctx.facts.get("research_attempts_used", 0)) + 1
-    report = "\n".join(f"- {problem}" for problem in problems)
-    ctx.write_text("research-review.txt", report or "ok\n")
-    ctx.set_fact(
-        "research_review", report or "(every direction is answered and written down)"
-    )
-    if not problems:
-        return "proceed"
-    if used >= allowed:
-        raise ValueError(
-            f"the research is still not usable after {used} attempt(s):\n{report}"
-        )
-    ctx.set_fact("research_attempts_used", used)
-    return Verdict("reloop", report)
 
 
 def _revision_source(identifier: str) -> str:
@@ -687,6 +656,14 @@ Rules:
   the work is either done or it is not.
 """
 
+#: Create's and edit's copy of the plan's shape: create never sizes a change, so it has
+#: no scoped rule, and design's research gate makes the count advice (C36-2).
+_SCOPED_COUNT_RULE = ("Between three and five directions for a full design, or one to three "
+                      "for a scoped change. The research scope is a fact set by the prepare step.")
+assert _SCOPED_COUNT_RULE in RESEARCH_SCHEMA
+CREATE_RESEARCH_SCHEMA = RESEARCH_SCHEMA.replace(
+    _SCOPED_COUNT_RULE, "Usually three to five directions; you decide how many.")
+
 #: What the emit and review prompts show for the review gates' verdicts before any
 #: gate has refused anything. A fact no gate has produced yet would otherwise reach
 #: the worker as a raw ``{{qa_gate}}``, which reads as text to act on, not as "none".
@@ -780,6 +757,11 @@ def review_design(ctx: Any) -> str:
     problems = _review(raw)
     advisories = [f"- research: {_finding_advisory(problem)}" for problem in
                   findings_coverage.gate_problems(ctx, document='strategy.json')]
+    # What design's research gate let through (`design_ops.gate_design_research`), as
+    # design's card lists it.
+    advisories.extend(f"- research: {line[2:]}"
+                      for line in str(ctx.facts.get("research_advisory") or "").splitlines()
+                      if line.startswith("- "))
     sent = int(ctx.facts.get("design_attempts_used", 0) or 0)
     report = "\n".join(f"- {problem}" for problem in problems)
     # A rewrite also shows what is advisory, to fix while it is there, as design's does.
