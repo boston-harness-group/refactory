@@ -7662,7 +7662,7 @@ iterate a Task's items and score the passes it verified. Inspect declared ports 
 
 ## default_pack/create
 
-Build a reusable mode package from a brief, name and task/single-shot inputs. After the approved strategy and design it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names.
+Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names.
 
 ```json
 {
@@ -7680,13 +7680,18 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "condition": null,
+      "source": "check_design_claims",
+      "target": "gate_design_review"
+    },
+    {
+      "condition": null,
       "source": "classify_reloop",
       "target": "scope_reloop"
     },
     {
       "condition": null,
       "source": "design",
-      "target": "pick_corrections"
+      "target": "check_design_claims"
     },
     {
       "condition": null,
@@ -7712,6 +7717,16 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "condition": "proceed",
       "source": "gate_check",
       "target": "rerun_probes"
+    },
+    {
+      "condition": "reloop",
+      "source": "gate_design_review",
+      "target": "design"
+    },
+    {
+      "condition": "proceed",
+      "source": "gate_design_review",
+      "target": "gate_strategy"
     },
     {
       "condition": "reread",
@@ -7766,7 +7781,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": "proceed",
       "source": "gate_strategy",
-      "target": "design"
+      "target": "pick_corrections"
     },
     {
       "condition": null,
@@ -7861,12 +7876,17 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": "proceed",
       "source": "review",
-      "target": "gate_strategy"
+      "target": "design"
     },
     {
       "condition": "reloop",
       "source": "review",
       "target": "synthesize_strategy"
+    },
+    {
+      "condition": "document",
+      "source": "scope_reloop",
+      "target": "design"
     },
     {
       "condition": "research",
@@ -7902,6 +7922,10 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
   "gates": [
     {
       "id": "gate_check",
+      "user": false
+    },
+    {
+      "id": "gate_design_review",
       "user": false
     },
     {
@@ -7982,13 +8006,21 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "validation"
     },
     {
+      "call": "refactory_dsh.create_ops:check_package_claims",
+      "id": "check_design_claims",
+      "kind": "op",
+      "knobs": [],
+      "notes": "an edit's design claims about the package it revises are checked deterministically; a new package's are skipped, with the reason",
+      "role": "ceo"
+    },
+    {
       "call": "",
       "id": "classify_reloop",
       "kind": "agent",
       "knobs": [
         "classify_reloop__system_prompt"
       ],
-      "notes": "classify the person's strategy-gate feedback as approach or research",
+      "notes": "classify the person's gate feedback as document, approach or research",
       "role": "ceo"
     },
     {
@@ -8070,6 +8102,17 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "validation"
     },
     {
+      "call": "refactory_dsh.design_ops:gate_design_review",
+      "gate_kind": "fn",
+      "id": "gate_design_review",
+      "kind": "gate",
+      "knobs": [
+        "design_review_attempts"
+      ],
+      "notes": "reloop to design only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
+      "role": "ceo"
+    },
+    {
       "call": "refactory_dsh.design_ops:gate_overwatch",
       "gate_kind": "fn",
       "id": "gate_overwatch",
@@ -8110,7 +8153,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "gate_strategy",
       "kind": "gate",
       "knobs": [],
-      "notes": "{{strategy_card}}\n\nApprove the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop with what to change: the approach is planned again, or the research is redone first when you ask for something to be learned. Declared inputs: {{requires_input}}",
+      "notes": "{{design_card}}\n\nApprove the design before any code is written? It is in design.md in the run directory, and the package is built from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way (a note corrects the design first), or reloop with what to change: the document is revised, the approach is planned again, or the research is redone first when you ask for something to be learned. Declared inputs: {{requires_input}}",
       "role": "ceo"
     },
     {
@@ -8299,7 +8342,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "scope_reloop",
       "kind": "gate",
       "knobs": [],
-      "notes": "route to synthesize_strategy (approach) or research_director (research)",
+      "notes": "route to design (document), synthesize_strategy (approach) or research_director (research)",
       "role": "ceo"
     },
     {
@@ -8485,6 +8528,18 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     "design_attempts": {
       "default": 1,
       "description": "how many times a strategy whose intended graph does not hold together is sent back before it goes to the approval gate as it is, its problems on the card; research coverage is advisory and never sends it back",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        0,
+        2
+      ],
+      "value": 1,
+      "values": []
+    },
+    "design_review_attempts": {
+      "default": 1,
+      "description": "how many times a design whose ## Changes section is missing or empty is sent back for a rewrite before it goes to the approval gate as it is; every other finding is advisory and never sends it back",
       "frozen": false,
       "kind": "int",
       "range": [
@@ -8850,8 +8905,8 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "cli": "refactory ceo default_pack/create",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
-    "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the approved strategy and design it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names.",
-    "reviewed_schema": "f1063c914b3de0a50f6150e2fd077f5bbb605aac11cdf3314bce748705fca610"
+    "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names.",
+    "reviewed_schema": "86557082bc2662f5dcf4a78a9e617abe6beafe2e76552e3a39fdc95619a2a040"
   }
 }
 ```
@@ -11533,13 +11588,18 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "condition": null,
+      "source": "check_design_claims",
+      "target": "gate_design_review"
+    },
+    {
+      "condition": null,
       "source": "classify_reloop",
       "target": "scope_reloop"
     },
     {
       "condition": null,
       "source": "design",
-      "target": "pick_corrections"
+      "target": "check_design_claims"
     },
     {
       "condition": null,
@@ -11565,6 +11625,16 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "condition": "proceed",
       "source": "gate_check",
       "target": "rerun_probes"
+    },
+    {
+      "condition": "reloop",
+      "source": "gate_design_review",
+      "target": "design"
+    },
+    {
+      "condition": "proceed",
+      "source": "gate_design_review",
+      "target": "gate_strategy"
     },
     {
       "condition": "reread",
@@ -11619,7 +11689,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": "proceed",
       "source": "gate_strategy",
-      "target": "design"
+      "target": "pick_corrections"
     },
     {
       "condition": null,
@@ -11714,12 +11784,17 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": "proceed",
       "source": "review",
-      "target": "gate_strategy"
+      "target": "design"
     },
     {
       "condition": "reloop",
       "source": "review",
       "target": "synthesize_strategy"
+    },
+    {
+      "condition": "document",
+      "source": "scope_reloop",
+      "target": "design"
     },
     {
       "condition": "research",
@@ -11755,6 +11830,10 @@ Revise an existing mode package on design mode's build loop: the run starts from
   "gates": [
     {
       "id": "gate_check",
+      "user": false
+    },
+    {
+      "id": "gate_design_review",
       "user": false
     },
     {
@@ -11835,13 +11914,21 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "validation"
     },
     {
+      "call": "refactory_dsh.create_ops:check_package_claims",
+      "id": "check_design_claims",
+      "kind": "op",
+      "knobs": [],
+      "notes": "an edit's design claims about the package it revises are checked deterministically; a new package's are skipped, with the reason",
+      "role": "ceo"
+    },
+    {
       "call": "",
       "id": "classify_reloop",
       "kind": "agent",
       "knobs": [
         "classify_reloop__system_prompt"
       ],
-      "notes": "classify the person's strategy-gate feedback as approach or research",
+      "notes": "classify the person's gate feedback as document, approach or research",
       "role": "ceo"
     },
     {
@@ -11923,6 +12010,17 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "validation"
     },
     {
+      "call": "refactory_dsh.design_ops:gate_design_review",
+      "gate_kind": "fn",
+      "id": "gate_design_review",
+      "kind": "gate",
+      "knobs": [
+        "design_review_attempts"
+      ],
+      "notes": "reloop to design only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
+      "role": "ceo"
+    },
+    {
       "call": "refactory_dsh.design_ops:gate_overwatch",
       "gate_kind": "fn",
       "id": "gate_overwatch",
@@ -11963,7 +12061,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "gate_strategy",
       "kind": "gate",
       "knobs": [],
-      "notes": "{{strategy_card}}\n\nApprove the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop with what to change: the approach is planned again, or the research is redone first when you ask for something to be learned. Declared inputs: {{requires_input}}",
+      "notes": "{{design_card}}\n\nApprove the design before any code is written? It is in design.md in the run directory, and the package is built from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way (a note corrects the design first), or reloop with what to change: the document is revised, the approach is planned again, or the research is redone first when you ask for something to be learned. Declared inputs: {{requires_input}}",
       "role": "ceo"
     },
     {
@@ -12152,7 +12250,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "scope_reloop",
       "kind": "gate",
       "knobs": [],
-      "notes": "route to synthesize_strategy (approach) or research_director (research)",
+      "notes": "route to design (document), synthesize_strategy (approach) or research_director (research)",
       "role": "ceo"
     },
     {
@@ -12338,6 +12436,18 @@ Revise an existing mode package on design mode's build loop: the run starts from
     "design_attempts": {
       "default": 1,
       "description": "how many times a strategy whose intended graph does not hold together is sent back before it goes to the approval gate as it is, its problems on the card; research coverage is advisory and never sends it back",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        0,
+        2
+      ],
+      "value": 1,
+      "values": []
+    },
+    "design_review_attempts": {
+      "default": 1,
+      "description": "how many times a design whose ## Changes section is missing or empty is sent back for a rewrite before it goes to the approval gate as it is; every other finding is advisory and never sends it back",
       "frozen": false,
       "kind": "int",
       "range": [
@@ -12704,7 +12814,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory.",
-    "reviewed_schema": "2f798c4b302bf8dd94884f10e6e474fbeb64ed9579aa04a214897b0e558404d2"
+    "reviewed_schema": "18077d6166ce9ddc6fcbbe1c2cef2e261704645028839efe752ba2b5fee67dcf"
   }
 }
 ```

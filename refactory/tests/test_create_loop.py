@@ -416,3 +416,35 @@ def test_late_corrections_do_not_hide_a_write_after_the_reviews(tmp_path, projec
     assert design_ops._judge_overwatch(ctx) == "reloop"
     assert len(sent) == 1 and "after the reviews" in sent[0] and "p1.csv" in sent[0]
     assert input_guard.damage(ctx.workdir) == [f"modified: {plates / 'p1.csv'}"]
+
+
+# ── C36-3: the person approves design.md; a correction reaches it and the build ──
+
+
+def test_a_correction_at_the_gate_reaches_the_design_and_the_build(tmp_path, project):
+    """The person approves the design document with a correction, through the real
+    channel (the run stops at the gate; the verdict and note go into the ledger; the run
+    resumes): pick_corrections and apply_corrections write it into design.md before the
+    builder's first round, and the builder is shown it, as in design mode."""
+    from refactory_dsh.steering import Ledger
+
+    run = tmp_path / "run"
+    front = script(render(good_files(NAME)))
+    at = front.index(DESIGN_ANSWER) + 1
+    first = FakeModel(front[:at])
+    stopped = create_module.create(
+        CreateConfig(name=NAME, brief="count to a target", workdir=run, single_shot=True),
+        client=first)
+    assert stopped.gate_stop == "gate_strategy", stopped.error
+    ledger = Ledger(run)
+    ledger.verdict("gate_strategy", "proceed")
+    ledger.note("constraint", "CORRECTION-NOTE: count in steps of two")
+    corrected = DESIGN_ANSWER.replace("counts up to a target",
+                                      "counts up to a target in steps of two")
+    second = FakeModel([corrected, *front[at:]])
+    second._siteless_clause = {"kind": "design", "heading": "Summary"}
+    done = CreateMode.resume(run, model=second)
+    assert done.exit_ok, done.error
+    assert "in steps of two" in (run / "design.md").read_text()
+    [builder] = _builder_prompts(second)
+    assert "CORRECTION-NOTE: count in steps of two" in builder

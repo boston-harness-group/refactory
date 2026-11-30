@@ -694,12 +694,16 @@ def scope_reloop(ctx: Any) -> Any:
     Returns Verdict('document') or Verdict('approach').
     Defaults to 'approach' on any failure.
     """
-    REVISE_ONLY = (
-        "design.md in your working directory is the document to revise: read it first. "
-        "Revise only what the feedback above asks for; produce the full document. "
-        "Do not reconsider the strategy."
-    )
-    return route_gate_reloop(ctx, ("document", "approach"), instructions={"document": REVISE_ONLY})
+    return route_gate_reloop(ctx, ("document", "approach"),
+                             instructions={"document": DOCUMENT_REVISION})
+
+
+#: What the design writer is told on a ``document`` send-back (design's and create's).
+DOCUMENT_REVISION = (
+    "design.md in your working directory is the document to revise: read it first. "
+    "Revise only what the feedback above asks for; produce the full document. "
+    "Do not reconsider the strategy."
+)
 
 
 def route_gate_reloop(ctx: Any, scopes: tuple[str, ...], *,
@@ -1285,6 +1289,9 @@ def design_review_status(facts: dict) -> str:
 
     - ``Design review: PASS``, or ``Design review: FAIL, N unresolved`` and the line
       naming the section the build needs that is still missing;
+    - in create and edit, ``Strategy review: PASS`` or ``Strategy review: FAIL, N
+      unresolved`` and the structural problems its sends-back did not fix
+      (``strategy_review_status``, `create_ops.review_design`);
     - ``Scale: <scoped|full> — <reason>``, and when a sizer sized the change before
       research, `` (before research: <scope> — <reason>)`` on the same line, naming
       the widening when a lean research was widened;
@@ -1295,8 +1302,8 @@ def design_review_status(facts: dict) -> str:
     - ``Unverified claims (high, advisory): N``, one ``- unverified claim: …`` line each:
       what the claims check could not confirm;
     - ``Claims check (advisory): N notes``: where a drifted quote was found;
-    - ``Other advisories: N``: the gate's other items, and what the research and
-      pitfalls gates let through.
+    - ``Other advisories: N``: the gate's other items, create's strategy findings
+      (``strategy_review_advisory``), and what the research and pitfalls gates let through.
 
     Only the headline's unresolved lines sent the design back; nothing below them did.
     """
@@ -1311,6 +1318,8 @@ def design_review_status(facts: dict) -> str:
                   if ln.startswith("- ")]
     lines = ["Design review: " + (f"FAIL, {len(unresolved)} unresolved" if unresolved else "PASS"),
              *unresolved]
+    # Create's strategy review (`create_ops.review_design`), which design mode has not.
+    lines.extend(ln for ln in str(facts.get("strategy_review_status") or "").splitlines() if ln)
     reason = facts.get("research_scope_reason")
     if reason:
         before = ""
@@ -1334,8 +1343,8 @@ def design_review_status(facts: dict) -> str:
     if notes:
         lines.append(f"Claims check (advisory): {len(notes)} note{'s' if len(notes) != 1 else ''}")
         lines.extend(f"- {note}" for note in notes)
-    advisories = [ln for ln in str(facts.get("design_review_advisory") or "").splitlines()
-                  if ln.startswith("- ")]
+    advisories = [ln for key in ("design_review_advisory", "strategy_review_advisory")
+                  for ln in str(facts.get(key) or "").splitlines() if ln.startswith("- ")]
     for step in ("research", "pitfalls"):
         advisories.extend(f"- {step}: {ln[2:]}"
                           for ln in str(facts.get(f"{step}_advisory") or "").splitlines()

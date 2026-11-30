@@ -494,7 +494,16 @@ SCOPED_RESEARCH_ANSWER = json.dumps([
     },
 ])
 PERSPECTIVES_ANSWER = "perspectives: the simplest thing that works, and the criteria"
-DESIGN_ANSWER = "a design"
+#: Create's design document, in design's layout: the design review sends a design back
+#: only when ``## Changes`` is missing (C36-3), so a scripted run's design has one.
+DESIGN_ANSWER = (
+    "# Count to a target\n\n"
+    "## Summary\n\nA package with one mode that counts up to a target and scores how "
+    "close it lands.\n\n"
+    "## Changes\n\n- `ops.py`: the start, step, check and finish ops.\n"
+    "- `modes/counter.py`: the counting mode and its knobs.\n\n"
+    "## Tests\n\n- The package check runs the mode on its sample and reads its score.\n"
+)
 #: The three reviews and the overwatch pass. Overwatch states its verdict because
 #: the gate reads that line rather than trusting the review's own summary.
 REVIEW_ANSWERS = [

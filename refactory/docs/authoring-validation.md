@@ -1,7 +1,9 @@
 # Authoring validation and intent audits
 
 Create and Edit run design mode's build loop (`build_loop.wire_build_loop`) after
-their approved strategy and design: the same nodes and ops, with a package's
+the person approves their design document (`design.md`, after design's claims check for an
+edit and design's design review; the card is design's, with the strategy review's status
+and advisories on it): the same nodes and ops, with a package's
 acceptance check (`acceptance` `package`, `package_check`) in place of design's test
 command. The builder writes the package in a clone of the run's own scratch
 repository (`package_delivery`: its base commit is the package an edit revises, or
@@ -18,7 +20,7 @@ requires successful validation and current review.
 
 ```mermaid
 flowchart TD
-  A[Brief, research, accepted strategy/design] --> P[pick_corrections]
+  A[Brief, research, strategy, approved design.md] --> P[pick_corrections]
   P --> B[Builder in its workspace, refactory-package-check]
   B --> C[Materialise: the attempt's commit]
   C --> S{Structural check}

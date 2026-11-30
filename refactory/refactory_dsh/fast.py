@@ -247,7 +247,7 @@ class CreateFastMode(CreateMode):
         knobs = super().declare()
         # create's research and review knobs, and the full build loop's, which design_fast
         # does not declare either.
-        for name in ("design_attempts", "check_attempts", "review_attempts",
+        for name in ("design_attempts", "design_review_attempts", "check_attempts", "review_attempts",
                      "fix_rounds", "judge_rereads", "self_check_fixups", "self_check_timeout_s",
                      "builder_timeout_s"):
             knobs.pop(name, None)

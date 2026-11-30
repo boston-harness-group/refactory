@@ -64,6 +64,18 @@
       "command_timeout_s": 130200,
       "_type": "FnNode"
     },
+    "check_design_claims": {
+      "id": "check_design_claims",
+      "reads": [
+        "design.md"
+      ],
+      "writes": [],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_dsh.create_ops:check_package_claims",
+      "callable_name": "refactory_dsh.create_ops:check_package_claims",
+      "notes": "an edit's design claims about the package it revises are checked deterministically; a new package's are skipped, with the reason",
+      "_type": "FnNode"
+    },
     "classify_reloop": {
       "id": "classify_reloop",
       "reads": [],
@@ -73,7 +85,7 @@
       "blocking": true,
       "role": "ceo",
       "model": "",
-      "prompt_template": "The person reviewed the strategy and sent it back with feedback.\nRead their feedback above.\n\nClassify whether they want:\n- **approach**: the feedback rejects or changes the chosen approach, the graph, its nodes or knobs, its score, what it will or will not do, or how the strategy is written \u2014 what the research found is enough to answer it.\n- **research**: the feedback says something must be learned first: a question the research did not ask, a source or package it did not read, or a finding it got wrong.\n\nWhen in doubt, choose approach.\n\nWrite exactly one JSON object with two fields:\n```json\n{\"scope\": \"approach\" | \"research\", \"reason\": \"one-line reason\"}\n```",
+      "prompt_template": "The person reviewed the design and sent it back with feedback.\nRead their feedback above.\n\nClassify whether they want:\n- **document**: the feedback is about wording, formatting, structure, missing details, a site, or a test in design.md \u2014 the technical approach itself is fine.\n- **approach**: the feedback rejects or changes the chosen approach, the graph, its nodes or knobs, its score, what it will or will not do, or how the strategy is written \u2014 what the research found is enough to answer it.\n- **research**: the feedback says something must be learned first: a question the research did not ask, a source or package it did not read, or a finding it got wrong.\n\nWhen in doubt, choose approach.\n\nWrite exactly one JSON object with two fields:\n```json\n{\"scope\": \"document\" | \"approach\" | \"research\", \"reason\": \"one-line reason\"}\n```",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -107,6 +119,7 @@
       "id": "design",
       "reads": [
         "brief.json",
+        "reviews/design-review-feedback.txt",
         "strategy.json"
       ],
       "writes": [
@@ -115,7 +128,7 @@
       "blocking": true,
       "role": "ceo",
       "model": "",
-      "prompt_template": "{{intent}}\n\nPackage name: {{name}}\nBrief: {{brief}}\n\n## The class of work this harness is for\n{{class_of_work}}\n\nRead the API below and write the design for the package: every operation, every node, every knob, and what score() reads. Be concrete and complete \u2014 the next step writes the code from your design alone. For each required deliverable, name its meaningful content, producer, run-time check, and whether score() measures it. Protect required ungraded producers with Mode.invariants(), using artifact_produced where appropriate. A placeholder or same-named fallback is not the requested output. Preserve mathematical reasoning in the delivered document, not only in transient programs or execution metadata. Design for the whole class of work, not for one sample: when a Task is bound, the harness reads its input from that Task's item or accepts it as a declared input. The `data` node is the harness's input port, so its items come from the Task it binds or from a `source_path` with a `source_format` at run time, never from a list baked into the graph.\n\n## The approach that was chosen\n{{strategy}}\n\n## What this mode must take as input\n{{requires_input}}\n## API\n{{api}}\n\n## Reference package\n{{reference}}\n\nYour design.md must contain, in this order:\n\n1. An H1 heading (`#`) that says what the package does. Never use the package name alone as the title.\n\n2. `## Summary` \u2014 what the package does and for whom, in two to four sentences.\n\n3. `## Changes` \u2014 one bullet per file of the package, its path relative to the package's root (`__init__.py`, `mode.py`, `ops.py`, `README.md`, ...): `path` \u2014 what it holds. For a revision, only the files it adds, changes or removes. This is the one section the build cannot proceed without.\n\n4. `## Tests` \u2014 one bullet per check that shows the package works: the smoke on the brief's sample, the run with its input empty, and any run on another input, each with what it proves.\n\nWhen the person corrects the design at the approval gate, the step that applies the corrections adds `## Corrections at approval`; do not write it yourself.\n\nAdd any of these optional sections only where it helps the build; leave out the ones that would say nothing:\n- `## Ask mapping` \u2014 a table `| Ask (quoted from brief) | Design section | Test |`, one row per ask, quoting the brief verbatim.\n- `## Behaviour changes` \u2014 for a revision: each behaviour of the package a user will see change.\n",
+      "prompt_template": "{{intent}}\n\nPackage name: {{name}}\nBrief: {{brief}}\n\n## The class of work this harness is for\n{{class_of_work}}\n\nRead the API below and write the design for the package: every operation, every node, every knob, and what score() reads. Be concrete and complete \u2014 the next step writes the code from your design alone. For each required deliverable, name its meaningful content, producer, run-time check, and whether score() measures it. Protect required ungraded producers with Mode.invariants(), using artifact_produced where appropriate. A placeholder or same-named fallback is not the requested output. Preserve mathematical reasoning in the delivered document, not only in transient programs or execution metadata. Design for the whole class of work, not for one sample: when a Task is bound, the harness reads its input from that Task's item or accepts it as a declared input. The `data` node is the harness's input port, so its items come from the Task it binds or from a `source_path` with a `source_format` at run time, never from a list baked into the graph.\n\n## The approach that was chosen\n{{strategy}}\n\n## What this mode must take as input\n{{requires_input}}\n## API\n{{api}}\n\n## Reference package\n{{reference}}\n\n## What the design checks found\n{{design_review_feedback}}\n\n## Approval gate feedback\n{{gate_strategy_feedback}}\n\n{{gate_revision_instruction}}\n\n{% if revision_of %}Claims about the package being revised use the subject-at-citation-quote form, with paths as the reference package lists them: `name()` at `modes/x.py:42`: `def name(self):`. The subject names the function, attribute or class; the quote is the line at that position. This form is mechanically checked, and a claim the check cannot confirm is shown to the person who approves the design.\n\n{% endif %}Your design.md must contain, in this order:\n\n1. An H1 heading (`#`) that says what the package does. Never use the package name alone as the title.\n\n2. `## Summary` \u2014 what the package does and for whom, in two to four sentences.\n\n3. `## Changes` \u2014 one bullet per file of the package, its path relative to the package's root (`__init__.py`, `mode.py`, `ops.py`, `README.md`, ...): `path` \u2014 what it holds. For a revision, only the files it adds, changes or removes. This is the one section the build cannot proceed without.\n\n4. `## Tests` \u2014 one bullet per check that shows the package works: the smoke on the brief's sample, the run with its input empty, and any run on another input, each with what it proves.\n\nWhen the person corrects the design at the approval gate, the step that applies the corrections adds `## Corrections at approval`; do not write it yourself.\n\nAdd any of these optional sections only where it helps the build; leave out the ones that would say nothing:\n- `## Ask mapping` \u2014 a table `| Ask (quoted from brief) | Design section | Test |`, one row per ask, quoting the brief verbatim.\n- `## Behaviour changes` \u2014 for a revision: each behaviour of the package a user will see change.\n\nThe person who approves the design reads it before anything is built: keep it short.\n\n## Claims check feedback\n{{claims_check_feedback}}",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -243,6 +256,25 @@
       "max_iterations": 8,
       "_type": "GateNode"
     },
+    "gate_design_review": {
+      "id": "gate_design_review",
+      "reads": [
+        "brief.json",
+        "design.md",
+        "research/",
+        "strategy/"
+      ],
+      "writes": [
+        "reviews/design-review-feedback.txt"
+      ],
+      "blocking": true,
+      "evaluator_type": "fn",
+      "evaluator_role": null,
+      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_design_review",
+      "gate_prompt": "reloop to design only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
+      "max_iterations": 6,
+      "_type": "GateNode"
+    },
     "gate_overwatch": {
       "id": "gate_overwatch",
       "reads": [
@@ -312,14 +344,14 @@
       "reads": [
         "brief.json",
         "delivery.md",
-        "strategy.json"
+        "design.md"
       ],
       "writes": [],
       "blocking": true,
       "evaluator_type": "user",
       "evaluator_role": null,
       "evaluator_command": null,
-      "gate_prompt": "{{strategy_card}}\n\nApprove the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop with what to change: the approach is planned again, or the research is redone first when you ask for something to be learned. Declared inputs: {{requires_input}}",
+      "gate_prompt": "{{design_card}}\n\nApprove the design before any code is written? It is in design.md in the run directory, and the package is built from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way (a note corrects the design first), or reloop with what to change: the document is revised, the approach is planned again, or the research is redone first when you ask for something to be learned. Declared inputs: {{requires_input}}",
       "max_iterations": 4,
       "_type": "GateNode"
     },
@@ -450,6 +482,7 @@
         "delivery.md",
         "feedback-initial.json",
         "research-review.txt",
+        "reviews/design-review-feedback.txt",
         "strategy-review.txt",
         "validation.txt"
       ],
@@ -647,12 +680,18 @@
       "reads": [
         "reloop-scope.json"
       ],
-      "writes": [],
+      "writes": [
+        "research-plan.json",
+        "research-superseded/",
+        "research/",
+        "strategy-plan.json",
+        "strategy/"
+      ],
       "blocking": true,
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.create_ops:scope_strategy_reloop",
-      "gate_prompt": "route to synthesize_strategy (approach) or research_director (research)",
+      "gate_prompt": "route to design (document), synthesize_strategy (approach) or research_director (research)",
       "max_iterations": 4,
       "_type": "GateNode"
     },
@@ -727,7 +766,7 @@
       "blocking": true,
       "role": "ceo",
       "model": "",
-      "prompt_template": "{{intent}}\n\nPackage name: {{name}}\nBrief: {{brief}}\n\n## What already exists\n{{survey}}\n\n## What the research found\n{{research}}\n\n## The perspectives\n{{strategy_plan}}\n\n## What went wrong last time\n{{design_review}}\n\n## What this mode must take as input\n{{requires_input}}\n\nCompile the perspectives into one strategy. Every ask in the brief must appear in it unless the user explicitly agreed to exclude it; naming an ask out of scope does not supply that agreement. Preserve user-approved non-goals and later explicit user steering. An unmet ask remains unresolved. Then decide the approach: consider at least two, say why the one you chose wins, say what it will not do, name the existing mode it is closest to, and describe the graph you intend to write.\n\nThe research detail files (`research/*.md`) and strategy detail files (`strategy/*.md`) are available as reads. Each carries finding ids (`FND-<slug>-<n>`). Include a `findings` field in the strategy mapping every finding id to the node or knob that handles it, or `[set-aside: reason]`.\n\nWrite one JSON object and nothing else:\n\n{\"considered\": [{\"approach\": \"...\", \"why_not\": \"...\"}],\n \"chosen\": \"<the approach>\",\n \"why\": \"<why it wins>\",\n \"will_not\": [\"<something deliberately out of scope>\"],\n \"closest_existing\": \"<package>/<mode>, or 'none'\",\n \"knobs\": [{\"name\": \"...\", \"kind\": \"int|float|bool|str|enum\", \"default\": ...,\n            \"lo\": null, \"hi\": null, \"enum\": [], \"description\": \"...\"}],\n \"nodes\": [{\"id\": \"...\", \"kind\": \"op|agent|gate|fork|join|data\",\n            \"reads\": [], \"writes\": [], \"produces\": [], \"knobs\": [],\n            \"notes\": \"...\"}],\n \"edges\": [{\"source\": \"...\", \"target\": \"...\", \"condition\": null}],\n \"start\": \"<node id>\",\n \"score\": \"<which produced fact score() reads, and why that is the right number>\",\n \"inputs\": [\"<knob names the mode must accept as input data, empty when the mode generates without input>\"],\n \"samples\": {\"<input knob>\": \"<the sample the brief gives for it, copied exactly: a path or a short text>\"},\n \"findings\": {\"FND-<slug>-<n>\": \"<node or knob that handles it, or [set-aside: reason]>\"}}\n\nRules:\n- At least two approaches in `considered`. One approach is not a choice.\n- `nodes` and `edges` describe the graph you intend to write, so it can be checked\n  before any code exists. The node fields above are common fields, not a closed\n  list. Add the fields required by each node's kind below, at the node's top level;\n  putting them only in `notes` does not declare them. List each declared knob in\n  `knobs` on the nodes that consume it.\n- An `op` requires `call: \"<module>:<function>\"`.\n- An `agent` requires a nonempty `prompt_template` containing its actual worker\n  instructions. A `call` or a module path to a prompt constant is not a substitute\n  for `prompt_template`. It may also declare `role` and `tools`.\n- A function `gate` requires `evaluator: \"<module>:<function>\"`. A person-answered\n  or agent-answered gate instead declares `gate_kind: \"user\"` or `\"agent\"` and no\n  evaluator. Gates need at least two outgoing edges with distinct, nonempty\n  `condition` verdicts, no unconditional edge, and a bounded `max_iterations`.\n- A `data` node requires `subgraph_entry` and `subgraph_exit`, naming the first\n  and last nodes of the per-item subgraph. Bind the requested `task_ref`, or use a\n  runtime `source_path` and `source_format`; do not bake instances into the graph.\n  It writes `current_item.json` before each pass; declare that write when consumed.\n  Declare `item_scores` in `produces` when score() aggregates Task verdicts.\n  The subgraph is entered through these fields, NOT through an ordinary edge.\n  The data node has at most one outgoing edge, to the continuation AFTER all items;\n  the per-item exit does not need an edge back to the data node or to that\n  continuation. For example, `items` with subgraph_entry=`solve` and\n  subgraph_exit=`publish` has per-item edges solve -> execute -> explain -> publish\n  and one outer edge items -> finish. Do not add items -> solve or publish -> finish.\n  When the requested harness is Task-bound, its start node is the data node.\n- A `fork` declares `targets` naming its branch entries. A `join` declares `sources`\n  naming the branch exits it waits for. These fields connect the parallel branches;\n  do not replace them with extra ordinary edges from the fork or to the join.\n- Omit kind-specific fields that do not apply to that node. All node ids named by\n  edges, subgraph boundaries, targets and sources must exist in `nodes`.\n- Every read must be written by some node, and every declared knob consumed.\n- `closest_existing` must name a mode from the survey, or be 'none' if none is close.\n- `inputs` names every knob that receives *data to process* (a file, a folder, text),\n  as opposed to a *setting* (a threshold, a model name, a timeout). Each must be a\n  declared knob with `required: true`. A mode that generates output without input data\n  has an empty `inputs` list. A folder or repository the mode reads or changes is an\n  input too, not only the item it processes (a repo *and* a bug report: two inputs).\n- `samples` gives, for each input the brief names a sample for, that sample copied\n  exactly from the brief. The smoke runs the mode on them, on protected copies. Leave\n  out an input the brief gives no sample for; never invent one. Sample paths are not\n  knob defaults: the mode must not default an input to the person's sample.\n",
+      "prompt_template": "{{intent}}\n\nPackage name: {{name}}\nBrief: {{brief}}\n\n## What already exists\n{{survey}}\n\n## What the research found\n{{research}}\n\n## The perspectives\n{{strategy_plan}}\n\n## What went wrong last time\n{{design_review}}\n\n## Approval gate feedback\n{{gate_strategy_feedback}}\n\n## What this mode must take as input\n{{requires_input}}\n\nCompile the perspectives into one strategy. Every ask in the brief must appear in it unless the user explicitly agreed to exclude it; naming an ask out of scope does not supply that agreement. Preserve user-approved non-goals and later explicit user steering. An unmet ask remains unresolved. Then decide the approach: consider at least two, say why the one you chose wins, say what it will not do, name the existing mode it is closest to, and describe the graph you intend to write.\n\nThe research detail files (`research/*.md`) and strategy detail files (`strategy/*.md`) are available as reads. Each carries finding ids (`FND-<slug>-<n>`). Include a `findings` field in the strategy mapping every finding id to the node or knob that handles it, or `[set-aside: reason]`.\n\nWrite one JSON object and nothing else:\n\n{\"considered\": [{\"approach\": \"...\", \"why_not\": \"...\"}],\n \"chosen\": \"<the approach>\",\n \"why\": \"<why it wins>\",\n \"will_not\": [\"<something deliberately out of scope>\"],\n \"closest_existing\": \"<package>/<mode>, or 'none'\",\n \"knobs\": [{\"name\": \"...\", \"kind\": \"int|float|bool|str|enum\", \"default\": ...,\n            \"lo\": null, \"hi\": null, \"enum\": [], \"description\": \"...\"}],\n \"nodes\": [{\"id\": \"...\", \"kind\": \"op|agent|gate|fork|join|data\",\n            \"reads\": [], \"writes\": [], \"produces\": [], \"knobs\": [],\n            \"notes\": \"...\"}],\n \"edges\": [{\"source\": \"...\", \"target\": \"...\", \"condition\": null}],\n \"start\": \"<node id>\",\n \"score\": \"<which produced fact score() reads, and why that is the right number>\",\n \"inputs\": [\"<knob names the mode must accept as input data, empty when the mode generates without input>\"],\n \"samples\": {\"<input knob>\": \"<the sample the brief gives for it, copied exactly: a path or a short text>\"},\n \"findings\": {\"FND-<slug>-<n>\": \"<node or knob that handles it, or [set-aside: reason]>\"}}\n\nRules:\n- At least two approaches in `considered`. One approach is not a choice.\n- `nodes` and `edges` describe the graph you intend to write, so it can be checked\n  before any code exists. The node fields above are common fields, not a closed\n  list. Add the fields required by each node's kind below, at the node's top level;\n  putting them only in `notes` does not declare them. List each declared knob in\n  `knobs` on the nodes that consume it.\n- An `op` requires `call: \"<module>:<function>\"`.\n- An `agent` requires a nonempty `prompt_template` containing its actual worker\n  instructions. A `call` or a module path to a prompt constant is not a substitute\n  for `prompt_template`. It may also declare `role` and `tools`.\n- A function `gate` requires `evaluator: \"<module>:<function>\"`. A person-answered\n  or agent-answered gate instead declares `gate_kind: \"user\"` or `\"agent\"` and no\n  evaluator. Gates need at least two outgoing edges with distinct, nonempty\n  `condition` verdicts, no unconditional edge, and a bounded `max_iterations`.\n- A `data` node requires `subgraph_entry` and `subgraph_exit`, naming the first\n  and last nodes of the per-item subgraph. Bind the requested `task_ref`, or use a\n  runtime `source_path` and `source_format`; do not bake instances into the graph.\n  It writes `current_item.json` before each pass; declare that write when consumed.\n  Declare `item_scores` in `produces` when score() aggregates Task verdicts.\n  The subgraph is entered through these fields, NOT through an ordinary edge.\n  The data node has at most one outgoing edge, to the continuation AFTER all items;\n  the per-item exit does not need an edge back to the data node or to that\n  continuation. For example, `items` with subgraph_entry=`solve` and\n  subgraph_exit=`publish` has per-item edges solve -> execute -> explain -> publish\n  and one outer edge items -> finish. Do not add items -> solve or publish -> finish.\n  When the requested harness is Task-bound, its start node is the data node.\n- A `fork` declares `targets` naming its branch entries. A `join` declares `sources`\n  naming the branch exits it waits for. These fields connect the parallel branches;\n  do not replace them with extra ordinary edges from the fork or to the join.\n- Omit kind-specific fields that do not apply to that node. All node ids named by\n  edges, subgraph boundaries, targets and sources must exist in `nodes`.\n- Every read must be written by some node, and every declared knob consumed.\n- `closest_existing` must name a mode from the survey, or be 'none' if none is close.\n- `inputs` names every knob that receives *data to process* (a file, a folder, text),\n  as opposed to a *setting* (a threshold, a model name, a timeout). Each must be a\n  declared knob with `required: true`. A mode that generates output without input data\n  has an empty `inputs` list. A folder or repository the mode reads or changes is an\n  input too, not only the item it processes (a repo *and* a bug report: two inputs).\n- `samples` gives, for each input the brief names a sample for, that sample copied\n  exactly from the brief. The smoke runs the mode on them, on protected copies. Leave\n  out an input the brief gives no sample for; never invent one. Sample paths are not\n  knob defaults: the mode must not default an input to the person's sample.\n",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -780,13 +819,18 @@
       "condition": null
     },
     {
+      "source": "check_design_claims",
+      "target": "gate_design_review",
+      "condition": null
+    },
+    {
       "source": "classify_reloop",
       "target": "scope_reloop",
       "condition": null
     },
     {
       "source": "design",
-      "target": "pick_corrections",
+      "target": "check_design_claims",
       "condition": null
     },
     {
@@ -812,6 +856,16 @@
     {
       "source": "gate_check",
       "target": "rerun_probes",
+      "condition": "proceed"
+    },
+    {
+      "source": "gate_design_review",
+      "target": "design",
+      "condition": "reloop"
+    },
+    {
+      "source": "gate_design_review",
+      "target": "gate_strategy",
       "condition": "proceed"
     },
     {
@@ -866,7 +920,7 @@
     },
     {
       "source": "gate_strategy",
-      "target": "design",
+      "target": "pick_corrections",
       "condition": "proceed"
     },
     {
@@ -961,13 +1015,18 @@
     },
     {
       "source": "review",
-      "target": "gate_strategy",
+      "target": "design",
       "condition": "proceed"
     },
     {
       "source": "review",
       "target": "synthesize_strategy",
       "condition": "reloop"
+    },
+    {
+      "source": "scope_reloop",
+      "target": "design",
+      "condition": "document"
     },
     {
       "source": "scope_reloop",
@@ -1014,6 +1073,7 @@
     "self_check_timeout_s": 300.0,
     "builder_timeout_s": 14400.0,
     "design_attempts": 1.0,
+    "design_review_attempts": 1.0,
     "task_ref": "",
     "single_shot": 0.0,
     "smoke_timeout_s": 1800.0,
@@ -1164,6 +1224,17 @@
       "values": [],
       "frozen": false,
       "description": "how many times a strategy whose intended graph does not hold together is sent back before it goes to the approval gate as it is, its problems on the card; research coverage is advisory and never sends it back",
+      "required": false
+    },
+    "design_review_attempts": {
+      "default": 1,
+      "kind": "int",
+      "lo": 0,
+      "hi": 2,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "how many times a design whose ## Changes section is missing or empty is sent back for a rewrite before it goes to the approval gate as it is; every other finding is advisory and never sends it back",
       "required": false
     },
     "task_ref": {

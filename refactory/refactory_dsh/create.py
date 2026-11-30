@@ -4,9 +4,10 @@ Creating a mode is the same shape as building any artifact: research, an approve
 strategy and design, then design mode's build loop (`build_loop.wire_build_loop`), the
 same nodes and ops design runs, with a package's acceptance check:
 
-    prepare -> survey -> research -> strategy -> review -> gate_strategy (the person)
-    (a send-back is sorted: the approach is planned again, or research is redone first)
-    -> design -> the build loop: pick_corrections -> emit (a workspace builder) ->
+    prepare -> survey -> research -> strategy -> review -> design -> the claims check (an
+    edit) -> the design review -> gate_strategy (the person approves design.md; a send-back
+    is sorted: the document is revised, the approach planned again, or research redone)
+    -> the build loop: pick_corrections -> emit (a workspace builder) ->
     materialise -> prepare_check (the structural package check) -> the reviews beside
     the package check (structure, smoke, empty input) -> gate_check -> the QA judge ->
     the overwatch -> report -> install -> done
@@ -35,15 +36,27 @@ from refactory_dsh.create_ops import (CREATE_RESEARCH_SCHEMA, CREATION_DIRECTIVE
 from refactory_dsh.build_loop import (ACCEPTANCE_BASELINE, WORKSPACE_INTRO, WORKSPACE_STOP,
                                       build_loop_knobs, wire_build_loop)
 from refactory_dsh.model import DEFAULT_TIMEOUT_S
-from refactory_dsh.design_ops import reloop_classifier_prompt
+from refactory_dsh.design_ops import DESIGN_RELOOP_SCOPES, reloop_classifier_prompt
 from refactory_dsh.sandbox import DEFAULT_MODEL_SMOKE_TIMEOUT_S
 from refactory_dsh.nn import Graph, Knob, Mode, Node, RunResult
 
 OPS = "refactory_dsh.create_ops"
 
+#: What an edit's design writer is told about citing the package it revises, so design's
+#: claims check can confirm each claim (C36-3; design's wording, said of a package).
+REVISION_CLAIMS = (
+    "Claims about the package being revised use the subject-at-citation-quote form, with "
+    "paths as the reference package lists them: `name()` at `modes/x.py:42`: "
+    "`def name(self):`. The subject names the function, attribute or class; the quote is "
+    "the line at that position. This form is mechanically checked, and a claim the check "
+    "cannot confirm is shown to the person who approves the design.\n\n"
+)
+
 #: How create's gate sorts a send-back (`design_ops.reloop_classifier_prompt`, C36-8):
-#: the approach, planned again from what was learned, or new research first.
+#: the document (design's wording), the approach, planned again from what was learned,
+#: or new research first.
 CREATE_RELOOP_SCOPES = (
+    DESIGN_RELOOP_SCOPES[0],
     ("approach", "the feedback rejects or changes the chosen approach, the graph, its nodes "
                  "or knobs, its score, what it will or will not do, or how the strategy is "
                  "written — what the research found is enough to answer it."),
@@ -242,6 +255,15 @@ class CreateMode(build_loop.LoopLimits, Mode):
                             "gate as it is, its problems on the card; research coverage "
                             "is advisory and never sends it back",
             ),
+            # Design's design review (`design_ops.gate_design_review`), bounded by the
+            # owner's rule: never more than two automatic sends-back (C36-3).
+            "design_review_attempts": Knob(
+                1, "int", lo=0, hi=STRATEGY_SENDBACKS_CAP,
+                description="how many times a design whose ## Changes section is missing "
+                            "or empty is sent back for a rewrite before it goes to the "
+                            "approval gate as it is; every other finding is advisory and "
+                            "never sends it back",
+            ),
             # create-v2's two creation directives: a Task class the produced mode
             # must satisfy, and whether the package iterates data per item.
             "task_ref": Knob(
@@ -360,7 +382,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
             knobs=("name", "brief", "task_ref", "single_shot", "data_node",
                    "revision_of", "requires_input", "smoke_timeout_s", "holdout"),
             writes=("brief.json", "research-review.txt", "strategy-review.txt", "validation.txt",
-                    "check-record.json", "check.txt", "feedback-initial.json", "delivery.md"),
+                    "check-record.json", "check.txt", "feedback-initial.json", "delivery.md",
+                    "reviews/design-review-feedback.txt"),
             produces=("name", "brief", "extends", "revision_of", "intent", "validation",
                       "design_review", "api", "reference", "task_ref", "class_of_work",
                       "data_node", "requires_input", "research_review", "qa_gate",
@@ -368,6 +391,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
                       "dest_existed", "check", "acceptance", "delivery", "builder_tests",
                       "deliverable_kind", "review_instructions", "verification_methods",
                       "requirements_and_corrections", "finish_items_check",
+                      "design_review_feedback", "design_review_status", "claims_check_feedback",
+                      "gate_strategy_feedback", "gate_revision_instruction",
                       *repo_change.produces()),
             notes="read the brief, open the run's worktree on its own package repository, "
                   "and publish to the prompts",
@@ -464,6 +489,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "## What the research found\n{{research}}\n\n"
                 "## The perspectives\n{{strategy_plan}}\n\n"
                 "## What went wrong last time\n{{design_review}}\n\n"
+                "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
                 "## What this mode must take as input\n{{requires_input}}\n\n"
                 "Compile the perspectives into one strategy. Every ask in the brief must "
                 "appear in it unless the user explicitly agreed to exclude it; naming "
@@ -491,55 +517,38 @@ class CreateMode(build_loop.LoopLimits, Mode):
             reads=("strategy.json", "brief.json", "research/", "strategy/"),
             writes=("strategy-review.txt", "brief.json"),
             produces=("design_review", "design_attempts_used",
-                      "finding_coverage", "strategy_review_status", "strategy_card",
+                      "finding_coverage", "strategy_review_status", "strategy_review_advisory",
                       "requires_input"),
             knobs=("design_attempts",),
             max_iterations=8,
             notes="check the intended graph before any code exists",
         ))
         # ── sort the person's send-back at gate_strategy, as design does (C36-8) ──
-        # classify_reloop reads the person's feedback and says whether it changes the
-        # approach (synthesize_strategy writes the plan again from the research and
-        # perspectives it has) or asks for something to be learned first (research again,
-        # then the perspectives). Design's prompt and router (`design_ops`), create's scopes.
+        # classify_reloop reads the person's feedback and says whether it is about the
+        # document (design revises design.md only), the approach (synthesize_strategy
+        # plans again from the research and perspectives it has), or asks for something to
+        # be learned first (research again, then the perspectives). Design's prompt and
+        # router (`design_ops`), create's scopes.
         graph.add(Node(
             "classify_reloop", "agent",
             tool_policy="none",
-            prompt_template=reloop_classifier_prompt("strategy", CREATE_RELOOP_SCOPES),
+            prompt_template=reloop_classifier_prompt("design", CREATE_RELOOP_SCOPES),
             writes=("reloop-scope.json",),
-            notes="classify the person's strategy-gate feedback as approach or research",
+            notes="classify the person's gate feedback as document, approach or research",
         ))
         graph.add(Node(
             "scope_reloop", "gate",
             evaluator=f"{OPS}:scope_strategy_reloop",
             reads=("reloop-scope.json",),
+            # A research send-back moves the old research and perspectives aside
+            # (`create_ops._supersede_research`), so the new round writes them afresh.
+            writes=("research-superseded/", "research/", "strategy/", "research-plan.json",
+                    "strategy-plan.json"),
             produces=("reloop_scope", "reloop_scope_reason", "gate_strategy_feedback",
                       "gate_revision_instruction"),
             max_iterations=4,
-            notes="route to synthesize_strategy (approach) or research_director (research)",
-        ))
-        # create-v2 puts a person here (`gate_strategy`), and it is the one v2 gate
-        # this port keeps as-is: the strategy is a decision the person owns, and a
-        # run that can approve its own strategy is not reviewed at all. A walker run
-        # stops at it; a headless DSH run stops and prints the steer and resume commands.
-        # The approval covers delivery too, as design's does (#350): delivery.md says
-        # where the package is installed once its reviews pass.
-        graph.add(Node(
-            "gate_strategy", "gate", gate_kind="user",
-            reads=("strategy.json", "brief.json", "delivery.md"),
-            max_iterations=4,
-            # The card (`create_ops.strategy_card`) lists what the review let through,
-            # as design's approval card does (`design_ops.design_card`).
-            notes=(
-                "{{strategy_card}}\n\n"
-                "Approve the strategy before any code is written? The chosen approach "
-                "is in strategy.json in the run directory, and the package is written "
-                "from it. Then, {{delivery}}; delivery.md there says more. Answer proceed "
-                "to build it and install it that way, or reloop with what to change: "
-                "the approach is planned again, or the research is redone first when "
-                "you ask for something to be learned. "
-                "Declared inputs: {{requires_input}}"
-            ),
+            notes="route to design (document), synthesize_strategy (approach) or "
+                  "research_director (research)",
         ))
         graph.add(Node(
             "design", "agent",
@@ -565,14 +574,71 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "## What this mode must take as input\n{{requires_input}}\n"
                 "## API\n{{api}}\n\n"
                 "## Reference package\n{{reference}}\n\n"
+                # What design's design review and the person's gate sent back (C36-3).
+                "## What the design checks found\n{{design_review_feedback}}\n\n"
+                "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
+                "{{gate_revision_instruction}}\n\n"
+                "{% if revision_of %}" + REVISION_CLAIMS + "{% endif %}"
                 # Design's layout, said of a package: the build loop's steps read its
                 # sections (apply_corrections, the QA synthesis, the restore guard).
                 + design_contract.prompt_contract(design_contract.PACKAGE_WORDING)
+                + "\nThe person who approves the design reads it before anything is "
+                "built: keep it short.\n"
+                "\n## Claims check feedback\n{{claims_check_feedback}}"
             ),
-            reads=("brief.json", "strategy.json"),
+            reads=("brief.json", "strategy.json", "reviews/design-review-feedback.txt"),
             writes=("design.md",),
             produces=("design",),
             notes="plan the package before any code is written",
+        ))
+        # Design's checks between the design and the person (C36-3): the claims check for
+        # an edit, whose design cites the package it revises (a new package's is skipped,
+        # with the reason recorded), then design's design review, which sends the design
+        # back only for a missing or empty ## Changes and lists the rest on the card.
+        graph.add(Node(
+            "check_design_claims", "op",
+            call=f"{OPS}:check_package_claims",
+            reads=("design.md",),
+            produces=("claims_check", "claims_check_feedback"),
+            notes="an edit's design claims about the package it revises are checked "
+                  "deterministically; a new package's are skipped, with the reason",
+        ))
+        graph.add(Node(
+            "gate_design_review", "gate",
+            evaluator="refactory_dsh.design_ops:gate_design_review",
+            reads=("design.md", "brief.json", "research/", "strategy/"),
+            writes=("reviews/design-review-feedback.txt",),
+            produces=("design_review_feedback", "design_review_attempts_used",
+                      "design_review_rewrites", "design_review_findings", "pitfall_coverage",
+                      "finding_coverage", "design_review_status", "design_card",
+                      "design_review_advisory", "design_review_blocking",
+                      "gate_strategy_feedback", "reloop_scope", "reloop_scope_reason",
+                      "gate_revision_instruction", "finish_gate"),
+            knobs=("design_review_attempts",),
+            max_iterations=6,
+            notes="reloop to design only for a missing or empty ## Changes; list "
+                  "everything else on the approval card; never fail the run",
+        ))
+        # The person approves the design document the package is built from, as in design
+        # mode (C36-3): the strategy is a decision the person owns, and a run that can
+        # approve its own design is not reviewed at all. A walker run stops at it; a
+        # headless DSH run stops and prints the steer and resume commands. The approval
+        # covers delivery too, as design's does (#350): delivery.md says where the package
+        # is installed once its reviews pass. The card is design's (`design_ops.design_card`).
+        graph.add(Node(
+            "gate_strategy", "gate", gate_kind="user",
+            reads=("design.md", "brief.json", "delivery.md"),
+            max_iterations=4,
+            notes=(
+                "{{design_card}}\n\n"
+                "Approve the design before any code is written? It is in design.md in the "
+                "run directory, and the package is built from it. Then, {{delivery}}; "
+                "delivery.md there says more. Answer proceed to build it and install it "
+                "that way (a note corrects the design first), or reloop with what to "
+                "change: the document is revised, the approach is planned again, or the "
+                "research is redone first when you ask for something to be learned. "
+                "Declared inputs: {{requires_input}}"
+            ),
         ))
         # ── the build loop, emit through done: design's (`build_loop`), with create's
         # builder prompt, report and delivery, and a package's acceptance check ──
@@ -606,16 +672,20 @@ class CreateMode(build_loop.LoopLimits, Mode):
         graph.connect("strategy_director", "synthesize_strategy")
         graph.connect("synthesize_strategy", "review")
         graph.connect("review", "synthesize_strategy", condition="reloop")
-        graph.connect("review", "gate_strategy", condition="proceed")
+        graph.connect("review", "design", condition="proceed")
+        graph.connect("design", "check_design_claims")
+        graph.connect("check_design_claims", "gate_design_review")
+        graph.connect("gate_design_review", "design", condition="reloop")
+        graph.connect("gate_design_review", "gate_strategy", condition="proceed")
         graph.connect("gate_strategy", "classify_reloop", condition="reloop")
         graph.connect("classify_reloop", "scope_reloop")
+        graph.connect("scope_reloop", "design", condition="document")
         graph.connect("scope_reloop", "synthesize_strategy", condition="approach")
         graph.connect("scope_reloop", "research_director", condition="research")
-        graph.connect("gate_strategy", "design", condition="proceed")
-        # The design joins the build loop where every send-back to the builder does
+        # The approval joins the build loop where every send-back to the builder does
         # (`build_loop.ENTRY`, pick_corrections): a correction given at the approval is
         # applied to design.md before the builder's first round.
-        graph.connect("design", build_loop.ENTRY)
+        graph.connect("gate_strategy", build_loop.ENTRY, condition="proceed")
         return graph
 
 
