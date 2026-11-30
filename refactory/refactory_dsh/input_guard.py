@@ -794,17 +794,21 @@ class InputCopyChanged(ValueError):
     writes into the input it is handed (``git init``, a commit, a chmod, an edit in place)
     would write into the person's folder in real use. A repairable code finding, typed:
     its text quotes paths the mode chose, so it is never classified by its words.
+    ``failure`` is how the same run failed, when it also failed: the builder is told both,
+    so it does not fix the write only to meet the failure on its next attempt.
     """
 
-    def __init__(self, changes: list[str]):
+    def __init__(self, changes: list[str], failure: str = ""):
         self.changes = changes
+        self.failure = failure
         summary = "; ".join(changes[:5]) + (f" (and {len(changes) - 5} more)"
                                             if len(changes) > 5 else "")
         super().__init__(
             f"the run wrote into its copy of the input (the person's own files were not "
             f"touched, but in real use they would be): {summary}. A created mode must "
             "never write into its inputs: work on a copy or a scratch repository of its "
-            "own and hand back files, a patch or a branch")
+            "own and hand back files, a patch or a branch"
+            + (f". The same run also failed: {failure}" if failure else ""))
 
 
 #: The parts of a ``.git`` folder whose change is a write into the repository: what HEAD

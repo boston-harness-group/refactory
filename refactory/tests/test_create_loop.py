@@ -526,6 +526,8 @@ def test_a_mode_that_fails_on_the_sample_is_fixed_before_any_review(tmp_path, pr
     told = builds[1].split("## What went wrong last time", 1)[1].split("## What the reviews", 1)[0]
     assert "the mode failed when run on the brief's samples" in told
     assert "is not a git repository" in told
+    # It also wrote into its copy of the sample (C33): the builder is told both at once.
+    assert "wrote into its copy of the input" in told and "touched.txt" in told
     # The fix-up ran no review; the one review round followed the fixed build.
     reviews = [i for i, p in enumerate(model.prompts) if "You are the health checker." in p]
     assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])

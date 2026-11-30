@@ -280,7 +280,7 @@ def good_files(name: str) -> dict[str, str]:
 #: The counter's adversarial case (C33): a target it cannot count to must fail.
 COUNTER_ADVERSARIAL = (
     '[{"name": "a target below one", "why": "a count to nothing must not be reported as '
-    'done", "knobs": {"target": "0"}, "expect": "fail"}]')
+    'done", "knobs": {"target": "0"}, "expect": "fail"}]\n')
 
 
 _DATA_INIT = '''\
@@ -363,7 +363,7 @@ def good_data_files(name: str, task_ref: str) -> dict[str, str]:
         "README.md": _GOOD_README.format(name=name, mode="chore"),
         "adversarial_samples.json": (
             '[{"name": "no items wanted", "why": "a pass over zero items must not be '
-            'reported as done", "knobs": {"min_items": "0"}, "expect": "fail"}]'),
+            'reported as done", "knobs": {"min_items": "0"}, "expect": "fail"}]\n'),
     }
 
 
