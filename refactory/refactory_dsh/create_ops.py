@@ -177,7 +177,8 @@ agent node that writes `emit.txt` `emit` and put `{{emit_scope}}` in its prompt;
 `*repo_change.CHECK_PRODUCES` on that gate; call `repo_change.report(ctx, name, payload)`,
 which writes the report file `name`, from the report operation; add
 `"refactory_dsh.repo_change"` to `PACKAGE.ops`; and call
-`verification.wire_verification(graph, check_node=..., proceed_target=...)` after
+`verification.wire_verification(graph, check_node=..., proceed_target=..., output_kind=...,
+success_condition=...)`, with the plan's `output` kind and success condition, after
 the check and report edges are connected, to add the design-blind verifier between
 the check gate and the proceed target.  Full-mode and fast-mode graphs add the
 verifier directly to the review fork; only this custom form is used by packages.
@@ -613,10 +614,16 @@ Write one JSON object and nothing else:
  "score": "<which produced fact score() reads, and why that is the right number>",
  "inputs": ["<knob names the mode must accept as input data, empty when the mode generates without input>"],
  "samples": {"<input knob>": "<the sample the brief gives for it, copied exactly: a path or a short text>"},
+ "output": {"kind": "changes_code|writes_test|writes_check|writes_report",
+            "success": "<when the mode's output counts as correct, in the brief's terms>"},
  "findings": {"FND-<slug>-<n>": "<node or knob that handles it, or [set-aside: reason]>"}}
 
 Rules:
 - At least two approaches in `considered`. One approach is not a choice.
+- `output` says what the mode produces and when that output has succeeded, as the brief
+  means it: a mode that writes a test to reproduce a bug succeeds when its test fails on
+  the code as it is, for that bug; one that fixes the bug succeeds when the fix works.
+  The run's verifier judges the output against this condition.
 - `nodes` and `edges` describe the graph you intend to write, so it can be checked
   before any code exists. The node fields above are common fields, not a closed
   list. Add the fields required by each node's kind below, at the node's top level;
@@ -831,6 +838,7 @@ def review_design(ctx: Any) -> str:
     ctx.set_fact("strategy_review_status", strategy_review_status(problems))
     ctx.set_fact("strategy_review_advisory", "\n".join(advisories))
     _adopt_strategy_inputs(ctx, raw)
+    _adopt_strategy_output(ctx, raw)
     return "proceed"
 
 
@@ -935,6 +943,33 @@ def strategy_review_status(problems: list[str]) -> str:
     head = (f"Strategy review: FAIL, {len(problems)} unresolved" if problems
             else "Strategy review: PASS")
     return "\n".join([head, *(f"- {problem}" for problem in problems)])
+
+
+def _adopt_strategy_output(ctx: Any, raw_strategy: str) -> None:
+    """Record the plan's ``output`` -- what the package produces, and when it has
+    succeeded -- in ``brief.json`` as ``output_kind`` and ``success_condition`` (C57).
+
+    The builder passes them to `verification.wire_verification`, so the run's verifier
+    judges the output against the package's own condition. A plan that declares none, or
+    an unknown kind, leaves them out, and the built package falls back to a verifier that
+    judges against the brief, with a warning at each run.
+    """
+    from refactory_dsh.verification import OUTPUT_KINDS
+
+    brief = ctx.read_json("brief.json", {}) or {}
+    try:
+        payload = json.loads(raw_strategy[raw_strategy.index("{"): raw_strategy.rindex("}") + 1])
+    except (ValueError, json.JSONDecodeError):
+        payload = {}
+    output = payload.get("output") if isinstance(payload, dict) else None
+    kind = str(output.get("kind") or "").strip() if isinstance(output, dict) else ""
+    condition = str(output.get("success") or "").strip() if isinstance(output, dict) else ""
+    if kind in OUTPUT_KINDS:
+        brief.update({"output_kind": kind, "success_condition": condition or OUTPUT_KINDS[kind]})
+    else:
+        brief.pop("output_kind", None)
+        brief.pop("success_condition", None)
+    ctx.write_json("brief.json", brief)
 
 
 def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:

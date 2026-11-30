@@ -548,6 +548,15 @@ outer-loop evaluations):
   unless declared. Every session is a worker receipt of its own, so retried
   sessions count in usage, cost and time.
 
+- **A session's transcript stays in the run folder (C60).** Each worker writes a
+  receipt, `.refactory/workers/worker-<id>.json`. A DSH worker's full session is in the
+  store beside it (`worker-<id>.dsh/sessions/`). A claude_code worker's Claude Code runs
+  with `persistSession: false`, so the adapter writes every SDK message of the session
+  (tool calls and their results included) to `worker-<id>.transcript.jsonl` beside the
+  receipt, on both runtimes (the receipt path reaches it as `REFACTORY_WORKER_RECEIPT`);
+  before, the run kept only the stub session of DSH's bridge. A codex worker's thread is
+  ephemeral and is not yet kept.
+
 - **Fact restore.** Before each op attempt, `ctx.facts` is deep-copied. On
   failure, facts are restored from the snapshot before retry.
 
@@ -884,7 +893,9 @@ is a declaration rather than a special case in the library:
   a different unstaged version of a file come in as the one on disk; a file
   sparse-checkout leaves out stays as committed; untracked files under `.factory` (runs,
   artifacts) stay out, tracked ones come in; an untracked repository inside is left out
-  with a run warning. Relative submodule URLs are resolved as the person's repository
+  with a run warning. What the copy leaves out (such a repository, a plain folder's
+  links out of it) is listed in the report's `skipped`, in `result/skipped.json` and in
+  the run's ending (C60). Relative submodule URLs are resolved as the person's repository
   resolves them (against its default remote, or itself), so `git submodule update
   --init` in the run works. A `base` the run names, `origin/main` included, is resolved
   in the clone. The object store is copied once per run, so a large repository costs

@@ -717,6 +717,7 @@ class Executor:
             gate_verdicts=dict(self.record.gate_verdicts),
             gate_exhausted=list(self.record.gate_exhausted),
             item_records=list(self._item_records),
+            verified=_verified(self.ctx.workdir) if error is None else None,
         )
 
     # ── one branch of a fork, or one pass of a data node ───────────────────
@@ -1623,6 +1624,13 @@ class Executor:
             self.record.gate(self.graph, node.id, verdict, target=selected.target, retry=retry,
                              reason=_clipped(why.strip()))
         return selected.target, Verdict(selected.condition or "", reason=why)
+
+
+def _verified(workdir: Path) -> bool | None:
+    """False when the run at ``workdir`` finished with ``verified: false`` (C60)."""
+    from refactory_dsh.run_state import unverified
+
+    return False if unverified(workdir) is not None else None
 
 
 def execute(

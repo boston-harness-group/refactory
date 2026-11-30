@@ -1769,6 +1769,28 @@ that the result is not verified, and `repo_change.report` adds `verified: false`
 files. Before, a created mode reported done over a verifier that had named the defect
 (c1_1129_2130, c2_1129_2352).
 
+**Such a run ends "done, unverified" (C60).** Its exit code is 5
+(`verification.UNVERIFIED_EXIT_CODE`), not 0, and its ending says so; `refactory status`
+gives it the state `finished_unverified` (`finished` stays true) with `verified: false`
+and the unresolved findings; on the walker `RunResult.verified` is false and
+`RunResult.outcome` is `"done, unverified"`. `--unverified-ok` (on `refactory ceo` and
+`python -m refactory_dsh.interactive`) keeps exit 0 for a script that only asks whether
+the run finished.
+
+**The verifier judges the package's own success condition (C57).** A package declares
+what its output is and when it has succeeded: create's plan has an `output` (`kind`, one
+of `changes_code`, `writes_test`, `writes_check`, `writes_report`, and `success`), kept in
+`brief.json` as `output_kind` and `success_condition`, and the package passes them to
+`wire_verification(..., output_kind=, success_condition=)`. The verifier is then told the
+kind and the condition and to judge the output by them -- a test written to reproduce a
+bug is correct when it fails on the code as it is, for that bug -- and a
+`verification_inputs` step writes `verification-inputs.md` first: `brief.json`, every
+knob with a value and the task's fields, unshortened, so a package whose brief fact is a
+shortened form cannot hand the verifier less than the person gave (c1_m4_1130_1116). A
+package that declares neither keeps today's verifier, which judges the change against
+the brief, and each graph build warns. fix_pack declares `changes_code`: the check
+passes and the change does what the brief asks.
+
 **It never gets a builder round of its own.** When a review finds a core defect, the
 verifier's findings ride along in the same feedback, with the instruction to answer
 each under `## Verifier findings` in emit.txt (fixed, or rebutted with a cited

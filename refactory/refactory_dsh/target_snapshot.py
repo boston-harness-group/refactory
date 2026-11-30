@@ -23,6 +23,7 @@ folder is theirs to say.
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -397,8 +398,39 @@ def write_result(found: worktree.Worktree, run: Path, original: Path) -> dict[st
     if outside:
         apply += (f" The links {', '.join(outside)} point outside your folder, so the run never had "
                   "them and the change leaves them as they are.")
+    skipped = skipped_paths(found.target)
+    if skipped:
+        (result / SKIPPED).write_text(json.dumps(skipped, indent=2) + "\n")
     return {"snapshot_of": str(original), "patch": str(patch), "result_files": str(files),
-            "changed": changed, "deleted": deleted, "left_out_links": outside, "apply": apply}
+            "changed": changed, "deleted": deleted, "left_out_links": outside, "skipped": skipped,
+            "apply": apply}
+
+
+#: What a run's copy of the person's folder left out, beside its result (C60), for the
+#: report and the run's ending: ``[{"path", "why"}]``.
+SKIPPED = "skipped.json"
+
+
+def skipped_paths(target: Path | str) -> list[dict[str, str]]:
+    """The paths of the person's folder the run's copy does not hold, and why: links that
+    point outside it, and untracked repositories inside a cloned one."""
+    record = worktree._json(Path(target) / ".git" / RECORD)
+    return ([{"path": str(path), "why": "a link that points outside your folder"}
+             for path in record.get("left_out_links") or []]
+            + [{"path": str(path), "why": "an untracked repository of its own inside your repository"}
+               for path in record.get("nested") or []])
+
+
+def skipped_ending(run: Path | str) -> str:
+    """The run's ending line for what its copy left out, or empty when nothing was."""
+    try:
+        skipped = json.loads((Path(run) / RESULT / SKIPPED).read_text())
+    except (OSError, ValueError):
+        return ""
+    if not skipped:
+        return ""
+    return ("refactory: the run's copy of your folder left out, so the result does not touch them: "
+            + "; ".join(f"{entry['path']} ({entry['why']})" for entry in skipped))
 
 
 def apply_command(found: worktree.Worktree, run: Path) -> str | None:

@@ -340,6 +340,7 @@ def run(
     if workdir is None:
         workdir = default_workdir(identifier)
     workdir = Path(workdir).expanduser().resolve()
+    _LAST_WORKDIR.append(workdir)
     # Pre-flight: both checks raise on failure before ownership() creates
     # the run directory, so a refused start leaves nothing behind.
     # On resume and respawn, use check_only so a stale build warns instead
@@ -653,6 +654,10 @@ def run(
         summary = run_summary(workdir)
         if summary:
             print(summary)
+        from refactory_dsh.target_snapshot import skipped_ending
+        left_out = skipped_ending(workdir)
+        if left_out:
+            print(left_out)
     # Whatever the exit code: a warning matters most on a run that went wrong.
     warned = run_warnings(workdir)
     if warned:
@@ -666,6 +671,29 @@ SUMMARY_KEYS = (
     "smoke_score", "smoke_reason",
     "revision_of", "before_score", "after_score", "regressed", "revision_note",
 )
+
+
+#: The run directory ``run`` used, for `main`'s ending (set by `run`).
+_LAST_WORKDIR: list[Path] = []
+
+
+def workdir_of(given: str) -> Path | None:
+    """The run directory the last `run` used: the one given, else the one it made."""
+    return Path(given) if given else (_LAST_WORKDIR[-1] if _LAST_WORKDIR else None)
+
+
+def verified_exit(code: int, workdir: Path | None, *, unverified_ok: bool = False) -> int:
+    """A finished run's exit code: 0, or `verification.UNVERIFIED_EXIT_CODE` with the
+    run's ending saying "done, unverified" when it finished with ``verified: false`` (C60)."""
+    from refactory_dsh.verification import UNVERIFIED_EXIT_CODE, unverified, unverified_message
+
+    if code != 0 or workdir is None:
+        return code
+    found = unverified(workdir)
+    if found is None:
+        return code
+    print(unverified_message(found), file=sys.stderr)
+    return 0 if unverified_ok else UNVERIFIED_EXIT_CODE
 
 
 def run_summary(workdir: Path) -> str:
@@ -753,6 +781,7 @@ def main(argv: list[str] | None = None) -> int:
             resource_limits=run_flags.resource_limits(args),
             omit_steering=getattr(args, 'omit_steering', False),
         )
+        code = verified_exit(code, workdir_of(args.workdir), unverified_ok=args.unverified_ok)
     except ModelChoiceError as exc:  # no model to run on: the message says how to choose one
         print(f"refactory: {exc}", file=sys.stderr)
         return 1

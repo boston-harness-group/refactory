@@ -5844,6 +5844,17 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "required": false,
       "type": "integer"
     },
+    "unverified_ok": {
+      "default": false,
+      "description": "exit 0 when the run finished but its verifier did not pass the result (verified: false); by default such a run exits 5, 'done, unverified'",
+      "flags": [
+        "--unverified-ok"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
     "validation_reserve_s": {
       "default": null,
       "description": "elapsed seconds retained for required final validation",
@@ -5926,7 +5937,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-  "reviewed_schema": "af424d1339f5535d4bf1837fa01998da94e71f044962e820ad2cd3bcb4e4dc0e"
+  "reviewed_schema": "55f99d1aa20a774b9d2d4cb5ffb334c4c3319d17860ea5c366a133cb2f8e6f3b"
 }
 ```
 
@@ -13558,7 +13569,7 @@ Change a repository until a failing check passes, in its own clone of it (the re
     {
       "condition": "proceed",
       "source": "check",
-      "target": "verifier"
+      "target": "verification_inputs"
     },
     {
       "condition": null,
@@ -13584,6 +13595,11 @@ Change a repository until a failing check passes, in its own clone of it (the re
       "condition": null,
       "source": "prepare",
       "target": "emit"
+    },
+    {
+      "condition": null,
+      "source": "verification_inputs",
+      "target": "verifier"
     },
     {
       "condition": null,
@@ -13668,6 +13684,14 @@ Change a repository until a failing check passes, in its own clone of it (the re
       "kind": "op",
       "knobs": [],
       "notes": "say which branch holds the fix",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.verification:write_verification_inputs",
+      "id": "verification_inputs",
+      "kind": "op",
+      "knobs": [],
+      "notes": "write the run's brief and every input in full, for the verifier (C57)",
       "role": "ceo"
     },
     {
@@ -13871,7 +13895,7 @@ Change a repository until a failing check passes, in its own clone of it (the re
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Change a repository until a failing check passes, in its own clone of it (the repository is only read; the fix comes back as result/changes.patch and files, or as a branch in the repository with branch_in_target), through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.",
-    "reviewed_schema": "dbe5537eb40c7d631ea92cbd18188d3a55253c3dc727a71eec69f1e432dcbf75"
+    "reviewed_schema": "8c2e97f5378680d664d237d27d0f80251743a8db833a44f0400962253f0928db"
   }
 }
 ```

@@ -559,6 +559,11 @@ def status(run_root: Path, *, after: int = 0, activity_after: int = 0,
         state = SPINE_STATES.get(str(spine.get("status")), state)
         if finished and not halted:
             state = "finished"
+    from refactory_dsh.verification import UNVERIFIED_STATE, unverified
+    left_unverified = unverified(run_root) if state == "finished" else None
+    if left_unverified is not None:
+        # Done, but the independent verifier did not pass the result (C60).
+        state = UNVERIFIED_STATE
     from refactory_dsh import run_state
     activity = live.snapshot(run_root, after=activity_after, limit=limit)
     # dm-95: surface last_failure info when the graph is retrying a node
@@ -614,7 +619,7 @@ def status(run_root: Path, *, after: int = 0, activity_after: int = 0,
     if resources.get('exhausted') and not finished:
         state = 'failed'
         activity['wait_reason'] = resources.get('reason') or 'resource budget exhausted'
-    elif spine and owner and not running and state not in ('finished', 'failed', 'halted', 'paused'):
+    elif spine and owner and not running and state not in ('finished', UNVERIFIED_STATE, 'failed', 'halted', 'paused'):
         state = 'died'
         activity['wait_reason'] = 'owner exited; inspect the saved boundary before explicit recovery'
     return {
@@ -633,6 +638,7 @@ def status(run_root: Path, *, after: int = 0, activity_after: int = 0,
         "authoring": _authoring(run_root, spine) if spine else None,
         "item_results": _item_results(run_root),
         "activity": activity,
+        **({"verified": False, "unverified": left_unverified} if left_unverified is not None else {}),
     }
 
 

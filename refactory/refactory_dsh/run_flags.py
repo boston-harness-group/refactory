@@ -43,7 +43,8 @@ ATTEMPTS = {
 }
 #: What a resume may still be told: its resource limits, and how it is run.
 RESUME_TAKES = frozenset({"resume", "acknowledge_failure", "max_elapsed_s", "max_tokens", "validation_reserve_s",
-                          "validation_reserve_tokens", "warn_tokens", "headless", "help", "omit_steering"})
+                          "validation_reserve_tokens", "warn_tokens", "headless", "help", "omit_steering",
+                          "unverified_ok"})
 #: The message the spine's resume refuses changes with (`interactive.run`).
 RESUME_RETAINS = ("resume retains saved inputs, knobs, instructions and routes; changes require "
                   "explicit invalidation")
@@ -126,6 +127,9 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
         help="set one of the mode's knobs for this run, e.g. allow_regression=1 (repeatable)",
     )
     parser.add_argument("--workdir", default="", help="the run directory")
+    parser.add_argument("--unverified-ok", action="store_true",
+                        help="exit 0 when the run finished but its verifier did not pass the result "
+                             "(verified: false); by default such a run exits 5, 'done, unverified'")
     parser.add_argument("--worker-backend", default="",
                         help="the backend every agent node runs on: dsh (default), codex or claude_code")
     parser.add_argument("--effort", default="", help="the workers' reasoning effort")
@@ -423,4 +427,6 @@ def interactive_options(args: argparse.Namespace) -> list[str]:
         forwarded += ["--headless"]
     if getattr(args, "omit_steering", False):
         forwarded += ["--omit-steering"]
+    if getattr(args, "unverified_ok", False):
+        forwarded += ["--unverified-ok"]
     return forwarded

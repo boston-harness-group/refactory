@@ -249,7 +249,7 @@
                                       [--no-graph] [--refine PR]
                                       [--review-comments] [--finish]
                                       [--items ID[,ID...]] [--knob NAME=VALUE]
-                                      [--workdir WORKDIR]
+                                      [--workdir WORKDIR] [--unverified-ok]
                                       [--worker-backend WORKER_BACKEND]
                                       [--effort EFFORT]
                                       [--setting-sources SETTING_SOURCES]
@@ -329,6 +329,9 @@ options:
   --knob NAME=VALUE     set one of the mode&#x27;s knobs for this run, e.g.
                         allow_regression=1 (repeatable)
   --workdir WORKDIR     the run directory
+  --unverified-ok       exit 0 when the run finished but its verifier did not
+                        pass the result (verified: false); by default such a
+                        run exits 5, &#x27;done, unverified&#x27;
   --worker-backend WORKER_BACKEND
                         the backend every agent node runs on: dsh (default),
                         codex or claude_code

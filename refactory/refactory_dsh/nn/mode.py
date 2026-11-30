@@ -119,6 +119,17 @@ class RunResult:
     #: What stopped the run before it finished: ``'inactivity'`` or ``'backstop'``,
     #: or ``None`` when the run completed or was stopped for another reason.
     timeout_kind: str | None = None
+    #: False when the run finished but its independent verifier did not pass the result
+    #: (``reviews/verification-result.json``, C60); None when nothing says either way.
+    verified: bool | None = None
+
+    @property
+    def outcome(self) -> str:
+        """``done``, ``done, unverified`` (finished with ``verified: false``) or ``failed``,
+        as the spine's run ending says them."""
+        if not self.exit_ok:
+            return "failed"
+        return "done, unverified" if self.verified is False else "done"
 
 
 class _Values:

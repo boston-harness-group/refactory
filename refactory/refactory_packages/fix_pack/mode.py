@@ -87,5 +87,7 @@ class MakePass(nn.Mode):
         graph.connect("check", "report", condition="proceed")
         # Independent verification step: any mode that uses repo_change gets the verifier.
         from refactory_dsh.verification import wire_verification
-        wire_verification(graph, check_node="check", proceed_target="report")
+        wire_verification(graph, check_node="check", proceed_target="report", output_kind="changes_code",
+                          success_condition="the check command passes on the changed code, and the change "
+                                            "does what the brief asks")
         return graph

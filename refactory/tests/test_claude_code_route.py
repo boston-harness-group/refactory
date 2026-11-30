@@ -657,3 +657,35 @@ def test_a_step_that_outgrows_the_window_compacts_and_finishes(tmp_path, fake_sd
     assert receipt["state"] == "completed"
     assert receipt["compactions"] == 2
     assert receipt["auto_compact"]["enabled"] is True
+
+
+def _transcript(workdir: Path) -> list[dict]:
+    [path] = (workdir / ".refactory" / "workers").glob("worker-*.transcript.jsonl")
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_the_walker_keeps_the_claude_code_session_in_the_run_folder(tmp_path, fake_sdk):
+    """Claude Code persists no session (`persistSession: false`); the adapter writes every
+    message beside the worker's receipt, so a step's tool calls are on record (C60)."""
+    from refactory_dsh import nn
+
+    graph = nn.Graph()
+    graph.add(nn.Node("solve", "agent", prompt_template="Say a fruit", tool_policy="none",
+                      writes=("answer.txt",)))
+    result = nn.execute(graph, tmp_path / "run", model=_client(tmp_path))
+    assert result.exit_ok, result.error
+    kept = _transcript(tmp_path / "run")
+    assert [(m["type"], m.get("subtype")) for m in kept] == [("system", "init"), ("result", "success")]
+    assert kept[0]["session_id"] == "fake-session" and kept[1]["result"] == "PINEAPPLE"
+
+
+def test_the_spine_worker_keeps_the_claude_code_session_in_the_run_folder(tmp_path, fake_sdk):
+    from refactory_dsh.worker_node import execute
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    execute({"schema_version": 1, "node_id": "solve", "reads": [], "writes": ["answer.txt"],
+             "produces": [], "prompt": "Say a fruit", "tool_policy": "none",
+             "model_context": _client(tmp_path).context()}, workdir)
+    kept = _transcript(workdir)
+    assert kept[-1]["type"] == "result" and kept[-1]["result"] == "PINEAPPLE"

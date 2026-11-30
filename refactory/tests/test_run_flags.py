@@ -56,6 +56,7 @@ CASES: dict[str, tuple[bool, list[str]]] = {
     "--verdict, the alias": (False, ["--verdict", "gate_strategy=proceed"]),
     "--headless": (False, ["--headless"]),
     "--omit-steering": (False, ["--omit-steering"]),
+    "--unverified-ok": (False, ["--unverified-ok"]),
 }
 #: The flags one runtime cannot honour, and the runtime that refuses them.
 REFUSED = {"--timeout": "walker", "--intent": "both", "--source": "both", "--source-format": "both"}
@@ -253,7 +254,7 @@ def test_each_walker_main_takes_every_run_flag_and_a_resume_refuses_them(main, t
               "--max-tokens": "1000", "--validation-reserve-s": "1", "--validation-reserve-tokens": "1",
               "--warn-tokens": "5", "--source-format": "jsonl", "--timeout": "5"}
     switches = {"--no-worktree", "--no-pr", "--no-graph", "--review-comments", "--finish", "--headless",
-                "--omit-steering"}
+                "--omit-steering", "--unverified-ok"}
     argv = ["--resume", str(tmp_path / "run")]
     for option in sorted(_shared_options() - {"--verdict"}):
         argv += [option] if option in switches else [option, values.get(option, "x")]
@@ -264,7 +265,7 @@ def test_each_walker_main_takes_every_run_flag_and_a_resume_refuses_them(main, t
     assert run_flags.RESUME_RETAINS in err
     given = err.split("(given: ", 1)[1].split(")", 1)[0].split(", ")
     kept = {"--max-elapsed-s", "--max-tokens", "--validation-reserve-s", "--validation-reserve-tokens",
-            "--warn-tokens", "--headless", "--omit-steering"}
+            "--warn-tokens", "--headless", "--omit-steering", "--unverified-ok"}
     assert set(given) == _shared_options() - {"--verdict"} - kept
 
 

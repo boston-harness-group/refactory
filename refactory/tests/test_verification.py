@@ -181,7 +181,9 @@ def test_fix_pack_has_verifier():
     assert "verifier" in graph.nodes
     assert "gate_verification" in graph.nodes
     edges = [(e.source, e.target, e.condition) for e in graph.edges]
-    assert ("check", "verifier", "proceed") in edges
+    # fix_pack declares its output (C57): its run's inputs are written for the verifier first.
+    assert ("check", "verification_inputs", "proceed") in edges
+    assert ("verification_inputs", "verifier", None) in edges
     assert ("gate_verification", "report", "proceed") in edges
     assert ("gate_verification", "emit", "reloop") in edges
     assert ("check", "report", "proceed") not in edges
