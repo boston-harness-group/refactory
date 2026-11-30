@@ -85,8 +85,9 @@ PACKAGE_REVIEW_INSTRUCTIONS = (
     "its mode delivers by the actual output. When that output is visual or an exchange "
     "format (an image, SVG, a spreadsheet, a drawing), open a representative one the way "
     "its consumer would (render it, or load it in an established reader) rather than "
-    "trusting its text or a parser you write. A requirement you could not check this way "
-    "is unverified, never a pass.\n"
+    "trusting its text or a parser you write. For output that is drawn or measured, try "
+    "small and large sizes and check its units, labels and bounds against the request. A "
+    "requirement you could not check this way is unverified, never a pass.\n"
 )
 
 _PATH_LINE_RE = re.compile(r'\b[\w/._-]+\.\w+:\d+\b')

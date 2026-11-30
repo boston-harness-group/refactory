@@ -4266,8 +4266,9 @@ def _updated_tests_section(ctx: Any) -> str:
         lines += ["", "These test files failed in a self-check and were changed after it:",
                   *(f"- {name}" for name in changed)]
     lines += ["", "A test weakened to pass (assertions removed, weakened, or made trivially "
-              "true) is a must-fix unless the update follows an ask or correction that retires "
-              "the behaviour it pinned.", ""]
+              "true), unless the update follows an ask or correction that retires the "
+              "behaviour it pinned, is reported with `kind` `test`: it does not hold the "
+              "change back, and a person judges it.", ""]
     return "\n".join(lines)
 
 

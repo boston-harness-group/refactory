@@ -755,7 +755,8 @@ not a refine the gate answers `proceed` and the full phase runs; a refine never 
 The `deliverable_kind` fact, computed by `prepare_design`, distinguishes repository
 changes from artifacts. The `review_instructions` fact renders `REPO_CHANGE_REVIEW_INSTRUCTIONS`
 (composed from verification methods M2, M3, M11, M12) or `ARTIFACT_REVIEW_INSTRUCTIONS`
-into each reviewer's prompt via `{{review_instructions}}`. The `changed_functions` module
+into each reviewer's prompt via `{{review_instructions}}`; create and edit runs, which
+deliver a package of modes, get `PACKAGE_REVIEW_INSTRUCTIONS` instead. The `changed_functions` module
 maps diff hunk line ranges onto function spans via `ast` (Python) and hunk-range entries
 (TypeScript). It marks each entry `test` or `generated`, and keeps only the run's own
 changes when the branch merged its base in. The product entries are rendered into prompts

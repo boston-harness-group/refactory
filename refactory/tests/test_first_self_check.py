@@ -985,7 +985,9 @@ def test_the_reviewers_and_the_qa_judge_see_the_tests_the_builder_says_it_update
     """dm-270: the builder names, in its completion message, each test it updated and the
     change it follows. The code reviewer and the QA director read that list as they start,
     and the QA judge reads it, beside the test files that failed and changed since, under
-    the rule that a test weakened to pass is a must-fix."""
+    the rule that a test weakened to pass is reported as a `test` finding, which the gate
+    never blocks on (`judges.blocks`): no reviewer or judge is told it is must-fix or
+    BLOCKING."""
     T._Chunks(monkeypatch, emissions=[{PIN}, set()])
     line = "tests/test_pin.py::test_pin (follows ask 1: the version is 2)"
     model = _Builder(T._answers(BREAKS, FIXES_PIN),
@@ -997,12 +999,19 @@ def test_the_reviewers_and_the_qa_judge_see_the_tests_the_builder_says_it_update
     for reviewer in ("You are the code reviewer.", "You are the QA director."):
         [prompt] = [prompt for prompt in model.prompts if reviewer in prompt]
         assert f"## Tests the builder says it updated\n- {line}\n" in prompt
+        note = prompt.split("## Tests the builder says it updated", 1)[1].split("\n\n", 1)[0]
+        assert "BLOCKING" not in note and "must-fix" not in note and "[non-core]" in note
     synthesis = (run / "reviews/qa-synthesized.md").read_text().split("## Updated tests", 1)[1]
     assert f"- {line}" in synthesis
     assert "failed in a self-check and were changed after it:\n- tests/test_pin.py" in synthesis
     assert "A test weakened to pass" in synthesis
+    assert "must-fix" not in synthesis and "BLOCKING" not in synthesis
+    assert "`kind` `test`" in synthesis
     [judge] = [prompt for prompt in model.prompts if "You are the QA judge." in prompt]
     assert "A test that was updated to pass after failing" in judge
+    weakened = judge.split("A test that was updated to pass after failing", 1)[1].split("\n\n", 1)[0]
+    assert "must-fix" not in weakened and "BLOCKING" not in weakened
+    assert judges.blocks({"kind": "test", "severity": "high", "breaks": "correction"}) is False
     # The emit prompt asks for the line, in the completion message the builder already gives.
     assert "end the message with one line: `Updated tests: <test id>" in _emits(model)[0]
 

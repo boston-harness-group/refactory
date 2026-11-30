@@ -408,6 +408,8 @@ Repository-change runs get `REPO_CHANGE_REVIEW_INSTRUCTIONS` (code-change review
 composed from verification methods M2, M3, M11, M12, plus repository questions and
 claim-checking instructions). Artifact runs get `ARTIFACT_REVIEW_INSTRUCTIONS` (the
 rendering and exchange-format text previously inline in health_checker and qa_director).
+Create and edit runs, whose deliverable is a package of modes, get the shorter
+`PACKAGE_REVIEW_INSTRUCTIONS` (`create_ops.prepare_create`).
 
 ### Unanswered repository questions
 
