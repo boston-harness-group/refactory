@@ -80,6 +80,7 @@ def check(ctx):
     ("ctx.attempt >= 3", True),                            # the visit count, still literal
     ("ctx.attempt >= MAX_ATTEMPTS", True),                 # a module constant
     ("used >= int(ctx.knob('attempts', 3))", False),       # bound to a knob
+    ("used >= 3 and bool(ctx.knob('strict', True))", False),  # the gate reads a knob
     ("ctx.attempt >= int(ctx.knob('attempts', 3))", False),
     ("ctx.facts.get('done')", False),                      # no counter: not a retry limit
     ("int(ctx.facts.get('failure_count', 0)) == 0", False),  # a data count, not a limit
