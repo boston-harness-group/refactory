@@ -661,6 +661,8 @@ def test_create_and_edit_still_stop_at_their_review_limit_with_an_applied_commit
     project.mkdir()
     monkeypatch.setenv("REFACTORY_PROJECT", str(project))
     monkeypatch.setattr(package_delivery, "_kept", lambda ctx: (None, "a" * 40, "<the branch>"))
+    released = []
+    monkeypatch.setattr(package_delivery, "release_worktree", released.append)
     ctx = nn.RunContext(tmp_path / "run", facts={
         "name": "pkg", "draft_delivery": {"reason": "review reloop limit reached",
                                           "unresolved": []}})
@@ -669,6 +671,7 @@ def test_create_and_edit_still_stop_at_their_review_limit_with_an_applied_commit
     assert "review reloop limit reached" in produced["install_note"]
     assert "<the branch>" in produced["install_note"]
     assert not (project / ".factory" / "packages" / "pkg").exists()
+    assert released == [None], "the run's worktree is removed, the work kept on its branch"
     ctx.facts.update(produced)
     verdict = package_delivery.gate_install(ctx)
     assert verdict == "halt" and "nothing was installed" in verdict.reason

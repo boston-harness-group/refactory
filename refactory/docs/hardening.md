@@ -82,9 +82,14 @@ project linked in around it, so siblings, Tasks and relative inputs resolve as o
 installed), and `check_package`, the smoke and the empty-input run are run against it. There
 is no targeted pass, test guardedness or base comparison; the self-check is the structural
 `check_package` alone, and the builder has it as `refactory-package-check` on its clone's
-PATH. Each guarded run takes its own input baseline (`input_guard.window_baseline`), so a
-reviewer's earlier write into the person's input is not blamed on the smoke; the review
-round has its own window, checked at `gate_check`. An edit is also held to keeping the
+PATH. Each guarded run takes its own input baseline (`input_guard.window_baseline`), just
+before it starts: a reviewer's write into the person's input made before the smoke starts
+is not blamed on the smoke, but one made while the smoke runs is (the smoke's window is
+checked first), and a write is blamed once, whichever window finds it. The review round
+has its own window, opened before the reviews and checked at `gate_check`, and the steps
+after it (the probe rerun, a QA re-run, the QA judge and the overwatch) another, opened at
+`gate_check` and checked at `gate_overwatch`; each resolves the person's inputs as the
+smoke does, from the mode's description (`create_ops.guarded_inputs`). An edit is also held to keeping the
 README the package it revises has (`package_check.kept_problems`). create and edit set
 this acceptance in their prepare (`create_ops.prepare_create`); create_fast and edit_fast
 run the same package check as their focused check (`fast_ops._package_focused_check`).
