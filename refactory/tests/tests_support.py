@@ -1008,19 +1008,10 @@ def on_stdin(text: str) -> Iterator[None]:
         os.close(saved)
 
 
-VALID_QA_RUNS_JSON = json.dumps([
-    {"kind": "fresh", "command": "refactory run", "input_copy": "/tmp/copy",
-     "exit_code": 0, "output_excerpt": "ok"},
-    {"kind": "literal", "command": "refactory run --literal", "input_copy": "/tmp/copy2",
-     "exit_code": 0, "output_excerpt": "ok"},
-])
-
-
 #: What a node that runs create's smoke declares: the receipts and facts of
-#: `create_ops.smoke`, `check_empty_input` and the gate around them (`gate_smoke`). Create's
-#: graph runs them inside the build loop's package check (`package_check`) since it moved
-#: onto design's loop; tests of the smoke itself drive them through the node runner as a
-#: node of this shape (`smoke_state`).
+#: `create_ops.smoke`, `check_empty_input` and the check around them. Create's graph runs
+#: them inside the build loop's package check (`package_check`); tests of the smoke itself
+#: drive them through the node runner as a node of this shape (`smoke_state`).
 SMOKE_NODE = dict(
     knobs=("allow_regression", "sample_knobs", "smoke_timeout_s", "smoke_items", "profile",
            "holdout", "parts_manifest", "attempts", "check_attempt_cap"),
@@ -1034,14 +1025,15 @@ SMOKE_NODE = dict(
 
 
 def smoke_state() -> dict:
-    """A state whose one node, ``smoke``, runs create's smoke gate (`SMOKE_NODE`), for
-    `lowering.write_declarations` in a test that runs the smoke as the spine invokes a node."""
+    """A state whose node ``smoke`` carries the package check's declarations (`SMOKE_NODE`,
+    `package_check.check`, which runs the smoke and the empty-input check), for
+    `lowering.write_declarations` in a test that runs a smoke op as the spine invokes a node."""
     from refactory_dsh import nn
 
     graph = nn.Graph()
-    graph.add(nn.Node("smoke", "gate", evaluator="refactory_dsh.create_ops:gate_smoke",
+    graph.add(nn.Node("smoke", "gate", evaluator="refactory_dsh.package_check:check",
                       max_iterations=12, **SMOKE_NODE))
-    graph.add(nn.Node("report", "op", call="refactory_dsh.create_ops:write_result",
+    graph.add(nn.Node("report", "op", call="refactory_dsh.package_delivery:report_created",
                       writes=("create.json",), produces=("created",)))
     graph.connect("smoke", "report", condition="proceed")
     graph.connect("smoke", "smoke", condition="reloop")

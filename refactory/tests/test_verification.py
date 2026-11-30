@@ -12,7 +12,6 @@ from refactory_dsh import nn
 from refactory_dsh.design import DesignMode
 from refactory_dsh.fast import DesignFastMode
 from refactory_dsh.verification import VERIFICATION_METHODS, VERIFIER_PROMPT
-from tests_support import VALID_QA_RUNS_JSON
 
 
 # ── graph structure tests ─────────────────────────────────────────────────
@@ -484,32 +483,30 @@ def test_crashed_branch_fast_mode(tmp_path, monkeypatch, crash, survives):
 
 
 def test_finding_sources_json(tmp_path):
-    """create_ops.gate_qa, which a run lowered before design mode's judges still calls
-    with a verifier beside its reviews: round 1, QA and verifier findings go back
-    together; round 2, QA is fixed, the builder rebuts the verifier's finding, and the gate
-    proceeds. Each entry's fate and first_round/last_round are recorded."""
-    from refactory_dsh import create_ops
+    """The finding-sources record design_fast's QA gate writes on every visit
+    (`fast_ops._write_finding_sources_fast`): round 1, the QA and verifier findings are
+    open; round 2, QA is fixed, the builder rebuts the verifier's finding
+    (`create_ops.verifier_rebuttals`), and the gate proceeds. Each entry's fate, class and
+    first_round/last_round are recorded, and the rebuttal is listed beside the finding."""
+    from refactory_dsh import create_ops, fast_ops
 
-    VERIFICATION_FAIL = "BLOCKING: tool.py:1: negative values accepted\n\nVERDICT: FAIL"
-    QA_FAIL = "BLOCKING: tool.py:5: missing error handling\n\nVERDICT: FAIL"
+    verifier = ["tool.py:1: negative values accepted"]
     ctx = nn.RunContext(tmp_path)
+    ctx.enforce_writes = False
 
-    def attempt(qa, emit=""):
-        ctx.write_text("reviews/health-check.md", "health: passed\n")
-        ctx.write_text("reviews/code-review.md", "code: passed\n")
-        ctx.write_text("reviews/qa.md", qa)
-        ctx.write_text("reviews/qa-runs.json", VALID_QA_RUNS_JSON)
-        ctx.write_text("reviews/verification.md", VERIFICATION_FAIL)
-        if emit:
-            ctx.write_text("emit.txt", emit)
-        create_ops.synthesize_qa(ctx)
-        return create_ops.gate_qa(ctx)
+    fast_ops._write_finding_sources_fast(
+        ctx, {"checks": [], "findings": ["tool.py:5: missing error handling"]}, verifier)
+    ctx.write_text("emit.txt", "## Verifier findings\n"
+                   "negative values accepted → rebutted: false positive\n")
+    rebuttals = create_ops.verifier_rebuttals(ctx)
+    assert rebuttals == ["negative values accepted → rebutted: false positive"]
+    fast_ops._write_finding_sources_fast(ctx, {"checks": [], "findings": []}, verifier,
+                                         rebuttals, proceeding=True)
+    create_ops.record_verification_unresolved(ctx, verifier, rebuttals)
+    assert ctx.read_text("reviews/verification-unresolved.md") == (
+        "tool.py:1: negative values accepted — "
+        "negative values accepted → rebutted: false positive\n")
 
-    assert attempt(QA_FAIL) == "reloop"
-    # create's builder writes its own emission, so it answers the verifier there.
-    assert "respond in emit.txt under ## Verifier findings" in ctx.read_text("reviews/qa-gate.txt")
-    assert attempt("qa: passed", "## Verifier findings\n"
-                   "negative values accepted → rebutted: false positive\n") == "proceed"
     path = tmp_path / "reviews" / "finding-sources.json"
     assert path.exists(), "finding-sources.json must be written"
     data = json.loads(path.read_text())
@@ -523,15 +520,15 @@ def test_finding_sources_json(tmp_path):
         assert entry["class"] == "core"
         assert "first_round" in entry
         assert "last_round" in entry
-    qa_entries = [e for e in data if e["source"] == "qa_director"
+    qa_entries = [e for e in data if e["source"] == "focused_qa"
                   and "missing error handling" in e["finding"]]
-    assert len(qa_entries) >= 1, "QA finding must appear in finding-sources.json"
+    assert len(qa_entries) == 1, "QA finding must appear in finding-sources.json"
     assert qa_entries[0]["fate"] == "fixed", (
         f"QA finding fate should be 'fixed', got {qa_entries[0]['fate']!r}")
     assert qa_entries[0]["first_round"] == 1
     verifier_entries = [e for e in data if e["source"] == "verifier"
                         and "negative values accepted" in e["finding"]]
-    assert len(verifier_entries) >= 1, "verifier finding must appear"
+    assert len(verifier_entries) == 1, "verifier finding must appear"
     assert verifier_entries[0]["fate"] == "rebutted", (
         f"verifier finding fate should be 'rebutted', got {verifier_entries[0]['fate']!r}")
     assert verifier_entries[0]["first_round"] == 1

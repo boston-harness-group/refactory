@@ -771,21 +771,19 @@ reviews (a health check, a code review and an adversarial QA pass) run **in
 parallel** and merge into one synthesis. In design, create and edit **judges decide**: a QA judge reads the synthesis whole and writes a JSON verdict (proceed, or redo with what must be fixed) and the evidence map; a correction audit measures each correction's sites against the diff and its tests, and decides nothing; Overwatch reads that audit and writes its own JSON verdict. Each gate reads its judge's JSON and never scans prose. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, a correction Overwatch finds unmet always does, and a judge whose verdict cannot be read is asked again once, judge only (docs/hardening.md, "Judges decide QA in design mode"). An **independent verifier** runs in parallel with the reviews as a branch of the review fork, applying design-blind methods to the brief, diff and repository without reading design.md, within ten minutes — for a repository change only those the code reviewers do not apply (M1, M2, M13, M15), for a new artifact all seven; see docs/hardening.md §15. Overwatch judges its findings; in design mode the QA judge reads its report with the reviews. A **failure digest** is built from the check output per runner (pytest, vitest, node's test runner) and stored in `check-record.json`, which survives redo; the builder receives the digest rather than the raw output. The **builder works in a workspace**: a prepared clone of the last attempt, where it changes the code and runs the tests its change touches and the brief's own example (the check runs the full suite), and whose diff the runtime writes into `emit.txt` (docs/hardening.md, "Agent workspaces"). A **builder probe** is available during design_doc: design agents can run commands (`--command`) in a throwaway clone to verify mechanisms the design relies on. At the post-build gates, **per-correction audit** checks each gate correction item by item: for every correction in the ledger it records the site in the diff, the test that reaches that site (via mechanical hunk-level revert), and the evidence scope (via AST-based patch-target detection); see docs/hardening.md §25-27. A QA or
 overwatch reloop goes back to the emit step, not to the plan a person approved.
 
-**Core and non-core findings.** In create, edit and the fast modes, every post-build reviewer (the three reviews, Overwatch,
-and the fast modes' focused QA) ends the first line of each BLOCKING finding with `[core]` when it breaks
+**Core and non-core findings.** Every post-build reviewer (the three reviews, and the fast
+modes' focused QA) ends the first line of each BLOCKING finding with `[core]` when it breaks
 an ask in the brief, an acceptance criterion, a correction or constraint the person
 gave, or existing behaviour, and with `[non-core]` otherwise: extra tests, docs, edge
 cases beyond the asks, refactors and style. An untagged finding, or one whose tag is
 anywhere but the end of its first line, is core, so a missing or misplaced tag never
 lets a core defect through; a finding one reviewer calls core is core even if another
 calls it non-core. A fast-mode check of something non-core that fails names itself
-with the tag. Only a core defect sends the build back; the
-round's non-core findings ride along in the same feedback, for the builder to fix if
-it is cheap. A round whose findings are all non-core proceeds without spending a
-review attempt. Overwatch is told to state `VERDICT: PASS` when only non-core
-findings remain, so its FAIL always blocks; a PASS with non-core findings proceeds
-only when the intent audit passes every requirement and the evidence and correction
-audits hold. The non-core findings a gate proceeded with are
+with the tag. In the fast modes (`fast_ops.gate_qa`) only a core defect sends the build
+back; the round's non-core findings ride along in the same feedback, for the builder to
+fix if it is cheap, and a round whose findings are all non-core proceeds without
+spending a review attempt. In design, create and edit the QA judge and Overwatch decide
+(above), and the findings they let through are recorded the same way. The findings a gate proceeded with are
 the run's **follow-ups**: `reviews/follow-ups.json` and `reviews/follow-ups.md` list
 them, `reviews/finding-sources.json` gives each finding its `class` and the fate
 `follow-up`, and the pull request carries a "Follow-ups (non-core findings)" section

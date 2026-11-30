@@ -278,19 +278,3 @@ def test_links_out_of_the_package_are_dropped_and_links_inside_stay_links(tmp_pa
         assert (root / "data" / "latest.csv").is_symlink()
         assert os.readlink(root / "data" / "latest.csv") == "plate.csv"
         assert (root / "data" / "latest.csv").read_text() == PLATE
-
-
-def test_a_write_in_place_clears_what_an_earlier_answer_left(tmp_path, project):
-    """Without `prepare_create` there is no source package: the directory holds what the
-    answer writes, and a file an earlier answer left there is gone."""
-    root = registry.workspace_root(project) / NAME
-    root.mkdir(parents=True)
-    (root / "stale.py").write_text("LEFT = True\n")
-    ctx = Ctx(tmp_path / "run", {"name": NAME})
-    ctx.workdir.mkdir()
-    ctx.write_text("emit.txt", render(good_files(NAME)))
-    produced = create_ops.materialise(ctx)
-    assert Path(produced["package_path"]) == root
-    assert not (root / "stale.py").exists(), "an earlier answer's file survived"
-    assert (root / "ops.py").read_text() == good_files(NAME)["ops.py"]
-    assert ctx.read_json("staging/manifest.json")["kept"] == []

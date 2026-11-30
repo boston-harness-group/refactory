@@ -606,41 +606,6 @@ def test_an_applied_emission_resets_the_refusal_count_across_processes(tmp_path,
     assert counts == [1, 2, 0, 1, 2], counts
 
 
-def test_the_refusal_bound_follows_its_knob(tmp_path):
-    from refactory_dsh import create_ops, nn
-
-    ctx = nn.RunContext(tmp_path, facts={"name": "knob_pkg",
-                                         "package_root": str(tmp_path / "stage/.factory/packages/knob_pkg")},
-                        knobs={"refusal_attempts": 2})
-    ctx.enforce_writes = False
-    bad = "===EDIT: mode.py===\n<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE\n"
-    ctx.write_text("emit.txt", bad)
-    assert create_ops.materialise(ctx).get("emission_refused")
-    ctx.write_text("emit.txt", bad)
-    with pytest.raises(BuildLoopStop, match="emissions refused 2 consecutive times"):
-        create_ops.materialise(ctx)
-
-
-def test_create_materialise_stops_at_the_bound(tmp_path):
-    """The create side of the shared refusal helper counts and stops too."""
-    from refactory_dsh import create_ops, nn
-
-    ctx = nn.RunContext(tmp_path, facts={"name": "probe_pkg",
-                                         "package_root": str(tmp_path / "stage/.factory/packages/probe_pkg")},
-                        knobs={"refusal_attempts": 3})
-    ctx.enforce_writes = False
-    bad = "===EDIT: mode.py===\n<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE\n"
-    counts = []
-    for _ in range(2):
-        ctx.write_text("emit.txt", bad)
-        assert create_ops.materialise(ctx).get("emission_refused")
-        counts.append(ctx.facts.get("consecutive_refusals"))
-    assert counts == [1, 2]
-    ctx.write_text("emit.txt", bad)
-    with pytest.raises(BuildLoopStop, match="emissions refused 3 consecutive times"):
-        create_ops.materialise(ctx)
-
-
 def test_a_run_lowered_before_the_refusal_count_still_materialises(tmp_path):
     from refactory_dsh import lowering, repo_change, worktree
     from tests_support import git_repo, render
@@ -676,30 +641,6 @@ def test_a_short_message_with_a_test_id_comes_back_exactly_whole():
     """The whole-message branch, not the reason-plus-ids fallback, answers a short message."""
     exc = BuildLoopStop("check failed\nFAILED tests/test_x.py::test_y - boom")
     assert format_failure_detail(exc) == "BuildLoopStop: check failed\nFAILED tests/test_x.py::test_y - boom"
-
-
-def test_an_applied_package_resets_the_create_refusal_count(tmp_path, monkeypatch):
-    """Create's materialise resets the count on an applied package: refuse, refuse,
-    apply, refuse, refuse never stops."""
-    from refactory_dsh import create_ops, nn
-
-    monkeypatch.setattr(create_ops.registry, "install_workspace", lambda *a, **k: None)
-    ctx = nn.RunContext(tmp_path, facts={"name": "reset_pkg",
-                                         "package_root": str(tmp_path / "stage/.factory/packages/reset_pkg")},
-                        knobs={"refusal_attempts": 3})
-    ctx.enforce_writes = False
-    bad = "===EDIT: mode.py===\n<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE\n"
-    from tests_support import render
-
-    good = render({"mode.py": "VALUE = 1\n"})
-    counts = []
-    for emission in (bad, bad, good, bad, bad):
-        ctx.write_text("emit.txt", emission)
-        # The executor writes an op's returned facts back; do the same here.
-        for key, value in create_ops.materialise(ctx).items():
-            ctx.set_fact(key, value)
-        counts.append(ctx.facts.get("consecutive_refusals"))
-    assert counts == [1, 2, 0, 1, 2], counts
 
 
 @pytest.mark.parametrize("mode_name", ["create", "edit"])

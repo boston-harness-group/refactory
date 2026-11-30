@@ -952,7 +952,7 @@ def _outside_site(sr: dict[str, Any], outside: str, key: str, clause_number: int
 def correction_audit_problems(ctx: Any, *, removed_sites: bool = False) -> list[str]:
     """Compute per-correction audit: check sites, reverts and scope.
 
-    Called from ``create_ops.gate_overwatch`` and, in design mode, from
+    Called from ``fast_ops.gate_qa`` and, in design, create and edit, from
     ``design_ops.audit_corrections``.  Writes ``correction-audit.json`` with the
     per-clause results.  Returns a list of blocking messages.
 

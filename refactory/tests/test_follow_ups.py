@@ -11,12 +11,11 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 
 import pytest
 
 from refactory_dsh import create_ops, lowering
-from refactory_dsh.create_ops import MARKER_RULE, OVERWATCH_VERDICT_RULE, SEVERITY_RULE, is_non_core, split_core
+from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE, is_non_core, split_core
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
                            RESEARCH_ANSWER, VERIFICATION_ANSWER, FakeModel, git_repo,
                            overwatch_judgment, qa_judgment, render)
@@ -189,7 +188,7 @@ def test_follow_ups_stay_out_of_the_repository_questions_advisory(tmp_path):
     assert "empty input file" in pull_request.split("\n## Follow-ups\n", 1)[1]
 
 
-# ── full design: gate_overwatch ───────────────────────────────────────────
+# ── full design: the overwatch judge ──────────────────────────────────────
 
 def test_an_overwatch_pass_naming_non_core_findings_delivers_with_them(tmp_path):
     overwatch = overwatch_judgment("pass", follow_ups=["README.md: document the tool's output"])
@@ -200,74 +199,6 @@ def test_an_overwatch_pass_naming_non_core_findings_delivers_with_them(tmp_path)
     recorded = json.loads((tmp_path / "run/reviews/follow-ups.json").read_text())
     assert recorded["overwatch"] == ["README.md: document the tool's output"]
     assert "document the tool's output" in (tmp_path / "run/pull-request.md").read_text()
-
-
-class _GateCtx:
-    """The parts of a run context gate_overwatch reads and writes."""
-
-    def __init__(self, workdir: Path, overwatch: str) -> None:
-        self.workdir = workdir
-        self.facts: dict = {}
-        self.knobs: dict = {}
-        (workdir / "reviews").mkdir(parents=True, exist_ok=True)
-        (workdir / "reviews/overwatch.md").write_text(overwatch)
-
-    def exists(self, name):
-        return (self.workdir / name).exists()
-
-    def read_text(self, name):
-        return (self.workdir / name).read_text()
-
-    def read_json(self, name, default=None):
-        path = self.workdir / name
-        return json.loads(path.read_text()) if path.exists() else default
-
-    def write_text(self, name, text):
-        path = self.workdir / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-
-    def write_json(self, name, payload):
-        self.write_text(name, json.dumps(payload))
-
-    def set_fact(self, name, value):
-        self.facts[name] = value
-
-    def knob(self, name, default=None):
-        return self.knobs.get(name, default)
-
-
-def _overwatch_gate(tmp_path, monkeypatch, *, verdict: str, audit: list[str]):
-    from refactory_dsh import authoring_evidence as evidence
-
-    monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
-    monkeypatch.setattr(evidence, "audit_problems", lambda ctx: list(audit))
-    monkeypatch.setattr(evidence, "correction_audit_problems", lambda ctx: [])
-    ctx = _GateCtx(tmp_path, "BLOCKING: README.md: document the output [non-core]\n\n"
-                             f"VERDICT: {verdict}")
-    return ctx, create_ops.gate_overwatch(ctx)
-
-
-def test_a_non_core_finding_with_an_unmet_requirement_does_not_deliver(tmp_path, monkeypatch):
-    ctx, verdict = _overwatch_gate(tmp_path, monkeypatch, verdict="PASS",
-                                   audit=["brief: no requirement evidence in intent audit"])
-    assert verdict == "audit"
-    assert not ctx.exists("reviews/follow-ups.json")
-
-
-def test_an_overwatch_fail_blocks_even_when_its_findings_are_non_core(tmp_path, monkeypatch):
-    # The FAIL may rest on an ask named only in prose; the overwatch is told to state
-    # PASS when only non-core findings remain, so a FAIL is never overridden.
-    ctx, verdict = _overwatch_gate(tmp_path, monkeypatch, verdict="FAIL", audit=[])
-    assert verdict == "reloop"
-    assert not ctx.exists("reviews/follow-ups.json")
-
-
-def test_a_non_core_overwatch_finding_with_every_requirement_met_proceeds(tmp_path, monkeypatch):
-    ctx, verdict = _overwatch_gate(tmp_path, monkeypatch, verdict="PASS", audit=[])
-    assert verdict == "proceed"
-    assert ctx.read_json("reviews/follow-ups.json") == {
-        "overwatch": ["README.md: document the output [non-core]"]}
 
 
 # ── design_fast and create share the rule ─────────────────────────────────
@@ -356,9 +287,6 @@ def test_every_post_build_reviewer_is_told_to_tag_its_findings(tmp_path, mode_pa
     nodes = mode.graph().nodes
     for reviewer in reviewers:
         assert SEVERITY_RULE in nodes[reviewer].prompt_template, reviewer
-    if "overwatch" in reviewers:
-        # Its FAIL always blocks, so it must be told to state PASS over non-core findings.
-        assert OVERWATCH_VERDICT_RULE in nodes["overwatch"].prompt_template
     # The spine runs the lowered graph: the rule reaches it in each reviewer's prompt.
     path, _workflow = lowering.write_mode_graph(mode.state_dict(), tmp_path, name="x")
     assert path.read_text().count("`[non-core]` otherwise") >= len(reviewers)

@@ -984,15 +984,17 @@ and the fail-open case when no run is open.
 
 **Owner derivation.** Owners are derived from the running graph's node `writes` declarations in `.refactory/declarations.json`, not from a hard-coded map. This holds for any graph: design, create, design_fast, edit, refine, and a user's own mode with its own documents. A path no node writes is not a run document. `_run_doc_owners()` in `create_ops.py` builds the mapping at gate time.
 
-**Which gates enforce this.**
+**Status (C36).** The filter (`scope_filter_findings`, `classify_finding`, `_run_doc_owners`) and the two gates that called it, `create_ops.gate_qa` and `create_ops.gate_overwatch`, were deleted with create's old build tail, together with the tests named below: create and edit now run design's build loop, whose QA judge and Overwatch read the reviews whole and never parse prose for blocking markers. The rest of this section is the record of what those gates did.
 
-- **`gate_qa`** and **`gate_overwatch`** (both in `create_ops.py`) enforce this. Both call `scope_filter_findings()` on the raw blocking findings before deciding whether to reloop.
+**Which gates enforced this.**
+
+- **`gate_qa`** and **`gate_overwatch`** (both in `create_ops.py`, now deleted) enforced this. Both called `scope_filter_findings()` on the raw blocking findings before deciding whether to reloop.
 - **`gate_design_review`** (`design_ops.py`) does not need it — it reads no review prose, and reloops to `design_doc` only when `design.md` has no `## Changes`.
 - **`check_artifact`** (`design_ops.py`) does not need it — its findings come from test runner output (assertion errors, test names), not from free-form review text parsed by `blocking_findings()`.
 - **`fast_ops.gate_qa`** (`fast_ops.py`) does not need it — it uses structured JSON checks from `focused-qa.json`, not `blocking_findings()` on review prose.
 - **`fast_ops.gate_emit`** (`fast_ops.py`) does not need it — it reloops on materialise refusals, not review findings.
 
-**Held by.** `test_gate_stale_findings.py`: `test_classify_finding_structured_worktree_file_stays_blocking`, `test_classify_finding_structured_run_doc_downgraded`, `test_classify_finding_freeform_stays_blocking`, `test_classify_finding_no_path_stays_blocking`, `test_run_doc_owners_from_declarations`, `test_scope_filter_with_custom_graph_document`, `test_classify_finding_exact_path_match`, `test_scope_filter_mixed_findings`, `test_gate_qa_downgrades_design_md_finding`, `test_gate_qa_keeps_worktree_finding_blocking`, `test_gate_overwatch_downgrades_design_md_finding`.
+**Held by (until C36, tests deleted with the code).** `test_gate_stale_findings.py`: `test_classify_finding_structured_worktree_file_stays_blocking`, `test_classify_finding_structured_run_doc_downgraded`, `test_classify_finding_freeform_stays_blocking`, `test_classify_finding_no_path_stays_blocking`, `test_run_doc_owners_from_declarations`, `test_scope_filter_with_custom_graph_document`, `test_classify_finding_exact_path_match`, `test_scope_filter_mixed_findings`, `test_gate_qa_downgrades_design_md_finding`, `test_gate_qa_keeps_worktree_finding_blocking`, `test_gate_overwatch_downgrades_design_md_finding`.
 
 ---
 
@@ -1056,7 +1058,8 @@ not `ready` (retryable).  `wf_redo` refuses, and only
 
 **Refusal bound:** `consecutive_refusals` fact, `refusal_attempts` knob
 (default 3).  Counted by `_count_refusal` in `repo_change`, called from
-both `repo_change.materialise` and `create_ops.materialise`.  A refusal
+`repo_change.materialise` (create's own `create_ops.materialise` was deleted with
+its old build tail, C36).  A refusal
 still spends no attempt (#330 E5); the bound is separate.
 
 **`format_failure_detail`:** reason (first line, ≤500 chars), then FAILED
@@ -1081,9 +1084,6 @@ head+tail for non-refactory commands.
 - `test_build_loop_stop.py::test_a_design_check_limit_exits_3_on_the_spine`: the same path through the node runner, one process per node, ending at exit 3
 - `test_build_loop_stop.py::test_every_limit_raise_in_the_build_loop_is_a_stop`: every `raise` in `create_ops.repair` and `fast_ops._repair` is a `BuildLoopStop`
 - `test_build_loop_stop.py::test_an_applied_emission_resets_the_refusal_count_across_processes`
-- `test_build_loop_stop.py::test_an_applied_package_resets_the_create_refusal_count`
-- `test_build_loop_stop.py::test_create_materialise_stops_at_the_bound`
-- `test_build_loop_stop.py::test_the_refusal_bound_follows_its_knob`
 - `test_build_loop_stop.py::test_a_run_lowered_before_the_refusal_count_still_materialises`
 - `test_build_loop_stop.py::test_a_ceo_redo_keeps_the_refusal_count`
 - the spine's correction spec: exit 3 with the marker records `failed` and the CEO's tools refuse; exit 3 without it, or exit 1, records `ready`; the text after the marker is kept exactly; a person's rerun of a completed upstream node after a stop applies and the run continues
@@ -1098,8 +1098,8 @@ head+tail for non-refactory commands.
 **Emission path validation.** The path in a `===FILE:`, `===EDIT:` or `===DELETE:`
 header may contain any character except whitespace, `=`, backtick, single quote and
 double quote. Structural safety is enforced after parsing, by `_artifact_paths` in
-`repo_change` (design and design_fast) and `_package_relative` in `create_ops` (create,
-create_fast, edit and edit_fast): no absolute path, no `..`, no backslash, no trailing
+`repo_change` (every mode since create and edit moved onto design's build loop; their
+old `create_ops._package_relative` was deleted with it, C36): no absolute path, no `..`, no backslash, no trailing
 `/`, and no control or hidden format character. A line that starts like a header but
 does not match the format is refused with the offending line quoted, in both parsers.
 
@@ -1131,7 +1131,6 @@ too, and the check's own in `base_check` and `failfast`. A path such as
 can no longer delete `app/i/page.ts`.
 
 Tests: `test_design_worktree.py::test_a_path_holding_a_control_or_format_character_is_refused_by_name`,
-`test_create.py::test_an_emit_path_holding_a_control_or_format_character_is_refused_by_name`,
 `test_design_worktree.py::test_an_emission_materialise_cannot_apply_goes_back_to_emit_with_the_reason`,
 `test_create.py::test_create_fast_mode_loops_back_on_malformed_header`,
 `test_create.py::test_create_fast_sends_a_path_it_cannot_place_back_to_emit` and
@@ -1283,8 +1282,9 @@ tests.
   overwatch now has an answer captured into its report, `reviews/overwatch.md`, which
   its gate reads, where the spine used to put it in `intent-audit.json`.
 - **Reviewer prompts are unchanged.** The `BLOCKING` marker and the `[core]` tags decide
-  nothing in design mode. create, edit and the fast modes keep `create_ops.gate_qa` and
-  `create_ops.gate_overwatch` exactly as they were.
+  nothing in design mode. create and edit now run the same judges (`build_loop`); the
+  fast modes keep `fast_ops.gate_qa`. `create_ops.gate_qa` and `create_ops.gate_overwatch`
+  were deleted with create's old build tail (C36).
 
 ### Tests that hold it
 
@@ -1816,10 +1816,17 @@ succeed in their own staging directories.
 `project_override`), and `register()` copies atomically to the shared
 `.factory/packages/<name>/` — refusing if the shared package changed since prepare.
 
-**Test.** `test_staging_isolation.py`: two runs through `prepare_create`, then
-`register`; the second register refuses naming the first, and the first's package is
-intact; a reloop does not refuse itself; an edit whose source changed mid-run refuses;
-an edit whose `revision_of` differs from its name copies from the source.
+**Status (C36).** The staging directory, `materialise()`, `validate()` and `register()`
+were deleted with create's old build tail. Create and edit now build in the run's own
+scratch repository (`package_delivery.open_repo`) and install only the reviewed commit
+(`package_delivery.install_package`), with the same conflict check and atomic swap
+(`create_ops.install_conflict`, `create_ops.swap_in`).
+
+**Test.** `test_staging_isolation.py`: two runs through `prepare_create`, then the
+install's conflict check; the second install refuses naming the first, and the first's
+package is intact; a reinstall by the same run does not refuse itself; an edit whose
+source changed mid-run refuses; an edit whose `revision_of` differs from its name copies
+from the source.
 
 ## 21. Symlink safety in copy_uncommitted (#351)
 
@@ -1859,7 +1866,8 @@ without import errors.
 
 ## 23. Copy-on-register atomicity (#351)
 
-**How it works.** `register()` writes the staged package to a temporary sibling
+**How it works.** `swap_in()` (called by `register()` then, by
+`package_delivery.install_package` since C36) writes the package to a temporary sibling
 directory, renames the old package aside, renames the new one in, then deletes the
 old. If the swap fails, the old is put back. The registering run's id (its invocation
 id, as `repo_change` uses) is written into `.origin.json` so the refusal message names
@@ -1868,9 +1876,9 @@ identifies this run so a reloop does not refuse itself.
 `prepare_create` records both `source_hash` and `source_existed`, so register can
 refuse when a new package appears (not only when an existing one changed).
 
-**Test.** `test_staging_isolation.py:test_two_parallel_creates_both_build_second_register_refuses`,
-`test_reloop_register_does_not_refuse_itself`,
-`test_edit_whose_source_changed_refuses_at_register`.
+**Test.** `test_staging_isolation.py:test_two_parallel_creates_both_build_second_install_refuses`,
+`test_a_reinstall_by_the_same_run_does_not_refuse_itself`,
+`test_edit_whose_source_changed_refuses_at_install`.
 
 ## 25. CEO gate verdicts and check skips (#363, dm-113, dm-115)
 
@@ -1968,8 +1976,7 @@ Two things that were on this list have moved off it, which is the point of keepi
 ## 25. Per-correction audit (#431)
 
 **How it works.** `correction_audit_problems()` in `authoring_evidence.py` runs
-at every post-build gate (`gate_overwatch` in create and edit, `gate_qa` in fast
-modes). In design mode it runs as an op of its own before the overwatch and blocks
+at the fast modes' post-build gate (`fast_ops.gate_qa`). In design, create and edit it runs as an op of its own before the overwatch and blocks
 nothing; a site the change deletes is `removed`, and one it leaves as the base has it is
 `unchanged`, measured as not met for the overwatch to decide; see "Judges decide QA in
 design mode". For each correction or constraint in the ledger it reads the overwatch's
@@ -2170,17 +2177,14 @@ constraint, or a regression) or `[non-core]`; `create_ops.SEVERITY_RULE` is the 
 instruction every post-build reviewer prompt carries, and `create_ops.is_non_core`
 the one parser. An untagged or doubly tagged finding is core, and so is one whose tag
 sits on a continuation line: a reviewer that writes an unmet ask and then a
-`- docs also missing [non-core]` line has written a core finding. `create_ops.gate_qa`,
-`create_ops.gate_overwatch` and `fast_ops.gate_qa` all split findings with
-`split_core`:
+`- docs also missing [non-core]` line has written a core finding. `fast_ops.gate_qa`
+splits findings with `split_core` (create's and edit's old `create_ops.gate_qa` and
+`create_ops.gate_overwatch` did too, until they were deleted in C36; create and edit now
+run design's judges):
 
 - core findings send the build back as before, with the non-core ones riding along;
 - non-core findings alone never cost a round, never spend a review attempt, and
   never stop a run;
-- Overwatch is told to state PASS when only non-core findings remain
-  (`OVERWATCH_VERDICT_RULE`), so a FAIL always blocks — it may rest on an ask named
-  only in prose. A PASS with non-core findings proceeds only when the intent audit
-  passes every requirement, and the evidence and correction audits hold;
 - in the fast modes, a failed check whose name ends with the tag is non-core too.
 
 What a gate proceeds with is recorded by `record_follow_ups` and reaches the pull

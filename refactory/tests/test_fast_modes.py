@@ -329,9 +329,9 @@ def test_a_fast_repair_says_why_it_sends_the_build_back(tmp_path):
     from refactory_dsh import fast_ops
 
     ctx = nn.RunContext(tmp_path, knobs={"repair_attempts": 1}, facts={"name": "no_such_package_here"}, task={})
-    ctx.write_json("brief.json", {"task_refs": [], "data_node": False})
-    verdict = fast_ops.validate_package(ctx)
+    verdict = fast_ops._repair(ctx, ["the package no_such_package_here is not installed"])
     assert verdict == "reloop" and verdict.reason and verdict.reason == ctx.facts["repair_feedback"]
+    assert "no_such_package_here is not installed" in verdict.reason
 
 
 def test_fast_focused_check_timeout_writes_timeout_output_txt(tmp_path, monkeypatch):

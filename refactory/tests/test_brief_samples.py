@@ -205,11 +205,10 @@ def test_marker_like_text_inside_a_file_is_kept(body):
 
 
 def _smoke_with_brief_sample(tmp_path, monkeypatch, data_dir: Path, project: Path):
-    """gate_smoke with the sample only in brief.json (no `--sample`), the mode's own
-    default for the input empty: the C1 shape."""
+    """The smoke (`create_ops.smoke`, as the package check runs it) with the sample only in
+    brief.json (no `--sample`), the mode's own default for the input empty: the C1 shape."""
     from refactory_dsh import authoring_evidence as evidence, empty_input as _ei, lowering
     from refactory_dsh import registry, sandbox
-    from refactory_dsh.create import CreateMode
     from refactory_dsh.run import run_node
     from refactory_dsh.sandbox import SandboxResult
     from test_sandbox import NAME, _stage
@@ -236,9 +235,8 @@ def _smoke_with_brief_sample(tmp_path, monkeypatch, data_dir: Path, project: Pat
     monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
     monkeypatch.setattr(evidence, "record", lambda *a, **k: {})
     monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({"smoke_items": 1}))
-    monkeypatch.setattr(create_ops, "repair", lambda ctx, reasons, **k: "repaired")
     monkeypatch.chdir(workdir)
-    run_node("refactory_dsh.create_ops:gate_smoke", workdir=workdir, node_id="smoke")
+    run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
     return knobs_seen
 
 

@@ -135,7 +135,9 @@ class StagedChangeView:
     - ``<package_root>/../../../source-baseline`` — untouched copy of the source
 
     Create mode does not use the change view yet — this implementation exists
-    so that a future change can wire it in.
+    so that a future change can wire it in. Nothing writes this layout any more: it was
+    create's old build tail, deleted when create moved onto design's build loop, which
+    builds the package in a scratch repository (`package_delivery`).
     """
 
     def __init__(self, run_dir: Path, package_root: Path) -> None:
