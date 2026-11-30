@@ -333,10 +333,10 @@ def gate_verification_generic(ctx: Any) -> str:
         return "proceed"
     feedback = "\n".join(findings)
     ctx.write_text("reviews/verification-gate.txt", feedback + "\n")
-    ctx.write_text("reviews/verification-unresolved.md", feedback + "\n")
     # The missing-verdict line is a note about the report's form; with real
-    # findings, count only those.
+    # findings, count and report only those.
     blocking = [f for f in findings if not f.startswith("the verifier did not state")] or findings
+    ctx.write_text("reviews/verification-unresolved.md", "\n".join(blocking) + "\n")
     ctx.write_json(VERIFICATION_RESULT_FILE, {"verified": False, "unresolved": blocking})
     first = blocking[0] if len(blocking[0]) <= 200 else blocking[0][:200] + "…"
     target_guard.warn(

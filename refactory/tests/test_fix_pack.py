@@ -191,9 +191,10 @@ def test_a_verifier_that_did_not_pass_makes_the_report_say_so(repo, tmp_path, ca
     assert len(model.prompts) == 2, "no builder round for the verifier"
     payload = json.loads((tmp_path / "run" / "result.json").read_text())
     assert payload["verified"] is False
-    assert payload["verification_unresolved"] == ["app.py:2: answer() is hard-coded, not computed"] or \
-        any("answer() is hard-coded" in f for f in payload["verification_unresolved"])
-    assert not any("did not state" in f for f in payload["verification_unresolved"])
+    assert len(payload["verification_unresolved"]) == 1
+    assert "answer() is hard-coded" in payload["verification_unresolved"][0]
+    unresolved = (tmp_path / "run" / "reviews" / "verification-unresolved.md").read_text()
+    assert "answer() is hard-coded" in unresolved and "did not state" not in unresolved
     assert "not verified" in capsys.readouterr().err
 
 
