@@ -748,6 +748,12 @@ def survey(ctx: Any) -> dict[str, Any]:
     return {"survey": "\n".join(lines), "existing": [e["package"] for e in installed]}
 
 
+#: The most times create's strategy review may send a plan back (``design_attempts``,
+#: default 1 as design's ``design_review_attempts``): the person reads the strategy at
+#: the gate, so a plan still wrong after that goes to them with its problems shown.
+STRATEGY_SENDBACKS_CAP = 2
+
+
 def review_design(ctx: Any) -> str:
     """Gate: check the intended graph before any code is written.
 
@@ -756,37 +762,42 @@ def review_design(ctx: Any) -> str:
     the design's declared nodes and knobs rather than to a built graph. Calls are not
     resolved, because the package that will define them does not exist yet.
 
-    Only those structural problems (`_review`) send the strategy back. Research coverage
-    is advisory, as at design's gate (`design_ops.gate_design_review`): a finding the
-    strategy's ``findings`` field does not map to a declared node or knob, or set aside
-    with ``[set-aside: reason]``, is listed on the person's approval card
-    (`strategy_card`) and never costs a strategy pass (C34).
+    Only those structural problems (`_review`) send the strategy back, at most
+    ``design_attempts`` times (default 1, at most `STRATEGY_SENDBACKS_CAP`); sends-back
+    are counted, not visits, so a plan the person sends back at ``gate_strategy`` gets
+    only the ones it has not had. Out of them, the plan goes to the person's gate as it
+    is, with ``Strategy review: FAIL, N unresolved`` and the problems on the card: the
+    review never stops the run, as design's `design_ops.gate_design_review` never does.
+    Research coverage is advisory, as at design's gate: a finding the strategy's
+    ``findings`` field does not map to a declared node or knob, or set aside with
+    ``[set-aside: reason]``, is listed on the card and never costs a strategy pass (C34).
     """
     from refactory_dsh import findings_coverage
     from refactory_dsh.design_ops import _advisory_block
 
     raw = ctx.read_text("strategy.json")
-    attempts_allowed = int(ctx.knob("design_attempts", 2))
+    allowed = int(ctx.knob("design_attempts", 1))
     problems = _review(raw)
     advisories = [f"- research: {_finding_advisory(problem)}" for problem in
                   findings_coverage.gate_problems(ctx, document='strategy.json')]
-    used = int(ctx.facts.get("design_attempts_used", 0)) + 1
+    sent = int(ctx.facts.get("design_attempts_used", 0) or 0)
     report = "\n".join(f"- {problem}" for problem in problems)
     # A rewrite also shows what is advisory, to fix while it is there, as design's does.
     advisory_block = _advisory_block([line[2:] for line in advisories])
     ctx.write_text("strategy-review.txt", (report or "ok") + advisory_block + "\n")
-    ctx.set_fact("design_review", (report + advisory_block) if report
-                 else "(the intended design is coherent)")
-    ctx.set_fact("strategy_card", strategy_card(advisories) if not problems else "")
-    if not problems:
-        _adopt_strategy_inputs(ctx, raw)
-        return "proceed"
-    if used >= attempts_allowed:
-        raise ValueError(
-            f"the design is still not coherent after {used} attempt(s):\n{report}"
-        )
-    ctx.set_fact("design_attempts_used", used)
-    return Verdict("reloop", report)
+    if problems and sent < min(allowed, STRATEGY_SENDBACKS_CAP):
+        ctx.set_fact("design_attempts_used", sent + 1)
+        ctx.set_fact("design_review", report + advisory_block)
+        ctx.set_fact("strategy_review_status", "")
+        ctx.set_fact("strategy_card", "")
+        return Verdict("reloop", report)
+    # Passed, or out of sends-back: the person decides, with what is unresolved shown.
+    ctx.set_fact("design_review", report or "(the intended design is coherent)")
+    status = strategy_review_status(problems, advisories)
+    ctx.set_fact("strategy_review_status", status)
+    ctx.set_fact("strategy_card", strategy_card(status))
+    _adopt_strategy_inputs(ctx, raw)
+    return "proceed"
 
 
 #: How `findings_coverage` words an unmapped finding; the card says what is missing.
@@ -801,18 +812,30 @@ def _finding_advisory(problem: str) -> str:
     return problem
 
 
-def strategy_card(advisories: list[str]) -> str:
-    """Create's approval card (``gate_strategy``), as plain text, with design's helpers.
+def strategy_review_status(problems: list[str], advisories: list[str]) -> str:
+    """What create's strategy review left for the person, as design's
+    `design_ops.design_review_status` words it: ``Strategy review: PASS``, or
+    ``Strategy review: FAIL, N unresolved`` and a ``- `` line for each structural problem
+    still there when the sends-back ran out; then ``Other advisories: N`` and each
+    ``- research: …`` finding the review let through (`design_ops.advisory_lines`).
+    `refactory status` shows it while the gate waits, as it shows design's."""
+    from refactory_dsh.design_ops import advisory_lines
 
-    The headline -- ``Strategy review: PASS, nothing blocks the build``, the only one a
-    card can carry, since a strategy with a structural problem goes back instead -- then
-    ``Other advisories: N`` and each ``- research: …`` finding the review let through
-    (`design_ops.advisory_lines`, as design's card lists them).
-    """
-    from refactory_dsh.design_ops import advisory_lines, card_text
-
-    return card_text(["Strategy review: PASS, nothing blocks the build",
+    head = (f"Strategy review: FAIL, {len(problems)} unresolved" if problems
+            else "Strategy review: PASS")
+    return "\n".join([head, *(f"- {problem}" for problem in problems),
                       *advisory_lines(advisories)])
+
+
+def strategy_card(status: str) -> str:
+    """Create's approval card (``gate_strategy``): the review's status
+    (`strategy_review_status`) as plain text (`design_ops.card_text`), a passing headline
+    reading ``Strategy review: PASS, nothing blocks the build``, as design's card does."""
+    from refactory_dsh.design_ops import card_text
+
+    head, *rest = status.splitlines()
+    return card_text([f"{head}, nothing blocks the build" if head == "Strategy review: PASS"
+                      else head, *rest])
 
 
 def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:

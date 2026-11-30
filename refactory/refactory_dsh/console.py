@@ -577,7 +577,8 @@ def status(run_root: Path, *, after: int = 0, activity_after: int = 0,
     # dm-127: show design review status when a user gate is due.
     if gates(run_root):
         from refactory_dsh.design_ops import design_review_status as _drs
-        drs_text = _drs(facts_data)
+        # Create's strategy review records its own (`create_ops.strategy_review_status`).
+        drs_text = _drs(facts_data) or str(facts_data.get('strategy_review_status') or '')
         if drs_text:
             activity['design_review_status'] = drs_text
     command_history = facts_data.get('command_history', [])

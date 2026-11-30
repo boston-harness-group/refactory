@@ -546,6 +546,98 @@ def test_create_review_still_reloops_a_structural_problem(tmp_path):
     assert "FND-api-1" in feedback and "FND-api-1" in ctx.read_text("strategy-review.txt")
 
 
+def test_create_review_sends_back_once_then_the_person_decides_with_the_problems_shown(tmp_path):
+    """C34 follow-up: by default a structural problem sends the strategy back once; the
+    second failure goes to the person's gate with FAIL and the problem on the card,
+    worded as design's card words an exhausted review. Nothing is raised."""
+    from refactory_dsh import create_ops
+
+    ctx = _create_review_ctx(tmp_path, {}, considered=1)
+    assert create_ops.review_design(ctx) == "reloop"
+    assert create_ops.review_design(ctx) == "proceed"
+    assert ctx.facts["design_attempts_used"] == 1
+    problem = "- only 1 approach was considered; a choice needs at least two"
+    assert ctx.facts["strategy_review_status"].splitlines()[:2] == [
+        "Strategy review: FAIL, 1 unresolved", problem]
+    head, advisories = ctx.facts["strategy_card"].split("\n\n")
+    assert head == "Strategy review: FAIL, 1 unresolved\n" + problem
+    assert advisories.startswith("Other advisories: 2\n- research: ")
+    # A plan the person sends back at the gate gets no further send-back of its own.
+    assert create_ops.review_design(ctx) == "proceed"
+
+
+def test_create_review_allows_two_sends_back_when_asked(tmp_path):
+    from refactory_dsh import create_ops
+
+    ctx = _create_review_ctx(tmp_path, {}, considered=1)
+    ctx.knobs["design_attempts"] = 2
+    assert [create_ops.review_design(ctx) for _ in range(3)] == ["reloop", "reloop", "proceed"]
+    assert ctx.facts["strategy_card"].startswith("Strategy review: FAIL, 1 unresolved")
+
+
+def test_create_refuses_more_than_two_strategy_sends_back(tmp_path, monkeypatch):
+    """The owner: never more than two sends-back; the person reads the strategy at the gate."""
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    from refactory_dsh.create import CreateConfig, CreateError, CreateMode, create
+
+    knob = CreateMode.declare()["design_attempts"]
+    assert (knob.default, knob.coerce(2)) == (1, 2)
+    model = FakeModel([])
+    with pytest.raises(CreateError, match="above the upper bound 2"):
+        create(CreateConfig(name="test_pkg", brief="count", single_shot=True,
+                            workdir=tmp_path / "create", knobs=["design_attempts=3"]),
+               client=model)
+    assert model.prompts == []
+
+
+def test_an_exhausted_create_review_reaches_the_gate_instead_of_stopping_the_run(
+        tmp_path, monkeypatch):
+    """c1_m2_1130_0516: the review raised when its attempts ran out, the driver restarted
+    the node, and four strategy passes ran. Now the walker reaches the person's gate after
+    two passes, with the unresolved problem on the card and status."""
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    from refactory_dsh.create import CreateConfig, CreateMode, create
+    from refactory_dsh.nn.executor import RunContext, render
+
+    one_approach = json.dumps({**json.loads(strategy_answer("test_pkg")),
+                               "considered": [{"approach": "only", "why_not": ""}]})
+    model = FakeModel([RESEARCH_ANSWER, "perspectives", one_approach, one_approach])
+    result = create(CreateConfig(name="test_pkg", brief="count", single_shot=True,
+                                 workdir=tmp_path / "create"), client=model)
+    assert result.gate_stop == "gate_strategy", result.error
+    assert len([p for p in model.prompts
+                if "Compile the perspectives into one strategy" in p]) == 2
+    workdir = tmp_path / "create"
+    ctx = RunContext(workdir)
+    ctx.facts = json.loads((workdir / "facts.json").read_text())
+    question = render(CreateMode().build().nodes["gate_strategy"].notes, ctx)
+    assert question.startswith("Strategy review: FAIL, 1 unresolved\n"
+                               "- only 1 approach was considered"), question
+
+
+def test_status_shows_the_create_strategy_review_at_the_gate(tmp_path):
+    """`refactory status` shows create's strategy review while the gate waits, as design's."""
+    run_root = tmp_path / "run"
+    (run_root / ".refactory").mkdir(parents=True)
+    (run_root / "facts.json").write_text(json.dumps({
+        "strategy_review_status": "Strategy review: FAIL, 1 unresolved\n- a problem"}))
+    (run_root / ".refactory" / "spine-status.json").write_text(json.dumps({
+        "status": "refused", "nodes": ["gate_strategy"], "completed": ["prepare", "review"]}))
+    (run_root / "graphs").mkdir()
+    (run_root / "graphs" / "test.graph.json").write_text(json.dumps({
+        "nodes": {"gate_strategy": {"_type": "GateNode", "evaluator_type": "user",
+                                    "gate_prompt": "{{strategy_card}}\n\nApprove?"}},
+        "edges": [{"source": "gate_strategy", "target": "design", "condition": "proceed"}],
+    }))
+    from refactory_dsh import console, readable
+    text = readable.format_status(console.status(run_root))
+    assert "Strategy review: FAIL, 1 unresolved\n- a problem" in text
+
+
 def test_dsh_run_node_reports_missing_finding(tmp_path):
     """20: gate_design_review reports a missing finding on DSH."""
     from refactory_dsh.design import DesignMode

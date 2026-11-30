@@ -29,7 +29,8 @@ from typing import Any
 
 from refactory_dsh import build_loop, registry, repo_change
 from refactory_dsh.paths import project_root, project_for_nodes
-from refactory_dsh.create_ops import CREATION_DIRECTIVE, RESEARCH_SCHEMA, STRATEGY_SCHEMA
+from refactory_dsh.create_ops import (CREATION_DIRECTIVE, RESEARCH_SCHEMA, STRATEGY_SCHEMA,
+                                     STRATEGY_SENDBACKS_CAP)
 from refactory_dsh.build_loop import (ACCEPTANCE_BASELINE, WORKSPACE_INTRO, WORKSPACE_STOP,
                                       build_loop_knobs, wire_build_loop)
 from refactory_dsh.model import DEFAULT_TIMEOUT_S
@@ -227,9 +228,11 @@ class CreateMode(build_loop.LoopLimits, Mode):
                             "plan is not a plan or its findings were never written",
             ),
             "design_attempts": Knob(
-                2, "int", lo=1, hi=5,
-                description="how many times the strategy step may be retried when the "
-                            "intended graph does not hold together",
+                1, "int", lo=0, hi=STRATEGY_SENDBACKS_CAP,
+                description="how many times a strategy whose intended graph does not "
+                            "hold together is sent back before it goes to the approval "
+                            "gate as it is, its problems on the card; research coverage "
+                            "is advisory and never sends it back",
             ),
             # create-v2's two creation directives: a Task class the produced mode
             # must satisfy, and whether the package iterates data per item.
@@ -477,7 +480,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
             reads=("strategy.json", "brief.json", "research/", "strategy/"),
             writes=("strategy-review.txt", "brief.json"),
             produces=("design_review", "design_attempts_used",
-                      "finding_coverage", "strategy_card", "requires_input"),
+                      "finding_coverage", "strategy_review_status", "strategy_card",
+                      "requires_input"),
             knobs=("design_attempts",),
             max_iterations=8,
             notes="check the intended graph before any code exists",

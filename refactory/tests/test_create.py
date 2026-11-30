@@ -505,17 +505,21 @@ def test_review_refuses_an_answer_that_is_not_json():
     )
 
 
-def test_the_gate_reloops_then_fails_loudly(tmp_path):
-    """A design that never holds together is refused, with its reasons."""
+def test_the_gate_reloops_once_then_the_person_decides_with_its_reasons(tmp_path):
+    """A design that never holds together is sent back once, then goes to the person's
+    gate with its reasons on the card; the review never stops the run (C34)."""
     bad = _coherent()
     bad["considered"] = []
     model = FakeModel([RESEARCH_ANSWER, json.dumps(bad), json.dumps(bad), json.dumps(bad),
                        "a design", render(good_files(NAME))])
-    with pytest.raises(CreateError, match="design is still not coherent"):
-        create_module.create(
-            _config(name=NAME, brief="count", attempts=1, workdir=tmp_path / "run"),
-            client=model,
-        )
+    result = create_module.create(
+        CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run"),
+        client=model,
+    )
+    assert result.gate_stop == "gate_strategy", result.error
+    facts = json.loads((tmp_path / "run" / "facts.json").read_text())
+    assert facts["strategy_review_status"].startswith("Strategy review: FAIL, 1 unresolved\n"
+                                                      "- only 0 approach was considered")
 
 
 def test_a_bad_design_is_retried_with_its_reasons(tmp_path):
