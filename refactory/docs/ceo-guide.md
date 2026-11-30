@@ -67,4 +67,7 @@ to skip the check, give them the exact command:
 `refactory graph-control skip --run <dir> --node <check_node>`.
 When the owner has stopped, the person can resume with
 `refactory graph-control resume --run <dir> [--acknowledge-failure]`.
+A person answers a stopped user gate and continues the run in one command:
+`refactory steer --run <dir> --verdict <gate>=proceed [--note "..."] --resume`;
+the note is a correction to what they approve.
 If the person skips, the run report and PR say the check did not run.

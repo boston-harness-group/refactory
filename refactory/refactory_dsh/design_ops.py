@@ -116,6 +116,15 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
     so a design approved again is corrected from scratch. Each correction is
     ``(key, text)``, keyed by its ledger entry.
 
+    It also includes the ones the person gave while the gate was asking, before they
+    approved: from the gate's visit (its ``gate-visit`` entry, which both runtimes record
+    when the gate asks) to the proceed verdict. A person who types "use Decimal" and then
+    approves means it for this design. The window opens at the first visit after the
+    last verdict -- a gate asked again with no answer between (a walked run resumed with
+    no verdict, a spine gate re-asked after the person's text was a reply) is the same
+    question -- and any verdict closes it, so a note given before the gate asked belongs
+    to an earlier step and is not collected.
+
     Only a verdict the run went on from counts once one has: answered at the gate, given
     up front, or a steered answer the gate used (a ``used`` verdict-use). A steered answer
     still pending after that -- a ``proceed`` or a stray ``reloop`` given mid-build -- is
@@ -135,11 +144,36 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
     approval = ""
     approved = False
     collecting = False
+    asking = False  # the gate has asked since the last verdict
+    asked: list[dict[str, Any]] = []  # the person's corrections while it was asking
+    # A steer call records its verdict and note before it resumes, so a refused resume
+    # and the same command run again record the answer twice: a correction whose
+    # identical text was collected before a later gate_strategy answer in this window is
+    # that retry's copy (or the note repeated with the verdict), and is collected once.
+    # One repeated with no answer between -- given again after the approval -- is the
+    # person's word again, and is applied again.
+    answers = 0  # gate_strategy verdicts so far
+    seen: dict[str, int] = {}  # each text collected in this window: answers before it
+
+    def collect(entry: dict[str, Any], before: int) -> None:
+        text = entry["text"]
+        if text in seen and seen[text] < before:
+            return
+        seen[text] = before
+        said[text] = occurrence = said.get(text, 0) + 1
+        corrections.append((_entry_key(entry, occurrence), text))
+
     for entry in entries:
         kind = entry.get("kind", "")
+        if kind == "gate-visit":
+            if _field(entry, "gate") == "gate_strategy" and not asking:
+                asking, asked, seen = True, [], {}
+            continue
         # A verdict for gate_strategy=proceed starts collecting; any other verdict stops it.
         if kind == "verdict":
             gate, verdict = _field(entry, "gate"), _field(entry, "verdict").lower()
+            if gate == "gate_strategy":
+                answers += 1
             if gate and verdict:
                 # Its id, not its text: using the answer marks it consumed in place.
                 named = _field(entry, "id")
@@ -154,21 +188,30 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
                 # An expired verdict must never set collecting or approval,
                 # even when it is the very first verdict (no prior approval).
                 if consumed == "expired" and not went_on:
-                    collecting = False
+                    # What was said for an answer that expired went with it: the gate
+                    # asks again (a new visit), and that opens a new window.
+                    collecting = asking = False
                     continue
                 if approved and not went_on:
                     # A pending verdict (consumed: no) after the run already
                     # went on is simply skipped (it decides nothing yet).
                     continue
                 collecting = (gate == "gate_strategy" and verdict == "proceed")
+                if collecting:
+                    # What the person said while the gate asked is part of this approval.
+                    for said_first in asked:
+                        collect(said_first, answers - 1)
+                asking, asked = False, []
                 if gate == "gate_strategy":
                     approval = named or str(entry.get("at"))
                     approved = approved or went_on
             continue
-        if collecting and kind in ("correction", "constraint"):
+        if kind in ("correction", "constraint") and (collecting or asking):
             if entry.get("scope") == "product" and entry.get("source") == "user-relayed":
-                said[entry["text"]] = occurrence = said.get(entry["text"], 0) + 1
-                corrections.append((_entry_key(entry, occurrence), entry["text"]))
+                if collecting:
+                    collect(entry, answers)
+                elif entry["text"] not in {said_first["text"] for said_first in asked}:
+                    asked.append(entry)
     return approval, corrections
 
 
@@ -752,9 +795,14 @@ def route_gate_reloop(ctx: Any, scopes: tuple[str, ...], *,
 
 
 def _gate_reloop_feedback(workdir: Path, gate: str) -> str:
-    """The person's reloop feedback for ``gate``: correction and constraint
-    entries recorded between the gate's latest reloop verdict and the next
-    verdict (or end of ledger). Returns the person's exact words."""
+    """The person's reloop feedback for ``gate``: their correction and constraint entries
+    for its latest reloop verdict. Returns the person's exact words.
+
+    Those recorded while the gate asked -- from its visit (the first ``gate-visit`` since
+    the last verdict, as `gate_corrections_due` reads it) to the reloop verdict -- and
+    those recorded after the verdict, until the next verdict or the gate's next ask. A
+    person who types what is wrong and then answers reloop means it for that reloop
+    (C26); a note given before the gate asked belongs to an earlier step."""
     from refactory_dsh.steering import LEDGER, parse_entries
 
     ledger_path = Path(workdir) / LEDGER
@@ -762,30 +810,31 @@ def _gate_reloop_feedback(workdir: Path, gate: str) -> str:
         return ""
     entries = parse_entries(ledger_path.read_text())
 
-    # Walk forward: find the latest reloop verdict for this gate, then
-    # collect correction/constraint entries until the next verdict.
-    last_reloop_idx = None
-    for i, entry in enumerate(entries):
+    latest: list[str] = []  # the latest reloop's feedback
+    current: list[str] | None = None  # the reloop being collected after its verdict
+    asking = False  # the gate has asked since the last verdict
+    asked: list[str] = []  # what the person said while it asked
+    for entry in entries:
         kind = entry.get("kind", "")
+        if kind == "gate-visit":
+            if _field(entry, "gate") == gate and not asking:
+                asking, asked, current = True, [], None
+            continue
         if kind == "verdict":
-            fields = {k.strip(): v.strip()
-                      for line in entry.get("text", "").splitlines()
-                      for k, sep, v in [line.partition(":")] if sep}
-            if fields.get("gate") == gate and fields.get("verdict", "").lower() == "reloop":
-                last_reloop_idx = i
-
-    if last_reloop_idx is None:
-        return ""
-
-    parts = []
-    for entry in entries[last_reloop_idx + 1:]:
-        kind = entry.get("kind", "")
-        if kind == "verdict":
-            break
+            if (_field(entry, "gate") == gate
+                    and _field(entry, "verdict").lower() == "reloop"):
+                current = latest = list(asked)
+            else:
+                current = None
+            asking, asked = False, []
+            continue
         if kind in ("correction", "constraint"):
             if entry.get("scope") == "product" and entry.get("source") == "user-relayed":
-                parts.append(entry["text"])
-    return "\n".join(parts)
+                if current is not None:
+                    current.append(entry["text"])
+                elif asking:
+                    asked.append(entry["text"])
+    return "\n".join(latest)
 
 
 def gate_design_review(ctx: Any) -> str:

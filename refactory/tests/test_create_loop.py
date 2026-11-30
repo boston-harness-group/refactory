@@ -246,6 +246,32 @@ def test_a_reviewer_write_into_the_persons_input_is_caught(tmp_path, project):
     assert any("p1.csv" in str(entry) for entry in created["input_damage"])
 
 
+def test_a_correction_given_before_the_approval_reaches_apply_corrections(tmp_path, project,
+                                                                          monkeypatch):
+    """C26 on create's gate (gate_strategy, as design's): create stops at it, the person
+    says the correction, then approves, then resumes. The correction was recorded before
+    the proceed verdict, after the gate asked, and apply_corrections still gets it."""
+    from refactory_dsh import console
+    from test_walker_gate_core import _patch_model
+    from tests_support import DESIGN_ANSWER, PERSPECTIVES_ANSWER, RESEARCH_ANSWER, strategy_answer
+
+    run = tmp_path / "run"
+    model = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME)])
+    _patch_model(monkeypatch, model)
+    assert create_module.main(["--name", NAME, "--brief", "count to a target", "--single",
+                               "--workdir", str(run)]) == 2
+    assert console.main(["steer", "--run", str(run), "--kind", "correction",
+                         "--note", "PROBE count in steps of two"]) == 0
+    assert console.main(["steer", "--run", str(run), "--verdict", "gate_strategy=proceed"]) == 0
+    model.answers = [DESIGN_ANSWER, "a design, corrected", render(good_files(NAME)),
+                     *PASSING_REVIEWS, OVERWATCH_PASS]
+    assert create_module.main(["--resume", str(run)]) == 0
+    applied = [p for p in model.prompts if "corrections when approving the design, or since" in p]
+    assert len(applied) == 1 and "- PROBE count in steps of two" in applied[0]
+    facts = json.loads((run / "facts.json").read_text())
+    assert facts["gate_corrections"] == "- PROBE count in steps of two"
+
+
 class _OverwatchWritesInput(_ReviewerWritesInput):
     """The overwatch, after the reviews, runs the package on the person's own input."""
 

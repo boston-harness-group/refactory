@@ -221,3 +221,115 @@ def test_document_reloop_then_design_review_reloop(tmp_path):
     rendered = rendered.replace("{{gate_revision_instruction}}", ctx_review.facts["gate_revision_instruction"])
     assert "fix the typo" not in rendered
     assert "Do not reconsider the strategy" not in rendered
+
+
+# ── C26: feedback said while the gate asked, before the reloop ──────────────
+
+
+def _asked_run(tmp_path: Path):
+    from refactory_dsh.steering import Ledger
+
+    (tmp_path / "design.md").write_text("# a design\n")
+    (tmp_path / "delivery.md").write_text("delivery\n")
+    ledger = Ledger.seed(tmp_path, "Build a thing.")
+    return ledger, ["delivery.md", "design.md"]
+
+
+def test_feedback_said_before_the_reloop_verdict_reaches_the_reloop(tmp_path):
+    """The person types what is wrong while the gate asks, then answers reloop: the
+    words reach design_doc's feedback, beside what they said after the verdict."""
+    ledger, reads = _asked_run(tmp_path)
+    ledger.note("correction", "said while the design was drafted")
+    review = ledger.visit("gate_strategy", reads)
+    ledger.note("correction", "split the module")
+    ledger.verdict("gate_strategy", "reloop", review=review, answered=True)
+    ledger.note("constraint", "and keep the CLI")
+    assert _gate_reloop_feedback(tmp_path, "gate_strategy") == "split the module\nand keep the CLI"
+    ctx = _make_ctx('{"scope": "approach", "reason": "r"}', tmp_path=None)
+    ctx.workdir = tmp_path
+    scope_reloop(ctx)
+    assert ctx.facts["gate_strategy_feedback"] == "split the module\nand keep the CLI"
+
+
+def test_each_reloop_gets_only_what_was_said_for_it(tmp_path):
+    """A second reloop's feedback is what the person said from the gate's next ask, not
+    the first reloop's words; another gate's note and process/CEO notes are not it; a
+    gate asked again with no answer between keeps what was said at the first ask."""
+    ledger, reads = _asked_run(tmp_path)
+    review = ledger.visit("gate_strategy", reads)
+    ledger.verdict("gate_strategy", "reloop", review=review, answered=True)
+    ledger.note("correction", "first reloop's words")
+    (tmp_path / "design.md").write_text("# redone\n")
+    ledger.visit("delivery_gate", ["design.md"])
+    ledger.note("correction", "said at another gate")
+    review = ledger.visit("gate_strategy", reads)
+    ledger.note("correction", "use Decimal")
+    ledger.note("correction", "process thing", scope="process")
+    ledger.note("correction", "ceo thing", source="ceo")
+    review = ledger.visit("gate_strategy", reads)  # asked again: same question
+    ledger.verdict("gate_strategy", "reloop", review=review, answered=True)
+    assert _gate_reloop_feedback(tmp_path, "gate_strategy") == "use Decimal"
+
+
+def test_a_proceed_after_the_ask_does_not_turn_its_note_into_reloop_feedback(tmp_path):
+    ledger, reads = _asked_run(tmp_path)
+    review = ledger.visit("gate_strategy", reads)
+    ledger.verdict("gate_strategy", "reloop", review=review, answered=True)
+    ledger.note("correction", "split the module")
+    review = ledger.visit("gate_strategy", reads)
+    ledger.note("correction", "use Decimal")
+    ledger.verdict("gate_strategy", "proceed", review=review, answered=True)
+    # The latest reloop's feedback is still its own; the proceed's note is a correction.
+    assert _gate_reloop_feedback(tmp_path, "gate_strategy") == "split the module"
+
+
+@pytest.mark.usefixtures("fake_gh")
+def test_on_the_walker_design_feedback_before_the_reloop_reaches_design_doc(tmp_path, monkeypatch):
+    """design stops at gate_strategy; the person says what is wrong, then answers reloop,
+    then resumes: the redesign's prompt carries it under the strategy gate's feedback."""
+    from refactory_dsh import console, design
+    from test_walker_gate_core import POST_GATE_RELOOP, PRE_GATE, _patch_model
+    from tests_support import FakeModel
+
+    run = tmp_path / "probe_run"
+    fake = FakeModel(list(PRE_GATE))
+    _patch_model(monkeypatch, fake)
+    monkeypatch.chdir(tmp_path)
+    assert design.main(["--name", "probe_tool", "--brief", "a tool", "--check", "python tool.py",
+                        "--no-worktree", "--workdir", str(run)]) == 2
+    assert console.main(["steer", "--run", str(run), "--kind", "correction",
+                         "--note", "PROBE split the module"]) == 0
+    assert console.main(["steer", "--run", str(run), "--verdict", "gate_strategy=reloop"]) == 0
+    fake.answers = list(POST_GATE_RELOOP)
+    assert design.main(["--resume", str(run)]) == 2  # back at the gate with the redesign
+    redesigns = [p for p in fake.prompts if "## Strategy gate feedback\n" in p][1:]
+    assert redesigns and "## Strategy gate feedback\nPROBE split the module\n" in redesigns[-1]
+
+
+def test_on_create_feedback_before_the_reloop_reaches_the_strategy_director(tmp_path, monkeypatch):
+    """create's reloop goes straight back to strategy_director, with no feedback fact: the
+    person's words reach it through the run's steering block, which carries every note,
+    said before the verdict or after it."""
+    from refactory_dsh import console, create
+    from test_walker_gate_core import _patch_model
+    from tests_support import (FakeModel, PERSPECTIVES_ANSWER, RESEARCH_ANSWER,
+                               strategy_answer)
+
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    monkeypatch.chdir(project)
+    run = tmp_path / "run"
+    fake = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer("probe_pkg")])
+    _patch_model(monkeypatch, fake)
+    assert create.main(["--name", "probe_pkg", "--brief", "count to a target", "--single",
+                        "--workdir", str(run)]) == 2
+    assert console.main(["steer", "--run", str(run), "--kind", "correction",
+                         "--note", "PROBE count in steps of two"]) == 0
+    assert console.main(["steer", "--run", str(run), "--verdict", "gate_strategy=reloop"]) == 0
+    fake.answers = [PERSPECTIVES_ANSWER, strategy_answer("probe_pkg")]
+    assert create.main(["--resume", str(run)]) == 2  # back at the gate with a new strategy
+    directors = [p for p in fake.prompts if "You are the strategy director." in p]
+    assert len(directors) == 2
+    assert "PROBE count in steps of two" not in directors[0]
+    assert "PROBE count in steps of two" in directors[1]

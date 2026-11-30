@@ -105,8 +105,16 @@ def format_status(payload: dict[str, Any]) -> str:
                 )
                 if gate:
                     gate_id = gate.get('id', '')
-                    lines.append(f"Next: refactory steer --run {root} --verdict {gate_id}=<verdict>")
-                    lines.append(f"      refactory graph-control resume --run {root}")
+                    steer = f'refactory steer --run {root} --verdict {gate_id}=<verdict> [--note "..."]'
+                    resume_cmd = _resume_command(root)
+                    if resume_cmd == _graph_resume(root):
+                        # One command answers the gate and resumes the run (C26).
+                        lines.append(f"Next: {steer} --resume")
+                    else:
+                        # `steer --resume` is the graph control's; a walked run is
+                        # continued by its own main.
+                        lines.append(f"Next: {steer}")
+                        lines.append(f"      {resume_cmd}")
                 else:
                     lines.append(f"Next: refactory graph-control resume --run {root}")
             else:
@@ -126,6 +134,25 @@ def format_status(payload: dict[str, Any]) -> str:
     return '\n'.join(lines)
 
 
+def _graph_resume(root: Any) -> str:
+    """The graph control's resume, which `refactory steer --resume` also performs."""
+    return f"refactory graph-control resume --run {root}"
+
+
+def _resume_command(root: Any) -> str:
+    """The command that continues the run: its run-config.json's, else the graph control's."""
+    resume_cmd = _graph_resume(root)
+    config_path = Path(root) / '.refactory/run-config.json' if root else None
+    if config_path and config_path.exists():
+        try:
+            import json as _json
+            config = _json.loads(config_path.read_text())
+            resume_cmd = config.get('resume_command', resume_cmd)
+        except (OSError, ValueError, AttributeError):
+            pass
+    return resume_cmd
+
+
 def format_steer(payload: dict[str, Any]) -> str:
     """Readable steer output showing only what this call recorded."""
     lines: list[str] = []
@@ -142,19 +169,12 @@ def format_steer(payload: dict[str, Any]) -> str:
                 lines.append(f"Recorded verdict {pair}, scoped to {scope}.")
             else:
                 lines.append(f"Recorded verdict {pair}.")
-        root = payload.get('run', '')
-        # Read the resume command from run-config.json when available.
-        resume_cmd = f"refactory graph-control resume --run {root}"
-        config_path = Path(root) / '.refactory/run-config.json' if root else None
-        if config_path and config_path.exists():
-            try:
-                import json as _json
-                config = _json.loads(config_path.read_text())
-                resume_cmd = config.get('resume_command', resume_cmd)
-            except (OSError, ValueError):
-                pass
-        lines.append("Continue the run:")
-        lines.append(f"  {resume_cmd}")
+        resume_cmd = _resume_command(payload.get('run', ''))
+        # A call that resumed the run itself (`steer ... --resume`) has nothing left to
+        # tell the person to type.
+        if payload.get('recorded_control') != 'resume':
+            lines.append("Continue the run:")
+            lines.append(f"  {resume_cmd}")
 
     if has_note:
         kind = payload.get('recorded_kind', 'info')
@@ -162,6 +182,11 @@ def format_steer(payload: dict[str, Any]) -> str:
         late = payload.get('late_correction')
         if isinstance(late, dict) and late.get('message'):
             lines.append(str(late['message']))
+
+    if payload.get('recorded_control') == 'resume':
+        control = payload.get('control')
+        message = control.get('message') if isinstance(control, dict) else ''
+        lines.append(f"Resumed the run: {message}" if message else "Resumed the run.")
 
     if not has_verdict and not has_note:
         entries = payload.get('entries') or []
