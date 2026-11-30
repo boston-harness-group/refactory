@@ -1357,7 +1357,7 @@
     "check_timeout_s": 180.0,
     "check_attempt_cap": 8.0,
     "fix_rounds": 1.0,
-    "design_review_attempts": 1.0,
+    "design_review_attempts": 0.0,
     "name": "",
     "brief": "",
     "check": "",
@@ -1459,7 +1459,7 @@
       "required": false
     },
     "design_review_attempts": {
-      "default": 1,
+      "default": 0,
       "kind": "int",
       "lo": 0,
       "hi": 3,

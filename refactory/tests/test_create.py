@@ -1204,28 +1204,31 @@ def test_the_card_shows_the_designs_summary_both_reviews_and_the_advisories(tmp_
     assert "Pitfalls" not in question and "pitfalls check skipped" in ctx.facts["pitfall_coverage"]
 
 
-def test_a_design_without_changes_goes_back_once_then_to_the_gate_with_fail(tmp_path):
-    """Design's design review: a design missing ## Changes is rewritten once (default
-    ``design_review_attempts``), then the person decides with the gap on the card."""
+@pytest.mark.parametrize("attempts, writes", [(None, 1), (1, 2)])
+def test_a_design_without_changes_goes_to_the_gate_with_fail(tmp_path, attempts, writes):
+    """Design's design review, which advises (C42): a design missing ## Changes goes to the
+    person with the gap on the card; raising ``design_review_attempts`` restores a rewrite."""
     from refactory_dsh.nn.executor import RunContext, render as render_notes
 
     no_changes = DESIGN_ANSWER.split("## Changes")[0] + "## Tests\n\n- run it\n"
     model = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME),
-                       no_changes, no_changes])
+                       *[no_changes] * writes])
+    knobs = [] if attempts is None else [f"design_review_attempts={attempts}"]
     result = create_module.create(
-        CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run"),
-        client=model)
+        CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run",
+                     knobs=knobs), client=model)
     assert result.gate_stop == "gate_strategy", result.error
     designs = [p for p in model.prompts if FRONT_STEPS["design"] in p]
-    assert len(designs) == 2
-    assert "missing the section the build needs" in designs[1]
+    assert len(designs) == writes
+    if writes == 2:
+        assert "missing the section the build needs" in designs[1]
     ctx = RunContext(tmp_path / "run")
     ctx.facts = json.loads((tmp_path / "run" / "facts.json").read_text())
     question = render_notes(CreateMode().build().nodes["gate_strategy"].notes, ctx)
     assert "Design review: FAIL, 1 unresolved\n- the design is missing the section the " \
            "build needs, or it is empty: ## Changes" in question, question
     knob = CreateMode.declare()["design_review_attempts"]
-    assert (knob.default, knob.hi) == (1, 2)
+    assert (knob.default, knob.hi) == (0, 2)
 
 
 def test_the_design_rewrite_cap_holds_when_the_knob_bound_is_bypassed(tmp_path):

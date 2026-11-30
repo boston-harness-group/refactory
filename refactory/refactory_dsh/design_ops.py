@@ -973,7 +973,7 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
     # ── decide: proceed, or one rewrite for the section the build needs ──
     # Rewrites are counted, not visits: a design a person sends back at gate_strategy
     # that then lacks ## Changes still gets the rewrite it has not had.
-    allowed = int(ctx.knob("design_review_attempts", 1))
+    allowed = int(ctx.knob("design_review_attempts", 0))
     if max_rewrites is not None:
         # A mode's own cap in code (create's `create_ops.gate_package_design_review`), not
         # only its knob's bound.
@@ -1350,21 +1350,45 @@ def design_review_status(facts: dict) -> str:
     if notes:
         lines.append(f"Claims check (advisory): {len(notes)} note{'s' if len(notes) != 1 else ''}")
         lines.extend(f"- {note}" for note in notes)
-    advisories = [ln for key in ("design_review_advisory", "strategy_review_advisory")
-                  for ln in str(facts.get(key) or "").splitlines() if ln.startswith("- ")]
-    for step in ("research", "pitfalls"):
-        advisories.extend(f"- {step}: {ln[2:]}"
-                          for ln in str(facts.get(f"{step}_advisory") or "").splitlines()
-                          if ln.startswith("- "))
-    lines.extend(advisory_lines(advisories))
+    advisories: list[str] = []
+    files: list[str] = []
+    for key, prefix in (("design_review_advisory", ""), ("strategy_review_advisory", ""),
+                        ("research_advisory", "research: "), ("pitfalls_advisory", "pitfalls: ")):
+        found = [f"- {prefix}{ln[2:]}" for ln in str(facts.get(key) or "").splitlines()
+                 if ln.startswith("- ")]
+        advisories.extend(found)
+        if found:
+            files.append(ADVISORY_FILES[key])
+    lines.extend(advisory_lines(advisories, files))
     return "\n".join(lines)
 
 
-def advisory_lines(advisories: list[str]) -> list[str]:
+#: Where each source of the card's advisories writes them in full.
+ADVISORY_FILES = {
+    "design_review_advisory": "reviews/design-review-feedback.txt",
+    "strategy_review_advisory": "strategy-review.txt",
+    "research_advisory": "research-review.txt",
+    "pitfalls_advisory": "pitfalls-review.txt",
+}
+
+#: The most advisory lines the card shows (C42: the card stays short); past it, the first
+#: ``SHOWN_ADVISORIES - 1`` and a line naming the files that hold them all.
+SHOWN_ADVISORIES = 6
+
+
+def advisory_lines(advisories: list[str], files: list[str] = ()) -> list[str]:
     """The card's ``Other advisories: N`` heading and its ``- `` items, or [] when there
     are none. Design's approval card (`design_review_status`) lists what its gates let
-    through this way, create's strategy findings among them (``strategy_review_advisory``)."""
-    return [f"Other advisories: {len(advisories)}", *advisories] if advisories else []
+    through this way, create's strategy findings among them (``strategy_review_advisory``).
+    More than `SHOWN_ADVISORIES` collapse into the first few and a pointer to *files*."""
+    if not advisories:
+        return []
+    shown = advisories
+    if len(advisories) > SHOWN_ADVISORIES:
+        kept = SHOWN_ADVISORIES - 1
+        shown = [*advisories[:kept], f"- … and {len(advisories) - kept} more in "
+                 + ", ".join(files or ("the run directory",))]
+    return [f"Other advisories: {len(advisories)}", *shown]
 
 
 def design_card(facts: dict, design_text: str = "") -> str:

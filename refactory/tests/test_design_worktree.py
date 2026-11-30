@@ -1028,7 +1028,8 @@ def test_a_run_without_a_worktree_never_inherits_one_an_earlier_run_left_in_its_
 
 def test_a_design_missing_a_contract_part_reloops_before_the_gate(tmp_path):
     """A contract-format design with an empty ## Changes reloops from gate_design_review
-    (an empty optional section, such as Rule and sites, does not)."""
+    when a rewrite is asked for (C42: ``design_review_attempts``, default 0); an empty
+    optional section, such as Rule and sites, does not."""
     import refactory_dsh.design_ops as ops
 
     design_text = (
@@ -1039,7 +1040,7 @@ def test_a_design_missing_a_contract_part_reloops_before_the_gate(tmp_path):
         "- docs/models.md \u2014 add section\n\n"
         "## Changes\n\n"
     )
-    ctx = nn.RunContext(tmp_path)
+    ctx = nn.RunContext(tmp_path, knobs={"design_review_attempts": 1})
     ctx.facts.update({"source": str(tmp_path), "name": "b17_clauses",
                       "design_review_attempts_used": 0})
     (tmp_path / "reviews").mkdir(parents=True, exist_ok=True)

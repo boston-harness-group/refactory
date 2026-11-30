@@ -1,7 +1,8 @@
 """A create run on design's build loop, through each runtime's real entry point.
 
-The scenario: a brief for a small counter package, the person's approval of the
-strategy, one build that passes the package check (its structure, its smoke and its
+The scenario: a brief for a small counter package whose strategy has a form problem and
+whose design lacks ## Changes (C42: both go to the person, not back), the person's
+approval, one build that passes the package check (its structure, its smoke and its
 empty-input run), passing reviews and judges, and the install. The walker runs it through
 ``python -m refactory_dsh.create``; the spine through ``refactory ceo --mode create``, each
 node its own process. Both runtimes drive the same scripted agents (`parity_dsh.py`), and
@@ -41,6 +42,11 @@ pytestmark = [
 
 NAME = "looped_counter"
 BRIEF = "Count to a target."
+#: C42: the reviews before the person's gate advise. A strategy with a form problem (one
+#: approach considered) and a design without ## Changes each go to the gate, not back.
+ONE_APPROACH = json.dumps({**json.loads(strategy_answer(NAME)),
+                           "considered": [{"approach": "count up", "why_not": ""}]})
+NO_CHANGES = DESIGN_ANSWER.split("## Changes")[0] + "## Tests\n\n- the package check\n"
 QA_PROCEED = json.dumps({"verdict": "proceed", "must_fix": [], "follow_ups": [], "dismissed": []})
 
 SCRIPT: dict[str, list[Any]] = {
@@ -48,8 +54,8 @@ SCRIPT: dict[str, list[Any]] = {
     "strategy_director": [{"text": PERSPECTIVES_ANSWER, "files": {
         "strategy/simplest.md": "### FND-simplest-1 — the simplest thing\n\n# simplest\n\nDetails.\n",
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],
-    "synthesize_strategy": [strategy_answer(NAME)],
-    "design": [DESIGN_ANSWER],
+    "synthesize_strategy": [ONE_APPROACH],
+    "design": [NO_CHANGES],
     "emit": [render(good_files(NAME))],
     "early_asks_check": [{"judge": "early_asks"}],
     "health_checker": [REVIEW_ANSWERS[0]],
@@ -166,3 +172,15 @@ def test_a_create_run_builds_once_checks_reviews_and_installs(worlds, runtime):
     created = json.loads((world.run / "create.json").read_text())
     assert created["installed"] is True and created["install_result"] == "installed"
     assert created["smoke_score"] == 3.0
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_the_reviews_before_the_gate_advise_and_send_nothing_back(worlds, runtime):
+    """C42 on both runtimes: one strategy pass and one design pass, though the strategy
+    has a form problem and the design no ## Changes; both are on the person's card."""
+    world = worlds[runtime]
+    nodes = [call["node"] for call in world.calls()]
+    assert nodes.count("synthesize_strategy") == 1 and nodes.count("design") == 1, nodes
+    facts = json.loads((world.run / "facts.json").read_text())
+    assert facts["strategy_review_status"].startswith("Strategy review: FAIL, 1 unresolved")
+    assert facts["design_review_status"].startswith("Design review: FAIL, 1 unresolved")

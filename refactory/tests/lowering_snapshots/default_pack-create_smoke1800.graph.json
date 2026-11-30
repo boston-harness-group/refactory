@@ -1072,8 +1072,8 @@
     "self_check_fixups": 2.0,
     "self_check_timeout_s": 300.0,
     "builder_timeout_s": 14400.0,
-    "design_attempts": 1.0,
-    "design_review_attempts": 1.0,
+    "design_attempts": 0.0,
+    "design_review_attempts": 0.0,
     "task_ref": "",
     "single_shot": 0.0,
     "smoke_timeout_s": 1800.0,
@@ -1216,18 +1216,18 @@
       "required": false
     },
     "design_attempts": {
-      "default": 1,
+      "default": 0,
       "kind": "int",
       "lo": 0,
       "hi": 2,
       "enum": [],
       "values": [],
       "frozen": false,
-      "description": "how many times a strategy whose intended graph does not hold together is sent back before it goes to the approval gate as it is, its problems on the card; research coverage is advisory and never sends it back",
+      "description": "how many times a strategy with form problems is sent back before it goes on, its problems on the approval card (default 0: advice only); a graph that does not wire up is sent back at least once; research coverage never sends it back",
       "required": false
     },
     "design_review_attempts": {
-      "default": 1,
+      "default": 0,
       "kind": "int",
       "lo": 0,
       "hi": 2,

@@ -63,13 +63,15 @@ ELLIPSIS = "`pkg/sub/engine.py:36`: `return total … # final count`"
 BARE_NAME = "`helper()` at `helpers.py:3`: `def helper():`"
 
 
-def _run_to_the_gate(tmp_path, answers):
+def _run_to_the_gate(tmp_path, answers, knobs=None):
     """Run the design graph until the approval gate, which has no verdict here."""
     repo = _target(tmp_path / "repo")
     model = FakeModel(answers)
     mode = DesignMode()
     state = mode.state_dict()
     state["knobs"]["pr"]["value"] = False
+    for name, value in (knobs or {}).items():
+        state["knobs"][name]["value"] = value
     mode.load_state_dict(state)
     run = mode.run(tmp_path / "run", model=model,
                    task={"name": "pass_tool", "brief": "a tool",
@@ -144,11 +146,27 @@ def test_an_unverified_claim_is_listed_first_and_costs_no_round(tmp_path):
     assert card[4] == "Claims check (advisory): 1 note"
 
 
-def test_a_design_missing_changes_goes_back_exactly_once(tmp_path):
+def test_a_design_missing_changes_goes_to_the_person_by_default(tmp_path):
+    """C42, the owner: the review before the person's gate advises. A design missing
+    ## Changes is not sent back by default; the card shows FAIL and the gap."""
+    without_changes = re.sub(r"## Changes\n\n.*?\n\n(?=## )", "", DESIGN_DOC_ANSWER, flags=re.S)
+    without_changes = without_changes.replace("# Do the thing", "# pass_tool")
+    run, model = _run_to_the_gate(tmp_path, [*FULL_HEAD, without_changes])
+
+    assert len(_writes(model)) == 1
+    assert _card(run)[:2] == ["Design review: FAIL, 1 unresolved",
+                              "- the design is missing the section the build needs, or it is "
+                              "empty: ## Changes"]
+    assert run.facts["design_review_attempts_used"] == 1
+    assert run.facts.get("design_review_rewrites", 0) == 0
+
+
+def test_a_design_missing_changes_goes_back_exactly_once_when_asked(tmp_path):
     without_changes = re.sub(r"## Changes\n\n.*?\n\n(?=## )", "", DESIGN_DOC_ANSWER, flags=re.S)
     without_changes = without_changes.replace("# Do the thing", "# pass_tool")
     assert "## Changes" not in without_changes
-    run, model = _run_to_the_gate(tmp_path, [*FULL_HEAD, without_changes, without_changes])
+    run, model = _run_to_the_gate(tmp_path, [*FULL_HEAD, without_changes, without_changes],
+                                  knobs={"design_review_attempts": 1})
 
     writes = _writes(model)
     assert len(writes) == 2
@@ -165,8 +183,8 @@ def test_a_design_missing_changes_goes_back_exactly_once(tmp_path):
 
 def test_a_rewrite_is_counted_not_a_visit(tmp_path):
     """A design that passed, sent back by the person at gate_strategy, that then has no
-    ## Changes still gets its one rewrite."""
-    ctx = nn.RunContext(tmp_path)
+    ## Changes still gets its one rewrite, when rewrites are asked for (C42)."""
+    ctx = nn.RunContext(tmp_path, knobs={"design_review_attempts": 1})
     ctx.write_text("design.md", DESIGN_DOC_ANSWER)
     assert design_ops.gate_design_review(ctx) == "proceed"
     ctx.write_text("design.md", DESIGN_DOC_ANSWER.replace("## Changes", "## Notes"))
@@ -175,7 +193,7 @@ def test_a_rewrite_is_counted_not_a_visit(tmp_path):
     assert ctx.facts["design_review_rewrites"] == 1
 
 
-@pytest.mark.parametrize("changes, verdict", [(True, "proceed"), (False, "reloop")])
+@pytest.mark.parametrize("changes, verdict", [(True, "proceed"), (False, "proceed")])
 def test_the_gate_runs_through_the_node_runner(tmp_path, monkeypatch, changes, verdict):
     """The spine runs gate_design_review as its own process (`refactory_dsh.run`): it
     reads the claims check's facts, writes the card, and exits 0 on either verdict."""
@@ -204,7 +222,7 @@ def test_the_gate_runs_through_the_node_runner(tmp_path, monkeypatch, changes, v
     assert code == 0, err.getvalue()
     assert out.getvalue().strip().splitlines()[-1] == verdict
     facts = json.loads((run / "facts.json").read_text())
-    if verdict == "proceed":
+    if changes:
         assert facts["design_review_status"].splitlines()[:6] == [
             "Design review: PASS",
             "Scale: full — no usable footprint in the research",
@@ -213,7 +231,8 @@ def test_the_gate_runs_through_the_node_runner(tmp_path, monkeypatch, changes, v
             "Claims check (advisory): 1 note",
             "- `a.py:3`: cited 3, found at 5"]
     else:
-        assert facts["design_review_findings"] == "(no findings yet)"
+        # C42: no rewrite by default; the person sees the gap on the card.
+        assert facts["design_review_status"].startswith("Design review: FAIL, 1 unresolved")
 
 
 # ── the light template's consumers ──────────────────────────────────────────────

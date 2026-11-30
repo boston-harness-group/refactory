@@ -3390,7 +3390,7 @@ design go straight to the person's gate, and that gate is the design check.
   (`design_contract.REQUIRED_SECTIONS`; docs/models.md has the table).
 - **One pass.** `gate_design_review` sends a design back only when `## Changes` is missing
   or empty (`design_contract.BUILD_SECTIONS`), at most `design_review_attempts` times
-  (default 1). It counts rewrites (`design_review_rewrites`), not visits, so a design the
+  (default 0 since C42: the owner made the reviews before the gate advisory). It counts rewrites (`design_review_rewrites`), not visits, so a design the
   person sends back at `gate_strategy` keeps its rewrite. Everything else it finds is
   advisory and goes on the card; an optional section a design leaves out is not
   checked. It never reads a review.

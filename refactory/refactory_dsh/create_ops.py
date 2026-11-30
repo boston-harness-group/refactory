@@ -730,6 +730,10 @@ def survey(ctx: Any) -> dict[str, Any]:
 #: the gate, so a plan still wrong after that goes to them with its problems shown.
 STRATEGY_SENDBACKS_CAP = 2
 
+#: How many times the strategy's wiring problems (`_review_parts`) send it back even when
+#: ``design_attempts`` is 0: the graph validator is a code check, not a model's opinion.
+WIRING_SENDBACKS = 1
+
 
 def review_design(ctx: Any) -> str:
     """Gate: check the intended graph before any code is written.
@@ -755,8 +759,14 @@ def review_design(ctx: Any) -> str:
     from refactory_dsh.design_ops import _advisory_block
 
     raw = ctx.read_text("strategy.json")
-    allowed = int(ctx.knob("design_attempts", 1))
-    problems = _review(raw)
+    # The owner (C42): reviews before the person's gate advise. Form problems send the
+    # plan back only when ``design_attempts`` is raised (default 0); the wiring check
+    # (`_review_parts`) is mechanical and stays binding: at least one send-back. Never
+    # more than `STRATEGY_SENDBACKS_CAP`.
+    allowed = min(int(ctx.knob("design_attempts", 0)), STRATEGY_SENDBACKS_CAP)
+    binding = min(max(allowed, WIRING_SENDBACKS), STRATEGY_SENDBACKS_CAP)
+    form, wiring = _review_parts(raw)
+    problems = wiring + form
     try:
         coverage = findings_coverage.gate_problems(ctx, document='strategy.json')
     except Exception as exc:  # a strategy whose nodes or knobs are not lists (`_review`)
@@ -769,7 +779,7 @@ def review_design(ctx: Any) -> str:
     # A rewrite also shows what is advisory, to fix while it is there, as design's does.
     advisory_block = _advisory_block([line[2:] for line in advisories])
     ctx.write_text("strategy-review.txt", (report or "ok") + advisory_block + "\n")
-    if problems and sent < min(allowed, STRATEGY_SENDBACKS_CAP):
+    if (wiring and sent < binding) or (form and sent < allowed):
         ctx.set_fact("design_attempts_used", sent + 1)
         ctx.set_fact("design_review", report + advisory_block)
         ctx.set_fact("strategy_review_status", "")
@@ -779,7 +789,7 @@ def review_design(ctx: Any) -> str:
     # card (`design_ops.design_review_status`) showing what is unresolved and advisory.
     ctx.set_fact("design_review", report or "(the intended design is coherent)")
     ctx.set_fact("strategy_review_status", strategy_review_status(problems))
-    ctx.set_fact("strategy_review_advisory", "\n".join(advisories))
+    ctx.set_fact("strategy_review_advisory", "\n".join(_collapsed(advisories)))
     _adopt_strategy_inputs(ctx, raw)
     return "proceed"
 
@@ -862,6 +872,39 @@ CLAIMS_SKIPPED = "a new package has no existing code for its design to cite"
 _UNMAPPED_FINDING = "research/perspective finding not addressed: "
 
 
+#: How many finding ids an advisory line names before it points at the file (C42).
+SHOWN_FINDINGS = 3
+
+
+def _collapsed(advisories: list[str]) -> list[str]:
+    """The strategy's advisories for the card, short (C42): the unmapped findings of one
+    source in one line, naming the first few ids and pointing at strategy-review.txt,
+    which lists each; any other line as it is."""
+    unmapped: dict[str, list[str]] = {}
+    lines: list[str] = []
+    marker = ": finding not mapped to a node or knob, nor [set-aside: reason]: "
+    for line in advisories:
+        label, sep, rest = line[2:].partition(marker)
+        if not sep:
+            lines.append(line)
+            continue
+        if label not in unmapped:
+            unmapped[label] = []
+            lines.append(label)  # placeholder, replaced below in order
+        unmapped[label].append(rest.split(" ", 1)[0])
+    out: list[str] = []
+    for line in lines:
+        if line in unmapped:
+            ids = unmapped[line]
+            named = ", ".join(ids[:SHOWN_FINDINGS]) + (
+                f" and {len(ids) - SHOWN_FINDINGS} more" if len(ids) > SHOWN_FINDINGS else "")
+            out.append(f"- {line}: {len(ids)} finding{'s' if len(ids) != 1 else ''} not mapped "
+                       f"to a node or knob, nor set aside ({named}; strategy-review.txt lists each)")
+        else:
+            out.append(line)
+    return out
+
+
 def _finding_source(problem: str) -> str:
     """Where a finding-coverage problem's finding came from, as the card labels it: a
     perspective's file (``strategy/*.md``) or the research (``research/*.md``)."""
@@ -884,7 +927,15 @@ def strategy_review_status(problems: list[str]) -> str:
     headline, at the gate after the design (C36-3)."""
     head = (f"Strategy review: FAIL, {len(problems)} unresolved" if problems
             else "Strategy review: PASS")
-    return "\n".join([head, *(f"- {problem}" for problem in problems)])
+    shown = [f"- {problem}" for problem in problems[:SHOWN_PROBLEMS]]
+    if len(problems) > SHOWN_PROBLEMS:
+        # The card stays short (C42); strategy-review.txt lists every problem.
+        shown.append(f"- … and {len(problems) - SHOWN_PROBLEMS} more in strategy-review.txt")
+    return "\n".join([head, *shown])
+
+
+#: How many unresolved strategy problems the card names before it points at the file.
+SHOWN_PROBLEMS = 3
 
 
 def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
@@ -999,10 +1050,20 @@ def _review(raw: str) -> list[str]:
     review's cap, and then shown on the card. A crash here stopped the run, and the
     driver restarted the step: the unbounded loop the owner ruled out.
     """
+    form, wiring = _review_parts(raw)
+    return form + wiring
+
+
+def _review_parts(raw: str) -> tuple[list[str], list[str]]:
+    """`_review`'s problems in two kinds (C42): the strategy's *form* (two approaches
+    considered, the chosen/why/score fields, closest_existing, valid knobs, a field's
+    type), advice unless ``design_attempts`` is raised; and its *wiring* (no JSON object,
+    a graph that does not build, the graph validator's V-rules), the mechanical check that
+    stays binding."""
     try:
         return _structural_problems(raw)
     except Exception as exc:  # a shape no check above foresaw: still the strategy's problem
-        return [f"the strategy could not be reviewed: {type(exc).__name__}: {exc}"]
+        return [], [f"the strategy could not be reviewed: {type(exc).__name__}: {exc}"]
 
 
 def _list_field(payload: dict[str, Any], field: str, problems: list[str], *,
@@ -1027,16 +1088,16 @@ def _list_field(payload: dict[str, Any], field: str, problems: list[str], *,
     return kept
 
 
-def _structural_problems(raw: str) -> list[str]:
+def _structural_problems(raw: str) -> tuple[list[str], list[str]]:
     from refactory_dsh.nn import Graph, Knob, validate
 
     raw = str(raw or "")
     try:
         payload = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
     except (ValueError, json.JSONDecodeError) as exc:
-        return [f"the strategy answer is not a JSON object: {exc}"]
+        return [], [f"the strategy answer is not a JSON object: {exc}"]
     if not isinstance(payload, dict):
-        return ["the strategy answer is not a JSON object"]
+        return [], ["the strategy answer is not a JSON object"]
 
     problems: list[str] = []
     considered = _list_field(payload, "considered", problems, of_objects=False)
@@ -1087,15 +1148,14 @@ def _structural_problems(raw: str) -> list[str]:
             "edges": edges,
         })
     except Exception as exc:
-        return problems + [f"the declared graph does not build: {exc}"]
+        return problems, [f"the declared graph does not build: {exc}"]
 
     try:
         issues = validate(graph, {name: knob.default for name, knob in knobs.items()},
                           declared_knobs=knobs, resolve_calls=False)
     except Exception as exc:
-        return problems + [f"the declared graph cannot be checked: {exc}"]
-    problems.extend(str(issue) for issue in issues)
-    return problems
+        return problems, [f"the declared graph cannot be checked: {exc}"]
+    return problems, [str(issue) for issue in issues]
 
 
 def ctx_existing() -> list[str]:

@@ -249,16 +249,16 @@ class CreateMode(build_loop.LoopLimits, Mode):
             # The build loop's knobs (`build_loop.build_loop_knobs`), as design declares them.
             **loop,
             "design_attempts": Knob(
-                1, "int", lo=0, hi=STRATEGY_SENDBACKS_CAP,
-                description="how many times a strategy whose intended graph does not "
-                            "hold together is sent back before it goes to the approval "
-                            "gate as it is, its problems on the card; research coverage "
-                            "is advisory and never sends it back",
+                0, "int", lo=0, hi=STRATEGY_SENDBACKS_CAP,
+                description="how many times a strategy with form problems is sent back "
+                            "before it goes on, its problems on the approval card (default "
+                            "0: advice only); a graph that does not wire up is sent back at "
+                            "least once; research coverage never sends it back",
             ),
             # Design's design review (`design_ops.gate_design_review`), bounded by the
             # owner's rule: never more than two automatic sends-back (C36-3).
             "design_review_attempts": Knob(
-                1, "int", lo=0, hi=STRATEGY_SENDBACKS_CAP,
+                0, "int", lo=0, hi=STRATEGY_SENDBACKS_CAP,
                 description="how many times a design whose ## Changes section is missing "
                             "or empty is sent back for a rewrite before it goes to the "
                             "approval gate as it is; every other finding is advisory and "

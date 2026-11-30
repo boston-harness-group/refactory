@@ -264,7 +264,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                                                  "check_timeout_s", "check_attempt_cap",
                                                  "fix_rounds")},
             "design_review_attempts": Knob(
-                1, "int", lo=0, hi=3,
+                0, "int", lo=0, hi=3,
                 description="how many times a design whose ## Changes section is missing "
                             "or empty is sent back for a rewrite before it goes to the "
                             "approval gate as it is; every other finding is advisory and "

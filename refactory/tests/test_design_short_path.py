@@ -111,12 +111,14 @@ def test_the_gate_reads_no_review():
     assert ctx.facts["design_review_status"].startswith("Design review: FAIL, 1 unresolved")
 
 
-def _design_run(tmp_path, brief, answers):
+def _design_run(tmp_path, brief, answers, knobs=None):
     repo = git_repo(tmp_path / "repo")
     model = FakeModel(answers)
     mode = DesignMode()
     state = mode.state_dict()
     state["knobs"]["pr"]["value"] = False
+    for name, value in (knobs or {}).items():
+        state["knobs"][name]["value"] = value
     mode.load_state_dict(state)
     run = mode.run(tmp_path / "run", model=model, verdicts={"gate_strategy": "proceed"},
                    task={"name": "short_tool", "brief": brief,
@@ -158,14 +160,15 @@ def test_a_scoped_change_runs_the_short_path_end_to_end(tmp_path, monkeypatch):
 def test_a_scoped_design_the_checks_block_is_rewritten_once_before_the_gate(tmp_path):
     """Both 2026-10-22 measurement runs reached the person with a blocking finding the
     design writer could have fixed; a scoped design gets that one rewrite, now only for
-    the section the build needs (a missing Ask mapping is not even checked)."""
+    the section the build needs (a missing Ask mapping is not even checked). Since C42 the
+    rewrite is the owner's to ask for (``design_review_attempts``; default 0)."""
     import re
     assert "## Changes" in DESIGN_DOC_ANSWER
     without_changes = re.sub(r"## Changes\n\n.*?\n\n(?=## )", "", DESIGN_DOC_ANSWER, flags=re.S)
     assert "## Changes" not in without_changes
     run, model = _design_run(tmp_path, "Make tool.py print built.", [
         SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", without_changes, DESIGN_DOC_ANSWER,
-        *BUILD])
+        *BUILD], knobs={"design_review_attempts": 1})
 
     assert run.exit_ok, run.error
     writes = [p for p in model.prompts if "Write the design document for this artifact" in p]
