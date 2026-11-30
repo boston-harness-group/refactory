@@ -89,6 +89,12 @@ CREATION_DIRECTIVE = (
     "product, and only naming a Task makes the per-item binding real."
 )
 
+#: Where `prepare` writes the authoring API, the reference package's source and (`survey`)
+#: the full survey, in the run directory: prompts point at them rather than inline them.
+API_FILE = "api.md"
+REFERENCE_FILE = "reference.md"
+SURVEY_FILE = "survey.md"
+
 API = """\
 You are writing a package for the refactory mode library. The API is:
 
@@ -243,6 +249,21 @@ Rules the validator enforces on every candidate, so a violation is a refusal:
   When a single cap applies to all agent nodes, one knob suffices.
 """
 
+#: What the prompts show of the API (the ``api`` fact): where it is, and what it covers,
+#: so a node knows what to look up. The text itself is `API_FILE`.
+API_FACT = (
+    f"The authoring API is in `{API_FILE}` in the run directory; read it in full before "
+    "you plan, design or write code against it. It covers: a package's "
+    "`PACKAGE = nn.Package(...)` and a mode's `declare()`, `build()`, `score()`, "
+    "`invariants()` (which protect required deliverables score() does not measure) and "
+    "`insertable()`; operations as plain functions of the run context, and what the "
+    "context offers; missing input as an error, never a reason to invent one; parsing an "
+    "agent's JSON answer with `parse_agent_json`; gates and `nn.Verdict`; "
+    "`repo_change`'s steps for a mode that changes a repository; the generated-package "
+    "namespace; confined execution of model-written code; and the rules the validator "
+    "enforces."
+)
+
 
 def _slug(text: str, *, words: int = 3) -> str:
     """A package name from what the run is for.
@@ -360,7 +381,8 @@ def prepare(ctx: Any) -> dict[str, Any]:
     task_refs, data_node = _required_bindings(ctx, revision)
     metadata = _binding_metadata(task_refs, data_node)
     task_ref = metadata["task_ref"]
-    reference = _revision_source(revision) if revision else _reference(extends)
+    ctx.write_text(API_FILE, API)
+    reference = write_reference(ctx, revision, extends)
     # Feedback files are declared worker inputs even on the first pass. Initialize
     # them truthfully; only their later gates can record actual validation.
     for feedback in ("research-review.txt", "strategy-review.txt", "validation.txt"):
@@ -384,7 +406,7 @@ def prepare(ctx: Any) -> dict[str, Any]:
         "design_review": "(no design has been reviewed yet)",
         "research_review": "(no research review has run yet)",
         **UNREFUSED,
-        "api": API,
+        "api": API_FACT,
         "reference": reference,
         "task_ref": task_ref,
         "class_of_work": metadata["class_of_work"],
@@ -559,6 +581,29 @@ def gate_research(ctx: Any) -> str:
     return Verdict("reloop", report)
 
 
+def write_reference(ctx: Any, revision: str, extends: str) -> str:
+    """Write the reference package's source to `REFERENCE_FILE` and return what the
+    prompts show of it (the ``reference`` fact): what it is, and where its source is.
+
+    The source of a mid-size package is tens of thousands of characters, and four prompts
+    showed it whole, the builder's too, whose workspace already holds an edit's package.
+    The file is always written, so the nodes that declare it as a read find it.
+    """
+    full = _revision_source(revision) if revision else _reference(extends)
+    ctx.write_text(REFERENCE_FILE, full + "\n")
+    files = full.count("# --- ")
+    if revision:
+        return (f"This is a revision of `{revision}`. Keep everything the brief does not "
+                "ask to change, and say in the design what you changed and why. Its source "
+                f"({files} files) is in `{REFERENCE_FILE}` in the run directory; the "
+                "builder's workspace holds it as the package's own files.")
+    if files:
+        return (f"The reference package `{extends.split('/', 1)[0]}`: its source ({files} "
+                f"files) is in `{REFERENCE_FILE}` in the run directory; read what the "
+                "package needs from it.")
+    return full
+
+
 def _revision_source(identifier: str) -> str:
     """The source of the mode being revised, so a revision starts from it."""
     try:
@@ -731,6 +776,15 @@ def survey(ctx: Any) -> dict[str, Any]:
         installed.append(entry)
 
     ctx.write_json("survey.json", {"packages": installed})
+    summary = [f"Existing packages (each mode's knobs and nodes are in `{SURVEY_FILE}` in "
+               "the run directory):"]
+    for entry in installed:
+        modes = ", ".join(mode.get("id") or f"{mode['name']} (unusable)"
+                          for mode in entry.get("modes", ()))
+        about = entry.get("description") or (f"(unusable: {entry['problem']})"
+                                             if "problem" in entry else "")
+        summary.append(f"- {entry['package']}: {about}"
+                       + (f" Modes: {modes}." if modes else ""))
     lines = ["Existing packages and what they offer:", ""]
     for entry in installed:
         lines.append(f"- {entry['package']}: {entry.get('description', '')}")
@@ -741,7 +795,8 @@ def survey(ctx: Any) -> dict[str, Any]:
             lines.append(
                 f"    {mode['id']}: knobs {_authored_knobs(mode)}; nodes {mode['nodes']}"
             )
-    return {"survey": "\n".join(lines), "existing": [e["package"] for e in installed]}
+    ctx.write_text(SURVEY_FILE, "\n".join(lines) + "\n")
+    return {"survey": "\n".join(summary), "existing": [e["package"] for e in installed]}
 
 
 #: The knob every agent node is given for its system prompt (`nn.Mode`'s

@@ -107,8 +107,10 @@ def test_prepare_hands_the_model_the_source_it_is_revising(tmp_path):
     facts = ops.prepare(ctx)
     assert facts["revision_of"] == "circle_packing/adaptive"
     assert "revision of `circle_packing/adaptive`" in facts["reference"]
-    assert "def greedy_pack" in facts["reference"], (
-        "the source being revised must be in the prompt"
+    # The source is in the run directory, where the prompts point (C36-4), not inlined.
+    assert "`reference.md`" in facts["reference"] and "def greedy_pack" not in facts["reference"]
+    assert "def greedy_pack" in (workdir / "reference.md").read_text(), (
+        "the source being revised must be in the run directory"
     )
 
 
@@ -1221,3 +1223,41 @@ def test_a_comparison_with_no_package_path_writes_no_provenance(tmp_path, monkey
     )
     run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
     assert not stray.exists(), "the comparison wrote provenance into the working directory"
+
+
+def test_large_reference_text_is_in_the_run_directory_not_the_prompts(tmp_path):
+    """The API, the source being revised and the survey are files in the run directory,
+    written by the first nodes (`prepare`, `survey`) and declared as reads by the prompts
+    that point at them; no prompt carries them whole, the builder's included, whose
+    workspace already holds the source (C36-4)."""
+    from refactory_dsh.create_ops import API, API_FILE, REFERENCE_FILE, SURVEY_FILE
+
+    pkg = "edited_files"
+    pkg_dir = registry.workspace_root(project_for_nodes()) / pkg
+    shutil.rmtree(pkg_dir, ignore_errors=True)
+    model = FakeModel(create_answers(pkg, good_files(pkg)))
+    try:
+        edit_module.edit(_edit_config(name=pkg, brief="count", mode="circle_packing/adaptive",
+                                      workdir=tmp_path / "run"), client=model)
+    finally:
+        shutil.rmtree(pkg_dir, ignore_errors=True)
+    run = tmp_path / "run"
+    assert (run / API_FILE).read_text() == API
+    assert "def greedy_pack" in (run / REFERENCE_FILE).read_text()
+    assert "circle_packing/adaptive: knobs" in (run / SURVEY_FILE).read_text()
+    assert model.prompts
+    for prompt in model.prompts:
+        assert "def greedy_pack" not in prompt
+        assert "You are writing a package for the refactory mode library" not in prompt
+        assert "circle_packing/adaptive: knobs" not in prompt
+    emit = next(p for p in model.prompts if "Write the package `" in p)
+    assert f"`{REFERENCE_FILE}`" in emit and f"`{API_FILE}`" in emit
+    graph = EditMode().build()
+    assert {API_FILE, REFERENCE_FILE} <= set(graph.nodes["prepare"].writes)
+    assert SURVEY_FILE in graph.nodes["survey"].writes
+    for node, files in (("research_director", (API_FILE, REFERENCE_FILE, SURVEY_FILE)),
+                        ("strategy_director", (REFERENCE_FILE, SURVEY_FILE)),
+                        ("synthesize_strategy", (SURVEY_FILE,)),
+                        ("design", (API_FILE, REFERENCE_FILE)),
+                        ("emit", (API_FILE, REFERENCE_FILE))):
+        assert set(files) <= set(graph.nodes[node].reads), node

@@ -412,3 +412,15 @@ def test_create_fast_catches_a_focused_qa_write_into_the_persons_input(tmp_path,
     builds = [p for p in model.prompts if "Current stage: write the package" in p]
     assert len(builds) == 2, run.error
     assert "modified the person's input" in builds[1]
+
+
+def test_fast_package_survey_declares_only_what_it_writes():
+    """The fast graphs' survey records the selected reference only, so it declares no
+    `survey.md` (the full graph's survey writes its whole text there)."""
+    from refactory_dsh.create_ops import SURVEY_FILE
+    from refactory_dsh.fast import CreateFastMode, EditFastMode
+
+    for cls in (CreateFastMode, EditFastMode):
+        assert cls().build().nodes["survey"].writes == ("survey.json",), cls.__name__
+    from refactory_dsh.create import CreateMode
+    assert SURVEY_FILE in CreateMode().build().nodes["survey"].writes

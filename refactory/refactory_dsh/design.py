@@ -166,6 +166,42 @@ DESIGN_RESEARCH_SCHEMA = RESEARCH_SCHEMA.replace(
 #: prompt; `code_graph.record_graph_context` nests its headings under this one).
 CODE_CONTEXT = "{% if graph_context %}## Code context\n{{graph_context}}\n{% endif %}"
 
+# ── the front's shared text: design's research and strategy directors, which create's
+# front (`create.py`) uses too, with a short addendum of its own ──
+#: The research director's role, up to how many questions (each mode says its own).
+RESEARCH_DIRECTOR_ROLE = (
+    "You are the research director. Decide what has to be learned before "
+    "this artifact can be designed: "
+)
+#: How the research director fans out, then (`RESEARCH_DIRECTOR_WRITE`) where the
+#: answers go; design adds what each subagent is told of the code context between them.
+RESEARCH_DIRECTOR_SPAWN = "Spawn one subagent per question"
+RESEARCH_DIRECTOR_WRITE = (
+    " and have each write its findings to "
+    "`research/<slug>.md` under the run directory, then write "
+    "`research-plan.json` yourself.\n\n"
+)
+#: The strategy director's role: the perspectives, their files and the plan of them.
+STRATEGY_DIRECTOR_ROLE = (
+    "You are the strategy director. From the research, choose between two "
+    "and five perspectives on how this artifact could be built — including "
+    "the simplest thing that could pass the check, and one that says what "
+    "the check will not catch. Spawn one subagent per perspective and have "
+    "it write `strategy/<slug>.md` under the run directory, with each "
+    "finding as a heading `### FND-<slug>-<n> \u2014 <the finding>`, numbered "
+    "from 1 within the file. Then write "
+    "`strategy-plan.json` as an array of `{\"perspective\", \"slug\", "
+    "\"intent_items\", \"ids\"}` objects, where `intent_items` lists the "
+    "asks from the brief that perspective covers and `ids` lists the "
+    "`FND-<slug>-<n>` ids from that perspective's file. Every ask must "
+    "be covered."
+)
+#: What the strategy synthesis must keep of the brief, beside the acceptance baseline.
+COVER_EVERY_ASK = (
+    "Every remaining ask in the brief must "
+    "appear in the plan; an unmet ask remains unresolved. "
+)
+
 #: The change sizer's prompt (`size_change`): it sizes the change by reading the code,
 #: before research, so a small change gets a lean research plan.
 SIZER_PROMPT = (
@@ -433,9 +469,9 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "{% if presize_scope %}{% if presize_scope_reason %}Sized before research "
                 "by reading the code: {{presize_scope}} — {{presize_scope_reason}}. This is "
                 "context; you decide how many questions you need.\n\n{% endif %}{% endif %}"
-                + CODE_CONTEXT +
-                "You are the research director. Decide what has to be learned before "
-                "this artifact can be designed: usually three to five questions for a "
+                + CODE_CONTEXT
+                + RESEARCH_DIRECTOR_ROLE +
+                "usually three to five questions for a "
                 "full design, while a scoped change often needs only one focused question "
                 "(more when it spans unrelated parts of the code); you decide. Each must be "
                 "answerable by reading {{source}} — including the source code of tools "
@@ -446,12 +482,10 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "answer by reading that code (running it if useful), not to survey the "
                 "repository or search the web, to write a short note citing file:line, and "
                 "to report any further reach in the footprint: the run widens the research "
-                "when it finds some. Spawn "
-                "one subagent per question{% if graph_context %}, telling each the code "
-                "context lines its question needs,{% endif %} and have each write its findings to "
-                "`research/<slug>.md` under the run directory, then write "
-                "`research-plan.json` yourself.\n\n"
-                "## Footprint\n"
+                "when it finds some. " + RESEARCH_DIRECTOR_SPAWN
+                + "{% if graph_context %}, telling each the code "
+                "context lines its question needs,{% endif %}" + RESEARCH_DIRECTOR_WRITE
+                + "## Footprint\n"
                 + FOOTPRINT_DEFINITIONS
                 + "{% if code_graph_paragraph %}{{code_graph_paragraph}}\n\n{% endif %}"
                 "## What was wrong with the last plan\n{{research_review}}\n\n"
@@ -570,18 +604,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "scale and its reason, and ask for a short file that states only findings "
                 "that change what gets built. You decide how many perspectives and how "
                 "long.\n\n{% endif %}{% endif %}"
-                "You are the strategy director. From the research, choose between two "
-                "and five perspectives on how this artifact could be built — including "
-                "the simplest thing that could pass the check, and one that says what "
-                "the check will not catch. Spawn one subagent per perspective and have "
-                "it write `strategy/<slug>.md` under the run directory, with each "
-                "finding as a heading `### FND-<slug>-<n> \u2014 <the finding>`, numbered "
-                "from 1 within the file. Then write "
-                "`strategy-plan.json` as an array of `{\"perspective\", \"slug\", "
-                "\"intent_items\", \"ids\"}` objects, where `intent_items` lists the "
-                "asks from the brief that perspective covers and `ids` lists the "
-                "`FND-<slug>-<n>` ids from that perspective's file. Every ask must "
-                "be covered."
+                + STRATEGY_DIRECTOR_ROLE
             ),
             reads=("brief.json", "research-plan.json", "pitfalls.json", GRAPH_CONTEXT),
             writes=("strategy-plan.json", "strategy/"),
@@ -600,8 +623,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 + _ACCEPTANCE_BASELINE
                 + "Compile the perspectives into one plan: what will be built, which files "
                 "it needs, how the check will pass, and what is deliberately out of "
-                "scope with the user's agreement. Every remaining ask in the brief must "
-                "appear in the plan; an unmet ask remains unresolved. "
+                "scope with the user's agreement. " + COVER_EVERY_ASK +
                 "For each ask distinguish what the supplied check establishes from "
                 "what still needs independent evidence. Plan executable semantic checks "
                 "for the gaps; a successful command or an existing output file does not "

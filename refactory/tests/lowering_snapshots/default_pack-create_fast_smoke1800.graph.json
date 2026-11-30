@@ -14,9 +14,11 @@
     "emit": {
       "id": "emit",
       "reads": [
+        "api.md",
         "brief.json",
         "check-record.json",
         "implementation-plan.txt",
+        "reference.md",
         "repair.txt",
         "survey.json"
       ],
@@ -200,11 +202,13 @@
       "id": "prepare",
       "reads": [],
       "writes": [
+        "api.md",
         "brief.json",
         "check-record.json",
         "check.txt",
         "delivery.md",
         "feedback-initial.json",
+        "reference.md",
         "repair.txt",
         "research-review.txt",
         "strategy-review.txt",
@@ -237,7 +241,9 @@
     "strategy": {
       "id": "strategy",
       "reads": [
+        "api.md",
         "brief.json",
+        "reference.md",
         "survey.json"
       ],
       "writes": [

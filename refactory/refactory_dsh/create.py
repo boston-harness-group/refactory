@@ -29,7 +29,10 @@ from typing import Any
 
 from refactory_dsh import build_loop, registry, repo_change
 from refactory_dsh.paths import project_root, project_for_nodes
-from refactory_dsh.create_ops import CREATION_DIRECTIVE, RESEARCH_SCHEMA, STRATEGY_SCHEMA
+from refactory_dsh.create_ops import (API_FILE, CREATION_DIRECTIVE, REFERENCE_FILE, RESEARCH_SCHEMA,
+                                      STRATEGY_SCHEMA, SURVEY_FILE)
+from refactory_dsh.design import (COVER_EVERY_ASK, RESEARCH_DIRECTOR_ROLE, RESEARCH_DIRECTOR_SPAWN,
+                                  RESEARCH_DIRECTOR_WRITE, STRATEGY_DIRECTOR_ROLE)
 from refactory_dsh.build_loop import (ACCEPTANCE_BASELINE, WORKSPACE_INTRO, WORKSPACE_STOP,
                                       build_loop_knobs, wire_build_loop)
 from refactory_dsh.model import DEFAULT_TIMEOUT_S
@@ -177,7 +180,8 @@ CREATE_EMIT_PROMPT = (
 
 #: What create's builder reads: design's, without the code map create's front never writes
 #: (a declared input must exist on the spine).
-CREATE_EMIT_READS = ("brief.json", "design.md", "check.txt", "check-record.json")
+CREATE_EMIT_READS = ("brief.json", "design.md", "check.txt", "check-record.json", API_FILE,
+                     REFERENCE_FILE)
 
 
 def create_delivery_nodes() -> tuple[Node, Node]:
@@ -358,7 +362,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
             knobs=("name", "brief", "task_ref", "single_shot", "data_node",
                    "revision_of", "requires_input", "smoke_timeout_s", "holdout"),
             writes=("brief.json", "research-review.txt", "strategy-review.txt", "validation.txt",
-                    "check-record.json", "check.txt", "feedback-initial.json", "delivery.md"),
+                    "check-record.json", "check.txt", "feedback-initial.json", "delivery.md",
+                    API_FILE, REFERENCE_FILE),
             produces=("name", "brief", "extends", "revision_of", "intent", "validation",
                       "design_review", "api", "reference", "task_ref", "class_of_work",
                       "data_node", "requires_input", "research_review", "qa_gate",
@@ -372,7 +377,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
         ))
         graph.add(Node(
             "survey", "op", call=f"{OPS}:survey",
-            writes=("survey.json",),
+            writes=("survey.json", SURVEY_FILE),
             produces=("survey", "existing"),
             notes="enumerate what already exists, before anything is invented",
         ))
@@ -388,17 +393,16 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "{{intent}}\n\n"
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"
                 "## What already exists\n{{survey}}\n\n"
-                "You are the research director. Decide what has to be learned before "
-                "this package can be designed: between three and five questions, each "
-                "one answerable from this checkout, from the reference package, or from "
-                "the API below. Spawn one subagent per question and have each write its "
-                "findings to `research/<slug>.md` under the run directory, then write "
-                "`research-plan.json` yourself.\n\n"
-                "## What was wrong with the last plan\n{{research_review}}\n\n"
+                + RESEARCH_DIRECTOR_ROLE
+                + "between three and five questions, each one answerable from this "
+                "checkout, from the reference package or from the API. "
+                + RESEARCH_DIRECTOR_SPAWN + RESEARCH_DIRECTOR_WRITE
+                + "## What was wrong with the last plan\n{{research_review}}\n\n"
                 "## The plan's shape\n" + RESEARCH_SCHEMA + "\n"
                 "## API\n{{api}}\n\n## Reference package\n{{reference}}\n"
             ),
-            reads=("brief.json", "survey.json", "research-review.txt"),
+            reads=("brief.json", "survey.json", "research-review.txt", SURVEY_FILE, API_FILE,
+                   REFERENCE_FILE),
             writes=("research-plan.json",),
             produces=("research",),
             notes="choose the research directions and have a subagent answer each one",
@@ -430,22 +434,13 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"
                 "## What already exists\n{{survey}}\n\n"
                 "## What the research found\n{{research}}\n\n"
-                "You are the strategy director. From the research, choose between two "
-                "and five strategy perspectives on how this package could work — "
-                "including one that argues for the simplest thing that satisfies the "
-                "brief, and one that says what the acceptance criteria must be. Spawn "
-                "one subagent per perspective and have each write `strategy/<slug>.md` "
-                "under the run directory, with each finding as a heading "
-                "`### FND-<slug>-<n> \u2014 <the finding>`, numbered from 1 within the "
-                "file. Then write `strategy-plan.json` as an array of "
-                "`{\"perspective\", \"slug\", \"intent_items\", \"ids\"}` objects, "
-                "where `intent_items` lists the asks from the brief that perspective "
-                "covers and `ids` lists the `FND-<slug>-<n>` ids from that "
-                "perspective's file. Every ask must be covered by at least one "
-                "perspective; name the uncovered ones rather than leaving them out.\n\n"
+                + STRATEGY_DIRECTOR_ROLE
+                + " For a package, one perspective says what its acceptance criteria must "
+                "be, and an ask no perspective covers is named rather than left out.\n\n"
                 "## Reference package\n{{reference}}\n"
             ),
-            reads=("brief.json", "survey.json", "research-plan.json"),
+            reads=("brief.json", "survey.json", "research-plan.json", SURVEY_FILE,
+                   REFERENCE_FILE),
             writes=("strategy-plan.json", "strategy/"),
             produces=("strategy_plan",),
             notes="choose the strategy perspectives and their intent coverage",
@@ -460,12 +455,9 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "## The perspectives\n{{strategy_plan}}\n\n"
                 "## What went wrong last time\n{{design_review}}\n\n"
                 "## What this mode must take as input\n{{requires_input}}\n\n"
-                "Compile the perspectives into one strategy. Every ask in the brief must "
-                "appear in it unless the user explicitly agreed to exclude it; naming "
-                "an ask out of scope does not supply that agreement. Preserve user-approved "
-                "non-goals and later explicit user steering. An unmet ask remains "
-                "unresolved. Then decide "
-                "the approach: consider at least two, say why the one you chose wins, "
+                + ACCEPTANCE_BASELINE
+                + "Compile the perspectives into one plan, the strategy. " + COVER_EVERY_ASK
+                + "Then decide the approach: consider at least two, say why the one you chose wins, "
                 "say what it will not do, name the existing mode it is closest to, and "
                 "describe the graph you intend to write.\n\n"
                 "The research detail files (`research/*.md`) and strategy detail "
@@ -476,7 +468,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
             ),
             reads=("brief.json", "survey.json", "research-plan.json",
                    "strategy-plan.json", "strategy-review.txt",
-                   "research/", "strategy/"),
+                   "research/", "strategy/", SURVEY_FILE),
             writes=("strategy.json",),
             produces=("strategy",),
             notes="compile the perspectives into one intent-faithful strategy",
@@ -516,7 +508,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "{{intent}}\n\n"
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"
                 "## The class of work this harness is for\n{{class_of_work}}\n\n"
-                "Read the API below and write the design for the package: every "
+                "Read the API and write the design for the package: every "
                 "operation, every node, every knob, and what score() reads. Be concrete "
                 "and complete — the next step writes the code from your design alone. "
                 "For each required deliverable, name its meaningful content, producer, "
@@ -534,7 +526,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "## API\n{{api}}\n\n"
                 "## Reference package\n{{reference}}\n"
             ),
-            reads=("brief.json", "strategy.json"),
+            reads=("brief.json", "strategy.json", API_FILE, REFERENCE_FILE),
             writes=("design.md",),
             produces=("design",),
             notes="plan the package before any code is written",

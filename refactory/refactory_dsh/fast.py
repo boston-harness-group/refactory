@@ -46,7 +46,8 @@ def _strategy_node(graph: Graph, *, artifact: bool) -> None:
     graph.add(Node(
         "strategy", "agent", role="strategist", resource_role="work",
         prompt_template=STRATEGY_PROMPT + context,
-        reads=("brief.json", "source-manifest.json" if artifact else "survey.json"),
+        reads=("brief.json", *(("source-manifest.json",) if artifact
+                               else ("survey.json", "api.md", "reference.md"))),
         writes=("implementation-plan.txt",), produces=("implementation_plan",),
         notes="one concise strategy, followed by one coder and one QA agent; no parallel workers",
     ))
@@ -267,7 +268,9 @@ class CreateFastMode(CreateMode):
                           resource_role="work",
                           writes=(*full.nodes["prepare"].writes, "repair.txt"),
                           produces=(*full.nodes["prepare"].produces, "repair_feedback", "repairs_used")))
+        # The selected reference only: no survey text, so no `survey.md` (`create_ops.survey`).
         graph.add(replace(full.nodes["survey"], call=f"{OPS}:survey_package", resource_role="work",
+                          writes=("survey.json",),
                           notes="record only the explicitly requested reference; fast mode does not research other packages"))
         if self.plan_first:
             _strategy_node(graph, artifact=False)
@@ -295,7 +298,8 @@ class CreateFastMode(CreateMode):
                 + WORKSPACE_INTRO_FAST
                 + PACKAGE_SELF_CHECK
                 + WORKSPACE_STOP
-            ), reads=("brief.json", "survey.json", "repair.txt", "check-record.json")
+            ), reads=("brief.json", "survey.json", "repair.txt", "check-record.json", "api.md",
+                      "reference.md")
                      + (("implementation-plan.txt",) if self.plan_first else ()),
             writes=(repo_change.EMIT_FILE,), produces=("emit",),
             feedback_keys=("repair_feedback",),
