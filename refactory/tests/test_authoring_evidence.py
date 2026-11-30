@@ -184,6 +184,26 @@ def test_the_summary_names_a_large_field_instead_of_showing_it():
     assert "[validation.focused_check.digest: its last" in tail and len(tail) < 4200
 
 
+def test_the_check_summary_keeps_status_checks_and_tail_and_names_the_record():
+    """Fast QA's view of the focused check (`check_summary`): status, every check that ran,
+    the small fields, a large one named with where to read it, and the output's tail."""
+    payload = {"command": "pytest -q", "status": "fail", "returncode": 1, "check_mode": "targeted",
+               "targeted_command": "pytest -q tests/test_a.py",
+               "requested_check": {"command": "make lint", "status": "fail", "returncode": 2},
+               "stdout": "ok\n" * 5000 + "FAILED tests/test_a.py::test_last\n", "stderr": "",
+               "digest": "d" * 9000, "robustness_notes": "n" * 700, "timed_out": False}
+    summary = evidence.check_summary(payload)
+    assert summary["checks_ran"] == ["pytest -q", "pytest -q tests/test_a.py", "make lint"]
+    assert summary["status"] == "fail" and summary["returncode"] == 1
+    assert summary["requested_check"] == {"command": "make lint", "status": "fail", "returncode": 2}
+    assert summary["robustness_notes"] == ("(omitted: 702 characters; see robustness_notes in "
+                                           f"{evidence.CHECK_RECORD})")
+    assert "stdout" not in summary and "digest" not in summary
+    tail = summary["output_tail"]
+    assert "FAILED tests/test_a.py::test_last" in tail and len(tail) < evidence.OUTPUT_TAIL_CHARS + 200
+    assert evidence.CHECK_RECORD in summary["note"]
+
+
 def deliver_audit(ctx, *, omitted=(), exclusion=None):
     begin(ctx.workdir, "overwatch", "Audit each ask", ["reviews/overwatch.md", evidence.AUDIT])
     rows = []

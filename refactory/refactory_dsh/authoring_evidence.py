@@ -422,21 +422,52 @@ def summary(payload: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _brief(value: Any, path: str, outputs: list[tuple[str, str]]) -> Any:
-    """*value* with its output fields moved to *outputs* and its large fields named."""
+#: The focused check's whole record (`fast_ops.focused_check`), which `check_summary`
+#: points at.
+CHECK_RECORD = "focused-check.json"
+
+
+def check_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    """The focused check's result as fast QA's prompt shows it (the ``focused_check`` fact),
+    cut down as `summary` cuts down the receipt for reviewers: its status, which checks
+    ran, the tail of their output and the other small fields. `CHECK_RECORD` keeps all of
+    it, the whole output included."""
+    outputs: list[tuple[str, str]] = []
+    kept = _brief(payload, "", outputs, source=CHECK_RECORD)
+    requested = payload.get("requested_check")
+    ran = [payload.get("command"), payload.get("targeted_command"),
+           requested.get("command") if isinstance(requested, dict) else None]
+    result: dict[str, Any] = {
+        "summary_of": CHECK_RECORD,
+        "note": (f"A summary of the check's result. {CHECK_RECORD} in the run directory "
+                 "holds all of it (the whole output and each field shown here as omitted); "
+                 "read it for anything this leaves out."),
+        "status": payload.get("status"),
+        "checks_ran": list(dict.fromkeys(str(command) for command in ran if command)),
+        **kept,
+    }
+    if outputs:
+        result["output_tail"] = _output_tail(outputs, OUTPUT_TAIL_CHARS)
+    return result
+
+
+def _brief(value: Any, path: str, outputs: list[tuple[str, str]], *,
+           source: str = EVIDENCE) -> Any:
+    """*value* with its output fields moved to *outputs* and its large fields named, as
+    fields of *source*."""
     if isinstance(value, dict):
         kept: dict[str, Any] = {}
         for key, item in value.items():
-            where = f"{path}.{key}"
+            where = f"{path}.{key}" if path else str(key)
             if key in _OUTPUT_FIELDS and isinstance(item, str):
                 if item.strip():
                     outputs.append((where, item))
                 continue
-            kept[key] = _brief(item, where, outputs)
+            kept[key] = _brief(item, where, outputs, source=source)
         return kept
     size = len(json.dumps(value, default=str))
     if size > _FIELD_CHARS:
-        return f"(omitted: {size} characters; see {path} in {EVIDENCE})"
+        return f"(omitted: {size} characters; see {path} in {source})"
     return value
 
 

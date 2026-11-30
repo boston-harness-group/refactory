@@ -238,11 +238,12 @@ def test_a_builder_is_told_one_thing_about_subagents_per_mode():
         assert "Do not delegate or launch research" not in prompt, key
 
 
-def test_the_net_test_count_goes_where_a_builder_writes():
-    """Builders write no pull request, so the count is stated in the completion message, and
-    reviewers, who never see that message, do not hold its absence against the change."""
-    assert "in the PR" not in build_loop.TEST_RULES
-    assert "net test count (tests added less tests retired) in your completion message" in build_loop.TEST_RULES
+def test_no_one_is_asked_for_a_net_test_count_nothing_reads():
+    """Builders write no pull request, and nothing carries a builder's completion message
+    into the report, so no builder is asked to state a net test count and no reviewer holds
+    its absence against the change."""
+    assert "net test count" not in build_loop.TEST_RULES
+    assert "retire tests the change supersedes" in build_loop.TEST_RULES
     assert "net test count" not in build_loop.TEST_REVIEW_RULES
     graphs = _graphs()
     for key in ("design", "design_fast"):

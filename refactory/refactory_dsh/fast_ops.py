@@ -432,7 +432,7 @@ def focused_check(ctx: Any) -> dict[str, Any]:
                                                        "review_files": review_files})
                 # Do NOT write focused-source.json here; it is written after this block.
                 # Return immediately — no convergence history append.
-                return {"focused_check": json.dumps(payload), "output_path": output,
+                return {"focused_check": json.dumps(evidence.check_summary(payload)), "output_path": output,
                         "review_files": json.dumps(review_files)}
 
             # Where design checks: the run's worktree, in its own environment, or the
@@ -565,7 +565,7 @@ def focused_check(ctx: Any) -> dict[str, Any]:
             _outcome = {"status": "code_failure", "focused_check": payload,
                         "check_mode": "prep_triage"}
             evidence.record(ctx, _outcome)
-            return {"focused_check": json.dumps(payload), "output_path": output,
+            return {"focused_check": json.dumps(evidence.check_summary(payload)), "output_path": output,
                     "review_files": json.dumps(_review_files)}
 
         # A failure the unchanged base has too is not the attempt's.
@@ -724,7 +724,7 @@ def focused_check(ctx: Any) -> dict[str, Any]:
         outcome["smoke"] = ctx.read_json("smoke.json", {})
         outcome["revision"] = ctx.read_json("revision.json", None)
     evidence.record(ctx, outcome)
-    return {"focused_check": json.dumps(payload), "output_path": output,
+    return {"focused_check": json.dumps(evidence.check_summary(payload)), "output_path": output,
             "review_files": json.dumps(review_files)}
 
 
@@ -771,7 +771,7 @@ def _package_focused_check(ctx: Any, output: str) -> dict[str, Any]:
                           "focused_check": payload, "smoke": ctx.read_json("smoke.json", {}),
                           "revision": ctx.read_json("revision.json", None)})
     view = package_check.open_review_window(ctx, attempt) if result.ok else ""
-    return {"focused_check": json.dumps(payload), "output_path": output,
+    return {"focused_check": json.dumps(evidence.check_summary(payload)), "output_path": output,
             "review_files": json.dumps(review_files), "package_view": view}
 
 
