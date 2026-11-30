@@ -387,3 +387,21 @@ def test_every_kind_of_write_into_a_copy_is_named(tmp_path):
     assert any(change.startswith("permissions changed: knob-target/a.py") for change in changes)
     assert "removed: knob-target/b.py" in changes and "added: knob-target/c.py" in changes
     assert "never write into its inputs" in str(input_guard.InputCopyChanged(changes))
+
+
+def test_the_caches_a_read_only_run_leaves_are_no_write(tmp_path):
+    """pytest in the copy writes `__pycache__`, `*.pyc` and `.pytest_cache`; mypy and ruff
+    their caches. None of them is a write into the input."""
+    copies = tmp_path / "input-copies"
+    (copies / "knob-repo" / "pkg").mkdir(parents=True)
+    (copies / "knob-repo" / "pkg" / "m.py").write_text("x = 1\n")
+    before = input_guard.snapshot_copies(copies)
+    for cache in ("pkg/__pycache__/m.cpython-312.pyc", ".pytest_cache/v/cache/lastfailed",
+                  ".mypy_cache/3.12/m.json", ".ruff_cache/0.5/x", "pkg/stray.pyc"):
+        path = copies / "knob-repo" / cache
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("cache")
+    assert input_guard.copy_changes(before, input_guard.snapshot_copies(copies)) == []
+    (copies / "knob-repo" / "pkg" / "new.py").write_text("y = 2\n")
+    assert input_guard.copy_changes(before, input_guard.snapshot_copies(copies)) == [
+        "added: knob-repo/pkg/new.py"]

@@ -773,6 +773,12 @@ class InputCopyChanged(ValueError):
 #: rewrites on a read-only command (``git status`` refreshes the index).
 _GIT_STATE = ("HEAD", "config", "packed-refs", "refs")
 
+#: What a read-only run leaves behind and nobody would call a write into the input: the
+#: caches Python, pytest, mypy and ruff write beside the files they read (running a test
+#: suite in the copy writes them). Left out of `snapshot_copies`.
+_CACHE_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
+_CACHE_SUFFIXES = (".pyc",)
+
 
 def snapshot_copies(root: Path) -> dict[str, str]:
     """Every file under ``root`` (a run's ``input-copies``), by its path relative to it,
@@ -780,7 +786,7 @@ def snapshot_copies(root: Path) -> dict[str, str]:
 
     A ``.git`` is recorded too, unlike `_hash_path`: its presence (``<dir>/.git``, so a
     ``git init`` shows) and its state (`_GIT_STATE`, so a commit, a new branch or a
-    changed setting shows).
+    changed setting shows). Tool caches (`_CACHE_DIRS`, ``*.pyc``) are left out.
     """
     root = Path(root)
     found: dict[str, str] = {}
@@ -812,9 +818,9 @@ def snapshot_copies(root: Path) -> dict[str, str]:
                         entry = record(path)
                         if entry is not None:
                             found[str(path.relative_to(root))] = entry
-        dirnames[:] = [d for d in dirnames if d != ".git"]
+        dirnames[:] = [d for d in dirnames if d != ".git" and d not in _CACHE_DIRS]
         for name in filenames:
-            if name == ".git":
+            if name == ".git" or name.endswith(_CACHE_SUFFIXES):
                 continue
             entry = record(here / name)
             if entry is not None:

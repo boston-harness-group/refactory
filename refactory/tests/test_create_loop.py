@@ -434,12 +434,17 @@ def test_the_built_tool_rules_reach_the_builder_and_every_reviewer(mode_class):
     nodes = mode_class().build().nodes
     emit = nodes["emit"].prompt_template
     assert BUILT_TOOL_RULES in emit
-    for rule in ("(a) It checks the brief's success condition itself", "(b) It tells a crash",
+    for rule in ("(a) It checks the brief's success condition itself", "(b) A step, test or check that errors",
                  "(c) What it produces", "(d) It never writes into its inputs",
                  "adversarial_samples.json", "refactory ceo {{name}}/<mode> --knob"):
         assert rule in emit, rule
     for reviewer in build_loop.REVIEWERS:
         assert BUILT_TOOL_REVIEW in nodes[reviewer].prompt_template, reviewer
+    # The QA director hears the crash rule and the input rule once, from the review half.
+    qa = nodes["qa_director"].prompt_template
+    assert "never reported as success" not in qa and "deliberate raise" not in qa
+    assert "a change to either breaks rule (d) below" in qa
+    assert qa.count("Checksum (`sha256`)") == 1
 
 
 @pytest.mark.parametrize("name", ["create_fast", "edit_fast"])

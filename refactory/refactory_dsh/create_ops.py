@@ -1528,6 +1528,48 @@ def readme_problems(root: Path) -> list[str]:
 RUN_COMMAND_FORM = "refactory ceo {name}/<mode> --knob <name>=<value>"
 
 
+#: Where a documented command starts: after a ``$`` prompt, ``VAR=value`` settings and
+#: ``uv run``, the word ``refactory`` and something after it.
+_COMMAND_START = re.compile(
+    r"^\s*(?:[$>]\s*)?(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:uv\s+run\s+|uvx\s+)?"
+    r"(refactory\s+\S.*)$")
+
+#: The shell operators a documented command ends at: what follows is another command, a
+#: pipe or a redirection, never the command's own arguments.
+_SHELL_PUNCTUATION = "();<>|&"
+
+
+def readme_argv(command: str) -> list[str] | None:
+    """The arguments of a documented ``refactory ...`` command, as a shell would read them:
+    a ``# comment`` and everything from the first ``|``, ``;``, ``&&`` or redirection on
+    are dropped, a ``<placeholder>`` is one value, an optional ``[...]`` part and a
+    trailing ``...`` are left out. None for a line no shell could read (an unbalanced
+    quote, an apostrophe in prose)."""
+    import re
+    import shlex
+
+    lexer = shlex.shlex(re.sub(r"<[^<>\n]*>", "VALUE", command), posix=True,
+                        punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    argv: list[str] = []
+    optional = False
+    for token in tokens:
+        if optional or token.startswith("["):
+            optional = not token.endswith("]")
+            continue
+        if all(char in _SHELL_PUNCTUATION for char in token):
+            if argv and argv[-1].isdigit():
+                argv.pop()  # the `2` of `2>&1`
+            break
+        if token not in ("...", "\u2026"):
+            argv.append(token)
+    return argv[1:]
+
+
 def readme_commands(text: str) -> list[str]:
     """Every ``refactory ...`` command a README shows: a line of a fenced code block, or
     an inline code span, that starts with ``refactory`` (after a ``$`` prompt, ``uv run``
@@ -1542,12 +1584,9 @@ def readme_commands(text: str) -> list[str]:
     lines.extend(re.findall(r"`([^`\n]+)`", prose))
     found: list[str] = []
     for line in lines:
-        words = line.strip().lstrip("$>").strip().split()
-        while words and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0])
-                         or words[0] in ("uv", "run", "uvx")):
-            words = words[1:]
-        if words and words[0] == "refactory" and len(words) > 1:
-            found.append(" ".join(words))
+        command = _COMMAND_START.match(line)
+        if command:
+            found.append(command.group(1).strip())
     return list(dict.fromkeys(found))
 
 
@@ -1562,8 +1601,6 @@ def readme_command_problems(root: Path, name: str, modes: dict[str, list[str]] |
     is checked."""
     import contextlib
     import io
-    import re
-    import shlex
 
     from refactory_dsh import cli
 
@@ -1574,22 +1611,19 @@ def readme_command_problems(root: Path, name: str, modes: dict[str, list[str]] |
     problems: list[str] = []
     runs = 0
     for command in readme_commands(readme.read_text(errors="replace")):
-        try:
-            # A placeholder (`<folder of plate CSVs>`) is one value, whatever it holds.
-            argv = shlex.split(re.sub(r"<[^<>\n]*>", "VALUE", command))[1:]
-        except ValueError as exc:
-            problems.append(f"the README's command `{command}` does not parse ({exc}); "
-                            f"document running the mode as `{form}`")
-            continue
+        argv = readme_argv(command)
+        if not argv:
+            continue  # no shell could read it, or a bare `refactory` mentioned in prose
         errors = io.StringIO()
         try:
             with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
                 args = cli.build_parser().parse_args(argv)
         except SystemExit as stopped:
             said = errors.getvalue().strip().splitlines()
-            if stopped.code == 0 or (len(argv) <= 1 and not any("invalid choice" in line
-                                                                 for line in said)):
-                continue  # `refactory --help`, or a verb named in prose: `refactory ceo`
+            if stopped.code == 0 or (said and "the following arguments are required" in said[-1]):
+                # `refactory --help`, or a verb named in prose without its target:
+                # `refactory ceo`, `refactory ceo --mode create`.
+                continue
             problems.append(f"the README's command `{command}` is not a refactory command"
                             f"{f' ({said[-1]})' if said else ''}; document running the mode "
                             f"as `{form}`")
@@ -2427,23 +2461,36 @@ def _check_empty_required_inputs(
             )
 
 
-def guarded_inputs(ctx: Any, identifier: str, project: Path, *, timeout_s: int) -> list[Any]:
+def describe_for_guard(identifier: str, project: Path, *, timeout_s: int) -> dict[str, Any] | None:
+    """``identifier`` described for the input guard (`empty_input.describe`), or None, with
+    a warning, when it cannot be: the guard then covers only what needs no description."""
+    from refactory_dsh import empty_input as _ei, target_guard
+
+    try:
+        return _ei.describe(identifier, project, timeout_s=min(timeout_s, _ei.DESCRIBE_TIMEOUT_S))
+    except (ValueError, OSError) as error:
+        target_guard.warn(f"input protection is off for this run: describe failed ({error})")
+        return None
+
+
+_DESCRIBE = object()
+
+
+def guarded_inputs(ctx: Any, identifier: str, project: Path, *, timeout_s: int,
+                   described: Any = _DESCRIBE) -> list[Any]:
     """The person's inputs a run of ``identifier`` (loaded from ``project``) could reach, as
     the input guard protects them (C18): its declared inputs, by the brief's samples or the
     mode's defaults, the folders an undeclared knob defaults to that could be the person's
     input, and its data nodes' sources (`input_guard.resolve`, with the mode described by
-    `empty_input.describe`). The smoke copies them, and every input window's baseline
-    holds them (`package_check.open_review_window`)."""
-    from refactory_dsh import empty_input as _ei, input_guard, target_guard
+    `describe_for_guard` unless ``described`` is given). The smoke copies them, and every
+    input window's baseline holds them (`package_check.open_review_window`)."""
+    from refactory_dsh import input_guard
 
     brief = ctx.read_json("brief.json", {}) or {}
     declared = tuple(brief.get("requires_input")
                      or declared_inputs(ctx.knob("requires_input", "")))
-    try:
-        described = _ei.describe(identifier, project, timeout_s=min(timeout_s, _ei.DESCRIBE_TIMEOUT_S))
-    except (ValueError, OSError) as error:
-        described = None
-        target_guard.warn(f"input protection is off for this run: describe failed ({error})")
+    if described is _DESCRIBE:
+        described = describe_for_guard(identifier, project, timeout_s=timeout_s)
     return input_guard.resolve(identifier, project_for_nodes(), described,
                                samples=_smoke_samples(ctx), declared=declared,
                                run_root=ctx.workdir)
@@ -2493,7 +2540,9 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None) -
         context["budget_ledger"] = str(budget.path)
     from refactory_dsh import input_guard
 
-    guard_inputs = guarded_inputs(ctx, identifier, project, timeout_s=timeout_s)
+    described = describe_for_guard(identifier, project, timeout_s=timeout_s)
+    guard_inputs = guarded_inputs(ctx, identifier, project, timeout_s=timeout_s,
+                                  described=described)
     if guard is None:
         input_guard.baseline(ctx.workdir, guard_inputs)
     else:
@@ -2578,6 +2627,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None) -
         "timed_out": result.timed_out, "returncode": result.returncode,
         "stdout": result.stdout, "stderr": result.stderr, "error": error,
         "sample_knobs": samples,
+        # The mode as described for the input guard, for the adversarial cases to reuse.
+        "described": described,
         "timeout_kind": _timeout_kind,
         "item_limit": result.payload.get("item_limit"),
         # The split sampled and the items each Task-bound node ran, so a reader can see
@@ -2952,14 +3003,22 @@ def check_adversarial(ctx: Any, *, project: Path | None = None,
     """Run each case the package declares to tempt a false success (`adversarial`), after
     the smoke passed, and refuse the mode if it reports success on one (C33).
 
-    ``project`` and ``guard`` are `smoke`'s. Each case runs as the smoke runs: its knob
-    values over the brief's samples, the inputs copied (`input_guard.copy`) inside a
-    window of the guard, the person's input and the copies checked after. The receipt is
-    `adversarial.RECEIPT`. A case the mode reports as a success is raised as
-    `adversarial.Finding`, which goes back to the builder with the reason; an inconclusive
-    case is a run warning. A package that declares no case has nothing to run.
+    ``project`` and ``guard`` are `smoke`'s. Each case runs as the smoke runs, but on one
+    item and within `adversarial.TIMEOUT_S` (or the smoke's limit, when shorter), and the
+    cases run at once: its knob values over the brief's samples, its inputs copied
+    (`input_guard.copy`) and its copies checked after (`input_guard.snapshot_copies`). A
+    case's fixture is the package's, not the person's: it is copied like an input, and a
+    write into it is a write into the copy. One window of the guard covers the person's
+    input for all the cases, checked once they are done. The mode is described once, by
+    the smoke (``smoke.json``'s ``described``), for the smoke's mode.
+
+    The receipt is `adversarial.RECEIPT`. A case the mode reports as a success is raised
+    as `adversarial.Finding`, which goes back to the builder with the reason; an
+    inconclusive case is a run warning. A package that declares no case has nothing to run.
     """
-    from refactory_dsh import adversarial, empty_input, input_guard, sandbox, target_guard
+    from concurrent.futures import ThreadPoolExecutor
+
+    from refactory_dsh import adversarial, input_guard, sandbox, target_guard
     from refactory_dsh.items import write_source
     from refactory_dsh.optim.base import pipeline_item_errors
     import uuid
@@ -2980,7 +3039,8 @@ def check_adversarial(ctx: Any, *, project: Path | None = None,
     brief = ctx.read_json("brief.json", {}) or {}
     declared = tuple(brief.get("requires_input") or declared_inputs(ctx.knob("requires_input", "")))
     context = _model_context(ctx)
-    timeout_s = int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S))
+    smoke_timeout = int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S))
+    timeout_s = max(1, min(adversarial.TIMEOUT_S, smoke_timeout))
     budget = getattr(ctx, "budget", None)
     if budget is not None:
         budget.checkpoint()
@@ -2988,66 +3048,104 @@ def check_adversarial(ctx: Any, *, project: Path | None = None,
     split, _record = _smoke_split(ctx)
     model = bool(_agent_nodes(name) if view is None else _agent_nodes(name, view))
     smoke_score = smoke_record.get("score")
-    results: list[dict[str, Any]] = []
-    receipt: dict[str, Any] = {"mode": identifier, "cases": results}
+    described_by_mode = {identifier: smoke_record.get("described")}
+    package_root = root.resolve()
+
+    # Each case's inputs; the person's are guarded in one window, the package's fixtures
+    # are only copied (and checked through their copies).
+    planned: list[dict[str, Any]] = []
     for case in cases:
         mode = f"{name}/{case['mode']}" if case.get("mode") else identifier
+        if mode not in described_by_mode:
+            described_by_mode[mode] = describe_for_guard(mode, project, timeout_s=timeout_s)
         samples = {**_smoke_samples(ctx), **adversarial.knob_values(case, root)}
-        try:
-            described = empty_input.describe(
-                mode, project, timeout_s=min(timeout_s, empty_input.DESCRIBE_TIMEOUT_S))
-        except (ValueError, OSError):
-            described = None
-        guard_inputs = input_guard.resolve(mode, person, described, samples=samples,
-                                           declared=declared, run_root=ctx.workdir)
-        if guard is None:
-            input_guard.baseline(ctx.workdir, guard_inputs)
-        else:
-            input_guard.window_baseline(ctx.workdir, guard, guard_inputs)
-        workdir = ctx.workdir / "smoke-adversarial" / uuid.uuid4().hex
-        copies = workdir / "input-copies"
-        knob_overrides, source_overrides = input_guard.copy(guard_inputs, copies,
+        inputs = input_guard.resolve(mode, person, described_by_mode[mode], samples=samples,
+                                     declared=declared, run_root=ctx.workdir)
+        # Every fixture runs from a copy, as an input does, declared input or not.
+        named = {inp.name for inp in inputs if inp.kind == "knob"}
+        inputs += [input_guard.DeclaredInput("knob", knob, Path(value))
+                   for knob, value in adversarial.knob_values(case, root).items()
+                   if str(case["knobs"][knob]).startswith(adversarial.IN_PACKAGE)
+                   and knob not in named]
+        planned.append({"case": case, "mode": mode, "samples": samples, "inputs": inputs,
+                        "workdir": ctx.workdir / "smoke-adversarial" / uuid.uuid4().hex})
+    # The person's inputs the smoke guards (a case's run may still reach them), and any
+    # other input of a case that is not one of the package's fixtures.
+    smoke_inputs = guarded_inputs(ctx, identifier, project, timeout_s=timeout_s,
+                                  described=described_by_mode[identifier])
+    persons = list({inp.path: inp for inp in [*smoke_inputs, *(
+        inp for entry in planned for inp in entry["inputs"])]
+        if not Path(inp.path).resolve().is_relative_to(package_root)}.values())
+    if guard is None:
+        input_guard.baseline(ctx.workdir, persons)
+    else:
+        input_guard.window_baseline(ctx.workdir, guard, persons)
+
+    def run(entry: dict[str, Any]) -> dict[str, Any]:
+        workdir, copies = entry["workdir"], entry["workdir"] / "input-copies"
+        knob_overrides, source_overrides = input_guard.copy(entry["inputs"], copies,
                                                             run_dir=workdir)
         for node_id, override in source_overrides.items():
             write_source(workdir, node_id=node_id, **override)
         before = input_guard.snapshot_copies(copies)
         result = sandbox.smoke(
-            mode, workdir, project=project, model=model,
-            knobs={**samples, **knob_overrides}, model_context=context,
-            timeout_s=timeout_s, smoke_items=int(ctx.knob("smoke_items", 3)), **split)
-        entry: dict[str, Any] = {"name": case.get("name"), "expect": case.get("expect"),
-                                 "mode": mode, "knobs": samples,
-                                 "workdir": str(workdir.resolve())}
-        results.append(entry)
-        try:
-            input_guard.check(ctx.workdir, at=guard)
-        except input_guard.InputChanged as exc:
-            entry.update(status="input_changed", changes=exc.changes)
-            ctx.write_json(adversarial.RECEIPT, receipt)
-            raise
-        written = input_guard.copy_changes(before, input_guard.snapshot_copies(copies))
-        if written:
-            entry.update(status="input_copy_changed", changes=written)
-            ctx.write_json(adversarial.RECEIPT, receipt)
-            raise input_guard.InputCopyChanged(written)
+            entry["mode"], workdir, project=project, model=model,
+            knobs={**entry["samples"], **knob_overrides}, model_context=context,
+            timeout_s=timeout_s, smoke_items=1, **split)
+        return {"result": result,
+                "written": input_guard.copy_changes(before, input_guard.snapshot_copies(copies))}
+
+    with ThreadPoolExecutor(max_workers=len(planned)) as pool:
+        outcomes = list(pool.map(run, planned))
+
+    results: list[dict[str, Any]] = []
+    receipt: dict[str, Any] = {"mode": identifier, "timeout_s": timeout_s, "cases": results}
+    for entry, outcome in zip(planned, outcomes):
+        case, result = entry["case"], outcome["result"]
+        results.append({"name": case.get("name"), "expect": case.get("expect"),
+                        "mode": entry["mode"], "knobs": entry["samples"],
+                        "workdir": str(entry["workdir"].resolve()),
+                        "elapsed_s": result.elapsed_s})
+    try:
+        input_guard.check(ctx.workdir, at=guard)
+    except input_guard.InputChanged as exc:
+        receipt.update(status="input_changed", changes=exc.changes)
+        ctx.write_json(adversarial.RECEIPT, receipt)
+        raise
+    written = [change for outcome in outcomes for change in outcome["written"]]
+    if written:
+        for entry, outcome in zip(results, outcomes):
+            if outcome["written"]:
+                entry.update(status="input_copy_changed", changes=outcome["written"])
+        receipt.update(status="input_copy_changed", changes=written)
+        ctx.write_json(adversarial.RECEIPT, receipt)
+        raise input_guard.InputCopyChanged(written)
+    finding = ""
+    for plan, entry, outcome in zip(planned, results, outcomes):
+        result, case = outcome["result"], plan["case"]
         error = result.problem() if not result.ok else str(result.payload.get("error") or "")
         ok = result.ok and result.payload.get("exit_ok") is not False
-        item_errors = pipeline_item_errors(_read_smoke_item_records(workdir))
+        item_errors = pipeline_item_errors(_read_smoke_item_records(Path(entry["workdir"])))
         if ok and item_errors:
             ok, error = False, "; ".join(f"{e['kind']} (item {e.get('item')}): {e.get('first')}"
                                          for e in item_errors[:2])
         score = result.payload.get("score") if ok else None
-        status, reason = adversarial.verdict(case, ok=ok, timed_out=result.timed_out,
-                                             error=error, score=score, smoke_score=smoke_score)
+        status, reason = adversarial.verdict(
+            case, ok=ok, timed_out=result.timed_out, error=error, score=score,
+            smoke_score=smoke_score, returncode=result.returncode)
         entry.update(status=status, reason=reason, exit_ok=ok, score=score, error=error,
-                     timed_out=result.timed_out, returncode=result.returncode,
-                     elapsed_s=result.elapsed_s)
-        if status == "finding":
-            receipt.update(status="finding", reason=reason)
-            ctx.write_json(adversarial.RECEIPT, receipt)
-            raise adversarial.Finding(receipt)
+                     timed_out=result.timed_out, returncode=result.returncode)
+        if status == "finding" and not finding:
+            finding = reason
         if status == "inconclusive":
-            target_guard.warn(f"an adversarial case was inconclusive for {mode}: {reason}")
+            target_guard.warn(f"an adversarial case was inconclusive for {entry['mode']}: "
+                              f"{reason}")
+    if budget is not None:
+        budget.checkpoint()
+    if finding:
+        receipt.update(status="finding", reason=finding)
+        ctx.write_json(adversarial.RECEIPT, receipt)
+        raise adversarial.Finding(receipt)
     receipt["status"] = ("pass" if all(r["status"] == "pass" for r in results)
                          else "inconclusive")
     ctx.write_json(adversarial.RECEIPT, receipt)

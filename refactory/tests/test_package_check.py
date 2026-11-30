@@ -364,6 +364,100 @@ def test_an_adversarial_case_that_writes_into_its_input_copy_goes_back(tmp_path,
     assert not (Path(case["knobs"]["input_dir"]) / "seen.txt").exists()
 
 
+def _fake_cases(monkeypatch, answer):
+    """The adversarial runs answer ``answer(workdir, kwargs)``; the smoke runs for real."""
+    real = sandbox.smoke
+
+    def smoke(identifier, workdir, **kwargs):
+        if "smoke-adversarial" in str(workdir):
+            return answer(Path(workdir), kwargs)
+        return real(identifier, workdir, **kwargs)
+
+    monkeypatch.setattr(sandbox, "smoke", smoke)
+
+
+_REFUSED = sandbox.SandboxResult(ok=False, returncode=1, stderr="ValueError: no plates",
+                                 payload={"exit_ok": False, "error": "ValueError: no plates"})
+
+
+def test_the_cases_run_at_once_on_one_item_within_a_short_limit(tmp_path, project, plates,
+                                                               monkeypatch):
+    """remote-factory's runtime: two cases in parallel (each waits for the other), one
+    item each, a limit of at most `adversarial.TIMEOUT_S`, and no second describe."""
+    import threading
+
+    files = {**plate_files(NAME, REFUSES), "fixtures/notes/n.txt": "notes\n",
+             adversarial.FILE: json.dumps([_CASE, {**_CASE, "name": "notes",
+                                                   "knobs": {"input_dir": "./fixtures/notes"}}])}
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    ctx.knobs["smoke_timeout_s"] = 3600
+    both = threading.Barrier(2, timeout=60)
+    seen = []
+
+    def answer(workdir, kwargs):
+        seen.append((kwargs["smoke_items"], kwargs["timeout_s"]))
+        both.wait()
+        return _REFUSED
+
+    _fake_cases(monkeypatch, answer)
+    real_check = create_ops.check_adversarial
+    described = []
+
+    def counted(*args, **kwargs):
+        monkeypatch.setattr(empty_input, "describe", lambda *a, **k: described.append(a))
+        return real_check(*args, **kwargs)
+
+    monkeypatch.setattr(create_ops, "check_adversarial", counted)
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    assert seen == [(1, adversarial.TIMEOUT_S)] * 2
+    assert described == []
+
+
+def test_a_case_that_writes_into_the_persons_input_goes_back(tmp_path, project, plates,
+                                                            monkeypatch):
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+
+    def answer(workdir, kwargs):
+        (plates / "p1.csv").write_text("well,value\nA1,9\n")
+        return _REFUSED
+
+    _fake_cases(monkeypatch, answer)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "adversarial"
+    assert "modified the person's input" in result.stdout and "p1.csv" in result.stdout
+
+
+def test_a_finished_case_with_item_errors_failed(tmp_path, project, plates, monkeypatch):
+    """A per-item mode exits 0 with its items in error: it failed, as a `fail` case wants."""
+    from refactory_dsh.optim import base
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    _fake_cases(monkeypatch, lambda workdir, kwargs: sandbox.SandboxResult(
+        ok=True, payload={"exit_ok": True, "score": 2.0}))
+    real_records = create_ops._read_smoke_item_records
+    monkeypatch.setattr(create_ops, "_read_smoke_item_records", lambda workdir: (
+        [{"adversarial": True}] if "smoke-adversarial" in str(workdir) else real_records(workdir)))
+    monkeypatch.setattr(base, "pipeline_item_errors", lambda records: (
+        [{"kind": "error", "item": "1", "first": "KeyError: 'well'"}]
+        if records and records[0].get("adversarial") else []))
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    case = ctx.read_json(adversarial.RECEIPT)["cases"][0]
+    assert case["status"] == "pass" and "KeyError" in case["error"]
+
+
+def test_a_fixture_runs_from_a_copy_even_when_it_is_no_declared_input(tmp_path, project,
+                                                                     plates, monkeypatch):
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, NOTES_ITS_INPUT), plates, declared=())
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "adversarial", result.stdout
+    assert "added: knob-input_dir/seen.txt" in result.stdout
+    case = ctx.read_json(adversarial.RECEIPT)["cases"][0]
+    assert not (Path(case["knobs"]["input_dir"]) / "seen.txt").exists()
+    assert input_guard.damage(ctx.workdir) == []
+
+
 def test_a_refused_adversarial_case_passes_and_is_receipted(tmp_path, project, plates,
                                                             monkeypatch):
     ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
@@ -429,10 +523,14 @@ _MODES = {f"{NAME}/plate": ["input_dir"]}
     ([{**_CASE, "mode": "other"}], False, "names the mode 'other'"),
     ([{**_CASE, "knobs": {"input_dir": "./fixtures/missing"}}], False, "names nothing"),
     ([{**_CASE, "knobs": {"input_dir": "./../outside"}}], False, "leaves the package"),
+    ([{**_CASE, "knobs": {"input_dir": "./fixtures/empty"}}], False, "is empty"),
+    ([{**_CASE, "knobs": {"input_dir": "./fixtures/blank.txt"}}], False, "is empty"),
 ])
 def test_the_adversarial_declaration_is_checked_without_running(tmp_path, cases, required,
                                                                 found):
     root = _declare(tmp_path / NAME, cases)
+    (root / "fixtures" / "empty").mkdir()
+    (root / "fixtures" / "blank.txt").write_text("")
     (tmp_path / "outside").mkdir()
     problems = adversarial.problems(root, required=required, modes=_MODES, package=NAME)
     if not found:
@@ -447,14 +545,15 @@ def test_the_adversarial_declaration_is_checked_without_running(tmp_path, cases,
     ("no_success", False, None, 3.0, "pass"),
     ("no_success", True, 0.0, 3.0, "pass"),
     ("no_success", True, 2.0, 3.0, "finding"),
-    # A mode whose smoke scored 0 cannot say "no success" by its score.
+    # A mode whose smoke scored 0 cannot say "no success" by its score, nor a run with none.
     ("no_success", True, 0.0, 0.0, "finding"),
+    ("no_success", True, None, 3.0, "finding"),
 ])
 def test_an_adversarial_run_is_judged_by_what_it_claimed(expect, ok, score, smoke_score, status):
     case = {**_CASE, "expect": expect}
     assert adversarial.verdict(case, ok=ok, timed_out=False, error="" if ok else "ValueError: x",
                                score=score, smoke_score=smoke_score)[0] == status
-    if smoke_score == 0.0:
+    if smoke_score == 0.0 or (ok and score is None):
         assert "cannot tell success from failure" in adversarial.verdict(
             case, ok=ok, timed_out=False, error="", score=score, smoke_score=smoke_score)[1]
     # Stopped, or unable to start: not judged.
@@ -462,6 +561,20 @@ def test_an_adversarial_run_is_judged_by_what_it_claimed(expect, ok, score, smok
                                smoke_score=smoke_score)[0] == "inconclusive"
     assert adversarial.verdict(case, ok=False, timed_out=False, error="no model configured",
                                score=None, smoke_score=smoke_score)[0] == "inconclusive"
+    assert adversarial.verdict(case, ok=False, timed_out=False, error="", score=None,
+                               smoke_score=smoke_score, returncode=-9)[0] == "inconclusive"
+
+
+@pytest.mark.parametrize("error", [
+    "ModuleNotFoundError: No module named 'shopkit'",  # the crashing check it ran
+    "the generated check timed out after 30 s",
+    "ValueError: the defect does not reproduce",
+])
+def test_the_modes_own_failure_on_a_case_is_what_the_case_wants(error):
+    """failure_kind reads these words as "could not run"; on a case they are the mode
+    failing cleanly, which is a pass."""
+    assert adversarial.verdict(_CASE, ok=False, timed_out=False, error=error, score=None,
+                               smoke_score=3.0, returncode=1)[0] == "pass"
 
 
 def _readme(root: Path, usage: str) -> Path:
@@ -487,6 +600,17 @@ def _readme(root: Path, usage: str) -> Path:
      "sets the knob 'folder', which plate_pkg/plate does not declare: input_dir"),
     (f"`refactory ceo {NAME}/plate --knob input_dir`", False, "a knob is set as --knob"),
     (f"`refactory optimize {NAME}/summary`", False, "which the package does not have"),
+    # What a shell would read, not what the line says beside it.
+    (f"```\nrefactory ceo {NAME}/plate --knob input_dir=plates  # run it\n```", True, ""),
+    (f"```\nrefactory ceo {NAME}/plate --knob input_dir=plates | tee log\n```", True, ""),
+    (f"```\nrefactory ceo {NAME}/plate --knob input_dir=plates > out 2>&1\n```", True, ""),
+    (f"```\nrefactory ceo {NAME}/plate --knob input_dir=a; ls out\n```", True, ""),
+    (f"```\nrefactory ceo {NAME}/plate --knob input_dir=a && cat out\n```", True, ""),
+    (f"`refactory ceo {NAME}/plate --knob input_dir=plates ...`", True, ""),
+    (f"`refactory ceo {NAME}/plate [--knob input_dir=<v>]`", True, ""),
+    ("It was made with `refactory ceo --mode create`.", False, ""),
+    (f"`refactory ceo {NAME}/plate --knob input_dir=it's`", False, ""),
+    (f"```\nrefactory run {NAME}/plate | tee log\n```", False, "invalid choice: 'run'"),
 ])
 def test_the_readmes_run_commands_are_real_invocations_of_the_package(tmp_path, usage, required,
                                                                       found):
@@ -496,6 +620,16 @@ def test_the_readmes_run_commands_are_real_invocations_of_the_package(tmp_path, 
         assert problems == []
     else:
         assert len(problems) == 1 and found in problems[0], problems
+
+
+@pytest.mark.parametrize("command, argv", [
+    ("refactory ceo p/m --knob a=b  # note", ["ceo", "p/m", "--knob", "a=b"]),
+    ("refactory ceo p/m > out 2>&1", ["ceo", "p/m"]),
+    ("refactory ceo p/m --knob d=<a folder> [--knob x=<v>] ...", ["ceo", "p/m", "--knob", "d=VALUE"]),
+    ("refactory ceo 'p/m", None),
+])
+def test_a_documented_command_is_read_as_a_shell_reads_it(command, argv):
+    assert create_ops.readme_argv(command) == argv
 
 
 def test_an_invented_run_command_goes_back_before_anything_runs(tmp_path, project, plates,
@@ -578,6 +712,11 @@ def test_the_builders_command_checks_its_working_tree(tmp_path, project, monkeyp
                           timeout=300, check=False)
     assert done.returncode == 1
     assert "README is missing sections" in done.stdout
+    (clone / "README.md").write_text(plate_files(NAME, REFUSES)["README.md"])
+    (clone / adversarial.FILE).unlink()  # a new package must declare its cases
+    done = subprocess.run([str(command)], cwd=clone, env=env, capture_output=True, text=True,
+                          timeout=300, check=False)
+    assert done.returncode == 1 and "declares no adversarial cases" in done.stdout
     # Its view lives in the clone's own folder, which never reaches the change.
     assert (clone / ".refactory" / "package-check" / "view").is_dir()
 
