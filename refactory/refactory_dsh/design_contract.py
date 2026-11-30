@@ -546,48 +546,82 @@ def find_near_miss_markers(site_text: str) -> list[str]:
     return suggestions
 
 
-def prompt_contract() -> str:
+#: The light template's wording for a package of modes (create and edit, whose design
+#: is written before the package is): the same required sections, which the build loop's
+#: steps read (``apply_corrections``, the QA synthesis, delivery's restore guard), said of
+#: a package's files and checks, and only the optional sections a package's build uses.
+PACKAGE_WORDING = {
+    "title": ("An H1 heading (`#`) that says what the package does. Never use the package "
+              "name alone as the title."),
+    "summary": "`## Summary` — what the package does and for whom, in two to four sentences.",
+    "changes": ("`## Changes` — one bullet per file of the package, its path relative to "
+                "the package's root (`__init__.py`, `mode.py`, `ops.py`, `README.md`, ...): "
+                "`path` — what it holds. For a revision, only the files it adds, changes "
+                "or removes. This is the one section the build cannot proceed without."),
+    "tests": ("`## Tests` — one bullet per check that shows the package works: the smoke on "
+              "the brief's sample, the run with its input empty, and any run on another "
+              "input, each with what it proves."),
+    "optional": (
+        "- `## Ask mapping` — a table `| Ask (quoted from brief) | Design section | "
+        "Test |`, one row per ask, quoting the brief verbatim.\n"
+        "- `## Behaviour changes` — for a revision: each behaviour of the package a user "
+        "will see change.\n"),
+}
+
+
+def prompt_contract(wording: dict[str, str] | None = None) -> str:
     """The text the design_doc prompt appends: the light template.
 
     Three sections are required; the rest are optional, and every consumer of an
-    optional section treats its absence as a design without it.
+    optional section treats its absence as a design without it. ``wording`` replaces the
+    title, the three required sections' descriptions and the optional list (a package's:
+    `PACKAGE_WORDING`); without it, the text is design mode's.
     """
+    said = {
+        "title": ("An H1 heading (`#`) that says what the change does. Never use "
+                  "the run name or artifact name as the title."),
+        "summary": "`## Summary` — the problem and the change, in two to four sentences.",
+        "changes": ("`## Changes` — one bullet per file the change adds or modifies: "
+                    "`path` — what changes. This is the one section the build cannot "
+                    "proceed without."),
+        "tests": ("`## Tests` — one bullet per test: its repo-relative id (for example "
+                  "`tests/test_foo.py::test_bar`) and what it proves."),
+        "optional": (
+            "- `## Failure trace` — for a failure the brief reports, a file:line chain "
+            "from the symptom to the root cause.\n"
+            "- `## Ask mapping` — a table `| Ask (quoted from brief) | Design section | "
+            "Test |`, one row per ask, quoting the brief verbatim.\n"
+            "- `## Rule and sites` — the rule the change makes or corrects, then each place "
+            "in the code that applies or restates it, as a bullet citing file and line, "
+            "marked [changed] or [left: <reason>].\n"
+            "- `## Test guardedness exemptions` — when a new test passes on the base (for "
+            "example one that pins existing behaviour), its file path and why it cannot "
+            "fail without the change. A new test that passes on the base and is not listed "
+            "here is rejected.\n"
+            "- `## Site revert exemptions` — a changed site that a mechanical "
+            "revert-and-test cannot catch (logging, a side channel no test observes), as "
+            "`path:line` and the reason.\n"
+            "- `## Anti-patterns to avoid` — for a high-risk pitfall, the site or "
+            "§ section that handles it, or `[set-aside: <reason>]`.\n"
+            "- `## Docs` — the docs that describe the changed behaviour, and the update "
+            "each needs.\n"
+            "- `## Core` and `## Behaviour changes` — when the brief asks the pull request for "
+            "them: the core of the change, and each behaviour a user will see change. Delivery "
+            "carries both into the pull request's description as written.\n"
+            "- `## Runtime coverage` — which runtimes run the changed code, and how each "
+            "is covered.\n"),
+        **(wording or {}),
+    }
     return (
         "Your design.md must contain, in this order:\n\n"
-        "1. An H1 heading (`#`) that says what the change does. Never use "
-        "the run name or artifact name as the title.\n\n"
-        "2. `## Summary` — the problem and the change, in two to four sentences.\n\n"
-        "3. `## Changes` — one bullet per file the change adds or modifies: "
-        "`path` — what changes. This is the one section the build cannot "
-        "proceed without.\n\n"
-        "4. `## Tests` — one bullet per test: its repo-relative id (for example "
-        "`tests/test_foo.py::test_bar`) and what it proves.\n\n"
+        f"1. {said['title']}\n\n"
+        f"2. {said['summary']}\n\n"
+        f"3. {said['changes']}\n\n"
+        f"4. {said['tests']}\n\n"
         "When the person corrects the design at the approval gate, the step that "
         "applies the corrections adds `## Corrections at approval`; do not write it "
         "yourself.\n\n"
         "Add any of these optional sections only where it helps the build; leave out "
         "the ones that would say nothing:\n"
-        "- `## Failure trace` — for a failure the brief reports, a file:line chain "
-        "from the symptom to the root cause.\n"
-        "- `## Ask mapping` — a table `| Ask (quoted from brief) | Design section | "
-        "Test |`, one row per ask, quoting the brief verbatim.\n"
-        "- `## Rule and sites` — the rule the change makes or corrects, then each place "
-        "in the code that applies or restates it, as a bullet citing file and line, "
-        "marked [changed] or [left: <reason>].\n"
-        "- `## Test guardedness exemptions` — when a new test passes on the base (for "
-        "example one that pins existing behaviour), its file path and why it cannot "
-        "fail without the change. A new test that passes on the base and is not listed "
-        "here is rejected.\n"
-        "- `## Site revert exemptions` — a changed site that a mechanical "
-        "revert-and-test cannot catch (logging, a side channel no test observes), as "
-        "`path:line` and the reason.\n"
-        "- `## Anti-patterns to avoid` — for a high-risk pitfall, the site or "
-        "§ section that handles it, or `[set-aside: <reason>]`.\n"
-        "- `## Docs` — the docs that describe the changed behaviour, and the update "
-        "each needs.\n"
-        "- `## Core` and `## Behaviour changes` — when the brief asks the pull request for "
-        "them: the core of the change, and each behaviour a user will see change. Delivery "
-        "carries both into the pull request's description as written.\n"
-        "- `## Runtime coverage` — which runtimes run the changed code, and how each "
-        "is covered.\n"
+        + said["optional"]
     )
