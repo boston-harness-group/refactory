@@ -143,6 +143,17 @@ def test_a_tool_that_changes_things_on_a_satisfied_claim_goes_back(tmp_path, pro
     assert "kept an after-run" in result.stdout
 
 
+def test_a_before_run_where_the_sample_claim_does_not_hold_goes_back(tmp_path, project,
+                                                                   plates, monkeypatch):
+    """The brief's sample must reproduce the claim: a before-run that does not show it
+    holding certifies nothing."""
+    (plates / "p1.csv").write_text("well,value\nA1,0.2\nA2,0.2\nA3,0.3\n")
+    ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "smoke"
+    assert "does not show the claim in `input_dir` holding" in result.stdout
+
+
 def test_a_tool_without_a_claim_is_not_asked(tmp_path, project, plates, monkeypatch):
     ctx = _run(tmp_path, monkeypatch, plate_files(NAME, NO_BEFORE), plates)
     result = package_check.check(ctx, attempt="a1")
