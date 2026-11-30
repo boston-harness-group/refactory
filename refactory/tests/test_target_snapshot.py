@@ -9,7 +9,9 @@ to end: a fake model answers; the folders, git, the worktrees and the check are 
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import os
 import shutil
 import stat
 import subprocess
@@ -17,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from refactory_dsh import projects, registry, repo_change, target_guard, target_snapshot
+from refactory_dsh import projects, registry, repo_change, target_guard, target_snapshot, worktree
 from refactory_dsh.design import DesignMode
 from refactory_dsh.paths import REPO_ROOT
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER, REVIEW_ANSWERS,
@@ -45,22 +47,27 @@ def folder(tmp_path):
     (root / "app.py").write_text("def answer():\n    return 41\n")
     (root / "old.txt").write_text("to delete\n")
     (root / "pkg" / "data.bin").write_bytes(bytes(range(256)))
+    (tmp_path / "outside.cfg").write_text("not the folder's\n")
+    (root / "shared.cfg").symlink_to(tmp_path / "outside.cfg")
     for path in [*root.rglob("*"), root]:
-        path.chmod(path.stat().st_mode & ~0o222)
+        if not path.is_symlink():
+            path.chmod(path.stat().st_mode & ~0o222)
     yield root
     for path in [root, *root.rglob("*")]:
-        path.chmod(path.stat().st_mode | stat.S_IWUSR)
+        if not path.is_symlink():
+            path.chmod(path.stat().st_mode | stat.S_IWUSR)
 
 
-def _fix_pack(workdir: Path, target: Path, *emits: str):
+def _fix_pack(workdir: Path, target: Path, *emits: str, model: FakeModel | None = None):
     mode = registry.resolve(REPO_ROOT, "fix_pack/make_pass")[1]()
-    return mode.run(workdir, model=FakeModel([*emits, VERIFICATION_ANSWER]),
+    return mode.run(workdir, model=model or FakeModel([*emits, VERIFICATION_ANSWER]),
                     task={"check": CHECK, "target": str(target)})
 
 
 def test_a_plain_read_only_folder_is_changed_through_a_snapshot_and_left_as_it_was(folder, tmp_path):
     before = _listing(folder)
-    result = _fix_pack(tmp_path / "run", folder, FIX)
+    model = FakeModel([FIX, VERIFICATION_ANSWER])
+    result = _fix_pack(tmp_path / "run", folder, model=model)
     assert result.exit_ok, result.error
     assert _listing(folder) == before, "the person's folder is byte-identical, permissions too"
     assert not (folder / ".git").exists()
@@ -83,6 +90,10 @@ def test_a_plain_read_only_folder_is_changed_through_a_snapshot_and_left_as_it_w
     assert (files / "notes" / "added.txt").read_text() == "new\n"
     assert payload["deleted"] == ["old.txt"] and not (files / "old.txt").exists()
     assert "git apply" in payload["apply"] and str(folder.resolve()) in payload["apply"]
+    # A link out of the folder is never followed: left out, and named to emit and in the report.
+    assert payload["left_out_links"] == ["shared.cfg"] and "shared.cfg" in payload["apply"]
+    assert not (snapshot / "shared.cfg").exists() and not (snapshot / "shared.cfg").is_symlink()
+    assert "not in the snapshot: shared.cfg" in model.prompts[0]
     fresh = tmp_path / "fresh"
     shutil.copytree(folder, fresh)
     for path in [fresh, *fresh.rglob("*")]:
@@ -206,3 +217,124 @@ def test_the_delivery_announced_up_front_for_a_plain_folder_is_no_pull_request(t
     planned = delivery.preview(target=str(root), name="x", base="", refine="", enabled=True)
     assert planned["action"] == "none" and "plain folder" in planned["summary"]
     assert not (root / ".git").exists()
+
+
+def test_git_location_variables_never_point_the_snapshot_at_the_folder(tmp_path, monkeypatch):
+    """Inside a git hook git sets GIT_DIR and GIT_INDEX_FILE; they must not reach the folder."""
+    root = tmp_path / "folder"
+    root.mkdir()
+    (root / "app.py").write_text("x = 1\n")
+    before = _listing(root)
+    monkeypatch.setenv("GIT_DIR", str(root / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(root))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(root / "index"))
+    assert target_snapshot.is_plain_folder(root)
+    snapshot = target_snapshot.snapshot(root, tmp_path / "run")
+    monkeypatch.delenv("GIT_DIR")
+    monkeypatch.delenv("GIT_WORK_TREE")
+    monkeypatch.delenv("GIT_INDEX_FILE")
+    assert _listing(root) == before and not (root / ".git").exists()
+    assert git(snapshot, "ls-files").splitlines() == ["app.py"]
+
+
+def test_files_a_gitignore_names_are_in_the_snapshot(tmp_path):
+    """A plain folder's .gitignore means nothing; a check may read what it names."""
+    root = tmp_path / "folder"
+    (root / "data").mkdir(parents=True)
+    (root / ".gitignore").write_text("data/\n.env\n")
+    (root / "data" / "input.csv").write_text("a,b\n1,2\n")
+    (root / ".env").write_text("TOKEN=x\n")
+    snapshot = target_snapshot.snapshot(root, tmp_path / "run")
+    assert set(git(snapshot, "ls-files").splitlines()) == {".gitignore", ".env", "data/input.csv"}
+
+
+def test_links_inside_the_folder_stay_links_and_links_out_of_it_are_left_out(tmp_path):
+    root = tmp_path / "folder"
+    (root / "conf").mkdir(parents=True)
+    (root / "app.py").write_text("x = 1\n")
+    (root / "conf" / "rel.py").symlink_to("../app.py")
+    (root / "abs.py").symlink_to(root / "app.py")
+    (root / "out.txt").symlink_to(tmp_path / "elsewhere.txt")
+    (tmp_path / "elsewhere.txt").write_text("outside\n")
+    (root / "dangling").symlink_to(root / "missing")
+    snapshot = target_snapshot.snapshot(root, tmp_path / "run")
+    for link in ("conf/rel.py", "abs.py"):
+        assert (snapshot / link).is_symlink(), link
+        assert not Path(os.readlink(snapshot / link)).is_absolute(), "never pointing back at the original"
+        assert (snapshot / link).resolve() == (snapshot / "app.py").resolve()
+    assert target_snapshot.left_out_links(snapshot) == ["dangling", "out.txt"]
+    assert not (snapshot / "out.txt").is_symlink() and not (snapshot / "dangling").is_symlink()
+    assert "dangling, out.txt" in target_snapshot.describe(root, snapshot)
+
+
+def test_the_patch_and_files_carry_a_binary_change_a_mode_change_a_link_and_a_deletion(tmp_path):
+    root = tmp_path / "folder"
+    root.mkdir()
+    (root / "data.bin").write_bytes(bytes(range(256)))
+    (root / "run.sh").write_text("echo hi\n")
+    (root / "target.txt").write_text("target\n")
+    (root / "old.txt").write_text("old\n")
+    run = tmp_path / "run"
+    run.mkdir()
+    snapshot = target_snapshot.snapshot(root, run)
+    found = worktree.create(snapshot, "HEAD", "0123456789ab", run)
+    work = Path(found.path)
+    (work / "data.bin").write_bytes(bytes(reversed(range(256))) + b"\0more")
+    (work / "run.sh").chmod(0o755)
+    (work / "link.txt").symlink_to("target.txt")
+    (work / "old.txt").unlink()
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "change", env={**os.environ, **worktree.COMMITTER})
+    found = dataclasses.replace(found, head=git(work, "rev-parse", "HEAD"))
+
+    fields = target_snapshot.write_result(found, run, root)
+    files = Path(fields["result_files"])
+    assert (files / "data.bin").read_bytes() == bytes(reversed(range(256))) + b"\0more"
+    assert os.access(files / "run.sh", os.X_OK)
+    assert (files / "link.txt").is_symlink() and os.readlink(files / "link.txt") == "target.txt"
+    assert fields["deleted"] == ["old.txt"]
+    fresh = tmp_path / "fresh"
+    shutil.copytree(root, fresh, symlinks=True)
+    subprocess.run(["git", "apply", fields["patch"]], cwd=fresh, check=True, capture_output=True)
+    assert (fresh / "data.bin").read_bytes() == bytes(reversed(range(256))) + b"\0more"
+    assert os.access(fresh / "run.sh", os.X_OK)
+    assert (fresh / "link.txt").is_symlink() and os.readlink(fresh / "link.txt") == "target.txt"
+    assert not (fresh / "old.txt").exists()
+
+
+class _WritesTheFolder(FakeModel):
+    """An emit that writes into the person's folder instead of emit.txt."""
+
+    def __init__(self, answers: list[str], folder: Path) -> None:
+        super().__init__(answers)
+        self.folder = folder
+
+    def complete(self, prompt: str, *, system: str = "", workdir: object = None, **workspace: object) -> str:
+        answer = super().complete(prompt, system=system, workdir=workdir, **workspace)
+        if "Make this check pass" in prompt:
+            (self.folder / "app.py").write_text("def answer():\n    return 42\n")
+        return answer
+
+
+def test_a_step_that_writes_into_the_folder_is_refused_and_the_folder_put_back(tmp_path):
+    root = tmp_path / "folder"
+    root.mkdir()
+    (root / "app.py").write_text("def answer():\n    return 41\n")
+    result = _fix_pack(tmp_path / "run", root, model=_WritesTheFolder([FIX, VERIFICATION_ANSWER], root))
+    assert result.exit_ok is False
+    assert "changed while agent 'emit' ran" in (result.error or "")
+    assert (root / "app.py").read_text() == "def answer():\n    return 41\n", "restored"
+    assert sorted(path.name for path in root.iterdir()) == ["app.py"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
+def test_a_folder_it_cannot_read_is_refused_in_words(tmp_path):
+    root = tmp_path / "folder"
+    root.mkdir()
+    root.chmod(0)
+    try:
+        result = _fix_pack(tmp_path / "run", root, FIX)
+    finally:
+        root.chmod(0o755)
+    assert result.exit_ok is False
+    assert f"the target {root.resolve()} cannot be read" in (result.error or "")

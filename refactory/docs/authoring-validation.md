@@ -122,8 +122,10 @@ gets a repository of its own at the same branch and commit, with no remote (stag
 changes show as unstaged); a nested outside-pointing `.git` file leaves that subfolder
 without one. Copies are made writable, so a read-only input still gives the mode a
 copy it can write (`input_guard.copy_folder`, which `repo_change` also uses to snapshot
-a plain-folder target). A built mode itself never runs `git init`, `chmod` or a commit in
-a target or input folder: `repo_change` accepts a plain folder as it is. The baseline is written once per run (at
+a plain-folder target). Create's builder guidance (`create_ops.API`) tells a built mode
+never to run `git init`, `chmod` or a commit in a target or input folder, since
+`repo_change` accepts a plain folder as it is; this is guidance to the builder, which the
+smoke's input check (above) and the target guard enforce only where they watch. The baseline is written once per run (at
 `<ctx.workdir>/input-baseline.json`), not per attempt, and each check compares content
 with it: a file restored or re-saved unchanged is not a change, while a new write over
 damage already found is (records carry the write time). The baseline stores both the

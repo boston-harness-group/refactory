@@ -849,13 +849,20 @@ is a declaration rather than a special case in the library:
   repository holds is copied into the run as `<run>/target-snapshot/<name>` (writable,
   without `.factory`, the run folder or nested `.git` directories, through
   `input_guard.copy_folder`), made a repository with one commit by a fixed author, and the
-  run branches from that (`target_snapshot`). The facts name it as `target_snapshot_of`,
-  and the target guard watches the person's folder, so a step that writes there is
-  refused. `repo_change.report` gives the change back as `<run>/result/changes.patch` and
+  run branches from that (`target_snapshot`). Every file is committed, even one a
+  `.gitignore` there names; a link into the folder stays a link, and one out of it is
+  left out and named to emit and in the report. Snapshot git calls run without
+  `GIT_DIR` and the other variables that point git elsewhere. The facts name it as
+  `target_snapshot_of`, and the target guard watches the person's folder, so a step
+  that writes there is refused.¹ `repo_change.report` gives the change back as `<run>/result/changes.patch` and
   the changed files under `<run>/result/files/`, with a sentence on applying them
   (`git apply`, or copy the files). Delivery opens no pull request for one, saying why.
   A folder *inside* a repository is still refused ("pass its root"), since which one was
   meant is the person's to say, and a repository with no commits is still refused too.
+
+  ¹ The refusal puts the folder back: the guard's restore (`target_guard.restore_target`)
+  writes the refused step's changed files back to their earlier bytes, setting the
+  step's versions aside in the run. That restore is the one write a run makes there.
 - **They need a model.** No knob makes them run without one, so a run with no client
   fails at the first agent node rather than producing nothing.
 

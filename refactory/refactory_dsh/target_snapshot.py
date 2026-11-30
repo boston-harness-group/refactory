@@ -3,9 +3,13 @@
 `repo_change` works on a git repository: a run branches from a pinned commit in its own
 worktree. A folder that is not in any git repository has no commit to branch from, so
 the run snapshots it instead: `snapshot` copies it into ``<run>/target-snapshot/<name>``
-(writable, without ``.factory``, the run folder or any nested ``.git``), makes that copy
-a git repository with one commit by a fixed author, and the run branches from that. The
-person's folder is only ever read.
+(writable, without ``.factory``, the run folder or any nested ``.git``; a link into the
+folder stays a link, one out of it is left out and named), makes that copy a git
+repository with every file in one commit by a fixed author -- a plain folder has no
+``.gitignore`` meaning, so a file it names is committed too -- and the run branches from
+that. The person's folder is only ever read. Every git call here runs without the
+variables that point git elsewhere (`GIT_DIR` and its kin, set inside a git hook), so
+none can reach the person's folder.
 
 What the run made comes back as files (`write_result`): ``<run>/result/changes.patch``,
 the change from the snapshot's commit to the run's head, and each changed file under
@@ -41,21 +45,40 @@ RESULT = "result"
 PATCH = "changes.patch"
 FILES = "files"
 
+#: The variables that make git act on another repository, index or object store than the
+#: one it is run in. Set (as git sets them for a hook), they would point a snapshot's
+#: `init` or `add` at the person's folder.
+GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+
+
+def _env(**extra: str) -> dict[str, str]:
+    """This process's environment without `GIT_LOCATION_ENV`, plus ``extra``."""
+    return {**{key: value for key, value in os.environ.items() if key not in GIT_LOCATION_ENV}, **extra}
+
 
 def is_plain_folder(path: Path) -> bool:
     """Whether ``path`` is a directory that no git repository holds: not one, not in one.
 
     Both git's own answer and the path's ancestors are asked, so a repository git will
     not open here (another owner's, or one above a ceiling directory) is not mistaken
-    for a plain folder: that stays `worktree.repository_root`'s refusal.
+    for a plain folder: that stays `worktree.repository_root`'s refusal. A directory this
+    process cannot read is refused here, in words, since nothing could be snapshotted.
     """
     path = Path(path).expanduser().resolve()
-    if not path.is_dir():
-        return False
-    if any((place / ".git").exists() for place in (path, *path.parents)):
-        return False
     try:
-        worktree.git(path, "rev-parse", "--git-dir")
+        if not path.is_dir():
+            return False
+        if not os.access(path, os.R_OK | os.X_OK):
+            raise PermissionError(13, "permission denied")
+        if any((place / ".git").exists() for place in (path, *path.parents)):
+            return False
+    except OSError as error:
+        raise ValueError(f"the target {path} cannot be read ({error.strerror or error}), so this run "
+                         "cannot tell whether it is a repository or copy it; give yourself read "
+                         "access to it, or pass another target") from error
+    try:
+        worktree.git(path, "rev-parse", "--git-dir", env=_env())
     except ValueError as error:
         return "not a git repository" in str(error)
     return False
@@ -68,10 +91,15 @@ def snapshot_of(target: Path | str) -> Path | None:
     return Path(original) if original else None
 
 
+def left_out_links(target: Path | str) -> list[str]:
+    """The links a snapshot left out, by their paths in the folder: they point outside it."""
+    found = worktree._json(Path(target) / ".git" / RECORD)
+    return [str(path) for path in found.get("left_out_links") or []]
+
+
 def _git(repo: Path, *args: str) -> str:
     return worktree.git(repo, *worktree.NO_HOOKS, "-c", "gc.auto=0", "-c", "maintenance.auto=false",
-                        "-c", "commit.gpgsign=false", "-c", f"core.excludesFile={os.devnull}", *args,
-                        env={**os.environ, **worktree.COMMITTER})
+                        "-c", "commit.gpgsign=false", *args, env=_env(**worktree.COMMITTER))
 
 
 def snapshot(original: Path, run: Path) -> Path:
@@ -79,8 +107,9 @@ def snapshot(original: Path, run: Path) -> Path:
 
     A redo of the run's prepare finds the snapshot it made and keeps it, so the run's
     base commit never moves under it. One a died prepare left half made is made again.
-    Files the folder's own ``.gitignore`` names are copied but not committed, as a
-    repository would have them; the person's global excludes are not applied.
+    Every file copied is committed, whatever a ``.gitignore`` there says: in a folder that
+    is no repository it means nothing, and a check may read what it names (a data file,
+    an ``.env``). Links that point outside the folder are left out and recorded.
     """
     original, run = Path(original).expanduser().resolve(), Path(run).resolve()
     name = original.name or "folder"
@@ -88,7 +117,8 @@ def snapshot(original: Path, run: Path) -> Path:
     found = worktree._json(dest / ".git" / RECORD)
     if found.get("original") == str(original) and found.get("commit"):
         try:
-            if worktree.git(dest, "rev-parse", "-q", "--verify", f"{found['commit']}^{{commit}}").strip():
+            if worktree.git(dest, "rev-parse", "-q", "--verify", f"{found['commit']}^{{commit}}",
+                            env=_env()).strip():
                 return dest
         except ValueError:
             pass
@@ -100,17 +130,18 @@ def snapshot(original: Path, run: Path) -> Path:
     try:
         # A nested repository's files are the folder's files: copied without its `.git`,
         # they are committed in the snapshot instead of left out as an embedded repository.
-        input_guard.copy_folder(original, staging, run_dir=run, leave_out=frozenset({".git"}))
+        outside = input_guard.copy_folder(original, staging, run_dir=run, leave_out=frozenset({".git"}),
+                                          keep_inside_links=True)
     except (shutil.Error, OSError) as error:
         shutil.rmtree(staging, ignore_errors=True)
         raise ValueError(f"the target {original} is a plain folder, and it could not be copied into "
                          f"this run's snapshot {dest}: {error}") from error
     _git(staging, "init", "-q", "-b", "main")
-    _git(staging, "add", "--all")
+    _git(staging, "add", "--all", "--force")
     _git(staging, "commit", "-q", "--no-verify", "--allow-empty", "-m", f"Snapshot of {original}")
-    commit = worktree.git(staging, "rev-parse", "HEAD").strip()
+    commit = worktree.git(staging, "rev-parse", "HEAD", env=_env()).strip()
     worktree._write_json(staging / ".git" / RECORD, {
-        "original": str(original), "commit": commit, "run": str(run),
+        "original": str(original), "commit": commit, "run": str(run), "left_out_links": outside,
         "created": datetime.now(timezone.utc).isoformat()})
     staging.rename(dest)
     return dest
@@ -120,7 +151,7 @@ def _blob(repo: Path, rev: str, path: str) -> bytes:
     """What ``path`` holds at ``rev``, as bytes: a changed file may be binary."""
     args = ("cat-file", "blob", f"{rev}:{path}")
     done = subprocess.run([git_exe.program(*args), "-C", str(repo), *args],
-                          capture_output=True, timeout=300)
+                          capture_output=True, timeout=300, env=_env())
     if done.returncode != 0:
         raise ValueError(f"git cat-file could not read {path} at {rev[:12]} in {repo}: "
                          f"{done.stderr.decode(errors='replace').strip()}")
@@ -143,12 +174,13 @@ def write_result(found: worktree.Worktree, run: Path, original: Path) -> dict[st
     files.mkdir(parents=True)
     patch = result / PATCH
     diff = ("diff", "--binary", "--no-color", "--no-ext-diff", found.base, found.head)
-    done = subprocess.run([git_exe.program(*diff), "-C", str(repo), *diff], capture_output=True, timeout=300)
+    done = subprocess.run([git_exe.program(*diff), "-C", str(repo), *diff], capture_output=True, timeout=300,
+                          env=_env())
     if done.returncode != 0:
         raise ValueError(f"git diff could not write the run's patch in {repo}: "
                          f"{done.stderr.decode(errors='replace').strip()}")
     patch.write_bytes(done.stdout)
-    listing = worktree.git(repo, "diff", "--name-status", "--no-renames", "-z", found.base, found.head)
+    listing = worktree.git(repo, "diff", "--name-status", "--no-renames", "-z", found.base, found.head, env=_env())
     fields = listing.split("\0")
     changed: list[str] = []
     deleted: list[str] = []
@@ -157,7 +189,7 @@ def write_result(found: worktree.Worktree, run: Path, original: Path) -> dict[st
             deleted.append(path)
             continue
         changed.append(path)
-        mode = worktree.git(repo, "ls-tree", found.head, "--", path).split(" ", 1)[0]
+        mode = worktree.git(repo, "ls-tree", found.head, "--", path, env=_env()).split(" ", 1)[0]
         written = files / path
         written.parent.mkdir(parents=True, exist_ok=True)
         content = _blob(repo, found.head, path)
@@ -172,8 +204,12 @@ def write_result(found: worktree.Worktree, run: Path, original: Path) -> dict[st
              f"was pushed. To bring the change into your folder, run `cd {folder} && git apply "
              f"{shlex.quote(str(patch))}`, or copy the files under {files} into it"
              + (f" and delete {', '.join(deleted)}" if deleted else "") + ".")
+    outside = left_out_links(found.target)
+    if outside:
+        apply += (f" The links {', '.join(outside)} point outside your folder, so the run never had "
+                  "them and the change leaves them as they are.")
     return {"snapshot_of": str(original), "patch": str(patch), "result_files": str(files),
-            "changed": changed, "deleted": deleted, "apply": apply}
+            "changed": changed, "deleted": deleted, "left_out_links": outside, "apply": apply}
 
 
 def apply_command(found: worktree.Worktree, run: Path) -> str | None:
@@ -194,6 +230,9 @@ def no_pull_request(original: Path | str) -> str:
 
 def describe(original: Path | str, snapshot_path: Path | str) -> str:
     """The sentence emit's scope adds for a snapshot target."""
+    outside = left_out_links(snapshot_path)
     return (f"{snapshot_path} is this run's snapshot of the plain folder {original}, which is only read: "
-            "never write to that folder, or run git, chmod or anything else in it.")
+            "never write to that folder, or run git, chmod or anything else in it."
+            + (f" These links point outside the folder and are not in the snapshot: {', '.join(outside)}."
+               if outside else ""))
 

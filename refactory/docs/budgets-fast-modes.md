@@ -67,7 +67,8 @@ pushes only a base GitHub already has, so it cannot deliver that branch for you.
 `--target` may also name a plain folder, one in no git repository: the run snapshots
 it into `<run>/target-snapshot/`, works on a branch there, and gives the change back as
 `<run>/result/changes.patch` plus the changed files under `<run>/result/files/`; the
-folder itself is only read, and Design opens no pull request for it. A folder inside a
+folder itself is only read (a step that writes there is refused, and the guard puts
+back what it wrote), and Design opens no pull request for it. A folder inside a
 repository is refused: pass the repository's root.
 
 To change a directory that is not a git repository, you can also pass

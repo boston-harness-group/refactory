@@ -440,7 +440,7 @@ def copy(
 
 
 def copy_folder(source: Path, dest: Path, *, run_dir: Path,
-                leave_out: frozenset[str] = frozenset()) -> None:
+                leave_out: frozenset[str] = frozenset(), keep_inside_links: bool = False) -> list[str]:
     """Copy the folder *source* to *dest*, writable, reading *source* only.
 
     What `copy` does for one folder input: ``.factory`` and the run folder are left
@@ -449,10 +449,22 @@ def copy_folder(source: Path, dest: Path, *, run_dir: Path,
     are copied as what they point to. A ``.git`` is copied unless *leave_out* names it,
     with what would let git in the copy write into the person's repository left out
     (`copy`). Raises ``OSError`` or ``shutil.Error`` when it cannot.
+
+    With *keep_inside_links* (a plain folder's snapshot, `target_snapshot`), a link that
+    points inside *source* stays a link, rewritten relative so it points inside the
+    copy; one that points outside it, into ``.factory`` or the run folder, or nowhere
+    is left out. Returns those left out, by their paths in *source*: a link is never
+    followed out of the folder, and a change to a link stays a change to a link.
     """
     run_resolved = Path(run_dir).resolve()
     root_resolved = Path(source).resolve()
     skipped = _COPY_SKIP_NAMES | leave_out
+    left_out: list[str] = []
+    kept: list[tuple[Path, Path]] = []
+
+    def _inside(target: Path) -> bool:
+        return (target.is_relative_to(root_resolved) and not target.is_relative_to(run_resolved)
+                and not target.is_relative_to(root_resolved / ".factory"))
 
     def _ignore(directory: str, entries: list[str]) -> set[str]:
         ignored: set[str] = set()
@@ -472,6 +484,13 @@ def copy_folder(source: Path, dest: Path, *, run_dir: Path,
             elif entry == ".git" and (d / entry).is_file() and not _pointer_stays_inside(
                     d / entry, root_resolved):
                 ignored.add(entry)
+            elif keep_inside_links and (d / entry).is_symlink():
+                relative = Path(os.path.relpath(Path(directory) / entry, source))
+                if (d / entry).exists() and _inside(full):
+                    kept.append((relative, full.relative_to(root_resolved)))
+                else:
+                    ignored.add(entry)
+                    left_out.append(relative.as_posix())
             elif full == run_resolved or full.is_relative_to(run_resolved):
                 ignored.add(entry)
             elif (d / entry).is_symlink() and not (d / entry).exists():
@@ -485,14 +504,21 @@ def copy_folder(source: Path, dest: Path, *, run_dir: Path,
                 ignored.add(entry)
         return ignored
 
-    shutil.copytree(source, dest, symlinks=False, dirs_exist_ok=True, ignore=_ignore)
+    shutil.copytree(source, dest, symlinks=keep_inside_links, dirs_exist_ok=True, ignore=_ignore)
+    for relative, target in kept:
+        # Pointed at by where it ends up, from the copy's own place: an absolute link, or
+        # one that leaves the folder and comes back by its name, would reach the original.
+        link = dest / relative
+        link.unlink()
+        link.symlink_to(os.path.relpath(dest / target, link.parent))
     # Writable first: the git steps below write into the copy.
     _make_writable(dest)
     if ".git" in leave_out:
-        return
+        return sorted(left_out)
     if (Path(source) / ".git").is_file() and not (dest / ".git").exists():
         _standalone_repo(Path(source), dest)
     _detach_worktree_setting(dest)
+    return sorted(left_out)
 
 
 def _pointer_stays_inside(dot_git: Path, root: Path) -> bool:
