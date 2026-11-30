@@ -575,3 +575,90 @@ describe('dm-231: targeted pause', () => {
     expect(next.nodes?.map(n => n.id)).toEqual(['proceed'])
   })
 })
+
+describe('pause now: the person stops the steps that are running, keeping their work', () => {
+  /** A shell that runs commands asynchronously and kills one when its abort fires. */
+  function abortableShell(): object {
+    return {
+      resolve: (request: { command: string; workdir?: string; timeoutMs?: number; env?: Record<string, string> }) => ({
+        command: request.command, workdir: request.workdir ?? process.cwd(), timeoutMs: request.timeoutMs ?? 60_000,
+        onExpiry: 'kill', stdoutMaxBytes: 1_000_000, env: request.env }),
+      execute: async (spec: { command: string; workdir?: string; signal?: AbortSignal }) => {
+        const { spawn } = await import('node:child_process')
+        const child = spawn('bash', ['-c', spec.command], { cwd: spec.workdir, detached: true })
+        let aborted = false
+        const abort = (): void => { aborted = true; try { process.kill(-child.pid!, 'SIGTERM') } catch { /* gone */ } }
+        if (spec.signal?.aborted) abort()
+        spec.signal?.addEventListener('abort', abort, { once: true })
+        const settled = new Promise<number | null>(done => { child.on('close', code => { done(code) }) })
+        return { result: async () => {
+          const code = await settled
+          return { exitCode: code, signal: null, timedOut: false, aborted, timeoutMs: 60_000,
+            stdout: { text: '', truncated: false }, stderr: { text: '', truncated: false } }
+        } }
+      },
+    }
+  }
+
+  /** A builder whose dispatch takes a while, and a step after it. */
+  function slowGraph(workdir: string): WorkflowGraph {
+    return {
+      name: 't', start_node: 'build',
+      nodes: {
+        build: { _type: 'AgentNode', id: 'build', role: 'builder', prompt_template: 'B', writes: [], reads: [],
+          dispatch_command: `echo started >> '${join(workdir, 'build.log')}'; sleep 30` },
+        after: { _type: 'FnNode', id: 'after', command: `echo after >> '${join(workdir, 'after.log')}'`, reads: [], writes: [] },
+      },
+      edges: [{ source: 'build', target: 'after' }],
+    }
+  }
+
+  it('stops a running step at once, marks it interrupted, not failed, and holds the run there', async () => {
+    const workdir = scratch()
+    const ctx = await mount(slowGraph(workdir), { workdir, executeCommands: true })
+    ctx.provide('shell', abortableShell())
+    const started = Date.now()
+    const running = call(ctx, 'wf_next') as Promise<{ status: string; nodes?: Array<{ id: string }> }>
+    for (let waited = 0; !existsSync(join(workdir, 'build.log')); waited += 50) {
+      expect(waited).toBeLessThan(10_000)
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    writeControl(workdir, `${String(Date.now()).padStart(20, '0')}-p`, { action: 'pause-now' })
+    const result = await running
+    expect(Date.now() - started).toBeLessThan(15_000)
+    expect(result.status).toBe('paused')
+    expect(statusOf(workdir).status).toBe('paused')
+    // Neither failed nor completed: still due, and recorded as stopped by the pause.
+    expect(statusOf(workdir).last_failure).toBeUndefined()
+    expect(JSON.parse(readFileSync(join(workdir, '.refactory', 'interrupted', 'build.json'), 'utf8')))
+      .toMatchObject({ node: 'build', by: 'pause' })
+    expect(existsSync(join(workdir, 'after.log'))).toBe(false)
+    expect(receiptOf(workdir)).toMatchObject({ action: 'pause-now', status: 'applied' })
+    // Carrying on runs the stopped step again.
+    writeControl(workdir, `${String(Date.now()).padStart(20, '0')}-r`, { action: 'resume' })
+    const again = call(ctx, 'wf_next')
+    for (let waited = 0; readFileSync(join(workdir, 'build.log'), 'utf8').split('\n').filter(Boolean).length < 2; waited += 50) {
+      expect(waited).toBeLessThan(10_000)
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    writeControl(workdir, `${String(Date.now()).padStart(20, '0')}-p2`, { action: 'pause-now' })
+    await again
+  }, 60_000)
+
+  it('a plain pause still lets a running step finish', async () => {
+    const workdir = scratch()
+    const graph = slowGraph(workdir)
+    ;(graph.nodes.build as { dispatch_command?: string }).dispatch_command = `echo started >> '${join(workdir, 'build.log')}'; sleep 1`
+    const ctx = await mount(graph, { workdir, executeCommands: true })
+    ctx.provide('shell', abortableShell())
+    const running = call(ctx, 'wf_next') as Promise<{ status: string }>
+    for (let waited = 0; !existsSync(join(workdir, 'build.log')); waited += 50) {
+      expect(waited).toBeLessThan(10_000)
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    writeControl(workdir, `${String(Date.now()).padStart(20, '0')}-p`, { action: 'pause' })
+    expect((await running).status).toBe('paused')
+    expect(existsSync(join(workdir, '.refactory', 'interrupted', 'build.json'))).toBe(false)
+    expect(statusOf(workdir).completed).toContain('build')
+  }, 60_000)
+})

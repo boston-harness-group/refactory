@@ -173,9 +173,9 @@ def request(root: Path, action: str, *, node: str = '', text: str = '', revision
         (directory / f'{identifier}.json').write_text(json.dumps(payload))
         emit(root, 'control_requested', state='queued', summary='skip', node_id=node)
         return payload
-    if action not in ('pause', 'resume', 'stop', 'rerun', 'redeliver'):
+    if action not in ('pause', 'pause-now', 'resume', 'stop', 'rerun', 'redeliver'):
         raise ValueError(f'unsupported graph control {action!r}; '
-                         f'supported: pause, resume, stop, rerun, redeliver, acknowledge, amend-command, withdraw, confirm-completion, skip')
+                         f'supported: pause, pause-now, resume, stop, rerun, redeliver, acknowledge, amend-command, withdraw, confirm-completion, skip')
     if action == 'rerun':
         if text and text.strip():
             graph_nodes = saved.get('graph', {}).get('nodes', {})
@@ -210,6 +210,11 @@ def request(root: Path, action: str, *, node: str = '', text: str = '', revision
         'status': 'queued',
         'message': 'Takes effect at the next graph boundary; no in-flight termination is claimed.',
     }
+    if action == 'pause-now':
+        # The owner watches for it while steps run, and stops them at once
+        # (`interruption`): their work is kept and they run again on resume.
+        result['message'] = ('Pauses now: the steps that are running are stopped, their work kept, '
+                             'and they run again when the run carries on.')
     if action == 'resume' and (root / '.refactory/resume-pending.json').exists():
         result['resume_pending'] = True
         result['message'] = 'Resume is pending; a new owner will start when the current one exits.'

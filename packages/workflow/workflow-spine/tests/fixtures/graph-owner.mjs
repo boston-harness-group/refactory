@@ -86,11 +86,21 @@ function run(spec) {
     child.stdout.on('data', chunk => out.push(chunk))
     child.stderr.on('data', chunk => err.push(chunk))
     let timedOut = false
+    let aborted = false
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, spec.timeoutMs)
+    // An abort (the person's "pause now") kills the command's whole process group, as
+    // DSH's runner kills what it spawned.
+    const abort = () => {
+      aborted = true
+      try { process.kill(-child.pid, 'SIGTERM') } catch { child.kill('SIGTERM') }
+    }
+    if (spec.signal?.aborted) abort()
+    else spec.signal?.addEventListener('abort', abort, { once: true })
     child.on('close', (code, signal) => {
       clearTimeout(timer)
+      spec.signal?.removeEventListener('abort', abort)
       done({
-        exitCode: code ?? 1, signal, timedOut, aborted: false, timeoutMs: spec.timeoutMs,
+        exitCode: code ?? 1, signal, timedOut, aborted, timeoutMs: spec.timeoutMs,
         stdout: { text: Buffer.concat(out).toString('utf8'), truncated: false },
         stderr: { text: Buffer.concat(err).toString('utf8'), truncated: false },
       })

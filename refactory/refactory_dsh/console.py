@@ -1442,7 +1442,7 @@ def _parser() -> argparse.ArgumentParser:
 
     graph_control = add(sub.add_parser("graph-control", help="preview or queue a graph boundary control"))
     graph_control.add_argument("action", choices=[
-        "pause", "resume", "stop", "preview", "rerun",
+        "pause", "pause-now", "resume", "stop", "preview", "rerun",
         "acknowledge", "amend-command", "withdraw", "redeliver",
         "confirm-completion", "skip",
     ])

@@ -184,10 +184,13 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
             'workspace': spec.get('workspace')}):
         # A sealed step answers in its reply too, as on the walker (`nn.executor`).
         _capture_final = True
+    # A step the person's pause stopped mid-work is told so, with what it had changed
+    # (`interruption`), as the walker tells it.
+    from refactory_dsh import interruption
     output, receipt = deliver(
-        workdir, node, prompt=with_feedback(render(prompt, context), feedback, previous_output(
+        workdir, node, prompt=interruption.with_notice(with_feedback(render(prompt, context), feedback, previous_output(
             workdir, spec['writes'], sees_run_dir=not tool_policies.no_effect(tool_policy) and not spec.get('workspace'))
-            if feedback else ''),
+            if feedback else ''), workdir, node, writes=spec['writes']),
         writes=spec['writes'], reads=spec['reads'], client=client, ask=ask,
         capture_final=_capture_final, rule=spec.get('retry'),
         timeout_s=spec['model_context'].get('node_wall_s'), budget=getattr(client, '_budget', None),

@@ -491,7 +491,7 @@ def test_a_pause_waits_for_yes_and_then_asks_the_run_to_pause(tmp_path, judge, m
     held = reply.respond(run, "stop for now")
     assert held.status == "pending" and asked == []
     done = reply.respond(run, "yes")
-    assert done.status == "applied" and asked == ["pause"]
+    assert done.status == "applied" and asked == ["pause-now"]
     assert done.echo == 'Understood: pause the run. Paused; nothing is lost. Say "go on" to carry on.'
 
 
@@ -580,3 +580,143 @@ def test_steer_takes_words_after_double_dash_as_the_ceo_relays_them(tmp_path, ca
     assert json.loads(capsys.readouterr().out)["reply"]["echo"] == "Noted as the CEO's observation."
     assert Ledger(run).entries()[-1]["source"] == "ceo"
     assert len(judge.prompts) == 1
+
+
+
+# ── pause now: a stopped step is told what it had done ───────────────────────
+
+
+def test_a_stopped_step_is_told_once_what_its_workspace_holds(tmp_path):
+    import subprocess
+
+    from refactory_dsh import interruption
+
+    run = tmp_path / "run"
+    repo = run / ".refactory/workspaces/emit/repo"
+    repo.mkdir(parents=True)
+    git = ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (repo / "counter.py").write_text("one\n")
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "base"], check=True)
+    (repo / "counter.py").write_text("one\ntwo\n")
+    (repo / "notes.md").write_text("new\n")
+    assert interruption.with_notice("THE TASK", run, "emit") == "THE TASK"  # not stopped
+    interruption.mark(run, "emit")
+    told = interruption.with_notice("THE TASK", run, "emit")
+    assert told.startswith("## You were interrupted")
+    assert "- counter.py (+1 -0)" in told and "- notes.md (new)" in told
+    assert told.endswith("THE TASK")
+    # Once: the record went with the notice.
+    assert interruption.with_notice("THE TASK", run, "emit") == "THE TASK"
+
+
+def test_a_stopped_step_without_a_workspace_is_told_the_files_it_wrote(tmp_path):
+    from refactory_dsh import interruption
+
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "research.md").write_text("half done")
+    interruption.mark(run, "research_director")
+    told = interruption.notice(run, "research_director", writes=["research.md", "plan.json"])
+    assert "- research.md (9 bytes)" in told and "plan.json" not in told
+
+
+def test_a_paused_workers_delivery_record_does_not_hold_the_resume_back(tmp_path):
+    import hashlib
+
+    from refactory_dsh import interruption, recovery
+
+    run = tmp_path / "run"
+    pending = run / ".refactory/agent-delivery/pending"
+    pending.mkdir(parents=True)
+    for node in ("emit", "other"):
+        (pending / (hashlib.sha256(node.encode()).hexdigest() + ".json")).write_text("{}")
+    interruption.mark(run, "emit")
+    assert [path.name for path in recovery._pending_markers(run)] == [
+        hashlib.sha256(b"other").hexdigest() + ".json"]
+
+
+def _paused_mid_build(answers: list, run: Path, builder: str = "Write the package `"):
+    """A scripted model whose builder call is where the person's pause lands: the marker
+    the pause leaves, then the interrupt the stop sends (`reply._pause` on a walked run)."""
+    from tests_support import FakeModel
+
+    class PausedMidBuild(FakeModel):
+        paused = False
+
+        def complete(self, prompt, *, system="", workdir=None, cwd=None, env=None, confine=False):
+            if not PausedMidBuild.paused and builder in prompt:
+                from refactory_dsh import interruption
+
+                PausedMidBuild.paused = True
+                (run / interruption.PAUSE_REQUESTED).write_text("{}")
+                raise KeyboardInterrupt
+            return super().complete(prompt, system=system, workdir=workdir, cwd=cwd, env=env,
+                                    confine=confine)
+
+    return PausedMidBuild(answers)
+
+
+def test_on_the_walker_a_pause_stops_the_builder_and_carry_on_tells_it(tmp_path, monkeypatch, capsys):
+    """create on the walker: the pause lands while the builder works; the run stops as
+    paused (not failed), resumes with no acknowledgement, and the builder is told it was
+    interrupted."""
+    from refactory_dsh import create
+    from test_create_loop import PASSING_REVIEWS
+    from test_walker_gate_core import _patch_model
+    from tests_support import (DESIGN_ANSWER, OVERWATCH_PASS, PERSPECTIVES_ANSWER, RESEARCH_ANSWER,
+                               good_files, render, strategy_answer)
+
+    run = tmp_path / "run"
+    fake = _paused_mid_build([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer("looped_pkg"), DESIGN_ANSWER,
+                              render(good_files("looped_pkg")), *PASSING_REVIEWS, OVERWATCH_PASS], run)
+    _patch_model(monkeypatch, fake)
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    monkeypatch.chdir(project)
+    assert create.main(["--name", "looped_pkg", "--brief", "count to a target", "--single",
+                        "--workdir", str(run), "--verdict", "gate_strategy=proceed"]) == 2
+    status = json.loads((run / ".refactory/spine-status.json").read_text())
+    assert status["status"] == "paused" and "paused by the person" in status["error"]
+    assert json.loads((run / ".refactory/progress.json").read_text())["outcome"] == "pending"
+    assert json.loads((run / ".refactory/interrupted/emit.json").read_text())["node"] == "emit"
+    assert create.main(["--resume", str(run)]) == 0
+    builders = [p for p in fake.prompts if "Write the package `" in p]
+    assert len(builders) == 1 and "## You were interrupted" in builders[0]
+    assert not (run / ".refactory/interrupted").exists() or not any((run / ".refactory/interrupted").iterdir())
+
+
+def test_on_the_walker_a_pause_stops_designs_builder_and_carry_on_tells_it(tmp_path, monkeypatch):
+    """The same pause on design mode's walked build loop."""
+    from refactory_dsh import design
+    from test_walker_gate_core import POST_GATE_PROCEED, PRE_GATE, _patch_model
+    from tests_support import DESIGN_DOC_ANSWER
+
+    run = tmp_path / "run"
+    builder = "Write the artifact `"
+    fake = _paused_mid_build([*PRE_GATE, DESIGN_DOC_ANSWER, *POST_GATE_PROCEED], run, builder)
+    _patch_model(monkeypatch, fake)
+    monkeypatch.chdir(tmp_path)
+    assert design.main(["--name", "probe_tool", "--brief", "a tool", "--check", "python tool.py",
+                        "--no-worktree", "--workdir", str(run), "--verdict", "gate_strategy=proceed"]) == 2
+    assert json.loads((run / ".refactory/spine-status.json").read_text())["status"] == "paused"
+    assert design.main(["--resume", str(run)]) == 0
+    builders = [p for p in fake.prompts if builder in p]
+    # The first build after the pause is told; it is told once.
+    assert "## You were interrupted" in builders[0]
+    assert sum("## You were interrupted" in p for p in fake.prompts) == 1
+
+
+def test_the_run_end_sweep_keeps_a_paused_steps_workspace(tmp_path):
+    from refactory_dsh import interruption, workspace
+
+    run = tmp_path / "run"
+    for node in ("emit", "verifier"):
+        (run / workspace.ROOT / node / "repo").mkdir(parents=True)
+        (run / workspace.ROOT / node / "repo" / "work.py").write_text("x")
+    interruption.mark(run, "emit")
+    workspace.sweep(run)
+    assert (run / workspace.ROOT / "emit" / "repo" / "work.py").is_file()
+    assert not (run / workspace.ROOT / "verifier").exists()

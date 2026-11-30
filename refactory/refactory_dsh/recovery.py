@@ -101,8 +101,18 @@ def resume_status_check(status: Any, *, acknowledge_failed: bool, acknowledge_ex
 
 
 def _pending_markers(root: Path) -> list[Path]:
+    """Dispatched workers whose outcome is unknown. A worker the person's pause stopped
+    (`interruption.mark`) is not one: its outcome is known -- stopped, to run again with
+    its work kept -- so its delivery record does not hold the resume back."""
+    import hashlib
+
+    from refactory_dsh import interruption
+
     pending = Path(root) / '.refactory/agent-delivery/pending'
-    return sorted(path for path in pending.glob('*.json') if path.is_file()) if pending.is_dir() else []
+    if not pending.is_dir():
+        return []
+    stopped = {hashlib.sha256(node.encode()).hexdigest() + '.json' for node in interruption.marked(root)}
+    return sorted(path for path in pending.glob('*.json') if path.is_file() and path.name not in stopped)
 
 
 def _require_settled(root: Path, saved: dict[str, Any], *, acknowledge_command: str) -> None:

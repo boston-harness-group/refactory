@@ -175,3 +175,81 @@ def test_words_while_the_run_works_reach_every_later_step(tmp_path, runtime):
     assert later and all(MID_RUN in call["prompt"] for call in later), [c["node"] for c in later]
     research = next(call for call in calls if call["node"] == "research_director")
     assert MID_RUN not in research["prompt"]
+
+
+STOP = json.dumps({"action": "stop", "corrections": [], "question": "", "confidence": "high",
+                   "mixed": False, "understood": "pause"})
+GO_ON = json.dumps({"action": "resume", "corrections": [], "question": "", "confidence": "high",
+                    "mixed": False, "understood": "carry on"})
+
+
+def _pause_world(base: Path) -> World:
+    """A run whose builder writes the package and then takes a while: the pause lands
+    with its work in its workspace. Started again, it is told so and only reports."""
+    from test_create_runtimes import FILES
+    from tests_support import render
+
+    world = World(base)
+    script = {**SCRIPT, "read_reply": [STOP, GO_ON],
+              "emit": [{"text": render(FILES), "hold_s": 60}, "Carried on: the package was already written."]}
+    (world.dsh / "scenario.json").write_text(json.dumps(script))
+    (world.dsh / "owner-script.json").write_text(json.dumps({"answers": ["proceed"]}))
+    return world
+
+
+def _until(check, what: str, timeout: float = 300) -> None:
+    deadline = time.monotonic() + timeout
+    while not check():
+        assert time.monotonic() < deadline, f"{what} did not happen"
+        time.sleep(0.3)
+
+
+def _building(world: World) -> bool:
+    return any(call["node"] == "emit" for call in world.calls()) if (world.dsh / "calls.jsonl").exists() else False
+
+
+def _say(world: World, words: str) -> dict:
+    done = world.call([REFACTORY, "steer", "--run", str(world.run), words, "--json"])
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-3000:]
+    return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize("runtime", ("walker", "spine"))
+def test_pause_stops_the_builder_keeps_its_work_and_carry_on_tells_it(tmp_path, runtime):
+    import subprocess
+
+    world = _pause_world(tmp_path / runtime)
+    flags = ["--name", NAME, "--single", "--workdir", str(world.run), "--omit-steering"]
+    argv = ([PYTHON, "-m", "refactory_dsh.create", "--brief", BRIEF, *flags, "--verdict", "gate_strategy=proceed"]
+            if runtime == "walker" else [REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *flags])
+    started = subprocess.Popen(argv, env=world.env, cwd=world.project, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True)
+    try:
+        _until(lambda: _building(world), "the build")
+        held = _say(world, "stop for now")
+        assert held["reply"]["status"] == "pending"
+        paused = _say(world, "yes")
+        assert paused["text"] == 'Understood: pause the run. Paused; nothing is lost. Say "go on" to carry on.'
+        started.communicate(timeout=120)
+    finally:
+        if started.poll() is None:
+            started.kill()
+    assert _status(world) == "paused", (world.run / ".refactory/spine-status.json").read_text()
+    # Stopped mid-work, not failed; its work is where it left it.
+    assert json.loads((world.run / ".refactory/interrupted/emit.json").read_text())["by"] == "pause"
+    workspace = world.run / ".refactory/workspaces/emit/repo"
+    assert (workspace / "ops.py").is_file()
+    carried = _say(world, "go on")
+    assert carried["text"].startswith("Understood: carry on. Carrying on.")
+    applied = carried["reply"]["applied"]
+    if runtime == "spine":
+        _wait(int(applied["resumed"]["pid"]), world)
+    else:
+        resumed = world.call([PYTHON, "-m", "refactory_dsh.create", "--resume", str(world.run)])
+        assert resumed.returncode == 0, resumed.stderr[-5000:]
+    builds = [call for call in world.calls() if call["node"] == "emit"]
+    assert len(builds) == 2
+    told = builds[1]["prompt"]
+    assert "## You were interrupted" in told and "- ops.py" in told
+    created = json.loads((world.run / "create.json").read_text())
+    assert created["installed"] is True

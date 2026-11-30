@@ -1644,7 +1644,8 @@ def _digest(text: str) -> str:
 # ── clean-up ──────────────────────────────────────────────────────────────────
 
 def sweep(workdir: Path) -> None:
-    """Remove the run's workspaces, at the run's end however it ended.
+    """Remove the run's workspaces, at the run's end however it ended -- but the workspace
+    of a step the person's pause stopped, which is kept for it.
 
     Registered as a ``refactory.run_end`` cleanup, so the walker and the DSH evaluator
     run it, and called by a spine run's owner. A workspace another process holds is in
@@ -1654,9 +1655,14 @@ def sweep(workdir: Path) -> None:
     base = Path(workdir) / ROOT
     if not base.is_dir():
         return
+    # A step the person's pause stopped keeps its workspace: its work is there, and it
+    # carries on from it when the run is resumed (`interruption`).
+    from refactory_dsh import interruption
+
+    stopped = {_slug(node) for node in interruption.marked(workdir)}
     left: list[str] = []
     for entry in sorted(base.iterdir()):
-        if not entry.is_dir():
+        if not entry.is_dir() or entry.name in stopped:
             continue
         try:
             lock = open(entry / "lock", "w")

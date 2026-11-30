@@ -635,6 +635,24 @@ class Executor:
                 self._record(exc.gate, error=error, outcome="refused")
                 current = None
                 break
+            except KeyboardInterrupt:
+                # The person's pause (`reply._pause` leaves its marker, then stops the
+                # walker): this step is stopped, not failed. The run goes on from it when
+                # it is resumed, its work kept, and it is told it was interrupted
+                # (`interruption`). Any other interrupt is the crash it always was.
+                from refactory_dsh import interruption
+
+                asked = self.ctx.workdir / interruption.PAUSE_REQUESTED
+                if not asked.exists():
+                    raise
+                asked.unlink(missing_ok=True)
+                if node.kind == "agent":
+                    interruption.mark(self.ctx.workdir, node.id)
+                error = f"{node.id}: paused by the person; nothing is lost, and it carries on from here"
+                self._record(node.id, error=error, outcome="pending")
+                self._write_status("paused", [node.id], error=error)
+                current = None
+                break
             except HaltStop as exc:
                 # Include the halt reason so it reaches the run's status record.
                 error = exc.detail()
@@ -691,7 +709,7 @@ class Executor:
                 # nothing, as the spine's resume of a done run does.
                 self._record("", outcome="completed")
                 self._write_status("done", [])
-            elif self._status not in ("refused", "halted", "failed"):
+            elif self._status not in ("refused", "halted", "failed", "paused"):
                 self._write_status("failed", [current] if current else [], error=error, failed=current)
 
         gate_stop_id = None
@@ -1403,6 +1421,10 @@ class Executor:
         previous = previous_output(self.ctx.workdir, node.writes, sees_run_dir=(
             not tool_policies.no_effect(node.tool_policy) and not node.workspace)) if feedback else ""
         prompt = with_feedback(render(_pt, self.ctx), feedback, previous)
+        # A step the person's pause stopped mid-work is told so, with what it had changed
+        # (`interruption`), as the spine's worker tells it.
+        from refactory_dsh import interruption
+        prompt = interruption.with_notice(prompt, self.ctx.workdir, node.id, writes=node.writes)
         system = render(_spt, self.ctx) if _spt else ""
         # Gap 20 / correction C: detect unresolved template keys and emit
         # run_warning events, matching the spine (index.ts:1800-1811).

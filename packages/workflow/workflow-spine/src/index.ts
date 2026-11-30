@@ -1409,7 +1409,7 @@ export function apply(ctx: Context, config: Config): void {
       try {
         if (request.run_id !== resolve(workdir) || request.invocation !== invocation) throw new Error('control belongs to another run invocation')
         const state = spine.state()
-        if (request.action === 'pause') {
+        if (request.action === 'pause' || request.action === 'pause-now') {
           if (typeof request.target === 'string' && request.target !== '') {
             spine.pauseBefore(String(request.target), true)
           } else {
@@ -2162,9 +2162,17 @@ export function apply(ctx: Context, config: Config): void {
       // Pass isolation: when a data pass has a passDir, subgraph commands
       // run in the pass directory so their files and facts are isolated.
       const activePassForRunner = spine.passOf()
-      const effectiveRunner = activePassForRunner?.passDir
-        ? { ...runner, workdir: activePassForRunner.passDir, env: { ...runner.env, REFACTORY_WORKDIR: activePassForRunner.passDir } }
-        : runner
+      // The person's "pause now" (`pause-now`) stops the commands of this boundary at
+      // once: it is watched for while they run, and their outcomes say they were stopped.
+      const pauseNow = new AbortController()
+      const watchingPause = workdir === undefined ? undefined
+        : setInterval(() => { if (pauseNowQueued(workdir)) pauseNow.abort() }, PAUSE_POLL_MS)
+      const effectiveRunner = {
+        ...(activePassForRunner?.passDir
+          ? { ...runner, workdir: activePassForRunner.passDir, env: { ...runner.env, REFACTORY_WORKDIR: activePassForRunner.passDir } }
+          : runner),
+        signal: pauseNow.signal,
+      }
 
       const outcomes = await Promise.all(automatic.map(async node => {
         // A finishing command hands its slot straight to the first waiter rather
@@ -2179,11 +2187,17 @@ export function apply(ctx: Context, config: Config): void {
           if (next === undefined) inFlight -= 1
           else next()
         }
-      }))
+      })).finally(() => { if (watchingPause !== undefined) clearInterval(watchingPause) })
       let failure: CommandFailure | undefined
       for (let index = 0; index < automatic.length; index += 1) {
         const node = automatic[index]!
         const outcome = outcomes[index]!
+        if (!outcome.ok && outcome.interrupted === true) {
+          // Stopped by the pause: neither completed nor failed. It stays due, and is told
+          // it was interrupted when it runs again (`refactory_dsh.interruption`).
+          if (workdir !== undefined && node._type === 'AgentNode') markInterrupted(workdir, node.id)
+          continue
+        }
         if (!outcome.ok) {
           if (failure === undefined) failure = outcome
           continue
@@ -2462,6 +2476,35 @@ export function apply(ctx: Context, config: Config): void {
     const said = newMessages(spine, workdir)
     const view = { ...(item === undefined ? current : { ...current, item }), ...(said.length === 0 ? {} : { messages: said }) }
     return json(ran === undefined ? { ...view, ...unreported } : { ...view, ran })
+  }
+
+  /** How often a running boundary looks for the person's "pause now". */
+  const PAUSE_POLL_MS = 300
+
+  /** Whether a `pause-now` control is queued for this run (`graph_control.request`). */
+  function pauseNowQueued(workdir: string): boolean {
+    const directory = join(workdir, '.refactory', 'graph-controls')
+    if (!existsSync(directory)) return false
+    try {
+      return readdirSync(directory).filter(name => name.endsWith('.json')).some(name => {
+        try {
+          return (JSON.parse(readFileSync(join(directory, name), 'utf8')) as { action?: unknown }).action === 'pause-now'
+        } catch { return false }
+      })
+    } catch { return false }
+  }
+
+  /**
+   * Record that the person's pause stopped `node` mid-work, as `interruption.mark` does:
+   * its worker is told so when it runs again, and its delivery record does not hold a
+   * resume back.
+   */
+  function markInterrupted(workdir: string, node: string): void {
+    const slug = /^[A-Za-z0-9_.-]{1,64}$/.test(node) && node !== '.' && node !== '..'
+      ? node : createHash('sha256').update(node).digest('hex').slice(0, 16)
+    const directory = join(workdir, '.refactory', 'interrupted')
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, `${slug}.json`), JSON.stringify({ node, by: 'pause', at: new Date().toISOString() }))
   }
 
   /** How many lines of each run's reply log its driver has been shown (`newMessages`). */

@@ -90,8 +90,8 @@ from then on works with it; once the design is approved it is written into the d
 before the builder's next round, and the run does not finish until it is built (past the
 final review it is too late, and it says so). An approval with nothing waiting is noted. A
 question is answered by whoever drives the run (the CEO sees it in `wf_next`'s
-`messages`); headless, the line says where the run is. A pause holds the run at its next
-step (a walked run is stopped) and keeps everything; "carry on" continues it.
+`messages`); headless, the line says where the run is. A pause stops the run now, keeping
+everything (see [Pause now](#pause-now)); "carry on" continues it.
 
 At the approval question: an approval with corrections goes ahead and the corrections are built
 into the design (as `--verdict gate_strategy=proceed --note ...`); a send-back redoes it with
@@ -101,6 +101,27 @@ pause is never a halt: nothing is deleted. `steer` continues a spine run it answ
 `--resume` does), and prints the main that continues a walked run. Every reply and what became
 of it is in `.refactory/replies.jsonl`; a live terminal prints each one's line, whichever way
 it was said. A reply that cannot be read changes nothing and says so; the flags always work.
+
+### Pause now
+
+"Pause" (in words, or `refactory graph-control pause-now --run <dir>`) stops the steps that are
+running at once, and keeps everything. On the spine, the owner watches for the request while
+steps run and aborts their commands; on the walker, `steer` interrupts the walking process, and
+the walker takes that interrupt as the pause because `steer` left `.refactory/pause-requested.json`
+first (any other interrupt is still a crash). Either way:
+
+- each stopped step is recorded in `.refactory/interrupted/<step>.json` and is neither failed
+  nor completed: it is still due, and runs again when the run carries on, with no retry spent
+  and no `--acknowledge-failure` needed (its delivery record does not hold the resume back);
+- its work is kept: a step that works in a workspace keeps the clone it was editing (the
+  run-end sweep leaves it), and a step's files in the run stay where it wrote them;
+- when it runs again, it is told it was interrupted and what it had already changed (the
+  workspace's changed and new files with their line counts, or the files it had written),
+  and to carry on from there rather than redo or undo that work. It is told once.
+
+"Carry on" (or `--resume`) unpauses a live spine run, starts a new owner for a stopped one,
+and names the main's `--resume` for a walked run. The older `graph-control pause` is
+unchanged: it holds the run at its next boundary and lets running steps finish.
 
 ### Steering note kinds
 

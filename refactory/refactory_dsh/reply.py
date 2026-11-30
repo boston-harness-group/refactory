@@ -500,15 +500,34 @@ def _status_words(place: dict[str, Any]) -> str:
 
 
 def _pause(root: Path, place: dict[str, Any]) -> dict[str, Any]:
-    """Pause the run, keeping everything: the spine holds at its graph boundary; a walked
-    run is stopped and continued with its own resume command."""
+    """Pause the run now, keeping everything: the steps running are stopped, not failed,
+    and run again, told what they had done, when it carries on (`interruption`). The
+    spine aborts them at once (its ``pause-now`` control); a walked run is stopped, with
+    the marker that tells its walker the stop was this pause."""
     if place.get("walked"):
-        from refactory_dsh.console import stop
+        import os
+        import signal
+        import time
 
-        return {"stopped": stop(root)}
+        from refactory_dsh import interruption
+        from refactory_dsh.run_state import is_alive, owner_pid
+
+        pid = owner_pid(root)
+        if pid is None or not is_alive(pid):
+            raise ReplyError("the run is not running, so there is nothing to pause")
+        marker = root / interruption.PAUSE_REQUESTED
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({"by": "person"}))
+        # The walker takes the interrupt as this pause (the marker says so) and stops the
+        # step it is in; it is given a moment to record that before this returns.
+        os.kill(pid, signal.SIGINT)
+        deadline = time.monotonic() + 30
+        while is_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        return {"stopped": {"pid": pid, "stopped": not is_alive(pid)}}
     from refactory_dsh import graph_control
 
-    return {"control": graph_control.request(root, "pause")}
+    return {"control": graph_control.request(root, "pause-now")}
 
 
 def _resume(root: Path, place: dict[str, Any]) -> tuple[str, dict[str, Any]]:
