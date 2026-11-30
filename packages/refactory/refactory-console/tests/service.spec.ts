@@ -671,6 +671,32 @@ describe('refactoryConsole — steering a run', () => {
     ])
   })
 
+  it('says the person\'s words to the run, and takes how the run read them', async () => {
+    const { service, subprocess } = await setup()
+    subprocess.answer({ ...STEERING, reply: { id: 'r1', status: 'pending', echo: 'Understood: pause the run. Do that? (yes/no)', action: 'stop', text: '-x' } })
+    const steering = await service.steer({ run: '/runs/live', text: ' -- stop for now ' }, signal())
+    // After `--`, so words that start with a dash stay words.
+    expect(subprocess.lastArgv).toEqual([
+      '/repo/.venv/bin/python', '-m', 'refactory_dsh.console', 'steer', '--run', '/runs/live', '--gates',
+      '--', '-- stop for now',
+    ])
+    expect(steering.reply).toEqual({ id: 'r1', status: 'pending', echo: 'Understood: pause the run. Do that? (yes/no)', action: 'stop' })
+  })
+
+  it('confirms or drops a waiting reply by its id', async () => {
+    const { service, subprocess } = await setup()
+    subprocess.answer(STEERING)
+    const steering = await service.steer({ run: '/runs/live', confirm: 'r1' }, signal())
+    expect(subprocess.lastArgv).toEqual([
+      '/repo/.venv/bin/python', '-m', 'refactory_dsh.console', 'steer', '--run', '/runs/live', '--confirm', 'r1', '--gates',
+    ])
+    // A call that carried no words reports no reading.
+    expect(steering.reply).toBeUndefined()
+    subprocess.answer(STEERING)
+    await service.steer({ run: '/runs/live', decline: 'r1' }, signal())
+    expect(subprocess.lastArgv).toContain('--decline')
+  })
+
   it('records a gate verdict as the console\'s own `GATE=VALUE`', async () => {
     const { service, subprocess } = await setup()
     subprocess.answer(STEERING)

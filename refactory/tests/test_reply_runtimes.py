@@ -110,3 +110,68 @@ def test_on_the_walker_steer_in_words_answers_and_the_main_resumes(tmp_path):
     resumed = world.call([PYTHON, "-m", "refactory_dsh.create", "--resume", str(world.run)])
     assert resumed.returncode == 0, resumed.stderr[-5000:]
     _built_with_the_correction(world)
+
+
+MID_RUN = "PROBE keep it in one file"
+MID_RUN_JUDGE = json.dumps({"action": "correct", "corrections": [MID_RUN], "question": "",
+                            "confidence": "high", "mixed": False, "understood": "a correction"})
+
+
+def _mid_run_world(base: Path) -> World:
+    """A run whose research takes a while, so the person speaks while it works; with the
+    steering in the agents' prompts (no --omit-steering), so a later step shows it."""
+    world = World(base)
+    # A walked run approved up front takes the correction as one to that approval too, so
+    # it is written into the design before the build (`apply_corrections`).
+    script = {**SCRIPT, "read_reply": [MID_RUN_JUDGE], "overwatch": [{"judge": "corrections_met"}],
+              "apply_corrections": [f"{DESIGN_ANSWER}\n\nAlso: {MID_RUN}.\n"]}
+    script["research_director"] = [{"text": SCRIPT["research_director"][0], "hold_s": 6}]
+    (world.dsh / "scenario.json").write_text(json.dumps(script))
+    (world.dsh / "owner-script.json").write_text(json.dumps({"answers": ["proceed"]}))
+    return world
+
+
+def _speak_while_researching(world: World, started) -> dict:
+    deadline = time.monotonic() + 300
+    status = world.run / ".refactory/spine-status.json"
+    while True:
+        assert started.poll() is None, "the run ended before the person spoke"
+        assert time.monotonic() < deadline, "research never started"
+        try:
+            record = json.loads(status.read_text())
+        except (OSError, ValueError):
+            record = {}
+        running = [str(node.get("id") if isinstance(node, dict) else node)
+                   for node in (record.get("running_nodes") or []) + (record.get("nodes") or [])]
+        if "research_director" in running:
+            break
+        time.sleep(0.3)
+    done = world.call([REFACTORY, "steer", "--run", str(world.run), f"oh, and {MID_RUN}", "--json"])
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-3000:]
+    return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize("runtime", ("walker", "spine"))
+def test_words_while_the_run_works_reach_every_later_step(tmp_path, runtime):
+    import subprocess
+
+    world = _mid_run_world(tmp_path / runtime)
+    flags = ["--name", NAME, "--single", "--workdir", str(world.run)]
+    argv = ([PYTHON, "-m", "refactory_dsh.create", "--brief", BRIEF, *flags, "--verdict", "gate_strategy=proceed"]
+            if runtime == "walker" else [REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *flags])
+    started = subprocess.Popen(argv, env=world.env, cwd=world.project, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True)
+    try:
+        said = _speak_while_researching(world, started)
+        out, err = started.communicate(timeout=900)
+    finally:
+        if started.poll() is None:
+            started.kill()
+    assert started.returncode == 0, err[-5000:]
+    assert said["reply"]["status"] == "applied"
+    assert said["text"] == (f'Understood: 1 correction ("{MID_RUN}"). Every step from here works with it.')
+    calls = world.calls()
+    later = [call for call in calls if call["node"] in ("strategy_director", "synthesize_strategy", "design")]
+    assert later and all(MID_RUN in call["prompt"] for call in later), [c["node"] for c in later]
+    research = next(call for call in calls if call["node"] == "research_director")
+    assert MID_RUN not in research["prompt"]

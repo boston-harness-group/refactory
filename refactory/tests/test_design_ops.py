@@ -37,6 +37,16 @@ class _Ctx:
         self.facts[name] = value
 
 
+def _written_later(path: Path, seconds: int = 5) -> None:
+    """The file was written after what came before: its time moved ahead, as a design
+    written after a note is (the ledger's times are whole seconds)."""
+    import os
+    import time
+
+    later = time.time() + seconds
+    os.utime(path, (later, later))
+
+
 def _setup_run(tmp_path: Path) -> Path:
     """Create a minimal run directory with seeded ledger and gate visit."""
     run = tmp_path / "run"
@@ -158,6 +168,7 @@ def test_non_gate_corrections_not_collected(tmp_path):
     (run_d / "delivery.md").write_text("delivery\n")
     ledger_d = Ledger.seed(run_d, "Build a tool.")
     ledger_d.note("correction", "stale correction")
+    _written_later(run_d / "design.md")
     ledger_d.visit("gate_strategy", ["design.md", "delivery.md"])
     ledger_d.verdict("gate_strategy", "proceed", approval=True)
     ctx_d = _Ctx(run_d)
@@ -1038,6 +1049,7 @@ def test_a_correction_given_before_the_gate_asked_is_not_collected(tmp_path):
     (run / "delivery.md").write_text("delivery\n")
     ledger = Ledger.seed(run, "Build a tool.")
     ledger.note("correction", "said while the design was drafted")
+    _written_later(run / "design.md")
     review = ledger.visit("gate_strategy", ["design.md", "delivery.md"])
     ledger.note("correction", "use Decimal")
     ledger.verdict("gate_strategy", "proceed", review=review, answered=True)

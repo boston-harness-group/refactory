@@ -9,7 +9,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { Readable } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CONFIGURED_RUN_SERVICE } from '@deepseek-ai/dsh-workflow-spine'
@@ -85,6 +85,8 @@ async function bench(options: {
   statuses?: TurnStatus[]
   stdin?: NodeJS.ReadableStream
   automatic?: { status: TurnStatus; result: Record<string, string> }
+  /** The run's steer command (`refactory steer`), as the startup publishes it. */
+  steer?: { command: string; args: string[] }
 } = {}): Promise<Harness> {
   let out = ''
   let err = ''
@@ -166,6 +168,7 @@ async function bench(options: {
       workdir: runDir, graph: {}, commandEnv: {},
       task: 'drive it', provider: options.provider ?? 'test-provider', model: options.model ?? 'test-model', pythonBin: '/venv/bin',
       chat: options.chat ?? false,
+      ...(options.steer === undefined ? {} : { steerCommand: options.steer.command, steerArgs: options.steer.args }),
     } as GraphStartupValues)
   }
   if (options.automatic !== undefined) {
@@ -277,6 +280,59 @@ describe('graph runner', () => {
       'make it count from two and redo that step',
     ])
     expect(harness.exits).toEqual([0])
+  })
+
+  /**
+   * A stand-in `refactory steer`: logs its arguments, and answers words with `first` (a
+   * reading) and `--confirm`/`--decline` with the reading applied or declined.
+   */
+  function fakeSteer(first: { status: string; echo: string }): { command: string; args: string[]; calls: () => string[] } {
+    const dir = workdir()
+    const log = join(dir, 'calls.log')
+    const script = join(dir, 'steer.mjs')
+    writeFileSync(script, `import { appendFileSync } from 'node:fs'
+const argv = process.argv.slice(2)
+appendFileSync(${JSON.stringify(log)}, JSON.stringify(argv) + '\\n')
+const reply = argv.includes('--confirm') ? { id: 'r1', status: 'applied', echo: 'Understood: pause the run. Paused.' }
+  : argv.includes('--decline') ? { id: 'r1', status: 'declined', echo: 'Okay, not doing that.' }
+  : { id: 'r1', ...${JSON.stringify(first)} }
+process.stdout.write(JSON.stringify({ run: 'x', reply }))
+`)
+    return { command: process.execPath, args: [script, 'steer', '--run'],
+      calls: () => { try { return readFileSync(log, 'utf8').trim().split('\n') } catch { return [] } } }
+  }
+
+  it('reads a typed line as the person\'s words to the run, and tells the CEO how it was read', async () => {
+    const steer = fakeSteer({ status: 'applied', echo: 'Understood: 1 correction ("count from two"). Every step from here works with it.' })
+    const harness = await bench({
+      chat: true, chatTurns: ['working', 'noted'], steer,
+      statuses: [{ status: 'ready', nodes: ['publish'] }, { status: 'done' }],
+      stdin: Readable.from(['count from two\n/quit\n']),
+    })
+    const [call] = steer.calls().map(line => JSON.parse(line) as string[])
+    expect(call?.slice(-3)).toEqual(['--source=user-relayed', '--', 'count from two'])
+    expect(harness.err()).toContain('⟩ Understood: 1 correction ("count from two"). Every step from here works with it.')
+    expect(harness.followups[1]).toBe('count from two\n\n[The run read this as: Understood: 1 correction ("count from two"). Every step from here works with it.]')
+  })
+
+  it('asks for a yes before a reading the run holds, and confirms it', async () => {
+    const steer = fakeSteer({ status: 'pending', echo: 'Understood: pause the run. Do that? (yes/no)' })
+    // Typed a line at a time, as a person does: the yes comes after the question.
+    const stdin = new PassThrough()
+    const harness = await bench({
+      chat: true, chatTurns: ['working', 'paused'], steer,
+      statuses: [{ status: 'ready', nodes: ['publish'] }, { status: 'done' }],
+      stdin,
+    })
+    stdin.write('stop for now\n')
+    await vi.waitFor(() => { expect(harness.err()).toContain('Do that? (yes/no)') })
+    stdin.write('yes\n')
+    await vi.waitFor(() => { expect(harness.followups).toHaveLength(2) })
+    const calls = steer.calls().map(line => JSON.parse(line) as string[])
+    expect(calls.at(-1)?.slice(-2)).toEqual(['--confirm', 'r1'])
+    expect(harness.err()).toContain('⟩ Understood: pause the run. Do that? (yes/no)')
+    expect(harness.followups[1]).toBe('stop for now\n\n[The run read this as: Understood: pause the run. Paused.]')
+    stdin.end()
   })
 
   it('shows tokens on the step-done line from worker receipts', async () => {

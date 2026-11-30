@@ -6,6 +6,7 @@
  * @module @deepseek-ai/dsh-graph
  */
 
+import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -147,6 +148,52 @@ export function flushReplies(
  * run does not say again what it said before.
  */
 let printedReplies: Set<string> | undefined
+
+/** One `steer` call on the run (the startup's steer command), and its reply reading. */
+function steerCall(startup: GraphStartupValues, extra: string[]): { echo: string; status: string; id: string } | { error: string } {
+  const ran = spawnSync(startup.steerCommand ?? '', [...(startup.steerArgs ?? []), startup.workdir, ...extra], {
+    encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+  })
+  let payload: Record<string, unknown> = {}
+  try { payload = JSON.parse(ran.stdout) as Record<string, unknown> } catch { /* not JSON */ }
+  const reading = payload.reply as Record<string, unknown> | undefined
+  if (ran.status === 0 && reading !== undefined) {
+    return { echo: String(reading.echo ?? ''), status: String(reading.status ?? ''), id: String(reading.id ?? '') }
+  }
+  const error = typeof payload.error === 'string' ? payload.error
+    : (ran.stderr ?? '').trim().split('\n').pop() || 'the run could not read it'
+  return { error }
+}
+
+/**
+ * Read what the person typed between turns as their words to the run: say back the one
+ * line, and when the run holds it for a yes, ask here and answer `--confirm` or
+ * `--decline`. Returns what the run made of it, for the CEO; undefined when this run has
+ * no steer command, so the line reaches the CEO as it was typed.
+ */
+async function readInWords(startup: GraphStartupValues, typed: string, io: Io): Promise<string | undefined> {
+  if ((startup.steerCommand ?? '') === '') return undefined
+  let read = steerCall(startup, ['--source=user-relayed', '--', typed])
+  if ('error' in read) {
+    io.stderr.write(`⟩ ${read.error}\n`)
+    return `not acted on: ${read.error}`
+  }
+  printedReplies = new Set([...(printedReplies ?? []), `${read.id}:${read.status}`])
+  io.stderr.write(`⟩ ${read.echo}\n`)
+  if (read.status === 'pending') {
+    const answer = ((await readLine(io.stdin, io.stdout)) ?? '').trim().toLowerCase()
+    const yes = answer === 'y' || answer === 'yes'
+    const confirmed = steerCall(startup, [yes ? '--confirm' : '--decline', read.id])
+    if ('error' in confirmed) {
+      io.stderr.write(`⟩ ${confirmed.error}\n`)
+      return `${read.echo} -- not done: ${confirmed.error}`
+    }
+    printedReplies.add(`${confirmed.id}:${confirmed.status}`)
+    io.stderr.write(`⟩ ${confirmed.echo}\n`)
+    read = confirmed
+  }
+  return read.echo
+}
 
 /** Flush new assistant messages from the session log and return the new offset. */
 function flushMessages(
@@ -319,9 +366,13 @@ async function chat(agent: Agent, startup: GraphStartupValues, io: Io, firstSeq:
     if (line === undefined) return
     const typed = line.trim()
     if (typed === '' || typed === '/quit') return
+    // The person's words reach the run first, through the one path every entry point
+    // takes (`refactory steer "<text>"`, `refactory_dsh.reply`); the CEO then gets them
+    // with how the run read them, to tell them and to answer any question.
+    const read = await readInWords(startup, typed, io)
     seqBefore = agent.session.seq
     agent.followup(createUserMessage({
-      content: [{ type: 'text', text: typed }],
+      content: [{ type: 'text', text: read === undefined ? typed : `${typed}\n\n[The run read this as: ${read}]` }],
       source: { kind: 'user' },
     }))
     await whenIdleWithProgress(agent, startup, io, seqBefore)

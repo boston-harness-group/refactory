@@ -40,7 +40,7 @@ refactory: <gate> is waiting for a person.
   Accepted verdicts: <verdicts>; give another in place of proceed to answer differently.
 ```
 
-One `steer` call writes the verdict first, then the note (recorded as a correction when the verdict is proceed or reloop and no `--kind` is given), then resumes the run, so the run reads both. A note given on its own while the gate is asking, before the verdict, counts too: an approval's corrections, and a reloop's feedback, are what the person said from the gate's question to the verdict, and after it. A note given before the gate asked belongs to an earlier step. A steered verdict that expires (the gate's review inputs changed before the run used it) takes the notes typed before it along: the gate asks again, and only what is said from then on counts, so give the correction again with the new answer. Running the same `steer` command twice (for example after a refused `--resume`) records it twice; the correction is applied once. `refactory status` on a run waiting at a gate suggests the same single command.
+One `steer` call writes the verdict first, then the note (recorded as a correction when the verdict is proceed or reloop and no `--kind` is given), then resumes the run, so the run reads both. A note given on its own while the gate is asking, before the verdict, counts too: an approval's corrections, and a reloop's feedback, are what the person said from the gate's question to the verdict, and after it. A note given after what the gate shows (design.md) was last written, and after the last answer, counts for its question too, though the question was not yet put (a gate's visit records that time as `written`). A note given before that, or while another question was asking, belongs to an earlier step. A steered verdict that expires (the gate's review inputs changed before the run used it) takes the notes typed before it along: the gate asks again, and only what is said from then on counts, so give the correction again with the new answer. Running the same `steer` command twice (for example after a refused `--resume`) records it twice; the correction is applied once. `refactory status` on a run waiting at a gate suggests the same single command.
 
 **Walker runs need the resume step.** A walker run (`refactory design`, `refactory create`, `python -m refactory_dsh.design` etc.) stops with `GateStop`. `steer --resume` cannot continue it: graph-control has no controls for a walked run, so `--resume` records the verdict and the note and then refuses. Such a run, and `refactory status` on it, prints the steer command without `--resume` and then its own main to continue:
 
@@ -84,6 +84,14 @@ asks first (`Do that? (yes/no)`) when it is not sure, when your reply points two
 good but redo the design"), or when the step costs work: a send-back, a pause or a draft. At
 the terminal that is a second question; with `steer`, nothing is done until you reply `yes`
 (or say it again), or run `refactory steer --confirm <id>` (`--decline <id>` drops it).
+
+Between questions, while the run works: a correction is recorded as yours and every step
+from then on works with it; once the design is approved it is written into the design
+before the builder's next round, and the run does not finish until it is built (past the
+final review it is too late, and it says so). An approval with nothing waiting is noted. A
+question is answered by whoever drives the run (the CEO sees it in `wf_next`'s
+`messages`); headless, the line says where the run is. A pause holds the run at its next
+step (a walked run is stopped) and keeps everything; "carry on" continues it.
 
 At the approval question: an approval with corrections goes ahead and the corrections are built
 into the design (as `--verdict gate_strategy=proceed --note ...`); a send-back redoes it with
@@ -562,6 +570,11 @@ refuse faithful reviewers. Only top-level CEO calls are recorded; a
 reviewer subagent's own `send_message` is not recorded as a CEO prompt.
 
 ### CEO prompt corrections
+
+A person's own correction does not go through here: the CEO passes their words to
+the run with `wf_steer` `text` ([answering in your own words](#answering-in-your-own-words)),
+and the run builds it in. `wf_edit` is the CEO's own tool for retrying a node with
+better instructions.
 
 A CEO corrects a node with `wf_edit` and then reruns it with `wf_redo`.
 Corrections stay with the node for every later visit, so the spine keeps them

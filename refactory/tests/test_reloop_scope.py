@@ -238,8 +238,13 @@ def _asked_run(tmp_path: Path):
 def test_feedback_said_before_the_reloop_verdict_reaches_the_reloop(tmp_path):
     """The person types what is wrong while the gate asks, then answers reloop: the
     words reach design_doc's feedback, beside what they said after the verdict."""
+    import os
+    import time
+
     ledger, reads = _asked_run(tmp_path)
     ledger.note("correction", "said while the design was drafted")
+    later = time.time() + 5  # the design is written after the note
+    os.utime(tmp_path / "design.md", (later, later))
     review = ledger.visit("gate_strategy", reads)
     ledger.note("correction", "split the module")
     ledger.verdict("gate_strategy", "reloop", review=review, answered=True)

@@ -122,8 +122,10 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
     approves means it for this design. The window opens at the first visit after the
     last verdict -- a gate asked again with no answer between (a walked run resumed with
     no verdict, a spine gate re-asked after the person's text was a reply) is the same
-    question -- and any verdict closes it, so a note given before the gate asked belongs
-    to an earlier step and is not collected.
+    question -- and any verdict closes it. It reaches back to when what the gate shows was
+    last written (the visit's ``written``): a correction given after design.md was written,
+    and after the last answer, but before the question was put, is about this design and is
+    collected. A note given before that belongs to an earlier step and is not collected.
 
     Only a verdict the run went on from counts once one has: answered at the gate, given
     up front, or a steered answer the gate used (a ``used`` verdict-use). A steered answer
@@ -154,6 +156,11 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
     # person's word again, and is applied again.
     answers = 0  # gate_strategy verdicts so far
     seen: dict[str, int] = {}  # each text collected in this window: answers before it
+    # The person's corrections since the last answer, before the gate asked: those given
+    # after what the gate shows was last written (its visit's ``written``) are said to
+    # this question too (`_said_since_written`).
+    recent: list[dict[str, Any]] = []
+    elsewhere = False  # another gate has asked since the last answer
 
     def collect(entry: dict[str, Any], before: int) -> None:
         text = entry["text"]
@@ -167,7 +174,9 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
         kind = entry.get("kind", "")
         if kind == "gate-visit":
             if _field(entry, "gate") == "gate_strategy" and not asking:
-                asking, asked, seen = True, [], {}
+                asking, asked, seen = True, _said_since_written(recent, entry), {}
+            elif _field(entry, "gate") != "gate_strategy":
+                recent, elsewhere = [], True  # said while another question asks: that one's
             continue
         # A verdict for gate_strategy=proceed starts collecting; any other verdict stops it.
         if kind == "verdict":
@@ -190,7 +199,8 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
                 if consumed == "expired" and not went_on:
                     # What was said for an answer that expired went with it: the gate
                     # asks again (a new visit), and that opens a new window.
-                    collecting = asking = False
+                    collecting = asking = elsewhere = False
+                    recent = []
                     continue
                 if approved and not went_on:
                     # A pending verdict (consumed: no) after the run already
@@ -201,7 +211,7 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
                     # What the person said while the gate asked is part of this approval.
                     for said_first in asked:
                         collect(said_first, answers - 1)
-                asking, asked = False, []
+                asking, asked, recent, elsewhere = False, [], [], False
                 if gate == "gate_strategy":
                     approval = named or str(entry.get("at"))
                     approved = approved or went_on
@@ -212,7 +222,28 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
                     collect(entry, answers)
                 elif entry["text"] not in {said_first["text"] for said_first in asked}:
                     asked.append(entry)
+        elif kind in ("correction", "constraint") and _persons(entry) and not elsewhere:
+            recent.append(entry)
     return approval, corrections
+
+
+def _persons(entry: dict[str, Any]) -> bool:
+    """A correction or constraint in the person's own words about the product."""
+    return entry.get("scope") == "product" and entry.get("source") == "user-relayed"
+
+
+def _said_since_written(recent: list[dict[str, Any]], visit: dict[str, Any]) -> list[dict[str, Any]]:
+    """Of the person's corrections since the last answer, those given once what the gate
+    shows was last written (the visit's ``written``, `Ledger.visit`): said to this design,
+    though before its question was put. None for a visit that recorded no time."""
+    written = _field(visit, "written")
+    if not written:
+        return []
+    found: list[dict[str, Any]] = []
+    for entry in recent:
+        if str(entry.get("at") or "") >= written and entry["text"] not in {e["text"] for e in found}:
+            found.append(entry)
+    return found
 
 
 def _field(entry: dict[str, Any], name: str) -> str:
@@ -810,11 +841,16 @@ def _gate_reloop_feedback(workdir: Path, gate: str) -> str:
     current: list[str] | None = None  # the reloop being collected after its verdict
     asking = False  # the gate has asked since the last verdict
     asked: list[str] = []  # what the person said while it asked
+    recent: list[dict[str, Any]] = []  # said since the last answer, before the gate asked
+    elsewhere = False  # another gate has asked since the last answer
     for entry in entries:
         kind = entry.get("kind", "")
         if kind == "gate-visit":
             if _field(entry, "gate") == gate and not asking:
-                asking, asked, current = True, [], None
+                asking, current = True, None
+                asked = [said["text"] for said in _said_since_written(recent, entry)]
+            elif _field(entry, "gate") != gate:
+                recent, elsewhere = [], True  # said while another question asks: that one's
             continue
         if kind == "verdict":
             if (_field(entry, "gate") == gate
@@ -822,7 +858,7 @@ def _gate_reloop_feedback(workdir: Path, gate: str) -> str:
                 current = latest = list(asked)
             else:
                 current = None
-            asking, asked = False, []
+            asking, asked, recent, elsewhere = False, [], [], False
             continue
         if kind in ("correction", "constraint"):
             if entry.get("scope") == "product" and entry.get("source") == "user-relayed":
@@ -830,6 +866,8 @@ def _gate_reloop_feedback(workdir: Path, gate: str) -> str:
                     current.append(entry["text"])
                 elif asking:
                     asked.append(entry["text"])
+                elif not elsewhere:
+                    recent.append(entry)
     return "\n".join(latest)
 
 

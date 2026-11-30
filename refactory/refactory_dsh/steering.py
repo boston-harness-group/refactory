@@ -294,9 +294,31 @@ class Ledger:
                     if fields.get("consumed") == "no" and fields.get("scope") == review:
                         return review  # skip the visit — the verdict is still pending
                     break  # latest verdict for this gate is not matching; record normally
-        self._decision_entry({"at": _now(), "kind": "gate-visit", "gate": gate,
-                              "review": review, "reads": json.dumps(sorted(reads))})
+        entry = {"at": _now(), "kind": "gate-visit", "gate": gate,
+                 "review": review, "reads": json.dumps(sorted(reads))}
+        written = self.written(reads)
+        if written:
+            entry["written"] = written
+        self._decision_entry(entry)
         return review
+
+    def written(self, reads: list[str] | tuple[str, ...]) -> str:
+        """When what a gate shows was last written: the newest modification time of its
+        declared review inputs (a directory's files included), in the ledger's own time
+        format, or "" when none exists. A gate's visit records it, so what the person said
+        after the design was written and before the question was put belongs to that
+        question (`design_ops.gate_corrections_due`)."""
+        times: list[float] = []
+        for rel in reads:
+            path = self.root / rel
+            if path.is_dir():
+                times += [child.stat().st_mtime for child in path.rglob("*") if child.is_file()]
+            elif path.is_file():
+                times.append(path.stat().st_mtime)
+        if not times:
+            return ""
+        stamp = datetime.datetime.fromtimestamp(max(times), datetime.timezone.utc)
+        return stamp.isoformat(timespec="seconds")
 
     def review(self, gate: str, reads: list[str] | tuple[str, ...]) -> str:
         """Fingerprint the declared review inputs, including missing files."""

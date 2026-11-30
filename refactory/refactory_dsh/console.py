@@ -1799,7 +1799,7 @@ def _steer_words(args: argparse.Namespace, project: Path) -> dict[str, Any]:
             reading = reply.respond(root, args.words, source=args.source)
     except reply.ReplyError as error:
         raise ConsoleError(str(error)) from error
-    payload = _steer(root)
+    payload = _steer(root, with_gates=args.gates)
     payload["reply"] = reading.to_dict()
     payload["text"] = readable.format_reply(reading, root)
     return payload

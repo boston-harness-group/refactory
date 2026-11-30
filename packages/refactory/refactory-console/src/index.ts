@@ -69,6 +69,7 @@ import type {
   RefactorySingleRunRequest,
   RefactoryStartReceipt,
   RefactoryStartRequest,
+  RefactoryReply,
   RefactorySteering,
   RefactorySteerRequest,
   RefactoryStopReceipt,
@@ -239,6 +240,17 @@ function gateList(value: unknown): readonly RefactoryGate[] {
 function gateVerdicts(value: unknown): Readonly<Record<string, string>> {
   if (!isRecord(value)) return {}
   return Object.fromEntries(Object.entries(value).map(([gate, verdict]) => [gate, scalar(verdict)]))
+}
+
+
+/**
+ * The run's reading of the person's words, when this call carried any.
+ * @param value - the console's `reply` member.
+ * @returns `{ reply }`, or nothing when the call read no words.
+ */
+function replyOf(value: unknown): { reply?: RefactoryReply } {
+  if (!isRecord(value)) return {}
+  return { reply: { id: text(value.id), status: text(value.status), echo: text(value.echo), action: text(value.action) } }
 }
 
 /** A durable control receipt, including refusals and recovered legacy choices. */
@@ -731,10 +743,18 @@ export class RefactoryConsole extends TypertRemoteService {
     const addressed = this.runAddress(request.run)
     const note = (request.note ?? '').trim()
     const verdicts = (request.verdicts ?? []).map(entry => entry.trim()).filter(entry => entry !== '')
+    // The person's own words go as `steer "<text>"` (after `--`, so words that start
+    // with a dash stay words); a waiting reply is confirmed or dropped by its id.
+    const words = (request.text ?? '').trim()
+    const confirm = (request.confirm ?? '').trim()
+    const decline = (request.decline ?? '').trim()
     const invocation: ConsoleInvocation = {
       verb: 'steer',
+      ...words === '' ? {} : { positional: ['--', words] },
       options: {
         run: addressed,
+        ...confirm === '' ? {} : { confirm },
+        ...decline === '' ? {} : { decline },
         // An empty note is not a note: the console refuses one, and a caller that
         // asked to read the ledger must not accidentally try to write to it.
         ...note === '' ? {} : { note },
@@ -763,6 +783,7 @@ export class RefactoryConsole extends TypertRemoteService {
       problems: stringList(answer.problems, 'ledger problems'),
       finished: answer.finished === true,
       control: controlReceipt(answer.control),
+      ...replyOf(answer.reply),
     }
   }
 

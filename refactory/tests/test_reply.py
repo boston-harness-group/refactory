@@ -418,3 +418,165 @@ def test_the_judge_runs_on_the_runs_own_route_with_no_tools(tmp_path, monkeypatc
     assert receipt.is_relative_to(run / reply.JUDGE_DIR)
     record = json.loads(receipt.read_text())
     assert record["node_id"] == reply.JUDGE_NODE and record["requested_tool_policy"] == "none"
+
+
+# ── between questions (mid-run) ─────────────────────────────────────────────
+
+
+def _working_run(tmp_path: Path, *, status: str = "executing", nodes=("emit",), facts=None) -> Path:
+    run = _gate_run(tmp_path)
+    (run / ".refactory").mkdir(exist_ok=True)
+    (run / ".refactory/spine-status.json").write_text(json.dumps(
+        {"status": status, "nodes": list(nodes), "completed": [], "runtime": "spine"}))
+    if facts is not None:
+        (run / "facts.json").write_text(json.dumps(facts))
+    return run
+
+
+def test_a_correction_before_the_approval_is_for_every_step_from_now(tmp_path, judge):
+    from refactory_dsh.steering import Ledger
+
+    run = _working_run(tmp_path, nodes=("research_director",))
+    judge.answers = [said("correct", "keep it in one file")]
+    reading = reply.respond(run, "please keep it in one file")
+    assert reading.status == "applied"
+    assert reading.echo == ('Understood: 1 correction ("keep it in one file"). '
+                            "Every step from here works with it.")
+    entry = Ledger(run).entries()[-1]
+    assert (entry["kind"], entry["text"], entry["source"]) == ("correction", "keep it in one file",
+                                                               "user-relayed")
+
+
+def test_a_correction_after_the_approval_is_built_before_the_next_round(tmp_path, judge):
+    from refactory_dsh.design_ops import CORRECTIONS_PICKED, unapplied_corrections
+    from refactory_dsh.steering import Ledger
+
+    run = _working_run(tmp_path, nodes=("health_checker",))
+    ledger = Ledger(run)
+    review = ledger.visit("gate_strategy", READS)
+    entry = ledger.verdict("gate_strategy", "proceed", review=review, answered=True)
+    facts = {CORRECTIONS_PICKED: json.dumps({"approval": entry["id"], "keys": []})}
+    (run / "facts.json").write_text(json.dumps(facts))
+    judge.answers = [said("correct", "use Decimal")]
+    reading = reply.respond(run, "oh, and use Decimal")
+    assert "goes into the design before the builder's next round" in reading.echo
+    assert unapplied_corrections(run, facts) == ["use Decimal"]
+
+
+def test_an_approval_with_nothing_waiting_is_noted_and_routes_nothing(tmp_path, judge):
+    run = _working_run(tmp_path)
+    judge.answers = [said("approve")]
+    reading = reply.respond(run, "looks great so far")
+    assert reading.echo == "Understood: approve. Nothing is waiting for your approval right now; noted."
+    assert "verdict" not in (run / "intent-ledger.md").read_text()
+
+
+def test_a_question_between_questions_records_nothing(tmp_path, judge):
+    run = _working_run(tmp_path)
+    before = (run / "intent-ledger.md").read_text()
+    judge.answers = [said("question", question="how far along is it?")]
+    reading = reply.respond(run, "how far along is it?")
+    assert reading.echo == 'Understood: a question ("how far along is it?"). The run is working.'
+    assert (run / "intent-ledger.md").read_text() == before
+
+
+def test_a_pause_waits_for_yes_and_then_asks_the_run_to_pause(tmp_path, judge, monkeypatch):
+    from refactory_dsh import graph_control
+
+    asked: list[str] = []
+    monkeypatch.setattr(graph_control, "request", lambda root, action, **_: asked.append(action) or {
+        "action": action, "status": "queued"})
+    run = _working_run(tmp_path)
+    judge.answers = [said("stop")]
+    held = reply.respond(run, "stop for now")
+    assert held.status == "pending" and asked == []
+    done = reply.respond(run, "yes")
+    assert done.status == "applied" and asked == ["pause"]
+    assert done.echo == 'Understood: pause the run. Paused; nothing is lost. Say "go on" to carry on.'
+
+
+def test_a_send_back_while_the_run_works_is_refused_for_now(tmp_path, judge):
+    run = _working_run(tmp_path)
+    judge.answers = [said("send_back", "use a queue")]
+    held = reply.respond(run, "use a queue instead, redo the design")
+    with pytest.raises(ReplyError, match="not supported yet"):
+        reply.confirm(run, held.id)
+
+
+# ── the window: said after the design was written, before the question ───────
+
+
+def test_a_correction_said_after_the_design_was_written_belongs_to_its_question(tmp_path, monkeypatch):
+    import os
+    from datetime import datetime, timezone
+
+    from refactory_dsh import steering
+    from refactory_dsh.design_ops import _gate_reloop_feedback, gate_corrections_due
+
+    run = _gate_run(tmp_path)
+    ledger = steering.Ledger(run)
+    clock = iter(["2026-11-30T10:00:00+00:00", "2026-11-30T10:00:20+00:00",
+                  "2026-11-30T10:00:30+00:00", "2026-11-30T10:00:40+00:00"])
+    monkeypatch.setattr(steering, "_now", lambda: next(clock))
+    ledger.note("correction", "said while it was drafted")  # 10:00:00
+    written = datetime(2026, 11, 30, 10, 0, 10, tzinfo=timezone.utc).timestamp()
+    for name in READS:  # the design (and its delivery plan) is written at 10:00:10
+        os.utime(run / name, (written, written))
+    ledger.note("correction", "use Decimal")  # 10:00:20, before the question is put
+    review = ledger.visit("gate_strategy", READS)  # 10:00:30
+    assert "written: 2026-11-30T10:00:10+00:00" in (run / "intent-ledger.md").read_text()
+    assert reply.noted_at_gate(run, "gate_strategy") == ["use Decimal"]
+    ledger.verdict("gate_strategy", "proceed", review=review, answered=True)  # 10:00:40
+    assert [text for _, text in gate_corrections_due(run)[1]] == ["use Decimal"]
+    assert _gate_reloop_feedback(run, "gate_strategy") == ""
+
+
+def test_a_send_back_takes_what_was_said_after_the_design_was_written(tmp_path, monkeypatch):
+    import os
+    from datetime import datetime, timezone
+
+    from refactory_dsh import steering
+    from refactory_dsh.design_ops import _gate_reloop_feedback
+
+    run = _gate_run(tmp_path)
+    ledger = steering.Ledger(run)
+    clock = iter(["2026-11-30T10:00:20+00:00", "2026-11-30T10:00:30+00:00",
+                  "2026-11-30T10:00:40+00:00"])
+    monkeypatch.setattr(steering, "_now", lambda: next(clock))
+    written = datetime(2026, 11, 30, 10, 0, 10, tzinfo=timezone.utc).timestamp()
+    for name in READS:
+        os.utime(run / name, (written, written))
+    ledger.note("correction", "the storage is wrong")
+    review = ledger.visit("gate_strategy", READS)
+    ledger.verdict("gate_strategy", "reloop", review=review, answered=True)
+    assert _gate_reloop_feedback(run, "gate_strategy") == "the storage is wrong"
+
+
+def test_a_note_said_while_another_question_asked_is_that_questions(tmp_path):
+    from refactory_dsh.design_ops import gate_corrections_due
+    from refactory_dsh.steering import Ledger
+
+    run = _gate_run(tmp_path)
+    ledger = Ledger(run)
+    ledger.visit("delivery_gate", ["delivery.md"])
+    ledger.note("correction", "for the delivery")
+    review = ledger.visit("gate_strategy", READS)
+    ledger.verdict("gate_strategy", "proceed", review=review, answered=True)
+    assert gate_corrections_due(run)[1] == []
+
+
+def test_steer_takes_words_after_double_dash_as_the_ceo_relays_them(tmp_path, capsys, judge):
+    """`wf_steer text` runs `steer --run <run> --source=... -- <words>`: words that start
+    with a dash stay words, and the CEO's own words are only its note."""
+    from refactory_dsh import console
+    from refactory_dsh.steering import Ledger
+
+    run = _working_run(tmp_path)
+    judge.answers = [said("correct", "-v output too")]
+    capsys.readouterr()
+    assert console.main(["steer", "--run", str(run), "--source=user-relayed", "--", "-v output too"]) == 0
+    assert json.loads(capsys.readouterr().out)["reply"]["corrections"] == ["-v output too"]
+    assert console.main(["steer", "--run", str(run), "--source=ceo", "--", "approve it"]) == 0
+    assert json.loads(capsys.readouterr().out)["reply"]["echo"] == "Noted as the CEO's observation."
+    assert Ledger(run).entries()[-1]["source"] == "ceo"
+    assert len(judge.prompts) == 1

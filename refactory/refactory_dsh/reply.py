@@ -362,6 +362,9 @@ def _note_corrections(root: Path, reading: Reading, *, source: str) -> list[str]
     from refactory_dsh.steering import Ledger
 
     ledger = Ledger(root)
+    if reading.action == "correct" and not reading.corrections:
+        # A correction the judge could not cut out of the reply is the reply itself.
+        reading.corrections = [" ".join(reading.text.split())]
     texts = reading.corrections
     for text in texts:
         ledger.note("correction", text, scope="product", source=source)
@@ -471,9 +474,74 @@ def apply(run_root: Path, reading: Reading, *, live: dict[str, Any] | None = Non
     return reading
 
 
+def _where_a_correction_goes(root: Path) -> str:
+    """What becomes of a correction given while no question waits, in plain words: built
+    into the design before the builder's next round once the design is approved
+    (`design_ops.late_correction_notice`), too late once the run is past its final review,
+    and otherwise part of what every step from here works from."""
+    from refactory_dsh.design_ops import late_correction_notice
+
+    notice = late_correction_notice(root)
+    if notice is None:
+        return "Every step from here works with it."
+    if notice.get("applied"):
+        return ("The design is already approved, so it goes into the design before the builder's "
+                "next round, and the run does not finish until it is built.")
+    return ("This run is past its final review, so it will not build it; follow its pull request "
+            "up with a refine run that says it.")
+
+
+def _status_words(place: dict[str, Any]) -> str:
+    status = str(place.get("status") or "")
+    words = {"executing": "working", "ready": "working", "waiting_user": "waiting for you",
+             "paused": "paused", "refused": "stopped, waiting for you", "done": "finished",
+             "halted": "stopped", "failed": "stopped on a failure"}
+    return f"The run is {words.get(status, status or 'not started')}."
+
+
+def _pause(root: Path, place: dict[str, Any]) -> dict[str, Any]:
+    """Pause the run, keeping everything: the spine holds at its graph boundary; a walked
+    run is stopped and continued with its own resume command."""
+    if place.get("walked"):
+        from refactory_dsh.console import stop
+
+        return {"stopped": stop(root)}
+    from refactory_dsh import graph_control
+
+    return {"control": graph_control.request(root, "pause")}
+
+
+def _resume(root: Path, place: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    status = str(place.get("status") or "")
+    if status in ("done", "halted"):
+        raise ReplyError("the run has finished; there is nothing to carry on")
+    if _owner_alive(root) and status != "paused":
+        return "It is not paused; it carries on.", {}
+    return "Carrying on.", _continue(root, {**place, "status": status}, live=False)
+
+
 def _mid_run(root: Path, reading: Reading, place: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """Apply a reading while no question is waiting."""
-    raise ReplyError("no question is waiting, and replies between questions are not read yet")
+    """Apply a reading while no question is waiting: a correction is the person's word for
+    every step from now on (and for the design, once it is approved); a pause and a
+    resume are the run's controls; a question is for whoever drives the run."""
+    from refactory_dsh.steering import Ledger
+
+    if reading.action == "correct" or (reading.action == "approve" and reading.corrections):
+        notes = _note_corrections(root, reading, source=reading.source)
+        return _where_a_correction_goes(root), {"notes": notes}
+    if reading.action == "approve":
+        Ledger(root).note("info", " ".join(reading.text.split()), source=reading.source)
+        return "Nothing is waiting for your approval right now; noted.", {"note": "info"}
+    if reading.action == "question":
+        return _status_words(place), {}
+    if reading.action == "stop":
+        if str(place.get("status") or "") in ("done", "halted"):
+            raise ReplyError("the run has finished; there is nothing to pause")
+        return 'Paused; nothing is lost. Say "go on" to carry on.', _pause(root, place)
+    if reading.action == "resume":
+        return _resume(root, place)
+    raise ReplyError("sending the design back or taking a draft while the run works is not "
+                     "supported yet; pause it, or say it at the next question")
 
 
 # ── the one entry ──────────────────────────────────────────────────────────
@@ -546,22 +614,29 @@ def decline(run_root: Path, identifier: str) -> Reading:
 
 def noted_at_gate(run_root: Path, gate: str) -> list[str]:
     """The person's corrections given while ``gate`` has been asking (since its first ask
-    after the last answer): applied when they approve, so the question shows them."""
-    from refactory_dsh.design_ops import _field
+    after the last answer), and those given after what it shows was last written:
+    applied when they approve, so the question shows them."""
+    from refactory_dsh.design_ops import _field, _persons, _said_since_written
     from refactory_dsh.steering import Ledger
 
     asking = False
     noted: list[str] = []
+    recent: list[dict[str, Any]] = []
+    elsewhere = False
     for entry in Ledger(run_root).entries():
         kind = entry.get("kind", "")
         if kind == "verdict":
-            asking, noted = False, []
+            asking, noted, recent, elsewhere = False, [], [], False
         elif kind == "gate-visit":
             if _field(entry, "gate") == gate and not asking:
-                asking, noted = True, []
-        elif (asking and kind in ("correction", "constraint") and entry.get("scope") == "product"
-              and entry.get("source") == "user-relayed" and entry["text"] not in noted):
-            noted.append(entry["text"])
+                asking, noted = True, [said["text"] for said in _said_since_written(recent, entry)]
+            elif _field(entry, "gate") != gate:
+                recent, elsewhere = [], True
+        elif kind in ("correction", "constraint") and _persons(entry):
+            if not asking and not elsewhere:
+                recent.append(entry)
+            elif entry["text"] not in noted:
+                noted.append(entry["text"])
     return noted if asking else []
 
 

@@ -55,6 +55,16 @@ the same node replaces your earlier corrections there, so restate what still
 holds, or pass `additive: true` to keep them. The `wf_edit` result lists any
 corrections it removed under `replaced` and `dropped`; restate what still holds.
 
+What the person says to a run -- an approval, a correction, a pause, "carry on",
+"give me what you have" -- goes to the run in their own words with `wf_steer`
+`text`, exactly as they said it. The runtime reads it, acts or asks them to
+confirm, and returns `reply.echo`, the one line to tell them; a correction reaches
+the design and the builder by itself. Do not rewrite a node's prompt for a
+person's correction: `wf_edit` and `wf_redo` stay for your own retries of a node.
+`wf_next` lists `messages`: what the person said to the run since you last looked
+(from the terminal, `refactory steer`, the panel or a gate) and how it was read;
+tell them each `understood` line, and answer any question.
+
 Every change that produces a pull request must pass through the graph's review
 nodes. "The change
 is small" or "the code is already correct" is not a reason to skip them.

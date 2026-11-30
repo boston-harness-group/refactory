@@ -312,6 +312,11 @@ export interface RefactorySteering {
   readonly problems: readonly string[]
   /** A completed optimizer has no future boundary to consume live controls. */
   readonly finished?: boolean
+  /**
+   * What the run made of the person's words on this call (`text`, `confirm` or `decline`):
+   * the one line it says back, and whether it was done or waits for their yes.
+   */
+  readonly reply?: RefactoryReply
   /** Pending or most recent control, retained across panel refreshes. */
   readonly control?: {
     readonly action: string
@@ -327,10 +332,32 @@ export interface RefactorySteering {
   } | null
 }
 
+/** How the run read the person's words (`refactory_dsh.reply`). */
+export interface RefactoryReply {
+  /** The reading's id, which `confirm` and `decline` name. */
+  readonly id: string
+  /** `applied`, `pending` (waiting for their yes), `declined` or `refused`. */
+  readonly status: string
+  /** The one line said back: `Understood: ...`. */
+  readonly echo: string
+  /** What it was read as: approve, correct, send_back, stop, resume, question, deliver_draft. */
+  readonly action: string
+}
+
 /** One read of, or addition to, a run's intent ledger. */
 export interface RefactorySteerRequest {
   /** The run id or absolute run directory. */
   readonly run: string
+  /**
+   * What the person said, in their own words: the run reads it and does what it asks, or
+   * holds it for their yes (`RefactorySteering.reply`). Not combined with a note,
+   * verdicts or a control.
+   */
+  readonly text?: string
+  /** Do the reply that waits for the person's yes, by its id. */
+  readonly confirm?: string
+  /** Drop the reply that waits for the person's yes, by its id. */
+  readonly decline?: string
   /** What the person said; absent or empty reads the ledger without writing. */
   readonly note?: string
   /** What the note is; the console's own default when absent. */

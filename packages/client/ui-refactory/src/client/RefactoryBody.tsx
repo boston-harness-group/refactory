@@ -511,7 +511,7 @@ function Candidates({
 /** The watched run's intent ledger, and the gates it is stopped at. */
 function Steering({
   tabId, run, steering, candidates, optimizer, signal, t, readSteering, readCandidates, addNote,
-  answerGate, controlRun, statusFinished,
+  answerGate, controlRun, statusFinished, say,
 }: {
   readonly tabId: Parameters<RefactoryInjected['refresh']>[0]
   readonly run: string
@@ -526,6 +526,7 @@ function Steering({
   readonly answerGate: RefactoryInjected['answerGate']
   readonly controlRun: RefactoryInjected['controlRun']
   readonly statusFinished: boolean | undefined
+  readonly say?: RefactoryInjected['say']
 }): ReactNode {
   const [said, setSaid] = useState('')
   const [kind, setKind] = useState<RefactoryNoteKind>('info')
@@ -587,6 +588,23 @@ function Steering({
           {ledger.control.message && <> · {ledger.control.message}</>}
           {ledger.control.error && <> · {ledger.control.error}</>}
         </p>
+      )}
+      {ledger.reply !== undefined && (
+        <div data-refactory-reply={ledger.reply.status}>
+          <p className={css.statusLine}>{ledger.reply.echo}</p>
+          {ledger.reply.status === 'pending' && say !== undefined && (
+            <div className={css.gestures}>
+              <button type="button" className={css.action} data-refactory-reply-confirm
+                onClick={() => { void say(tabId, run, { confirm: ledger.reply!.id }, signal) }}>
+                {t('steering.yes')}
+              </button>
+              <button type="button" className={css.action} data-refactory-reply-decline
+                onClick={() => { void say(tabId, run, { decline: ledger.reply!.id }, signal) }}>
+                {t('steering.no')}
+              </button>
+            </div>
+          )}
+        </div>
       )}
       <p className={css.note} data-refactory-steering-run>{ledger.run}</p>
       <div className={css.packageActions}>
@@ -688,6 +706,22 @@ function Steering({
         >
           {saving ? t('steering.saving') : t('steering.add')}
         </button>
+        {say !== undefined && <button
+          type="button"
+          className={css.action}
+          disabled={saving || said.trim() === ''}
+          data-refactory-say
+          onClick={() => {
+            const words = said.trim()
+            if (words === '' || saving) return
+            setSaving(true)
+            void say(tabId, run, { text: words }, signal).then(taken => {
+              if (taken) setSaid(current => current.trim() === words ? '' : current)
+            }).finally(() => { setSaving(false) })
+          }}
+        >
+          {t('steering.say')}
+        </button>}
       </form>}
 
     </div></>
@@ -698,7 +732,7 @@ function Steering({
 export function RefactoryBody({
   useTabInfo, useStore, choose, choosePackage, chooseIntent, setKnob, setSetting, start, run: runOnce, load, reload, refresh, watch, stop,
   readSteering, readCandidates, addNote, answerGate, controlRun, setEnabled, remove,
-  importPackage, listRuns, graphControl, profileApi, discoveryApi, t,
+  importPackage, listRuns, graphControl, profileApi, discoveryApi, t, say,
   setActivityLevel, loadEarlierActivity, scrollActivity,
 }: RefactoryBodyProps): ReactNode {
   const { tab } = useTabInfo()
@@ -1028,6 +1062,7 @@ export function RefactoryBody({
               addNote={addNote}
               answerGate={answerGate}
               controlRun={controlRun}
+              {...(say === undefined ? {} : { say })}
             />
           )}
       </section>

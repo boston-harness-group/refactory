@@ -9,7 +9,7 @@
  * `unavailable` payload rather than an exception, and the tool exists only when a
  * command and a work directory are configured.
  */
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -155,6 +155,54 @@ describe('the steer tool', () => {
     const argv = readFileSync(log, 'utf8').trim().split('\n')
     expect(argv).toEqual(['-m', 'refactory_dsh.console', 'steer', '--run', workdir])
     expect(argv[argv.length - 1]).toBe(workdir)
+  })
+
+  it('passes the person\'s words on as `steer "<text>"`, after its options', async () => {
+    const workdir = scratch()
+    const log = join(scratch(), 'argv.txt')
+    const ctx = await mount({
+      steerCommand: executable(`printf '%s\\n' "$@" > '${log}'\nprintf '%s' '{"reply":{"echo":"Understood: approve. Going ahead.","status":"applied"}}'`),
+      steerArgs: ['-m', 'refactory_dsh.console', 'steer', '--run'],
+      workdir, personAttached: true,
+    })
+    const definition = ctx.tools.get('wf_steer')!
+    const result = await definition.execute({ text: '-- looks good, go' } as never, {} as never)
+    expect(result).toEqual({ reply: { echo: 'Understood: approve. Going ahead.', status: 'applied' } })
+    expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(
+      ['-m', 'refactory_dsh.console', 'steer', '--run', workdir, '--source=user-relayed', '--', '-- looks good, go'])
+  })
+
+  it('takes a session\'s words with no person attached as its own', async () => {
+    const workdir = scratch()
+    const log = join(scratch(), 'argv.txt')
+    const ctx = await mount({
+      steerCommand: executable(`printf '%s\\n' "$@" > '${log}'\nprintf '%s' '{}'`), workdir,
+    })
+    await ctx.tools.get('wf_steer')!.execute({ text: 'approve it' } as never, {} as never)
+    expect(readFileSync(log, 'utf8')).toContain('--source=ceo')
+  })
+
+  it('refuses words with a note, and empty words', async () => {
+    const ctx = await mount({ steerCommand: executable("printf '%s' '{}'"), workdir: scratch() })
+    const definition = ctx.tools.get('wf_steer')!
+    await expect(definition.execute({ text: 'x', note: 'y' } as never, {} as never)).rejects.toThrow(/no note or kind/)
+    await expect(definition.execute({ text: '  ' } as never, {} as never)).rejects.toThrow(/empty words/)
+  })
+
+  it('says, on the next wf_next, what the person said since the driver last looked', async () => {
+    const workdir = scratch()
+    mkdirSync(join(workdir, '.refactory'), { recursive: true })
+    const log = join(workdir, '.refactory', 'replies.jsonl')
+    const line = (id: string, status: string, echo: string) => JSON.stringify({ id, status, echo, text: `said ${id}`, action: 'correct' })
+    const ctx = await mount({ workdir, steerCommand: executable("printf '%s' '{}'") })
+    writeFileSync(log, `${line('a', 'applied', 'Understood: 1 correction ("a").')}\n`)
+    const first = await call(ctx, 'wf_next') as { messages?: unknown[] }
+    expect(first.messages).toEqual([{ said: 'said a', understood: 'Understood: 1 correction ("a").', status: 'applied', action: 'correct' }])
+    // Shown once: the next look has nothing new, until the person says more.
+    expect((await call(ctx, 'wf_next') as { messages?: unknown[] }).messages).toBeUndefined()
+    appendFileSync(log, `${line('b', 'replaced', 'old')}\n${line('c', 'pending', 'Understood: pause the run. Do that? (yes/no)')}\n`)
+    const third = await call(ctx, 'wf_next') as { messages?: Array<{ status: string }> }
+    expect(third.messages?.map(message => message.status)).toEqual(['pending'])
   })
 
   it('is not registered when no steering command is configured', async () => {
