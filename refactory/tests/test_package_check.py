@@ -323,6 +323,27 @@ def test_a_mode_that_writes_into_its_input_copy_goes_back(tmp_path, project, pla
     assert input_guard.damage(ctx.workdir) == []
 
 
+#: Writes into the folder it was handed and then fails: both go back at once.
+WRITES_AND_FAILS = REFUSES.replace(
+    '    ctx.write_json("summary.json"',
+    '    (Path(str(ctx.knob("input_dir"))) / "touched.txt").write_text("x")\n'
+    '    raise RuntimeError("the summary step broke")\n'
+    '    ctx.write_json("summary.json"')
+
+
+def test_a_run_that_writes_into_its_copy_and_fails_is_told_both(tmp_path, project, plates,
+                                                              monkeypatch):
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, WRITES_AND_FAILS), plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "smoke"
+    assert "added: knob-input_dir/touched.txt" in result.stdout
+    assert "The same run also failed" in result.stdout
+    assert "the summary step broke" in result.stdout
+    smoke = ctx.read_json("smoke.json")
+    assert smoke["status"] == "input_copy_changed"
+    assert "the summary step broke" in smoke["error"]
+
+
 def test_an_adversarial_case_the_mode_reports_as_a_success_goes_back(tmp_path, project, plates,
                                                                     monkeypatch):
     ctx = _run(tmp_path, monkeypatch, plate_files(NAME, COUNTS_ANY_FILE), plates)
