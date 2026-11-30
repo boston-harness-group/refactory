@@ -53,8 +53,19 @@ def is_trusted(project: Path) -> bool:
 
     real = _real(project)
     named = os.environ.get("REFACTORY_PROJECT")
-    return (real == _real(REPO_ROOT) or (bool(named) and real == _real(Path(named)))
-            or real in trusted())
+    return any(_same(real, other) for other in (
+        _real(REPO_ROOT), *([_real(Path(named))] if named else []), *trusted()))
+
+
+def _same(one: str, other: str) -> bool:
+    """Whether two real paths name one folder: by the filesystem when both exist, so two
+    spellings of a folder on a case-insensitive disk (macOS) are the same one."""
+    if one == other:
+        return True
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
 
 
 def trust(project: Path) -> Path:
@@ -65,7 +76,7 @@ def trust(project: Path) -> Path:
     real = Path(_real(project))
     (real / PROJECT_MARKER).mkdir(parents=True, exist_ok=True)
     known = trusted()
-    if str(real) not in known:
+    if not any(_same(str(real), other) for other in known):
         record = _record()
         record.parent.mkdir(parents=True, exist_ok=True)
         pending = record.with_name(f"{record.name}.{os.getpid()}.tmp")

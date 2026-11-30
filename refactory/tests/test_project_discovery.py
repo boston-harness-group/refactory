@@ -166,6 +166,35 @@ def test_an_untrusted_projects_workers_file_sets_no_execution_setting(tmp_path, 
     assert "role_routes.builder.claude_executable" in capsys.readouterr().err
 
 
+def test_an_invalid_execution_setting_in_an_untrusted_file_is_left_out_not_fatal(tmp_path, monkeypatch,
+                                                                               capsys):
+    """Stripped before it is validated: an untrusted file's bad `setting_sources` must not
+    fail every command run from its folder."""
+    project = tmp_path / "cloned"
+    (project / ".factory" / "packages").mkdir(parents=True)
+    (project / worker_config.FILENAME).write_text(json.dumps(
+        {"model": "flash", "setting_sources": "INVALID_VALUE", "permission_mode": "nonsense"}))
+    monkeypatch.chdir(project)
+    settings = worker_config.resolve(project, inherited={})["settings"]
+    assert settings["model"] == "flash" and settings["permission_mode"] == "skip"
+    assert "setting_sources" in capsys.readouterr().err
+    # Trusted, the same file is the person's to fix: it is refused, naming the file.
+    trust.trust(project)
+    with pytest.raises(ValueError, match="invalid worker configuration"):
+        worker_config.resolve(project, inherited={})
+
+
+def test_trust_knows_a_folder_by_any_spelling_of_it(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    (project / ".factory" / "packages").mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(project)
+    trust.trust(link)
+    assert trust.is_trusted(project) and trust.trusted() == [str(project.resolve())]
+    trust.trust(project)
+    assert len(trust.trusted()) == 1
+
+
 def _offline_run(monkeypatch) -> dict:
     """`interactive.run` with DSH itself stood in for: what the graph command would get."""
     seen: dict = {}

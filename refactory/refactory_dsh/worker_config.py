@@ -167,12 +167,14 @@ def resolve(project: Path, overrides: dict[str, Any] | None = None, *,
                 settings = json.loads(raw)
                 if not isinstance(settings, dict):
                     raise ValueError("expected a JSON object")
+                # Stripped first: a value an untrusted file may not set at all, valid or
+                # not, is left out rather than failing every command run from the folder.
+                if _found_not_trusted(project):
+                    settings = _untrusted_settings(settings, path)
+                    file_info["untrusted"] = True
                 validate(settings)
             except (ValueError, TypeError) as error:
                 raise ValueError(f"{path}: invalid worker configuration: {error}") from error
-            if _found_not_trusted(project):
-                settings = _untrusted_settings(settings, path)
-                file_info["untrusted"] = True
             file_info.update(loaded=True, sha256=hashlib.sha256(raw).hexdigest())
             layers.append(("project-file", settings))
     for source, supplied in (("selected-profile", profile), ("explicit-launch", overrides)):
