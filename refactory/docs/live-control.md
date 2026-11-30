@@ -517,6 +517,29 @@ none and no records are cleared, so an unrelated `send_message` does not
 refuse faithful reviewers. Only top-level CEO calls are recorded; a
 reviewer subagent's own `send_message` is not recorded as a CEO prompt.
 
+### CEO prompt corrections
+
+A CEO corrects a node with `wf_edit` and then reruns it with `wf_redo`.
+Corrections stay with the node for every later visit, so the spine keeps them
+apart from the prompt they amend and stops them from piling up
+(`Spine.amendPrompt`, `spine.ts`):
+
+- `set-prompt` replaces the whole prompt and forgets earlier corrections.
+- `append-prompt` adds a correction paragraph after the prompt as it stood
+  before the first correction. By default it **replaces** that node's earlier
+  `append-prompt` corrections, so the latest correction is the one that holds.
+  Pass `additive: true` to keep the earlier ones and add this one after them.
+- An additive correction whose text matches an earlier one, ignoring
+  differences in whitespace, replaces that copy instead of adding a second.
+- Corrections are capped at 4000 characters per node. Over the cap, the oldest
+  are dropped, the newest is always kept whole, and the prompt carries a note
+  saying how many earlier corrections were dropped.
+
+The corrections are saved in the checkpoint (`prompt_amendments`), so the rule
+holds after a resume. A checkpoint written before this rule existed restores
+its saved prompt as the base for the next correction. Only the TypeScript
+spine has this: the Python walker has no CEO driver and no `wf_edit`.
+
 ### CEO redo and attempt limits
 
 When the CEO redoes a completed node through `wf_redo`, the redo preserves
