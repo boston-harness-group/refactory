@@ -376,8 +376,7 @@ class PairedSelector:
                 "holm_reject": rejections[i],
             }
 
-        best_val = (loop._val_mean(gate.best_id)
-                    if gate.best_id is not None else None) or gate.best_score
+        best_val = loop.reported_val(gate.best_id, gate.best_score)
         loop._journal("paired_decision", epoch=loop.epoch,
                       alpha=self.alpha,
                       accepted=[c.id for c in accepted],

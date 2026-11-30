@@ -802,39 +802,13 @@ def test_paired_report_mean_matches_decision_best_val():
                 assert gate.cache[gate.best_id] == seed_val_sequence[seed_val_calls[0] - 1], (
                     "gate.cache must hold the latest score, not the mean"
                 )
+
+                # Every figure the report gives for the best agrees with the mean.
+                figures = loop.final_evaluation()
+                assert round(figures["best_selection"], 4) == expected_mean, (
+                    f"report best_selection {figures['best_selection']} != mean {expected_mean}"
+                )
+                if figures.get("final_selection") is not None:
+                    assert round(figures["final_selection"], 4) == expected_mean
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-
-
-# ---------------------------------------------------------------------------
-# Mutation checks for the reporting helper
-# ---------------------------------------------------------------------------
-
-
-def test_mutation_report_without_val_mean_in_best_score_fields():
-    """MUTATION: revert best_score_fields to use gate.cache directly.
-    The report's best_score would be the latest, not the mean.
-
-    Failing assertion: ``assert report_best != latest``
-    """
-    occasions = [{"score": 0.5}, {"score": 0.5}, {"score": 0.667}]
-    mean = _val_occasion_mean(occasions)
-    latest = 0.667
-    assert round(mean, 4) != latest, (
-        "mean and latest must differ — the mutation would make them equal"
-    )
-    assert round(mean, 4) == round((0.5 + 0.5 + 0.667) / 3, 4)
-
-
-def test_mutation_report_without_val_mean_in_paired_decision():
-    """MUTATION: revert paired_decision to use gate.best_score directly.
-    The event's best_val would be the first score, not the mean.
-
-    Failing assertion: ``assert round(mean, 4) != first``
-    """
-    occasions = [{"score": 0.5}, {"score": 0.5}, {"score": 0.667}]
-    mean = _val_occasion_mean(occasions)
-    first = 0.5
-    assert round(mean, 4) != first, (
-        "mean and first must differ — the mutation would make them equal"
-    )
