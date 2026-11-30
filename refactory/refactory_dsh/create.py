@@ -134,13 +134,16 @@ PACKAGE_RULES = (
     "the brief asks for it to go.\n\n"
 )
 
-#: How create's builder checks its package before it stops (`package_check.COMMAND`).
+#: How create's builder checks its package before it stops (`package_check.COMMAND`), and
+#: what the run checks next (`design_ops._package_self_check`, `fast_ops.focused_check`).
 PACKAGE_SELF_CHECK = (
     "Before you stop, run `refactory-package-check` in your workspace and fix what it "
     "reports. It checks the package the way the build's check does, without running it "
-    "or calling a model: its files, README, graph and contracts. The build's check then "
-    "also runs the mode on the brief's samples, on copies, and with its input empty, "
-    "beside the reviews. Never run the mode on the person's input itself.\n"
+    "or calling a model: its files, README, graph and contracts. As soon as you stop, the "
+    "run itself runs the mode on the brief's samples (on copies, with a model) and with "
+    "its input empty, before any review: a mode that fails there comes back to you to fix. "
+    "So write it to take the brief's samples as they are, in the form the brief gives "
+    "them. Never run the mode on the person's input itself.\n"
 )
 
 #: create's builder prompt (`build_loop.wire_build_loop`'s ``emit_prompt``): the build

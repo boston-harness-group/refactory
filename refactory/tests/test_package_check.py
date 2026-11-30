@@ -485,28 +485,45 @@ def test_a_package_attempt_is_checked_whole_without_a_targeted_pass(tmp_path, mo
     assert verdict == "reloop" and "README is missing" in verdict.reason
 
 
-def test_the_package_self_check_is_the_structural_check(tmp_path, monkeypatch):
-    """`prepare_check`'s self-check on a package attempt runs only the model-free
-    structural check: problems go back as a fix-up, spending no attempt; a pass goes on
-    to the reviews."""
+def test_the_package_self_check_is_the_whole_package_check(tmp_path, monkeypatch):
+    """`prepare_check`'s self-check on a package attempt is the whole package check -- the
+    structure, the smoke on the brief's samples and the empty-input run -- under its own
+    attempt label: what fails goes back as a fix-up naming the stage, spending no attempt;
+    a pass goes on to the reviews. No test command runs."""
     from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
 
     ctx = _design_ctx(tmp_path, monkeypatch)
     monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
-    monkeypatch.setattr(package_check, "check", lambda *a, **k: pytest.fail("the whole check"))
-    found = [["ops.py:3 bakes a fixed item list into the graph with `inline_items`"]]
-    monkeypatch.setattr(package_check, "self_check", lambda ctx, attempt: found[0])
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    labels: list[str] = []
+    outcomes = [
+        (False, "ValueError: /plates is not a git repository", "smoke"),
+        (False, package_check.problems_text(["ops.py:3 bakes `inline_items`"]), "structure"),
+        (True, "the package check passed", "pass"),
+    ]
+
+    def check(ctx, *, attempt=""):
+        labels.append(attempt)
+        ok, detail, stage = outcomes.pop(0)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
     verdict = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
     assert verdict == "reloop"
-    assert verdict.reason.startswith("self-check fix-up 1 of 2: the package check found 1 "
-                                     "problem(s), before any review ran")
-    assert "inline_items" in verdict.reason
-    assert ctx.facts["self_check_fixup_count"] == 1
-    assert "attempts_used" not in ctx.facts
-    found[0] = []
-    assert design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2") == "proceed"
+    assert verdict.reason.startswith("self-check fix-up 1 of 2: the mode failed when run on "
+                                     "the brief's samples, before any review ran")
+    assert "is not a git repository" in verdict.reason
+    assert ctx.facts["self_check_fixup_count"] == 1 and "attempts_used" not in ctx.facts
+    verdict = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert verdict.reason.startswith("self-check fix-up 2 of 2: the package check found "
+                                     "problems in its structure")
+    assert design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a3") == "proceed"
+    assert labels == ["a1.self", "a2.self", "a3.self"]
     entries = design_ops._self_checks(ctx)
-    assert [entry["outcome"] for entry in entries] == ["fixup", "pass"]
+    assert [(e["outcome"], e["stage"]) for e in entries] == [
+        ("fixup", "smoke"), ("fixup", "structure"), ("pass", "pass")]
     assert entries[-1]["selection"] == [package_check.COMMAND]
 
 

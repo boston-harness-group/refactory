@@ -29,11 +29,12 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
     is_fast = cls in (CreateFastMode, EditFastMode)
     answers = ([PLAN] if cls is CreateFastMode else []) + [render(bad), render(good), QA_PASS]
     if not is_fast:
-        # On design's build loop the package check runs beside the reviews, so the failing
-        # attempt is reviewed too before gate_check sends it back.
+        # On design's build loop the run's self-check runs the package on the brief's
+        # samples before any review (`design_ops._package_self_check`): the failing attempt
+        # goes back to the builder as a fix-up, and only the fixed one is reviewed.
         from tests_support import OVERWATCH_PASS, REVIEW_ANSWERS, VERIFICATION_ANSWER
         reviews = [*REVIEW_ANSWERS[:3], VERIFICATION_ANSWER]
-        answers = [*create_script(name, [])[:4], render(bad), *reviews, render(good), *reviews,
+        answers = [*create_script(name, [])[:4], render(bad), render(good), *reviews,
                    OVERWATCH_PASS]
     client = FakeModel(answers)
     mode = cls()
@@ -60,6 +61,16 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
     review_prompt = next(prompt for prompt in client.prompts if "Authoritative validation" in prompt)
     assert '"status": "pass"' in review_prompt
     assert json.loads((tmp_path / "run/smoke.json").read_text())["error"] == ""
+    if not is_fast:
+        # The runtime failure cost a self-check fix-up, not a review round: one round of
+        # reviews, one attempt, and the fix-up names the smoke as what failed.
+        assert sum("You are the health checker" in prompt for prompt in client.prompts) == 1
+        assert int(run.facts.get("attempts_used") or 0) == 0
+        records = [json.loads(line) for line in
+                   (tmp_path / "run/self-check-record.jsonl").read_text().splitlines()]
+        assert [(r["outcome"], r.get("stage")) for r in records] == [("fixup", "smoke"),
+                                                                     ("pass", "pass")]
+        assert "the mode failed when run on the brief's samples" in builds[1]
 
 
 @pytest.mark.parametrize("error,timed_out,kind", [

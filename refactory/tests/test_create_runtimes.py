@@ -166,3 +166,10 @@ def test_a_create_run_builds_once_checks_reviews_and_installs(worlds, runtime):
     created = json.loads((world.run / "create.json").read_text())
     assert created["installed"] is True and created["install_result"] == "installed"
     assert created["smoke_score"] == 3.0
+    # The self-check ran the mode on the brief's sample before the reviews, on each runtime
+    # (`design_ops._package_self_check`): its record says the whole package check passed,
+    # and the smoke ran twice, once there and once in the check beside the reviews.
+    records = [json.loads(line) for line in
+               (world.run / "self-check-record.jsonl").read_text().splitlines()]
+    assert [(r["outcome"], r.get("stage")) for r in records] == [("pass", "pass")]
+    assert len([p for p in (world.run / "smoke").iterdir() if p.is_dir()]) >= 2

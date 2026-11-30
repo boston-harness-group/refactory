@@ -40,7 +40,9 @@ finish, and the unrepairable stop's `ValueError` for a model that cannot be reac
 
 The builder runs the structural part itself before it hands over: ``refactory-package-check``
 (`COMMAND`) is put on its clone's PATH (`install`, called by `clones.prepare`) and checks
-the clone's working tree the same way, in seconds.
+the clone's working tree the same way, in seconds. The run then runs the whole check on
+each attempt as its self-check, before any review (`design_ops._package_self_check`), so a
+mode that fails on the brief's samples goes back to the builder as a fix-up.
 """
 
 from __future__ import annotations
@@ -70,6 +72,20 @@ CONTEXT = "package-check.json"
 
 #: The value of the ``acceptance`` fact that makes a build loop check a package.
 PACKAGE = "package"
+
+#: The suffix of the attempt label the self-check runs the package check under
+#: (`design_ops._package_self_check`): its view and input windows are its own, apart from
+#: the check's beside the reviews.
+SELF_CHECK = ".self"
+#: What the self-check is, in its record.
+SELF_CHECK_SAYS = ("the package check: its structure, then the mode run on the brief's "
+                   "samples and with its input empty")
+#: What the self-check found, by the stage of the package check that failed (`check`).
+STAGE_SAYS = {
+    "structure": "the package check found problems in its structure",
+    "smoke": "the mode failed when run on the brief's samples",
+    "empty-input": "the mode failed the run with its input empty",
+}
 
 
 def build_view(root: Path, name: str, *, project: Path, repo: Path | None = None,
