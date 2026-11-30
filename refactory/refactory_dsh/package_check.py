@@ -284,19 +284,40 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     return result(True, detail, stage="pass", smoke=smoke, empty_input=empty)
 
 
-# ── the review round's input window ──────────────────────────────────────────────────
+# ── the review rounds' input windows ─────────────────────────────────────────────────
+
+#: The windows a package attempt's later steps are judged in, after the check's own
+#: (``smoke``, ``empty-input``): the review round (``reviews``: the three reviews, the
+#: verifier and the early asks judge, opened by ``prepare_check`` and closed by
+#: ``gate_check``), and the judging after it (``judging``: the probe rerun, a QA coverage
+#: re-run, the QA judge and the overwatch, opened by ``gate_check`` and closed by
+#: ``gate_overwatch``); a fast mode's focused QA has a ``reviews`` window too. Each is what
+#: its step is told, for the builder.
+WINDOWS = {
+    "reviews": "a review run of the package",
+    "judging": ("a run of the package after the reviews (a probe rerun, a QA re-run, the "
+                "QA judge or the overwatch)"),
+}
 
 
-def _review_window(ctx: Any, attempt: str) -> Path:
-    return view_root(ctx, attempt).parent / f"{attempt}.guard" / "reviews"
+def _window(ctx: Any, attempt: str, stage: str) -> Path:
+    return view_root(ctx, attempt).parent / f"{attempt}.guard" / stage
 
 
-def review_inputs(ctx: Any) -> list[Any]:
-    """The person's inputs the reviewers might run the package on: each declared input the
-    brief's samples point at (`input_guard.resolve`, without running the package)."""
-    from refactory_dsh import create_ops, input_guard
+def review_inputs(ctx: Any, view: Path) -> list[Any]:
+    """The person's inputs a run of the package in ``view`` could reach, resolved exactly
+    as its smoke resolves them (`create_ops.guarded_inputs`: declared inputs by sample or
+    default, input-like folders an undeclared knob defaults to, data-node sources). A
+    package that cannot be described there gets the inputs the brief names alone."""
+    from refactory_dsh import create_ops, input_guard, sandbox
     from refactory_dsh.paths import project_for_nodes
 
+    name = str(ctx.facts["name"])
+    timeout_s = int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S))
+    described = sandbox.describe_package(name, project=view)
+    if described.ok and described.payload.get("ids"):
+        return create_ops.guarded_inputs(ctx, described.payload["ids"][0], view,
+                                         timeout_s=timeout_s)
     brief = ctx.read_json("brief.json", {}) or {}
     declared = tuple(brief.get("requires_input")
                      or create_ops.declared_inputs(ctx.knob("requires_input", "")))
@@ -305,52 +326,72 @@ def review_inputs(ctx: Any) -> list[Any]:
                                run_root=Path(ctx.workdir))
 
 
+def open_window(ctx: Any, attempt: str, stage: str) -> None:
+    """Take the baseline of the person's input that the attempt's ``stage`` (`WINDOWS`) is
+    judged against (`input_guard.window_baseline`), with the inputs the review round
+    resolved (`review_inputs`, recorded in its own window)."""
+    from refactory_dsh import input_guard
+
+    reviews = _window(ctx, attempt, "reviews")
+    inputs = input_guard._load_inputs(Path(ctx.workdir), at=reviews)
+    window = _window(ctx, attempt, stage)
+    window.mkdir(parents=True, exist_ok=True)
+    input_guard.window_baseline(Path(ctx.workdir), window, inputs)
+
+
 def open_review_window(ctx: Any, attempt: str) -> str:
     """Open the attempt's review round (`design_ops.prepare_check`, just before it starts).
 
     The reviewers get a project view of the attempt of their own (`attempt_view`, apart
     from the check's), where the package runs as it would installed; its path is
-    returned, for the ``package_view`` fact their prompts name. And the baseline of the
-    person's input the round is judged against is taken (`input_guard.window_baseline`;
-    `review_window_damage` reads it). The check's smoke takes its own windows (`check`), so
-    a write it makes is blamed on it, and once.
+    returned, for the ``package_view`` fact their prompts name. The person's inputs a run
+    of the package could reach are resolved from that view (`review_inputs`), and the
+    round's baseline of them is taken (`window_damage` reads it). The check's smoke takes
+    its own windows (`check`); a write made while both run is blamed on whichever window
+    is checked first, the smoke's, and once.
     """
     from refactory_dsh import input_guard
 
     if not attempt:
         return ""
     view = attempt_view(ctx, f"{attempt}.review")
-    window = _review_window(ctx, attempt)
+    window = _window(ctx, attempt, "reviews")
     window.mkdir(parents=True, exist_ok=True)
-    input_guard.window_baseline(Path(ctx.workdir), window, review_inputs(ctx))
+    input_guard.window_baseline(Path(ctx.workdir), window, review_inputs(ctx, view))
     return str(view)
 
 
-def review_window_damage(ctx: Any, attempt: str) -> str:
-    """What the attempt's review round wrote into the person's input, for the builder: a
-    reviewer that ran the package on the person's own input found a package that writes
-    into it (`design_ops.gate_check`). Empty when nothing changed, or no window was opened.
-    A write the build was already sent back for, made again, stops the run
-    (`BuildLoopStop`), as the smoke gate stops it."""
+def window_damage(ctx: Any, attempt: str, stage: str) -> str:
+    """What the attempt's ``stage`` (`WINDOWS`) wrote into the person's input, for the
+    builder: a step that ran the package on the person's own input found a package that
+    writes into it. Empty when nothing changed, or no window was opened. A write the build
+    was already sent back for, made again, stops the run (`BuildLoopStop`), as the smoke
+    gate stops it."""
     from refactory_dsh import input_guard
     from refactory_dsh.run import BuildLoopStop
 
-    window = _review_window(ctx, attempt)
+    window = _window(ctx, attempt, stage)
     if not attempt or not (window / input_guard.BASELINE_FILE).is_file():
         return ""
+    who = WINDOWS[stage]
     try:
         input_guard.check(Path(ctx.workdir), at=window)
     except input_guard.InputChanged as exc:
         if exc.repeated:
             raise BuildLoopStop(
                 f"{input_guard.stop_notice(Path(ctx.workdir))}your input was written again "
-                f"during the reviews after the build went back for a fix "
+                f"by {who} after the build went back for a fix "
                 f"({'; '.join(exc.changes[:3])}), so the fix did not stop it (or something "
                 "else wrote there); restore it from your own copy and rerun") from exc
-        return ("a review run of the package modified the person's input: "
-                f"{'; '.join(exc.changes[:3])}. A created mode must never write into its "
-                "input folders")
+        return (f"{who} modified the person's input: {'; '.join(exc.changes[:3])}. A created "
+                "mode must never write into its input folders")
     return ""
+
+
+def review_window_damage(ctx: Any, attempt: str) -> str:
+    """`window_damage` of the attempt's review round (`design_ops.gate_check`, a fast
+    mode's ``gate_qa``)."""
+    return window_damage(ctx, attempt, "reviews")
 
 
 # ── the builder's self-check command ─────────────────────────────────────────────────

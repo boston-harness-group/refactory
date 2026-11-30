@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh import build_loop, registry, repo_change
+from refactory_dsh import build_loop, design_contract, registry, repo_change
 from refactory_dsh.paths import project_root, project_for_nodes
 from refactory_dsh.create_ops import (CREATE_RESEARCH_SCHEMA, CREATION_DIRECTIVE, STRATEGY_SCHEMA,
                                      STRATEGY_SENDBACKS_CAP)
@@ -564,7 +564,10 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "## The approach that was chosen\n{{strategy}}\n\n"
                 "## What this mode must take as input\n{{requires_input}}\n"
                 "## API\n{{api}}\n\n"
-                "## Reference package\n{{reference}}\n"
+                "## Reference package\n{{reference}}\n\n"
+                # Design's layout, said of a package: the build loop's steps read its
+                # sections (apply_corrections, the QA synthesis, the restore guard).
+                + design_contract.prompt_contract(design_contract.PACKAGE_WORDING)
             ),
             reads=("brief.json", "strategy.json"),
             writes=("design.md",),
