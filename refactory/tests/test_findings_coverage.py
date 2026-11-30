@@ -493,7 +493,7 @@ def _create_review_ctx(tmp_path, findings: dict, *, considered: int = 2, unwired
                    "description": "folder of CSVs"}],
         "nodes": [{"id": "analyse", "kind": "op", "call": "ops:analyse",
                    "knobs": ["input_dir"], "writes": ["report.json"], "produces": ["rows"]},
-                  *([{"id": "explain", "kind": "agent", "prompt_template": "Explain {{brief}}",
+                  *([{"id": "explain", "kind": "agent", "prompt_template": "Explain {{plan_notes}}",
                       "writes": ["explain.md"], "produces": ["explanation"]}] if unwired else [])],
         "edges": [{"source": "analyse", "target": "explain"}] if unwired else [],
         "start": "analyse", "score": "rows",
@@ -502,8 +502,9 @@ def _create_review_ctx(tmp_path, findings: dict, *, considered: int = 2, unwired
     return ctx
 
 
-#: The wiring problem `_create_review_ctx(unwired=True)` has (V15).
-UNWIRED = "- V15 [explain]: needs {{brief}}"
+#: The wiring problem `_create_review_ctx(unwired=True)` has (V15): a real gap, which
+#: nothing in the platform supplies (C46: a platform fact would be declared in code).
+UNWIRED = "- V15 [explain]: needs {{plan_notes}}"
 
 
 def _card(facts: dict) -> list[str]:
@@ -559,6 +560,8 @@ def test_create_review_still_reloops_a_wiring_problem(tmp_path):
     from refactory_dsh import create_ops
 
     ctx = _create_review_ctx(tmp_path, {}, unwired=True)
+    # C46: first one small repair; it answered the strategy unchanged, so the send-back.
+    assert create_ops.review_design(ctx) == "repair"
     verdict = create_ops.review_design(ctx)
     assert verdict == "reloop"
     assert verdict.reason.startswith(UNWIRED)
@@ -676,10 +679,11 @@ def test_an_exhausted_create_review_reaches_the_gate_instead_of_stopping_the_run
     # A wiring problem (V15), which stays binding (C42): sent back once, then it goes on.
     good = json.loads(strategy_answer("test_pkg"))
     unwired = json.dumps({**good, "nodes": [*good["nodes"], {
-        "id": "explain", "kind": "agent", "prompt_template": "Explain {{brief}}",
+        "id": "explain", "kind": "agent", "prompt_template": "Explain {{plan_notes}}",
         "writes": ["explain.md"], "produces": ["explanation"]}],
         "edges": [*good["edges"], {"source": "finish", "target": "explain"}]})
-    model = FakeModel([RESEARCH_ANSWER, "perspectives", unwired, unwired, DESIGN_ANSWER])
+    # The repair (C46) answers it unchanged, so it is sent back once; then it goes on.
+    model = FakeModel([RESEARCH_ANSWER, "perspectives", unwired, unwired, unwired, DESIGN_ANSWER])
     result = create(CreateConfig(name="test_pkg", brief="count", single_shot=True,
                                  workdir=tmp_path / "create"), client=model)
     assert result.gate_stop == "gate_strategy", result.error
@@ -690,7 +694,7 @@ def test_an_exhausted_create_review_reaches_the_gate_instead_of_stopping_the_run
     ctx.facts = json.loads((workdir / "facts.json").read_text())
     question = render(CreateMode().build().nodes["gate_strategy"].notes, ctx)
     assert ("\n\nStrategy review: FAIL, 1 unresolved\n"
-            "- V15 [explain]: needs {{brief}}") in question, question
+            "- V15 [explain]: needs {{plan_notes}}") in question, question
 
 
 def test_status_shows_the_create_strategy_review_at_the_gate(tmp_path):

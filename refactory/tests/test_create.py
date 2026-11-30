@@ -1397,8 +1397,12 @@ def test_a_wiring_gap_costs_no_second_synthesis(tmp_path, run, repairs):
 
 def test_the_strategy_prompt_states_the_wiring_rule_in_one_line():
     prompt = CreateMode().build().nodes["synthesize_strategy"].prompt_template
-    assert "- Every `{{fact}}` an agent's prompt names must be in an earlier node's " \
+    assert "- Every fact an agent's prompt fills in must be in an earlier node's " \
            "`produces`.\n" in prompt
+    # Said without a `{{…}}` slot, which the prompt would itself have to be given (V15).
+    from refactory_dsh.nn.validate import validate_state
+    mode = CreateMode()
+    assert validate_state(mode.state_dict(), invariants=mode.invariants()) == []
 
 
 def test_the_research_prompt_states_the_shape_and_the_retry(tmp_path):

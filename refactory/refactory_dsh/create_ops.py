@@ -624,7 +624,7 @@ Rules:
 - Omit kind-specific fields that do not apply to that node. All node ids named by
   edges, subgraph boundaries, targets and sources must exist in `nodes`.
 - Every read must be written by some node, and every declared knob consumed.
-- Every `{{fact}}` an agent's prompt names must be in an earlier node's `produces`.
+- Every fact an agent's prompt fills in must be in an earlier node's `produces`.
 - `closest_existing` must name a mode from the survey, or be 'none' if none is close.
 - `inputs` names every knob that receives *data to process* (a file, a folder, text),
   as opposed to a *setting* (a threshold, a model name, a timeout). Each must be a
