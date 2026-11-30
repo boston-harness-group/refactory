@@ -22,6 +22,12 @@ FEEDBACK = {
     "d2_m3": "- V15 [emit]: needs {{repo_manifest}}" + _TAIL,
 }
 
+#: run -> what the platform supplies, which code declares (C46): the run's task (`brief`)
+#: and the worktree facts ``repo_change.locate`` returns (`emit_scope`).
+PLATFORM = {"c1_m3": ["brief"], "c1_m4": ["brief"], "c1_m6": ["emit_scope"], "d2_m3": []}
+#: run -> a real gap: a fact nothing in the platform makes, for the model repair.
+GAP = {"c1_m3": [], "c1_m4": [], "c1_m6": ["source_context"], "d2_m3": ["repo_manifest"]}
+
 #: run -> the facts its fix added to prepare's ``produces``.
 FIX = {"c1_m3": ["brief"], "c1_m4": ["brief"], "c1_m6": ["emit_scope", "source_context"],
        "d2_m3": ["repo_manifest"]}
@@ -43,9 +49,9 @@ def _gate(node_id: str, produces: list[str]) -> dict:
             "produces": produces, "max_iterations": 3}
 
 
-def _op(node_id: str, produces: list[str], knobs: list[str] = ()) -> dict:
-    return {"id": node_id, "kind": "op", "call": f"pkg.ops:{node_id}", "produces": produces,
-            "knobs": list(knobs)}
+def _op(node_id: str, produces: list[str], knobs: list[str] = (), call: str = "") -> dict:
+    return {"id": node_id, "kind": "op", "call": call or f"pkg.ops:{node_id}",
+            "produces": produces, "knobs": list(knobs)}
 
 
 def strategy(run: str, *, fixed: bool = False) -> str:
@@ -56,10 +62,11 @@ def strategy(run: str, *, fixed: bool = False) -> str:
         verifier = ["artifact", "brief", "change"] + (["branch"] if run == "c1_m3" else [])
         nodes = [_op("prepare", prepare + extra, ["bug_report"]),
                  _agent("emit", ["bug_report_text", "emit_scope", "feedback"], ["emit"]),
-                 _op("materialise", MATERIALISED),
+                 _op("materialise", MATERIALISED, call="refactory_dsh.repo_change:materialise"),
                  _gate("check", ["feedback", "attempts_used"]),
                  _agent("verifier", verifier, ["verification"]),
-                 _gate("gate_verification", ["verification_gate"]),
+                 {**_gate("gate_verification", ["verification_gate"]),
+                  "evaluator": "refactory_dsh.verification:gate_verification_generic"},
                  _op("report", ["result"])]
         edges = [("prepare", "emit", None), ("emit", "materialise", None),
                  ("materialise", "check", None), ("check", "verifier", "proceed"),
@@ -71,7 +78,7 @@ def strategy(run: str, *, fixed: bool = False) -> str:
                                  "new_test_file", *extra], ["bug_report"]),
                  _agent("emit", ["bug_report_text", "emit_scope", "feedback", "repo_tree",
                                  "source_context"], ["emit"]),
-                 _op("materialise", ["files"]),
+                 _op("materialise", ["files"], call="refactory_dsh.repo_change:materialise_node"),
                  _gate("check", ["feedback", "attempts_used", "explanation"]),
                  _op("report", ["result"])]
         edges = [("prepare", "emit", None), ("emit", "materialise", None),

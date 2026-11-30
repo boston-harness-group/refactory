@@ -8,6 +8,7 @@ is only what it produces — a directory of Python that becomes a new package.
 from __future__ import annotations
 
 import importlib
+import functools
 import hashlib
 import json
 import os
@@ -623,10 +624,7 @@ Rules:
 - Omit kind-specific fields that do not apply to that node. All node ids named by
   edges, subgraph boundaries, targets and sources must exist in `nodes`.
 - Every read must be written by some node, and every declared knob consumed.
-- Every `{{fact}}` an agent's prompt names must be in an earlier node's `produces` on
-  every path. Nothing is supplied undeclared: `brief`, `name` and the worktree facts
-  (`repo_change.produces()`: `target`, `worktree`, `source`, `check_root`, `emit_scope`, …)
-  come from prepare, so list them there: `{"id": "prepare", ..., "produces": ["brief"]}`.
+- Every `{{fact}}` an agent's prompt names must be in an earlier node's `produces`.
 - `closest_existing` must name a mode from the survey, or be 'none' if none is close.
 - `inputs` names every knob that receives *data to process* (a file, a folder, text),
   as opposed to a *setting* (a threshold, a model name, a timeout). Each must be a
@@ -770,6 +768,18 @@ def review_design(ctx: Any) -> str:
     allowed = min(int(ctx.knob("design_attempts", 0)), STRATEGY_SENDBACKS_CAP)
     binding = min(max(allowed, WIRING_SENDBACKS), STRATEGY_SENDBACKS_CAP)
     form, wiring = _review_parts(raw)
+    # C46: a fact an agent names that the task or a platform op supplies is declared in
+    # code, with no model call and no send-back; only a real gap goes to the repair.
+    # What code declared before this strategy's repair still holds for the repaired one.
+    declared: list[str] = [note for note in str(ctx.facts.get("strategy_declared") or "")
+                           .split("; ") if note] if ctx.facts.get("strategy_repair_pending") else []
+    if any(problem.startswith("V15") for problem in wiring):
+        raw, now = auto_declare(raw)
+        declared += now
+        if now:
+            ctx.write_text("strategy.json", raw)
+            ctx.set_fact("strategy", raw)
+            form, wiring = _review_parts(raw)
     problems = wiring + form
     try:
         coverage = findings_coverage.gate_problems(ctx, document='strategy.json')
@@ -778,6 +788,9 @@ def review_design(ctx: Any) -> str:
                     f"{type(exc).__name__}: {exc}"]
     advisories = [f"- {_finding_source(problem)}: {_finding_advisory(problem)}"
                   for problem in coverage]
+    if declared:
+        advisories.insert(0, "- wiring: declared in code, as the platform supplies them: "
+                          + "; ".join(declared))
     sent = int(ctx.facts.get("design_attempts_used", 0) or 0)
     report = "\n".join(f"- {problem}" for problem in problems)
     # A rewrite also shows what is advisory, to fix while it is there, as design's does.
@@ -795,7 +808,9 @@ def review_design(ctx: Any) -> str:
         ctx.set_fact("strategy_repair_pending", True)
         ctx.set_fact("strategy_repairs_used", int(ctx.facts.get("strategy_repairs_used", 0) or 0) + 1)
         ctx.set_fact("strategy_repair", _repair_brief(wiring, raw))
+        ctx.set_fact("strategy_declared", "; ".join(declared))
         return Verdict("repair", "\n".join(f"- {problem}" for problem in wiring))
+    ctx.set_fact("strategy_declared", "" if sends else "; ".join(declared))
     if sends:
         ctx.set_fact("design_attempts_used", sent + 1)
         ctx.set_fact("design_review", report + advisory_block)
@@ -934,6 +949,94 @@ def _finding_advisory(problem: str) -> str:
         return ("finding not mapped to a node or knob, nor [set-aside: reason]: "
                 + problem.removeprefix(_UNMAPPED_FINDING))
     return problem
+
+
+#: The run's task fields every start node publishes: the walker's task and a DSH run's
+#: knobs carry them, and every platform prepare declares them (a test holds this to the
+#: platform's own graphs, `platform_producers`).
+TASK_FACTS = ("name", "brief")
+
+
+@functools.lru_cache(maxsize=1)
+def platform_producers() -> dict[str, frozenset[str]]:
+    """Each platform op (``refactory_dsh.…`` call or evaluator) and the facts it declares,
+    read from the installed modes' own graphs, so the list follows the ops' declarations."""
+    found: dict[str, set[str]] = {}
+    for name in registry.discover_names(project_for_nodes()):
+        try:
+            package = registry.load(name, project_for_nodes())
+        except PackageError:
+            continue
+        for mode_class in package.modes:
+            try:
+                graph = mode_class().graph()
+            except Exception:  # a mode that cannot build declares nothing here
+                continue
+            for node in graph.nodes.values():
+                ref = node.call or node.evaluator
+                if ref and ref.startswith("refactory_dsh."):
+                    found.setdefault(ref, set()).update(node.produces)
+    return {ref: frozenset(facts) for ref, facts in found.items()}
+
+
+def auto_declare(raw: str) -> tuple[str, list[str]]:
+    """Declare in code the facts a strategy's agents name and the platform supplies (C46).
+
+    For each fact an agent's prompt names that no earlier node declares (V15): a node
+    calling a platform op that declares it (`platform_producers`) gets it; a worktree fact
+    (`repo_change.produces`, what ``repo_change.locate`` returns) goes on the start node
+    when the strategy uses ``repo_change``; a task field (`TASK_FACTS`) on the start node.
+    Returns the strategy (as JSON) and one note per declaration; a fact nothing in the
+    platform makes is left for the repair. The validator checks the result again.
+    """
+    from refactory_dsh import repo_change
+    from refactory_dsh.nn import Graph
+    from refactory_dsh.nn.validate import available_inputs, template_facts
+
+    try:
+        payload = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+        nodes = {str(n["id"]): n for n in payload["nodes"] if isinstance(n, dict) and "id" in n}
+        graph = Graph.from_state({"start": str(payload.get("start") or ""), "nodes": nodes,
+                                  "edges": list(payload.get("edges") or ())})
+        knob_values = {str(k["name"]): k.get("default") for k in payload.get("knobs") or ()
+                       if isinstance(k, dict) and "name" in k}
+        available = available_inputs(graph)
+    except Exception:  # a shape `_review` names; nothing to declare
+        return raw, []
+    producers = platform_producers()
+    located = set(repo_change.produces())
+    start = nodes.get(graph.start)
+    refs = {node_id: str(node.get("call") or node.get("evaluator") or "")
+            for node_id, node in nodes.items()}
+    uses_repo_change = any(ref.startswith("refactory_dsh.repo_change:") for ref in refs.values()) \
+        or bool(start and located & set(start.get("produces") or ()))
+    notes: list[str] = []
+
+    def declare(node_id: str, fact: str, why: str) -> None:
+        produces = nodes[node_id].setdefault("produces", [])
+        if fact not in produces:
+            produces.append(fact)
+            notes.append(f"{{{{{fact}}}}} on `{node_id}` ({why})")
+
+    for node_id in sorted(graph.reachable()):
+        node = graph.nodes.get(node_id)
+        if node is None or node.kind != "agent":
+            continue
+        have = available.get(node_id, set())
+        for fact in sorted(template_facts(node, knob_values)):
+            if ("fact", fact) in have:
+                continue
+            makers = [other for other, ref in refs.items()
+                      if other != node_id and fact in producers.get(ref, ())]
+            if makers:
+                declare(makers[0], fact, refs[makers[0]])
+            elif start is not None and fact in located and uses_repo_change:
+                declare(graph.start, fact, "repo_change.locate")
+            elif start is not None and fact in TASK_FACTS:
+                declare(graph.start, fact, "the run's task")
+    if not notes:
+        return raw, []
+    return json.dumps(payload, indent=2) + "\n", notes
 
 
 #: A problem from the graph validator (`nn.validate`): "V15 [node]: …".

@@ -1298,24 +1298,62 @@ def _review_ctx(tmp_path, raw: str):
 
 
 @pytest.mark.parametrize("run", sorted(c46_cases.FEEDBACK))
-def test_the_benchs_wiring_gaps_are_repaired_without_a_redo(tmp_path, run):
+def test_the_benchs_wiring_gaps_need_no_redo(tmp_path, run):
     """The four strategies V15 sent back for a whole 5-8 minute synthesis (create bench,
-    2026-11-30) each go to one small repair, told the run's own V15 message and which
-    node should produce the fact; the repaired strategy passes on its next review."""
+    2026-11-30). What the platform supplies (`brief` from the task, `emit_scope` from
+    repo_change.locate) is declared in code, with no model call; a real gap
+    (`source_context`, `repo_manifest`: nothing in the platform makes them) goes to one
+    small repair, told the run's own V15 message and the node to declare it in."""
     ctx = _review_ctx(tmp_path, c46_cases.strategy(run))
     verdict = create_ops.review_design(ctx)
+    declared = json.loads(ctx.read_text("strategy.json"))["nodes"][0]["produces"]
+    for fact in c46_cases.PLATFORM[run]:
+        assert fact in declared
+    note = "\n".join(ctx.facts.get("strategy_review_advisory", "").splitlines()[:1])
+    if not c46_cases.GAP[run]:
+        assert verdict == "proceed"
+        assert ctx.facts["strategy_review_status"] == "Strategy review: PASS"
+        assert note == ("- wiring: declared in code, as the platform supplies them: "
+                        "{{brief}} on `prepare` (the run's task)")
+        assert "strategy_repair" not in ctx.facts
+        return
     assert verdict == "repair"
     brief = ctx.facts["strategy_repair"]
-    assert c46_cases.FEEDBACK[run] in brief, brief
-    for fact in c46_cases.FIX[run]:
-        assert f"{{{{{fact}}}}}: nothing produces it; declare it in the start node " \
-               "`prepare`'s produces" in brief
+    # The run's feedback, now naming only the real gap, and where to declare it.
+    [line] = [ln for ln in brief.splitlines() if ln.startswith("- V15")]
+    assert line.startswith(f"- V15 [emit]: needs {{{{{c46_cases.GAP[run][0]}}}}}" +
+                           c46_cases._TAIL), line
+    assert f"declare it in the start node `prepare`'s produces" in line
     assert "design_attempts_used" not in ctx.facts
-    # What the repair answers: the same strategy, prepare declaring the facts.
+    # What the repair answers: the same strategy, prepare declaring the fact.
     ctx.write_text("strategy.json", c46_cases.strategy(run, fixed=True))
     assert create_ops.review_design(ctx) == "proceed"
     assert ctx.facts["strategy_review_status"] == "Strategy review: PASS"
     assert "design_attempts_used" not in ctx.facts
+
+
+def test_a_platform_ops_output_is_declared_on_the_node_that_calls_it(tmp_path):
+    """The verifier names `{{change}}`; the strategy's materialise node calls repo_change's
+    materialise, which declares it (read from the platform's own graphs) but the strategy
+    left it out: declared there in code."""
+    payload = json.loads(c46_cases.strategy("c1_m3", fixed=True))
+    materialise = next(n for n in payload["nodes"] if n["id"] == "materialise")
+    materialise["produces"].remove("change")
+    assert "change" in create_ops.platform_producers()["refactory_dsh.repo_change:materialise"]
+    ctx = _review_ctx(tmp_path, json.dumps(payload))
+    assert create_ops.review_design(ctx) == "proceed"
+    assert ctx.facts["strategy_review_advisory"].splitlines()[0] == (
+        "- wiring: declared in code, as the platform supplies them: {{change}} on "
+        "`materialise` (refactory_dsh.repo_change:materialise)")
+
+
+def test_every_platform_prepare_publishes_the_task_facts():
+    """`TASK_FACTS` is held to the platform's own graphs: each prepare op declares them."""
+    prepares = {ref: facts for ref, facts in create_ops.platform_producers().items()
+                if ref.split(":")[1].startswith("prepare_") and "brief" in facts}
+    assert len(prepares) >= 4, prepares
+    for ref, facts in prepares.items():
+        assert set(create_ops.TASK_FACTS) <= facts, ref
 
 
 def test_a_repair_that_fails_falls_back_to_the_send_back_within_the_cap(tmp_path):
@@ -1336,29 +1374,31 @@ def test_a_strategy_that_is_not_json_is_sent_back_not_repaired(tmp_path):
     assert create_ops.review_design(ctx) == "reloop"
 
 
-def test_a_repair_runs_instead_of_a_second_synthesis(tmp_path):
-    """On the walker: the synthesis runs once, the repair once, then the design."""
-    from refactory_dsh.nn.executor import RunContext, render as render_notes
-
-    model = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, c46_cases.strategy("c1_m3"),
-                       c46_cases.strategy("c1_m3", fixed=True), DESIGN_ANSWER])
+@pytest.mark.parametrize("run, repairs", [("c1_m3", 0), ("d2_m3", 1)])
+def test_a_wiring_gap_costs_no_second_synthesis(tmp_path, run, repairs):
+    """On the walker: the synthesis runs once; a platform fact needs no model call, a
+    real gap one small repair; then the design."""
+    answers = [RESEARCH_ANSWER, PERSPECTIVES_ANSWER, c46_cases.strategy(run)]
+    if repairs:
+        answers.append(c46_cases.strategy(run, fixed=True))
+    model = FakeModel([*answers, DESIGN_ANSWER])
     result = create_module.create(
         CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run"),
         client=model)
     assert result.gate_stop == "gate_strategy", result.error
-    repairs = [p for p in model.prompts if "fails the graph validator's wiring checks" in p]
-    assert len(repairs) == 1 and c46_cases.FEEDBACK["c1_m3"] in repairs[0]
+    asked = [p for p in model.prompts if "fails the graph validator's wiring checks" in p]
+    assert len(asked) == repairs
     assert _front_steps(model.prompts)["synthesize"] == 1
     facts = json.loads((tmp_path / "run" / "facts.json").read_text())
     assert facts["strategy_review_status"] == "Strategy review: PASS"
-    assert '"brief"' in (tmp_path / "run" / "strategy.json").read_text()
-    assert "brief" in json.loads(facts["strategy"])["nodes"][0]["produces"]
+    fact = (c46_cases.PLATFORM[run] or c46_cases.GAP[run])[0]
+    assert fact in json.loads(facts["strategy"])["nodes"][0]["produces"]
 
 
-def test_the_strategy_prompt_states_the_wiring_rule():
+def test_the_strategy_prompt_states_the_wiring_rule_in_one_line():
     prompt = CreateMode().build().nodes["synthesize_strategy"].prompt_template
-    assert "must be in an earlier node's `produces`" in prompt
-    assert '"produces": ["brief"]' in prompt and "`emit_scope`" in prompt
+    assert "- Every `{{fact}}` an agent's prompt names must be in an earlier node's " \
+           "`produces`.\n" in prompt
 
 
 def test_the_research_prompt_states_the_shape_and_the_retry(tmp_path):

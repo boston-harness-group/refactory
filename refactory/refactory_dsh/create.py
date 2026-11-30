@@ -515,11 +515,12 @@ class CreateMode(build_loop.LoopLimits, Mode):
         graph.add(Node(
             "review", "gate", evaluator=f"{OPS}:review_design",
             reads=("strategy.json", "brief.json", "research/", "strategy/"),
-            writes=("strategy-review.txt", "brief.json"),
-            produces=("design_review", "design_attempts_used",
+            # strategy.json and the strategy fact, when it declares a platform fact in code.
+            writes=("strategy-review.txt", "brief.json", "strategy.json"),
+            produces=("strategy", "design_review", "design_attempts_used",
                       "finding_coverage", "strategy_review_status", "strategy_review_advisory",
                       "requires_input", "strategy_repair", "strategy_repair_pending",
-                      "strategy_repairs_used"),
+                      "strategy_repairs_used", "strategy_declared"),
             knobs=("design_attempts",),
             # Each strategy is reviewed again after its one repair (C46).
             max_iterations=16,
