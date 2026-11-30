@@ -338,3 +338,66 @@ def test_a_folder_it_cannot_read_is_refused_in_words(tmp_path):
         root.chmod(0o755)
     assert result.exit_ok is False
     assert f"the target {root.resolve()} cannot be read" in (result.error or "")
+
+
+@pytest.mark.parametrize("project_is_a_repository", [False, True])
+def test_a_target_the_smoke_copied_into_the_run_is_snapshotted_whole(tmp_path, project_is_a_repository):
+    """c2_m3_1130_0941: create's smoke copies the person's folder into its run
+    (`input_guard.copy`), and the mode it built snapshots that copy. The copy is inside
+    the run folder, which made every entry look like the run's own: the snapshot was
+    empty. The run folder may also sit in a project that is a git repository."""
+    from refactory_dsh import input_guard
+
+    person = tmp_path / "person"
+    (person / "shopkit").mkdir(parents=True)
+    (person / "shopkit" / "legacy.py").write_text("OLD = True\n")
+    (person / "app.py").write_text("def answer():\n    return 41\n")
+    project = tmp_path / "project"
+    if project_is_a_repository:
+        git_repo(project)
+    run = project / ".factory" / "runs" / "smoke"
+    run.mkdir(parents=True)
+    knobs, _ = input_guard.copy([input_guard.DeclaredInput("knob", "target", person)],
+                                run / "input-copies", run_dir=run)
+    copied = Path(knobs["target"])
+    assert copied.is_relative_to(run) and (copied / "shopkit" / "legacy.py").is_file()
+    assert target_snapshot.is_plain_folder(copied, run=run)
+
+    result = _fix_pack(run, copied, FIX.replace("===DELETE: old.txt===\n", "===DELETE: shopkit/legacy.py===\n"))
+    assert result.exit_ok, result.error
+    snapshot = run / target_snapshot.SNAPSHOTS / copied.name
+    assert set(git(snapshot, "ls-files").splitlines()) == {"app.py", "shopkit/legacy.py"}
+    payload = json.loads((run / "result.json").read_text())
+    assert payload["deleted"] == ["shopkit/legacy.py"]
+    fresh = tmp_path / "fresh"
+    shutil.copytree(person, fresh)
+    subprocess.run(["git", "apply", payload["patch"]], cwd=fresh, check=True, capture_output=True)
+    assert (fresh / "app.py").read_text() == "def answer():\n    return 42\n"
+    assert (fresh / "notes" / "added.txt").read_text() == "new\n" and not (fresh / "shopkit" / "legacy.py").exists()
+
+
+def test_an_input_inside_the_run_folder_is_copied_whole_and_one_holding_it_leaves_it_out(tmp_path):
+    from refactory_dsh import input_guard
+
+    run = tmp_path / "run"
+    inside = run / "inputs" / "data"
+    inside.mkdir(parents=True)
+    (inside / "a.csv").write_text("1\n")
+    (inside / "sub").mkdir()
+    (inside / "sub" / "b.csv").write_text("2\n")
+    input_guard.copy_folder(inside, tmp_path / "copy", run_dir=run)
+    assert sorted(p.relative_to(tmp_path / "copy").as_posix() for p in (tmp_path / "copy").rglob("*.csv")) == [
+        "a.csv", "sub/b.csv"]
+    # Snapshotted inside the run, a link to its own file stays a link.
+    (inside / "alias.csv").symlink_to("a.csv")
+    snapshot = target_snapshot.snapshot(inside, run)
+    assert (snapshot / "alias.csv").is_symlink() and target_snapshot.left_out_links(snapshot) == []
+    (inside / "alias.csv").unlink()
+    assert set(input_guard._hash_path(inside, run_dir=run)) == {str(inside / "a.csv"), str(inside / "sub" / "b.csv")}
+    # The run inside its input is still left out.
+    holder = tmp_path / "holder"
+    (holder / "runs" / "r").mkdir(parents=True)
+    (holder / "x.txt").write_text("x\n")
+    (holder / "runs" / "r" / "own.txt").write_text("run's\n")
+    input_guard.copy_folder(holder, tmp_path / "copy2", run_dir=holder / "runs" / "r")
+    assert (tmp_path / "copy2" / "x.txt").is_file() and not (tmp_path / "copy2" / "runs" / "r").exists()

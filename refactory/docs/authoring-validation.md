@@ -109,8 +109,9 @@ undeclared knob defaults to are left alone, so a settings file keeps its neighbo
 directory: `knob-<name>` for knob inputs, `data-<name>` for data-node `source_path`
 inputs; data-node copies carry the `source_format` from the describe payload.
 Directory inputs are copied recursively (symlinks followed); file inputs are copied
-into their prefixed directory. `.factory` and the run folder are excluded from both
-copies and baseline hashing, so the smoke's own output never appears as an input change
+into their prefixed directory. `.factory` and, when an input holds it, the run folder are
+excluded from both copies and baseline hashing (an input inside the run folder is copied
+and hashed whole), so the smoke's own output never appears as an input change
 (a folder link from elsewhere in the input into one of them is followed: its files are
 input too). `.git` is copied, so a repository input stays a repository (history,
 branch, uncommitted changes), but it is not hashed, because git rewrites its own files

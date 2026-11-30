@@ -847,9 +847,12 @@ is a declaration rather than a special case in the library:
   such modes, not special cases of the engine.
 - **A plain folder is a target too, and only read (C31).** A `target` that no git
   repository holds is copied into the run as `<run>/target-snapshot/<name>` (writable,
-  without `.factory`, the run folder or nested `.git` directories, through
-  `input_guard.copy_folder`), made a repository with one commit by a fixed author, and the
-  run branches from that (`target_snapshot`). Every file is committed, even one a
+  without `.factory`, nested `.git` directories, or the run folder when the target holds
+  it, through `input_guard.copy_folder`), made a repository with one commit by a fixed author, and the
+  run branches from that (`target_snapshot`). A target inside the run folder (the
+  protected copy create's smoke makes there) is copied whole, and counts as plain even
+  when the run folder sits in a git repository, unless a `.git` lies between it and the
+  run folder. Every file is committed, even one a
   `.gitignore` there names; a link into the folder stays a link, and one out of it is
   left out and named to emit and in the report. Snapshot git calls run without
   `GIT_DIR` and the other variables that point git elsewhere. The facts name it as
