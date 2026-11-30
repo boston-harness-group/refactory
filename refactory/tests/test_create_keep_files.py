@@ -300,3 +300,18 @@ def test_a_write_in_place_clears_what_an_earlier_answer_left(tmp_path, project):
     assert not (root / "stale.py").exists(), "an earlier answer's file survived"
     assert (root / "ops.py").read_text() == good_files(NAME)["ops.py"]
     assert ctx.read_json("staging/manifest.json")["kept"] == []
+
+
+def test_a_failing_read_back_leaves_the_worktree(tmp_path, project, monkeypatch):
+    """Review round 2: the worktree is released only once the registry reads the installed
+    package back, so a read-back that fails leaves the reviewed commit where a retry of the
+    install finds it."""
+    from refactory_dsh import sandbox
+
+    ctx = _start(tmp_path, monkeypatch, edit=False)
+    _emit(ctx, render(good_files(NAME)))
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: sandbox.SandboxResult(
+        ok=False, returncode=1, stderr="it does not import"))
+    with pytest.raises(ValueError, match="installed but not readable"):
+        package_delivery.install_package(ctx)
+    assert Path(ctx.facts["worktree"]).is_dir()

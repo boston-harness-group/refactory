@@ -265,7 +265,6 @@ def install_package(ctx: Any) -> dict[str, Any]:
         swap_in(package, shared)
     finally:
         shutil.rmtree(built, ignore_errors=True)
-    release_worktree(found)
     registry.install_workspace(project)
     importlib.invalidate_caches()
     if name not in registry.discover_names(project):
@@ -273,6 +272,9 @@ def install_package(ctx: Any) -> dict[str, Any]:
     described = sandbox.describe_package(name, project=project)
     if not described.ok:
         raise ValueError(f"the package is installed but not readable: {described.problem()}")
+    # Only once the registry reads it back: a read-back that fails leaves the worktree, so
+    # a retry of this step finds the reviewed commit where it was.
+    release_worktree(found)
     ctx.write_json("registered.json", described.payload["describe"])
     registered = ", ".join(described.payload["ids"])
     report = _update_report(ctx, installed=True, install_result=INSTALLED,
