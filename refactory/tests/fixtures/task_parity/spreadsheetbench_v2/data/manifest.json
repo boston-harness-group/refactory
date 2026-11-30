@@ -1,0 +1,16 @@
+{
+  "parts": {
+    "train": [
+      "sb2-synth-001",
+      "sb2-synth-002"
+    ],
+    "val": [
+      "sb2-synth-003"
+    ],
+    "test": [
+      "sb2-synth-004"
+    ]
+  },
+  "excluded": {},
+  "gold_fails": []
+}

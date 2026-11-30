@@ -1,0 +1,177 @@
+{
+  "task_ref": "refactory_packages.livemath.tasks:LiveMathTask",
+  "declarations": {
+    "graded_files": [
+      "answer.txt"
+    ],
+    "item_files": {},
+    "tool_environment": null,
+    "grader_fields": [
+      "correct_choice",
+      "label",
+      "label_text",
+      "theorem",
+      "sketch"
+    ],
+    "item_metadata": [
+      "task_type"
+    ],
+    "item_context": []
+  },
+  "parts": {
+    "train/seed_0": {
+      "ids": [
+        "jan2099:1",
+        "jan2099:2"
+      ],
+      "items": {
+        "jan2099:1": {
+          "current_item": "232a8f673e8c6651beb0c84692afb2463cf1d98a197582de2199891a0e3b7b64",
+          "begin": "232a8f673e8c6651beb0c84692afb2463cf1d98a197582de2199891a0e3b7b64",
+          "item_files": {},
+          "item_meta": "a6484c8b6228a78be50ba3a43b542365624f3d6ebb7641902c3298174e66becb",
+          "item_context": {}
+        },
+        "jan2099:2": {
+          "current_item": "f3f25dc482af13bca8f9f0284b021db21038414ce126fefabc3a17b3bef0f9b4",
+          "begin": "f3f25dc482af13bca8f9f0284b021db21038414ce126fefabc3a17b3bef0f9b4",
+          "item_files": {},
+          "item_meta": "dda1288e51c491935b836478ee8939e5955efe50c131a48ca4b70dda19ca2e63",
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "jan2099:1": {
+          "empty": "03541e81d47a32391fd298bcbfb1671d2143a593dcc77098fda9295e40cd6312",
+          "gold_answer": "4b21a9d33d579627c11fb2766cfe0db7d65ff23ce11153ac370a5c3efe102070",
+          "wrong_choice": "0e836e0769591b44e72ed76516231505a897efaeb535200273e49c5a9fbc9131"
+        },
+        "jan2099:2": {
+          "empty": "4a4ffdf38f72fa1ce734a8b7a1b443922f26f4dc512ab347f39752d49bbd09eb",
+          "gold_answer": "b4e58ca1d5c8417311362c17c0dd545f57b7bf49f8117e5cd6490dd2aff23a1f",
+          "wrong_choice": "072082f9156726bf7d157d78d7453407b827e0b3b8592bbf800fa1014d105cc4"
+        }
+      }
+    },
+    "train/seed_1": {
+      "ids": [
+        "jan2099:2",
+        "jan2099:1"
+      ],
+      "items": {
+        "jan2099:2": {
+          "current_item": "7a31afcb0ca38828e3c87c10e9228df81eac7973e2593acbe36710a6ebfb5516",
+          "begin": "7a31afcb0ca38828e3c87c10e9228df81eac7973e2593acbe36710a6ebfb5516",
+          "item_files": {},
+          "item_meta": "dda1288e51c491935b836478ee8939e5955efe50c131a48ca4b70dda19ca2e63",
+          "item_context": {}
+        },
+        "jan2099:1": {
+          "current_item": "232a8f673e8c6651beb0c84692afb2463cf1d98a197582de2199891a0e3b7b64",
+          "begin": "232a8f673e8c6651beb0c84692afb2463cf1d98a197582de2199891a0e3b7b64",
+          "item_files": {},
+          "item_meta": "a6484c8b6228a78be50ba3a43b542365624f3d6ebb7641902c3298174e66becb",
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "jan2099:2": {
+          "empty": "5c82b9cf7f37106f9be41050fa197e5b16b6a31edb2eee80c136d414c331ebc4",
+          "gold_answer": "fd59625723f7495fe7f8103fc25cae04c1e5185f4e18f60bd8d120b9e0e58f6b",
+          "wrong_choice": "9370ed28ab26c895974739364f372ec3947635fe12502753cea77675371d18df"
+        },
+        "jan2099:1": {
+          "empty": "03541e81d47a32391fd298bcbfb1671d2143a593dcc77098fda9295e40cd6312",
+          "gold_answer": "4b21a9d33d579627c11fb2766cfe0db7d65ff23ce11153ac370a5c3efe102070",
+          "wrong_choice": "0e836e0769591b44e72ed76516231505a897efaeb535200273e49c5a9fbc9131"
+        }
+      }
+    },
+    "val/seed_0": {
+      "ids": [
+        "jan2099:3"
+      ],
+      "items": {
+        "jan2099:3": {
+          "current_item": "3bbc386adff064e1229d9194be8e173b5ad125bd574618935f897b0dcc4aecda",
+          "begin": "3bbc386adff064e1229d9194be8e173b5ad125bd574618935f897b0dcc4aecda",
+          "item_files": {},
+          "item_meta": "1e38968ff417e186e396fbb7c9bb1fa673f415ef0ca8f61935114ba09e1c7927",
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "jan2099:3": {
+          "empty": "e38f32dfa06da72da2aa9196d2905ea289eda0cc3a0fe4ea92b13fe1b689b0f6"
+        }
+      }
+    },
+    "val/seed_1": {
+      "ids": [
+        "jan2099:3"
+      ],
+      "items": {
+        "jan2099:3": {
+          "current_item": "439ec5561595d242e9a485211c715e383365286f021d52f18418545d490fbd0d",
+          "begin": "439ec5561595d242e9a485211c715e383365286f021d52f18418545d490fbd0d",
+          "item_files": {},
+          "item_meta": "1e38968ff417e186e396fbb7c9bb1fa673f415ef0ca8f61935114ba09e1c7927",
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "jan2099:3": {
+          "empty": "e38f32dfa06da72da2aa9196d2905ea289eda0cc3a0fe4ea92b13fe1b689b0f6"
+        }
+      }
+    },
+    "test/seed_0": {
+      "ids": [
+        "jan2099:4"
+      ],
+      "items": {
+        "jan2099:4": {
+          "current_item": "e85d11c3787047a331ca54d3438c48e62d65348084a14b1c47931e5797f3c199",
+          "begin": "e85d11c3787047a331ca54d3438c48e62d65348084a14b1c47931e5797f3c199",
+          "item_files": {},
+          "item_meta": "42ef1c923faf6b45999944fc414c3b603f67a01f38f81de4f033a3694b291cf8",
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "jan2099:4": {
+          "empty": "e5738c2932ae7b2d0abb64d55bdbb564127182797bb4fcf69059ed7cc35df591"
+        }
+      }
+    },
+    "test/seed_1": {
+      "ids": [
+        "jan2099:4"
+      ],
+      "items": {
+        "jan2099:4": {
+          "current_item": "235fd214e07c32f9a55c5ee077b46edf0d4d883f3e105e8c93f89b9d46c5a5c0",
+          "begin": "235fd214e07c32f9a55c5ee077b46edf0d4d883f3e105e8c93f89b9d46c5a5c0",
+          "item_files": {},
+          "item_meta": "42ef1c923faf6b45999944fc414c3b603f67a01f38f81de4f033a3694b291cf8",
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "jan2099:4": {
+          "empty": "a1613fbcef89a44362abfac04f1b30051e5d8585558bb8d295325670fc6d8c11"
+        }
+      }
+    }
+  },
+  "grader_secrets_train": [
+    "10e6e970e874a7e070dce3d1533e3578ca92515e664701880c8d61e5567facc5",
+    "335b1961488e3de24d8de0b08e1903d4af0e6966da8db712f482a3c002da511e",
+    "47575adfff8c9306c0a63da18f7cb7ac02ad2abd322259bc5a9db696a646b1a7",
+    "4b13aed1f4080e4911047795dec1aa960c672ad5c2a540017eb526898ec79e2c",
+    "579ddc70879ca8ea7450f531991550fac5aa78180652256309ac690537c06b9c",
+    "af33dffdd72c1fa58f39d98571de55d43418dfb035f3b10ac040a66005b87200",
+    "af60a33ded9f7b25d8680bdfe90f77b43fcbd997a842a87c5190c09f5aa478e7",
+    "f2935c63914b42a2dc4e0f06c5bc0a59f8b8ea3167dcff560d7eca6a2a687536"
+  ]
+}

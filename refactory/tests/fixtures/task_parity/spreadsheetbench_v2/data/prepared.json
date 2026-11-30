@@ -1,0 +1,20 @@
+{
+  "manifest_sha256": "1e560971321577f0b8bb0b526ffc9f4f110737b2bd67fbbbe87f7773264a5961",
+  "tasks_sha256": "76f2c93afa3803d316c2654824bf23189caf21682c496eb583159a22cac54a85",
+  "files": {
+    "Debugging/t001/input.xlsx": "a04c2f4890fec1af502885d4e2fc7ae6e088dd7c502ebf0d79d1d82067e9c4aa",
+    "Debugging/t001/golden.xlsx": "bd298db54e511cedd6906c9437cfa97579a215a94c1b3dda94236f3c0d92f9df",
+    "Financial_Model/t002/input.xlsx": "a04c2f4890fec1af502885d4e2fc7ae6e088dd7c502ebf0d79d1d82067e9c4aa",
+    "Financial_Model/t002/golden.xlsx": "49adfc8a42b9c46b06320567a2fc3354bb16cc5908831f5f37d2398c4e103cf6",
+    "Template/t003/input.xlsx": "a04c2f4890fec1af502885d4e2fc7ae6e088dd7c502ebf0d79d1d82067e9c4aa",
+    "Template/t003/golden.xlsx": "3a730d5f7e159e84f558bb495cbaa5372d68d4b6a0bc67b68f58063eff3608e1",
+    "Debugging/t004/input.xlsx": "a04c2f4890fec1af502885d4e2fc7ae6e088dd7c502ebf0d79d1d82067e9c4aa",
+    "Debugging/t004/golden.xlsx": "1748f42ed57dee43bf71b8e6fa438d9de5e39078d0e52f46c068a6177183b325"
+  },
+  "sanity": {
+    "tasks_sha256": "76f2c93afa3803d316c2654824bf23189caf21682c496eb583159a22cac54a85",
+    "graded": 4,
+    "gold_fails": [],
+    "input_passes": []
+  }
+}

@@ -1,0 +1,68 @@
+[
+  {
+    "month": "jan2099",
+    "no": 1,
+    "theorem": "For all x, x + 0 = x",
+    "sketch": "By the additive identity axiom.",
+    "theorem_type": ["algebra"],
+    "mcq": {
+      "question": "What is 2 + 2?",
+      "choices": [
+        {"label": "A", "text": "3"},
+        {"label": "B", "text": "4"},
+        {"label": "C", "text": "5"}
+      ],
+      "correct_choice": {"label": "B", "text": "4"}
+    }
+  },
+  {
+    "month": "jan2099",
+    "no": 2,
+    "theorem": "The sum of angles in a triangle is 180 degrees",
+    "sketch": "By Euclid's parallel postulate.",
+    "theorem_type": ["geometry"],
+    "mcq": {
+      "question": "How many sides does a triangle have?",
+      "choices": [
+        {"label": "A", "text": "2"},
+        {"label": "B", "text": "3"},
+        {"label": "C", "text": "4"},
+        {"label": "D", "text": "5"}
+      ],
+      "correct_choice": {"label": "B", "text": "3"}
+    }
+  },
+  {
+    "month": "jan2099",
+    "no": 3,
+    "theorem": "Every positive integer greater than 1 has a prime factorization",
+    "sketch": "By strong induction.",
+    "theorem_type": ["number_theory"],
+    "mcq": {
+      "question": "What is the smallest prime number?",
+      "choices": [
+        {"label": "A", "text": "1"},
+        {"label": "B", "text": "2"},
+        {"label": "C", "text": "3"}
+      ],
+      "correct_choice": {"label": "B", "text": "2"}
+    }
+  },
+  {
+    "month": "jan2099",
+    "no": 4,
+    "theorem": "The derivative of x^n is n*x^(n-1)",
+    "sketch": "By the limit definition of the derivative.",
+    "theorem_type": ["calculus"],
+    "mcq": {
+      "question": "What is the derivative of x^2?",
+      "choices": [
+        {"label": "A", "text": "x"},
+        {"label": "B", "text": "2x"},
+        {"label": "C", "text": "x^2"},
+        {"label": "D", "text": "2"}
+      ],
+      "correct_choice": {"label": "B", "text": "2x"}
+    }
+  }
+]

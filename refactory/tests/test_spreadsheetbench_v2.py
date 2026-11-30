@@ -259,14 +259,9 @@ def _copy(src: str, dst: str) -> tuple[bool, str]:
 def fake_lo(tmp_path, monkeypatch):
     """LibreOffice stand-in: ``SB_SOFFICE`` names a ``soffice``, and the ``python`` beside
     it runs V2's helper's part as a copy (no recalculation), in every process."""
-    folder = tmp_path / "fake-lo"
-    folder.mkdir()
-    (folder / "soffice").write_text("#!/bin/sh\necho 'LibreOffice stand-in'\n")
-    # The helper's last two arguments are the copy and where to store it (its flags vary).
-    (folder / "python").write_text('#!/bin/sh\nfor a; do src=$dst; dst=$a; done\n'
-                                   'cp "$src" "$dst" && echo \'{"ok": true}\'\n')
-    for name in ("soffice", "python"):
-        (folder / name).chmod(0o755)
+    from sb2_fakes import make_fake_lo
+
+    folder = make_fake_lo(tmp_path / "fake-lo")
     monkeypatch.setenv(recalc.SOFFICE_ENV, str(folder / "soffice"))
     return folder
 
