@@ -135,6 +135,59 @@ def _kill_run_group(group: int | None) -> None:
         activity.end_groups([group])
 
 
+#: How long a stopped or finished run waits, in all, for its output readers to reach the
+#: end of the child's pipes. A descendant that left the child's process group (a worker
+#: in a session of its own) can hold them open for as long as it runs; the readers are
+#: daemon threads and are left to end with it.
+READERS_GRACE_S = 5.0
+
+
+def _stop_run(process: subprocess.Popen, group: int | None, watch: Path | None) -> bool:
+    """Stop a DSH child promptly, however it behaves; return whether it had to be killed.
+
+    The child is asked first (SIGTERM), so DSH ends its workers by its own disposal, and
+    given at most ``owned_process.SHUTDOWN_GRACE_S`` to exit. Then, whether it exited or
+    not, its whole process group and every group the run's node commands and workers
+    recorded are ended (`activity.end_groups`: SIGTERM, then SIGKILL), and a child still
+    there is killed. Nothing here reads, waits on or closes the child's pipes: the run's
+    reader threads own them, and closing one a reader is blocked on waits for that
+    reader -- that is, for whatever still holds the pipe, a model session included.
+    """
+    from refactory_dsh import owned_process
+
+    try:
+        process.terminate()
+    except ProcessLookupError:
+        pass
+    forced = False
+    try:
+        process.wait(timeout=owned_process.SHUTDOWN_GRACE_S)
+    except subprocess.TimeoutExpired:
+        forced = True
+    try:
+        _kill_run_group(group)
+        activity.end_recorded(watch)
+    finally:
+        if process.poll() is None:
+            forced = True
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+    return forced
+
+
+def _join_readers(readers: list[Thread]) -> None:
+    """Wait for the output readers, at most ``READERS_GRACE_S`` in all."""
+    deadline = time.monotonic() + READERS_GRACE_S
+    for reader in readers:
+        reader.join(timeout=max(0.0, deadline - time.monotonic()))
+
+
 def run_on_dsh(
     state: dict[str, Any],
     workdir: Path,
@@ -288,7 +341,8 @@ def run_on_dsh(
         if stored["provider"]:
             command += ["--provider", stored["provider"], "--model", stored["model"]]
     started = time.time()
-    from refactory_dsh.owned_process import shutdown, _termination_as_exit
+    from refactory_dsh import owned_process
+    from refactory_dsh.owned_process import _termination_as_exit
     with _termination_as_exit():
         process = subprocess.Popen(command, cwd=str(repo_root or REPO_ROOT), env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -426,22 +480,27 @@ def run_on_dsh(
                     raise EvaluationStopped("the spine run was shut down: the evaluation was stopped")
             except BaseException as error:
                 try:
-                    shutdown(process)
+                    forced = _stop_run(process, run_group, watch)
                 finally:
-                    _kill_run_group(run_group)
-                    activity.end_recorded(watch)
                     activity.forget_process(child_record)
                     untrack_run(process)
-                for reader in readers:
-                    reader.join(timeout=5)
+                _join_readers(readers)
                 _stop_watching()
                 if telemetry is not None:
                     telemetry.finish("timed_out" if isinstance(error, subprocess.TimeoutExpired) else (
                         "budget_exhausted" if type(error).__name__ == "BudgetExhausted" else "cancelled"), str(error))
                 if isinstance(error, subprocess.TimeoutExpired):
-                    stopped = f" ({_timeout_kind})" if _timeout_kind else ""
+                    # The limit that fired, by its own length: the backstop is not the
+                    # inactivity limit it backs.
+                    if _timeout_kind == "backstop":
+                        stopped = (f" (backstop) after {round(_backstop_s)}s, the backstop of its "
+                                   f"{timeout_s}s inactivity limit")
+                    else:
+                        stopped = (f" ({_timeout_kind})" if _timeout_kind else "") + f" after {timeout_s}s"
+                    note = (f"; it did not stop within {owned_process.SHUTDOWN_GRACE_S}s of being asked; forced exit"
+                            if forced else "")
                     return DshRun(facts={}, workdir=workdir, returncode=-1,
-                                  stderr=f"dsh timed out{stopped} after {timeout_s}s; owned runtime shutdown requested",
+                                  stderr=f"dsh timed out{stopped}; owned runtime shutdown requested{note}",
                                   duration_s=time.time() - started,
                                   timeout_kind=_timeout_kind)
                 raise
@@ -452,8 +511,7 @@ def run_on_dsh(
             _kill_run_group(run_group)
             activity.end_recorded(watch)
             activity.forget_process(child_record)
-            for reader in readers:
-                reader.join()
+            _join_readers(readers)
             _stop_watching()
             stdout, stderr = "".join(out_lines), "".join(err_lines)
             try:

@@ -817,7 +817,9 @@ def _run_watched(
             forced = _stop_watched(proc, workdir)
             for reader in readers:
                 reader.join(timeout=5)
-            note = (f"timed out ({stop}) after {timeout_s}s" if stop != "cancelled" else
+            note = (f"timed out (backstop) after {round(backstop_s)}s, the backstop of its "
+                    f"{timeout_s}s inactivity limit" if stop == "backstop" else
+                    f"timed out ({stop}) after {timeout_s}s" if stop != "cancelled" else
                     "stopped: a run beside it failed, so its result was not needed")
             if forced:
                 note += (f"; the run did not stop within {STOP_GRACE_S}s of being asked; "

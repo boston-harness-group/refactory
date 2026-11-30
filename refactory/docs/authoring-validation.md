@@ -333,6 +333,14 @@ resource exhaustion stop with their actual outcome. The artifact and evidence
 remain for explicit unblock/recovery; repeating code generation cannot install an
 unavailable validation dependency.
 
+In a create run, a `ModuleNotFoundError` in the built mode's run is judged by who owes
+the module (`create_ops.smoke_failure_kind`). If the package itself provides the module,
+or the inputs the run was given do (a target repository's copy), it is the product's
+defect and goes back to the builder. The same holds for a module the package imports
+without declaring it. Only a module the package declares in its `tools.py` and that
+this machine lacks is an unavailable dependency. A failure the check cannot classify
+also goes back to the builder, with its evidence; it never stops the check.
+
 The shared resource ledger accounts for work, validation and repair, including
 nested model smoke. Review and completion use the validation allocation; a repair
 returns to work admission. Token and elapsed caps remain optional and unset by

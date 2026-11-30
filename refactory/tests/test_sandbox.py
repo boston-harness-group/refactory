@@ -796,6 +796,8 @@ def test_run_sandboxed_backstop_fires_despite_activity(tmp_path, monkeypatch):
     result = sandbox.run_sandboxed(code, workdir=tmp_path / "backstop", timeout_s=1, inactivity=True)
     assert result.timed_out
     assert result.timeout_kind == "backstop"
+    # It says how long the backstop was, not the inactivity limit it backs.
+    assert "timed out (backstop) after 2s, the backstop of its 1s inactivity limit" in result.stderr
 
 
 def test_run_sandboxed_propagates_inner_timeout_kind(tmp_path):

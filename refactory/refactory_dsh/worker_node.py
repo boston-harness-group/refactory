@@ -279,6 +279,11 @@ def main() -> int:
             from refactory_dsh.run import _read_facts
             before_visit = snapshot_outputs(workdir, spec.get('writes'))
             facts_before = _read_facts(workdir)
+        # A watched run records this worker's process group, its model session's included,
+        # so a run that is stopped ends it even when the runtime that started it, which
+        # would end it by its own disposal, had to be killed (`dsh_runtime._stop_run`).
+        from refactory_dsh import activity
+        record = activity.record_process()
         try:
             receipt = execute(spec, Path.cwd())
             print(json.dumps({'node': receipt['node'], 'status': receipt['status']}))
@@ -321,6 +326,8 @@ def main() -> int:
                 print('--- refactory optional node missing ---', file=sys.stderr)
                 return 0
             raise
+        finally:
+            activity.forget_process(record)
     except Exception as error:
         print(f'worker: {error}', file=sys.stderr)
         # The one line the spine names the failure by (`nodeErrorLine`): the error's type

@@ -2367,6 +2367,60 @@ def guarded_inputs(ctx: Any, identifier: str, project: Path, *, timeout_s: int,
                                run_root=ctx.workdir)
 
 
+def _modules_in(folder: Path) -> set[str]:
+    """The top-level Python modules a folder provides: its ``x.py`` and its packages
+    ``x/``, at its root and under ``src/`` (a src layout)."""
+    names: set[str] = set()
+    for root in (folder, folder / "src"):
+        if not root.is_dir():
+            continue
+        for entry in root.iterdir():
+            if entry.suffix == ".py" and entry.is_file():
+                names.add(entry.stem)
+            elif entry.is_dir() and (entry / "__init__.py").is_file():
+                names.add(entry.name)
+            elif entry.is_dir() and entry.name.isidentifier() and any(entry.glob("*.py")):
+                names.add(entry.name)  # a namespace package
+    return names
+
+
+def smoke_failure_kind(ctx: Any, detail: str, *, workdir: Path | None = None,
+                       project: Path | None = None, timed_out: bool = False,
+                       returncode: int | None = None) -> str:
+    """What a failed run of the built mode means (`authoring_evidence.module_failure_kind`):
+    a missing module is the environment's only when the package declares it needs it
+    (its ``tools.py``) and nothing of the product provides it -- not the package itself,
+    and not its input (the copies of the target repository and the other inputs the run
+    was given, under ``workdir``). Never raises: a classification that fails is the
+    product's ``code_failure``, so the builder gets the evidence instead of the run
+    stopping (m3, ``No module named 'bookingkit'``)."""
+    from refactory_dsh import authoring_evidence as evidence, toolchain
+
+    try:
+        name = str(ctx.facts["name"])
+        project = Path(project) if project is not None else project_for_nodes()
+        declared: set[str] = set()
+        try:
+            declared = {tool.probe.strip().split(".", 1)[0]
+                        for tool in toolchain.read_tools(name, project) if tool.kind == "python"}
+        except toolchain.ToolchainError:
+            pass  # an unreadable declaration declares nothing; the structural check says so
+        provided = {"refactory_packages", name, *_modules_in(registry.workspace_root(project) / name)}
+        if workdir is not None:
+            run = Path(workdir)
+            provided |= _modules_in(run)
+            copies = run / "input-copies"
+            for folder in [*(sorted(copies.iterdir()) if copies.is_dir() else []),
+                           run / "target-snapshot"]:
+                provided |= _modules_in(folder)
+        return evidence.module_failure_kind(detail, declared=declared, provided=provided,
+                                            timed_out=timed_out, returncode=returncode)
+    except Exception as exc:  # noqa: BLE001 - classification must never stop the build
+        print(f"refactory: warning: the smoke's failure could not be classified ({exc!r}); "
+              "it goes back to the builder", file=sys.stderr)
+        return "code_failure"
+
+
 def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
           described: Any = None, check_input: bool = True,
           agent_nodes: list[str] | None = None) -> dict[str, Any]:
@@ -2386,7 +2440,6 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
     for several runs.
     """
     from refactory_dsh import sandbox
-    from refactory_dsh.authoring_evidence import failure_kind
     import uuid
 
     name = str(ctx.facts["name"])
@@ -2526,7 +2579,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
         "incident_reruns": {"excluded": sorted(excluded_ids)} if excluded_ids else None,
         "item_errors": item_errors or None,
         "status": ("pass" if ok else "split_refused" if refused else
-                   failure_kind(error, timed_out=result.timed_out, returncode=result.returncode)),
+                   smoke_failure_kind(ctx, error, workdir=workdir, project=project,
+                                      timed_out=result.timed_out, returncode=result.returncode)),
     }
     for warning in warnings:
         print(f"refactory: warning: {warning}", file=sys.stderr)
@@ -2544,7 +2598,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
     except ValueError:
         payload["ok"] = False
         payload["error"] = str(sys.exc_info()[1])
-        payload["status"] = failure_kind(payload["error"])
+        payload["status"] = smoke_failure_kind(ctx, payload["error"], workdir=workdir,
+                                               project=project)
         ctx.write_json("smoke.json", payload)
         raise
     score = float(result.payload.get("score") or 0.0)
@@ -2554,7 +2609,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
     except ValueError:
         payload["ok"] = False
         payload["error"] = str(sys.exc_info()[1])
-        payload["status"] = failure_kind(payload["error"])
+        payload["status"] = smoke_failure_kind(ctx, payload["error"], workdir=workdir,
+                                               project=project)
         ctx.write_json("smoke.json", payload)
         raise
     revised = _revision(ctx, revision, score, not_comparable=(
@@ -2740,8 +2796,23 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
                               "revision": ctx.read_json("revision.json", None)})
         return "repair", detail
     detail = f"{type(exc).__name__}: {exc}"
-    receipt = ctx.read_json("smoke.json", {})
-    kind = receipt.get("status") if receipt.get("status") not in (None, "pass") else evidence.failure_kind(detail)
+    receipt: dict[str, Any] = {}
+    try:
+        receipt = ctx.read_json("smoke.json", {}) or {}
+        kind = receipt.get("status")
+        if kind in (None, "pass") or not isinstance(kind, str):
+            kind = smoke_failure_kind(ctx, detail, workdir=receipt.get("workdir"))
+    except Exception as unexpected:  # noqa: BLE001 - never stop the build on this
+        # The failure could not be classified: it goes back to the builder with its
+        # evidence, as the product's defect, rather than ending the check.
+        try:
+            evidence.record(ctx, {"status": "code_failure", "detail": detail,
+                                  "classification_error": repr(unexpected), "smoke": receipt,
+                                  "revision": None})
+        except Exception as unrecorded:  # noqa: BLE001
+            print(f"refactory: warning: the smoke's failure was not recorded ({unrecorded!r})",
+                  file=sys.stderr)
+        return "repair", detail
     if isinstance(exc, SplitRefused):
         # Not the produced code's defect: no repair can make the split samplable.
         kind = "split_refused"

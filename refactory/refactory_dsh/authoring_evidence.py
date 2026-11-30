@@ -850,6 +850,50 @@ def failure_kind(detail: str, *, timed_out: bool = False, returncode: int | None
     return "code_failure"
 
 
+#: Python's report of an import it could not make: the exception's own line,
+#: ``ModuleNotFoundError: No module named 'x.y'``, as a traceback ends with it and as the
+#: runtime quotes a failed node's error.
+_NO_MODULE = re.compile(r"""ModuleNotFoundError: No module named ['"]([\w.]+)['"]""")
+
+
+def missing_modules(detail: str) -> list[str]:
+    """The top-level modules a failure could not import, in the order it names them: each
+    ``ModuleNotFoundError`` it raised or quotes (`_NO_MODULE`)."""
+    names: list[str] = []
+    for found in _NO_MODULE.finditer(detail):
+        top = found.group(1).split(".", 1)[0]
+        if top not in names:
+            names.append(top)
+    return names
+
+
+def module_failure_kind(detail: str, *, declared: set[str] | frozenset[str],
+                        provided: set[str] | frozenset[str],
+                        timed_out: bool = False, returncode: int | None = None) -> str:
+    """`failure_kind` for a built mode's run, with a missing module judged by who owes it,
+    never by the words ``ModuleNotFoundError`` alone.
+
+    A module the built package or its input provides (``provided``: the package's own
+    modules, the target repository's) or one it imports without declaring it is the
+    product's defect: ``code_failure``, which goes back to the builder. Only a module
+    the package declares it needs (``declared``: its ``tools.py``, `toolchain`) and that
+    is not here is the environment's gap: ``unavailable``. What else the failure says is
+    classified as `failure_kind` classifies it, the missing modules aside.
+    """
+    kind = failure_kind(detail, timed_out=timed_out, returncode=returncode)
+    missing = missing_modules(detail)
+    if kind != "unavailable" or not missing:
+        return kind
+    # Unavailable for a reason besides the modules (a credential, a command not found)?
+    rest = failure_kind(_NO_MODULE.sub("", detail).replace("ModuleNotFoundError", ""),
+                        timed_out=timed_out, returncode=returncode)
+    if rest == "unavailable":
+        return rest
+    if any(name in declared and name not in provided for name in missing):
+        return "unavailable"
+    return "code_failure"
+
+
 def stop_unrepairable(kind: str, detail: str) -> None:
     if kind != "code_failure":
         raise ValueError(f"validation {kind}: {detail}. Preserve the artifact; "
