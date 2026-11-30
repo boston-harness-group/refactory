@@ -96,10 +96,12 @@ SELF_CHECK = ".self"
 #: the check of the same commit beside the reviews to reuse (`_reusable`).
 SELF_CHECK_PASS = "self-check-pass.json"
 #: The receipts a reused smoke, empty-input run and adversarial cases stand for.
-REUSED_RECEIPTS = ("smoke.json", "empty-input.json", "revision.json", "adversarial.json")
+REUSED_RECEIPTS = ("smoke.json", "empty-input.json", "revision.json", "adversarial.json",
+                   "probe.json")
 #: What the self-check is, in its record.
 SELF_CHECK_SAYS = ("the package check: its structure, then the mode run on the brief's "
-                   "samples, with its input empty and on its adversarial cases, at once")
+                   "samples, with its input empty, on its adversarial cases and with its input "
+                   "scripts probed, at once")
 #: What the self-check found, by the stage of the package check that failed (`check`).
 STAGE_SAYS = {
     "structure": "the package check found problems in its structure",
@@ -107,6 +109,7 @@ STAGE_SAYS = {
     "empty-input": "the mode failed the run with its input empty",
     "adversarial": ("the mode reported success on one of its adversarial cases, or its "
                     "score there could not tell success from failure"),
+    "probe": "the mode ran an input script on the person's own folder, not on its own copy",
 }
 
 
@@ -335,10 +338,12 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     smoke = ctx.read_json("smoke.json", {}) or {}
     empty = ctx.read_json("empty-input.json", {}) or {}
     cases = ctx.read_json(adversarial.RECEIPT, {}) or {}
+    probe = ctx.read_json("probe.json", {}) or {}
     detail = (f"the package check passed: the structure is sound; the smoke of "
               f"{smoke.get('mode')} finished (score {smoke.get('score')}); the empty-input "
               f"check: {empty.get('status') or 'not run'}; the adversarial cases: "
-              f"{cases.get('status') or 'none declared'}")
+              f"{cases.get('status') or 'none declared'}; the input probe: "
+              f"{probe.get('status') or 'not run'}")
     if self_check:
         _keep_pass(ctx, attempt, guard, detail)
     if reused is not None:
@@ -353,11 +358,11 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
 
 #: The package check's runs of the mode, each in its own input-guard window, in the order
 #: their failures are reported.
-STAGES = ("smoke", "empty-input", "adversarial")
+STAGES = ("smoke", "empty-input", "adversarial", "probe")
 
 #: Each stage's receipt, which says when the person's input changed in its window.
 _RECEIPTS = {"smoke": "smoke.json", "empty-input": "empty-input.json",
-             "adversarial": "adversarial.json"}
+             "adversarial": "adversarial.json", "probe": "probe.json"}
 
 
 def _mark_input_changed(ctx: Any, stage: str, exc: Any) -> None:
@@ -425,11 +430,18 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
                                 check_input=False, agent_nodes=agent_nodes)
 
     def mode_jobs(mode: str, about: Any) -> dict[str, Any]:
+        from refactory_dsh import input_probe
+
         jobs: dict[str, Any] = {}
         if smoke:
             jobs["empty-input"] = lambda: create_ops.check_empty_input(
                 ctx, project=view, guard=guard / "empty-input", identifier=mode,
                 check_input=False, agent_nodes=agent_nodes)
+            # The mode's input scripts swapped for a probe (d1_m3: a reproducer run on the
+            # person's folder): a run only when the mode is given a script.
+            jobs["probe"] = lambda: input_probe.run_probe(
+                ctx, project=view, guard=guard / "probe", identifier=mode, described=about,
+                agent_nodes=agent_nodes)
         if only is None or only:
             jobs["adversarial"] = lambda: create_ops.run_adversarial(
                 ctx, project=view, guard=guard / "adversarial", identifier=mode,
@@ -662,10 +674,11 @@ WINDOWS = {
     "smoke": "the smoke run",
     # The check's runs at once (`_run_stages`): a write into the person's input seen by
     # their overlapping windows could be any one's.
-    "runs": ("one of the package check's runs (the smoke, the empty-input run and the "
-             "adversarial cases ran at once)"),
+    "runs": ("one of the package check's runs (the smoke, the empty-input run, the "
+             "adversarial cases and the input probe ran at once)"),
     "empty-input": "the empty-input run",
     "adversarial": "the adversarial cases' run",
+    "probe": "the input-probe run",
     "reviews": "a review run of the package",
     "judging": ("a run of the package after the reviews (a probe rerun, a QA re-run, the "
                 "QA judge or the overwatch)"),

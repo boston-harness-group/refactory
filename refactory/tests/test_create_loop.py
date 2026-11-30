@@ -594,8 +594,7 @@ def test_each_builder_is_told_when_its_adversarial_cases_run(name):
         assert "during the review" not in emit and "before the focused QA" in emit
     else:
         assert PACKAGE_SELF_CHECK in emit and PACKAGE_SELF_CHECK_FAST not in emit
-        assert "When you stop, before any review, the run runs the mode" in emit
-        assert "on its adversarial cases" in emit
+        assert "on its adversarial cases and with its input scripts swapped for a probe, all at once, before any review" in emit
 
 
 def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path, project):
@@ -618,8 +617,7 @@ def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path,
 
     builds = _builder_prompts(model)
     assert len(builds) == 2
-    assert "before any review, the run runs the mode" in builds[0]
-    assert "on its adversarial cases" in builds[0]
+    assert "on its adversarial cases and with its input scripts swapped for a probe, all at once, before any review" in builds[0]
     told = builds[1].split("## What went wrong last time", 1)[1].split("## What the reviews", 1)[0]
     assert "the case 'a folder with no plate CSV', declared to fail" in told
     reviews = [i for i, p in enumerate(model.prompts) if "You are the health checker." in p]

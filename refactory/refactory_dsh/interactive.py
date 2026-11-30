@@ -223,6 +223,9 @@ def prepare(
             owner_argv=['-m', 'refactory_dsh.interactive', identifier],
             omit_steering=omit_steering,
         )
+        # A mode create built runs its agents confined to the run folder (`run_confine`).
+        from refactory_dsh.run_confine import mark_run
+        mark_run(workdir, mode)
         return name, graphs
 
 

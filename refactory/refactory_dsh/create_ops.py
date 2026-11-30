@@ -2597,6 +2597,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
             "workdir": str(workdir.resolve()),
         })
         raise input_guard.InputCopyChanged(copy_writes, failure=failed)
+    _check_reach(ctx, "smoke.json", workdir, identifier=identifier,
+                 failed=error if (error or not result.ok or exit_ok is False) else "")
     if item_records:
         from refactory_dsh.optim.base import pipeline_item_errors
         active = [r for r in item_records if str(r.get("id")) not in excluded_ids]
@@ -2785,13 +2787,31 @@ def _repair_full(ctx: Any, findings: list[str], *, kind: str = "check",
 def archive_receipts(ctx: Any) -> None:
     """Move the last smoke's receipts aside (`.refactory/validation-history/prior`), so a
     receipt never outlives the attempt it was for."""
-    for name in ("smoke.json", "revision.json", "empty-input.json", "adversarial.json"):
+    for name in ("smoke.json", "revision.json", "empty-input.json", "adversarial.json",
+                 "probe.json"):
         if ctx.exists(name):
             path = ctx.workdir / ".refactory" / "validation-history" / "prior"
             path.mkdir(parents=True, exist_ok=True)
             import uuid
             (path / (uuid.uuid4().hex + "-" + name)).write_text(ctx.read_text(name))
             (ctx.workdir / name).unlink()
+
+
+def _check_reach(ctx: Any, receipt: str, workdir: Path, *, identifier: str,
+                 failed: str = "") -> None:
+    """Raise `reach_scan.ReachedOutside` when a run of the created mode in ``workdir``
+    reached outside it, recording it on the run's ``receipt`` first: a fix-up for the
+    builder, as a write into the input's copy is (C33)."""
+    from refactory_dsh import reach_scan
+
+    found = reach_scan.findings(workdir)
+    if not found:
+        return
+    ctx.write_json(receipt, {**(ctx.read_json(receipt, {}) or {}), "mode": identifier,
+                             "ok": False, "status": "reached_outside", "findings": found,
+                             **({"error": failed} if failed else {}),
+                             "workdir": str(Path(workdir).resolve())})
+    raise reach_scan.ReachedOutside(found, run=workdir)
 
 
 def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
@@ -2805,12 +2825,15 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
     (`package_check`), whose ``guard`` folder holds the smoke's own input baseline.
     """
     from refactory_dsh import adversarial, authoring_evidence as evidence, empty_input, input_guard
+    from refactory_dsh import input_probe, reach_scan
 
-    if isinstance(exc, (empty_input.Finding, adversarial.Finding, input_guard.InputCopyChanged)):
+    if isinstance(exc, (empty_input.Finding, adversarial.Finding, input_guard.InputCopyChanged,
+                        reach_scan.ReachedOutside, input_probe.ProbeFinding)):
         # A typed, repairable code finding: its reason quotes file names the mode chose,
         # so it is never classified by its words (`evidence.failure_kind`). The empty-input
-        # run reported on no input; an adversarial case was reported as a success; or the
-        # run wrote into its copy of the input.
+        # run reported on no input; an adversarial case was reported as a success; the
+        # run wrote into its copy of the input; its agent reached outside its run folder;
+        # or it ran the person's script on what stands for their own folder (the probe).
         detail = str(exc)
         receipt = ({"empty_input": exc.receipt} if isinstance(exc, empty_input.Finding) else
                    {"adversarial": exc.receipt} if isinstance(exc, adversarial.Finding) else {})
@@ -2978,6 +3001,8 @@ def check_empty_input(ctx: Any, *, project: Path | None = None,
         })
         raise
     ctx.write_json(empty_input.RECEIPT, receipt)
+    if receipt.get("workdir"):
+        _check_reach(ctx, empty_input.RECEIPT, Path(receipt["workdir"]), identifier=identifier)
     if receipt["status"] == "finding":
         checked = _checked_package(ctx, name, view)
         package = Path(str(checked or ""))
@@ -3137,6 +3162,12 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         receipt.update(status="input_copy_changed", changes=written)
         ctx.write_json(adversarial.RECEIPT, receipt)
         raise input_guard.InputCopyChanged(written)
+    from refactory_dsh import reach_scan
+    reached = [finding for entry in planned for finding in reach_scan.findings(entry["workdir"])]
+    if reached:
+        receipt.update(status="reached_outside", findings=reached)
+        ctx.write_json(adversarial.RECEIPT, receipt)
+        raise reach_scan.ReachedOutside(reached)
     return {"receipt": receipt, "planned": planned, "results": results,
             "outcomes": outcomes}
 

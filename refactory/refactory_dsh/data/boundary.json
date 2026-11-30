@@ -126,10 +126,12 @@
     "refactory_dsh.pin",
     "refactory_dsh.profiles",
     "refactory_dsh.quiet_guard",
+    "refactory_dsh.reach_scan",
     "refactory_dsh.recovery",
     "refactory_dsh.registry",
     "refactory_dsh.run",
     "refactory_dsh.run_artifacts",
+    "refactory_dsh.run_confine",
     "refactory_dsh.run_ownership",
     "refactory_dsh.run_preparation",
     "refactory_dsh.run_state",
@@ -187,6 +189,7 @@
     "refactory_dsh.finish",
     "refactory_dsh.findings_coverage",
     "refactory_dsh.input_guard",
+    "refactory_dsh.input_probe",
     "refactory_dsh.interactive",
     "refactory_dsh.judges",
     "refactory_dsh.open_items",
@@ -360,6 +363,11 @@
       "path": "refactory_dsh/quiet_commands_plugin.mjs",
       "classification": "core",
       "reason": "runs each bash call of a node session under quiet_guard, used by workers"
+    },
+    {
+      "path": "refactory_dsh/run_fence_plugin.mjs",
+      "classification": "core",
+      "reason": "a built mode's run fence: no reads of other runs, no wider access, a log of its calls; used by workers"
     },
     {
       "path": "refactory_dsh/tools_plugin.mjs",

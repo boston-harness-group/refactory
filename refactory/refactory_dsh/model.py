@@ -958,6 +958,10 @@ class DshModelClient:
         self._cwd: Path | None = None
         self._env_overrides: dict[str, str | None] = {}
         self._confine = False
+        #: A confined run's folder, for its run fence, and whether the agent works in the
+        #: run itself rather than a workspace (`run_confine`).
+        self._run_fence: Path | None = None
+        self._in_run = False
         ledger = budget_ledger or os.environ.get("REFACTORY_BUDGET_LEDGER")
         self._budget = None
         if ledger:
@@ -1407,7 +1411,20 @@ class DshModelClient:
         original_workdir = workdir
         run_dir = Path(workdir).expanduser().resolve() if workdir is not None else scratch
         run_dir.mkdir(parents=True, exist_ok=True)
+        # A built mode's run confines every agent to its folder (`run_confine`): one that
+        # works in the run itself is confined there, a workspace's stays its workspace's.
+        from refactory_dsh import run_confine
+        confined = run_confine.find(workdir) if workdir is not None else None
+        fence: Path | None = None
+        in_run = False
+        if confined is not None:
+            call = run_confine.apply(confined, route=self.route(), runtime_root=self._runtime_root,
+                                     workdir=run_dir, cwd=cwd,
+                                     confine=bool(confine or seal is not None), env=env)
+            cwd, confine, env, fence, in_run = call.cwd, call.confine, call.env, call.fence, call.in_run
         client = copy.copy(self)
+        client._run_fence = fence
+        client._in_run = in_run
         client._cwd = Path(cwd).expanduser().resolve() if cwd is not None else None
         client._env_overrides = dict(env or {})
         client._confine = bool(confine and cwd is not None)
@@ -1503,13 +1520,15 @@ class DshModelClient:
             from refactory_dsh.workers import session_store
             write_patch(patch, self._runtime_root, self.route(), provider_config=self._provider_config,
                         workspace_root=cwd if getattr(self, "_confine", False) else None,
-                        tool_home=tool_dsh_home(cwd) if cwd is not None else None,
+                        tool_home=(tool_dsh_home(cwd) if cwd is not None
+                                   and not getattr(self, "_in_run", False) else None),
                         system_prompt=system,
                         tool_policy=getattr(self, '_tool_policy', ''),
                         seal=getattr(self, "_seal", None),
                         session_store=session_store(self._worker_receipt,
                                                     getattr(self, "_dsh_sessions", None)),
-                        quiet_command_s=int(self._inactivity_limit()))
+                        quiet_command_s=int(self._inactivity_limit()),
+                        run_fence=getattr(self, "_run_fence", None))
             cmd += ["--patch", str(patch)]
         if self._worker_backend == "dsh":
             if self._provider:

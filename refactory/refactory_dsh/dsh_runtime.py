@@ -590,6 +590,10 @@ def evaluate_on_dsh(
 
         state, notes = upgrade(state)
         record_state_upgrades(Path(workdir), notes)
+    # A mode create built runs its agents confined to the run folder (`run_confine`).
+    from refactory_dsh.run_confine import mark_run
+    Path(workdir).mkdir(parents=True, exist_ok=True)
+    mark_run(Path(workdir), mode)
     run = run_on_dsh(state, workdir, name=name, timeout_s=timeout_s, on_output=on_output,
                      **({"model": model} if model is not None else {}),
                      **({"item_slots_dir": item_slots_dir, "item_slots": item_slots}

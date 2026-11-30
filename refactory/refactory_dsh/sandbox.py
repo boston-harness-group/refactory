@@ -1307,6 +1307,12 @@ def smoke(
     every core busy for the whole of it.
     """
     project = Path(project or project_for_nodes())
+    # The package a smoke runs is one a model wrote: its agents work in the run folder
+    # and nowhere else (`run_confine`), before it has the `.origin.json` that says so.
+    from refactory_dsh import run_confine
+
+    Path(workdir).mkdir(parents=True, exist_ok=True)
+    run_confine.mark(Path(workdir), package=identifier.split("/", 1)[0], by=run_confine.SMOKE)
     client = (
         "from refactory_dsh.model import DshModelClient\n"
         "from refactory_dsh.dsh_runtime import evaluate_on_dsh\n"

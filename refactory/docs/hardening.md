@@ -1005,6 +1005,46 @@ and the fail-open case when no run is open.
 
 ---
 
+## 11b. A built mode's agents stay in their run folder (d1/d2_m3_1130_0941)
+
+**What the gap was.** A mode create built ran its agents with full access unless a node
+declared a workspace. d2_m3_1130_0941's agent searched the folder above its run, read
+the other runs' `facts.json` to find input paths, copied its test into another folder and
+ran pytest there, and wrote `/tmp/fixed_maintenance.py`. d1_m3_1130_0941 ran the person's
+reproducer on the person's own folder (`target_snapshot_of`) instead of the run's copy.
+
+**The mechanism** (`run_confine`, `run_fence_plugin.mjs`, `reach_scan`, `input_probe`).
+A run of a package with a `.origin.json` not promoted to `trusted`, and every run of
+create's own smoke, records `.refactory/confine.json` at its start (`Mode.run` on the
+walker; `evaluate_on_dsh` and `interactive.prepare` on the spine; `sandbox.smoke`). The
+model call both runtimes make (`DshModelClient.complete`) reads it and confines the agent:
+
+| What | How | Status |
+|---|---|---|
+| Writes only in its folder | DSH `workspace-write` rooted at the run (or its workspace); bash by bubblewrap, Landlock or Seatbelt, file tools by DSH's fence | Enforced (Landlock: the host `/tmp` stays writable) |
+| Wider access | approval `never`, and the run fence refuses `sandbox_permissions` | Enforced |
+| Reads of other runs, file tools | the run fence refuses a path in another run's folder, and a `glob`/`grep` from a folder that would sweep another run | Enforced |
+| Reads of other runs, shell | none yet | Not enforced (read confinement is later work) |
+| Temporary files and caches | `TMPDIR`, pip, uv, npm and pnpm caches, `XDG_CACHE_HOME` inside the run; bubblewrap gives `/tmp` its own | Enforced under bubblewrap; advised (`TMPDIR`) elsewhere, and reported |
+| No runner, or a backend with its own sandbox | refused in one sentence naming `REFACTORY_WORKSPACE_SANDBOX=unconfined` | Enforced (fails closed) |
+
+`HOME` stays the person's, read only: their git and pip settings apply, `pip install
+--user` fails (install into a virtual environment in the run). The network is not cut.
+
+create's self-check adds two fix-ups the builder gets before any review: the run fence's
+log is scanned after each run (`reach_scan`: refusals, sandbox denials, writes outside, a
+`/tmp` path in a call that can write, a path in another run), and a fourth concurrent run
+swaps each input script for a probe that records the folders it is run on (`input_probe`):
+one in the protected input copies or outside the run is the d1 defect.
+
+**What it does not cover.** The shell's reads; ops (model-written too) still run with full
+access; Landlock and Seatbelt leave `/tmp` writable, so two runs under `/tmp` can write
+each other's folders; hand-written modes are unchanged.
+
+**Held by.** `tests/test_run_confine.py` (both runtimes with `--run-slow`).
+
+---
+
 ## 14. Post-build findings must cite files the builder can change
 
 **What the issue is.** A post-build reviewer finding that cites only a run document (e.g. `design.md`) sends the run back to `emit`, which cannot change that file. The run produces an empty attempt, which `#369` refuses. The run must be stopped and replayed by hand. b24ar_hooks_refine's attempt 2 was blocked this way: all three reviews cited design.md's backtick-wrapped markers as their only finding, the code itself was complete.

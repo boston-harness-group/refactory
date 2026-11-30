@@ -399,6 +399,11 @@ class Mode:
         from .executor import execute
 
         record_state_upgrades(Path(workdir), self.state_upgrades)
+        # A mode create built runs its agents confined to the run folder, on the walker as
+        # on the spine (`refactory_dsh.run_confine`).
+        from refactory_dsh.run_confine import mark_run
+
+        mark_run(Path(workdir), self)
         return execute(
             self.graph(), Path(workdir), knobs=self.values(),
             model=model, task=task, memory=memory, **kwargs,

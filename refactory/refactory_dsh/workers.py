@@ -618,7 +618,8 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
                 workspace_root: Path | None = None, tool_home: Path | None = None,
                 system_prompt: str = "", tool_policy: str = "",
                 seal: dict[str, Any] | None = None,
-                session_store: Path | None = None, quiet_command_s: int = 0) -> None:
+                session_store: Path | None = None, quiet_command_s: int = 0,
+                run_fence: Path | None = None) -> None:
     """Compose installed DSH services, never a parallel agent wire protocol.
 
     ``workspace_root`` confines the node's tools to its workspace (`permission_patch`).
@@ -635,6 +636,8 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
     On the claude_code backend (``seal["backend"]``, Claude Code's own tools) the adapter
     does: it offers and allows ``tools`` only, in ``workspace_root``, and its hook runs each
     Bash command under ``runner`` and refuses a Read outside the workspace.
+    ``run_fence`` is the run folder of a confined run (`run_confine`): its agent's file
+    tools read no other run's folder and ask for no wider access (``run_fence_plugin.mjs``).
     """
     observer = Path(__file__).with_name('worker_observer.mjs')
     rows: list[dict[str, Any]] = [{'insert': [
@@ -683,6 +686,11 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
         plugin = Path(__file__).with_name('tools_plugin.mjs')
         rows.append({'insert': [{'id': 'refactory-tools', 'name': str(plugin),
                                  'config': {'allow': list(seal['tools'])}}]})
+    if run_fence is not None and route.get('worker_backend', 'dsh') in ('dsh', 'openshell'):
+        from refactory_dsh.run_confine import fence_config
+        plugin = Path(__file__).with_name('run_fence_plugin.mjs')
+        rows.append({'insert': [{'id': 'refactory-run-fence', 'name': str(plugin),
+                                 'config': fence_config(run_fence)}]})
     # ── no-tools enforcement ─────────────────────────────────────────────
     if tool_policy == "none" and route.get('worker_backend', 'dsh') == 'dsh':
         plugin = Path(__file__).with_name('no_tools_plugin.mjs')

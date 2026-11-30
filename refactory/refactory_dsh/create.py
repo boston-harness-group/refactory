@@ -213,7 +213,16 @@ BUILT_TOOL_RULES = (
     "CI: normal imports and pytest's `tmp_path`, no hard-coded sibling folder or run path.\n"
     "- (d) It never writes into its inputs (no `git init`, commit, chmod or edit there): it "
     "works on a copy or scratch repository and hands back files, a patch or a branch. "
-    "The package check runs it on copies and sends back any write into them.\n\n"
+    "The package check runs it on copies and sends back any write into them.\n"
+    "- (e) It touches only its own run folder. A script the person gives (a reproducer, a "
+    "check) may write: run it only on the run's own copy (the snapshot, clone or worktree "
+    "inside the run, or a copy in `ctx.workdir`), never on the path the person named or a "
+    "fact that names it (`target_snapshot_of`). Its agents may write only inside their run "
+    "folder (the run refuses writes anywhere else, and reads of other runs' folders) and "
+    "use `$TMPDIR`, which is inside the run, never a fixed `/tmp/...` path; give an agent "
+    "what it needs as a declared read or in its prompt, never by having it search. The "
+    "package check runs the mode with each input script swapped for a probe, and sends "
+    "back a run on the person's folder or an agent that reached outside its run.\n\n"
     "## Test and script verdicts\n"
     "Decide a verdict on a Python test or script failing with `refactory_dsh.outcomes`, "
     "never its exit code: a crash exits 1 too.\n"
@@ -248,7 +257,10 @@ BUILT_TOOL_REVIEW = (
     "purpose and see it reported as an error); (c) the tests, "
     "checks or patches it produces work in the person's own repo and CI (normal imports, "
     "pytest `tmp_path`, no hard-coded sibling paths: run one from a fresh copy of the repo "
-    "to see); (d) it never writes into its inputs. `adversarial_samples.json` must hold one "
+    "to see); (d) it never writes into its inputs; (e) it runs the person's scripts only on "
+    "the run's own copy, never on the path the person named, and its agents never search "
+    "outside their run, read other runs or write a fixed `/tmp` path. "
+    "`adversarial_samples.json` must hold one "
     "or two cases matched to the brief that tempt a false success (a crashing check, an "
     "unusual import or call form, a report that does not reproduce); a missing, trivial or "
     "off-brief case is a finding. A Python test or script verdict read from an exit code "
@@ -276,9 +288,11 @@ _SAMPLES_AS_GIVEN = (
 #: catches what it should: it runs the adversarial cases and the empty input.
 PACKAGE_SELF_CHECK = (
     TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
-    + "When you stop, before any review, the run runs the mode on copies of the brief's "
-    "samples, on empty input and on its adversarial cases; a mode that fails or claims success on a case "
-    "comes back to you. " + _SAMPLES_AS_GIVEN
+    + "As soon as you stop, the run itself runs the mode on the brief's samples (on "
+    "copies, with a model), with its input empty, on its adversarial cases and with its "
+    "input scripts swapped for a probe, all at once, before any review: a mode that fails "
+    "there, reports success on one of its cases, runs a script on the person's folder or "
+    "whose agent reaches outside its run, comes back to you to fix. " + _SAMPLES_AS_GIVEN
     + "Never run the mode on the person's input itself.\n"
 )
 
@@ -287,9 +301,11 @@ PACKAGE_SELF_CHECK = (
 #: once, before its focused QA.
 PACKAGE_SELF_CHECK_FAST = (
     TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
-    + "When you stop, before the focused QA, the focused check runs the mode on copies of "
-    "the brief's samples, on empty input and on its adversarial cases; a mode that fails or claims success on a "
-    "case comes back to you. " + _SAMPLES_AS_GIVEN
+    + "As soon as you stop, the run's focused check runs the mode on the brief's samples "
+    "(on copies, with a model), with its input empty, on its adversarial cases and with its "
+    "input scripts swapped for a probe, before the focused QA: a mode that fails there, "
+    "reports success on one of its cases, runs a script on the person's folder or whose "
+    "agent reaches outside its run, comes back to you to fix. " + _SAMPLES_AS_GIVEN
     + "Never run the mode on the person's input itself.\n"
 )
 
