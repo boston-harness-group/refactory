@@ -123,12 +123,26 @@ NO_WORKTREE = "(this run has no worktree: `worktree` is off)"
 from refactory_dsh.invocations import CHECK_WRITES, CHECK_PRODUCES  # noqa: E402
 
 
+#: The knob a built mode's person turns on to have the run's branch and worktree made in
+#: their own git repository, as design makes them. Off, the run clones the repository into
+#: its run folder and never writes to it (C40).
+BRANCH_IN_TARGET = "branch_in_target"
+
+
 # ── what a mode declares ──────────────────────────────────────────────────────
-def knobs() -> dict[str, Knob]:
+def knobs(*, clone_option: bool = True) -> dict[str, Knob]:
     """The knobs that say where a run works.
 
-    All frozen: they say what is being built, so no search may move them.
+    All frozen: they say what is being built, so no search may move them. ``clone_option``
+    off leaves out `BRANCH_IN_TARGET`, for the modes whose prepare always works in the
+    target repository (design, design_fast: `locate`'s ``clone_git_target``).
     """
+    option = {BRANCH_IN_TARGET: Knob(
+        False, "bool", frozen=True,
+        description="make the run's branch (refactory/run-<id>) and its worktree in the target git "
+                    "repository itself; off (the default), the run works in a clone inside its run "
+                    "folder, the repository is only read, and the change comes back as "
+                    "result/changes.patch and the changed files under result/files/")} if clone_option else {}
     return {
         "target": Knob("", "str", frozen=True,
                        description="the git repository to change, or a plain folder, which the run "
@@ -153,12 +167,13 @@ def knobs() -> dict[str, Knob]:
                                                 "of only committed HEAD; copies modified, staged, "
                                                 "untracked and deleted files into the worktree and "
                                                 "commits them as the run's base"),
+        **option,
     }
 
 
-def knob_names() -> tuple[str, ...]:
+def knob_names(*, clone_option: bool = True) -> tuple[str, ...]:
     """The knobs `knobs` declares, for the prepare node's ``knobs``."""
-    return tuple(knobs())
+    return tuple(knobs(clone_option=clone_option))
 
 
 def produces() -> tuple[str, ...]:
@@ -316,8 +331,17 @@ def _run_id(workdir: Path) -> str:
     return found[:12] if re.fullmatch(r"[0-9a-f]{12,}", found) else uuid.uuid4().hex[:12]
 
 
+def _clones(ctx: Any, task: dict[str, Any], clone_git_target: bool | None) -> bool:
+    """Whether a git target is cloned into the run rather than worked on in place."""
+    if clone_git_target is not None:
+        return clone_git_target
+    asked = task.get(BRANCH_IN_TARGET, ctx.knob(BRANCH_IN_TARGET, False))
+    return asked in (False, 0, "0", "false", "", None)
+
+
 def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
-                   output_only: tuple[str, ...] = (), record: bool = True) -> dict[str, Any]:
+                   output_only: tuple[str, ...] = (), record: bool = True,
+                   clone_git_target: bool | None = None) -> dict[str, Any]:
     """Give the run its own worktree of its target, and say what that means (#351).
 
     The target is the repository ``target`` names -- relative to the project the run
@@ -330,6 +354,11 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
     (`target_snapshot.snapshot`) and the run branches from the snapshot's one commit; the
     folder is only read, and the target guard watches it, so a step that writes there is
     refused. The facts name it as ``target_snapshot_of``.
+
+    A git repository is cloned into the run the same way (`target_snapshot.clone_repository`,
+    C40) unless ``clone_git_target`` is off -- design's own prepare, which works in the
+    repository to deliver its pull request -- or, by default, the `BRANCH_IN_TARGET` knob
+    is on: then the run's branch and worktree are made in the repository itself.
     """
     launcher = project_for_nodes().expanduser().resolve()
     named = str(task.get("target") or ctx.knob("target", "") or "").strip()
@@ -344,9 +373,13 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
             raise ValueError(f"base {given!r} names a commit, but the target {original} is a plain folder with "
                              "no commits; leave base empty, and the run starts from the folder as it is")
         target = target_snapshot.snapshot(original, Path(ctx.workdir))
+    elif named:
+        target = worktree.repository_root(launcher / Path(named).expanduser())
+        if _clones(ctx, task, clone_git_target):
+            original = target
+            target = target_snapshot.clone_repository(original, Path(ctx.workdir))
     else:
-        target = (worktree.repository_root(launcher / Path(named).expanduser()) if named
-                  else projects.new_project(name))
+        target = projects.new_project(name)
     # A snapshot is the run's own scratch, no project of the person's (`locate`'s ``record``).
     record = record and original is None
     rev = given or ("HEAD" if named else "main")
@@ -463,7 +496,7 @@ def wants_worktree(ctx: Any) -> bool:
 
 def locate(ctx: Any, name: str, task: dict[str, Any], *, in_worktree: bool | None = None,
            needs_worktree: tuple[str, ...] = (), output_only: tuple[str, ...] = (),
-           record: bool = True) -> dict[str, Any]:
+           record: bool = True, clone_git_target: bool | None = None) -> dict[str, Any]:
     """Where the run works, as facts for the mode's prepare op to return.
 
     ``name`` is the run's artifact, and a new project's name. In a worktree unless
@@ -479,12 +512,17 @@ def locate(ctx: Any, name: str, task: dict[str, Any], *, in_worktree: bool | Non
 
     ``record`` off leaves the target out of the projects list (`projects.record_run`): a
     target that is the run's own scratch repository (create mode's) is no project.
+
+    ``clone_git_target``: whether a git target is cloned into the run (C40). By default a
+    built mode's is, unless its person turns `BRANCH_IN_TARGET` on; design's prepare and
+    create's own scratch repository pass False, and work in the repository.
     """
     _artifact_name(name)
     if in_worktree is None:
         in_worktree = wants_worktree(ctx)
     if in_worktree:
-        located = _open_worktree(ctx, name, task, output_only=output_only, record=record)
+        located = _open_worktree(ctx, name, task, output_only=output_only, record=record,
+                                 clone_git_target=clone_git_target)
     else:
         given = [knob for knob in ("target", "base", "setup", "generate", *needs_worktree)
                  if str(task.get(knob) or ctx.knob(knob, "") or "").strip()]
@@ -1617,6 +1655,10 @@ def report(ctx: Any, name: str, payload: dict[str, Any], *, record: bool = True)
     if original is not None:
         # The person's folder was only read: the change comes back as a patch and files.
         payload = {**payload, **target_snapshot.write_result(found, ctx.workdir, original)}
+        # Where the result is, for the person at the command line: their folder has none of it.
+        listed = [*payload["changed"], *(f"{path} (deleted)" for path in payload["deleted"])]
+        print(f"refactory: the run changed {len(listed)} file(s), in {payload['result_files']}: "
+              f"{', '.join(listed) or '(none)'}. {payload['apply']}", file=sys.stderr)
         record = False
     ctx.write_json(name, payload)
     # Record outcome only for runs that will NOT deliver (design_fast).

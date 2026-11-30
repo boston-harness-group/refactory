@@ -183,9 +183,12 @@ the check and report edges are connected, to add the design-blind verifier betwe
 the check gate and the proceed target.  Full-mode and fast-mode graphs add the
 verifier directly to the review fork; only this custom form is used by packages.
 `refactory_packages.fix_pack` is a complete example. `target` may be a git repository or a
-plain folder: `repo_change.locate` snapshots a plain folder into the run, never writes to
-it, and `repo_change.report` returns the change as `result/changes.patch` and the changed
-files under `result/files/`. A built mode never runs `git init`, `chmod` or `git commit`
+plain folder: `repo_change.locate` clones a repository (with the person's uncommitted and
+untracked changes committed on top) or snapshots a plain folder into the run, never writes
+to it, and `repo_change.report` returns the change as `result/changes.patch` and the changed
+files under `result/files/`, with the command that applies them in the report's `apply`.
+The `branch_in_target` knob, off by default, makes the run's branch in the repository
+instead; declare it with `**repo_change.knobs()`, never turn it on by default. A built mode never runs `git init`, `chmod` or `git commit`
 in a target or input folder itself, nor makes one writable.
 
 Generated packages live under `.factory/packages/<name>/` and are imported as
@@ -1965,7 +1968,7 @@ def prepare_create(ctx: Any) -> dict[str, Any]:
         ctx.write_json("brief.json", {**(ctx.read_json("brief.json", {}) or {}),
                                       "dropped_links": dropped})
     located = repo_change.locate(ctx, name, {"target": str(repo)}, in_worktree=True,
-                                 record=False)
+                                 record=False, clone_git_target=False)
     # The guard watches the person's project (C1), and refactory's checkout under its
     # package roots (dm-164); an edit of the run's worktree by emit is refused there too.
     target_guard.record(ctx.workdir, project, output_only=repo_change.OUTPUT_ONLY,

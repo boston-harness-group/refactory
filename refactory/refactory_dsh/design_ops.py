@@ -396,7 +396,7 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
         task = delivery.refine_task(ctx, task)
     located = repo_change.locate(ctx, name, task, in_worktree=in_worktree,
                                  needs_worktree=("refine",) if deliver else (),
-                                 output_only=PLANNING_STEPS)
+                                 output_only=PLANNING_STEPS, clone_git_target=False)
     # A check that may not run at all on this target is probed in the run's first minute
     # (`check_probe.probe_check`). With a worktree the probe is binding: a fault stops
     # the run before research. Without one it is advisory (the approval card shows it).

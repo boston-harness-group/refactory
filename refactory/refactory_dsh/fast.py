@@ -402,7 +402,7 @@ class DesignFastMode(DesignMode):
         graph = Graph()
         graph.add(Node(
             "prepare", "op", call=f"{OPS}:prepare_artifact", resource_role="work",
-            knobs=("name", "brief", "check", "source_project", *repo_change.knob_names()),
+            knobs=("name", "brief", "check", "source_project", *repo_change.knob_names(clone_option=False)),
             writes=("brief.json", "source-manifest.json", "repair.txt", "research-review.txt", "check.txt",
                     "reviews/design-review-feedback.txt",
                     "check-record.json", "feedback-initial.json"),

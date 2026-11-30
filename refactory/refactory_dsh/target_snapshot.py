@@ -161,6 +161,105 @@ def snapshot(original: Path, run: Path) -> Path:
     return dest
 
 
+def _read_git(repo: Path, *args: str) -> str:
+    """What a reading git command prints in the person's repository ``repo``.
+
+    No optional locks (`GIT_OPTIONAL_LOCKS`), so nothing is refreshed there: a `status`
+    or `ls-files` that rewrote the index would change the person's `.git`.
+    """
+    return worktree.git(repo, "-c", "core.fsmonitor=false", *args, env=_env(GIT_OPTIONAL_LOCKS="0"))
+
+
+def _working_files(original: Path, run: Path) -> list[str]:
+    """The paths git sees in ``original``'s work tree: tracked and untracked, not ignored.
+
+    What a person has there, committed or not, minus what their ignores leave out (a
+    ``node_modules``, a build). The run folder and ``.factory`` are the run's own.
+    """
+    listed = _read_git(original, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    found: list[str] = []
+    for relative in dict.fromkeys(path for path in listed.split("\0") if path):
+        full = original / relative
+        if ".factory" in Path(relative).parts or full.resolve().is_relative_to(run):
+            continue
+        if full.is_symlink() or full.is_file():
+            found.append(relative)
+    return found
+
+
+def clone_repository(original: Path, run: Path) -> Path:
+    """The run's own clone of the person's git repository ``original``, made once per run.
+
+    A built mode never works in the person's repository (C40): no branch, worktree,
+    commit, hook or index write there. The clone copies the repository's objects into
+    ``<run>/target-snapshot/<name>`` (``git clone --no-hardlinks``, which only reads the
+    person's ``.git``), with every branch and tag, HEAD's commit checked out, and no remote,
+    so nothing can be pushed back. Then the person's working state -- staged, unstaged and
+    untracked changes, and deletions -- is committed on top, as one commit, so the run
+    starts from what the person has on disk. A ``base`` the run names is resolved in the
+    clone instead. A redo keeps the clone it made.
+    """
+    original, run = Path(original).expanduser().resolve(), Path(run).resolve()
+    name = original.name or "repository"
+    dest = run / SNAPSHOTS / name
+    found = worktree._json(dest / ".git" / RECORD)
+    if found.get("original") == str(original) and found.get("commit"):
+        try:
+            if worktree.git(dest, "rev-parse", "-q", "--verify", f"{found['commit']}^{{commit}}",
+                            env=_env()).strip():
+                return dest
+        except ValueError:
+            pass
+    staging = dest.with_name(f".{name}.new")
+    for leftover in (dest, staging):
+        if leftover.exists() or leftover.is_symlink():
+            input_guard._make_writable(leftover)
+            shutil.rmtree(leftover)
+    staging.parent.mkdir(parents=True, exist_ok=True)
+    head = _read_git(original, "rev-parse", "--verify", "HEAD^{commit}").strip()
+    files = _working_files(original, run)
+    try:
+        _git(staging.parent, "clone", "-q", "--no-hardlinks", "--no-checkout", str(original), str(staging))
+        # Every branch the person has, as a branch of the clone, then no way back to theirs.
+        for ref in _git(staging, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/").split():
+            if ref != "refs/remotes/origin/HEAD":
+                _git(staging, "update-ref", "refs/heads/" + ref.removeprefix("refs/remotes/origin/"), ref)
+        _git(staging, "remote", "remove", "origin")
+        _git(staging, "checkout", "-q", "--force", "--detach", head)
+        for tracked in _git(staging, "ls-files", "-z").split("\0"):
+            if tracked and ((staging / tracked).is_symlink() or (staging / tracked).is_file()):
+                (staging / tracked).unlink()
+        for relative in files:
+            source, copied = original / relative, staging / relative
+            copied.parent.mkdir(parents=True, exist_ok=True)
+            if copied.is_symlink() or copied.exists():
+                copied.unlink()
+            if source.is_symlink():
+                copied.symlink_to(os.readlink(source))
+            else:
+                shutil.copy2(source, copied)
+                copied.chmod(copied.stat().st_mode | 0o200)
+        _git(staging, "add", "--all", "--force")
+        if _git(staging, "status", "--porcelain").strip():
+            _git(staging, "commit", "-q", "--no-verify", "-m", f"Working state of {original}")
+    except (ValueError, shutil.Error, OSError) as error:
+        if staging.exists():
+            input_guard._make_writable(staging)
+            shutil.rmtree(staging, ignore_errors=True)
+        raise ValueError(f"the target {original} could not be cloned into this run's {dest}: {error}") from error
+    commit = worktree.git(staging, "rev-parse", "HEAD", env=_env()).strip()
+    worktree._write_json(staging / ".git" / RECORD, {
+        "original": str(original), "kind": "clone", "head": head, "commit": commit, "run": str(run),
+        "created": datetime.now(timezone.utc).isoformat()})
+    staging.rename(dest)
+    return dest
+
+
+def _kind(target: Path | str) -> str:
+    """``clone`` for a clone of a person's repository, ``snapshot`` for a plain folder's."""
+    return str(worktree._json(Path(target) / ".git" / RECORD).get("kind") or "snapshot")
+
+
 def _blob(repo: Path, rev: str, path: str) -> bytes:
     """What ``path`` holds at ``rev``, as bytes: a changed file may be binary."""
     args = ("cat-file", "blob", f"{rev}:{path}")
@@ -214,7 +313,8 @@ def write_result(found: worktree.Worktree, run: Path, original: Path) -> dict[st
         if mode == "100755":
             written.chmod(0o755)
     folder = shlex.quote(str(original))
-    apply = (f"Your folder {original} was only read: this run worked on a snapshot of it, and nothing "
+    copy = "a clone" if _kind(found.target) == "clone" else "a snapshot"
+    apply = (f"Your folder {original} was only read: this run worked on {copy} of it, and nothing "
              f"was pushed. To bring the change into your folder, run `cd {folder} && git apply "
              f"{shlex.quote(str(patch))}`, or copy the files under {files} into it"
              + (f" and delete {', '.join(deleted)}" if deleted else "") + ".")
@@ -245,6 +345,10 @@ def no_pull_request(original: Path | str) -> str:
 def describe(original: Path | str, snapshot_path: Path | str) -> str:
     """The sentence emit's scope adds for a snapshot target."""
     outside = left_out_links(snapshot_path)
+    if _kind(snapshot_path) == "clone":
+        return (f"{snapshot_path} is this run's clone of the git repository {original}, with its "
+                "uncommitted and untracked changes committed on top; that repository is only read: "
+                "never write to it, or run git, chmod or anything else in it.")
     return (f"{snapshot_path} is this run's snapshot of the plain folder {original}, which is only read: "
             "never write to that folder, or run git, chmod or anything else in it."
             + (f" These links point outside the folder and are not in the snapshot: {', '.join(outside)}."

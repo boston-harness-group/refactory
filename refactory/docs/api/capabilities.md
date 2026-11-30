@@ -13466,7 +13466,8 @@ Change a repository until a failing check passes, on a branch of its own, throug
         "worktree",
         "setup",
         "generate",
-        "include_uncommitted"
+        "include_uncommitted",
+        "branch_in_target"
       ],
       "notes": "read the check, and give the run its worktree",
       "role": "ceo"
@@ -13513,6 +13514,18 @@ Change a repository until a failing check passes, on a branch of its own, throug
         null
       ],
       "value": "",
+      "values": []
+    },
+    "branch_in_target": {
+      "default": false,
+      "description": "make the run's branch (refactory/run-<id>) and its worktree in the target git repository itself; off (the default), the run works in a clone inside its run folder, the repository is only read, and the change comes back as result/changes.patch and the changed files under result/files/",
+      "frozen": true,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": false,
       "values": []
     },
     "brief": {
@@ -13668,7 +13681,7 @@ Change a repository until a failing check passes, on a branch of its own, throug
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Change a repository until a failing check passes, on a branch of its own, through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.",
-    "reviewed_schema": "09f72805fb6d62c65138338659b9072817f740dbaab815c24f4b9f82f84c12c5"
+    "reviewed_schema": "12c7a01659675742348d2eb6ee6a7cda582e31f8fdda61aa88eaccd28a7b7284"
   }
 }
 ```

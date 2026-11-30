@@ -946,9 +946,9 @@ The steps a mode uses to change a repository: where it works, what lands, how it
 |---|---|---|
 | function | `apply_emission` | `(answer: 'str', found: 'worktree.Worktree', workdir: 'Path', *, from_worktree: 'bool' = False) -> 'tuple[dict[Path, str], tuple[Path, ...], str, list[str]]'` |
 | function | `check_steps` | `(ctx: 'Any', command: 'str', run: 'Any', *, beside_reviews: 'bool') -> 'Any'` |
-| function | `knob_names` | `() -> 'tuple[str, ...]'` |
-| function | `knobs` | `() -> 'dict[str, Knob]'` |
-| function | `locate` | `(ctx: 'Any', name: 'str', task: 'dict[str, Any]', *, in_worktree: 'bool \| None' = None, needs_worktree: 'tuple[str, ...]' = (), output_only: 'tuple[str, ...]' = (), record: 'bool' = True) -> 'dict[str, Any]'` |
+| function | `knob_names` | `(*, clone_option: 'bool' = True) -> 'tuple[str, ...]'` |
+| function | `knobs` | `(*, clone_option: 'bool' = True) -> 'dict[str, Knob]'` |
+| function | `locate` | `(ctx: 'Any', name: 'str', task: 'dict[str, Any]', *, in_worktree: 'bool \| None' = None, needs_worktree: 'tuple[str, ...]' = (), output_only: 'tuple[str, ...]' = (), record: 'bool' = True, clone_git_target: 'bool \| None' = None) -> 'dict[str, Any]'` |
 | function | `materialise` | `(ctx: 'Any', *, source: 'Path \| None' = None, files: 'tuple[str, ...]' = ()) -> 'dict[str, Any]'` |
 | function | `materialise_node` | `(**fields: 'Any') -> 'Node'` |
 | function | `prepare_attempt` | `(ctx: 'Any', timeout: 'float') -> 'list[str]'` |

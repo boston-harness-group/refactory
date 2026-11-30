@@ -336,7 +336,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
             **loop,
             # Where the run works (#351), as any mode that changes a repository declares it
             # (`repo_change`), and how its work is delivered once its reviews pass (#350).
-            **repo_change.knobs(),
+            **repo_change.knobs(clone_option=False),
             **delivery.knobs(),
         }
 
@@ -345,7 +345,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
         graph = Graph()
         graph.add(Node(
             "prepare", "op", call=f"{OPS}:prepare_design",
-            knobs=("name", "brief", "check", *repo_change.knob_names(), *delivery.knobs()),
+            knobs=("name", "brief", "check", *repo_change.knob_names(clone_option=False), *delivery.knobs()),
             writes=("brief.json", "research-review.txt", "check.txt", "delivery.md",
                     "reviews/design-review-feedback.txt", "pitfalls-review.txt",
                     "check-record.json", "feedback-initial.json"),

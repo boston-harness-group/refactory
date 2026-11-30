@@ -58,10 +58,10 @@ def folder(tmp_path):
             path.chmod(path.stat().st_mode | stat.S_IWUSR)
 
 
-def _fix_pack(workdir: Path, target: Path, *emits: str, model: FakeModel | None = None):
+def _fix_pack(workdir: Path, target: Path, *emits: str, model: FakeModel | None = None, **task):
     mode = registry.resolve(REPO_ROOT, "fix_pack/make_pass")[1]()
     return mode.run(workdir, model=model or FakeModel([*emits, VERIFICATION_ANSWER]),
-                    task={"check": CHECK, "target": str(target)})
+                    task={"check": CHECK, "target": str(target), **task})
 
 
 def test_a_plain_read_only_folder_is_changed_through_a_snapshot_and_left_as_it_was(folder, tmp_path):
@@ -150,17 +150,19 @@ def test_a_folder_inside_a_repository_is_still_refused(tmp_path):
     assert not (tmp_path / "run" / target_snapshot.SNAPSHOTS).exists()
 
 
-def test_a_real_repository_works_as_before(tmp_path):
+def test_with_branch_in_target_a_real_repository_works_as_before(tmp_path):
+    """The opt-in (C40): the run's branch and worktree are made in the repository itself."""
     repo = git_repo(tmp_path / "repo")
     (repo / "app.py").write_text("def answer():\n    return 41\n")
     (repo / "old.txt").write_text("to delete\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "off by one")
     head = git(repo, "rev-parse", "HEAD")
-    result = _fix_pack(tmp_path / "run", repo, FIX)
+    result = _fix_pack(tmp_path / "run", repo, FIX, branch_in_target=True)
     assert result.exit_ok, result.error
     payload = json.loads((tmp_path / "run" / "result.json").read_text())
     assert (payload["target"], payload["base"]) == (str(repo.resolve()), head)
+    assert git(repo, "branch", "--list", payload["branch"]).strip(), "the branch is in the repository"
     assert "snapshot_of" not in payload and "target_snapshot_of" not in result.facts
     assert not (tmp_path / "run" / target_snapshot.SNAPSHOTS).exists()
     assert not (tmp_path / "run" / target_snapshot.RESULT).exists()

@@ -173,6 +173,7 @@
     "setup": "",
     "generate": "",
     "include_uncommitted": 0.0,
+    "branch_in_target": 0.0,
     "emit__system_prompt": "",
     "verifier__system_prompt": ""
   },
@@ -296,6 +297,17 @@
       "values": [],
       "frozen": true,
       "description": "start from the target's uncommitted changes instead of only committed HEAD; copies modified, staged, untracked and deleted files into the worktree and commits them as the run's base",
+      "required": false
+    },
+    "branch_in_target": {
+      "default": false,
+      "kind": "bool",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": true,
+      "description": "make the run's branch (refactory/run-<id>) and its worktree in the target git repository itself; off (the default), the run works in a clone inside its run folder, the repository is only read, and the change comes back as result/changes.patch and the changed files under result/files/",
       "required": false
     },
     "emit__system_prompt": {
