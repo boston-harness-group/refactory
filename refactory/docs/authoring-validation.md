@@ -5,10 +5,13 @@ their approved strategy and design: the same nodes and ops, with a package's
 acceptance check (`acceptance` `package`, `package_check`) in place of design's test
 command. The builder writes the package in a clone of the run's own scratch
 repository (`package_delivery`: its base commit is the package an edit revises, or
-nothing), so every attempt is a commit. The structural package check is the
-self-check; the whole package check (structure, the smoke on the brief's samples, the
-empty-input run) runs beside the reviews on a view of the attempt's commit, so nothing
-is registered while the run works. The QA judge and the Overwatch decide, and only the
+nothing), so every attempt is a commit. The builder runs the structural package check
+(`refactory-package-check`) before it stops; the run's self-check is then the whole
+package check (structure, the smoke on the brief's samples, the empty-input run) on a
+view of the attempt's commit, before any review, so nothing is registered while the run
+works and a mode that fails on its samples goes back to the builder as a fix-up. The
+check beside the reviews checks the structure again and reuses the self-check's smoke and
+empty-input run when the commit and everything they depend on are unchanged. The QA judge and the Overwatch decide, and only the
 reviewed commit is installed in `.factory/packages/<name>`, which the approval card
 names. Create's design is written to design's light template (`## Summary`, `## Changes`,
 `## Tests`; `design_contract.PACKAGE_WORDING` says them of a package's files and checks),
@@ -21,9 +24,9 @@ flowchart TD
   A[Brief, research, accepted strategy/design] --> P[pick_corrections]
   P --> B[Builder in its workspace, refactory-package-check]
   B --> C[Materialise: the attempt's commit]
-  C --> S{Structural check}
-  S -->|problems, a fix-up| P
-  S -->|sound| G[Package check beside health, code and adversarial QA and the verifier]
+  C --> S{Self-check: the whole package check, smoke on the samples}
+  S -->|fails, a fix-up| P
+  S -->|passes| G[Package check beside health, code and adversarial QA and the verifier; same commit: reuses the smoke]
   G --> H{gate_check: check, input left as it was}
   H -->|send back, within bound| P
   H --> I[QA judge, then Overwatch]
