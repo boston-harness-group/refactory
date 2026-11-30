@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -136,13 +137,25 @@ def where(name: str, project: Path | None = None) -> Path | None:
     return None
 
 
+#: One `load` at a time in a process: a load evicts the package's modules before it
+#: imports them again (`_evict_workspace`), so two threads loading the same package (the
+#: package check's runs, `package_check._run_stages`) could each find the other's modules
+#: half gone. A caller that builds the loaded package's modes holds it across the build.
+LOAD_LOCK = threading.RLock()
+
+
 def load(name: str, project: Path | None = None) -> Package:
     """Import one package and return its manifest, with its provenance applied.
 
     A workspace package is evicted from the import cache first, because the workspace
     is mutable: create-mode rewrites it, and a regenerated package must never be
-    judged by the module object the previous attempt left behind.
+    judged by the module object the previous attempt left behind. Under `LOAD_LOCK`.
     """
+    with LOAD_LOCK:
+        return _load(name, project)
+
+
+def _load(name: str, project: Path | None = None) -> Package:
     if project is not None:
         # A workspace package is only importable once the workspace is on the
         # distribution's path, and this is the one entry point that must not assume

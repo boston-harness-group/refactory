@@ -89,14 +89,22 @@ in its own window, and the check waits for the slowest. A failure there is a bou
 fix-up, a case reported as a success included; an inconclusive case is a warning. The
 check beside the reviews checks the structure again and, on the same tree, brief,
 samples, smoke settings, model route, files linked in from the person's project and
-person's input, stands on the self-check's runs and case verdicts
+person's input as each of the self-check's windows found it (the cases' inputs outside
+the package included), stands on the self-check's runs and case verdicts
 (`package_check._reusable`; the evidence and `check-record.json` say `reused_from`),
 running only a case the self-check did not judge; anything different runs them all
-again. Each guarded run takes its own input baseline (`input_guard.window_baseline`),
-just before it starts. The package check's own windows are checked once all its runs are
-done (`package_check._run_stages`), so a write the concurrent runs all see is blamed once,
-by the first window in order, never as written again within the attempt, and is named as
-any of the runs' (`package_check.WINDOWS`). The self-check runs before the review window opens, so nothing
+again. The mode is described, and its agent nodes read, once before the runs start; if
+it cannot be described then, the smoke runs first and the others on the mode it found,
+so they never go unrun. When the smoke fails, or a budget runs out, the other runs are
+stopped (`sandbox.CANCEL`) rather than waited for. Each guarded run takes its own input
+baseline (`input_guard.window_baseline`), just before it starts. Every one of the package
+check's own windows is checked once all its runs have ended
+(`package_check._run_stages`): a write the concurrent runs all saw is blamed once, never
+as written again within the attempt (`input_guard.check` keeps what it found), and a
+write only a later window saw, made before an earlier window's baseline, is still found
+and recorded rather than left to become the person's file in the next attempt's baseline.
+With more than one run going it is named as any of the runs' (`package_check.WINDOWS`).
+The self-check runs before the review window opens, so nothing
 a reviewer does is blamed on it; when the check beside the reviews runs its own, a
 reviewer's write made before a run starts is not blamed on it, but one made while it runs
 is, and a write is blamed once, whichever window finds it. When the check reuses the

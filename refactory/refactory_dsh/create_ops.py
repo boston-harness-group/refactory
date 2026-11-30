@@ -2363,7 +2363,8 @@ def guarded_inputs(ctx: Any, identifier: str, project: Path, *, timeout_s: int,
 
 
 def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
-          described: Any = None, check_input: bool = True) -> dict[str, Any]:
+          described: Any = None, check_input: bool = True,
+          agent_nodes: list[str] | None = None) -> dict[str, Any]:
     """One canonical execution of the revision, followed by optional comparison.
 
     ``project`` is the project the package is loaded from, when that is not the person's
@@ -2376,6 +2377,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
     False leaves checking the person's input against ``guard`` to the caller, which runs
     the smoke at once with other runs and checks every window once all are done
     (`package_check._run_stages`); the smoke's copies are still checked here.
+    ``agent_nodes`` are the mode's (`_agent_nodes`), when the caller has read them once
+    for several runs.
     """
     from refactory_dsh import sandbox
     from refactory_dsh.authoring_evidence import failure_kind
@@ -2404,7 +2407,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
     identifier = described_result.payload["ids"][0]
     samples = _smoke_samples(ctx)
     _check_empty_required_inputs(identifier, samples, ctx, project=project)
-    agent_nodes = _agent_nodes(name) if view is None else _agent_nodes(name, view)
+    if agent_nodes is None:
+        agent_nodes = _agent_nodes(name) if view is None else _agent_nodes(name, view)
     context = _model_context(ctx)
     budget = getattr(ctx, "budget", None)
     if budget is not None:
@@ -2774,13 +2778,14 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
 
 def check_empty_input(ctx: Any, *, project: Path | None = None,
                       guard: Path | None = None, identifier: str = "",
-                      check_input: bool = True) -> dict[str, Any]:
+                      check_input: bool = True,
+                      agent_nodes: list[str] | None = None) -> dict[str, Any]:
     """Run the new mode once more with its input empty; refuse it if it reports anyway.
 
     ``project`` and ``guard`` are `smoke`'s: where the mode is loaded from, and a folder
     for this run's own input baseline. ``identifier`` is the mode, when the smoke has not
     written it yet (the package check runs the two at once); else the smoke's.
-    ``check_input`` is `smoke`'s.
+    ``check_input`` and ``agent_nodes`` are `smoke`'s.
 
     Called by the smoke gate after the canonical smoke passed, on either runtime. The
     receipt is ``empty-input.json``. A finding is raised as `empty_input.Finding`, which
@@ -2823,7 +2828,8 @@ def check_empty_input(ctx: Any, *, project: Path | None = None,
         identifier, ctx.workdir / "smoke-empty-input" / uuid.uuid4().hex,
         run_root=ctx.workdir,
         project=person, modes_from=view, samples=samples, declared=declared,
-        model=bool(_agent_nodes(name) if view is None else _agent_nodes(name, view)),
+        model=bool(agent_nodes if agent_nodes is not None else
+                   _agent_nodes(name) if view is None else _agent_nodes(name, view)),
         timeout_s=timeout_s,
         model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
     )
@@ -2865,7 +2871,8 @@ def check_adversarial(ctx: Any, *, project: Path | None = None,
 def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
                     identifier: str, described: Any = None,
                     only: set[str] | None = None,
-                    check_input: bool = True) -> dict[str, Any] | None:
+                    check_input: bool = True,
+                    agent_nodes: list[str] | None = None) -> dict[str, Any] | None:
     """Run each case the package declares to tempt a false success (`adversarial`), and
     check the person's input and the cases' copies after; `judge_adversarial` gives the
     verdicts. None when there is nothing to run.
@@ -2880,7 +2887,7 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
     mode, and ``described`` what describing it for the input guard found (described here
     when not given), so the cases need not wait for the smoke. ``only`` names the cases to
     run, when not all (the check beside the reviews runs only those a reused self-check
-    did not judge). ``check_input`` is `smoke`'s.
+    did not judge). ``check_input`` and ``agent_nodes`` are `smoke`'s.
 
     A write into the person's input or into a case's copy is raised here
     (`input_guard.InputChanged`, `input_guard.InputCopyChanged`), with the receipt written.
@@ -2914,7 +2921,8 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         budget.checkpoint()
         context["budget_ledger"] = str(budget.path)
     split, _record = _smoke_split(ctx)
-    model = bool(_agent_nodes(name) if view is None else _agent_nodes(name, view))
+    model = bool(agent_nodes if agent_nodes is not None else
+                 _agent_nodes(name) if view is None else _agent_nodes(name, view))
     if described is None:
         described = describe_for_guard(identifier, project, timeout_s=timeout_s)
     described_by_mode = {identifier: described}
@@ -2963,8 +2971,13 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         return {"result": result,
                 "written": input_guard.copy_changes(before, input_guard.snapshot_copies(copies))}
 
+    # Each case's run in a copy of this context, so a cancel the package check set for its
+    # runs reaches it (`sandbox.CANCEL`).
+    import contextvars
+
     with ThreadPoolExecutor(max_workers=len(planned)) as pool:
-        outcomes = list(pool.map(run, planned))
+        futures = [pool.submit(contextvars.copy_context().run, run, entry) for entry in planned]
+        outcomes = [future.result() for future in futures]
 
     results: list[dict[str, Any]] = []
     receipt: dict[str, Any] = {"mode": identifier, "timeout_s": timeout_s, "cases": results}
@@ -3301,21 +3314,30 @@ def _checked_package(ctx: Any, name: str, view: Path | None) -> str:
     return str(ctx.facts.get("package_path") or "")
 
 
-def _agent_nodes(name: str, project: Path | None = None) -> list[str]:
+def _agent_nodes(name: str, project: Path | None = None, *, strict: bool = False) -> list[str]:
     """The agent nodes of a package's first mode, or an empty list.
 
     Read from the package rather than from a prompt: "does this mode call a model" is
-    a property of its graph. ``project`` is where it is loaded from (`smoke`'s).
+    a property of its graph. ``project`` is where it is loaded from (`smoke`'s). The load
+    and the build hold `registry.LOAD_LOCK`, so a load in another thread cannot evict the
+    modules mid-build. A package that will not load or build is the structural check's
+    finding (`check_package`): ``strict`` raises it (the package check, whose structure
+    already passed, so a failure here is real); otherwise it is warned of, never silent,
+    and the answer is an empty list.
     """
-    from refactory_dsh import registry
+    from refactory_dsh import registry, target_guard
 
     try:
-        package = registry.load(name, project or project_for_nodes())
-        mode = package.modes[0]()
-        return [node.id for node in mode.build().nodes.values() if node.kind == "agent"]
-    except Exception:
-        # A package that will not build is the structural check's finding (`check_package`),
-        # not this one's; saying nothing here keeps the two failures distinguishable.
+        with registry.LOAD_LOCK:
+            package = registry.load(name, project or project_for_nodes())
+            mode = package.modes[0]()
+            return [node.id for node in mode.build().nodes.values() if node.kind == "agent"]
+    except Exception as exc:
+        if strict:
+            raise ValueError(f"the package's mode could not be loaded to see whether it "
+                             f"calls a model: {type(exc).__name__}: {exc}") from exc
+        target_guard.warn(f"could not read {name}'s agent nodes, so its runs get no model: "
+                          f"{type(exc).__name__}: {exc}")
         return []
 
 

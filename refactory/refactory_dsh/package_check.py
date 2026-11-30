@@ -309,7 +309,7 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
         return result(False, problems_text(problems), stage="structure", problems=problems)
     self_check = attempt.endswith(SELF_CHECK)
     guard = view.parent / f"{attempt}.guard"
-    reused = None if self_check else _reusable(ctx, guard / "smoke")
+    reused = None if self_check else _reusable(ctx, guard)
     kept: list[dict[str, Any]] = []
     only: set[str] | None = None
     if reused is not None:
@@ -340,7 +340,7 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
               f"check: {empty.get('status') or 'not run'}; the adversarial cases: "
               f"{cases.get('status') or 'none declared'}")
     if self_check:
-        _keep_pass(ctx, attempt, guard / "smoke", detail)
+        _keep_pass(ctx, attempt, guard, detail)
     if reused is not None:
         ran_here = len(only or ())
         detail += (f" (the smoke, the empty-input run and the adversarial cases were the "
@@ -383,93 +383,163 @@ def _declared_cases(ctx: Any, view: Path) -> set[str]:
 def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str] | None,
                 kept: list[dict[str, Any]]) -> tuple[str, BaseException | None, str]:
     """Run the smoke, the empty-input run and the adversarial cases at once, each in its
-    own window under ``guard`` (`STAGES`), and wait for all of them: the check takes as long
-    as the slowest, not their sum (d2_m3: a case ran 1180 s). The cases are judged against
-    the smoke's score once both are done (`create_ops.judge_adversarial`). Their windows
-    overlap, so each is checked against the person's input once all are done, in `STAGES`
-    order, and a write found there is named as any of the runs' (`WINDOWS` ``runs``) when
-    more than one ran.
+    own window under ``guard`` (`STAGES`): the check takes as long as the slowest, not
+    their sum (d2_m3: a case ran 1180 s). The cases are judged against the smoke's score
+    once both are done (`create_ops.judge_adversarial`).
+
+    The mode is described, and its agent nodes read, once, before any run starts, for all
+    of them. When it cannot be described up front, the smoke runs first and the others run
+    on the mode it found, as before the runs ran at once; they never go unrun for it. When
+    the smoke fails (or a budget runs out), the others are stopped (`sandbox.CANCEL`), not
+    waited for; the smoke runs to its end when another fails. Every window is checked
+    against the person's input once all runs have ended, in `STAGES` order: a write the runs all saw is blamed once (`input_guard.check`
+    keeps what it found), one a later window alone saw is still found, and a write found
+    with more than one run going is named as any of the runs' (`WINDOWS` ``runs``).
 
     ``smoke`` False (a reused self-check's smoke and empty-input run, restored) runs only
     the cases named in ``only`` and keeps the reused verdicts ``kept``. Returns the stage
     whose failure the builder is told, its exception and who the failure names (empty for
-    the stage's own window), or ``("", None, "")``: a write into the person's input first,
-    whichever run found it, else the first failure in `STAGES` order."""
-    from concurrent.futures import ThreadPoolExecutor
-
+    the stage's own window), or ``("", None, "")``: a budget run out first, then a write
+    into the person's input (one found again after a fix first), then the first failure
+    in `STAGES` order."""
     from refactory_dsh import create_ops, input_guard, sandbox
-    from refactory_dsh.budgets import BudgetExhausted
 
+    name = str(ctx.facts["name"])
+    try:
+        agent_nodes = create_ops._agent_nodes(name, view, strict=True)
+    except ValueError as exc:
+        return "smoke", exc, ""
     identifier, described = "", None
     if smoke:
-        # The mode, described once for the input guard, for the smoke and the cases alike:
-        # neither waits for the other. A package that cannot be described leaves the smoke
-        # to say so.
-        found = sandbox.describe_package(str(ctx.facts["name"]), project=view)
+        found = sandbox.describe_package(name, project=view)
         if found.ok and found.payload.get("ids"):
             identifier = str(found.payload["ids"][0])
             timeout_s = int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S))
-            try:
-                described = create_ops.describe_for_guard(identifier, view, timeout_s=timeout_s)
-            except Exception:  # noqa: BLE001 - the smoke describes it again and reports
-                described = None
+            described = create_ops.describe_for_guard(identifier, view, timeout_s=timeout_s)
     else:
         record = ctx.read_json("smoke.json", {}) or {}
         identifier, described = str(record.get("mode") or ""), record.get("described")
-    jobs: dict[str, Any] = {}
-    if smoke:
-        jobs["smoke"] = lambda: create_ops.smoke(ctx, project=view, guard=guard / "smoke",
-                                                 described=described, check_input=False)
-        if identifier:
+
+    def smoke_job() -> Any:
+        return create_ops.smoke(ctx, project=view, guard=guard / "smoke", described=described,
+                                check_input=False, agent_nodes=agent_nodes)
+
+    def mode_jobs(mode: str, about: Any) -> dict[str, Any]:
+        jobs: dict[str, Any] = {}
+        if smoke:
             jobs["empty-input"] = lambda: create_ops.check_empty_input(
-                ctx, project=view, guard=guard / "empty-input", identifier=identifier,
-                check_input=False)
-    if identifier and (only is None or only):
-        jobs["adversarial"] = lambda: create_ops.run_adversarial(
-            ctx, project=view, guard=guard / "adversarial", identifier=identifier,
-            described=described, only=only, check_input=False)
+                ctx, project=view, guard=guard / "empty-input", identifier=mode,
+                check_input=False, agent_nodes=agent_nodes)
+        if only is None or only:
+            jobs["adversarial"] = lambda: create_ops.run_adversarial(
+                ctx, project=view, guard=guard / "adversarial", identifier=mode,
+                described=about, only=only, check_input=False, agent_nodes=agent_nodes)
+        return jobs
+
+    ran: list[str] = []
     outcomes: dict[str, Any] = {}
     failures: dict[str, BaseException] = {}
-    with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
-        futures = {stage: pool.submit(job) for stage, job in jobs.items()}
-        for stage, future in futures.items():
-            try:
-                outcomes[stage] = future.result()
-            except BaseException as exc:  # noqa: BLE001 - judged below, in order
-                failures[stage] = exc
-    # The person's input, against each window, once every run is done: a write the runs
-    # all saw is found once, by the first window, and is not "written again" at the next
-    # (as it would be if one run's window checked while another was still writing).
+    triggers: list[str] = []
+    if smoke and not identifier:
+        # Not described up front: the smoke first, then the rest on the mode it ran.
+        _pool(ctx, {"smoke": smoke_job}, ran, outcomes, failures, triggers)
+        record = ctx.read_json("smoke.json", {}) or {}
+        mode = str(record.get("mode") or "")
+        if "smoke" not in failures:
+            if mode:
+                _pool(ctx, mode_jobs(mode, record.get("described")), ran, outcomes,
+                      failures, triggers)
+            else:
+                failures["empty-input"] = ValueError(
+                    "the smoke passed but did not say which mode it ran, so the empty-input "
+                    "run and the adversarial cases could not run")
+    elif identifier:
+        _pool(ctx, {**({"smoke": smoke_job} if smoke else {}),
+                    **mode_jobs(identifier, described)}, ran, outcomes, failures, triggers)
+    elif not smoke and (only is None or only):
+        failures["adversarial"] = ValueError(
+            "the reused smoke did not say which mode it ran, so the adversarial cases could "
+            "not run")
+    # The person's input, against each window, once every run has ended.
     for stage in STAGES:
         window = guard / stage
-        if stage not in jobs or not (window / input_guard.BASELINE_FILE).is_file():
+        if stage not in ran or not (window / input_guard.BASELINE_FILE).is_file():
             continue
         try:
             input_guard.check(ctx.workdir, at=window)
         except input_guard.InputChanged as exc:
             _mark_input_changed(ctx, stage, exc)
-            failures[stage] = exc
-            break
-    for exc in failures.values():
-        if isinstance(exc, BudgetExhausted):
-            return "", exc, ""
+            if not isinstance(failures.get(stage), input_guard.InputChanged) or exc.repeated:
+                failures[stage] = exc
+    budget = [stage for stage in STAGES if _budget_ran_out(failures.get(stage))]
+    if budget:
+        return budget[0], failures[budget[0]], ""
     person = [stage for stage in STAGES if isinstance(
         failures.get(stage), (input_guard.InputChanged, input_guard.InputCopyFailed))]
-    failed = [stage for stage in STAGES if stage in failures]
+    person.sort(key=lambda stage: not getattr(failures[stage], "repeated", False))
     if person:
-        return person[0], failures[person[0]], WINDOWS["runs"] if len(jobs) > 1 else ""
+        return person[0], failures[person[0]], WINDOWS["runs"] if len(ran) > 1 else ""
+    failed = ([stage for stage in STAGES if stage in triggers]
+              or [stage for stage in STAGES if stage in failures])
     if failed:
         return failed[0], failures[failed[0]], ""
-    if "adversarial" in jobs:
+    if "adversarial" in ran:
         smoke_score = (ctx.read_json("smoke.json", {}) or {}).get("score")
         try:
             create_ops.judge_adversarial(ctx, outcomes.get("adversarial"),
                                          smoke_score=smoke_score, kept=kept)
-        except BudgetExhausted as exc:
-            return "", exc, ""
         except Exception as exc:  # noqa: BLE001 - a finding, judged as the smoke gate's
             return "adversarial", exc, ""
     return "", None, ""
+
+
+def _budget_ran_out(exc: BaseException | None) -> bool:
+    from refactory_dsh.budgets import BudgetExhausted
+
+    return isinstance(exc, BudgetExhausted)
+
+
+def _pool(ctx: Any, jobs: dict[str, Any], ran: list[str], outcomes: dict[str, Any],
+          failures: dict[str, BaseException], triggers: list[str]) -> None:
+    """Run ``jobs`` at once, each in its own copy of this context with one cancel event
+    (`sandbox.CANCEL`); when the smoke fails, or a budget runs out, set it so the others'
+    runs stop rather than being waited for. Fills ``ran``, ``outcomes``, ``failures`` and
+    ``triggers``, the stages whose failure stopped the others."""
+    import contextvars
+    import threading
+    from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+
+    from refactory_dsh import sandbox
+
+    if not jobs:
+        return
+    cancel = threading.Event()
+    token = sandbox.CANCEL.set(cancel)
+    try:
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            futures = {pool.submit(contextvars.copy_context().run, job): stage
+                       for stage, job in jobs.items()}
+            ran.extend(jobs)
+            pending = set(futures)
+            while pending:
+                done, pending = wait(pending, return_when=FIRST_EXCEPTION)
+                failed = {futures[future]: future.exception() for future in done
+                          if future.exception() is not None}
+                if not cancel.is_set() and ("smoke" in failed or any(
+                        _budget_ran_out(exc) for exc in failed.values())):
+                    # The smoke's failure is what the builder is told, so the empty-input
+                    # run and the cases are moot; a budget run out stops everything. Not
+                    # the other way round: a failing case leaves the smoke to finish, as
+                    # the smoke's result is the first thing the builder needs.
+                    triggers.extend(stage for stage in STAGES if stage in failed)
+                    cancel.set()
+            for future, stage in futures.items():
+                try:
+                    outcomes[stage] = future.result()
+                except BaseException as exc:  # noqa: BLE001 - judged by the caller, in order
+                    failures[stage] = exc
+    finally:
+        sandbox.CANCEL.reset(token)
 
 
 #: The model route fields a smoke's model calls depend on (`DshModelClient.context`).
@@ -536,39 +606,46 @@ def _run_key(ctx: Any) -> dict[str, Any] | None:
             "route": _model_route(ctx), "linked": _linked_state(ctx)}
 
 
-def _keep_pass(ctx: Any, attempt: str, window: Path, detail: str) -> None:
+def _keep_pass(ctx: Any, attempt: str, guard: Path, detail: str) -> None:
     """Keep what a passing self-check ran on and found (`SELF_CHECK_PASS`): its key, the
-    input baseline its smoke started from, and its receipts, which the check beside the
-    reviews archives when it starts."""
+    input baseline each of its windows started from (the smoke's, the empty-input run's,
+    the cases', a case's knob outside the package included), and its receipts, which the
+    check beside the reviews archives when it starts."""
     from refactory_dsh import input_guard
 
     key = _run_key(ctx)
     path = Path(ctx.workdir) / ACCEPT / SELF_CHECK_PASS
-    if key is None or not (window / input_guard.BASELINE_FILE).is_file():
+    windows = {stage: guard / stage for stage in STAGES
+               if (guard / stage / input_guard.BASELINE_FILE).is_file()}
+    if key is None or "smoke" not in windows:
         path.unlink(missing_ok=True)
         return
     receipts = {name: ctx.read_json(name, None) for name in REUSED_RECEIPTS if ctx.exists(name)}
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"attempt": attempt, "key": key, "window": str(window),
-                                "inputs": input_guard.baseline(ctx.workdir, [], at=window),
-                                "receipts": receipts, "detail": detail}))
+    path.write_text(json.dumps({
+        "attempt": attempt, "key": key, "receipts": receipts, "detail": detail,
+        "windows": {stage: {"window": str(window),
+                            "inputs": input_guard.baseline(ctx.workdir, [], at=window)}
+                    for stage, window in windows.items()}}))
 
 
-def _reusable(ctx: Any, window: Path) -> dict[str, Any] | None:
+def _reusable(ctx: Any, guard: Path) -> dict[str, Any] | None:
     """The self-check's pass (`_keep_pass`) when the check may stand on it: the same tree,
-    brief, samples and settings, and the person's input as its smoke found it (a fresh
-    baseline in the check's own smoke window, ``window``, equal to the self-check's).
-    None otherwise, and the check runs the smoke and the empty-input run itself."""
+    brief, samples and settings, and the person's input as each of its windows found it (a
+    fresh baseline of the same inputs, in ``<guard>/reuse/<stage>``, equal to the
+    self-check's). None otherwise, and the check runs everything itself."""
     from refactory_dsh import input_guard
 
     kept = _json(Path(ctx.workdir) / ACCEPT / SELF_CHECK_PASS)
     key = _run_key(ctx)
-    if not kept or key is None or kept.get("key") != key:
+    if not kept or key is None or kept.get("key") != key or not kept.get("windows"):
         return None
-    inputs = input_guard._load_inputs(Path(ctx.workdir), at=Path(kept["window"]))
-    window.mkdir(parents=True, exist_ok=True)
-    if input_guard.window_baseline(Path(ctx.workdir), window, inputs) != kept.get("inputs"):
-        return None
+    for stage, found in kept["windows"].items():
+        inputs = input_guard._load_inputs(Path(ctx.workdir), at=Path(found["window"]))
+        window = guard / "reuse" / stage
+        window.mkdir(parents=True, exist_ok=True)
+        if input_guard.window_baseline(Path(ctx.workdir), window, inputs) != found["inputs"]:
+            return None
     return kept
 
 

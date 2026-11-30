@@ -1339,3 +1339,233 @@ def test_a_reviewers_write_is_blamed_by_the_window_that_saw_it(
         assert f"{package_check.WINDOWS['runs']} modified the person's input" in result.stdout
         assert found == ""  # blamed once, by the check's window
     assert input_guard.damage(ctx.workdir) == [f"added: {plates / 'p2.csv'}"]
+
+
+# ── C39 review: windows, the describe fallback, one load, early stop, the manifest ────
+
+
+def _ordered_runs(monkeypatch, on_smoke=None, on_case=None):
+    """Patch the package check's runs: ``on_smoke(workdir)`` before the smoke's sandbox
+    run, ``on_case(workdir)`` before each case's; the empty-input run is untouched."""
+    real = sandbox.smoke
+
+    def smoke(identifier, workdir, **kwargs):
+        kind = Path(workdir).parent.name
+        if kind == "smoke" and on_smoke:
+            on_smoke(Path(workdir))
+        if kind == "smoke-adversarial" and on_case:
+            on_case(Path(workdir))
+        return real(identifier, workdir, **kwargs)
+
+    monkeypatch.setattr(sandbox, "smoke", smoke)
+
+
+def test_every_window_is_checked_so_a_write_before_the_smokes_baseline_is_kept(
+        tmp_path, project, plates, monkeypatch):
+    """A case writes ``early.csv`` before the smoke takes its baseline (so only the
+    other windows see it), and the smoke writes ``late.csv``. Every window is checked: both
+    writes are found and recorded, so neither becomes the person's file in the next
+    attempt's baseline."""
+    import threading
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    case_wrote = threading.Event()
+    real_smoke = create_ops.smoke
+
+    def smoke_after_the_case(*args, **kwargs):
+        assert case_wrote.wait(60)
+        return real_smoke(*args, **kwargs)
+
+    monkeypatch.setattr(create_ops, "smoke", smoke_after_the_case)
+
+    def case(workdir):
+        (plates / "early.csv").write_text("well,value\nC1,1\n")
+        case_wrote.set()
+
+    _ordered_runs(monkeypatch, on_smoke=lambda workdir: (plates / "late.csv").write_text(
+        "well,value\nD1,1\n"), on_case=case)
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert not result.ok
+    assert sorted(input_guard.damage(ctx.workdir)) == [f"added: {plates / 'early.csv'}",
+                                                       f"added: {plates / 'late.csv'}"]
+
+
+def test_a_write_every_run_makes_is_one_fix_up_not_written_again(tmp_path, project, plates,
+                                                                 monkeypatch):
+    """The smoke writes the person's file and ends; a case then writes it again. Were the
+    smoke's window checked as soon as the smoke ended, the case's later write would read as
+    "written again after a fix" and stop the run within one attempt. Checked once all runs
+    end, it is one write, blamed once, and goes back as a fix-up."""
+    import threading
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    smoke_done = threading.Event()
+    real_smoke = create_ops.smoke
+
+    def smoke_then_signal(*args, **kwargs):
+        try:
+            return real_smoke(*args, **kwargs)
+        finally:
+            smoke_done.set()
+
+    monkeypatch.setattr(create_ops, "smoke", smoke_then_signal)
+
+    def write(text):
+        target = plates / "p1.csv"
+        before = target.stat().st_mtime_ns
+        target.write_text(text)
+        os.utime(target, ns=(before + 10**9, before + 10**9))
+
+    def case(workdir):
+        assert smoke_done.wait(120)
+        write("well,value\nA1,8\n")
+
+    _ordered_runs(monkeypatch, on_smoke=lambda workdir: write("well,value\nA1,7\n"),
+                  on_case=case)
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert not result.ok and "modified the person's input" in result.stdout
+    assert input_guard.damage(ctx.workdir) == [f"modified: {plates / 'p1.csv'}"]
+
+
+def test_the_parts_manifest_copy_is_replaced_whole(tmp_path, project, monkeypatch):
+    """The runs draw the smoke's parts manifest at once, so its copy is replaced, never
+    rewritten in place: a reader holding the old copy still reads all of it."""
+    manifest = tmp_path / "parts.json"
+    manifest.write_text(json.dumps({"train": ["a"], "val": ["b"], "test": ["c"]}))
+    ctx = nn.RunContext(tmp_path / "run", facts={"name": NAME},
+                        knobs={"parts_manifest": str(manifest), "holdout": 0})
+    split, _ = create_ops._smoke_split(ctx)
+    copy = Path(split["parts_manifest"])
+    first = copy.read_text()
+    with copy.open() as held:
+        manifest.write_text(json.dumps({"train": ["a", "d"], "val": ["b"], "test": ["c"]}))
+        create_ops._smoke_split(ctx)
+        assert held.read() == first
+    assert json.loads(copy.read_text())["train"] == ["a", "d"]
+
+
+def test_a_no_success_case_is_judged_against_the_smokes_score(tmp_path, project, plates,
+                                                              monkeypatch):
+    """A ``no_success`` case that finishes scoring 0 passes when the smoke scored above 0:
+    the cases are judged with the smoke's score once both are done, never without it."""
+    files = {**plate_files(NAME, REFUSES), adversarial.FILE: json.dumps([
+        {**_CASE, "expect": "no_success"}])}
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    _fake_cases(monkeypatch, lambda workdir, kwargs: sandbox.SandboxResult(
+        ok=True, payload={"exit_ok": True, "score": 0.0}))
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert result.ok, result.stdout
+    assert ctx.read_json("smoke.json")["score"] > 0
+    [case] = ctx.read_json(adversarial.RECEIPT)["cases"]
+    assert case["status"] == "pass", case
+
+
+def test_a_mode_that_cannot_be_described_up_front_still_runs_everything(
+        tmp_path, project, plates, monkeypatch):
+    """When the up-front describe fails, the smoke runs first and the empty-input run and
+    the cases run on the mode it found: the check never passes with them not run."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    real_describe = sandbox.describe_package
+    calls = {"n": 0}
+
+    def describe_fails_once(name, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return sandbox.SandboxResult(ok=False, stderr="describe failed")
+        return real_describe(name, **kwargs)
+
+    monkeypatch.setattr(sandbox, "describe_package", describe_fails_once)
+    runs = _counting_smokes(monkeypatch)
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert result.ok, result.stdout
+    assert ctx.read_json(empty_input.RECEIPT)["status"] == "pass"
+    assert ctx.read_json(adversarial.RECEIPT)["status"] == "pass"
+    kinds = [Path(run).parent.name for run in runs]
+    assert kinds[0] == "smoke" and sorted(kinds[1:]) == ["smoke-adversarial", "smoke-empty-input"]
+
+
+def test_the_agent_nodes_are_read_once_and_a_load_failure_fails_the_check(
+        tmp_path, project, plates, monkeypatch, capsys):
+    """The runs share one reading of the mode's agent nodes, under the registry's load
+    lock; a load that fails there fails the check rather than giving a run no model. Read
+    elsewhere, a failure is warned of, never silent."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    real = create_ops._agent_nodes
+    seen = []
+
+    def counted(*args, **kwargs):
+        seen.append(kwargs.get("strict", False))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(create_ops, "_agent_nodes", counted)
+    assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
+    assert seen == [True]
+
+    def broken(*args, **kwargs):
+        raise KeyError("refactory_packages.plate_pkg.ops")
+
+    monkeypatch.setattr(registry, "load", broken)
+    monkeypatch.setattr(create_ops, "_agent_nodes", real)
+    result = package_check.check(ctx, attempt="a2" + package_check.SELF_CHECK)
+    assert not result.ok and result.payload["stage"] == "smoke"
+    assert "could not be loaded to see whether it calls a model" in result.stdout
+    assert create_ops._agent_nodes(NAME, project) == []
+    assert "could not read plate_pkg's agent nodes" in capsys.readouterr().err
+
+
+#: Fails at once on the brief's sample; sleeps, silent, on any folder without plates (the
+#: empty-input run's and the case's).
+SLOW_UNLESS_PLATES = _READ + '''
+import time
+
+
+def summarise(ctx):
+    if not _tables(ctx):
+        time.sleep(90)
+        raise ValueError("no plates")
+    raise ValueError("the inner loop failed on the sample")
+'''
+
+
+@pytest.mark.parametrize("trigger", ["smoke", "budget"])
+def test_a_failing_smoke_or_a_spent_budget_stops_the_other_runs(tmp_path, project, plates,
+                                                                monkeypatch, trigger):
+    """The smoke fails at once (or the empty-input run finds the budget spent) while the
+    other runs would sleep 90 s: they are stopped, not waited for."""
+    import time
+
+    from refactory_dsh.budgets import BudgetExhausted
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, SLOW_UNLESS_PLATES), plates)
+    if trigger == "budget":
+        def spent(*args, **kwargs):
+            raise BudgetExhausted("the run's budget is spent")
+
+        monkeypatch.setattr(create_ops, "check_empty_input", spent)
+    started = time.monotonic()
+    if trigger == "smoke":
+        result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+        assert not result.ok and result.payload["stage"] == "smoke"
+        assert "the inner loop failed on the sample" in result.stdout
+    else:
+        with pytest.raises(BudgetExhausted):
+            package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    took = time.monotonic() - started
+    assert took < 60, took
+
+
+def test_reuse_compares_a_cases_input_outside_the_package(tmp_path, project, plates,
+                                                          monkeypatch):
+    """A case whose knob names a folder outside the package: a change there since the
+    self-check means the check beside the reviews runs everything again."""
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "notes.txt").write_text("no plates here\n")
+    files = {**plate_files(NAME, REFUSES), adversarial.FILE: json.dumps([
+        {**_CASE, "knobs": {"input_dir": str(other)}}])}
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
+    (other / "more.txt").write_text("changed\n")
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    assert "reused_from" not in result.payload

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import collections
+import contextvars
 import json
 import math
 import os
@@ -78,6 +79,12 @@ OUTPUT_LIMIT_BYTES = 256 * 1024 * 1024
 EXIT_GRACE_S = 2.0
 #: What can stop a command before it exits (`SandboxResult.timeout_kind`).
 STOP_KINDS = ("inactivity", "backstop", "output_limit")
+#: A watched run (`_run_watched`) started while this holds an event stops, as an
+#: inactivity stop does, once the event is set: the package check's runs run at once
+#: (`package_check._run_stages`), and one that has failed makes the others moot. Set per
+#: thread through the context each run is started in.
+CANCEL: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
+    "refactory_sandbox_cancel", default=None)
 
 #: Where a run nested in a watched sandbox (`run_sandboxed` with ``inactivity``) marks
 #: that it is working, relative to the sandbox's directory: the output of its DSH child,
@@ -782,9 +789,13 @@ def _run_watched(
         seen = look()
         look_at = started + WATCH_INTERVAL_S
         stop: str | None = None
+        cancel = CANCEL.get()
         try:
             while proc.poll() is None:
                 now = time.monotonic()
+                if cancel is not None and cancel.is_set():
+                    stop = "cancelled"
+                    break
                 if now >= look_at:
                     current = look()
                     if current != seen:
@@ -806,7 +817,8 @@ def _run_watched(
             forced = _stop_watched(proc, workdir)
             for reader in readers:
                 reader.join(timeout=5)
-            note = f"timed out ({stop}) after {timeout_s}s"
+            note = (f"timed out ({stop}) after {timeout_s}s" if stop != "cancelled" else
+                    "stopped: a run beside it failed, so its result was not needed")
             if forced:
                 note += (f"; the run did not stop within {STOP_GRACE_S}s of being asked; "
                          "forced exit; child cleanup unconfirmed")
