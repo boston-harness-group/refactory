@@ -4774,7 +4774,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
 ## steer
 
-Read or append to the run’s intent ledger, or say something to the run in plain words (the positional text): it is read, said back in one line, and done — or held for a yes when it is unclear or costs work (--confirm ID / --decline ID). Without --run, the run is the one the command is run in, else the project’s one run going or waiting. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. A stop ends the search and still runs the final test evaluation; abort stops without it.
+Read or append to the run’s intent ledger, or say something to the run in plain words (the positional text): it is read, said back in one line, and done — or held for an explicit yes when it is unclear, mixed, conditional or costs work (--confirm ID / --decline ID, from the channel it was said in; saying it again does not confirm it). --channel names where the words were said (cli, panel, chat, ceo); words through the CEO (--channel ceo or --source ceo) may only add a note or ask a question, and a --verdict with --source ceo is refused. Without --run, the run is the one the command is run in, else the project’s one run going or waiting. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. A stop ends the search and still runs the final test evaluation; abort stops without it.
 
 Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
@@ -4858,6 +4858,23 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "description": "with --adopt, the package name to write (default: <package>_adopted)",
       "flags": [
         "--as"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "channel": {
+      "default": "cli",
+      "description": "where the words were said: the terminal command (default), the panel, the run's chat, or the CEO's session, whose words may only add a note or ask a question; a reply held for a yes is answered only where it was said",
+      "enum": [
+        "cli",
+        "panel",
+        "chat",
+        "ceo"
+      ],
+      "flags": [
+        "--channel"
       ],
       "nargs": null,
       "positional": false,
@@ -5089,8 +5106,8 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "type": "string"
     }
   },
-  "purpose": "Read or append to the run\u2019s intent ledger, or say something to the run in plain words (the positional text): it is read, said back in one line, and done \u2014 or held for a yes when it is unclear or costs work (--confirm ID / --decline ID). Without --run, the run is the one the command is run in, else the project\u2019s one run going or waiting. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. A stop ends the search and still runs the final test evaluation; abort stops without it.",
-  "reviewed_schema": "59557dc3a0208319cf7feeb131327c4175e871b85dcd01cd7a9e6c4f3ad43fa0"
+  "purpose": "Read or append to the run\u2019s intent ledger, or say something to the run in plain words (the positional text): it is read, said back in one line, and done \u2014 or held for an explicit yes when it is unclear, mixed, conditional or costs work (--confirm ID / --decline ID, from the channel it was said in; saying it again does not confirm it). --channel names where the words were said (cli, panel, chat, ceo); words through the CEO (--channel ceo or --source ceo) may only add a note or ask a question, and a --verdict with --source ceo is refused. Without --run, the run is the one the command is run in, else the project\u2019s one run going or waiting. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. A stop ends the search and still runs the final test evaluation; abort stops without it.",
+  "reviewed_schema": "71782f54e6ed0d655cd6f3b65f7cd61c4c1e510f52ac019b86f01fb4fad5b376"
 }
 ```
 

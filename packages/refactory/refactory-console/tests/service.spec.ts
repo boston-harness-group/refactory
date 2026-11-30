@@ -677,8 +677,8 @@ describe('refactoryConsole — steering a run', () => {
     const steering = await service.steer({ run: '/runs/live', text: ' -- stop for now ' }, signal())
     // After `--`, so words that start with a dash stay words.
     expect(subprocess.lastArgv).toEqual([
-      '/repo/.venv/bin/python', '-m', 'refactory_dsh.console', 'steer', '--run', '/runs/live', '--gates',
-      '--', '-- stop for now',
+      '/repo/.venv/bin/python', '-m', 'refactory_dsh.console', 'steer', '--run', '/runs/live', '--channel', 'panel',
+      '--gates', '--', '-- stop for now',
     ])
     expect(steering.reply).toEqual({ id: 'r1', status: 'pending', echo: 'Understood: pause the run. Do that? (yes/no)', action: 'stop' })
   })
@@ -688,7 +688,8 @@ describe('refactoryConsole — steering a run', () => {
     subprocess.answer(STEERING)
     const steering = await service.steer({ run: '/runs/live', confirm: 'r1' }, signal())
     expect(subprocess.lastArgv).toEqual([
-      '/repo/.venv/bin/python', '-m', 'refactory_dsh.console', 'steer', '--run', '/runs/live', '--confirm', 'r1', '--gates',
+      '/repo/.venv/bin/python', '-m', 'refactory_dsh.console', 'steer', '--run', '/runs/live', '--channel', 'panel',
+      '--confirm', 'r1', '--gates',
     ])
     // A call that carried no words reports no reading.
     expect(steering.reply).toBeUndefined()

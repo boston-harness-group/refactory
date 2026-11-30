@@ -173,7 +173,7 @@ function steerCall(startup: GraphStartupValues, extra: string[]): { echo: string
  */
 async function readInWords(startup: GraphStartupValues, typed: string, io: Io): Promise<string | undefined> {
   if ((startup.steerCommand ?? '') === '') return undefined
-  let read = steerCall(startup, ['--source=user-relayed', '--', typed])
+  let read = steerCall(startup, ['--source=user-relayed', '--channel=chat', '--', typed])
   if ('error' in read) {
     io.stderr.write(`⟩ ${read.error}\n`)
     return `not acted on: ${read.error}`
@@ -183,7 +183,7 @@ async function readInWords(startup: GraphStartupValues, typed: string, io: Io): 
   if (read.status === 'pending') {
     const answer = ((await readLine(io.stdin, io.stdout)) ?? '').trim().toLowerCase()
     const yes = answer === 'y' || answer === 'yes'
-    const confirmed = steerCall(startup, [yes ? '--confirm' : '--decline', read.id])
+    const confirmed = steerCall(startup, ['--channel=chat', yes ? '--confirm' : '--decline', read.id])
     if ('error' in confirmed) {
       io.stderr.write(`⟩ ${confirmed.error}\n`)
       return `${read.echo} -- not done: ${confirmed.error}`
@@ -372,7 +372,7 @@ async function chat(agent: Agent, startup: GraphStartupValues, io: Io, firstSeq:
     const read = await readInWords(startup, typed, io)
     seqBefore = agent.session.seq
     agent.followup(createUserMessage({
-      content: [{ type: 'text', text: read === undefined ? typed : `${typed}\n\n[The run read this as: ${read}]` }],
+      content: [{ type: 'text', text: read === undefined ? typed : `${typed}\n\n[Already read and acted on by the run: ${read} Do not pass these words on again.]` }],
       source: { kind: 'user' },
     }))
     await whenIdleWithProgress(agent, startup, io, seqBefore)

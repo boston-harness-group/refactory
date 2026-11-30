@@ -753,6 +753,8 @@ export class RefactoryConsole extends TypertRemoteService {
       ...words === '' ? {} : { positional: ['--', words] },
       options: {
         run: addressed,
+        // The panel's own words and answers: a reply held here is answered only here.
+        ...words === '' && confirm === '' && decline === '' ? {} : { channel: 'panel' },
         ...confirm === '' ? {} : { confirm },
         ...decline === '' ? {} : { decline },
         // An empty note is not a note: the console refuses one, and a caller that

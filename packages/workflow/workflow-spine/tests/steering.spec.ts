@@ -157,7 +157,7 @@ describe('the steer tool', () => {
     expect(argv[argv.length - 1]).toBe(workdir)
   })
 
-  it('passes the person\'s words on as `steer "<text>"`, after its options', async () => {
+  it('passes words on as `steer "<text>"` from the CEO\'s channel, after its options', async () => {
     const workdir = scratch()
     const log = join(scratch(), 'argv.txt')
     const ctx = await mount({
@@ -168,8 +168,9 @@ describe('the steer tool', () => {
     const definition = ctx.tools.get('wf_steer')!
     const result = await definition.execute({ text: '-- looks good, go' } as never, {} as never)
     expect(result).toEqual({ reply: { echo: 'Understood: approve. Going ahead.', status: 'applied' } })
+    // The CEO's own unless it says it relays the person's correction; always its channel.
     expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(
-      ['-m', 'refactory_dsh.console', 'steer', '--run', workdir, '--source=user-relayed', '--', '-- looks good, go'])
+      ['-m', 'refactory_dsh.console', 'steer', '--run', workdir, '--source=ceo', '--channel=ceo', '--', '-- looks good, go'])
   })
 
   it('takes a session\'s words with no person attached as its own', async () => {

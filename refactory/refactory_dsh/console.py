@@ -991,6 +991,9 @@ def _steer(
             effective_kind = NOTE_KINDS.get(verdict_value.strip().lower(), kind)
     _effective_kind = effective_kind
     recorded_scopes: dict[str, str] = {}
+    if verdicts and source == "ceo":
+        # A question a person owns is answered only by them: the CEO's word is a note.
+        raise ConsoleError("Only the person can answer a question; the CEO's words cannot carry a verdict")
     for pair in verdicts:
         gate, _, value = str(pair).partition("=")
         entry = ledger.verdict(gate, value)
@@ -1478,6 +1481,11 @@ def _parser() -> argparse.ArgumentParser:
              "ask, or take what exists as a draft); read, said back in one line, then done, or "
              "held for your yes when it is unclear or costs work",
     )
+    steer.add_argument("--channel", default="cli", choices=["cli", "panel", "chat", "ceo"],
+                       help="where the words were said: the terminal command (default), the "
+                            "panel, the run's chat, or the CEO's session, whose words may only add "
+                            "a note or ask a question; a reply held for a yes is answered only "
+                            "where it was said")
     steer.add_argument("--confirm", default=None, metavar="ID",
                        help="do the reply that is waiting for your yes")
     steer.add_argument("--decline", default=None, metavar="ID",
@@ -1790,13 +1798,15 @@ def _steer_words(args: argparse.Namespace, project: Path) -> dict[str, Any]:
     if sum(bool(value) for value in (args.words is not None, args.confirm, args.decline)) != 1:
         raise ConsoleError("give one of: the reply in words, --confirm ID, --decline ID")
     root = _root_for(args, project) if args.run else infer_run(project)
+    # The CEO's own words are the CEO's, whichever way they arrive.
+    channel = reply.CEO if args.source == "ceo" else args.channel
     try:
         if args.confirm:
-            reading = reply.confirm(root, args.confirm)
+            reading = reply.confirm(root, args.confirm, channel=channel)
         elif args.decline:
-            reading = reply.decline(root, args.decline)
+            reading = reply.decline(root, args.decline, channel=channel)
         else:
-            reading = reply.respond(root, args.words, source=args.source)
+            reading = reply.respond(root, args.words, source=args.source, channel=channel)
     except reply.ReplyError as error:
         raise ConsoleError(str(error)) from error
     payload = _steer(root, with_gates=args.gates)
@@ -1810,10 +1820,9 @@ def infer_run(project: Path, cwd: Path | None = None) -> Path:
     run in (or under), else the one run of the project still going or waiting for a
     person. Refuses when there is none, or more than one, naming them."""
     here = Path(cwd or Path.cwd()).resolve()
-    for directory in (here, *here.parents):
-        if (directory / ".refactory" / "run-config.json").is_file() or (
-                directory / ".refactory" / "spine-status.json").is_file():
-            return directory
+    inside = next((directory for directory in (here, *here.parents)
+                   if (directory / ".refactory" / "run-config.json").is_file()
+                   or (directory / ".refactory" / "spine-status.json").is_file()), None)
     candidates: list[Path] = []
     for entry in runs(project=project, limit=200):
         root = Path(entry["root"])
@@ -1824,6 +1833,10 @@ def infer_run(project: Path, cwd: Path | None = None) -> Path:
         if live or state in ("waiting_user", "refused", "paused") or entry.get("pending_questions"):
             if root.resolve() not in candidates:
                 candidates.append(root.resolve())
+    # The run the command is run in, when it is one still going or waiting -- or when none
+    # is: a finished run nearby does not win over one that waits for an answer.
+    if inside is not None and (inside in candidates or not candidates):
+        return inside
     if len(candidates) == 1:
         return candidates[0]
     if not candidates:

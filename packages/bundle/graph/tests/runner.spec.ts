@@ -310,9 +310,10 @@ process.stdout.write(JSON.stringify({ run: 'x', reply }))
       stdin: Readable.from(['count from two\n/quit\n']),
     })
     const [call] = steer.calls().map(line => JSON.parse(line) as string[])
-    expect(call?.slice(-3)).toEqual(['--source=user-relayed', '--', 'count from two'])
+    expect(call?.slice(-4)).toEqual(['--source=user-relayed', '--channel=chat', '--', 'count from two'])
     expect(harness.err()).toContain('⟩ Understood: 1 correction ("count from two"). Every step from here works with it.')
-    expect(harness.followups[1]).toBe('count from two\n\n[The run read this as: Understood: 1 correction ("count from two"). Every step from here works with it.]')
+    // Told it was already acted on, so the CEO does not pass the line on again.
+    expect(harness.followups[1]).toBe('count from two\n\n[Already read and acted on by the run: Understood: 1 correction ("count from two"). Every step from here works with it. Do not pass these words on again.]')
   })
 
   it('asks for a yes before a reading the run holds, and confirms it', async () => {
@@ -329,9 +330,27 @@ process.stdout.write(JSON.stringify({ run: 'x', reply }))
     stdin.write('yes\n')
     await vi.waitFor(() => { expect(harness.followups).toHaveLength(2) })
     const calls = steer.calls().map(line => JSON.parse(line) as string[])
-    expect(calls.at(-1)?.slice(-2)).toEqual(['--confirm', 'r1'])
+    expect(calls.at(-1)?.slice(-3)).toEqual(['--channel=chat', '--confirm', 'r1'])
     expect(harness.err()).toContain('⟩ Understood: pause the run. Do that? (yes/no)')
-    expect(harness.followups[1]).toBe('stop for now\n\n[The run read this as: Understood: pause the run. Paused.]')
+    expect(harness.followups[1]).toBe('stop for now\n\n[Already read and acted on by the run: Understood: pause the run. Paused. Do not pass these words on again.]')
+    stdin.end()
+  })
+
+  it('declines a held reading when the person says anything but yes', async () => {
+    const steer = fakeSteer({ status: 'pending', echo: 'Understood: pause the run. Do that? (yes/no)' })
+    const stdin = new PassThrough()
+    const harness = await bench({
+      chat: true, chatTurns: ['working', 'kept going'], steer,
+      statuses: [{ status: 'ready', nodes: ['publish'] }, { status: 'done' }],
+      stdin,
+    })
+    stdin.write('stop for now\n')
+    await vi.waitFor(() => { expect(harness.err()).toContain('Do that? (yes/no)') })
+    stdin.write('no\n')
+    await vi.waitFor(() => { expect(harness.followups).toHaveLength(2) })
+    const calls = steer.calls().map(line => JSON.parse(line) as string[])
+    expect(calls.at(-1)?.slice(-3)).toEqual(['--channel=chat', '--decline', 'r1'])
+    expect(calls.some(call => call.includes('--confirm'))).toBe(false)
     stdin.end()
   })
 

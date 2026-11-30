@@ -15,8 +15,11 @@
  *
  * FILE holds `answers`: what the person answers at user gates, in the order the run
  * asks them, across every owner of the run. Each is a verdict, `{ selected, custom }`
- * for a verdict with a note, or `{ text }` for an answer in their own words (a "yes"
- * or "no" to the question that confirms one is the next answer). A gate asked with no answer left cannot be asked here, as a
+ * for a verdict with a note, `{ text }` for an answer in their own words (a "yes" or
+ * "no" to the question that confirms one is the next answer), or `{ wait: true }` for a
+ * question left open until the person answers it elsewhere (the panel, `steer`). With
+ * `hold_on_pause`, the owner stays while the run is paused and goes on when it is
+ * resumed, as a driven owner does. A gate asked with no answer left cannot be asked here, as a
  * headless owner's cannot: the question is refused, the spine records the run `refused`
  * with the commands that answer it elsewhere, and the owner exits. Each question is
  * appended to `questions.log` beside FILE.
@@ -41,7 +44,11 @@ if (at < 0 || argv[at + 1] === undefined || split < 0) {
   throw new Error('usage: graph-owner.mjs --script FILE -- <graph-startup arguments>')
 }
 const scriptFile = resolve(argv[at + 1])
-const answers = JSON.parse(readFileSync(scriptFile, 'utf8')).answers ?? []
+const ownerScript = JSON.parse(readFileSync(scriptFile, 'utf8'))
+const answers = ownerScript.answers ?? []
+// A driven owner stays while the run is paused, as a CEO's session does, and goes on when
+// the person's resume arrives; a headless one ends on the pause.
+const holdOnPause = ownerScript.hold_on_pause === true
 const questions = join(dirname(scriptFile), 'questions.log')
 
 const ctx = new Context()
@@ -63,6 +70,9 @@ ctx.on('user-questions/request', request => {
   for (const question of request.questions) appendFileSync(questions, `${question.id}\n`)
   const answer = answers[asked]
   if (answer === undefined) return Promise.reject(new Error('nobody is at this run to answer'))
+  // `{ wait: true }`: the question stays open, as one in the panel does, until the person
+  // answers it elsewhere (the spine's poll of the gate bridge takes that answer).
+  if (answer.wait === true) return new Promise(() => {})
   // `{ text }` is an answer in the person's own words, typed instead of choosing an option.
   const { selected, custom } = typeof answer === 'string' ? { selected: answer, custom: '' }
     : answer.text !== undefined ? { selected: undefined, custom: answer.text } : answer
@@ -133,6 +143,10 @@ async function call(name, input = {}) {
 
 for (;;) {
   const next = await call('wf_next')
+  if (next.status === 'paused' && holdOnPause) {
+    await new Promise(resume => setTimeout(resume, 500))
+    continue
+  }
   if (next.status !== 'ready') break
   const gate = (next.nodes ?? []).find(node => node._type === 'GateNode' && node.evaluator_type === 'user')
   if (gate === undefined) {

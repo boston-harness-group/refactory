@@ -158,9 +158,9 @@ def format_reply(reading: Any, run: Any) -> str:
     waits for a yes, or how to continue a run another command continues."""
     from refactory_dsh import reply
 
-    lines = [reading.echo]
+    lines = [f"run {Path(str(run)).name}: {reading.echo}"]
     if reading.status == reply.PENDING:
-        lines.append(f'Nothing done yet. Reply "yes" to do it, or run: '
+        lines.append(f'Nothing done yet. Reply "yes" here to do it, or run: '
                      f'refactory steer --run {run} --confirm {reading.id}')
     applied = reading.applied if isinstance(reading.applied, dict) else {}
     if applied.get("resume_command"):

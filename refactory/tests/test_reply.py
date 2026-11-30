@@ -234,34 +234,6 @@ def test_deliver_draft_at_the_question_says_nothing_is_built(tmp_path, monkeypat
     assert done["status"] == "refused" and "nothing is built yet" in done["echo"]
 
 
-def test_saying_the_same_thing_again_is_the_confirmation(tmp_path, monkeypatch, capsys, judge):
-    run = _gate_run(tmp_path)
-    begun = _bridge(run, monkeypatch, capsys, action="begin")
-    judge.answers = [said("approve", "use Decimal", confidence="medium"),
-                     said("approve", "use Decimal")]
-    held = _bridge(run, monkeypatch, capsys, action="read", review=begun["review"],
-                   text="I guess fine, use Decimal")
-    assert held["status"] == "pending"
-    done = _bridge(run, monkeypatch, capsys, action="read", review=begun["review"],
-                   text="yes approve it, use Decimal")
-    assert done["verdict"] == "proceed"
-    statuses = [r.status for r in reply.readings(run)]
-    assert statuses == ["replaced", "applied"]
-    # The judge saw the reading it was asked to confirm.
-    assert "have not confirmed it" in judge.prompts[1]
-
-
-def test_the_ceos_own_words_are_only_ever_a_note(tmp_path, judge):
-    from refactory_dsh.steering import Ledger
-
-    run = _gate_run(tmp_path)
-    reading = reply.respond(run, "approve it", source="ceo")
-    assert reading.applied == {"note": "ceo"} and judge.prompts == []
-    entries = Ledger(run).entries()
-    assert entries[-1]["kind"] == "info" and entries[-1]["source"] == "ceo"
-    assert "verdict" not in (run / "intent-ledger.md").read_text()
-
-
 # ── refactory steer "<text>", on the walker, in design and in create ────────
 
 
@@ -334,7 +306,8 @@ def test_steer_in_words_approves_with_a_correction_on_either_mode(tmp_path, monk
     capsys.readouterr()
     assert console.main(["steer", "--run", str(run), "Looks good. PROBE use Decimal, please"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["text"].startswith('Understood: approve, with 1 correction ("PROBE use Decimal"). Going ahead.')
+    assert out["text"].startswith(f'run {run.name}: Understood: approve, with 1 correction ("PROBE use Decimal"). '
+                                  'Going ahead.')
     # A walked run is continued by its own command, which the reply names.
     assert "--resume" in out["text"]
     finish(run, fake, applied="PROBE use Decimal")
@@ -358,7 +331,7 @@ def test_steer_in_words_holds_a_costly_reply_until_yes(tmp_path, monkeypatch, ca
     assert console.main(["steer", "--run", str(run), "yes"]) == 0
     done = json.loads(capsys.readouterr().out)
     assert done["reply"]["status"] == "applied"
-    assert done["text"].startswith('Understood: send it back ("PROBE use a queue"). Redoing it.')
+    assert done["text"].startswith(f'run {run.name}: Understood: send it back ("PROBE use a queue"). Redoing it.')
     assert _gate_reloop_feedback(run, "gate_strategy") == "PROBE use a queue"
     assert len(judge.prompts) == 1
 
@@ -492,7 +465,8 @@ def test_a_pause_waits_for_yes_and_then_asks_the_run_to_pause(tmp_path, judge, m
     assert held.status == "pending" and asked == []
     done = reply.respond(run, "yes")
     assert done.status == "applied" and asked == ["pause-now"]
-    assert done.echo == 'Understood: pause the run. Paused; nothing is lost. Say "go on" to carry on.'
+    assert done.echo == ('Understood: pause the run. Paused now: the steps that were running are '
+                         'stopped and their work is kept. Say "go on" to carry on.')
 
 
 # ── the window: said after the design was written, before the question ───────
@@ -558,20 +532,21 @@ def test_a_note_said_while_another_question_asked_is_that_questions(tmp_path):
 
 
 def test_steer_takes_words_after_double_dash_as_the_ceo_relays_them(tmp_path, capsys, judge):
-    """`wf_steer text` runs `steer --run <run> --source=... -- <words>`: words that start
-    with a dash stay words, and the CEO's own words are only its note."""
+    """`wf_steer text` runs `steer --run <run> --source=... --channel=ceo -- <words>`: words
+    that start with a dash stay words; the CEO may relay a correction, never decide."""
     from refactory_dsh import console
     from refactory_dsh.steering import Ledger
 
     run = _working_run(tmp_path)
-    judge.answers = [said("correct", "-v output too")]
+    judge.answers = [said("correct", "-v output too"), said("approve")]
     capsys.readouterr()
-    assert console.main(["steer", "--run", str(run), "--source=user-relayed", "--", "-v output too"]) == 0
+    assert console.main(["steer", "--run", str(run), "--source=user-relayed", "--channel=ceo", "--",
+                         "-v output too"]) == 0
     assert json.loads(capsys.readouterr().out)["reply"]["corrections"] == ["-v output too"]
-    assert console.main(["steer", "--run", str(run), "--source=ceo", "--", "approve it"]) == 0
-    assert json.loads(capsys.readouterr().out)["reply"]["echo"] == "Noted as the CEO's observation."
-    assert Ledger(run).entries()[-1]["source"] == "ceo"
-    assert len(judge.prompts) == 1
+    assert Ledger(run).entries()[-1]["text"] == "-v output too"
+    assert console.main(["steer", "--run", str(run), "--source=ceo", "--", "approve it"]) != 0
+    assert "Only the person" in capsys.readouterr().out
+    assert "verdict" not in (run / "intent-ledger.md").read_text()
 
 
 

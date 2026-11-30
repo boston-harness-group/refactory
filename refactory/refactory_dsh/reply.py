@@ -66,7 +66,27 @@ YES = frozenset({"y", "yes", "yeah", "yep", "ok", "okay", "sure", "do it", "go a
 NO = frozenset({"n", "no", "nope", "cancel", "don't", "dont", "do not"})
 
 #: Statuses a reading moves through.
-PENDING, APPLIED, DECLINED, REPLACED, REFUSED = "pending", "applied", "declined", "replaced", "refused"
+PENDING, APPLIED, DECLINED, REPLACED, REFUSED, EXPIRED = (
+    "pending", "applied", "declined", "replaced", "refused", "expired")
+
+#: Where a reply was said. A reply held for a yes is answered only in the channel it was
+#: said in, by the person (`confirm`): never by the CEO.
+CHANNELS: tuple[str, ...] = ("cli", "panel", "chat", "gate", "ceo")
+CEO = "ceo"
+
+#: What the CEO's own words may do: add a note, or ask a question for the person.
+#: Everything else is the person's to decide.
+CEO_ACTIONS = frozenset({"correct", "question"})
+
+#: Words that make an approval or another decision conditional or doubtful: it is asked
+#: about, never acted on (`_hedged`).
+HEDGES = re.compile(
+    r"\b(if|unless|as long as|provided|assuming|only when|once|not sure|unsure|maybe|perhaps|"
+    r"not convinced|i guess|i suppose|doubt|worried|hmm)\b|\?", re.IGNORECASE)
+
+#: Words a clause may start with before a correction that is still the whole clause.
+LEADS = frozenset({"but", "and", "also", "so", "then", "please", "plus", "though", "however",
+                   "just", "or", "too"})
 
 
 class ReplyError(ValueError):
@@ -94,15 +114,19 @@ class Reading:
     echo: str = ""
     #: What applying it did: the verdict recorded, the notes, the control.
     applied: dict[str, Any] = field(default_factory=dict)
+    #: Where it was said (`CHANNELS`), and the round of the run it was read in (`_round`):
+    #: a reply held for a yes is answered only there, and only while the round stands.
+    channel: str = "cli"
+    round: str = ""
+    #: Whether every correction is a whole clause of the reply (`_verbatim`); when one is
+    #: not, the whole reply stands in for them and the reading is asked about.
+    verbatim: bool = True
 
     def needs_confirmation(self) -> bool:
-        """Ask before acting: an unsure or mixed reading, or one that costs work."""
-        return self.confidence != "high" or self.mixed or self.action in COSTLY
-
-    def same_as(self, other: Reading) -> bool:
-        """The same request: the same action, corrections and place."""
-        return (self.action, [_norm(c) for c in self.corrections], self.gate) == (
-            other.action, [_norm(c) for c in other.corrections], other.gate)
+        """Ask before acting: an unsure or mixed reading, one that costs work, or one
+        whose corrections are not the person's own clauses."""
+        return (self.confidence != "high" or self.mixed or self.action in COSTLY
+                or not self.verbatim)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -151,7 +175,7 @@ PROMPT = """You read one message a person sent to a running workflow, and say wh
 You do not answer them and you do not do anything yourself.
 
 {where}
-{pending}
+
 The message, exactly as they wrote it:
 <<<
 {text}
@@ -173,6 +197,8 @@ Fields:
 - question: their question, word for word, when the action is question; otherwise "".
 - confidence: "high" when the message clearly asks for one action; "medium" or "low" otherwise.
 - mixed: true when the message points two ways (for example "looks good but redo the design").
+  A conditional is not an approval: "I'd approve if it used Decimal" is mixed. Doubt makes it
+  mixed too: "looks fine, but I'm not sure about the cache" is mixed.
 - understood: one plain sentence saying what you understood.
 
 Answer with exactly one JSON object and nothing else:
@@ -180,29 +206,52 @@ Answer with exactly one JSON object and nothing else:
 """
 
 
-def prompt(text: str, place: dict[str, Any], waiting: Reading | None = None) -> str:
-    pending = ""
-    if waiting is not None:
-        pending = (f"\nTheir previous message was read as: {waiting.echo or waiting.action}. They "
-                   "have not confirmed it. Read this message on its own; if it restates the same "
-                   "request, give the same reading.\n")
-    return PROMPT.format(where=_where(place), pending=pending, text=text)
+def prompt(text: str, place: dict[str, Any]) -> str:
+    return PROMPT.format(where=_where(place), text=text)
 
 
 def _norm(text: str) -> str:
     return " ".join(str(text).split()).lower().strip(" \"'“”‘’.")
 
 
-def _verbatim(corrections: list[str], text: str) -> list[str]:
-    """The corrections, each in the person's own words: every one the reply contains word
-    for word, else the whole reply as the one correction."""
+_BOUNDARY = ".,;:!?()-\n"
+
+
+def _whole_clause(span: str, reply: str) -> bool:
+    """Whether ``span`` is a whole clause of ``reply``: it starts where a clause starts (the
+    reply's start, punctuation, or a joining word such as "but" or "please") and ends where
+    one ends. "do not use floats" holds no clause "use floats": the span would drop the
+    "not" that starts its clause."""
+    want = " ".join(span.split()).lower().strip(" \"'“”‘’.")
+    whole = " ".join(reply.split()).lower()
+    if not want:
+        return False
+    start = whole.find(want)
+    while start >= 0:
+        before = whole[:start].rstrip(" \"'“”‘’")
+        after = whole[start + len(want):].lstrip(" \"'“”‘’")
+        opens = not before or before[-1] in _BOUNDARY or before.split()[-1] in LEADS
+        closes = not after or after[0] in _BOUNDARY or after.split()[0] in LEADS
+        if opens and closes:
+            return True
+        start = whole.find(want, start + 1)
+    return False
+
+
+def _verbatim(corrections: list[str], text: str) -> tuple[list[str], bool]:
+    """The corrections, each a whole clause of the person's reply, and True; else the whole
+    reply as the one correction, and False, so the reading is asked about."""
     kept = [" ".join(str(c).split()).strip(" \"'“”‘’") for c in corrections if str(c).strip()]
     if not kept:
-        return []
-    reply = _norm(text)
-    if all(_norm(c) and _norm(c) in reply for c in kept):
-        return kept
-    return [" ".join(text.split())]
+        return [], True
+    if all(_whole_clause(c, text) for c in kept):
+        return kept, True
+    return [" ".join(text.split())], False
+
+
+def _hedged(text: str) -> bool:
+    """Whether a reply is conditional or doubtful ("if", "not sure", a question mark)."""
+    return HEDGES.search(text) is not None
 
 
 def parse(answer: str, text: str, place: dict[str, Any], *, source: str = "user-relayed") -> Reading:
@@ -217,13 +266,18 @@ def parse(answer: str, text: str, place: dict[str, Any], *, source: str = "user-
     if action not in ACTIONS:
         raise ReplyError(f"the reply was read as {action!r}, which is not something a run can do")
     raw = data.get("corrections") or []
-    corrections = _verbatim([str(c) for c in raw] if isinstance(raw, list) else [str(raw)], text)
+    corrections, verbatim = _verbatim([str(c) for c in raw] if isinstance(raw, list) else [str(raw)], text)
+    if action in ("correct", "send_back") and not corrections:
+        # What to change, or what was wrong, is the reply itself: asked about first.
+        corrections, verbatim = [" ".join(text.split())], False
     confidence = str(data.get("confidence") or "low").strip().lower()
+    # A decision said with a condition or a doubt is never taken as said.
+    hedged = action in ("approve", "send_back", "stop", "resume", "deliver_draft") and _hedged(text)
     return Reading(
-        text=text, action=action, corrections=corrections,
+        text=text, action=action, corrections=corrections, verbatim=verbatim,
         question=" ".join(str(data.get("question") or "").split()),
         confidence=confidence if confidence in CONFIDENCES else "low",
-        mixed=data.get("mixed") is True,
+        mixed=data.get("mixed") is True or hedged,
         understood=" ".join(str(data.get("understood") or "").split())[:300],
         source=source, gate=str(place.get("gate") or ""),
         labels=list(place.get("labels") or []),
@@ -251,14 +305,14 @@ def _client(run_root: Path) -> Any:
 
 
 def judge(run_root: Path, text: str, place: dict[str, Any], *, source: str = "user-relayed",
-          waiting: Reading | None = None, model: Any = None) -> Reading:
+          model: Any = None) -> Reading:
     """One model call reading ``text``; :class:`ReplyError` when it fails or is unreadable."""
     root = Path(run_root)
     work = root / JUDGE_DIR
     work.mkdir(parents=True, exist_ok=True)
     try:
         client = model if model is not None else _client(root)
-        answer = client.complete(prompt(text, place, waiting), workdir=work, cwd=work)
+        answer = client.complete(prompt(text, place), workdir=work, cwd=work)
     except ReplyError:
         raise
     except Exception as exc:  # noqa: BLE001 - any failure means nothing is applied
@@ -292,12 +346,42 @@ def readings(run_root: Path) -> list[Reading]:
     return list(latest.values())
 
 
-def waiting(run_root: Path, place: dict[str, Any] | None = None) -> Reading | None:
-    """The reading waiting for a yes, when it still fits where the run is."""
-    found = next((r for r in reversed(readings(run_root)) if r.status == PENDING), None)
+def _round(run_root: Path, gate: str) -> str:
+    """The round of the run a reply is read in: the question due, how many questions have
+    been asked or answered so far, and the latest ask of this one. Any answer, or the
+    question put again, moves it on, and a reply held for a yes in an earlier round has
+    expired."""
+    from refactory_dsh.design_ops import _field
+    from refactory_dsh.steering import Ledger
+
+    entries = Ledger(run_root).entries()
+    marks = sum(1 for entry in entries if entry.get("kind") in ("verdict", "gate-visit"))
+    visit = next((entry for entry in reversed(entries) if entry.get("kind") == "gate-visit"
+                  and _field(entry, "gate") == gate), None) if gate else None
+    return f"{gate}|{marks}|{_field(visit, 'review')[:16] if visit else ''}"
+
+
+def _expire(run_root: Path, reading: Reading) -> None:
+    reading.status = EXPIRED
+    reading.echo = "That reply expired: the question was answered or moved on. Say it again."
+    _save(run_root, reading)
+
+
+def _current(run_root: Path, reading: Reading, place: dict[str, Any]) -> bool:
+    """Whether a held reading still fits where the run is: the same question, same round."""
+    gate = str(place.get("gate") or "")
+    return reading.gate == gate and reading.round == _round(run_root, gate)
+
+
+def waiting(run_root: Path, place: dict[str, Any], channel: str) -> Reading | None:
+    """The reading said in ``channel`` that waits for the person's yes, while it still fits
+    where the run is; one that no longer fits expires."""
+    found = next((r for r in reversed(readings(run_root))
+                  if r.status == PENDING and r.channel == channel), None)
     if found is None:
         return None
-    if place is not None and found.gate != str(place.get("gate") or ""):
+    if not _current(run_root, found, place):
+        _expire(run_root, found)
         return None
     return found
 
@@ -412,11 +496,6 @@ def _at_gate(root: Path, reading: Reading, place: dict[str, Any], *,
         if value not in labels:
             raise ReplyError(f"this question does not take that answer; it takes {', '.join(labels)}")
         done = verdict(value)
-        corrections = reading.corrections
-        if reading.action == "send_back" and not corrections:
-            # What was wrong is the reply itself: the send-back's feedback.
-            corrections = [" ".join(reading.text.split())]
-            reading.corrections = corrections
         done["notes"] = _note_corrections(root, reading, source=reading.source)
         done.update(_continue(root, place, live=live is not None))
         then = "Going ahead." if value == APPROVE else "Redoing it."
@@ -457,8 +536,8 @@ def apply(run_root: Path, reading: Reading, *, live: dict[str, Any] | None = Non
         _save(root, reading)
         raise ReplyError(reading.echo)
     try:
-        if reading.source == "ceo":
-            raise ReplyError("the CEO's own words are notes, never decisions")
+        if reading.channel == CEO and reading.action not in CEO_ACTIONS:
+            raise ReplyError(_only_the_person(reading))
         if reading.gate:
             then, done = _at_gate(root, reading, place, live=live)
         else:
@@ -556,7 +635,8 @@ def _mid_run(root: Path, reading: Reading, place: dict[str, Any]) -> tuple[str, 
     if reading.action == "stop":
         if str(place.get("status") or "") in ("done", "halted"):
             raise ReplyError("the run has finished; there is nothing to pause")
-        return 'Paused; nothing is lost. Say "go on" to carry on.', _pause(root, place)
+        return ('Paused now: the steps that were running are stopped and their work is kept. '
+                'Say "go on" to carry on.'), _pause(root, place)
     if reading.action == "resume":
         return _resume(root, place)
     if reading.action == "send_back":
@@ -837,42 +917,62 @@ def _bare(text: str) -> str:
     return re.sub(r"[\s.!]+$", "", " ".join(text.split()).lower())
 
 
-def respond(run_root: Path, text: str, *, source: str = "user-relayed",
-            live: dict[str, Any] | None = None, model: Any = None) -> Reading:
-    """Read ``text`` and act on it, or keep it waiting for a yes.
+def _only_the_person(reading: Reading | None = None) -> str:
+    what = understood(reading) if reading is not None else "confirm or decline"
+    return f"Only the person can {what}; ask them, and they say it themselves"
 
-    A bare yes or no answers the reading waiting for one. The CEO's own words
-    (``source`` ``ceo``) are recorded as its note and never read as a decision. ``live``
-    is the gate's request when the run itself is asking (see :func:`apply`).
+
+def _already_read(run_root: Path, body: str) -> Reading | None:
+    """A reading of the same words the person said in their own channel: the CEO passing
+    a line on that the run already read (a chat line, say) would read it twice."""
+    said = _norm(body)
+    return next((r for r in reversed(readings(run_root))
+                 if r.channel != CEO and _norm(r.text) == said), None)
+
+
+def respond(run_root: Path, text: str, *, source: str = "user-relayed", channel: str = "cli",
+            live: dict[str, Any] | None = None, model: Any = None) -> Reading:
+    """Read ``text`` said in ``channel`` and act on it, or hold it for the person's yes.
+
+    A bare yes or no answers only the reading held in the same channel, for the same
+    question in the same round (`waiting`). Saying a held request again holds it again: only
+    an explicit yes applies it. The CEO's channel (`CEO`) may add a note or ask a question,
+    never decide, confirm or decline (`CEO_ACTIONS`), and never passes on words the run
+    already read from the person. ``live`` is the gate's request when the run itself is
+    asking (see :func:`apply`).
     """
     root = Path(run_root)
+    if channel not in CHANNELS:
+        raise ReplyError(f"unknown channel {channel!r}")
     body = " ".join(str(text or "").split())
     if not body:
         raise ReplyError("an empty reply says nothing")
-    if source == "ceo":
-        from refactory_dsh.steering import Ledger
-
-        Ledger(root).note("info", body, scope="product", source="ceo")
-        reading = Reading(text=body, action="correct", confidence="high", source="ceo",
-                          status=APPLIED, applied={"note": "ceo"})
-        reading.echo = "Noted as the CEO's observation."
-        _save(root, reading)
-        return reading
     place = situation(root) if live is None else {
         "gate": str(live.get("gate") or ""), "labels": [str(x) for x in live.get("labels") or []],
         "ask": str(live.get("ask") or ""), "status": "waiting_user", "walked": False}
-    held = waiting(root, place)
-    if held is not None and _bare(body) in YES:
-        return confirm(root, held.id, live=live)
-    if held is not None and _bare(body) in NO:
-        return decline(root, held.id)
-    reading = judge(root, body, place, source=source, waiting=held, model=model)
+    bare = _bare(body)
+    if channel == CEO:
+        if bare in YES or bare in NO:
+            raise ReplyError(_only_the_person())
+        earlier = _already_read(root, body)
+        if earlier is not None:
+            raise ReplyError(f"the person's words were already read (reply {earlier.id}, {earlier.status}): "
+                             "do not pass them on again")
+    held = waiting(root, place, channel) if channel != CEO else None
+    if held is not None and bare in YES:
+        return confirm(root, held.id, channel=channel, live=live)
+    if held is not None and bare in NO:
+        return decline(root, held.id, channel=channel)
+    reading = judge(root, body, place, source=source, model=model)
+    reading.channel, reading.round = channel, _round(root, reading.gate)
     if held is not None:
         held.status = REPLACED
         _save(root, held)
-        if reading.same_as(held):
-            # Said again: that is the confirmation.
-            return apply(root, reading, live=live)
+    if channel == CEO and reading.action not in CEO_ACTIONS:
+        reading.status = REFUSED
+        reading.echo = echo(reading, f"Not done: {_only_the_person(reading)}.")
+        _save(root, reading)
+        raise ReplyError(reading.echo)
     if reading.needs_confirmation():
         reading.echo = echo(reading, "Do that? (yes/no)")
         _save(root, reading)
@@ -880,18 +980,36 @@ def respond(run_root: Path, text: str, *, source: str = "user-relayed",
     return apply(root, reading, live=live)
 
 
-def confirm(run_root: Path, identifier: str, *, live: dict[str, Any] | None = None) -> Reading:
-    """Apply the reading waiting for a yes."""
+_CHANNEL_NAMES = {"cli": "the terminal command", "panel": "the panel", "chat": "the run's chat",
+                  "gate": "the question", "ceo": "the CEO's session"}
+
+
+def _held(run_root: Path, identifier: str, channel: str, place: dict[str, Any] | None) -> Reading:
+    """The reading ``identifier`` held for a yes, answerable from ``channel`` now."""
+    if channel == CEO:
+        raise ReplyError(_only_the_person())
     reading = find(run_root, identifier)
     if reading.status != PENDING:
         raise ReplyError(f"that reply was already {reading.status}")
+    if reading.channel != channel:
+        raise ReplyError(f"that reply was said in {_CHANNEL_NAMES.get(reading.channel, reading.channel)}; "
+                         "answer it there")
+    if place is not None and not _current(run_root, reading, place):
+        _expire(run_root, reading)
+        raise ReplyError(reading.echo.replace("That reply expired", "That reply has expired"))
+    return reading
+
+
+def confirm(run_root: Path, identifier: str, *, channel: str = "cli",
+            live: dict[str, Any] | None = None) -> Reading:
+    """Apply the reading held for a yes: the person's yes, in the channel it was said in."""
+    place = situation(Path(run_root)) if live is None else {"gate": str(live.get("gate") or "")}
+    reading = _held(Path(run_root), identifier, channel, place)
     return apply(run_root, reading, live=live)
 
 
-def decline(run_root: Path, identifier: str) -> Reading:
-    reading = find(run_root, identifier)
-    if reading.status != PENDING:
-        raise ReplyError(f"that reply was already {reading.status}")
+def decline(run_root: Path, identifier: str, *, channel: str = "cli") -> Reading:
+    reading = _held(Path(run_root), identifier, channel, None)
     reading.status = DECLINED
     reading.echo = "Okay, not doing that. Say what you want instead."
     _save(run_root, reading)
@@ -926,5 +1044,5 @@ def noted_at_gate(run_root: Path, gate: str) -> list[str]:
     return noted if asking else []
 
 
-__all__ = ["ACTIONS", "COSTLY", "LOG", "Reading", "ReplyError", "apply", "confirm", "decline",
+__all__ = ["ACTIONS", "CEO", "CHANNELS", "COSTLY", "LOG", "Reading", "ReplyError", "apply", "confirm", "decline",
            "echo", "judge", "noted_at_gate", "parse", "readings", "respond", "situation", "waiting"]

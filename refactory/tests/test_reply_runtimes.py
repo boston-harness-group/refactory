@@ -44,7 +44,11 @@ def _world(base: Path, answers: list) -> World:
 
 
 def _status(world: World) -> str:
-    return json.loads((world.run / ".refactory/spine-status.json").read_text()).get("status", "")
+    """The run's status; "" while a starting owner has set the last one aside."""
+    try:
+        return json.loads((world.run / ".refactory/spine-status.json").read_text()).get("status", "")
+    except (OSError, ValueError):
+        return ""
 
 
 def _ceo(world: World):
@@ -94,7 +98,7 @@ def test_on_the_spine_steer_in_words_answers_a_stopped_run_and_continues_it(tmp_
     assert first.returncode != 0 and _status(world) == "refused", first.stderr[-5000:]
     assert "own words" in first.stderr
     payload = _steer_words(world)
-    assert payload["text"].startswith(f'Understood: approve, with 1 correction ("{CORRECTION}")')
+    assert f'Understood: approve, with 1 correction ("{CORRECTION}")' in payload["text"]
     resumed = payload["reply"]["applied"]["resumed"]
     _wait(int(resumed["pid"]), world)
     _built_with_the_correction(world)
@@ -169,7 +173,7 @@ def test_words_while_the_run_works_reach_every_later_step(tmp_path, runtime):
             started.kill()
     assert started.returncode == 0, err[-5000:]
     assert said["reply"]["status"] == "applied"
-    assert said["text"] == (f'Understood: 1 correction ("{MID_RUN}"). Every step from here works with it.')
+    assert said["text"].endswith(f'Understood: 1 correction ("{MID_RUN}"). Every step from here works with it.')
     calls = world.calls()
     later = [call for call in calls if call["node"] in ("strategy_director", "synthesize_strategy", "design")]
     assert later and all(MID_RUN in call["prompt"] for call in later), [c["node"] for c in later]
@@ -229,7 +233,8 @@ def test_pause_stops_the_builder_keeps_its_work_and_carry_on_tells_it(tmp_path, 
         held = _say(world, "stop for now")
         assert held["reply"]["status"] == "pending"
         paused = _say(world, "yes")
-        assert paused["text"] == 'Understood: pause the run. Paused; nothing is lost. Say "go on" to carry on.'
+        assert paused["text"].endswith('Understood: pause the run. Paused now: the steps that were running '
+                                       'are stopped and their work is kept. Say "go on" to carry on.')
         started.communicate(timeout=120)
     finally:
         if started.poll() is None:
@@ -240,7 +245,7 @@ def test_pause_stops_the_builder_keeps_its_work_and_carry_on_tells_it(tmp_path, 
     workspace = world.run / ".refactory/workspaces/emit/repo"
     assert (workspace / "ops.py").is_file()
     carried = _say(world, "go on")
-    assert carried["text"].startswith("Understood: carry on. Carrying on.")
+    assert "Understood: carry on. Carrying on." in carried["text"]
     applied = carried["reply"]["applied"]
     if runtime == "spine":
         _wait(int(applied["resumed"]["pid"]), world)
@@ -299,8 +304,8 @@ def test_on_the_spine_a_send_back_while_building_redoes_the_design_and_builds_it
     finally:
         if started.poll() is None:
             started.kill()
-    assert done["text"].startswith('Understood: send it back ("PROBE count with a queue"). '
-                                   "The run stopped; the design is being redone.")
+    assert ('Understood: send it back ("PROBE count with a queue"). '
+            "The run stopped; the design is being redone.") in done["text"]
     _settled(world, "done")
     calls = world.calls()
     [classify] = [call for call in calls if call["node"] == "classify_reloop"]
@@ -328,7 +333,7 @@ def test_on_the_spine_a_draft_while_judging_keeps_the_checked_package(tmp_path):
     finally:
         if started.poll() is None:
             started.kill()
-    assert done["text"].startswith("Understood: deliver what exists now as a draft.")
+    assert "Understood: deliver what exists now as a draft." in done["text"]
     _settled(world, "halted")
     created = json.loads((world.run / "create.json").read_text())
     assert created["draft"] is True and created["installed"] is False

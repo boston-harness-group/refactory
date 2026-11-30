@@ -45,6 +45,9 @@ from typing import Any, Iterator, Mapping
 #: Where the ledger lives inside a run directory.
 LEDGER = "intent-ledger.md"
 
+#: The design a person approves at an approval gate (`Ledger.written`).
+DESIGN = "design.md"
+
 #: The kinds an entry can be. A constraint is not information: it has to be
 #: *respected*, not merely known, which is why it is a separate kind rather than a
 #: note with a different tone.
@@ -303,11 +306,15 @@ class Ledger:
         return review
 
     def written(self, reads: list[str] | tuple[str, ...]) -> str:
-        """When what a gate shows was last written: the newest modification time of its
-        declared review inputs (a directory's files included), in the ledger's own time
-        format, or "" when none exists. A gate's visit records it, so what the person said
-        after the design was written and before the question was put belongs to that
-        question (`design_ops.gate_corrections_due`)."""
+        """When what a gate shows was last written, in the ledger's own time format, or ""
+        when none exists: its design (``design.md``) when it reads one -- the document the
+        person approves, whose last write is the design they are answering -- and otherwise
+        the newest of its declared review inputs (a directory's files included). Another
+        input written later (a delivery plan refreshed, say) is not a newer design. A gate's
+        visit records it, so what the person said after the design was written and before
+        the question was put belongs to that question (`design_ops.gate_corrections_due`)."""
+        if DESIGN in reads and (self.root / DESIGN).is_file():
+            reads = (DESIGN,)
         times: list[float] = []
         for rel in reads:
             path = self.root / rel
@@ -972,11 +979,11 @@ def _gate_reply(request: dict[str, Any], review: str) -> dict[str, Any]:
     try:
         if request["action"] == "read":
             reading = reply.respond(Path.cwd(), str(request.get("text") or ""),
-                                    source=str(request.get("source") or "user-relayed"), live=live)
+                                    source="user-relayed", channel="gate", live=live)
         elif request.get("yes") is True:
-            reading = reply.confirm(Path.cwd(), str(request.get("id") or ""), live=live)
+            reading = reply.confirm(Path.cwd(), str(request.get("id") or ""), channel="gate", live=live)
         else:
-            reading = reply.decline(Path.cwd(), str(request.get("id") or ""))
+            reading = reply.decline(Path.cwd(), str(request.get("id") or ""), channel="gate")
     except reply.ReplyError as exc:
         return {"status": reply.REFUSED, "echo": str(exc)}
     result: dict[str, Any] = {"id": reading.id, "status": reading.status, "echo": reading.echo,

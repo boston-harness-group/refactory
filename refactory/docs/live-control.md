@@ -40,7 +40,7 @@ refactory: <gate> is waiting for a person.
   Accepted verdicts: <verdicts>; give another in place of proceed to answer differently.
 ```
 
-One `steer` call writes the verdict first, then the note (recorded as a correction when the verdict is proceed or reloop and no `--kind` is given), then resumes the run, so the run reads both. A note given on its own while the gate is asking, before the verdict, counts too: an approval's corrections, and a reloop's feedback, are what the person said from the gate's question to the verdict, and after it. A note given after what the gate shows (design.md) was last written, and after the last answer, counts for its question too, though the question was not yet put (a gate's visit records that time as `written`). A note given before that, or while another question was asking, belongs to an earlier step. A steered verdict that expires (the gate's review inputs changed before the run used it) takes the notes typed before it along: the gate asks again, and only what is said from then on counts, so give the correction again with the new answer. Running the same `steer` command twice (for example after a refused `--resume`) records it twice; the correction is applied once. `refactory status` on a run waiting at a gate suggests the same single command.
+One `steer` call writes the verdict first, then the note (recorded as a correction when the verdict is proceed or reloop and no `--kind` is given), then resumes the run, so the run reads both. A note given on its own while the gate is asking, before the verdict, counts too: an approval's corrections, and a reloop's feedback, are what the person said from the gate's question to the verdict, and after it. A note given after the design the gate shows (`design.md`; a gate without one, its newest input) was last written, and after the last answer, counts for its question too, though the question was not yet put (a gate's visit records that time as `written`). Another input written later, such as a refreshed delivery plan, does not move it: it is the design the person answers. A note given before that, or while another question was asking, belongs to an earlier step. A steered verdict that expires (the gate's review inputs changed before the run used it) takes the notes typed before it along: the gate asks again, and only what is said from then on counts, so give the correction again with the new answer. Running the same `steer` command twice (for example after a refused `--resume`) records it twice; the correction is applied once. `refactory status` on a run waiting at a gate suggests the same single command.
 
 **Walker runs need the resume step.** A walker run (`refactory design`, `refactory create`, `python -m refactory_dsh.design` etc.) stops with `GateStop`. `steer --resume` cannot continue it: graph-control has no controls for a walked run, so `--resume` records the verdict and the note and then refuses. Such a run, and `refactory status` on it, prints the steer command without `--resume` and then its own main to continue:
 
@@ -67,23 +67,42 @@ refactory steer "Looks good, but use Decimal for money"
 refactory steer --run <dir> "No, redo the design with a queue"
 ```
 
-Without `--run`, `steer` uses the run directory it is run in, else the one run of the project
-that is going or waiting for you, and refuses (naming them) when there are several.
+Without `--run`, `steer` uses the run of the project that is going or waiting for you: the
+run directory it is run in when that run is one of them (or when none is), else the only one,
+and it refuses, naming them, when there are several. Its line names the run
+(`run c1_1130: Understood: ...`).
 
 A model reads the words once (`refactory_dsh.reply`, no tools, the run's own model route) and
 says what it understood as one structured reading: approve, correct, send back, pause, carry
-on, a question, or "give me what you have" (a draft). The corrections are your own words: a
-correction the reader did not copy word for word from what you wrote is replaced by your whole
-reply. The reading drives nothing by itself: the code records the same answer and notes the
-flags record (`--verdict`, `--note`, `--resume`), and the graph routes on them as before, on
-either runtime, in design mode and create mode alike.
+on, a question, or "give me what you have" (a draft). The corrections are your own words, each
+a whole clause of what you wrote: a correction the reader did not copy word for word, or one
+that drops the start of its clause ("use floats" out of "do not use floats"), is replaced by
+your whole reply, and you are asked before anything is done. The reading drives nothing by
+itself: the code records the same answer and notes the flags record (`--verdict`, `--note`,
+`--resume`), and the graph routes on them as before, on either runtime, in design mode and
+create mode alike.
 
 It says what it understood in one line, for example
 `Understood: approve, with 1 correction ("use Decimal"). Going ahead.`, and acts at once. It
 asks first (`Do that? (yes/no)`) when it is not sure, when your reply points two ways ("looks
-good but redo the design"), or when the step costs work: a send-back, a pause or a draft. At
-the terminal that is a second question; with `steer`, nothing is done until you reply `yes`
-(or say it again), or run `refactory steer --confirm <id>` (`--decline <id>` drops it).
+good but redo the design"), when it is conditional or doubtful ("I'd approve if...", "not sure
+about the cache", a question mark), when a correction is not your own clause, or when the step
+costs work: a send-back, a pause or a draft. Only an explicit yes does it: at the question
+that is a second question; in the panel, its Yes button; with `steer` or the run's chat, a
+reply of `yes`, or `refactory steer --confirm <id>` (`--decline <id>` drops it). Saying the same
+thing again does not confirm it: it is read again and held again.
+
+A held reply belongs to where it was said and to the question it was said at. Each way in is
+its own channel -- the question itself, the panel, the run's chat, `refactory steer` -- and a
+"yes" in one never answers a reply held in another (`--confirm` from another channel is
+refused and names where to answer it). It expires when its question is answered some other
+way or is put again, and when the run moves on to another question.
+
+The CEO cannot decide for you. Words that come through the CEO's session (`wf_steer text`,
+or `steer --source ceo`) may add a note or put a question for you; anything else -- approve,
+send back, pause, carry on, a draft, or a yes or no to a held reply -- is refused, and so is a
+`--verdict` with `--source ceo`. A line you typed in the run's chat is read by the run before
+the CEO sees it, and the CEO is told it was acted on; passing it on again is refused.
 
 Between questions, while the run works: a correction is recorded as yours and every step
 from then on works with it; once the design is approved it is written into the design
