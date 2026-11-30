@@ -761,3 +761,23 @@ def test_the_overwatch_prompt_carries_the_brief_once(tmp_path):
     prompt = agent_delivery.begin(tmp_path, 'overwatch', task, ['overwatch-verdict.json'])['prompt']
     assert prompt.count(_BRIEF) == 1
     assert json.dumps(_BRIEF)[1:-1] not in prompt, "the evidence summary pasted the brief again"
+
+
+def test_only_the_initial_idea_quoted_as_the_brief_block_gets_the_pointer(tmp_path):
+    """The pointer replaces the Initial Idea only, and only when the prompt carries it as its
+    `Brief:` block: a short brief that merely occurs in other text is still rendered, and a
+    correction is rendered whole even when the prompt quotes its text the same way."""
+    from refactory_dsh import steering
+
+    correction = "Keep the public API unchanged."
+    ledger = Ledger.seed(tmp_path, "add tests")
+    ledger.note("correction", correction)
+    loose = steering.prompt_with_ledger("Write result.json, then add tests for it.\n", ledger)
+    assert "[Initial Idea]** add tests" in loose and steering.INITIAL_IDEA_SHOWN not in loose
+    quoted = steering.prompt_with_ledger(
+        f"Write result.json.\n\nBrief: add tests\nBrief: {correction}\n", ledger)
+    assert "[Initial Idea]** " + steering.INITIAL_IDEA_SHOWN in quoted
+    assert f"[correction]** {correction}" in quoted
+    assert quoted.count(steering.INITIAL_IDEA_SHOWN) == 1
+    assert steering.quotes_brief("Brief: add\n  tests\n", "add tests")
+    assert not steering.quotes_brief("Brief: add tests for the parser\n", "add tests")

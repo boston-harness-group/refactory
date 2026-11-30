@@ -34,6 +34,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import re
 import sys
 import uuid
 from contextlib import contextmanager
@@ -425,15 +426,22 @@ def parse_entries(text: str) -> list[dict[str, Any]]:
 INITIAL_IDEA_SHOWN = "(the brief, quoted in full above)"
 
 
-def _words(text: str) -> str:
-    return " ".join(str(text).split())
+def quotes_brief(prompt: str, brief: str) -> bool:
+    """Whether ``prompt`` carries ``brief`` as its ``Brief:`` block: a line that opens with
+    ``Brief:`` and holds the whole brief, ending at a line's end (line breaks and runs of
+    spaces aside). A brief that only occurs inside other text is not quoted there."""
+    words = str(brief).split()
+    if not words or not prompt:
+        return False
+    block = r"^Brief:[ \t]*" + r"\s+".join(re.escape(word) for word in words) + r"[ \t]*$"
+    return re.search(block, prompt, re.MULTILINE) is not None
 
 
 def render_entries(entries: list[dict[str, Any]], *, shown: str = "") -> str:
     """Render supplied entries; empty input leaves an unsteered prompt unchanged.
 
-    ``shown`` is the prompt the block is added to. An Initial Idea whose text that prompt
-    already holds (whitespace aside) is rendered as a pointer to it
+    ``shown`` is the prompt the block is added to. An Initial Idea that prompt already
+    carries as its ``Brief:`` block (`quotes_brief`) is rendered as a pointer to it
     (`INITIAL_IDEA_SHOWN`), so the brief is not pasted twice; every other entry,
     corrections and notes included, is rendered as written.
 
@@ -453,12 +461,10 @@ def render_entries(entries: list[dict[str, Any]], *, shown: str = "") -> str:
     user_entries = [e for e in renderable if e.get("source", "user-relayed") != "ceo"]
     ceo_entries = [e for e in renderable if e.get("source", "user-relayed") == "ceo"]
     sections: list[str] = []
-    prompt_words = _words(shown) if shown else ""
 
     def text(entry: dict[str, Any]) -> str:
         body = str(entry["text"])
-        if (prompt_words and entry.get("kind") == "Initial Idea" and _words(body)
-                and _words(body) in prompt_words):
+        if entry.get("kind") == "Initial Idea" and quotes_brief(shown, body):
             return INITIAL_IDEA_SHOWN
         return body
 
