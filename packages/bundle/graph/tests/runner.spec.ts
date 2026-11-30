@@ -6,7 +6,7 @@
  * budget, the work directory, the best score and the CEO's last words — is the run
  * as far as the Python side is concerned.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -343,20 +343,26 @@ describe('graph runner', () => {
     expect((JSON.parse(harness.out()) as { best_score: number | null }).best_score).toBeNull()
   })
 
-  it('reports the whole final report and keeps it in the run folder', async () => {
-    // The report used to be cut at 400 characters, so a create run's ending lost its
-    // run command and where the results land. It is whole now, and kept as a file the
-    // run's ending names.
+  it('keeps the whole final report in the run folder and shows a short version', async () => {
+    // The report used to be cut at 400 characters with nothing pointing at the rest. The
+    // JSON carries its start and names the file that keeps it whole, which the run's
+    // ending names too; an earlier run's report never stands beside this one's.
     const long = `${'what was built and how to run it. '.repeat(30)}the last line`
-    const dir = workdir()
+    const dir = workdir({ '.refactory/final-report.md': 'a resumed run\'s old report\n' })
     const harness = await bench({
       workdir: dir,
       events: [{ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: long }] } } }],
     })
     const report = JSON.parse(harness.out()) as { final: string; final_file: string }
-    expect(report.final).toBe(long)
     expect(report.final_file).toBe(join(dir, '.refactory', 'final-report.md'))
     expect(readFileSync(report.final_file, 'utf8')).toBe(`${long}\n`)
+    expect(report.final).toBe(`${long.slice(0, 400)}… (the whole report: ${report.final_file})`)
+  })
+
+  it('removes an earlier report when this run writes none', async () => {
+    const dir = workdir({ '.refactory/final-report.md': 'a resumed run\'s old report\n' })
+    await bench({ workdir: dir, events: [] })
+    expect(existsSync(join(dir, '.refactory', 'final-report.md'))).toBe(false)
   })
 
   it('reports empty final text when the turn produced none', async () => {

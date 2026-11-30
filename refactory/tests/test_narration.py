@@ -27,6 +27,16 @@ def _spine(status: str, *nodes: str, minute: int = 0, **extra) -> dict:
             "at": f"2026-11-30T10:{minute:02d}:00.000Z", **extra}
 
 
+def _run(workdir: Path, mode: str = "default_pack/create", runtime: str = "spine") -> Path:
+    """A run folder whose `run-config.json` names its mode and how it resumes."""
+    resume = (f"refactory graph-control resume --run {workdir}" if runtime == "spine"
+              else f"python -m refactory_dsh.create --resume {workdir}")
+    (workdir / ".refactory").mkdir(parents=True, exist_ok=True)
+    (workdir / ".refactory" / "run-config.json").write_text(json.dumps(
+        {"mode": mode, "runtime": runtime, "resume_command": resume}))
+    return workdir
+
+
 def _walker(status: str, *nodes: str, minute: int = 0, **extra) -> dict:
     """A status record as the walker journals it (`walker._write_status`)."""
     return {"kind": "graph_state", "status": status, "running_nodes": list(nodes),
@@ -61,7 +71,7 @@ def test_one_line_per_phase_change_with_how_long_the_last_one_took(tmp_path, sha
         shape("executing", "report", minute=31),
         shape("done", minute=33),
     ]
-    assert _said(narration.Narrator(tmp_path), records) == [
+    assert _said(narration.Narrator(_run(tmp_path)), records) == [
         "refactory: started: setup",
         "refactory: setup done (1 min) · now: research",
         "refactory: research done (4 min) · now: design",
@@ -72,7 +82,7 @@ def test_one_line_per_phase_change_with_how_long_the_last_one_took(tmp_path, sha
 
 
 def test_a_self_check_send_back_says_the_attempt_and_what_it_found(tmp_path):
-    narrator = narration.Narrator(tmp_path)
+    narrator = narration.Narrator(_run(tmp_path))
     first = _said(narrator, [_spine("executing", "emit", minute=0),
                              _spine("executing", "materialise", minute=4),
                              _spine("executing", "prepare_check", minute=5)])
@@ -93,7 +103,7 @@ def test_a_self_check_send_back_says_the_attempt_and_what_it_found(tmp_path):
 
 
 def test_reviews_sending_the_build_back_is_a_new_attempt(tmp_path):
-    lines = _said(narration.Narrator(tmp_path), [
+    lines = _said(narration.Narrator(_run(tmp_path)), [
         _spine("executing", "emit", minute=0),
         _spine("executing", "fork_qa", minute=5),
         _spine("executing", "check", "health_checker", minute=5),
@@ -109,23 +119,29 @@ def test_reviews_sending_the_build_back_is_a_new_attempt(tmp_path):
     ]
 
 
-@pytest.mark.parametrize("record", [
-    _spine("waiting_user", "gate_strategy", minute=12),
-    _walker("refused", "gate_strategy", minute=12, error="gate 'gate_strategy' is waiting for a person"),
+@pytest.mark.parametrize("record, runtime", [
+    (_spine("waiting_user", "gate_strategy", minute=12), "spine"),
+    (_walker("refused", "gate_strategy", minute=12, error="gate 'gate_strategy' is waiting for a person"),
+     "walker"),
 ], ids=["spine", "walker"])
-def test_a_run_waiting_at_a_gate_says_so_once_with_the_command(tmp_path, record):
-    narrator = narration.Narrator(tmp_path)
+def test_a_run_waiting_at_a_gate_says_so_once_with_its_runtimes_command(tmp_path, record, runtime):
+    """The spine's run is answered and continued by one `steer --resume`; the walker's main
+    refuses `--resume` (`console` says to use its own), so it is answered, then continued
+    with its own resume command."""
+    narrator = narration.Narrator(_run(tmp_path, runtime=runtime))
     _said(narrator, [_spine("executing", "design", minute=3)])
     lines = _said(narrator, [record, record])
+    steer = f"refactory steer --run {tmp_path} --verdict gate_strategy=proceed"
+    command = (f"`{steer} --resume`" if runtime == "spine"
+               else f"`{steer}`, then `python -m refactory_dsh.create --resume {tmp_path}`")
     assert lines == [f"refactory: design done (9 min) · waiting for you at the gate gate_strategy: "
-                     f"approve it and continue with `refactory steer --run {tmp_path} --verdict "
-                     f"gate_strategy=proceed --resume` (add --note \"...\" to correct it)"]
+                     f"approve it and continue with {command} (add --note \"...\" to correct it)"]
 
 
 def test_a_gate_that_was_due_before_it_waited_is_one_change(tmp_path):
     """The spine records the approval gate as due, then as waiting for a person: one move
     into the approval, so the second line only says it waits."""
-    lines = _said(narration.Narrator(tmp_path), [
+    lines = _said(narration.Narrator(_run(tmp_path)), [
         _spine("executing", "design", minute=0),
         _spine("ready", "gate_strategy", minute=5),
         _spine("waiting_user", "gate_strategy", minute=5),
@@ -145,19 +161,46 @@ def test_a_gate_that_was_due_before_it_waited_is_one_change(tmp_path):
     _walker("refused", "check", minute=7, error="V7: knob x is consumed by no node"),
 ], ids=["failed", "halted", "refused"])
 def test_a_run_that_stops_says_nothing_more_here_its_ending_speaks(tmp_path, record):
-    narrator = narration.Narrator(tmp_path)
+    narrator = narration.Narrator(_run(tmp_path))
     _said(narrator, [_spine("executing", "design", minute=0)])
     assert _said(narrator, [record]) == []
 
 
-def test_a_built_modes_steps_narrate_as_themselves(tmp_path):
-    lines = _said(narration.Narrator(tmp_path), [
-        _walker("executing", "draft", minute=0),
-        _walker("executing", "draft", minute=1),
-        _walker("executing", "score", minute=3),
-        _walker("done", minute=4),
+def test_a_built_modes_steps_narrate_as_themselves_once_and_its_loop_by_round(tmp_path):
+    """A built mode is not grouped into the authoring phases, even where its steps share
+    their names (`emit`, `report`): a line the first time each step starts, then one line
+    each time its loop goes round, never one per step of a round."""
+    lines = _said(narration.Narrator(_run(tmp_path, mode="repro_test/write_test")), [
+        _walker("executing", "prepare", minute=0),
+        _walker("executing", "emit", minute=1),
+        _walker("executing", "judge", minute=3),
+        _walker("executing", "emit", minute=4),
+        _walker("executing", "judge", minute=5),
+        _walker("executing", "emit", minute=6),
+        _walker("executing", "judge", minute=7),
+        _walker("executing", "report", minute=8),
+        _walker("done", minute=9),
     ])
-    assert lines == ["refactory: started: draft", "refactory: draft done (3 min) · now: score"]
+    assert lines == ["refactory: started: prepare", "refactory: prepare done (1 min) · now: emit",
+                     "refactory: emit done (2 min) · now: judge", "refactory: round 2: back at emit",
+                     "refactory: round 3: back at emit", "refactory: judge done (5 min) · now: report"]
+
+
+def test_the_runs_mode_is_read_once_the_run_is_prepared(tmp_path):
+    """A walker main starts narrating before it prepares its run, so the run's mode is
+    read when the first record comes, not when the narrator starts."""
+    narrator = narration.Narrator(tmp_path)
+    _run(tmp_path)
+    assert _said(narrator, [_walker("executing", "survey")]) == ["refactory: started: research"]
+
+
+def test_the_opening_router_is_setup_not_a_finished_design(tmp_path):
+    lines = _said(narration.Narrator(_run(tmp_path, mode="default_pack/design")), [
+        _spine("executing", "prepare", minute=0),
+        _spine("executing", "route_refine_design", minute=1),
+        _spine("executing", "research_director", minute=2),
+    ])
+    assert lines == ["refactory: started: setup", "refactory: setup done (2 min) · now: research"]
 
 
 @pytest.mark.parametrize(("seconds", "said"), [
@@ -169,6 +212,7 @@ def test_elapsed_reads_as_a_person_says_it(seconds, said):
 def test_follow_prints_what_the_run_journals_while_it_runs_and_not_its_history(tmp_path):
     """The thread reads the journal as the run writes it; records from before it started
     (a resumed run's history) are not said again."""
+    _run(tmp_path)
     live.emit(tmp_path, "graph_state", status="executing", running_nodes=["old_node"])
     out = io.StringIO()
     with narration.follow(tmp_path, stream=out, interval=0.05):

@@ -95,13 +95,18 @@ def test_check_package_accepts_the_shipped_package(tmp_path, monkeypatch):
     """The validation the rest of the system runs finds nothing wrong with it.
 
     `check_package` reads a project's writable package root, so the shipped package is
-    staged into one: the checks are the same ones a generated package passes through.
+    staged into one: the checks are the same ones a generated package passes through. It is
+    staged under another name, since a project's package never takes a built-in one's
+    (`registry.load` refuses the clash).
     """
-    destination = registry.workspace_root(tmp_path) / PACKAGE
+    staged = f"{PACKAGE}_staged"
+    destination = registry.workspace_root(tmp_path) / staged
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(SOURCE, destination, ignore=shutil.ignore_patterns("__pycache__"))
+    for path in destination.rglob("*.py"):
+        path.write_text(path.read_text().replace(PACKAGE, staged))
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    assert create_ops.check_package(PACKAGE, is_new=False) == []
+    assert create_ops.check_package(staged, is_new=False) == []
 
 
 def test_the_data_node_declares_no_inline_items():

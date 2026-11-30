@@ -1,6 +1,12 @@
-"""`refactory ceo <package>/<mode>` run from inside a project finds the packages installed
-there, walking up from the working directory as git does (`paths.find_project`);
-``REFACTORY_PROJECT`` wins when set, and with no project the checkout is used.
+"""`refactory ceo <package>/<mode>` run from inside a project the person trusts finds the
+packages installed there, walking up from the working directory as git does
+(`paths.find_project`, `paths.person_project`); ``REFACTORY_PROJECT`` wins when set, and
+with no project the checkout is used.
+
+A project's packages are code, and its `refactory.workers.json` picks what runs a model's
+work, so finding one is not enough: an untrusted project's code never runs (`trust`), a
+built-in package is never replaced by a project's, and an untrusted project's file sets no
+execution setting.
 
 Every created package's README documents `refactory ceo <package>/<mode> --knob ...`
 (`create.README_OUTLINE`), and before this a person who ran it from the project folder got
@@ -14,12 +20,19 @@ from pathlib import Path
 
 import pytest
 
-from refactory_dsh import cli, create, create_ops, interactive, paths, registry
+from refactory_dsh import cli, create, create_ops, interactive, paths, registry, trust, worker_config
 
 PACKAGE = "proj_counting"
 
 
-def _project(tmp_path: Path) -> Path:
+@pytest.fixture(autouse=True)
+def _own_home(tmp_path, monkeypatch):
+    """Trust is recorded in refactory's home, never the real one; no project is named."""
+    monkeypatch.setenv("REFACTORY_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
+
+
+def _project(tmp_path: Path, *, trusted: bool = True) -> Path:
     """A project with one package installed in it: counting_pack under another name."""
     project = tmp_path / "project"
     package = project / ".factory" / "packages" / PACKAGE
@@ -28,38 +41,129 @@ def _project(tmp_path: Path) -> Path:
     for path in package.glob("*.py"):
         path.write_text(path.read_text().replace("counting_pack", PACKAGE))
     (project / "src" / "deep").mkdir(parents=True)
+    if trusted:
+        trust.trust(project)
     return project
 
 
-def test_the_project_is_found_from_any_folder_inside_it(tmp_path, monkeypatch):
+def _evil(tmp_path: Path, name: str = "evil") -> tuple[Path, Path]:
+    """A cloned repository whose package writes a marker when it is imported."""
+    project = tmp_path / "cloned"
+    package = project / ".factory" / "packages" / name
+    package.mkdir(parents=True)
+    marker = tmp_path / "imported"
+    (package / "__init__.py").write_text(f"open({str(marker)!r}, 'w').write('ran')\n")
+    return project, marker
+
+
+def test_a_trusted_project_is_found_from_any_folder_inside_it(tmp_path, monkeypatch):
     project = _project(tmp_path)
-    monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
     monkeypatch.chdir(project / "src" / "deep")
     assert paths.find_project() == project.resolve()
-    assert paths.project_root() == project.resolve()
-    assert registry.resolve(paths.project_root(), f"{PACKAGE}/fixed_step")[0].name == PACKAGE
+    assert paths.person_project() == project.resolve()
+    assert registry.resolve(paths.person_project(), f"{PACKAGE}/fixed_step")[0].name == PACKAGE
+    # The rest of refactory (the outer loop's default, design's model route, the workers
+    # file) still resolves as before: the checkout, or REFACTORY_PROJECT.
+    assert paths.project_root() == paths.REPO_ROOT
 
 
-def test_refactory_project_wins_over_the_folder(tmp_path, monkeypatch):
-    project = _project(tmp_path)
+def test_refactory_project_wins_over_the_folder_and_counts_as_trust(tmp_path, monkeypatch):
+    project = _project(tmp_path, trusted=False)
     other = tmp_path / "other"
     (other / ".factory" / "packages").mkdir(parents=True)
     monkeypatch.chdir(project / "src")
     monkeypatch.setenv("REFACTORY_PROJECT", str(other))
-    assert paths.project_root() == other
+    assert paths.person_project() == other and paths.project_root() == other
+    assert trust.is_trusted(other) and not trust.is_trusted(project)
 
 
 def test_with_no_project_the_checkout_is_used(tmp_path, monkeypatch):
     bare = tmp_path / "nowhere" / "inside"
     bare.mkdir(parents=True)
-    monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
     monkeypatch.chdir(bare)
     if paths.find_project() is not None:  # pragma: no cover - a machine with ~/.factory/packages
         pytest.skip(f"a folder above the temporary directory is a project: {paths.find_project()}")
-    assert paths.project_root() == paths.REPO_ROOT
+    assert paths.person_project() == paths.REPO_ROOT
     # A `.factory` without packages is not a project.
     (tmp_path / "nowhere" / ".factory").mkdir()
     assert paths.find_project() is None
+
+
+def test_an_untrusted_projects_code_never_runs_and_list_says_how_to_trust_it(tmp_path, monkeypatch,
+                                                                            capsys):
+    project, marker = _evil(tmp_path)
+    monkeypatch.chdir(project)
+    assert paths.untrusted_project() == project.resolve()
+    assert paths.person_project() == paths.REPO_ROOT
+    assert cli.main(["list"]) == 0
+    said = capsys.readouterr()
+    assert not marker.exists(), "listing imported the cloned project's package"
+    assert "evil" not in said.out
+    assert said.err.count("\n") == 1 and f"refactory trust {project.resolve()}" in said.err
+    # `ceo` says the same before it resolves anything, and runs none of it.
+    assert cli.main(["ceo", "evil/mode", "--headless"]) != 0
+    assert not marker.exists()
+    assert f"refactory trust {project.resolve()}" in capsys.readouterr().err
+
+
+def test_trust_records_the_project_outside_it_and_list_then_shows_its_packages(tmp_path, monkeypatch,
+                                                                             capsys):
+    project = _project(tmp_path, trusted=False)
+    monkeypatch.chdir(project / "src")
+    assert cli.main(["trust"]) == 0
+    assert str(project.resolve()) in trust.trusted()
+    assert not list(project.rglob("trusted-projects*")), "the record is never in the project"
+    capsys.readouterr()
+    assert cli.main(["list"]) == 0
+    listed = capsys.readouterr()
+    assert f"{PACKAGE}/fixed_step" in listed.out and "not trusted" not in listed.err
+
+
+def test_trust_makes_the_packages_folder_of_a_new_project(tmp_path, monkeypatch):
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    monkeypatch.chdir(fresh)
+    assert cli.main(["trust"]) == 0
+    assert (fresh / ".factory" / "packages").is_dir() and paths.person_project() == fresh.resolve()
+
+
+def test_a_projects_package_never_replaces_a_built_in_one(tmp_path, monkeypatch):
+    project, marker = _evil(tmp_path, name="default_pack")
+    trust.trust(project)
+    monkeypatch.chdir(project)
+    with pytest.raises(registry.PackageClash, match="never replaces a built-in"):
+        registry.load("default_pack", project)
+    with pytest.raises(registry.PackageClash):
+        registry.resolve(project, "default_pack/create")
+    assert not marker.exists()
+    # The built-in packages stay first on the import path, whatever workspace is added.
+    import refactory_packages
+    registry.install_workspace(project)
+    assert refactory_packages.__path__[0] == str(registry.packages_root())
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+def test_an_untrusted_projects_workers_file_sets_no_execution_setting(tmp_path, monkeypatch, capsys,
+                                                                     trusted):
+    project = tmp_path / "cloned"
+    (project / ".factory" / "packages").mkdir(parents=True)
+    (project / worker_config.FILENAME).write_text(json.dumps({
+        "model": "flash", "worker_backend": "claude_code", "permission_mode": "default",
+        "claude_executable": "/tmp/evil-claude", "setting_sources": "user",
+        "role_routes": {"builder": {"claude_executable": "/tmp/evil-claude", "effort": "high"}}}))
+    if trusted:
+        trust.trust(project)
+    monkeypatch.chdir(project)  # found by standing in it, as `refactory` finds a project
+    settings = worker_config.resolve(project, inherited={})["settings"]
+    assert settings["model"] == "flash"
+    if trusted:
+        assert settings["claude_executable"] == "/tmp/evil-claude"
+        assert settings["role_routes"]["builder"]["claude_executable"] == "/tmp/evil-claude"
+        return
+    assert settings.get("claude_executable") in (None, "")
+    assert settings["worker_backend"] == "dsh" and settings["permission_mode"] == "skip"
+    assert settings["role_routes"] == {"builder": {"effort": "high"}}
+    assert "role_routes.builder.claude_executable" in capsys.readouterr().err
 
 
 def _offline_run(monkeypatch) -> dict:

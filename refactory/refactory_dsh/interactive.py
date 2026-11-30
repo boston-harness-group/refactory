@@ -25,7 +25,8 @@ from typing import Any
 
 from refactory_dsh import lowering, registry, steering
 from refactory_dsh.dsh_runtime import TASK
-from refactory_dsh.paths import REPO_ROOT, dsh_command, require_build, venv_bin, project_root, project_for_nodes
+from refactory_dsh.paths import (REPO_ROOT, dsh_command, person_project, require_build, venv_bin,
+                                 project_for_nodes)
 from refactory_dsh.run_ownership import ownership
 from refactory_dsh.owned_process import run_owned
 
@@ -143,7 +144,7 @@ def prepare(
     before creating anything (`run` does), so it is not run twice.
     """
     workdir = Path(workdir).expanduser().resolve()
-    project = Path(project or project_root())
+    project = Path(project or person_project())
     if not resume:
         if "/" not in identifier:
             raise ValueError(f"{identifier!r} is not a <package>/<mode> identifier")
@@ -285,16 +286,17 @@ def command(
 
 def default_workdir(identifier: str) -> Path:
     """The run directory a mode gets when the caller names none: under the project the
-    working directory is in (`paths.find_project`), or under the working directory.
+    person names or stands in and trusts (`paths.trusted_project`), where a created
+    package's ending and README say its results land; else under the working directory.
 
     One owner for the default, because a reader that has to find the run afterwards —
     the console attaching the run to its JSON, a person looking for the evidence, a
     created package's ending saying where its results land — must compute the same
     directory this run used.
     """
-    from refactory_dsh.paths import find_project
+    from refactory_dsh.paths import trusted_project
 
-    base = find_project() or Path.cwd()
+    base = trusted_project() or Path.cwd()
     return (base / DEFAULT_ROOT / identifier.replace("/", "-")).expanduser().resolve()
 
 
@@ -383,7 +385,7 @@ def run(
         # The project is settled once, here: the lowering, the knobs the DSH argv carries
         # and the run's `REFACTORY_PROJECT` all resolve the mode against the same one, so a
         # run started from a folder inside a project finds the packages installed there.
-        project = route_project = Path(project or project_root())
+        project = route_project = Path(project or person_project())
         if model_context is None:
             from refactory_dsh.model import DshModelClient
             timeout_kwargs = {"timeout_s": model_timeout_s} if model_timeout_s is not None else {}
@@ -645,7 +647,9 @@ def run(
     # work is kept and the one command that goes on (`ending`). A run waiting at a gate
     # says nothing more here: the gate's message above is its ending.
     from refactory_dsh import ending
-    if not ending.say(workdir, stream=sys.stdout) and code == 0:
+    ending.say(workdir, stream=sys.stdout)
+    if code == 0:
+        # Every fact the run recorded, beside the ending that reads a few of them.
         summary = run_summary(workdir)
         if summary:
             print(summary)

@@ -7,7 +7,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Context } from '@deepseek-ai/cordis'
@@ -186,6 +186,15 @@ function finalText(session: Session, firstSeq: SessionLogOffset): string {
  * when the run is over, and return its path; `undefined` when there is
  * no report or it cannot be written (the run's result stands either way).
  */
+/** How much of the report the JSON carries before it points at the whole file. */
+export const FINAL_SHOWN = 400
+
+/** The report as the JSON shows it: whole when short, else its start and where the rest is. */
+export function shortReport(final: string, file: string | undefined): string {
+  if (final.length <= FINAL_SHOWN || file === undefined) return final
+  return `${final.slice(0, FINAL_SHOWN)}… (the whole report: ${file})`
+}
+
 export function keepFinalReport(workdir: string, final: string): string | undefined {
   if (final === '') return undefined
   try {
@@ -281,6 +290,8 @@ async function chat(agent: Agent, startup: GraphStartupValues, io: Io, firstSeq:
 
 async function run(ctx: Context, io: Io): Promise<void> {
   const startup = ctx.get(GRAPH_STARTUP_SERVICE) as GraphStartupValues | undefined
+  // A resumed run's earlier report is not this run's: its ending must never name it.
+  if (startup !== undefined) rmSync(join(startup.workdir, '.refactory', FINAL_REPORT), { force: true })
   await ctx.get('loader')?.await()
   const configured = ctx.get(CONFIGURED_RUN_SERVICE) as ConfiguredRun | undefined
   if (startup !== undefined && !startup.chat && configured?.automatic === true) {
@@ -398,9 +409,9 @@ async function run(ctx: Context, io: Io): Promise<void> {
     best_score: bestScore(startup.workdir, startup.mode),
     session_id: agent.session.id,
     workdir: startup.workdir,
-    // The whole report: a person reads the run's ending, and a script that wants the
-    // file reads `final_file`.
-    final,
+    // A short version: the whole report is the file `final_file` names, which the
+    // run's ending points at.
+    final: shortReport(final, finalFile),
     ...(finalFile === undefined ? {} : { final_file: finalFile }),
   }
   io.stdout.write(JSON.stringify(result, null, 2) + '\n')

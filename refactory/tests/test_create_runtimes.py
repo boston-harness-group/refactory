@@ -306,3 +306,8 @@ def test_a_headless_create_run_narrates_each_phase_once_and_ends_with_how_to_run
     assert f" ceo {NAME}/counter" in ending[1]
     assert ending[2].startswith(f"  Results: each run writes to {world.project}/.factory/interactive/{NAME}-counter/")
     assert ending[3].startswith("  Checks: self-check passed on attempt 1 · the check passed"), ending
+    # refactory's own create installed the package, so the project is trusted, in
+    # refactory's own folder and never in the project (`trust`).
+    from refactory_dsh import trust
+    record = world.base / "refactory-home" / trust.TRUSTED
+    assert str(world.project.resolve()) in json.loads(record.read_text())

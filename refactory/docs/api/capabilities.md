@@ -6854,6 +6854,46 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 }
 ```
 
+## cli:trust
+
+Record a project the person trusts, outside the project, so its packages may run when it is found by standing in it.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "let `ceo` and `list` run the packages of a project you trust",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {
+        "folder": "/path/to/project"
+      },
+      "explanation": "Trust a project so `refactory ceo` and `refactory list`, run from it or any folder inside it, use the packages in its .factory/packages."
+    }
+  ],
+  "interfaces": {
+    "chat": "Unavailable in chat: trusting a project lets its code run, so only the person grants it, at the terminal.",
+    "cli": "refactory trust",
+    "panel": "Unavailable as a panel control: trusting a project lets its code run, so only the person grants it, at the terminal."
+  },
+  "parameters": {
+    "folder": {
+      "default": "",
+      "description": "the project (default: the one the working directory is in, else it)",
+      "flags": [],
+      "nargs": "?",
+      "position": 0,
+      "positional": true,
+      "required": false,
+      "type": "string"
+    }
+  },
+  "purpose": "Record a project the person trusts, outside the project, so its packages may run when it is found by standing in it.",
+  "reviewed_schema": "984e8c2ed8100a2a16f03443f3c6528c6d86b5e3578bdae370c1b67fe98a9e1d"
+}
+```
+
 ## cli:ui
 
 Launch the native Refactory web interface for conversations and the run/optimization panel.

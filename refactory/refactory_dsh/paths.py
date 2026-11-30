@@ -55,11 +55,47 @@ def project_root() -> Path:
     took ``Path.cwd()``. A package created through one of them was therefore
     invisible to the next, and which one you got depended on where you stood.
 
-    In order: ``REFACTORY_PROJECT``, when set; else the project the working directory
-    is in (`find_project`), so `refactory ceo <package>/<mode>` run anywhere inside a
-    project finds the packages installed there; else this checkout.
+    ``REFACTORY_PROJECT`` overrides it for a checkout that keeps its packages
+    somewhere else. `person_project` is the answer for a person's `refactory ceo` and
+    `refactory list`, which also find the trusted project they stand in.
     """
-    return Path(os.environ.get("REFACTORY_PROJECT") or find_project() or REPO_ROOT)
+    return Path(os.environ.get("REFACTORY_PROJECT") or REPO_ROOT)
+
+
+def trusted_project() -> Path | None:
+    """The project a person names or stands in, when its code may run: ``REFACTORY_PROJECT``,
+    else the project the working directory is in (`find_project`) if the person trusts it
+    (`trust.is_trusted`); None otherwise."""
+    named = os.environ.get("REFACTORY_PROJECT")
+    if named:
+        return Path(named)
+    found = find_project()
+    if found is not None:
+        from refactory_dsh.trust import is_trusted
+
+        if is_trusted(found):
+            return found
+    return None
+
+
+def untrusted_project() -> Path | None:
+    """The project the working directory is in when it is not trusted (and no
+    ``REFACTORY_PROJECT`` names one): its packages are never imported."""
+    if os.environ.get("REFACTORY_PROJECT"):
+        return None
+    found = find_project()
+    if found is None:
+        return None
+    from refactory_dsh.trust import is_trusted
+
+    return None if is_trusted(found) else found
+
+
+def person_project() -> Path:
+    """The project `refactory ceo <package>/<mode>` and `refactory list` resolve against:
+    `trusted_project`, else this checkout. A run anywhere inside a trusted project finds
+    the packages installed there; an untrusted one's code never runs."""
+    return trusted_project() or REPO_ROOT
 
 
 def project_for_nodes() -> Path:
@@ -128,8 +164,9 @@ def project_for_writes(project: Path | None = None, *, workdir: Path | None = No
         if _same_path(resolved, checkout):
             raise CheckoutProjectError(
                 f"refusing to write packages into refactory's own checkout {checkout}: that is "
-                "not a project. Set REFACTORY_PROJECT to the project the packages belong to, "
-                "or start the run from that project's directory")
+                "not a project. Name the folder the packages belong to: run `refactory trust "
+                "<folder>` once (it makes <folder>/.factory/packages) and start the run from "
+                "that folder, or set REFACTORY_PROJECT=<folder>")
     return resolved
 
 

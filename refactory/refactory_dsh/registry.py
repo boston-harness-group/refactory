@@ -65,7 +65,9 @@ def install_workspace(project: Path, *, project_override: Path | None = None) ->
 
     The requested workspace takes priority over previously installed workspaces.
     ``project_override``, when given, takes priority over that workspace too, so a
-    worktree's ``.factory/packages/`` is importable alongside the shared one.
+    worktree's ``.factory/packages/`` is importable alongside the shared one. No workspace
+    ever goes before the installed packages: a project's ``default_pack`` cannot replace
+    refactory's own (`load` refuses the clash by name).
     """
     import refactory_packages
 
@@ -77,7 +79,7 @@ def install_workspace(project: Path, *, project_override: Path | None = None) ->
         resolved = str(root.resolve())
         if resolved in refactory_packages.__path__:
             refactory_packages.__path__.remove(resolved)
-        refactory_packages.__path__.insert(0, resolved)
+        refactory_packages.__path__.insert(_after_installed(refactory_packages), resolved)
         importlib.invalidate_caches()
     if project_override is not None:
         override_root = workspace_root(project_override)
@@ -85,10 +87,18 @@ def install_workspace(project: Path, *, project_override: Path | None = None) ->
             override_resolved = str(override_root.resolve())
             if override_resolved in refactory_packages.__path__:
                 refactory_packages.__path__.remove(override_resolved)
-            refactory_packages.__path__.insert(0, override_resolved)
+            refactory_packages.__path__.insert(_after_installed(refactory_packages), override_resolved)
             importlib.invalidate_caches()
             return override_root
     return root
+
+
+def _after_installed(distribution: Any) -> int:
+    """Where a workspace goes on the distribution's path: first after the installed
+    packages, so an installed name always resolves to refactory's own package."""
+    installed = str(packages_root())
+    paths = list(distribution.__path__)
+    return paths.index(installed) + 1 if installed in paths else 0
 
 
 def packages_root() -> Path:
@@ -157,6 +167,11 @@ def load(name: str, project: Path | None = None) -> Package:
 
 def _load(name: str, project: Path | None = None) -> Package:
     if project is not None:
+        if (packages_root() / name).is_dir() and (workspace_root(Path(project)) / name).is_dir():
+            raise PackageClash(
+                f"package {name!r} exists in both refactory's installed packages and "
+                f"{workspace_root(Path(project))}; a project's package never replaces a "
+                "built-in one, so rename it")
         # A workspace package is only importable once the workspace is on the
         # distribution's path, and this is the one entry point that must not assume
         # a caller did it: a subprocess calling `load` directly is a real caller.

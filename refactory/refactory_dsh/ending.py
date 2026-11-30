@@ -165,7 +165,25 @@ def _built(workdir: Path, name: str, project: Path | None, facts: dict[str, Any]
     if modes and project is not None:
         lines.append(f"  Results: {results_line(installed, project, modes[0])}")
     lines.append(f"  Checks: {checks_line(workdir, facts, created)}")
+    compared = comparison_line(facts, created)
+    if compared:
+        lines.append(f"  Compared: {compared}")
     return lines
+
+
+def comparison_line(facts: dict[str, Any], created: dict[str, Any]) -> str:
+    """An edit's comparison with the mode it revises: before and after scores, and
+    ``regressed`` when it did; '' for a run that compared nothing."""
+    before = facts.get("before_score", created.get("before_score"))
+    after = facts.get("after_score", created.get("after_score"))
+    note = str(facts.get("revision_note") or created.get("revision_note") or "")
+    if before is None and after is None and not note:
+        return ""
+    regressed = facts.get("regressed", created.get("regressed"))
+    line = f"score before {before}, after {after}"
+    if regressed:
+        line += " -- regressed"
+    return line + (f" ({note})" if note and note not in line else "")
 
 
 def _modes(facts: dict[str, Any], created: dict[str, Any], name: str) -> list[str]:
@@ -272,6 +290,19 @@ def run_ending(workdir: Path, status: str, status_record: dict[str, Any],
     if status and status != "done":
         return []
     mode = str(config.get("mode") or "the mode")
+    draft = facts.get("draft_delivery")
+    if isinstance(draft, dict) and draft:
+        # Delivered, but as a draft: the reviews or the check did not pass in its limits.
+        why = str(draft.get("reason") or "the run reached its limits")
+        lines = [f"refactory: draft -- {mode} delivered a draft: {why}"]
+        if draft.get("check_failing"):
+            lines.append(f"  The check failed: {draft.get('check_failure') or 'on the draft head'}")
+        unresolved = [str(item.get("text") if isinstance(item, dict) else item)
+                      for item in draft.get("unresolved") or []]
+        if unresolved:
+            lines.append(f"  Unresolved: {'; '.join(unresolved[:5])}"
+                         + (f" and {len(unresolved) - 5} more" if len(unresolved) > 5 else ""))
+        return [*lines, *[f"  {line}" for line in results(workdir, facts)]]
     return [f"refactory: finished -- {mode}", *[f"  {line}" for line in results(workdir, facts)]]
 
 

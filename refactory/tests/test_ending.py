@@ -224,3 +224,57 @@ def test_say_prints_the_ending_and_never_fails_the_run(tmp_path, monkeypatch):
     out = io.StringIO()
     assert ending.say(run, stream=out) is True
     assert "could not write the run's ending (ZeroDivisionError" in out.getvalue()
+
+
+def test_a_draft_whose_run_ended_done_is_a_draft_not_a_built_package(tmp_path):
+    """A create run that delivered a draft can end with its status done: the ending says
+    draft, never that it built and installed the package."""
+    _project, run = _create_run(tmp_path, status="done", facts={
+        "install_result": "draft", "install_note": "the reviews did not pass within the run's limits"})
+    said = ending.ending(run)
+    assert said.startswith("refactory: draft -- the reviews did not pass") and "finished" not in said
+
+
+def test_a_regressed_edit_shows_its_scores_and_says_regressed(tmp_path):
+    _project, run = _create_run(tmp_path, facts={
+        "install_result": "installed", "registered": "looped_counter/counter",
+        "revision_of": "looped_counter/counter", "before_score": 3.0, "after_score": 2.0,
+        "regressed": True})
+    compared = [line for line in ending.ending(run).splitlines() if "Compared" in line]
+    assert compared == ["  Compared: score before 3.0, after 2.0 -- regressed"]
+
+
+def test_a_design_draft_says_draft_and_why_its_check_failed(tmp_path):
+    run = _built_run(tmp_path)
+    _write(run / ".refactory" / "run-config.json", {"mode": "default_pack/design"})
+    _write(run / "facts.json", {"draft_delivery": {
+        "reason": "the review limit was reached", "check_failing": True,
+        "check_failure": "tests/test_x.py::test_y failed", "unresolved": [{"text": "QA-1 still open"}]},
+        "pull_request": "https://github.com/acme/app/pull/7"})
+    said = ending.ending(run).splitlines()
+    assert said[:3] == [
+        "refactory: draft -- default_pack/design delivered a draft: the review limit was reached",
+        "  The check failed: tests/test_x.py::test_y failed",
+        "  Unresolved: QA-1 still open"]
+    assert "  Results: the pull request https://github.com/acme/app/pull/7" in said
+
+
+def test_the_design_walkers_halted_run_ends_with_why_and_how_to_go_on(tmp_path, monkeypatch, capsys):
+    """`python -m refactory_dsh.design` on a run that halts prints the halt and then the
+    ending: why, where the work is and the walker's own resume command."""
+    from refactory_dsh import design, nn
+
+    def halted(self, workdir, **_kwargs):
+        _write(Path(workdir) / ".refactory" / "spine-status.json",
+               {"status": "halted", "error": "gate_check halted the run: out of attempts"})
+        return nn.RunResult(exit_ok=False, halted=True, error="gate_check halted the run")
+
+    monkeypatch.setattr(design.DesignMode, "run", halted)
+    monkeypatch.setattr("refactory_dsh.model.require_model_choice", lambda client, **_kwargs: client)
+    monkeypatch.setattr("refactory_dsh.workers.claude_code_preflight", lambda *_a, **_k: None)
+    monkeypatch.chdir(tmp_path)
+    assert design.main(["--name", "tool", "--brief", "a tool", "--check", "true", "--workdir", "run",
+                        "--no-worktree"]) == 2
+    said = capsys.readouterr().err.splitlines()
+    start = said.index("refactory: halted -- gate_check halted the run: out of attempts")
+    assert said[start + 2] == f"  Continue: python -m refactory_dsh.design --resume {Path('run')}"

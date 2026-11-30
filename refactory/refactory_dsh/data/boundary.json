@@ -155,7 +155,8 @@
     "refactory_dsh.worker_config",
     "refactory_dsh.worker_node",
     "refactory_dsh.workers",
-    "refactory_dsh.workspace"
+    "refactory_dsh.workspace",
+    "refactory_dsh.trust"
   ],
   "product": [
     "refactory_dsh.adversarial",

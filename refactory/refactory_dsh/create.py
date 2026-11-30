@@ -161,8 +161,7 @@ PACKAGE_RULES = (
     "`.factory/packages/{{name}}/__init__.py`. The package is installed where it belongs; "
     "a path that repeats its directory buries the package inside itself. Write "
     "`__init__.py` (with `PACKAGE = nn.Package(...)`), a `README.md`, the ops module, and "
-    "any module the ops or the mode need. The README must have sections covering: what "
-    "the mode does, how to run it, its outputs and its limits. A mode that changes a "
+    "any module the ops or the mode need (the README as below). A mode that changes a "
     "repository through `repo_change` says under its outputs that the change lands in the "
     "run folder's `result/` (`changes.patch`, and the changed files under `result/files/`; "
     "`result.json`'s `apply` says how to apply them) and that the target is only read, "
@@ -197,8 +196,7 @@ README_OUTLINE = (
     "## Limits\n"
     "<what it does not do>\n"
     "```\n"
-    "Document the run command exactly as `refactory ceo {{name}}/<mode> --knob "
-    "<name>=<value>`, with knobs the mode declares; there is no `refactory run`.\n\n"
+    "The run command takes only knobs the mode declares; there is no `refactory run`.\n\n"
 )
 
 #: What a built tool must guarantee, so it never lies about success (C33): in create's and

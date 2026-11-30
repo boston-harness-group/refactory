@@ -43,7 +43,8 @@ INTERVAL_S = 2.0
 #: The authoring graphs' nodes, by the phase a person knows them as (create, edit, design
 #: and their fast variants). A node not named here is a phase of its own.
 PHASES: dict[str, str] = {
-    **dict.fromkeys(("prepare",), "setup"),
+    # The opening router decides whether research runs at all: setup, not the design.
+    **dict.fromkeys(("prepare", "route_refine_design"), "setup"),
     **dict.fromkeys((
         "survey", "research_director", "record_findings", "gate_research", "widen_research",
         "fork_explore", "explore_code", "join_explore", "build_code_graph", "await_code_graph",
@@ -52,7 +53,7 @@ PHASES: dict[str, str] = {
     ), "research"),
     **dict.fromkeys((
         "strategy_director", "synthesize_strategy", "review", "route_strategy",
-        "route_refine_design", "design", "design_doc", "check_design_claims",
+        "design", "design_doc", "check_design_claims",
         "gate_design_review", "classify_reloop", "scope_reloop", "strategy",
     ), "design"),
     "gate_strategy": "approval",
@@ -174,10 +175,23 @@ def self_check_finding(workdir: Path) -> str:
     return ""
 
 
-def steer_command(workdir: Path, gate: str) -> str:
+#: The authoring modes, whose nodes `PHASES` groups; any other mode's steps are its own.
+AUTHORING = frozenset(f"default_pack/{name}" for name in (
+    "create", "create_fast", "design", "design_fast", "edit", "edit_fast"))
+
+#: The graph control's resume, which `steer --resume` is; a run another command continues
+#: (the walker's mains) is answered first and then continued with its own command.
+GRAPH_RESUME = "refactory graph-control resume"
+
+
+def steer_command(workdir: Path, gate: str, resume_command: str = "") -> str:
     """The command that approves a gate and continues the run, as the run's own gate
-    message spells it (`interactive.run`)."""
-    return f"refactory steer --run {workdir} --verdict {gate}=proceed --resume"
+    message spells it (`interactive.run`): one ``steer ... --resume`` for a run the graph
+    control resumes, else the answer and then the run's own resume command."""
+    steer = f"refactory steer --run {workdir} --verdict {gate}=proceed"
+    if not resume_command or resume_command.startswith(GRAPH_RESUME):
+        return f"{steer} --resume"
+    return f"{steer}`, then `{resume_command}"
 
 
 class Narrator:
@@ -199,6 +213,27 @@ class Narrator:
         self._pending: str | None = None
         #: Whether the self-check ran since the builder last started.
         self._checked = False
+        #: The run's ``run-config.json``, read once it exists: a walker main starts the
+        #: narration before its run is prepared (`config`).
+        self._config: dict[str, Any] = {}
+        #: A built mode's steps seen, and the round its loop is on (`_built`).
+        self._seen: dict[str, int] = {}
+        self._round = 1
+
+    @property
+    def config(self) -> dict[str, Any]:
+        if not self._config:
+            self._config = _config(self.workdir)
+        return self._config
+
+    @property
+    def authoring(self) -> bool:
+        """Whether the run is an authoring mode's, whose nodes group into `PHASES`."""
+        return str(self.config.get("mode") or "") in AUTHORING
+
+    @property
+    def resume_command(self) -> str:
+        return str(self.config.get("resume_command") or "")
 
     def poll(self) -> list[str]:
         """The lines the records written since the last poll call for."""
@@ -221,7 +256,8 @@ class Narrator:
                 return []
             self.waiting = gate
             waiting = (f"waiting for you at the gate {gate}: approve it and continue with "
-                       f"`{steer_command(self.workdir, gate)}` (add --note \"...\" to correct it)")
+                       f"`{steer_command(self.workdir, gate, self.resume_command)}` (add --note "
+                       "\"...\" to correct it)")
             if self.phase == APPROVAL:
                 # The gate was due already: this is the same change, said now that it waits.
                 return [f"{PREFIX}{waiting}"]
@@ -234,6 +270,8 @@ class Narrator:
         self.waiting = None
         started = [node for node in nodes if node not in self.active]
         self.active = nodes
+        if not self.authoring:
+            return self._built(started, at)
         phase = _main_phase(nodes)
         if phase == BUILDING and phase == self.phase:
             if SELF_CHECK in nodes:
@@ -266,6 +304,24 @@ class Narrator:
             return flushed
         return self._flush() + [self._change(phase, at, f"now: {phase}")]
 
+    def _built(self, started: list[str], at: datetime | None) -> list[str]:
+        """A built mode's steps: a line the first time steps start, and in a loop one line
+        when it goes round again (`_round`), never a line per step of each round."""
+        new: list[str] = []
+        again = ""
+        for node in started:
+            visits = self._seen.get(node, 0) + 1
+            self._seen[node] = visits
+            if visits == 1:
+                new.append(node)
+            elif visits > self._round:
+                self._round, again = visits, node
+        if new:
+            return [self._change(", ".join(new), at, f"now: {', '.join(new)}")]
+        if again:
+            return [f"{PREFIX}round {self._round}: back at {again}"]
+        return []
+
     def _running_reviews(self, nodes: list[str]) -> int:
         return len([node for node in nodes if phase_of(node) == REVIEWS and node not in _STRUCTURAL])
 
@@ -284,6 +340,15 @@ class Narrator:
             return f"{PREFIX}started · {now}" if not now.startswith("now: ") else f"{PREFIX}started: {now[5:]}"
         took = f" ({elapsed((at - since).total_seconds())})" if at is not None and since is not None else ""
         return f"{PREFIX}{previous} done{took} · {now}"
+
+
+def _config(workdir: Path) -> dict[str, Any]:
+    """The run's ``run-config.json``: its mode and resume command; {} when unreadable."""
+    try:
+        found = json.loads((Path(workdir) / ".refactory" / "run-config.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
 
 
 def _journal_end(workdir: Path) -> int:

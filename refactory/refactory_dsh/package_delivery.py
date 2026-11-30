@@ -265,6 +265,10 @@ def install_package(ctx: Any) -> dict[str, Any]:
         swap_in(package, shared)
     finally:
         shutil.rmtree(built, ignore_errors=True)
+    # refactory's own create put the package there, so the person's later runs from the
+    # project folder may run it (`trust`): the record is refactory's, not the project's.
+    from refactory_dsh.trust import trust
+    trust(project)
     registry.install_workspace(project)
     importlib.invalidate_caches()
     if name not in registry.discover_names(project):
