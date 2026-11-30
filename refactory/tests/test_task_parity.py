@@ -26,19 +26,15 @@ Each test maps to one or more items in the parity checklist
 """
 from __future__ import annotations
 
-import copy
 import hashlib
 import inspect
 import json
-import os
-import sys
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
 import pytest
 
-from refactory_dsh import items, lowering, nn
+from refactory_dsh import items, lowering, nn, profiles
 from refactory_dsh import task as task_module
 from refactory_dsh.nn.executor import CURRENT_ITEM, execute, load_items
 from refactory_dsh.task import (
@@ -51,10 +47,10 @@ from refactory_dsh.task import (
     make_manifest,
     manifest_part_ids,
     node_item,
-    register_task,
     select_subset,
     write_subset,
 )
+from test_parts import _patch_mode
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -87,14 +83,26 @@ def _declared(graph: nn.Graph, workdir: Path) -> nn.Node:
     return items.data_node(workdir, "data")
 
 
+@pytest.fixture(autouse=True)
+def _register_parity_tasks(monkeypatch):
+    """Register parity test Tasks via monkeypatch so TASKS is restored after each test."""
+    for name, cls in [
+        ("parity_resolvable", _ResolvableTask),
+        ("parity_five", _FiveItemTask),
+        ("parity_grader", _GraderFieldTask),
+        ("parity_silent", _SilentTask),
+        ("parity_stateful", _StatefulTask),
+        ("parity_setup_probe", _SetupProbeTask),
+        ("parity_symlink_setup", _SymlinkSetupTask),
+    ]:
+        monkeypatch.setitem(task_module.TASKS, name, cls)
+
+
 # ── #1 load_task resolution and errors ─────────────────────────────────
 
 
 class _ResolvableTask(Task):
     name = "parity_resolvable"
-
-
-register_task("parity_resolvable", _ResolvableTask)
 
 
 def test_load_task_module_colon_class():
@@ -163,9 +171,6 @@ class _IdOverrideTask(Task):
         return [TaskInstance(id="real", metadata={"id": "fake", "extra": "v"})]
 
 
-register_task("parity_id_override", _IdOverrideTask)
-
-
 def test_today_metadata_id_overrides():
     """#9: a metadata key 'id' overrides the item's id in the flattened dict.
     # Pins current behaviour; the Dataset migration changes this deliberately (see plan ruling).
@@ -182,9 +187,6 @@ class _PathOverrideTask(Task):
 
     def instances(self):
         return [TaskInstance(id="a", path="/real", metadata={"path": "/fake"})]
-
-
-register_task("parity_path_override", _PathOverrideTask)
 
 
 def test_today_metadata_path_overrides():
@@ -206,9 +208,6 @@ class _FiveItemTask(Task):
 
     def instances(self):
         return [TaskInstance(id=str(i)) for i in range(5)]
-
-
-register_task("parity_five", _FiveItemTask)
 
 
 def test_today_limit_ignored_for_task(tmp_path):
@@ -276,16 +275,16 @@ class _GraderFieldTask(Task):
     grader_fields = ("answer",)
 
     def instances(self):
-        return [TaskInstance(id="item1", metadata={"answer": "secret", "q": "Q"})]
+        return [
+            TaskInstance(id="item1", metadata={"answer": "secret", "q": "Q"}),
+            TaskInstance(id="item2", metadata={"answer": "secret2", "q": "Q2"}),
+        ]
 
     def setup(self, instance, workspace, **kw):
         pass
 
     def verify(self, instance, workspace, **kw):
         return VerifyResult(passed=True, score=1.0)
-
-
-register_task("parity_grader", _GraderFieldTask)
 
 
 def test_spine_begin_no_grader_fields(tmp_path):
@@ -332,7 +331,9 @@ def test_wp_current_item_no_grader_fields(tmp_path):
     graph = _data_graph(task_ref="parity_grader", parallelism=2)
     result = execute(graph, tmp_path / "run", max_steps=200)
     assert result.exit_ok, result.error
+    assert result.facts.get("data_parallelism_effective") is None, "fell back to serial"
     ci_files = list((tmp_path / "run").rglob("current_item.json"))
+    assert len(ci_files) > 0, "no current_item.json written"
     for ci_path in ci_files:
         ci = json.loads(ci_path.read_text())
         assert "answer" not in ci, f"grader field leaked in {ci_path}"
@@ -349,9 +350,6 @@ class _SilentTask(Task):
 
     def verify(self, instance, workspace, **kw):
         return None
-
-
-register_task("parity_silent", _SilentTask)
 
 
 def test_walker_verify_none_no_record(tmp_path):
@@ -384,9 +382,6 @@ class _StatefulTask(Task):
         return VerifyResult(passed=True, score=1.0)
 
 
-register_task("parity_stateful", _StatefulTask)
-
-
 def test_spine_state_isolation(tmp_path):
     """#5: spine builds a fresh Task per command, so setup state is not shared."""
     graph = _data_graph(task_ref="parity_stateful")
@@ -397,6 +392,28 @@ def test_spine_state_isolation(tmp_path):
     pass_dir_b = Path(begun_b["pass_dir"])
     count_b = (pass_dir_b / "count.txt").read_text()
     assert count_b == "1", f"spine shared state: second item saw count={count_b}"
+
+
+def test_spine_state_isolation_mutation(tmp_path, monkeypatch):
+    """Mutation evidence for #5: caching _task_of leaks state across items."""
+    cached: dict[str, Any] = {}
+    original_task_of = items._task_of
+
+    def _caching_task_of(node, workdir):
+        key = node.task_ref
+        if key not in cached:
+            cached[key] = original_task_of(node, workdir)
+        return cached[key]
+
+    monkeypatch.setattr(items, "_task_of", _caching_task_of)
+    graph = _data_graph(task_ref="parity_stateful")
+    node = _declared(graph, tmp_path)
+    items.command_begin(node, tmp_path, 0)
+    items.command_end(node, tmp_path, 0)
+    begun_b = items.command_begin(node, tmp_path, 1)
+    pass_dir_b = Path(begun_b["pass_dir"])
+    count_b = (pass_dir_b / "count.txt").read_text()
+    assert count_b != "1", f"cached _task_of should leak state but got {count_b}"
 
 
 def test_walker_shares_one_instance(tmp_path):
@@ -414,6 +431,7 @@ def test_wp_deep_copies_per_item(tmp_path):
     graph = _data_graph(task_ref="parity_stateful", parallelism=2)
     result = execute(graph, tmp_path / "run", max_steps=200)
     assert result.exit_ok, result.error
+    assert result.facts.get("data_parallelism_effective") is None, "fell back to serial"
     pass_dirs = sorted((tmp_path / "run" / "passes" / "data").iterdir())
     counts = [int((d / "count.txt").read_text()) for d in pass_dirs]
     assert all(c == 1 for c in counts), f"WP shared state: {counts}"
@@ -428,7 +446,10 @@ class _SetupProbeTask(Task):
     name = "parity_setup_probe"
 
     def instances(self):
-        return [TaskInstance(id="only", metadata={"probe": "yes"})]
+        return [
+            TaskInstance(id="probe1", metadata={"probe": "yes"}),
+            TaskInstance(id="probe2", metadata={"probe": "yes"}),
+        ]
 
     def setup(self, instance, workspace, **kw):
         ci_exists = (Path(workspace) / CURRENT_ITEM).exists()
@@ -436,9 +457,6 @@ class _SetupProbeTask(Task):
 
     def verify(self, instance, workspace, **kw):
         return VerifyResult(passed=True, score=1.0)
-
-
-register_task("parity_setup_probe", _SetupProbeTask)
 
 
 def test_spine_current_item_before_setup(tmp_path):
@@ -455,9 +473,10 @@ def test_walker_current_item_after_setup(tmp_path):
     graph = _data_graph(task_ref="parity_setup_probe")
     result = execute(graph, tmp_path / "run", max_steps=200)
     assert result.exit_ok, result.error
-    pass_dirs = list((tmp_path / "run" / "passes" / "data").iterdir())
-    assert len(pass_dirs) == 1
-    assert (pass_dirs[0] / "ci_at_setup.txt").read_text() == "no"
+    pass_dirs = sorted((tmp_path / "run" / "passes" / "data").iterdir())
+    assert len(pass_dirs) == 2
+    for pd in pass_dirs:
+        assert (pd / "ci_at_setup.txt").read_text() == "no"
 
 
 def test_wp_current_item_after_setup(tmp_path):
@@ -465,39 +484,60 @@ def test_wp_current_item_after_setup(tmp_path):
     graph = _data_graph(task_ref="parity_setup_probe", parallelism=2)
     result = execute(graph, tmp_path / "run", max_steps=200)
     assert result.exit_ok, result.error
-    pass_dirs = list((tmp_path / "run" / "passes" / "data").iterdir())
-    assert len(pass_dirs) == 1
-    assert (pass_dirs[0] / "ci_at_setup.txt").read_text() == "no"
+    assert result.facts.get("data_parallelism_effective") is None, "fell back to serial"
+    pass_dirs = sorted((tmp_path / "run" / "passes" / "data").iterdir())
+    assert len(pass_dirs) == 2
+    for pd in pass_dirs:
+        assert (pd / "ci_at_setup.txt").read_text() == "no"
 
 
 # ── #6 profile snapshot fingerprints source and instances ─────────────
 
 
-def test_profile_fingerprint_includes_task_source():
-    """#6: the profile snapshot hashes the Task's source file."""
-    from refactory_dsh.profiles import resolve
+def _fp_mode_class(task_ref: str):
+    """Build a minimal Mode whose graph references *task_ref*."""
 
-    source_file = Path(inspect.getfile(_GraderFieldTask))
-    source_hash = hashlib.sha256(source_file.read_bytes()).hexdigest()
-    # The snapshot's 'dependencies' key holds {ref: sha256(source file)}.
-    # We verify the hash is computed from the source file for a task_ref.
-    assert source_file.exists()
-    assert len(source_hash) == 64
+    class _FPMode(nn.Mode):
+        name = "fp_mode"
+
+        def build(self):
+            return _data_graph(task_ref=task_ref)
+
+    return _FPMode
 
 
-def test_profile_fingerprint_includes_instances_digest():
-    """#6: the profile snapshot digests task.instances()."""
-    from refactory_dsh.profiles import digest
+def _resolve_fingerprint(tmp_path, monkeypatch, task_ref):
+    monkeypatch.setenv("REFACTORY_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
+    with _patch_mode(_fp_mode_class(task_ref)):
+        return profiles.resolve(
+            tmp_path, "fp_mode/probe",
+            validate_settings=False,
+            overrides={"optimizer": "random"},
+        )
 
-    t = _GraderFieldTask()
-    inst_digest = digest(t.instances())
-    # Changing instances changes the digest.
-    class _AltTask(_GraderFieldTask):
-        def instances(self):
-            return [TaskInstance(id="different")]
 
-    alt_digest = digest(_AltTask().instances())
-    assert inst_digest != alt_digest
+def test_profile_fingerprint_includes_task_source(tmp_path, monkeypatch):
+    """#6: profiles.resolve hashes the Task's source into dependencies."""
+    task_ref = f"{__name__}:_GraderFieldTask"
+    resolved = _resolve_fingerprint(tmp_path, monkeypatch, task_ref)
+    ec = resolved["evaluation_context"]
+    dep_hash = ec["dependencies"][task_ref]
+    expected = hashlib.sha256(
+        Path(inspect.getfile(_GraderFieldTask)).read_bytes(),
+    ).hexdigest()
+    assert dep_hash == expected
+
+
+def test_profile_fingerprint_includes_instances_digest(tmp_path, monkeypatch):
+    """#6: profiles.resolve digests task.instances() into inputs."""
+    task_ref = f"{__name__}:_GraderFieldTask"
+    resolved = _resolve_fingerprint(tmp_path, monkeypatch, task_ref)
+    ec = resolved["evaluation_context"]
+    input_key = f"task:{task_ref}"
+    assert input_key in ec["inputs"]
+    expected = profiles.digest(_GraderFieldTask().instances())
+    assert ec["inputs"][input_key] == expected
 
 
 # ── #35 check_laid_item_files on WP path ──────────────────────────────
@@ -528,14 +568,12 @@ class _SymlinkSetupTask(Task):
         return VerifyResult(passed=True, score=1.0)
 
 
-register_task("parity_symlink_setup", _SymlinkSetupTask)
-
-
 def test_wp_check_laid_item_files(tmp_path):
     """#35: data_parallel calls check_laid_item_files and catches symlinks."""
     graph = _data_graph(task_ref="parity_symlink_setup", parallelism=2)
     result = execute(graph, tmp_path / "run", max_steps=200)
     assert result.exit_ok, result.error
+    assert result.facts.get("data_parallelism_effective") is None, "fell back to serial"
     scores = result.facts.get("item_scores", [])
     bad = [s for s in scores if s["id"] == "bad"]
     assert len(bad) == 1
