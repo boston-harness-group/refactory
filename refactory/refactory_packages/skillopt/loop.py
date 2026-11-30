@@ -320,15 +320,21 @@ class SkillOptLoop(OuterLoop):
                 run.stop(str(exc))
             self._train_stop = run.stopped or ""
         # Stopped at the validation reserve's line: the reserve is kept for this.
-        reserved = str(run.stopped or "").endswith(RESERVE_RETAINED)
-        if (run.stopped in self._TRAINED or reserved) and not self._run_error:
+        from refactory_dsh.control import PERSON_ABORT, PERSON_STOP
+        stopped = str(run.stopped or "")
+        reserved = stopped.endswith(RESERVE_RETAINED)
+        person_stop = stopped == PERSON_STOP
+        person_abort = stopped == PERSON_ABORT
+        if (run.stopped in self._TRAINED or reserved or person_stop) and not self._run_error:
             self._final_evaluation(run)
         else:
-            self.final.result = {
-                "status": "skipped",
-                "reason": f"training did not finish: it ended on {run.stopped!r}"
-                          + (f" ({self._run_error})" if self._run_error else ""),
-            }
+            reason = (
+                "a person asked to stop without test evaluation"
+                if person_abort
+                else f"training did not finish: it ended on {run.stopped!r}"
+                     + (f" ({self._run_error})" if self._run_error else "")
+            )
+            self.final.result = {"status": "skipped", "reason": reason}
             run.save_strategy_state()
 
     def _train(self, run: Run) -> None:  # noqa: C901
@@ -383,9 +389,10 @@ class SkillOptLoop(OuterLoop):
 
             # ③ Check control — mechanism 11
             ctrl = run.check_control()
-            if ctrl == "stop":
+            if ctrl in ("stop", "abort"):
                 run.save_strategy_state()
-                run.stop("control_stop")
+                from refactory_dsh.control import PERSON_ABORT, PERSON_STOP
+                run.stop(PERSON_ABORT if ctrl == "abort" else PERSON_STOP)
                 return
 
             # ② Train rollout — mechanism 2, with the batch seed (dataloader.py:278).
