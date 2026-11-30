@@ -2592,12 +2592,15 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None) -
             r.get("incident_reruns") for r in item_records)
     copy_writes = input_guard.copy_changes(copies_before, input_guard.snapshot_copies(copies_dir))
     if copy_writes:
+        # The run's own failure, when it also failed, goes back with the write.
+        failed = error if (error or not result.ok or exit_ok is False) else ""
         ctx.write_json("smoke.json", {
             "mode": identifier, "ok": False, "score": None, "sandboxed": True,
             "status": "input_copy_changed", "changes": copy_writes,
+            **({"error": failed} if failed else {}),
             "workdir": str(workdir.resolve()),
         })
-        raise input_guard.InputCopyChanged(copy_writes)
+        raise input_guard.InputCopyChanged(copy_writes, failure=failed)
     if item_records:
         from refactory_dsh.optim.base import pipeline_item_errors
         active = [r for r in item_records if str(r.get("id")) not in excluded_ids]

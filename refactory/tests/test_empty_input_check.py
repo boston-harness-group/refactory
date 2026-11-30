@@ -153,7 +153,7 @@ def plate_files(name: str, ops: str, *, knobs: str = "", writes: str = "summary.
 PLATE_ADVERSARIAL = json.dumps([{
     "name": "a folder with no plate CSV",
     "why": "a summary of plates nobody measured must not be reported",
-    "knobs": {"input_dir": "./fixtures/no-plates"}, "expect": "fail"}])
+    "knobs": {"input_dir": "./fixtures/no-plates"}, "expect": "fail"}]) + "\n"
 
 
 #: A plate mode with a configuration file beside its input, which it must read.
