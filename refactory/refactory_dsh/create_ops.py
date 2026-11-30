@@ -1214,34 +1214,15 @@ def validate(ctx: Any) -> str:
         return Verdict("reloop", detail)
     name = str(ctx.facts["name"])
     attempts = int(ctx.knob("attempts", 3))
-    brief = ctx.read_json("brief.json", {}) or {}
-    if "task_refs" in brief:
-        task_refs, requires_data = list(brief["task_refs"]), bool(brief.get("data_node"))
-    elif brief.get("task_ref") or brief.get("single_shot"):
-        # Preserve an explicit directive already saved by an older prepare node.
-        task_refs = [str(brief["task_ref"])] if brief.get("task_ref") else []
-        requires_data = bool(brief.get("data_node")) or bool(task_refs)
-    else:
-        # Saved authoring runs before this metadata existed still inherit their source.
-        revision = str(ctx.facts.get("revision_of") or brief.get("mode") or "")
-        task_refs, requires_data = _required_bindings(ctx, revision)
-        requires_data = requires_data or bool(brief.get("data_node"))
     # When the package is staged (prepare_create), the project for validation is
     # the staging base, not the shared checkout.
     staging_root = ctx.facts.get("package_root")
     staging_project = Path(staging_root).parent.parent.parent if staging_root else None
-    _is_new = not bool(str(ctx.facts.get("revision_of") or "").strip())
+    requirements = package_requirements(ctx)
     try:
         problems = check_package(
-            name,
-            # The same implication `prepare` publishes as a fact: naming a Task is
-            # what asks for a data node, so the gate checks for one either way.
-            requires_data_node=requires_data,
-            requires_task_refs=tuple(task_refs),
-            requires_input=declared_inputs(ctx.knob("requires_input", "")),
-            project_override=staging_project,
-            is_new=_is_new,
-        )
+            name, project_override=staging_project,
+            requires_input=declared_inputs(ctx.knob("requires_input", "")), **requirements)
     except Exception as exc:
         problems = [f"{type(exc).__name__}: {exc}"]
 
@@ -1259,6 +1240,40 @@ def validate(ctx: Any) -> str:
         )
     ctx.set_fact("attempts_used", used)
     return Verdict("reloop", report)
+
+
+def bindings_from_brief(brief: dict[str, Any]) -> tuple[list[str], bool] | None:
+    """The Task refs and whether a data node is required, as ``brief.json`` records them;
+    None for a brief from before it recorded them."""
+    if "task_refs" in brief:
+        return list(brief["task_refs"]), bool(brief.get("data_node"))
+    if brief.get("task_ref") or brief.get("single_shot"):
+        # Preserve an explicit directive already saved by an older prepare node.
+        task_refs = [str(brief["task_ref"])] if brief.get("task_ref") else []
+        return task_refs, bool(brief.get("data_node")) or bool(task_refs)
+    return None
+
+
+def package_requirements(ctx: Any) -> dict[str, Any]:
+    """What `check_package` holds the run's package to, as keyword arguments: the Task
+    refs and data node the brief asks for, and whether the package is new (a README
+    problem blocks only a new one). The declared inputs are the caller's to add."""
+    brief = ctx.read_json("brief.json", {}) or {}
+    found = bindings_from_brief(brief)
+    if found is None:
+        # Saved authoring runs before this metadata existed still inherit their source.
+        revision = str(ctx.facts.get("revision_of") or brief.get("mode") or "")
+        task_refs, requires_data = _required_bindings(ctx, revision)
+        requires_data = requires_data or bool(brief.get("data_node"))
+    else:
+        task_refs, requires_data = found
+    return {
+        # The same implication `prepare` publishes as a fact: naming a Task is
+        # what asks for a data node, so the gate checks for one either way.
+        "requires_data_node": requires_data,
+        "requires_task_refs": tuple(task_refs),
+        "is_new": not bool(str(ctx.facts.get("revision_of") or "").strip()),
+    }
 
 
 def _evict(module_name: str) -> None:
@@ -2266,16 +2281,17 @@ from refactory_dsh.input_guard import InputChanged  # re-export for backward com
 
 
 def _check_empty_required_inputs(
-    identifier: str, samples: dict[str, str], ctx: Any,
+    identifier: str, samples: dict[str, str], ctx: Any, *, project: Path | None = None,
 ) -> None:
-    """Refuse to smoke when a required input knob has no value."""
+    """Refuse to smoke when a required input knob has no value. ``project`` is where the
+    mode is loaded from (`smoke`'s)."""
     from refactory_dsh import empty_input
 
     brief = ctx.read_json("brief.json", {}) or {}
     required = brief.get("requires_input") or ()
     if not required:
         return
-    info = empty_input.describe(identifier, project_for_nodes())
+    info = empty_input.describe(identifier, project or project_for_nodes())
     values = info.get("values") or {}
     for wanted in required:
         slug = str(wanted).strip().lower()
@@ -2300,8 +2316,15 @@ def _check_empty_required_inputs(
             )
 
 
-def smoke(ctx: Any) -> dict[str, Any]:
-    """One canonical execution of the revision, followed by optional comparison."""
+def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None) -> dict[str, Any]:
+    """One canonical execution of the revision, followed by optional comparison.
+
+    ``project`` is the project the package is loaded from, when that is not the person's
+    (`project_for_nodes`): a view holding a commit's package (`package_check`). The
+    person's input is still found and judged against their own project, and the source of
+    a revision is still theirs. ``guard`` is a folder for this smoke's own input baseline
+    (`input_guard.window_baseline`) instead of the run's.
+    """
     from refactory_dsh import sandbox
     from refactory_dsh.authoring_evidence import failure_kind
     import uuid
@@ -2320,19 +2343,21 @@ def smoke(ctx: Any) -> dict[str, Any]:
         ctx.write_json("smoke.json", {"ok": False, "score": None, "status": "split_refused",
                                       "error": str(exc), "sandboxed": False})
         raise
-    described_result = sandbox.describe_package(name, project=project_for_nodes())
+    person = project_for_nodes()
+    view = Path(project) if project is not None else None
+    project = view or person
+    described_result = sandbox.describe_package(name, project=project)
     if not described_result.ok:
         raise ValueError(f"the package could not be read: {described_result.problem()}")
     identifier = described_result.payload["ids"][0]
     samples = _smoke_samples(ctx)
-    _check_empty_required_inputs(identifier, samples, ctx)
-    agent_nodes = _agent_nodes(name)
+    _check_empty_required_inputs(identifier, samples, ctx, project=project)
+    agent_nodes = _agent_nodes(name) if view is None else _agent_nodes(name, view)
     context = _model_context(ctx)
     budget = getattr(ctx, "budget", None)
     if budget is not None:
         budget.checkpoint()
         context["budget_ledger"] = str(budget.path)
-    project = project_for_nodes()
     declared = declared_inputs(ctx.knob("requires_input", ""))
     brief = ctx.read_json("brief.json", {}) or {}
     declared = tuple(brief.get("requires_input") or declared)
@@ -2345,10 +2370,13 @@ def smoke(ctx: Any) -> dict[str, Any]:
             f"input protection is off for this run: describe failed ({_desc_err})"
         )
     guard_inputs = input_guard.resolve(
-        identifier, project, ei_described, samples=samples, declared=declared,
+        identifier, person, ei_described, samples=samples, declared=declared,
         run_root=ctx.workdir,
     )
-    input_guard.baseline(ctx.workdir, guard_inputs)
+    if guard is None:
+        input_guard.baseline(ctx.workdir, guard_inputs)
+    else:
+        input_guard.window_baseline(ctx.workdir, guard, guard_inputs)
     copies_dir = workdir / "input-copies"
     knob_overrides, source_overrides = input_guard.copy(
         guard_inputs, copies_dir, run_dir=workdir,
@@ -2363,7 +2391,7 @@ def smoke(ctx: Any) -> dict[str, Any]:
         smoke_items=smoke_items, **split,
     )
     try:
-        input_guard.check(ctx.workdir)
+        input_guard.check(ctx.workdir, at=guard)
     except input_guard.InputChanged as exc:
         ctx.write_json("smoke.json", {
             "mode": identifier, "ok": False, "score": None, "sandboxed": True,
@@ -2382,11 +2410,11 @@ def smoke(ctx: Any) -> dict[str, Any]:
     if item_records and result.ok and not refused:
         if exit_ok is not False:
             excluded_ids, item_records = _settle_smoke_incidents(
-                item_records, identifier, workdir, project=project_for_nodes(),
+                item_records, identifier, workdir, project=project,
                 model=bool(agent_nodes), knobs=smoke_knobs or None,
                 model_context=context, timeout_s=timeout_s,
             )
-            input_guard.check(ctx.workdir)
+            input_guard.check(ctx.workdir, at=guard)
         had_incidents = bool(excluded_ids) or any(
             r.get("incident_reruns") for r in item_records)
     if item_records:
@@ -2452,7 +2480,7 @@ def smoke(ctx: Any) -> dict[str, Any]:
     score = float(result.payload.get("score") or 0.0)
     ctx.write_json("smoke.json", payload)
     try:
-        _check_unscored_result(identifier, workdir, smoke_score=score)
+        _check_unscored_result(identifier, workdir, smoke_score=score, project=project)
     except ValueError:
         payload["ok"] = False
         payload["error"] = str(sys.exc_info()[1])
@@ -2463,7 +2491,8 @@ def smoke(ctx: Any) -> dict[str, Any]:
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
         "is not a score to refuse a revision on" if agent_nodes else ""),
         revised_knobs=result.payload.get("knobs"),
-        smoke_knobs=smoke_knobs, source_overrides=source_overrides)
+        smoke_knobs=smoke_knobs, source_overrides=source_overrides, guard=guard,
+        package_dir=_checked_package(ctx, name, view))
     return {"smoke_score": score, "smoke_ok": True,
             **({"smoke_model": "used"} if agent_nodes else {}), **revised}
 
@@ -2568,18 +2597,9 @@ def _repair_full(ctx: Any, findings: list[str], *, kind: str = "check",
     return Verdict("reloop", feedback)
 
 
-def gate_smoke(ctx: Any) -> str:
-    from refactory_dsh import authoring_evidence as evidence, input_guard
-
-    # Never let a previous successful smoke survive a failed new attempt: not in the
-    # facts, and not on the package, which the listing marks until its smoke passes.
-    # `.origin.json` is in the hash a concurrent run's register compares, so it is
-    # written only when its record changes: once after registering, on a pass.
-    ctx.set_fact("smoke_ok", False)
-    package = Path(str(ctx.facts.get("package_path") or ""))
-    registered = bool(ctx.facts.get("package_path")) and (package / registry.ORIGIN).is_file()
-    if registered and registry.recorded_smoke(package) != registry.SMOKE_PENDING:
-        registry.record_smoke(package, registry.SMOKE_PENDING)
+def archive_receipts(ctx: Any) -> None:
+    """Move the last smoke's receipts aside (`.refactory/validation-history/prior`), so a
+    receipt never outlives the attempt it was for."""
     for name in ("smoke.json", "revision.json", "empty-input.json"):
         if ctx.exists(name):
             path = ctx.workdir / ".refactory" / "validation-history" / "prior"
@@ -2587,92 +2607,29 @@ def gate_smoke(ctx: Any) -> str:
             import uuid
             (path / (uuid.uuid4().hex + "-" + name)).write_text(ctx.read_text(name))
             (ctx.workdir / name).unlink()
-    from refactory_dsh import empty_input
 
+
+def gate_smoke(ctx: Any) -> str:
+    # Never let a previous successful smoke survive a failed new attempt: not in the
+    # facts, and not on the package, which the listing marks until its smoke passes.
+    # `.origin.json` is in the hash a concurrent run's register compares, so it is
+    # written only when its record changes: once after registering, on a pass.
+    from refactory_dsh import authoring_evidence as evidence
+
+    ctx.set_fact("smoke_ok", False)
+    package = Path(str(ctx.facts.get("package_path") or ""))
+    registered = bool(ctx.facts.get("package_path")) and (package / registry.ORIGIN).is_file()
+    if registered and registry.recorded_smoke(package) != registry.SMOKE_PENDING:
+        registry.record_smoke(package, registry.SMOKE_PENDING)
+    archive_receipts(ctx)
     try:
         produced = smoke(ctx)
         check_empty_input(ctx)
-    except empty_input.Finding as exc:
-        # A typed, repairable code finding: its reason quotes file names the mode chose,
-        # so it is never classified by its words (`evidence.failure_kind`).
-        detail = str(exc)
-        evidence.record(ctx, {"status": "code_failure", "detail": detail,
-                              "smoke": ctx.read_json("smoke.json", {}),
-                              "empty_input": exc.receipt,
-                              "revision": ctx.read_json("revision.json", None)})
-        from refactory_dsh.fast_ops import _repair
-        return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
-    except input_guard.InputCopyFailed as exc:
-        # The person's input, not the mode's code: no repair can fix it, and its text
-        # quotes their paths, so it is never classified by its words.
-        evidence.record(ctx, {"status": "input_unavailable", "detail": str(exc),
-                              "revision": ctx.read_json("revision.json", None)})
-        raise BuildLoopStop(
-            f"{exc}. Fix or remove the entry it names (an unreadable file, a socket, or "
-            "links that point at each other) and rerun; code repair was not attempted"
-        ) from exc
-    except input_guard.InputChanged as exc:
-        if exc.repeated:
-            paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
-            path_str = ", ".join(str(p) for p in paths[:3])
-            # A run-ending limit, never retried by either runtime: a retry would
-            # find nothing new (the damage is recorded) and let the gate pass.
-            raise BuildLoopStop(
-                f"{input_guard.stop_notice(ctx.workdir)}"
-                f"your input {path_str} was written again after the build went back for a "
-                f"fix ({'; '.join(exc.changes[:3])}), so the fix did not stop it (or "
-                "something else wrote there); restore it from your own copy and rerun"
-            ) from exc
-        detail = (
-            f"the smoke run modified the person's input: {'; '.join(exc.changes[:3])}. "
-            "A created mode must never write into its input folders"
-        )
-        evidence.record(ctx, {"status": "code_failure", "detail": detail,
-                              "smoke": ctx.read_json("smoke.json", {}),
-                              "revision": ctx.read_json("revision.json", None)})
-        from refactory_dsh.fast_ops import _repair
-        return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
     except Exception as exc:
-        detail = f"{type(exc).__name__}: {exc}"
-        receipt = ctx.read_json("smoke.json", {})
-        kind = receipt.get("status") if receipt.get("status") not in (None, "pass") else evidence.failure_kind(detail)
-        if isinstance(exc, SplitRefused):
-            # Not the produced code's defect: no repair can make the split samplable.
-            kind = "split_refused"
-        revision_record = ctx.read_json("revision.json", None) or {}
-        source_failed = "revision source" in detail and "did not finish" in detail
-        if source_failed:
-            # A source that was stopped before it finished is as uncertain as a new mode
-            # that was; only one that ended on its own is unavailable.
-            kind = "uncertain" if revision_record.get("timed_out") else "source_unavailable"
-        # Intercept any uncertain outcome: halt instead of raising.
-        if kind == "uncertain":
-            evidence.record(ctx, {"status": kind, "detail": detail,
-                                  "smoke": receipt, "revision": revision_record or None})
-            stopped = revision_record if source_failed else receipt
-            timeout_kind = stopped.get("timeout_kind")
-            if timeout_kind:
-                items_info = ""
-                if stopped.get("item_limit"):
-                    items_info = (f"; a sample of {stopped.get('item_limit')} items "
-                                  "per task-bound data node")
-                which = "the revision source's smoke" if source_failed else "smoke"
-                reason = (f"{which} timed out ({timeout_kind}, limit "
-                          f"{stopped.get('timeout_s', '?')}s{items_info}); "
-                          f"code repair was not attempted")
-            else:
-                reason = (f"smoke outcome uncertain ({detail}); "
-                          f"code repair was not attempted")
+        action, detail = smoke_failure(ctx, exc)
+        if action == "halt":
             from refactory_dsh.nn.executor import Verdict
-            return Verdict("halt", reason)
-        evidence.record(ctx, {"status": kind, "detail": detail,
-                              "smoke": receipt, "revision": ctx.read_json("revision.json", None)})
-        if kind == "split_refused":
-            raise ValueError(
-                f"the smoke split does not match the Task: {exc}. Give a profile or "
-                "parts_manifest whose train ids are items of the Task (and a holdout from 0 "
-                "to below 1), then start a new run; code repair was not attempted")
-        evidence.stop_unrepairable(kind, detail)
+            return Verdict("halt", detail)
         from refactory_dsh.fast_ops import _repair
         return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
     for key, value in produced.items():
@@ -2691,8 +2648,103 @@ def gate_smoke(ctx: Any) -> str:
     return "proceed"
 
 
-def check_empty_input(ctx: Any) -> dict[str, Any]:
+def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None) -> tuple[str, str]:
+    """What a failed `smoke` or `check_empty_input` means for the build: ``("repair",
+    detail)`` for the builder to fix, or ``("halt", reason)`` for an outcome nobody can
+    call (a timeout); a failure no repair can fix is raised (`BuildLoopStop`, or the
+    unrepairable stop's `ValueError`). The evidence is recorded either way.
+
+    The smoke gate's judgement, shared with the build loop's package check
+    (`package_check`), whose ``guard`` folder holds the smoke's own input baseline.
+    """
+    from refactory_dsh import authoring_evidence as evidence, empty_input, input_guard
+
+    if isinstance(exc, empty_input.Finding):
+        # A typed, repairable code finding: its reason quotes file names the mode chose,
+        # so it is never classified by its words (`evidence.failure_kind`).
+        detail = str(exc)
+        evidence.record(ctx, {"status": "code_failure", "detail": detail,
+                              "smoke": ctx.read_json("smoke.json", {}),
+                              "empty_input": exc.receipt,
+                              "revision": ctx.read_json("revision.json", None)})
+        return "repair", detail
+    if isinstance(exc, input_guard.InputCopyFailed):
+        # The person's input, not the mode's code: no repair can fix it, and its text
+        # quotes their paths, so it is never classified by its words.
+        evidence.record(ctx, {"status": "input_unavailable", "detail": str(exc),
+                              "revision": ctx.read_json("revision.json", None)})
+        raise BuildLoopStop(
+            f"{exc}. Fix or remove the entry it names (an unreadable file, a socket, or "
+            "links that point at each other) and rerun; code repair was not attempted"
+        ) from exc
+    if isinstance(exc, input_guard.InputChanged):
+        if exc.repeated:
+            paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir, at=guard)]
+            path_str = ", ".join(str(p) for p in paths[:3])
+            # A run-ending limit, never retried by either runtime: a retry would
+            # find nothing new (the damage is recorded) and let the gate pass.
+            raise BuildLoopStop(
+                f"{input_guard.stop_notice(ctx.workdir)}"
+                f"your input {path_str} was written again after the build went back for a "
+                f"fix ({'; '.join(exc.changes[:3])}), so the fix did not stop it (or "
+                "something else wrote there); restore it from your own copy and rerun"
+            ) from exc
+        detail = (
+            f"the smoke run modified the person's input: {'; '.join(exc.changes[:3])}. "
+            "A created mode must never write into its input folders"
+        )
+        evidence.record(ctx, {"status": "code_failure", "detail": detail,
+                              "smoke": ctx.read_json("smoke.json", {}),
+                              "revision": ctx.read_json("revision.json", None)})
+        return "repair", detail
+    detail = f"{type(exc).__name__}: {exc}"
+    receipt = ctx.read_json("smoke.json", {})
+    kind = receipt.get("status") if receipt.get("status") not in (None, "pass") else evidence.failure_kind(detail)
+    if isinstance(exc, SplitRefused):
+        # Not the produced code's defect: no repair can make the split samplable.
+        kind = "split_refused"
+    revision_record = ctx.read_json("revision.json", None) or {}
+    source_failed = "revision source" in detail and "did not finish" in detail
+    if source_failed:
+        # A source that was stopped before it finished is as uncertain as a new mode
+        # that was; only one that ended on its own is unavailable.
+        kind = "uncertain" if revision_record.get("timed_out") else "source_unavailable"
+    # Intercept any uncertain outcome: halt instead of raising.
+    if kind == "uncertain":
+        evidence.record(ctx, {"status": kind, "detail": detail,
+                              "smoke": receipt, "revision": revision_record or None})
+        stopped = revision_record if source_failed else receipt
+        timeout_kind = stopped.get("timeout_kind")
+        if timeout_kind:
+            items_info = ""
+            if stopped.get("item_limit"):
+                items_info = (f"; a sample of {stopped.get('item_limit')} items "
+                              "per task-bound data node")
+            which = "the revision source's smoke" if source_failed else "smoke"
+            reason = (f"{which} timed out ({timeout_kind}, limit "
+                      f"{stopped.get('timeout_s', '?')}s{items_info}); "
+                      f"code repair was not attempted")
+        else:
+            reason = (f"smoke outcome uncertain ({detail}); "
+                      f"code repair was not attempted")
+        return "halt", reason
+    evidence.record(ctx, {"status": kind, "detail": detail,
+                          "smoke": receipt, "revision": ctx.read_json("revision.json", None)})
+    if kind == "split_refused":
+        raise ValueError(
+            f"the smoke split does not match the Task: {exc}. Give a profile or "
+            "parts_manifest whose train ids are items of the Task (and a holdout from 0 "
+            "to below 1), then start a new run; code repair was not attempted")
+    evidence.stop_unrepairable(kind, detail)
+    return "repair", detail
+
+
+def check_empty_input(ctx: Any, *, project: Path | None = None,
+                      guard: Path | None = None) -> dict[str, Any]:
     """Run the new mode once more with its input empty; refuse it if it reports anyway.
+
+    ``project`` and ``guard`` are `smoke`'s: where the mode is loaded from, and a folder
+    for this run's own input baseline.
 
     Called by the smoke gate after the canonical smoke passed, on either runtime. The
     receipt is ``empty-input.json``. A finding is raised as `empty_input.Finding`, which
@@ -2719,23 +2771,28 @@ def check_empty_input(ctx: Any) -> dict[str, Any]:
     # The canonical smoke's own sample: a Task-bound node runs the same train items,
     # never a val or test item. The smoke has just drawn it, so it cannot be refused here.
     split, _record = _smoke_split(ctx)
-    project = project_for_nodes()
+    person = project_for_nodes()
+    view = Path(project) if project is not None else None
     samples = _smoke_samples(ctx)
     from refactory_dsh import input_guard
     guard_inputs = input_guard.resolve(
-        identifier, project, None, samples=samples, declared=declared,
+        identifier, person, None, samples=samples, declared=declared,
         run_root=ctx.workdir,
     )
-    input_guard.baseline(ctx.workdir, guard_inputs)
+    if guard is None:
+        input_guard.baseline(ctx.workdir, guard_inputs)
+    else:
+        input_guard.window_baseline(ctx.workdir, guard, guard_inputs)
     receipt = empty_input.run(
         identifier, ctx.workdir / "smoke-empty-input" / uuid.uuid4().hex,
         run_root=ctx.workdir,
-        project=project, samples=samples,
-        declared=declared, model=bool(_agent_nodes(name)), timeout_s=timeout_s,
+        project=person, modes_from=view, samples=samples, declared=declared,
+        model=bool(_agent_nodes(name) if view is None else _agent_nodes(name, view)),
+        timeout_s=timeout_s,
         model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
     )
     try:
-        input_guard.check(ctx.workdir)
+        input_guard.check(ctx.workdir, at=guard)
     except input_guard.InputChanged as exc:
         ctx.write_json(empty_input.RECEIPT, {
             **receipt, "status": "input_changed", "error": str(exc),
@@ -2744,8 +2801,9 @@ def check_empty_input(ctx: Any) -> dict[str, Any]:
         raise
     ctx.write_json(empty_input.RECEIPT, receipt)
     if receipt["status"] == "finding":
-        package = Path(str(ctx.facts.get("package_path") or ""))
-        if ctx.facts.get("package_path") and (package / registry.ORIGIN).is_file():
+        checked = _checked_package(ctx, name, view)
+        package = Path(str(checked or ""))
+        if checked and (package / registry.ORIGIN).is_file():
             # Whoever called this, a mode that fabricates never stays marked as passed.
             registry.record_smoke(package, registry.SMOKE_PENDING)
         raise empty_input.Finding(receipt)
@@ -2783,8 +2841,13 @@ def _revision(
     revised_knobs: Any = None,
     smoke_knobs: dict[str, str] | None = None,
     source_overrides: dict[str, dict[str, str]] | None = None,
+    guard: Path | None = None,
+    package_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Score the mode a revision came from, and refuse a revision that scores lower.
+
+    ``guard`` is the smoke's own input baseline folder, when it had one; ``package_dir``
+    is where the checked package is (`_checked_package`), which the provenance goes into.
 
     The comparison is only meaningful between two modes a single smoke run can be
     repeated on: one sample of a mode that calls a model is not a score to refuse on,
@@ -2838,7 +2901,7 @@ def _revision(
     if not reason:
         source_workdir = ctx.workdir / "smoke-source"
         # Fresh copies for the source run so both modes run on unchanged inputs.
-        source_inputs = input_guard._load_inputs(ctx.workdir)
+        source_inputs = input_guard._load_inputs(ctx.workdir, at=guard)
         if source_inputs:
             source_copy_dest = source_workdir / "input-copies"
             source_knob_ov, source_src_ov = input_guard.copy(
@@ -2906,7 +2969,7 @@ def _revision(
     # Where the package is, when the run has got that far. A node invoked without one
     # (a test, or a run that stopped earlier) must not write provenance into whatever
     # directory it happens to be standing in.
-    package = str(ctx.facts.get("package_path") or "")
+    package = str(package_dir or "")
     if package:
         path = Path(package) / ".origin.json"
         current = json.loads(path.read_text()) if path.exists() else {}
@@ -2934,6 +2997,7 @@ def _revision(
 
 def _check_unscored_result(
     identifier: str, workdir: Path, *, smoke_score: float | None,
+    project: Path | None = None,
 ) -> None:
     """For an unscored mode, verify its declared result exists after smoke.
 
@@ -2947,7 +3011,7 @@ def _check_unscored_result(
         return
     from refactory_dsh import empty_input
 
-    info = empty_input.describe(identifier, project_for_nodes())
+    info = empty_input.describe(identifier, project or project_for_nodes())
     declared_writes = info.get("terminal_writes") or info.get("writes") or []
     if not declared_writes:
         return
@@ -3005,16 +3069,25 @@ def _could_not_reach_a_model(result: Any) -> bool:
     )
 
 
-def _agent_nodes(name: str) -> list[str]:
+def _checked_package(ctx: Any, name: str, view: Path | None) -> str:
+    """Where the package a smoke checks is: in ``view`` (`package_check`'s project view)
+    when it was loaded from one, else the registered package the run recorded
+    (``package_path``), else nowhere (empty)."""
+    if view is not None:
+        return str(registry.workspace_root(Path(view)) / name)
+    return str(ctx.facts.get("package_path") or "")
+
+
+def _agent_nodes(name: str, project: Path | None = None) -> list[str]:
     """The agent nodes of a package's first mode, or an empty list.
 
     Read from the package rather than from a prompt: "does this mode call a model" is
-    a property of its graph.
+    a property of its graph. ``project`` is where it is loaded from (`smoke`'s).
     """
     from refactory_dsh import registry
 
     try:
-        package = registry.load(name, project_for_nodes())
+        package = registry.load(name, project or project_for_nodes())
         mode = package.modes[0]()
         return [node.id for node in mode.build().nodes.values() if node.kind == "agent"]
     except Exception:

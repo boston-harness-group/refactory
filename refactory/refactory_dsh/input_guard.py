@@ -10,6 +10,13 @@ modification of the originals is caught.
 The baseline is written once per run (at ``<ctx.workdir>/input-baseline.json``),
 not per attempt, so a mode that rewrites the original with the same content
 does not pass its retry.  Copies go per attempt under ``<attempt>/input-copies/``.
+
+A check that runs beside other work that may touch the same input (the build loop's
+package check runs beside the reviews, `package_check`) takes its own baseline for
+each window instead (`window_baseline`, then ``check(..., at=...)``): a write made
+before the window began is not blamed on it. What the run already found stays
+blamed the run's way: a damaged file keeps its original record in the window's
+baseline, so writing it again, even with the same content, is caught as repeated.
 """
 
 from __future__ import annotations
@@ -298,36 +305,70 @@ def _record(path: Path) -> str | None:
 def baseline(
     run_dir: Path,
     inputs: list[DeclaredInput],
+    *,
+    at: Path | None = None,
 ) -> dict[str, str]:
     """Hash the REAL paths once per run; later calls load the stored file.
 
     The baseline file lives at ``<run_dir>/input-baseline.json`` and stores
     both the resolved inputs and their hashes, so ``check(run_dir)`` can
-    reconstruct the inputs without being passed them.
+    reconstruct the inputs without being passed them. ``at`` reads a window's
+    baseline (`window_baseline`) from that folder instead.
     """
-    bf = run_dir / BASELINE_FILE
+    bf = Path(at if at is not None else run_dir) / BASELINE_FILE
     if bf.is_file():
         stored = json.loads(bf.read_text())
         return dict(stored["hashes"] if "hashes" in stored else stored)
     combined: dict[str, str] = {}
     for inp in inputs:
         combined.update(_hash_path(inp.path, run_dir=run_dir))
+    _write_baseline(bf, inputs, combined)
+    return combined
+
+
+def _write_baseline(bf: Path, inputs: list[DeclaredInput], hashes: dict[str, str]) -> None:
     record = {
         "inputs": [
             {"kind": inp.kind, "name": inp.name, "path": str(inp.path),
              "source_format": inp.source_format}
             for inp in inputs
         ],
-        "hashes": combined,
+        "hashes": hashes,
     }
     bf.parent.mkdir(parents=True, exist_ok=True)
     bf.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+
+
+def window_baseline(run_dir: Path, at: Path, inputs: list[DeclaredInput]) -> dict[str, str]:
+    """A baseline of the inputs as they are now, for one check window, kept in ``at``.
+
+    Written afresh on every call, so a write made before the window (by a reviewer that
+    ran the mode beside the check, say) is not blamed on what runs in it. A file the run
+    already found damaged (``seen`` in `DAMAGE_FILE`) keeps the record it had before the
+    damage, as the run's own baseline would: writing it again in this window, even with
+    the same content, is caught, and caught as repeated. Damage stays the run's
+    (`DAMAGE_FILE` in ``run_dir``), whichever window found it.
+    """
+    combined: dict[str, str] = {}
+    for inp in inputs:
+        combined.update(_hash_path(inp.path, run_dir=run_dir))
+    state = _damage_state(run_dir)
+    roots = [Path(inp.path) for inp in inputs]
+    for path in state["seen"]:
+        if path not in combined and not any(Path(path).is_relative_to(root) for root in roots):
+            continue
+        original = state["original"].get(path)
+        if original is None:
+            combined.pop(path, None)  # the mode added it: it was not there to begin with
+        else:
+            combined[path] = original
+    _write_baseline(Path(at) / BASELINE_FILE, inputs, combined)
     return combined
 
 
-def _load_inputs(run_dir: Path) -> list[DeclaredInput]:
-    """Read the declared inputs back from the stored baseline file."""
-    bf = run_dir / BASELINE_FILE
+def _load_inputs(run_dir: Path, *, at: Path | None = None) -> list[DeclaredInput]:
+    """Read the declared inputs back from the stored baseline file (``at``'s, when given)."""
+    bf = Path(at if at is not None else run_dir) / BASELINE_FILE
     if not bf.is_file():
         return []
     stored = json.loads(bf.read_text())
@@ -550,21 +591,23 @@ def check(
     inputs: list[DeclaredInput] | None = None,
     *,
     receipt: dict[str, Any] | None = None,
+    at: Path | None = None,
 ) -> None:
     """Compare current hashes against the stored baseline; raise on change.
 
     When *inputs* is ``None``, reads the declared inputs from the baseline file,
     so callers like ``gate_qa`` can call ``check(ctx.workdir)`` with nothing else.
+    ``at`` compares against a window's baseline (`window_baseline`) instead of the run's.
 
     If the same set of changes was already detected on a previous attempt,
     ``InputChanged.repeated`` is set so the caller can stop instead of
     sending it to repair again.
     """
     if inputs is None:
-        inputs = _load_inputs(run_dir)
+        inputs = _load_inputs(run_dir, at=at)
     if not inputs:
         return
-    before = baseline(run_dir, inputs)
+    before = baseline(run_dir, inputs, at=at)
     after: dict[str, str] = {}
     for inp in inputs:
         after.update(_hash_path(inp.path, run_dir=run_dir))
@@ -584,6 +627,7 @@ def check(
         if seen.get(path) == now:
             continue  # damage already found and blamed, not written again since
         seen[path] = now
+        state["original"].setdefault(path, orig)
         kind = "added" if orig is None else "removed" if cur is None else "modified"
         new.append(f"{kind}: {path}")
     if not new:
@@ -618,12 +662,18 @@ def _damage_state(run_dir: Path) -> dict[str, Any]:
         stored = {}
     history = stored.get("history") if isinstance(stored.get("history"), list) else []
     seen = stored.get("seen") if isinstance(stored.get("seen"), dict) else {}
-    return {"history": [str(h) for h in history], "seen": {str(k): str(v) for k, v in seen.items()}}
+    # The record each damaged file had before the damage (None: the mode added it), for
+    # a window's baseline (`window_baseline`).
+    original = stored.get("original") if isinstance(stored.get("original"), dict) else {}
+    return {"history": [str(h) for h in history], "seen": {str(k): str(v) for k, v in seen.items()},
+            "original": {str(k): (None if v is None else str(v)) for k, v in original.items()}}
 
 
 def _write_damage_state(run_dir: Path, state: dict[str, Any]) -> None:
     if not state["history"] and not state["seen"] and not (Path(run_dir) / DAMAGE_FILE).exists():
         return
+    if not state.get("original"):
+        state = {key: value for key, value in state.items() if key != "original"}
     (Path(run_dir) / DAMAGE_FILE).write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
 
 

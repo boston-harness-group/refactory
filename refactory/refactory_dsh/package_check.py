@@ -1,0 +1,334 @@
+"""The package check: create mode's acceptance, run on a commit of the build loop.
+
+Design mode's build loop checks an attempt by running the brief's check command on its
+commit. A run whose deliverable is a package of modes (create mode on that loop, its
+``acceptance`` fact set to ``"package"``) is checked by what create mode has always
+checked instead, against the attempt's commit rather than a registered package:
+
+1. **A project view** (`build_view`). The commit's package is archived into
+   ``<run>/accept/<attempt>/.factory/packages/<name>``, and everything else in the
+   person's project is linked in beside it: its top-level entries, the rest of its
+   ``.factory`` and its other packages. So the package imports its siblings, finds its
+   Tasks, profiles and tools, and resolves a relative input exactly as it would once
+   installed, while nothing is registered until delivery.
+2. **The structural check** (`create_ops.check_package` with the view as its project):
+   files, README, parse, baked items, unfeedable data nodes, and the sandboxed
+   construction, score and contract checks. No model.
+3. **The smoke and the empty-input run** (`create_ops.smoke`, `create_ops.check_empty_input`
+   with ``project=`` the view), on the brief's samples, with the input guard (C18).
+   Their receipts (``smoke.json``, ``empty-input.json``) are the run directory's, as the
+   smoke gate's are, and a failure is judged as the smoke gate judges it
+   (`create_ops.smoke_failure`).
+
+The check runs beside the reviews, and a reviewer may run the mode on the person's input
+while it does. So each guarded run takes its own input baseline just before it starts
+(`input_guard.window_baseline`, kept in ``<run>/accept/<attempt>.guard/``): a write made
+before that is not blamed on the smoke. Damage the run already found keeps its original
+record there, so a fix that writes the same file again is still caught as repeated.
+
+`check` returns a `SandboxResult`, the shape of a check command's result, for
+`design_ops._full_check`: a pass, or a failure whose ``stdout`` is what goes back to the
+builder. What no repair can fix is raised, as the smoke gate raises it: `BuildLoopStop`
+for an input that cannot be copied, a repeated write into it or a smoke that did not
+finish, and the unrepairable stop's `ValueError` for a model that cannot be reached.
+
+The builder runs the structural part itself before it hands over: ``refactory-package-check``
+(`COMMAND`) is put on its clone's PATH (`install`, called by `clones.prepare`) and checks
+the clone's working tree the same way, in seconds.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+#: Where each attempt's project view is made, inside the run directory.
+ACCEPT = "accept"
+
+#: The builder's self-check command, on its clone's PATH.
+COMMAND = "refactory-package-check"
+
+#: The command's inputs, written to the node's workspace root on every dispatch.
+CONTEXT = "package-check.json"
+
+#: The value of the ``acceptance`` fact that makes a build loop check a package.
+PACKAGE = "package"
+
+
+def build_view(root: Path, name: str, *, project: Path, repo: Path | None = None,
+               commit: str = "", source: Path | None = None) -> Path:
+    """A project at ``root`` whose package ``name`` is the commit's (or a folder's).
+
+    The package is ``commit`` of ``repo`` (`git archive`, so only what the commit holds),
+    or the files of the working tree at ``source``. Every other entry of ``project`` is
+    linked in: its top-level entries but ``.factory``, the entries of its ``.factory``
+    but ``packages``, and its packages but ``name``. An entry that holds ``root`` itself
+    (the run directory, when it is inside the project) is left out. A view made before
+    at ``root`` is replaced.
+    """
+    from refactory_dsh import registry
+
+    root = Path(root).absolute()
+    if root.exists() or root.is_symlink():
+        shutil.rmtree(root)
+    packages = root / registry.WORKSPACE
+    target = packages / name
+    target.mkdir(parents=True)
+    if repo is not None:
+        _archive(Path(repo), commit or "HEAD", target)
+    elif source is not None:
+        _copy_tree(Path(source), target)
+    else:
+        raise ValueError("a project view needs the package's commit or its folder")
+    project = Path(project).absolute()
+    _link_entries(project, root, skip={".factory"}, view=root)
+    _link_entries(project / ".factory", root / ".factory", skip={"packages"}, view=root)
+    _link_entries(project / registry.WORKSPACE, packages, skip={name}, view=root)
+    return root
+
+
+def _archive(repo: Path, commit: str, target: Path) -> None:
+    """Extract ``commit`` of ``repo`` into ``target``."""
+    from refactory_dsh import worktree
+
+    tar = target.parent / f".{target.name}.{uuid.uuid4().hex}.tar"
+    try:
+        worktree.git(repo, "archive", "--format=tar", "-o", str(tar), commit)
+        with tarfile.open(tar) as archive:
+            archive.extractall(target, filter="data")
+    finally:
+        tar.unlink(missing_ok=True)
+
+
+def _copy_tree(source: Path, target: Path) -> None:
+    """Copy the files a workspace would deliver: what git tracks or would add, never
+    git's state, refactory's own folder or an environment (`workspace._excluded`)."""
+    from refactory_dsh import workspace
+
+    if (source / ".git").exists():
+        listed = subprocess.run(
+            ["git", "-C", str(source), "ls-files", "-z", "--cached", "--others",
+             "--exclude-standard"], capture_output=True, timeout=60, check=True,
+        ).stdout.decode(errors="replace").split("\0")
+        names = sorted({name for name in listed if name})
+    else:
+        names = sorted(str(path.relative_to(source)) for path in source.rglob("*")
+                       if path.is_file() or path.is_symlink())
+    for name in names:
+        relative = Path(name)
+        found = source / relative
+        if workspace._excluded(relative) or not (found.is_file() or found.is_symlink()):
+            continue
+        (target / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(found, target / relative, follow_symlinks=False)
+
+
+def _link_entries(source: Path, dest: Path, *, skip: set[str], view: Path) -> None:
+    if not source.is_dir():
+        return
+    dest.mkdir(parents=True, exist_ok=True)
+    resolved_view = view.resolve()
+    for entry in sorted(source.iterdir()):
+        if entry.name in skip or (dest / entry.name).exists():
+            continue
+        if resolved_view.is_relative_to(entry.resolve()):
+            continue
+        (dest / entry.name).symlink_to(entry.absolute(), target_is_directory=entry.is_dir())
+
+
+def view_root(ctx: Any, attempt: str) -> Path:
+    """Where ``attempt``'s project view is made."""
+    return Path(ctx.workdir).resolve() / ACCEPT / attempt
+
+
+def attempt_view(ctx: Any, attempt: str) -> Path:
+    """The project view of the attempt's commit: the run's worktree at the commit the run
+    is at, or, for a run without a worktree, the files of its ``artifact``."""
+    from refactory_dsh import worktree
+    from refactory_dsh.paths import project_for_nodes
+
+    name = str(ctx.facts["name"])
+    found = worktree.recorded(ctx.workdir)
+    root = view_root(ctx, attempt)
+    if found is not None:
+        commit = str(ctx.facts.get("commit") or found.head)
+        return build_view(root, name, project=project_for_nodes(), repo=Path(found.path),
+                          commit=commit)
+    return build_view(root, name, project=project_for_nodes(),
+                      source=Path(str(ctx.facts.get("artifact") or ctx.workdir)))
+
+
+def structural(ctx: Any, view: Path) -> list[str]:
+    """`create_ops.check_package` on the view's package, with the run's requirements:
+    everything wrong with it that is found without running it, as a list of reasons."""
+    from refactory_dsh import create_ops
+
+    brief = ctx.read_json("brief.json", {}) or {}
+    requirements = create_ops.package_requirements(ctx)
+    try:
+        inputs = tuple(brief.get("requires_input")
+                       or create_ops.declared_inputs(ctx.knob("requires_input", "")))
+        return create_ops.check_package(str(ctx.facts["name"]), project_override=view,
+                                        requires_input=inputs, **requirements)
+    except Exception as exc:  # noqa: BLE001 - a check that cannot run is the package's finding
+        return [f"{type(exc).__name__}: {exc}"]
+
+
+def self_check(ctx: Any, attempt: str) -> list[str]:
+    """The model-free part of the check, on the attempt's commit (`design_ops`'s
+    self-check for a package)."""
+    return structural(ctx, attempt_view(ctx, attempt))
+
+
+def problems_text(problems: list[str]) -> str:
+    """What the builder is told about structural problems."""
+    return ("the package check found these problems in the package, before running it:\n"
+            + "\n".join(f"- {problem}" for problem in problems))
+
+
+def check(ctx: Any, *, attempt: str = "") -> Any:
+    """The whole package check on the attempt's commit, as a `SandboxResult`.
+
+    The structural check first; then, only when it passed, the smoke and the empty-input
+    run, each in its own input-guard window. See the module's docstring for what passes,
+    what goes back to the builder, and what is raised.
+    """
+    from refactory_dsh import create_ops
+    from refactory_dsh.budgets import BudgetExhausted
+    from refactory_dsh.run import BuildLoopStop
+    from refactory_dsh.sandbox import SandboxResult
+
+    attempt = attempt or uuid.uuid4().hex
+    started = time.monotonic()
+    view = attempt_view(ctx, attempt)
+
+    def result(ok: bool, detail: str, **payload: Any) -> SandboxResult:
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             elapsed_s=round(time.monotonic() - started, 3),
+                             payload={"view": str(view), **payload})
+
+    # No receipt of an earlier attempt may stand beside this attempt's evidence.
+    create_ops.archive_receipts(ctx)
+    problems = structural(ctx, view)
+    if problems:
+        return result(False, problems_text(problems), stage="structure", problems=problems)
+    guard = view.parent / f"{attempt}.guard"
+    window = guard / "smoke"
+    try:
+        create_ops.smoke(ctx, project=view, guard=window)
+        window = guard / "empty-input"
+        create_ops.check_empty_input(ctx, project=view, guard=window)
+    except BudgetExhausted:
+        raise
+    except Exception as exc:  # noqa: BLE001 - judged as the smoke gate judges it
+        action, detail = create_ops.smoke_failure(ctx, exc, guard=window)
+        if action == "halt":
+            raise BuildLoopStop(detail) from exc
+        return result(False, detail, stage=window.name)
+    smoke = ctx.read_json("smoke.json", {}) or {}
+    empty = ctx.read_json("empty-input.json", {}) or {}
+    detail = (f"the package check passed: the structure is sound; the smoke of "
+              f"{smoke.get('mode')} finished (score {smoke.get('score')}); the empty-input "
+              f"check: {empty.get('status') or 'not run'}")
+    return result(True, detail, stage="pass", smoke=smoke, empty_input=empty)
+
+
+# ── the builder's self-check command ─────────────────────────────────────────────────
+
+
+def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str, Any]) -> None:
+    """Put `COMMAND` on the PATH of the clone that ``prepared`` describes (`clones.prepare`).
+
+    Its inputs are written afresh on every dispatch: the package's name, the person's
+    project, the clone, and what the package is held to, read from the run's brief.
+    """
+    from refactory_dsh import create_ops
+    from refactory_dsh.paths import project_for_nodes
+
+    root = Path(root)
+    brief = _json(Path(workdir) / "brief.json")
+    task_refs, requires_data = create_ops.bindings_from_brief(brief) or ([], False)
+    context = {
+        "name": str(facts.get("name") or ""),
+        "project": str(project_for_nodes().absolute()),
+        "path": str(prepared["path"]),
+        "requires_data_node": bool(requires_data),
+        "requires_task_refs": [str(ref) for ref in task_refs],
+        "requires_input": [str(name) for name in brief.get("requires_input") or ()],
+        "is_new": not str(facts.get("revision_of") or "").strip(),
+    }
+    (root / CONTEXT).write_text(json.dumps(context))
+    from refactory_dsh.targeted_tests import BIN
+
+    directory = root / BIN
+    directory.mkdir(parents=True, exist_ok=True)
+    script = directory / COMMAND
+    # refactory's own interpreter, isolated (-I), as `targeted_tests.install` writes its own.
+    script.write_text(
+        "#!/bin/sh\n"
+        "# Written by refactory (package_check.py): checks the package the way the build's\n"
+        "# check does, without running it or calling a model.\n"
+        f"PYTHONDONTWRITEBYTECODE=1 exec {shlex.quote(sys.executable)} -I -m "
+        f"refactory_dsh.package_check {shlex.quote(str(root / CONTEXT))} \"$@\"\n")
+    script.chmod(0o755)
+    env = prepared.setdefault("env", {})
+    ambient = env.get("PATH") or ""
+    if str(directory) not in ambient.split(":"):
+        env["PATH"] = f"{directory}:{ambient}" if ambient else str(directory)
+
+
+def _json(path: Path) -> dict[str, Any]:
+    try:
+        loaded = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def main(argv: list[str] | None = None) -> int:
+    from refactory_dsh import create_ops
+    from refactory_dsh.workspace import OWN
+
+    parser = argparse.ArgumentParser(
+        prog=COMMAND, description="Check your package the way the build's check does, "
+        "without running it or calling a model: its files, README, graph and contracts.")
+    parser.add_argument("context", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    context = _json(Path(args.context))
+    name, clone = str(context.get("name") or ""), Path(str(context.get("path") or "."))
+    if not name:
+        print(f"{COMMAND}: this run names no package, so there is nothing to check.")
+        return 2
+    # `check_package` links the person's project in behind the view (`project_for_nodes`).
+    os.environ["REFACTORY_PROJECT"] = str(context["project"])
+    view = build_view(clone / OWN / "package-check" / "view", name,
+                      project=Path(context["project"]), source=clone)
+    problems = create_ops.check_package(
+        name, project_override=view,
+        requires_data_node=bool(context.get("requires_data_node")),
+        requires_task_refs=tuple(context.get("requires_task_refs") or ()),
+        requires_input=tuple(context.get("requires_input") or ()),
+        is_new=bool(context.get("is_new", True)))
+    if problems:
+        print(f"{COMMAND}: {len(problems)} problem(s) in {name}; the build's check would send "
+              "it back for these:")
+        for problem in problems:
+            print(f"- {problem}")
+        return 1
+    print(f"{COMMAND}: {name} passes the structural check. The build's check also runs it "
+          "on the brief's samples and with its input empty.")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - the command's entry point
+    raise SystemExit(main())
