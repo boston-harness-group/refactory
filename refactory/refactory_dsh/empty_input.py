@@ -133,7 +133,12 @@ def _as_path(value: Any, project: Path) -> Path | None:
     # A relative value is the project's, as the mode is run from it on both runtimes;
     # never the current directory, which differs between them.
     path = candidate if candidate.is_absolute() else Path(project) / candidate
-    return path if path.exists() else None
+    try:
+        return path if path.exists() else None
+    except (OSError, ValueError):
+        # Text that cannot be a path (too long for the file system, a NUL byte): a
+        # report or a prompt held in the knob, not a path (c1_1129_2130 smoke 22:33).
+        return None
 
 
 def _temp_roots() -> tuple[Path, ...]:
