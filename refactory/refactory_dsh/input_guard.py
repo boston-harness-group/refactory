@@ -19,6 +19,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -69,6 +70,10 @@ BASELINE_FILE = "input-baseline.json"
 #: when last found (so the same damage is not blamed twice, and a new write is).
 DAMAGE_FILE = "input-damage.json"
 _SKIP_NAMES = frozenset({".factory", ".git"})
+#: What ``copy()`` leaves out. ``.git`` is copied (a mode that takes a repository needs
+#: its history, branches and status) but not hashed: git rewrites its own files (the
+#: index on any ``git status``), and the copy keeps those writes away from the person.
+_COPY_SKIP_NAMES = frozenset({".factory"})
 
 
 def resolve(
@@ -131,8 +136,8 @@ def _hash_path(
 ) -> dict[str, str]:
     """SHA-256 of every file under *path* (or of *path* itself).
 
-    Skips the same entries that ``copy()`` skips (``.factory``, ``.git``, and
-    the run folder) so the baseline never includes files that won't be copied.
+    Skips ``.factory``, ``.git`` and the run folder. ``copy()`` skips the same
+    entries except ``.git``, so the baseline never includes files that won't be copied.
     """
     hashes: dict[str, str] = {}
     path = Path(path)
@@ -270,13 +275,25 @@ def copy(
 ) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
     """Copy declared inputs into *dest*, return (knob_overrides, source_overrides).
 
-    Skips ``.factory``, ``.git`` and the run folder itself to prevent recursion
-    when the input is ``.`` or contains the run folder. Deletes the previous
-    attempt's copies before writing new ones.
+    Skips ``.factory`` and the run folder itself to prevent recursion when the
+    input is ``.`` or contains the run folder. Copies ``.git``, so a repository stays
+    a repository; a ``.git`` file pointing outside the input (a linked worktree) is
+    not copied, since git would write through it into the person's repository, and
+    the copy of such an input gets a repository of its own instead
+    (``_standalone_repo``). ``.git/worktrees``, ``.git/*.lock`` and ``core.worktree``
+    are left out for the same reason. Copies are made writable. Deletes the previous
+    attempt's copies first.
     """
-    if dest.exists():
-        shutil.rmtree(dest)
-    dest.mkdir(parents=True, exist_ok=True)
+    try:
+        if dest.exists():
+            # A copy that failed partway may still hold read-only entries.
+            _make_writable(dest)
+            shutil.rmtree(dest)
+        dest.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise InputCopyFailed(
+            f"could not clear the previous protected copies at {dest}: {exc}"
+        ) from exc
 
     run_resolved = run_dir.resolve()
     knob_overrides: dict[str, str] = {}
@@ -287,7 +304,18 @@ def copy(
         d = Path(directory).resolve()
         for entry in entries:
             full = (d / entry).resolve()
-            if entry in _SKIP_NAMES:
+            if entry in _COPY_SKIP_NAMES:
+                ignored.add(entry)
+            elif ".git" in d.parts and (
+                    entry.endswith(".lock") or (entry == "worktrees" and (d / "HEAD").is_file())):
+                # A git dir's `worktrees/` (the top one, or a submodule's under
+                # `.git/modules`) registers the person's linked worktrees: git in the
+                # copy (`worktree repair`) would rewrite their `.git` files to point
+                # into the copy, which is deleted next attempt. A lock left by a git
+                # command running in the original would block that ref in the copy.
+                ignored.add(entry)
+            elif entry == ".git" and (d / entry).is_file() and not _pointer_stays_inside(
+                    d / entry, root_resolved):
                 ignored.add(entry)
             elif full == run_resolved or full.is_relative_to(run_resolved):
                 ignored.add(entry)
@@ -313,10 +341,16 @@ def copy(
                     inp.path, copy_dest, symlinks=False, dirs_exist_ok=True,
                     ignore=_ignore,
                 )
+                # Writable first: the git steps below write into the copy.
+                _make_writable(copy_dest)
+                if (inp.path / ".git").is_file() and not (copy_dest / ".git").exists():
+                    _standalone_repo(inp.path, copy_dest)
+                _detach_worktree_setting(copy_dest)
             else:
                 copy_dest.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(inp.path, copy_dest / inp.path.name)
                 copy_dest = copy_dest / inp.path.name
+                _make_writable(copy_dest)
         except (shutil.Error, OSError) as exc:
             raise InputCopyFailed(
                 f"could not copy your input {inp.path} for a protected run: {exc}"
@@ -331,6 +365,110 @@ def copy(
             source_overrides[inp.name] = override
 
     return knob_overrides, source_overrides
+
+
+def _pointer_stays_inside(dot_git: Path, root: Path) -> bool:
+    """Whether a ``.git`` file (``gitdir: <path>``) is relative and points inside the
+    input, so its copy points inside the copy (a submodule under ``.git/modules``)."""
+    try:
+        text = dot_git.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    for line in text.splitlines():
+        if line.startswith("gitdir:"):
+            pointer = Path(line[len("gitdir:"):].strip())
+            if pointer.is_absolute():
+                return False
+            return (dot_git.parent / pointer).resolve().is_relative_to(root)
+    return False
+
+
+def _make_writable(path: Path) -> None:
+    """Give the owner write access to the copy: a read-only input (a shared fixture,
+    a checkout made read-only on purpose) copies read-only, and the mode could not
+    write its own copy (c1_1129_2130: ``git init`` on the copy failed)."""
+    targets = [path]
+    if path.is_dir() and not path.is_symlink():
+        for dirpath, dirnames, filenames in os.walk(path):
+            targets.extend(Path(dirpath) / name for name in (*dirnames, *filenames))
+    for target in targets:
+        try:
+            mode = target.lstat().st_mode
+            if not stat.S_ISLNK(mode) and not mode & stat.S_IWUSR:
+                target.chmod(stat.S_IMODE(mode) | stat.S_IWUSR)
+        except OSError:
+            continue
+
+
+def _detach_worktree_setting(copy_dest: Path) -> None:
+    """Drop ``core.worktree`` from the copy's git config: an absolute one makes git
+    in the copy act on the person's files (``git rm`` there deletes the original)."""
+    config = copy_dest / ".git" / "config"
+    if not config.is_file():
+        return
+    try:
+        done = subprocess.run(
+            ["git", "config", "--file", str(config), "--unset-all", "core.worktree"],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise InputCopyFailed(
+            f"could not clear core.worktree in the protected copy {copy_dest}: {exc}"
+        ) from exc
+    # 5: the setting was not there.
+    if done.returncode not in (0, 5):
+        raise InputCopyFailed(
+            f"could not clear core.worktree in the protected copy {copy_dest}, so git "
+            f"there could act on your files: {done.stderr.strip()}"
+        )
+
+
+def _standalone_repo(original: Path, copy_dest: Path) -> None:
+    """Give the copy of a linked worktree a repository of its own at the same commit.
+
+    The person's files (committed or not) are already in *copy_dest*; this adds a
+    ``.git`` cloned from *original* with HEAD on the same branch and commit and the
+    index reset to it, so ``git status``/``git diff`` show the same uncommitted
+    changes as in the original (staged changes show as unstaged: their blobs may not
+    be in the clone). The clone's ``origin`` (the person's checkout) is removed so
+    nothing is pushed back into it. If git cannot do it (an unborn branch, a broken
+    pointer), the copy has no repository of its own and the run is warned."""
+    tmp = copy_dest.parent / f"{copy_dest.name}.git-clone"
+
+    def git(*args: str, cwd: Path, timeout: int = 30) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
+            timeout=timeout,
+        ).stdout.strip()
+
+    try:
+        head = git("rev-parse", "HEAD", cwd=original)
+        branch = subprocess.run(
+            ["git", "symbolic-ref", "-q", "--short", "HEAD"], cwd=original,
+            capture_output=True, text=True, timeout=30,
+        ).stdout.strip()
+        shutil.rmtree(tmp, ignore_errors=True)
+        git("clone", "-q", "--no-checkout", "--no-hardlinks", str(original), str(tmp),
+            cwd=copy_dest.parent, timeout=300)
+        git("cat-file", "-e", f"{head}^{{commit}}", cwd=tmp)
+        if branch:
+            git("update-ref", f"refs/heads/{branch}", head, cwd=tmp)
+            git("symbolic-ref", "HEAD", f"refs/heads/{branch}", cwd=tmp)
+        else:
+            git("update-ref", "--no-deref", "HEAD", head, cwd=tmp)
+        git("remote", "remove", "origin", cwd=tmp)
+        shutil.move(str(tmp / ".git"), str(copy_dest / ".git"))
+        git("reset", "-q", cwd=copy_dest, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        shutil.rmtree(copy_dest / ".git", ignore_errors=True)
+        from refactory_dsh import target_guard
+        target_guard.warn(
+            f"your input {original} is a linked git worktree and its protected copy "
+            f"could not get a repository of its own ({exc}); the copy has no .git, so "
+            "git run in it finds whatever repository encloses the run folder, if any"
+        )
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def check(

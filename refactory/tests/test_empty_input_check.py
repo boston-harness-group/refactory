@@ -926,3 +926,12 @@ def test_the_smoke_gates_check_passes_the_smokes_split_on(tmp_path, project):
     ran = sorted(json.loads(p.read_text())["id"]
                  for p in ctx.workdir.glob("smoke-empty-input/*/passes/data/*/seen.json"))
     assert ran == ["item_020", "item_021"], ran
+
+
+def test_a_knob_holding_long_text_is_not_a_path(tmp_path):
+    """A report pasted into a knob is longer than a file name may be: not a path, not
+    a crash (c1_1129_2130 smoke: OSError File name too long)."""
+    from refactory_dsh import empty_input
+
+    assert empty_input._as_path("the total is off by a cent " * 300, tmp_path) is None
+    assert empty_input._as_path("a\x00b", tmp_path) is None
