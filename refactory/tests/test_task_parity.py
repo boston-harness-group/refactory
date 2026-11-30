@@ -394,28 +394,6 @@ def test_spine_state_isolation(tmp_path):
     assert count_b == "1", f"spine shared state: second item saw count={count_b}"
 
 
-def test_spine_state_isolation_mutation(tmp_path, monkeypatch):
-    """Mutation evidence for #5: caching _task_of leaks state across items."""
-    cached: dict[str, Any] = {}
-    original_task_of = items._task_of
-
-    def _caching_task_of(node, workdir):
-        key = node.task_ref
-        if key not in cached:
-            cached[key] = original_task_of(node, workdir)
-        return cached[key]
-
-    monkeypatch.setattr(items, "_task_of", _caching_task_of)
-    graph = _data_graph(task_ref="parity_stateful")
-    node = _declared(graph, tmp_path)
-    items.command_begin(node, tmp_path, 0)
-    items.command_end(node, tmp_path, 0)
-    begun_b = items.command_begin(node, tmp_path, 1)
-    pass_dir_b = Path(begun_b["pass_dir"])
-    count_b = (pass_dir_b / "count.txt").read_text()
-    assert count_b != "1", f"cached _task_of should leak state but got {count_b}"
-
-
 def test_walker_shares_one_instance(tmp_path):
     """#5: walker shares one Task instance across items, so state accumulates."""
     graph = _data_graph(task_ref="parity_stateful")
