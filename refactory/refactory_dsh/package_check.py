@@ -77,6 +77,11 @@ PACKAGE = "package"
 #: (`design_ops._package_self_check`): its view and input windows are its own, apart from
 #: the check's beside the reviews.
 SELF_CHECK = ".self"
+#: Where a passing self-check leaves what it ran on and its receipts (`_keep_pass`), for
+#: the check of the same commit beside the reviews to reuse (`_reusable`).
+SELF_CHECK_PASS = "self-check-pass.json"
+#: The receipts a reused smoke and empty-input run stand for.
+REUSED_RECEIPTS = ("smoke.json", "empty-input.json", "revision.json")
 #: What the self-check is, in its record.
 SELF_CHECK_SAYS = ("the package check: its structure, then the mode run on the brief's "
                    "samples and with its input empty")
@@ -274,13 +279,27 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
                              elapsed_s=round(time.monotonic() - started, 3),
                              payload={"view": str(view), **payload})
 
-    # No receipt of an earlier attempt may stand beside this attempt's evidence.
+    # No receipt of an earlier attempt may stand beside this attempt's evidence, and no
+    # earlier self-check's pass for the check beside the reviews to reuse.
     create_ops.archive_receipts(ctx)
+    if attempt.endswith(SELF_CHECK):
+        (Path(ctx.workdir) / ACCEPT / SELF_CHECK_PASS).unlink(missing_ok=True)
     problems = structural(ctx, view)
     if problems:
         return result(False, problems_text(problems), stage="structure", problems=problems)
     guard = view.parent / f"{attempt}.guard"
     window = guard / "smoke"
+    reused = None if attempt.endswith(SELF_CHECK) else _reusable(ctx, window)
+    if reused is not None:
+        # The self-check ran the smoke and the empty-input run on this very tree, with the
+        # same samples and settings, and the person's input is as it was then.
+        for name, receipt in reused["receipts"].items():
+            ctx.write_json(name, receipt)
+        return result(True, reused["detail"] + f" (the smoke and the empty-input run were "
+                      f"the self-check's, {reused['attempt']}, on the same commit)",
+                      stage="pass", reused_from=reused["attempt"],
+                      smoke=reused["receipts"].get("smoke.json") or {},
+                      empty_input=reused["receipts"].get("empty-input.json") or {})
     try:
         create_ops.smoke(ctx, project=view, guard=window)
         window = guard / "empty-input"
@@ -297,7 +316,64 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     detail = (f"the package check passed: the structure is sound; the smoke of "
               f"{smoke.get('mode')} finished (score {smoke.get('score')}); the empty-input "
               f"check: {empty.get('status') or 'not run'}")
+    if attempt.endswith(SELF_CHECK):
+        _keep_pass(ctx, attempt, guard / "smoke", detail)
     return result(True, detail, stage="pass", smoke=smoke, empty_input=empty)
+
+
+def _run_key(ctx: Any) -> dict[str, Any] | None:
+    """What a package check's smoke and empty-input run depend on, besides the person's
+    input: the tree of the commit, the brief, the samples and the settings the smoke
+    reads. None for a run without a worktree, whose files have no tree to compare."""
+    from refactory_dsh import build_loop, create_ops, worktree
+
+    found = worktree.recorded(ctx.workdir)
+    if found is None:
+        return None
+    commit = str(ctx.facts.get("commit") or found.head)
+    try:
+        tree = worktree.git(Path(found.path), "rev-parse", f"{commit}^{{tree}}").strip()
+    except ValueError:
+        return None
+    return {"tree": tree, "brief": ctx.read_json("brief.json", {}) or {},
+            "samples": create_ops._smoke_samples(ctx),
+            "knobs": {name: ctx.knob(name, None) for name in build_loop.PACKAGE_CHECK_KNOBS}}
+
+
+def _keep_pass(ctx: Any, attempt: str, window: Path, detail: str) -> None:
+    """Keep what a passing self-check ran on and found (`SELF_CHECK_PASS`): its key, the
+    input baseline its smoke started from, and its receipts, which the check beside the
+    reviews archives when it starts."""
+    from refactory_dsh import input_guard
+
+    key = _run_key(ctx)
+    path = Path(ctx.workdir) / ACCEPT / SELF_CHECK_PASS
+    if key is None or not (window / input_guard.BASELINE_FILE).is_file():
+        path.unlink(missing_ok=True)
+        return
+    receipts = {name: ctx.read_json(name, None) for name in REUSED_RECEIPTS if ctx.exists(name)}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"attempt": attempt, "key": key, "window": str(window),
+                                "inputs": input_guard.baseline(ctx.workdir, [], at=window),
+                                "receipts": receipts, "detail": detail}))
+
+
+def _reusable(ctx: Any, window: Path) -> dict[str, Any] | None:
+    """The self-check's pass (`_keep_pass`) when the check may stand on it: the same tree,
+    brief, samples and settings, and the person's input as its smoke found it (a fresh
+    baseline in the check's own smoke window, ``window``, equal to the self-check's).
+    None otherwise, and the check runs the smoke and the empty-input run itself."""
+    from refactory_dsh import input_guard
+
+    kept = _json(Path(ctx.workdir) / ACCEPT / SELF_CHECK_PASS)
+    key = _run_key(ctx)
+    if not kept or key is None or kept.get("key") != key:
+        return None
+    inputs = input_guard._load_inputs(Path(ctx.workdir), at=Path(kept["window"]))
+    window.mkdir(parents=True, exist_ok=True)
+    if input_guard.window_baseline(Path(ctx.workdir), window, inputs) != kept.get("inputs"):
+        return None
+    return kept
 
 
 # ── the review rounds' input windows ─────────────────────────────────────────────────
