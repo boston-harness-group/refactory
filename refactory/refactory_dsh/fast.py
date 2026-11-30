@@ -411,7 +411,7 @@ class DesignFastMode(DesignMode):
                       "research_scope_reason", "qa_gate",
                       "overwatch_review", "design_review_feedback", "design_review_findings",
                       "deliverable_kind", "review_instructions", "verification_methods",
-                      "requirements_and_corrections",
+                      "stub_warning", "requirements_and_corrections",
                       "source_project", "source_files", "repair_feedback", "repairs_used",
                       *repo_change.produces()),
             notes="read the artifact brief, and say where the run works",
