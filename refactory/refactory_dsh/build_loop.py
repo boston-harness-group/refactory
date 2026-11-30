@@ -263,6 +263,28 @@ JUDGE_RULE = (
     "holds the change back by this rule.\n\n"
 )
 
+#: The clause of `JUDGE_RULE` about refactory's own two runtimes (the walker and the
+#: spine): a design run's target is refactory, or a repository like it, but a package a
+#: create run builds has neither, so its judges are not given it (`judge_rule`).
+RUNTIME_CLAUSE = (
+    "Nor is an ask on a runtime the brief names (the walker or the spine) shown built when "
+    "nothing in the reviews or the tests ran it on that runtime: a review that left it "
+    "UNCHECKED or only read the code there, or a design's \"already works\" claim, is not "
+    "such a run. Unless a test or probe that runs on that runtime already shows it, "
+    "report it with `kind` `ask` and say in its `what` that a test or probe on that "
+    "runtime clears it. If that runtime cannot be run in this environment at all (not "
+    "merely that a review ran out of time or hit an environment error it could fix), "
+    "treat it as an unavailable tool (see below) instead. "
+)
+assert RUNTIME_CLAUSE in JUDGE_RULE
+
+
+def judge_rule(runtime_rules: bool = True) -> str:
+    """`JUDGE_RULE`, without `RUNTIME_CLAUSE` for a loop whose artifact is not built for
+    refactory's own runtimes (a package's)."""
+    return JUDGE_RULE if runtime_rules else JUDGE_RULE.replace(RUNTIME_CLAUSE, "")
+
+
 JUDGE_UNAVAILABLE = (
     "If a tool or credential needed to judge an ask is unavailable, answer `redo` with "
     "one must_fix item whose `what` starts with `" + judges.UNAVAILABLE + "` and names "
@@ -277,6 +299,10 @@ MUST_FIX_SHAPE = (
     '"severity": "critical" | "high" | "medium" | "low", '
     '"breaks": "ask" | "correction" | "health" | "none"}'
 )
+
+def _qa_judge_prompt(rule: str) -> str:
+    return QA_JUDGE_PROMPT.replace(JUDGE_RULE, rule)
+
 
 #: Design mode's QA judge: reads the merged reviews and decides proceed or redo.
 QA_JUDGE_PROMPT = (
@@ -547,8 +573,12 @@ def wire_judged_qa(
     back_to: str,
     report: str,
     coverage_rerun_target: str,
+    runtime_rules: bool = True,
 ) -> None:
     """Add the QA-judging subgraph to *graph*: seven nodes and their edges.
+
+    *runtime_rules* off leaves refactory's own runtime rule out of both judges' prompts
+    (`judge_rule`): a package a create run builds has no walker or spine.
 
     Nodes added: ``rerun_probes``, ``synthesize_qa``, ``qa_judge``,
     ``gate_qa``, ``audit_corrections``, ``overwatch``, ``gate_overwatch``.
@@ -613,7 +643,7 @@ def wire_judged_qa(
     ))
     graph.add(Node(
         "qa_judge", "agent",
-        prompt_template=QA_JUDGE_PROMPT,
+        prompt_template=QA_JUDGE_PROMPT if runtime_rules else _qa_judge_prompt(judge_rule(False)),
         # Not reviews/verification.md: the verifier is optional, and a declared input
         # must exist on the spine. The synthesis carries its report when it gave one.
         reads=("brief.json", "design.md", "reviews/qa-synthesized.md"),
@@ -649,7 +679,8 @@ def wire_judged_qa(
     ))
     graph.add(Node(
         "overwatch", "agent",
-        prompt_template=OVERWATCH_PROMPT,
+        prompt_template=(OVERWATCH_PROMPT if runtime_rules
+                         else OVERWATCH_PROMPT.replace(JUDGE_RULE, judge_rule(False))),
         # Not qa-judge.json, intent-audit.json or correction-audit.json: a declared input
         # must exist on the spine, and a QA judge or a correction audit a person skipped
         # leaves none this round (synthesize_qa sets the last round's aside). The prompt
@@ -855,12 +886,16 @@ def wire_build_loop(
     ))
 
     # ── design-v2's three reviews, in parallel, and the overwatch pass ──
-    from refactory_dsh.verification import DESIGN_VERIFIER_TIMEOUT_S, DESIGN_VERIFIER_PROMPT
+    from refactory_dsh.verification import (DESIGN_VERIFIER_TIMEOUT_S, DESIGN_VERIFIER_PROMPT,
+                                            RUNTIMES_SWEEP)
     graph.add(Node(
         "verifier", "agent",
         retry=TIMEOUT_RETRY, outputs_only=True,
         workspace={"kind": "clone", "of": "attempt", "collect": "files"},
-        prompt_template=DESIGN_VERIFIER_PROMPT + BESIDE_CHECK_VERIFIER_NOTE,
+        # A package has none of refactory's runtimes to sweep (`verification.RUNTIMES_SWEEP`).
+        prompt_template=(DESIGN_VERIFIER_PROMPT if acceptance == "tests"
+                         else DESIGN_VERIFIER_PROMPT.replace(RUNTIMES_SWEEP, ""))
+        + BESIDE_CHECK_VERIFIER_NOTE,
         timeout_s=DESIGN_VERIFIER_TIMEOUT_S,
         # Not test-guardedness.json: the check beside it writes that file.
         reads=("brief.json", "changes.diff", "changed-functions.json"),
@@ -921,7 +956,9 @@ def wire_build_loop(
             "the result: the files at the artifact path, and the diff named above.\n\n"
             + REVIEWER_BASELINE
             + UPDATED_TESTS_NOTE
-            + TEST_REVIEW_RULES
+            # refactory's own test-writing rules (its runtimes and its CI's time budget):
+            # design's, whose target is refactory or a repository like it, not a package's.
+            + (TEST_REVIEW_RULES if acceptance == "tests" else "")
             + "You are the code reviewer. Read the delivered files against the design "
             "and the brief: is every file the design names present, does it do what "
             "the design says, and would it run? Trace input values through parsing "
@@ -1088,7 +1125,8 @@ def wire_build_loop(
     # when one branch completes, before the other branches finish.
     graph.connect("join_qa", "gate_check")
     wire_judged_qa(graph, back_to=ENTRY, report="report",
-                   coverage_rerun_target="qa_director_rerun")
+                   coverage_rerun_target="qa_director_rerun",
+                   runtime_rules=acceptance == "tests")
     graph.connect("gate_check", ENTRY, condition="reloop")
     graph.connect("gate_check", "rerun_probes", condition="proceed")
     graph.connect("gate_check", "report", condition="draft")

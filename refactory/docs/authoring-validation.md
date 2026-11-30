@@ -10,7 +10,11 @@ self-check; the whole package check (structure, the smoke on the brief's samples
 empty-input run) runs beside the reviews on a view of the attempt's commit, so nothing
 is registered while the run works. The QA judge and the Overwatch decide, and only the
 reviewed commit is installed in `.factory/packages/<name>`, which the approval card
-names. Completion requires successful validation and current review.
+names. Create's design is written to design's light template (`## Summary`, `## Changes`,
+`## Tests`; `design_contract.PACKAGE_WORDING` says them of a package's files and checks),
+which the loop's correction step, QA synthesis and restore guard read. Refactory's own
+review rules (its walker and spine runtimes, its CI time budget) stay design's. Completion
+requires successful validation and current review.
 
 ```mermaid
 flowchart TD
@@ -125,11 +129,16 @@ resolved inputs and their hashes, so `check(run_dir)` can verify without being p
 the input list. Any change raises `InputChanged`, which is a repairable finding
 routed to the builder by the package check. On the build loop each guarded run takes
 its own baseline just before it starts (`input_guard.window_baseline`, in
-`<run>/accept/<attempt>.guard/`), so a reviewer's earlier write is not blamed on the
-smoke; the review round has its own window, opened before the reviews start and
-checked at `gate_check` (`package_check.review_window_damage`), so a reviewer that ran
-the package on the person's input and found it writes there sends the build back, and
-a write repeated after a send-back stops the run.
+`<run>/accept/<attempt>.guard/`), so a reviewer's write made before the smoke starts is
+not blamed on the smoke (one made while it runs is, once). The review round has its own
+window, opened before the reviews start and checked at `gate_check`, and the steps after
+it (the probe rerun, a QA re-run, the QA judge and the overwatch) another, checked at
+`gate_overwatch` (`package_check.window_damage`); each covers the inputs the smoke covers
+(declared inputs by sample or default, input-like folders an undeclared knob defaults to,
+data-node sources). A step that ran the package on the person's input and found it
+writes there sends the build back, and a write repeated after a send-back stops the run.
+Once the package is installed, or the run halts with its work kept, the run's worktree is
+removed; its branch and commits stay in the run's `package-repo`.
 
 An edit starts from the package it revises: its scratch repository's base commit
 holds the package's files, so the builder changes only what the brief asks for and

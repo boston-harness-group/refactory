@@ -907,13 +907,15 @@ The build loop: from the builder's emission to delivery, shared by the modes tha
 | class | `LoopLimits` | `()` |
 | function | `build_loop_knobs` | `() -> 'dict[str, Knob]'` |
 | function | `builder_timeout` | `(values: 'dict[str, Any]') -> 'int'` |
+| function | `judge_rule` | `(runtime_rules: 'bool' = True) -> 'str'` |
 | function | `prepare_check_iterations` | `(knobs: 'dict[str, Any]') -> 'int'` |
 | function | `wire_build_loop` | `(graph: 'Graph', *, emit_prompt: 'str', report: 'str', deliver: 'Node', delivery_gate: 'Node', acceptance: 'str', defaults: 'Mapping[str, Any]', values: 'Mapping[str, Any]', emit_reads: 'tuple[str, ...]' = ('brief.json', 'design.md', 'check.txt', 'check-record.json', 'graph-context.md'), pitfalls: 'bool' = True, review_notes: 'Mapping[str, str] \| None' = None, report_writes: 'tuple[str, ...]' = ('design.json',), report_produces: 'tuple[str, ...]' = ('designed',)) -> 'None'` |
-| function | `wire_judged_qa` | `(graph: 'Graph', *, back_to: 'str', report: 'str', coverage_rerun_target: 'str') -> 'None'` |
+| function | `wire_judged_qa` | `(graph: 'Graph', *, back_to: 'str', report: 'str', coverage_rerun_target: 'str', runtime_rules: 'bool' = True) -> 'None'` |
 
 - **`LoopLimits`** — The build loop's limits that follow a run's knobs, for a `Mode` that calls
 - **`build_loop_knobs`** — The knobs the build loop's nodes read, as design mode declares them.
 - **`builder_timeout`** — The builder's session limit, from the knob a person may set.
+- **`judge_rule`** — `JUDGE_RULE`, without `RUNTIME_CLAUSE` for a loop whose artifact is not built for
 - **`prepare_check_iterations`** — prepare_check's iteration limit: one more than the most reloops its knobs allow.
 - **`wire_build_loop`** — Add the build loop to *graph*: its nodes, its edges and its review wiring.
 - **`wire_judged_qa`** — Add the QA-judging subgraph to *graph*: seven nodes and their edges.
