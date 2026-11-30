@@ -1773,9 +1773,14 @@ files. Before, a created mode reported done over a verifier that had named the d
 (`verification.UNVERIFIED_EXIT_CODE`), not 0, and its ending says so; `refactory status`
 gives it the state `finished_unverified` (`finished` stays true) with `verified: false`
 and the unresolved findings; on the walker `RunResult.verified` is false and
-`RunResult.outcome` is `"done, unverified"`. `--unverified-ok` (on `refactory ceo` and
+`RunResult.outcome` is `"done, unverified"`. `--unverified-ok` (on `refactory ceo`, the console's `run` and
 `python -m refactory_dsh.interactive`) keeps exit 0 for a script that only asks whether
-the run finished.
+the run finished. The console maps exit 5 to `ok: true`, `outcome: "done, unverified"`,
+`unverified: true` and the ending's one line (`unverified_note`), not all of stderr; the
+GUI bridge returns the run with `unverified` and that note instead of failing it, and
+the CEO's tool says the run finished but is not verified, with the note. The walker's
+mains never end unverified (see [cli](cli.md)). A package that declares no success
+check gets one run warning at its verification gate, not a line at every graph build.
 
 **The verifier judges the package's own success condition (C57).** A package declares
 what its output is and when it has succeeded. The one source of truth is the approved

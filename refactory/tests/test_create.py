@@ -1154,7 +1154,7 @@ def test_the_card_shows_the_designs_summary_both_reviews_and_the_advisories(tmp_
     assert question.startswith(
         "Design: A package with one mode that counts up to a target and scores how close "
         "it lands.\n\nDesign review: PASS, nothing blocks the build\n\n"
-        "Strategy review: PASS\n\nOther advisories: 1\n"
+        "Strategy review: PASS\n\nSuccess check: none declared; the built mode's verifier will judge its output against the brief alone\n\nOther advisories: 1\n"
         "- research: the plan has 1 direction(s); three to five are suggested"), question
     assert "Approve the design before any code is written? It is in design.md" in question
     # Create has no pitfalls step: the card says nothing about pitfalls (the fact keeps why).

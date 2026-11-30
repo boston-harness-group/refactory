@@ -654,10 +654,6 @@ def run(
         summary = run_summary(workdir)
         if summary:
             print(summary)
-        from refactory_dsh.target_snapshot import skipped_ending
-        left_out = skipped_ending(workdir)
-        if left_out:
-            print(left_out)
     # Whatever the exit code: a warning matters most on a run that went wrong.
     warned = run_warnings(workdir)
     if warned:
@@ -680,6 +676,18 @@ _LAST_WORKDIR: list[Path] = []
 def workdir_of(given: str) -> Path | None:
     """The run directory the last `run` used: the one given, else the one it made."""
     return Path(given) if given else (_LAST_WORKDIR[-1] if _LAST_WORKDIR else None)
+
+
+def run_ending(code: int, workdir: Path | None, *, unverified_ok: bool = False) -> int:
+    """The end of a run that finished: what its copy of the person's folder left out
+    (`target_snapshot.skipped_ending`), and its exit code (`verified_exit`)."""
+    if code == 0 and workdir is not None:
+        from refactory_dsh.target_snapshot import skipped_ending
+
+        left_out = skipped_ending(workdir)
+        if left_out:
+            print(left_out)
+    return verified_exit(code, workdir, unverified_ok=unverified_ok)
 
 
 def verified_exit(code: int, workdir: Path | None, *, unverified_ok: bool = False) -> int:
@@ -781,7 +789,7 @@ def main(argv: list[str] | None = None) -> int:
             resource_limits=run_flags.resource_limits(args),
             omit_steering=getattr(args, 'omit_steering', False),
         )
-        code = verified_exit(code, workdir_of(args.workdir), unverified_ok=args.unverified_ok)
+        code = run_ending(code, workdir_of(args.workdir), unverified_ok=args.unverified_ok)
     except ModelChoiceError as exc:  # no model to run on: the message says how to choose one
         print(f"refactory: {exc}", file=sys.stderr)
         return 1

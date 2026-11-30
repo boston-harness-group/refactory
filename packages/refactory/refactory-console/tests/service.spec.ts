@@ -410,6 +410,31 @@ describe('refactoryConsole — using one mode once', () => {
     ])
   })
 
+  it('reports a run that finished unverified (exit 5) as done and flagged, not as a failure', async () => {
+    const { service, subprocess } = await setup()
+    const note = 'refactory: done, unverified — the independent verifier did not pass this result (1 finding(s); the first: x)'
+    subprocess.script = [
+      { stdout: JSON.stringify([ADAPTIVE]) },
+      { stdout: singleRun({ ...SINGLE, state: 'finished_unverified' },
+                          { exit_code: 5, ok: true, unverified: true, outcome: 'done, unverified', unverified_note: note }) },
+    ]
+    const run = await service.run({ mode: 'p/adaptive' }, signal())
+    expect(run.state).toBe('finished_unverified')
+    expect(run.finished).toBe(true)
+    expect(run.unverified).toBe(true)
+    expect(run.unverified_note).toBe(note)
+  })
+
+  it('still fails a nonzero exit the console did not mark unverified', async () => {
+    const { service, subprocess } = await setup()
+    subprocess.script = [
+      { stdout: JSON.stringify([ADAPTIVE]) },
+      { stdout: singleRun(SINGLE, { exit_code: 5, ok: true }) },
+    ]
+    const failure = await failureOf(service.run({ mode: 'p/adaptive' }, signal()))
+    expect(failure.code).toBe('refactory/console-failed')
+  })
+
   it('reports a nonzero exit with work still due as a console failure, naming the run', async () => {
     const { service, subprocess } = await setup()
     // The spine stopped with work still due and the forwarded entry point exits

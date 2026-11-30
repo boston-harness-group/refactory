@@ -257,8 +257,8 @@ def _verifier_prompt(methods: str) -> str:
         "a cited file:line chain>\n"
         + MARKER_RULE + "\n\n"
         "design.md is in the run directory. Do NOT read it, or strategy.json, "
-        "or any review files. You verify the change against the brief and the "
-        "repository only.\n\n"
+        "or any review files, or the session transcripts under .refactory/workers/. "
+        "You verify the change against the brief and the repository only.\n\n"
         "End with a line that is exactly VERDICT: PASS when there are no "
         "blocking findings, or VERDICT: FAIL when there are any."
     )
@@ -280,8 +280,8 @@ def _design_verifier_prompt(methods: str) -> str:
         "a cited file:line chain>\n"
         + MARKER_RULE + "\n\n"
         "design.md is in the run directory. Do NOT read it, or strategy.json, "
-        "or any review files. You verify the change against the brief and the "
-        "repository only.\n\n"
+        "or any review files, or the session transcripts under .refactory/workers/. "
+        "You verify the change against the brief and the repository only.\n\n"
         "End with a line that is exactly VERDICT: PASS when there are no "
         "blocking findings, or VERDICT: FAIL when there are any."
     )
@@ -391,6 +391,12 @@ def gate_verification_generic(ctx: Any) -> str:
     """
     from refactory_dsh import target_guard
 
+    if not ctx.exists(VERIFICATION_INPUTS):
+        # A package that declares no success check (`wire_verification`'s output_kind):
+        # said once per verification, among the run's warnings.
+        target_guard.warn("this mode declares no output kind or success condition for its verifier "
+                          "(wire_verification's output_kind, success_condition), so the verifier "
+                          "judged its output against the brief alone")
     findings = parse_verification_findings(ctx)
     if not findings:
         ctx.write_text("reviews/verification-gate.txt", "proceed: no blocking finding\n")
@@ -456,10 +462,9 @@ def wire_verification(graph: Any, *, check_node: str, proceed_target: str,
     (C57). With them, the verifier is told to judge the output against that condition,
     and a `write_verification_inputs` step first writes the run's brief and inputs in full
     for it. A package that declares neither keeps the verifier it had, which judges the
-    change against the brief, and is warned about.
+    change against the brief, and each run's verification gate warns about it.
     """
     from refactory_dsh.nn import Node
-    from refactory_dsh import target_guard
 
     output_kind = output_kind.strip()
     if output_kind and output_kind not in OUTPUT_KINDS:
@@ -468,10 +473,6 @@ def wire_verification(graph: Any, *, check_node: str, proceed_target: str,
     if success_condition.strip() and not output_kind:
         raise ValueError("wire_verification: a success_condition needs its output_kind")
     declared = bool(output_kind)
-    if not declared:
-        target_guard.warn("this mode declares no output kind or success condition for its verifier "
-                          "(wire_verification's output_kind, success_condition), so the verifier "
-                          "judges its output against the brief alone")
 
     OPS_GENERIC = "refactory_dsh.verification"
 

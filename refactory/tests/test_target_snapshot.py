@@ -92,6 +92,7 @@ def test_a_plain_read_only_folder_is_changed_through_a_snapshot_and_left_as_it_w
     assert "git apply" in payload["apply"] and str(folder.resolve()) in payload["apply"]
     # A link out of the folder is never followed: left out, and named to emit and in the report.
     assert payload["left_out_links"] == ["shared.cfg"] and "shared.cfg" in payload["apply"]
+    assert [(e["what"], e["count"], e["paths"]) for e in payload["skipped"]] == [("link_out", 1, ["shared.cfg"])]
     assert not (snapshot / "shared.cfg").exists() and not (snapshot / "shared.cfg").is_symlink()
     assert "not in the snapshot: shared.cfg" in model.prompts[0]
     fresh = tmp_path / "fresh"

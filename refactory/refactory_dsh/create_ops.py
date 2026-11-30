@@ -835,7 +835,7 @@ def review_design(ctx: Any) -> str:
     # Passed, or out of sends-back: the person decides at the gate after the design, its
     # card (`design_ops.design_review_status`) showing what is unresolved and advisory.
     ctx.set_fact("design_review", report or "(the intended design is coherent)")
-    ctx.set_fact("strategy_review_status", strategy_review_status(problems))
+    ctx.set_fact("strategy_review_status", strategy_review_status(problems) + success_check_line(ctx.workdir))
     ctx.set_fact("strategy_review_advisory", "\n".join(advisories))
     _adopt_strategy_inputs(ctx, raw)
     return "proceed"
@@ -942,6 +942,20 @@ def strategy_review_status(problems: list[str]) -> str:
     head = (f"Strategy review: FAIL, {len(problems)} unresolved" if problems
             else "Strategy review: PASS")
     return "\n".join([head, *(f"- {problem}" for problem in problems)])
+
+
+def success_check_line(workdir: Path | str) -> str:
+    """The gate card's line for the run's success check, so the person sees what the
+    built mode's verifier will judge and can correct it (C57): ``\nSuccess check (from
+    the plan|design): <kind> -- <condition>``, or a line saying none is declared."""
+    from refactory_dsh import success_check
+
+    found = success_check.read(workdir)
+    if not found or not found.get("kind"):
+        return ("\nSuccess check: none declared; the built mode's verifier will judge its output "
+                "against the brief alone")
+    where = "the design" if found["source"] == "design.md" else "the plan"
+    return f"\nSuccess check (from {where}): {found['kind']} -- {found['condition']}"
 
 
 def adopt_success_check(workdir: Path | str) -> dict[str, Any] | None:

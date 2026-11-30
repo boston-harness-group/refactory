@@ -1385,6 +1385,9 @@ def _parser() -> argparse.ArgumentParser:
              "run stops at a user gate and prints the steer command; answer it, then resume",
     )
     single.add_argument("--timeout", type=int, default=0, help="seconds; 0 waits for the person")
+    single.add_argument("--unverified-ok", action="store_true",
+                        help="report a run that finished with verified: false as plainly done; by "
+                             "default it is 'done, unverified' (ok, with unverified: true)")
     single.add_argument("--provider", default="", help="provider route for this run's model")
     single.add_argument("--model", default="", help="model id for this run")
     for key in ("worker_backend", "effort", "permission_mode"):
@@ -1706,6 +1709,15 @@ def _forward(module: str, argv: list[str]) -> dict[str, Any]:
         payload: Any = json.loads(text)
     except json.JSONDecodeError:
         payload = {"output": text}
+    from refactory_dsh.verification import UNVERIFIED_EXIT_CODE
+
+    if module == "interactive" and code == UNVERIFIED_EXIT_CODE:
+        # Done, but the independent verifier did not pass the result (C60): a finished
+        # run, flagged, with the run's own one-line ending rather than all of stderr.
+        note = next((line.strip() for line in stderr.splitlines()
+                     if line.strip().startswith("refactory: done, unverified")), "")
+        return {"verb": module, "exit_code": code, "ok": True, "outcome": "done, unverified",
+                "unverified": True, "unverified_note": note, "result": payload, "stderr": stderr}
     if code != 0 and not (isinstance(payload, dict) and payload.get("error")):
         # The authoring entry points report a handled refusal as its own JSON on
         # *stderr* and print nothing on stdout. Capturing stdout alone made the
@@ -2089,6 +2101,8 @@ def main(argv: list[str] | None = None) -> int:
                 forwarded += ["--approve", pair]
             if args.timeout:
                 forwarded += ["--timeout", str(args.timeout)]
+            if args.unverified_ok:
+                forwarded.append("--unverified-ok")
             if args.provider:
                 forwarded += ["--provider", args.provider]
             if args.model:

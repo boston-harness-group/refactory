@@ -279,6 +279,8 @@ def clone_repository(original: Path, run: Path) -> Path:
     staging.mkdir(parents=True)
     head = _read_git(original, "rev-parse", "--verify", "HEAD^{commit}").strip()
     present, deleted, nested = _working_state(original, run)
+    ignored = _ignored(original, run)
+    dirty_submodules = _dirty_submodules(original)
     try:
         _git(staging, "clone", "-q", "--mirror", "--no-hardlinks", "--dissociate", str(original),
              str(staging / ".git"))
@@ -317,7 +319,8 @@ def clone_repository(original: Path, run: Path) -> Path:
     commit = worktree.git(staging, "rev-parse", "HEAD", env=_env()).strip()
     worktree._write_json(staging / ".git" / RECORD, {
         "original": str(original), "kind": "clone", "head": head, "commit": commit, "run": str(run),
-        "nested": nested, "created": datetime.now(timezone.utc).isoformat()})
+        "nested": nested, "ignored": ignored, "dirty_submodules": dirty_submodules,
+        "created": datetime.now(timezone.utc).isoformat()})
     staging.rename(dest)
     return dest
 
@@ -395,10 +398,9 @@ def write_result(found: worktree.Worktree, run: Path, original: Path) -> dict[st
              f"{shlex.quote(str(patch))}`, or copy the files under {files} into it"
              + (f" and delete {', '.join(deleted)}" if deleted else "") + ".")
     outside = left_out_links(found.target)
-    if outside:
-        apply += (f" The links {', '.join(outside)} point outside your folder, so the run never had "
-                  "them and the change leaves them as they are.")
     skipped = skipped_paths(found.target)
+    if skipped:
+        apply += " The run's copy left out, and the change does not touch: " + left_out_text(skipped) + "."
     if skipped:
         (result / SKIPPED).write_text(json.dumps(skipped, indent=2) + "\n")
     return {"snapshot_of": str(original), "patch": str(patch), "result_files": str(files),
@@ -411,14 +413,35 @@ def write_result(found: worktree.Worktree, run: Path, original: Path) -> dict[st
 SKIPPED = "skipped.json"
 
 
-def skipped_paths(target: Path | str) -> list[dict[str, str]]:
-    """The paths of the person's folder the run's copy does not hold, and why: links that
-    point outside it, and untracked repositories inside a cloned one."""
+#: The classes of what a run's copy of the person's folder leaves out, and why (C60).
+LEFT_OUT = (
+    ("ignored", "ignored by your .gitignore or excludes, so never copied (an .env among them "
+                "stays yours alone)"),
+    ("dirty_submodule", "a submodule with changes of its own: the run's copy has only the commit "
+                        "your repository records, without those changes"),
+    ("nested_repository", "an untracked repository of its own inside your repository"),
+    ("link_out", "a link that points outside your folder"),
+)
+
+#: How many paths of each class the report and the ending name.
+NAMED = 5
+
+
+def skipped_paths(target: Path | str) -> list[dict[str, Any]]:
+    """What of the person's folder the run's copy does not hold, by class: ``[{"what",
+    "count", "paths" (the first `NAMED`), "why"}]``, a class only when it has any."""
     record = worktree._json(Path(target) / ".git" / RECORD)
-    return ([{"path": str(path), "why": "a link that points outside your folder"}
-             for path in record.get("left_out_links") or []]
-            + [{"path": str(path), "why": "an untracked repository of its own inside your repository"}
-               for path in record.get("nested") or []])
+    found = {"ignored": record.get("ignored") or [], "dirty_submodule": record.get("dirty_submodules") or [],
+             "nested_repository": record.get("nested") or [], "link_out": record.get("left_out_links") or []}
+    return [{"what": what, "count": len(found[what]), "paths": [str(path) for path in found[what][:NAMED]],
+             "why": why} for what, why in LEFT_OUT if found[what]]
+
+
+def left_out_text(skipped: list[dict[str, Any]]) -> str:
+    """One line's worth of what a run's copy left out: counts, a few names, why."""
+    return "; ".join(f"{entry['count']} {entry['what'].replace('_', ' ')} ({', '.join(entry['paths'])}"
+                     + (", …" if entry["count"] > len(entry["paths"]) else "") + f"): {entry['why']}"
+                     for entry in skipped)
 
 
 def skipped_ending(run: Path | str) -> str:
@@ -429,8 +452,34 @@ def skipped_ending(run: Path | str) -> str:
         return ""
     if not skipped:
         return ""
-    return ("refactory: the run's copy of your folder left out, so the result does not touch them: "
-            + "; ".join(f"{entry['path']} ({entry['why']})" for entry in skipped))
+    return "refactory: the run's copy of your folder left out, so the result does not touch them: " + left_out_text(skipped)
+
+
+def _ignored(original: Path, run: Path) -> list[str]:
+    """What the person's ignores leave out of the work tree, folders named once."""
+    listed = _read_git(original, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+    return [path for path in listed.split("\0") if path and ".factory" not in Path(path.rstrip("/")).parts
+            and not (original / path.rstrip("/")).resolve().is_relative_to(run)]
+
+
+def _dirty_submodules(original: Path) -> list[str]:
+    """The submodules checked out in the person's work tree at another commit than the
+    repository records, or with changes of their own: the clone has neither."""
+    from refactory_dsh import target_guard
+
+    dirty: list[str] = []
+    for entry in _read_git(original, "ls-files", "-z", "--stage").split("\0"):
+        if not entry.startswith("160000 "):
+            continue
+        recorded_sha, path = entry.split(" ", 2)[1], entry.split("\t", 1)[1]
+        module = original / path
+        if not (module / ".git").exists():
+            continue
+        head = _quiet(module, "rev-parse", "HEAD").strip()
+        changes = _quiet(module, *target_guard._no_filters(module), "status", "--porcelain").strip()
+        if head != recorded_sha or changes:
+            dirty.append(path)
+    return dirty
 
 
 def apply_command(found: worktree.Worktree, run: Path) -> str | None:

@@ -569,8 +569,10 @@ export class RefactoryConsole extends TypertRemoteService {
     const answer = isRecord(result.value) ? result.value : {}
     const single = answer.run
     const progress = isRecord(single) ? authoring(single.authoring) : null
+    // Done, but the independent verifier did not pass the result (C60): finished, flagged.
+    const unverified = result.ok && answer.ok === true && answer.unverified === true
     const failed = !result.ok || answer.ok === false
-      || (typeof answer.exit_code === 'number' && answer.exit_code !== 0)
+      || (typeof answer.exit_code === 'number' && answer.exit_code !== 0 && !unverified)
     const failure = !result.ok ? result.error
       : typeof answer.error === 'string' ? answer.error : `the run of "${mode}" failed (exit ${String(answer.exit_code)})`
     const stopped = progress !== null && ['failed', 'refused', 'halted'].includes(progress.spine)
@@ -595,6 +597,10 @@ export class RefactoryConsole extends TypertRemoteService {
       // nested values, survive JavaScript's number range. Keep older consoles usable.
       facts: facts(isRecord(single.facts_text) ? single.facts_text : single.facts),
       item_results: itemResults(single.item_results),
+      ...(unverified ? {
+        unverified: true,
+        unverified_note: typeof answer.unverified_note === 'string' ? answer.unverified_note : '',
+      } : {}),
     }
   }
 

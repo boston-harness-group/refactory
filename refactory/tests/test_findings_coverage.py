@@ -493,7 +493,7 @@ def test_scripted_create_run_finding_coverage(tmp_path, monkeypatch):
     assert question.startswith(
         "Design: A package with one mode that counts up to a target and scores how close "
         "it lands.\n\nDesign review: PASS, nothing blocks the build\n\n"
-        "Strategy review: PASS\n\nOther advisories: 1\n"
+        "Strategy review: PASS\n\nSuccess check: none declared; the built mode's verifier will judge its output against the brief alone\n\nOther advisories: 1\n"
         "- research: finding not mapped to a node or knob, nor [set-aside: reason]: "
         "FND-api-surface-1 "), question
     assert "Approve the design before any code is written?" in question
@@ -549,11 +549,12 @@ def test_create_review_lists_unmapped_findings_on_the_card_instead_of_relooping(
     assert ctx.facts["design_review"] == "(the intended design is coherent)"
     assert "FND-api-1: MISSING" in ctx.facts["finding_coverage"]
     lines = _card(ctx.facts)
-    assert lines[:3] == ["Design review: PASS", "Strategy review: PASS", "Other advisories: 2"]
-    assert lines[3].startswith("- research: finding not mapped to a node or knob, nor "
+    assert lines[:4] == ["Design review: PASS", "Strategy review: PASS",
+                         "Success check: none declared; the built mode's verifier will judge its output against the brief alone", "Other advisories: 2"]
+    assert lines[4].startswith("- research: finding not mapped to a node or knob, nor "
                                "[set-aside: reason]: FND-api-1 ")
     # Labelled by source: FND-simple-1 is a perspective's (strategy/simple.md).
-    assert lines[4].startswith("- perspective: finding not mapped to a node or knob, nor "
+    assert lines[5].startswith("- perspective: finding not mapped to a node or knob, nor "
                                "[set-aside: reason]: FND-simple-1 ")
 
 
@@ -563,7 +564,7 @@ def test_create_review_card_has_no_advisories_when_every_finding_is_mapped(tmp_p
     ctx = _create_review_ctx(tmp_path, {"FND-api-1": "analyse",
                                         "FND-simple-1": "[set-aside: out of scope]"})
     assert create_ops.review_design(ctx) == "proceed"
-    assert _card(ctx.facts) == ["Design review: PASS", "Strategy review: PASS"]
+    assert _card(ctx.facts) == ["Design review: PASS", "Strategy review: PASS", "Success check: none declared; the built mode's verifier will judge its output against the brief alone"]
 
 
 def test_create_review_still_reloops_a_structural_problem(tmp_path):
@@ -593,11 +594,12 @@ def test_create_review_sends_back_once_then_the_person_decides_with_the_problems
     assert create_ops.review_design(ctx) == "proceed"
     assert ctx.facts["design_attempts_used"] == 1
     problem = "- only 1 approach was considered; a choice needs at least two"
-    assert ctx.facts["strategy_review_status"] == "Strategy review: FAIL, 1 unresolved\n" + problem
+    assert ctx.facts["strategy_review_status"] == ("Strategy review: FAIL, 1 unresolved\n" + problem
+                                                   + "\nSuccess check: none declared; the built mode's verifier will judge its output against the brief alone")
     lines = _card(ctx.facts)
-    assert lines[:4] == ["Design review: PASS", "Strategy review: FAIL, 1 unresolved", problem,
-                         "Other advisories: 2"]
-    assert lines[4].startswith("- research: ")
+    assert lines[:5] == ["Design review: PASS", "Strategy review: FAIL, 1 unresolved", problem,
+                         "Success check: none declared; the built mode's verifier will judge its output against the brief alone", "Other advisories: 2"]
+    assert lines[5].startswith("- research: ")
     # A plan the person sends back at the gate gets no further send-back of its own.
     assert create_ops.review_design(ctx) == "proceed"
 

@@ -1666,8 +1666,8 @@ def report(ctx: Any, name: str, payload: dict[str, Any], *, record: bool = True)
         print(f"refactory: the run changed {len(listed)} file(s), in {payload['result_files']}: "
               f"{', '.join(listed) or '(none)'}. {payload['apply']}", file=sys.stderr)
         if payload["skipped"]:
-            print("refactory: the run's copy of your folder left out: " + "; ".join(
-                f"{entry['path']} ({entry['why']})" for entry in payload["skipped"]), file=sys.stderr)
+            print("refactory: the run's copy of your folder left out: "
+                  + target_snapshot.left_out_text(payload["skipped"]), file=sys.stderr)
         record = False
     ctx.write_json(name, payload)
     # Record outcome only for runs that will NOT deliver (design_fast).

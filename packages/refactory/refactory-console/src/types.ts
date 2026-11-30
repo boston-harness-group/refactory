@@ -433,6 +433,13 @@ export interface RefactorySingleRun {
   readonly facts: Readonly<Record<string, string>>
   /** Recorded Task item verdict counts, without assuming an aggregate score. */
   readonly item_results?: RefactoryItemResults | null
+  /**
+   * The run finished, but its independent verifier did not pass the result
+   * (`verified: false`): "done, unverified", exit 5 from the CLI (C60). Absent otherwise.
+   */
+  readonly unverified?: true
+  /** The run's one-line ending for an unverified run: how many findings, and the first. */
+  readonly unverified_note?: string
 }
 
 /** One run to start: the mode, where the run lives, and its settings. */

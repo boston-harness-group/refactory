@@ -553,7 +553,11 @@ outer-loop evaluations):
   store beside it (`worker-<id>.dsh/sessions/`). A claude_code worker's Claude Code runs
   with `persistSession: false`, so the adapter writes every SDK message of the session
   (tool calls and their results included) to `worker-<id>.transcript.jsonl` beside the
-  receipt, on both runtimes (the receipt path reaches it as `REFACTORY_WORKER_RECEIPT`);
+  receipt, on both runtimes (the receipt path reaches it as `REFACTORY_WORKER_RECEIPT`),
+  leaving out partial streaming chunks (the final messages hold them) and keeping the
+  file under 16 MB (`REFACTORY_TRANSCRIPT_MAX_BYTES`): past it the older half goes and a
+  note says so. The design-blind verifier is told never to read them (they are the
+  builder's reasoning; a fence that enforces it belongs with C45);
   before, the run kept only the stub session of DSH's bridge. A codex worker's thread is
   ephemeral and is not yet kept.
 
@@ -893,9 +897,12 @@ is a declaration rather than a special case in the library:
   a different unstaged version of a file come in as the one on disk; a file
   sparse-checkout leaves out stays as committed; untracked files under `.factory` (runs,
   artifacts) stay out, tracked ones come in; an untracked repository inside is left out
-  with a run warning. What the copy leaves out (such a repository, a plain folder's
-  links out of it) is listed in the report's `skipped`, in `result/skipped.json` and in
-  the run's ending (C60). Relative submodule URLs are resolved as the person's repository
+  with a run warning. What the copy leaves out is listed by class, with counts and the
+  first few names, in the report's `skipped`, in `result/skipped.json` and in the run's
+  ending (C60): ignored files (an `.env`, a `build/`: never copied, so never sent to a
+  model), submodules with changes of their own (the clone has only the commit the
+  repository records; their changes are left out, said plainly), untracked nested
+  repositories, and a plain folder's links out of it. Relative submodule URLs are resolved as the person's repository
   resolves them (against its default remote, or itself), so `git submodule update
   --init` in the run works. A `base` the run names, `origin/main` included, is resolved
   in the clone. The object store is copied once per run, so a large repository costs
