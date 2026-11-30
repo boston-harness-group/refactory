@@ -371,3 +371,44 @@ def test_fast_focused_check_timeout_writes_timeout_output_txt(tmp_path, monkeypa
     timeout_out = (tmp_path / "timeout-output.txt").read_text()
     assert "inactivity" in timeout_out
     assert "progress line 1" in timeout_out
+
+
+def test_create_fast_catches_a_focused_qa_write_into_the_persons_input(tmp_path, monkeypatch):
+    """The focused QA's round has its own window on the person's input (opened by the
+    package check): a QA run of the package that writes into the input goes back to the
+    builder, as create's reviews do."""
+    from test_empty_input_check import REFUSES, plate_files
+
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    name = "fast_plates"
+    # Outside the project, which the target guard watches for any agent's write.
+    plates = tmp_path / "plates"
+    plates.mkdir()
+    (plates / "p1.csv").write_text("well,value\nA1,0.1\n")
+
+    class WritingQA(FakeModel):
+        wrote = False
+
+        def complete(self, prompt, *, system="", workdir=None, cwd=None, env=None, confine=False):
+            if "focused-qa.json" in prompt and not self.wrote:
+                (plates / "p1.csv").write_text("well,value\nA1,9\n")
+                self.wrote = True
+            return super().complete(prompt, system=system, workdir=workdir, cwd=cwd, env=env,
+                                    confine=confine)
+
+    files = plate_files(name, REFUSES)
+    mode = CreateFastMode()
+    state = mode.state_dict()
+    state["knobs"]["single_shot"]["value"] = True
+    state["knobs"]["requires_input"]["value"] = "input_dir"
+    state["knobs"]["sample_knobs"]["value"] = json.dumps([f"input_dir={plates}"])
+    mode.load_state_dict(state)
+    model = WritingQA([PLAN, render(files),
+                       render({"README.md": files["README.md"] + "\nNever writes its input.\n"}),
+                       QA_PASS, QA_PASS])
+    run = mode.run(tmp_path / "run", model=model, task={"name": name, "brief": "summarise plates"})
+    builds = [p for p in model.prompts if "Current stage: write the package" in p]
+    assert len(builds) == 2, run.error
+    assert "modified the person's input" in builds[1]

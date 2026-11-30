@@ -1928,6 +1928,10 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         "timed_out": result.timed_out, "elapsed_s": result.elapsed_s,
         "check_mode": "full",
         "targeted_command": targeted_command}
+    if package:
+        # The package check's own receipts, as the smoke gate recorded them.
+        outcome.update(smoke=ctx.read_json("smoke.json", {}) or {},
+                       revision=ctx.read_json("revision.json", None))
     if merged:
         # Each passed in the self-check on this commit; the check did not run them again.
         outcome["self_check_passed"] = len(merged)

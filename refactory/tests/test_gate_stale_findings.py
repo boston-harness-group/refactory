@@ -498,7 +498,9 @@ def test_reviewer_prompts_ask_for_structured_blocking_format():
     from refactory_dsh.design import DesignMode
 
     create_graph = CreateMode().build()
-    for node_id in ("health_checker", "code_reviewer", "qa_director", "overwatch"):
+    # Create's overwatch is design's judge since create moved onto design's loop: it writes
+    # a JSON verdict (refactory_dsh.judges), so only its reviewers carry the format.
+    for node_id in ("health_checker", "code_reviewer", "qa_director"):
         prompt = create_graph.nodes[node_id].prompt_template
         # MARKER_RULE quotes the form too, so look for the site's own sentence.
         assert "BLOCKING: <path>:" in prompt.replace(MARKER_RULE, ""), (

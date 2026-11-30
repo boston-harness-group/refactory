@@ -356,7 +356,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
                       "overwatch_review", "source_hash", "source_existed", "dest_hash",
                       "dest_existed", "check", "acceptance", "delivery", "builder_tests",
                       "deliverable_kind", "review_instructions", "verification_methods",
-                      "requirements_and_corrections", *repo_change.produces()),
+                      "requirements_and_corrections", "finish_items_check",
+                      *repo_change.produces()),
             notes="read the brief, open the run's worktree on its own package repository, "
                   "and publish to the prompts",
         ))

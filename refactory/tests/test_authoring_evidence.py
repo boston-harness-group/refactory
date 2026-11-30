@@ -29,7 +29,12 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
     is_fast = cls in (CreateFastMode, EditFastMode)
     answers = ([PLAN] if cls is CreateFastMode else []) + [render(bad), render(good), QA_PASS]
     if not is_fast:
-        answers = create_script(name, [render(bad), render(good)])
+        # On design's build loop the package check runs beside the reviews, so the failing
+        # attempt is reviewed too before gate_check sends it back.
+        from tests_support import OVERWATCH_PASS, REVIEW_ANSWERS, VERIFICATION_ANSWER
+        reviews = [*REVIEW_ANSWERS[:3], VERIFICATION_ANSWER]
+        answers = [*create_script(name, [])[:4], render(bad), *reviews, render(good), *reviews,
+                   OVERWATCH_PASS]
     client = FakeModel(answers)
     mode = cls()
     state = mode.state_dict()
@@ -45,7 +50,9 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
                        (tmp_path / "run/.refactory/validation-history").glob("*/authoring-evidence.json"))
                       if "smoke" in row.get("validation", {})}
     assert len(smoke_workdirs) >= 2, "smoke must have run in at least two distinct workdirs"
-    assert "deliberate runtime defect" in client.prompts[-2 if is_fast else -5]
+    builds = [prompt for prompt in client.prompts
+              if "Write the package `" in prompt or "Current stage: write the package" in prompt]
+    assert len(builds) == 2 and "deliberate runtime defect" in builds[1]
     history = [json.loads(path.read_text()) for path in
                (tmp_path / "run/.refactory/validation-history").glob("*/authoring-evidence.json")]
     assert any(row["validation"]["status"] == "code_failure" for row in history)
@@ -210,9 +217,9 @@ def test_audit_instructions_tell_probing_reviewers_to_stage_fixtures_in_the_run(
     from refactory_dsh.create import CreateMode
     from refactory_dsh.design import DesignMode
 
-    # The node that writes the evidence map: the overwatch in create, the QA judge in
-    # design (so the correction audit can measure the map before the overwatch judges).
-    for graph, writer in ((CreateMode().build(), "overwatch"), (DesignMode().build(), "qa_judge")):
+    # The node that writes the evidence map: the QA judge in design and in create, which
+    # runs design's loop (so the correction audit can measure the map before the overwatch).
+    for graph, writer in ((CreateMode().build(), "qa_judge"), (DesignMode().build(), "qa_judge")):
         prompt = graph.nodes[writer].prompt_template
         assert "Write intent-audit.json as" in prompt
         assert "scratch/" in prompt
@@ -829,7 +836,10 @@ def test_native_smoke_gate_keeps_the_requested_execution_timeout(cls):
     workflow = to_workflow(state)
     encoded = workflow.to_dict()
     restored = Workflow.from_dict(encoded)
-    assert restored.nodes["smoke"].command_timeout_s >= 2400
+    # The package check runs the smoke: design's check beside the reviews, or the fast
+    # modes' focused check.
+    node = "focused_check" if cls in (CreateFastMode, EditFastMode) else "check"
+    assert restored.nodes[node].command_timeout_s >= 2400
 
 
 def test_fast_mode_allows_all_three_declared_repairs(tmp_path, monkeypatch):
@@ -842,7 +852,10 @@ def test_fast_mode_allows_all_three_declared_repairs(tmp_path, monkeypatch):
     state["knobs"]["repair_attempts"]["value"] = 3
     mode.load_state_dict(state)
     run = mode.run(tmp_path / "run", task={"name": "three_repairs", "brief": "count"},
-                   model=FakeModel([render(bad)] * 3 + [render(good), QA_PASS]))
+                   # Each repair changes the workspace (an unchanged one is a refusal, not a
+                   # repair).
+                   model=FakeModel([render({**bad, "mode.py": bad["mode.py"] + f"# try {n}\n"})
+                                    for n in range(3)] + [render(good), QA_PASS]))
     assert run.exit_ok, run.error
     assert run.facts["repairs_used"] == 3
 
@@ -851,8 +864,17 @@ def test_full_qa_repair_cannot_spend_final_validation_reserve(tmp_path, monkeypa
     from refactory_dsh.budgets import RunBudget
 
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    answers = create_script("full_reserved", [render(good_files("full_reserved"))])
-    answers[5:8] = ["BLOCKING: intentional check defect", "code review passed", "QA passed"]
+    from tests_support import VERIFICATION_ANSWER, qa_judgment
+
+    # The build (60 tokens), then the review round on design's loop (5 each: three reviews,
+    # the verifier, the early asks judge and the QA judge), whose redo would need a second
+    # build: work may not spend the 20-token validation reserve.
+    redo = qa_judgment("redo", must_fix=[{"source": "health_checker", "where": "ops.py:1",
+                                          "what": "intentional check defect", "why": "the brief",
+                                          "kind": "defect", "severity": "high", "breaks": "ask"}])
+    answers = [*create_script("full_reserved", [])[:4], render(good_files("full_reserved")),
+               "BLOCKING: ops.py: intentional check defect", "code review passed", "QA passed",
+               VERIFICATION_ANSWER, redo]
 
     class MeteredModel(FakeModel):
         def with_budget(self, budget):
@@ -861,7 +883,7 @@ def test_full_qa_repair_cannot_spend_final_validation_reserve(tmp_path, monkeypa
 
         def complete(self, prompt, *, system="", workdir=None, **workspace):
             index = len(self.prompts)
-            self.budget.record_usage(f"request-{index}", 60 if index == 4 else 10 if index >= 5 else 0)
+            self.budget.record_usage(f"request-{index}", 60 if index == 4 else 5 if index >= 5 else 0)
             return super().complete(prompt, system=system, workdir=workdir, **workspace)
 
     mode = CreateMode()
@@ -872,8 +894,8 @@ def test_full_qa_repair_cannot_spend_final_validation_reserve(tmp_path, monkeypa
     run = mode.run(tmp_path / "run", task={"name": "full_reserved", "brief": "count"}, model=client,
                    verdicts={"gate_strategy": "proceed"},
                    resource_limits={"max_tokens": 100, "validation_reserve_tokens": 20})
-    assert not run.exit_ok and "reserve retained" in run.error
-    assert len(client.prompts) == 8
+    assert not run.exit_ok and "reserve retained" in run.error, run.error
+    assert len([p for p in client.prompts if "Write the package `" in p]) == 1
     assert RunBudget.open(tmp_path / "run").snapshot()["phase"] == "work"
 
 
@@ -885,7 +907,8 @@ def test_unresolved_runtime_defect_stops_at_shared_repair_bound(tmp_path, monkey
     state = mode.state_dict()
     state["knobs"]["single_shot"]["value"] = True
     mode.load_state_dict(state)
-    client = FakeModel([PLAN, render(files), render(files)])
+    again = {**files, "mode.py": files["mode.py"] + "# tried again\n"}
+    client = FakeModel([PLAN, render(files), render(again)])
     run = mode.run(tmp_path / "run", task={"name": "never_passes", "brief": "count"}, model=client)
     assert not run.exit_ok and "after 1 repair(s)" in run.error
     assert len(client.prompts) == 3

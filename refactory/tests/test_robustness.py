@@ -919,22 +919,19 @@ def test_node_declarations_include_convergence_facts():
         assert fact in qa_node.produces, f"design_fast gate_qa missing {fact}"
     assert "check_attempt_cap" in qa_node.knobs, "design_fast gate_qa missing check_attempt_cap knob"
 
-    # Create fast mode: smoke and validate nodes.
+    # Create fast mode: design_fast's pieces, its focused check being the package check.
     cf_graph = CreateFastMode().build()
-    smoke_node = cf_graph.nodes["smoke"]
+    cf_check = cf_graph.nodes["focused_check"]
     for fact in ("check_failures_history", "check_blocker_history",
                  "convergence_extras_used", "convergence_granted"):
-        assert fact in smoke_node.produces, f"create_fast smoke missing {fact}"
-    validate_node = cf_graph.nodes["validate"]
-    for fact in ("check_failures_history", "check_blocker_history",
-                 "convergence_extras_used", "convergence_granted"):
-        assert fact in validate_node.produces, f"create_fast validate missing {fact}"
-
-    # Create full mode: smoke node.
-    create_graph = CreateMode().build()
-    c_smoke = create_graph.nodes["smoke"]
+        assert fact in cf_check.produces, f"create_fast focused_check missing {fact}"
     for fact in ("convergence_extras_used", "convergence_granted"):
-        assert fact in c_smoke.produces, f"create smoke missing {fact}"
+        assert fact in cf_graph.nodes["gate_check"].produces, f"create_fast gate_check missing {fact}"
+
+    # Create full mode: design's build loop, so design's check node.
+    create_graph = CreateMode().build()
+    assert create_graph.nodes["check"].produces == check_node.produces
+    assert "check_attempt_cap" in create_graph.nodes["check"].knobs
 
     # Knob declarations: check_attempt_cap must be declared on the modes.
     assert "check_attempt_cap" in DesignMode.declare(), "design mode missing check_attempt_cap knob"

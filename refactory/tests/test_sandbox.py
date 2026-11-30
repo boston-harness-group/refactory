@@ -1489,8 +1489,9 @@ def test_a_sandboxed_process_leaves_no_core_dump():
 
 @pytest.mark.parametrize("mode", ["create", "create_fast", "edit", "edit_fast"])
 def test_the_smoke_node_of_each_create_mode_consumes_the_split_knobs(mode):
-    """The split knobs are the smoke node's: a node consumes only the knobs it lists, and
-    a declared knob no node consumes fails validation (V7)."""
+    """The split knobs are the nodes' that run the smoke (the package check: design's
+    check beside the reviews, or the fast modes' focused check): a node consumes only the
+    knobs it lists, and a declared knob no node consumes fails validation (V7)."""
     from refactory_dsh import registry
     from refactory_dsh.nn.validate import validate_state
 
@@ -1499,7 +1500,8 @@ def test_the_smoke_node_of_each_create_mode_consumes_the_split_knobs(mode):
     graph = mode_class().build()
     consumers = graph.knob_consumers()
     for name in ("profile", "holdout", "parts_manifest", "smoke_items"):
-        assert "smoke" in consumers.get(name, ()), (mode, name)
+        smoke = "focused_check" if mode.endswith("_fast") else "check"
+        assert smoke in consumers.get(name, ()), (mode, name)
     issues = [issue for issue in validate_state(mode_class().state_dict(), resolve_calls=False)
               if getattr(issue, "code", "") == "V7" and getattr(issue, "knob", "") in
               ("profile", "holdout", "parts_manifest")]

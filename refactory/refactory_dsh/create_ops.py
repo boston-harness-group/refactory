@@ -1979,6 +1979,9 @@ def prepare_create(ctx: Any) -> dict[str, Any]:
         "check": package_check.COMMAND,
         "acceptance": package_check.PACKAGE,
         "delivery": planned,
+        # A finish run's open items, which design's prepare reads (`finish.prepare`): a
+        # package run is never a finish, and the QA judge's prompt reads it empty.
+        "finish_items_check": "",
         "source_hash": source_hash,
         "source_existed": source_existed,
         "dest_hash": dest_hash,

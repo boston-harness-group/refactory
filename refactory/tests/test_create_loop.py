@@ -76,6 +76,10 @@ def test_create_builds_in_its_workspace_checks_reviews_and_installs(tmp_path, pr
     assert "refactory-package-check" in _builder_prompts(model)[0]
     run = tmp_path / "run"
     assert (run / package_delivery.PACKAGE_REPO / ".git").is_dir()
+    # The scratch repository is the run's own, never listed as one of the person's projects.
+    from refactory_dsh import projects
+    repo = str((run / package_delivery.PACKAGE_REPO).resolve())
+    assert not [entry for entry in projects.load()["projects"] if entry.get("path") == repo]
     # The package check ran beside the reviews: smoke and empty input, on a view.
     assert json.loads((run / "smoke.json").read_text())["status"] == "pass"
     assert result.smoke_score == 3.0

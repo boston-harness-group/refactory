@@ -457,18 +457,17 @@ def test_the_rereads_follow_their_knob(tmp_path, allowed, verdicts):
 # ── the other modes keep the parser gates ─────────────────────────────────────
 @pytest.mark.parametrize("mode", [CreateMode, EditMode])
 def test_create_and_edit_keep_their_gates(mode):
-    """create and edit are unchanged: the parser gates, the overwatch writing the evidence
-    map, its free audit round, and no judge (their lowering snapshots hold the rest)."""
+    """Since create moved onto design's build loop, create and edit have design's judges:
+    the QA judge writes the evidence map, the correction audit measures it, the overwatch
+    writes a JSON verdict, and its gate rereads one it cannot read (no free audit round)."""
     graph = mode().build()
-    assert graph.nodes["gate_qa"].evaluator == "refactory_dsh.create_ops:gate_qa"
-    assert graph.nodes["gate_overwatch"].evaluator == "refactory_dsh.create_ops:gate_overwatch"
-    assert "qa_judge" not in graph.nodes and "audit_corrections" not in graph.nodes
-    assert [(e.target, e.condition) for e in graph.out_edges("gate_overwatch")
-            if e.condition == "audit"] == [("overwatch", "audit")]
-    overwatch = graph.nodes["overwatch"]
-    assert "Write intent-audit.json as" in overwatch.prompt_template
-    assert evidence.AUDIT in overwatch.writes
-    assert "correction-audit.json" in graph.nodes["gate_overwatch"].writes
+    assert graph.nodes["gate_qa"].evaluator == "refactory_dsh.design_ops:gate_qa"
+    assert graph.nodes["gate_overwatch"].evaluator == "refactory_dsh.design_ops:gate_overwatch"
+    assert "qa_judge" in graph.nodes and "audit_corrections" in graph.nodes
+    assert not [e for e in graph.out_edges("gate_overwatch") if e.condition == "audit"]
+    assert judges.OVERWATCH_VERDICT in graph.nodes["overwatch"].writes
+    assert evidence.AUDIT in graph.nodes["qa_judge"].writes
+    assert "correction-audit.json" in graph.nodes["audit_corrections"].writes
 
 
 def test_the_design_graph_has_judges_and_no_free_audit_round():
@@ -1144,8 +1143,8 @@ def test_an_unmet_correction_reaches_the_builders_prompt_on_the_spine(tmp_path, 
 @pytest.mark.parametrize("mode, node, answer_file, other", [
     (DesignMode, "qa_judge", judges.QA_JUDGE, evidence.AUDIT),
     (DesignMode, "overwatch", judges.OVERWATCH_VERDICT, None),
-    # create's overwatch too: its report, not the evidence map it also writes.
-    (CreateMode, "overwatch", "reviews/overwatch.md", evidence.AUDIT),
+    # create's QA judge too, on design's loop: its verdict, not the evidence map.
+    (CreateMode, "qa_judge", judges.QA_JUDGE, evidence.AUDIT),
 ])
 def test_a_judge_that_answers_in_its_message_is_captured_into_its_verdict_file(
         tmp_path, monkeypatch, mode, node, answer_file, other):

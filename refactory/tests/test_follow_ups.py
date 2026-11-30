@@ -310,13 +310,18 @@ def _clean_created_package(tmp_path, monkeypatch):
 
 
 def test_create_non_core_only_review_proceeds_with_follow_ups(tmp_path, _clean_created_package):
+    """On design's build loop the QA judge decides: a non-core finding is a follow-up, the
+    run proceeds and installs the package, and the follow-up is recorded."""
     from refactory_dsh import create as create_module
     from refactory_dsh.create import CreateConfig
-    from tests_support import REVIEW_ANSWERS, create_answers, good_files
+    from tests_support import (OVERWATCH_PASS, REVIEW_ANSWERS, VERIFICATION_ANSWER,
+                               create_script, good_files, qa_judgment, render)
 
-    answers = create_answers(CREATE_NAME, good_files(CREATE_NAME))
-    at = answers.index(REVIEW_ANSWERS[1])
-    answers[at] = REVIEW_ANSWERS[1] + "\n\nBLOCKING: ops.py: add a docstring [non-core]"
+    finding = "reviews/code-review.md: ops.py: add a docstring [non-core]"
+    answers = [*create_script(CREATE_NAME, [])[:4], render(good_files(CREATE_NAME)),
+               REVIEW_ANSWERS[0], REVIEW_ANSWERS[1] + "\n\nBLOCKING: ops.py: add a docstring [non-core]",
+               REVIEW_ANSWERS[2], VERIFICATION_ANSWER,
+               qa_judgment("proceed", follow_ups=[finding]), OVERWATCH_PASS]
     model = FakeModel(answers)
     result = create_module.create(
         CreateConfig(verdicts={"gate_strategy": "proceed"}, single_shot=True,
@@ -325,7 +330,7 @@ def test_create_non_core_only_review_proceeds_with_follow_ups(tmp_path, _clean_c
 
     assert result.smoke_score and result.smoke_score > 0
     recorded = json.loads((tmp_path / "run/reviews/follow-ups.json").read_text())
-    assert recorded["qa"] == ["reviews/code-review.md: ops.py: add a docstring [non-core]"]
+    assert finding in json.dumps(recorded)
 
 
 # ── every reviewer is told, on both runtimes ──────────────────────────────
@@ -334,10 +339,11 @@ def test_create_non_core_only_review_proceeds_with_follow_ups(tmp_path, _clean_c
     # Design mode's overwatch is a judge (refactory_dsh.judges): it tags nothing.
     ("refactory_dsh.design:DesignMode",
      ("health_checker", "code_reviewer", "qa_director")),
+    # create and edit run design's build loop: the same reviewers and the same judges.
     ("refactory_dsh.create:CreateMode",
-     ("health_checker", "code_reviewer", "qa_director", "overwatch")),
+     ("health_checker", "code_reviewer", "qa_director")),
     ("refactory_dsh.edit:EditMode",
-     ("health_checker", "code_reviewer", "qa_director", "overwatch")),
+     ("health_checker", "code_reviewer", "qa_director")),
     ("refactory_dsh.fast:DesignFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:CreateFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:EditFastMode", ("focused_qa",)),
@@ -363,10 +369,11 @@ def test_every_post_build_reviewer_is_told_to_tag_its_findings(tmp_path, mode_pa
     # neither carries the marker rule.
     ("refactory_dsh.design:DesignMode",
      ("health_checker", "code_reviewer", "qa_director")),
+    # create and edit run design's build loop: the same reviewers and the same judges.
     ("refactory_dsh.create:CreateMode",
-     ("health_checker", "code_reviewer", "qa_director", "overwatch")),
+     ("health_checker", "code_reviewer", "qa_director")),
     ("refactory_dsh.edit:EditMode",
-     ("health_checker", "code_reviewer", "qa_director", "overwatch")),
+     ("health_checker", "code_reviewer", "qa_director")),
     ("refactory_dsh.fast:DesignFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:CreateFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:EditFastMode", ("focused_qa",)),

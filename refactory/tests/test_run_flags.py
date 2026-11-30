@@ -163,10 +163,11 @@ def test_the_aliases_say_what_they_map_to(monkeypatch, tmp_path):
     """`--verdict` is `--approve`, and `--attempts` is each mode's attempts knob."""
     help_text = {action.dest: action.help for action in _parser()._actions}  # noqa: SLF001
     assert "--verdict is an alias of --approve" in help_text["verdict"]
-    assert "check_attempts=N for design" in help_text["attempts"]
+    assert "check_attempts=N for design, create and edit" in help_text["attempts"]
     assert "repair_attempts=N for their _fast variants" in help_text["attempts"]
     assert run_flags.ATTEMPTS["default_pack/design"] == "check_attempts"
-    assert run_flags.ATTEMPTS["default_pack/create"] == run_flags.ATTEMPTS["default_pack/edit"] == "attempts"
+    # create and edit run design's build loop, and take its attempts knob.
+    assert run_flags.ATTEMPTS["default_pack/create"] == run_flags.ATTEMPTS["default_pack/edit"] == "check_attempts"
     walker = _walker(monkeypatch, tmp_path, False, ["--attempts", "2"])
     assert "check_attempts=2" in walker["prepared"]["knobs"] and walker["walked"]["knobs"]["check_attempts"] == 2
 
