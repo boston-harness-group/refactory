@@ -676,6 +676,45 @@ def test_on_the_walker_a_pause_stops_designs_builder_and_carry_on_tells_it(tmp_p
     assert sum("## You were interrupted" in p for p in fake.prompts) == 1
 
 
+def test_a_bare_interrupt_without_a_pause_marker_crashes_the_walker(tmp_path, monkeypatch):
+    """A KeyboardInterrupt without the pause marker is not a pause: it re-raises
+    and the run is not recorded as paused."""
+    from refactory_dsh import create
+    from test_create_loop import PASSING_REVIEWS
+    from test_walker_gate_core import _patch_model
+    from tests_support import (DESIGN_ANSWER, OVERWATCH_PASS, PERSPECTIVES_ANSWER, RESEARCH_ANSWER,
+                                good_files, render, strategy_answer)
+
+    run = tmp_path / "run"
+    from tests_support import FakeModel
+
+    class InterruptedNoPause(FakeModel):
+        hit = False
+
+        def complete(self, prompt, *, system="", workdir=None, cwd=None, env=None, confine=False):
+            if not InterruptedNoPause.hit and "Write the package `" in prompt:
+                InterruptedNoPause.hit = True
+                raise KeyboardInterrupt
+            return super().complete(prompt, system=system, workdir=workdir, cwd=cwd, env=env,
+                                    confine=confine)
+
+    fake = InterruptedNoPause([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer("looped_pkg"), DESIGN_ANSWER,
+                                render(good_files("looped_pkg")), *PASSING_REVIEWS, OVERWATCH_PASS])
+    _patch_model(monkeypatch, fake)
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    monkeypatch.chdir(project)
+    with pytest.raises(KeyboardInterrupt):
+        create.main(["--name", "looped_pkg", "--brief", "count to a target", "--single",
+                      "--workdir", str(run), "--verdict", "gate_strategy=proceed"])
+    interrupted_dir = run / ".refactory/interrupted"
+    assert not interrupted_dir.exists() or not any(interrupted_dir.iterdir())
+    status_path = run / ".refactory/spine-status.json"
+    if status_path.exists():
+        assert json.loads(status_path.read_text()).get("status") != "paused"
+
+
 def test_the_run_end_sweep_keeps_a_paused_steps_workspace(tmp_path):
     from refactory_dsh import interruption, workspace
 
