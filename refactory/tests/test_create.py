@@ -4462,3 +4462,47 @@ def test_create_uses_designs_front_wording_with_its_own_addendum():
     assert "Preserve user-approved non-goals" not in synth
     assert "strategy perspectives on how this package could work" not in (
         created.nodes["strategy_director"].prompt_template)
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_a_walked_run_recorded_before_the_reference_files_is_refused_not_stopped_half_way(
+        tmp_path, monkeypatch, edit):
+    """A walked create or edit run recorded before `api.md`, `reference.md` and `survey.md`
+    were declared reads (C36-4), its facts holding their whole text and the files absent,
+    is refused by the walker's resume before any step runs (`Mode.resume`: the graph
+    changed), not stopped at `design` with "required worker input is missing". (The spine
+    resumes a prepared run on its own lowered graph, under the pin of the code it was
+    prepared with.) The same record carrying today's graph is the one that would stop."""
+    from refactory_dsh.edit import EditMode
+    from refactory_dsh.steering import for_run
+
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    mode_class = EditMode if edit else CreateMode
+    files = (create_ops.API_FILE, create_ops.REFERENCE_FILE, create_ops.SURVEY_FILE)
+    graph = for_run(mode_class().graph(), tmp_path).to_state()
+    before = json.loads(json.dumps(graph))
+    for node in before["nodes"].values():
+        node["reads"] = [name for name in node["reads"] if name not in files]
+        node["writes"] = [name for name in node["writes"] if name not in files]
+    assert before != graph
+    facts = {"name": "counter", "brief": "Count.", "api": create_ops.API,
+             "reference": "# --- ops.py\nthe whole source\n", "survey": "Existing packages: ..."}
+    # What the old run had written by its design step, but for the three files.
+    (tmp_path / "brief.json").write_text(json.dumps({"name": "counter", "brief": "Count."}))
+    (tmp_path / "strategy.json").write_text("{}")
+
+    def resume(recorded: dict) -> str:
+        (tmp_path / ".refactory").mkdir(exist_ok=True)
+        (tmp_path / ".refactory/progress.json").write_text(json.dumps({
+            "node": "design", "error": None, "facts": facts, "knobs": {}, "task": {},
+            "outcome": "pending", "graph": recorded}))
+        try:
+            run = mode_class.resume(tmp_path, model=FakeModel([]))
+        except ValueError as error:
+            return str(error)
+        return str(run.error)
+
+    assert "graph or instructions changed" in resume(before)
+    assert not (tmp_path / "design.md").exists()
+    assert not any((tmp_path / name).exists() for name in files)
+    assert "required worker input is missing: api.md" in resume(graph)
