@@ -351,3 +351,68 @@ def test_refactorys_own_rules_never_reach_a_packages_reviewers(mode):
     assert build_loop.RUNTIME_CLAUSE in design["qa_judge"].prompt_template
     assert build_loop.RUNTIME_CLAUSE in design["overwatch"].prompt_template
     assert RUNTIMES_SWEEP in design["verifier"].prompt_template
+
+
+class _QaJudgeWritesInput(_ReviewerWritesInput):
+    """The QA judge runs the package on the person's own input on round 1, and says redo."""
+
+    def complete(self, prompt, *, system="", workdir=None, cwd=None, env=None, confine=False):
+        if "You are the QA judge." in prompt and not self.wrote:
+            (self.plates / "p1.csv").write_text("well,value\nA1,9\n")
+            self.wrote = True
+        return FakeModel.complete(self, prompt, system=system, workdir=workdir, cwd=cwd,
+                                  env=env, confine=confine)
+
+
+def test_a_write_by_a_judge_that_sends_the_build_back_is_caught(tmp_path, project):
+    """Review round 2: a QA judge that writes into the person's input and answers redo goes
+    straight back to the builder, never through gate_overwatch; gate_qa checks the judging
+    window first, so the builder is told, the damage is the run's record, and nothing is
+    installed over it unnoticed."""
+    from test_empty_input_check import REFUSES, plate_files
+    from tests_support import qa_judgment
+
+    plates = tmp_path / "plates"
+    plates.mkdir()
+    (plates / "p1.csv").write_text("well,value\nA1,0.1\nA2,0.2\n")
+    files = plate_files(NAME, REFUSES)
+    retouched = {"README.md": files["README.md"] + "\nIt never writes into its input.\n"}
+    redo = qa_judgment("redo", must_fix=[{"source": "qa_director", "where": "ops.py:1",
+                                          "what": "say more", "why": "the brief", "kind": "ask",
+                                          "severity": "high", "breaks": "ask"}])
+    model = _QaJudgeWritesInput([*script()[:4], render(files), *PASSING_REVIEWS, redo,
+                                 render(retouched), *PASSING_REVIEWS, OVERWATCH_PASS], plates)
+    create_module.create(_config(tmp_path, requires_input="input_dir",
+                                 samples=[f"input_dir={plates}"]), client=model)
+
+    builds = _builder_prompts(model)
+    assert len(builds) == 2
+    assert "after the reviews" in builds[1] and "p1.csv" in builds[1]
+    created = json.loads((tmp_path / "run" / "create.json").read_text())
+    assert any("p1.csv" in str(entry) for entry in created["input_damage"])
+
+
+def test_late_corrections_do_not_hide_a_write_after_the_reviews(tmp_path, project, monkeypatch):
+    """Review round 2: gate_overwatch's send-back for corrections given after the approval
+    comes after the judging window's check, so a write the overwatch made is still told."""
+    from refactory_dsh import design_ops, input_guard, nn, package_check
+
+    plates = tmp_path / "plates"
+    plates.mkdir()
+    (plates / "p1.csv").write_text("well,value\nA1,0.1\n")
+    ctx = nn.RunContext(tmp_path / "run", facts={"name": NAME, "commit": "c1",
+                                                 "acceptance": "package"})
+    ctx.write_json(design_ops.CHECK_PREP, {"attempt": "a1", "commit": "c1"})
+    reviews = package_check._window(ctx, "a1", "reviews")
+    reviews.mkdir(parents=True)
+    input_guard.window_baseline(ctx.workdir, reviews,
+                                [input_guard.DeclaredInput("knob", "input_dir", plates)])
+    package_check.open_window(ctx, "a1", "judging")
+    (plates / "p1.csv").write_text("well,value\nA1,9\n")
+    monkeypatch.setattr(design_ops, "unapplied_corrections", lambda *a: ["make it louder"])
+    sent = []
+    monkeypatch.setattr(design_ops, "_send_back",
+                        lambda ctx, gate_file, fact, reason, **kw: sent.append(reason) or "reloop")
+    assert design_ops._judge_overwatch(ctx) == "reloop"
+    assert len(sent) == 1 and "after the reviews" in sent[0] and "p1.csv" in sent[0]
+    assert input_guard.damage(ctx.workdir) == [f"modified: {plates / 'p1.csv'}"]
