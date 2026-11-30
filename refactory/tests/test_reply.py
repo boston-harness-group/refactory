@@ -728,6 +728,21 @@ def test_the_run_end_sweep_keeps_a_paused_steps_workspace(tmp_path):
     assert not (run / workspace.ROOT / "verifier").exists()
 
 
+def test_stale_git_locks_cleared_on_clone_dispatch(tmp_path):
+    from refactory_dsh.workspace import _clear_stale_git_locks
+
+    clone = tmp_path / "clone"
+    git_dir = clone / ".git"
+    git_dir.mkdir(parents=True)
+    (git_dir / "index.lock").write_text("")
+    (git_dir / "refs.lock").write_text("")
+    (git_dir / "HEAD").write_text("ref: refs/heads/main")
+    _clear_stale_git_locks(clone)
+    assert not (git_dir / "index.lock").exists()
+    assert not (git_dir / "refs.lock").exists()
+    assert (git_dir / "HEAD").exists()
+
+
 # ── (d) a send-back or a draft while the run works ───────────────────────────
 
 

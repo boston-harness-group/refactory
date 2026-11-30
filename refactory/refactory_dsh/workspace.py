@@ -377,6 +377,8 @@ def dispatched(workdir: Path, node: str, declaration: Any, *, knobs: dict[str, A
                         entry.unlink()
             place = prepare(workdir, node, declared, knobs=knobs, facts=facts, route=route,
                             runtime_root=runtime_root, budget=budget, tools=tools, reads=reads)
+            if place is not None and place.kind == "clone":
+                _clear_stale_git_locks(place.path)
             try:
                 yield place
             finally:
@@ -1642,6 +1644,30 @@ def _digest(text: str) -> str:
 
 
 # ── clean-up ──────────────────────────────────────────────────────────────────
+
+
+def _clear_stale_git_locks(workspace_path: Path) -> None:
+    """Remove ``*.lock`` files in the workspace's ``.git/`` when no git process is alive for it."""
+    git_dir = workspace_path / ".git"
+    if not git_dir.is_dir():
+        return
+    locks = list(git_dir.glob("*.lock"))
+    if not locks:
+        return
+    path_str = str(workspace_path.resolve())
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            cmdline = Path(f"/proc/{entry}/cmdline").read_bytes()
+        except OSError:
+            continue
+        args = cmdline.decode("utf-8", errors="replace").split("\0")
+        if args and "git" in os.path.basename(args[0]) and path_str in " ".join(args):
+            return
+    for lock in locks:
+        lock.unlink(missing_ok=True)
+
 
 def sweep(workdir: Path) -> None:
     """Remove the run's workspaces, at the run's end however it ended -- but the workspace
