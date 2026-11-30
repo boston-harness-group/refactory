@@ -45,9 +45,9 @@ BRIEF = "Count to a target."
 #: C42: the reviews before the person's gate advise. A strategy with a form problem (one
 #: approach considered) and a design without ## Changes each go to the gate, not back.
 _ONE = {**json.loads(strategy_answer(NAME)), "considered": [{"approach": "count up", "why_not": ""}]}
-#: C46: its first strategy also has two wiring gaps (V15): an agent reads {{brief}}, which
-#: the run's task supplies (declared in code, no model call), and {{count_plan}}, which
-#: nothing in the platform makes (one small repair); no second synthesis.
+#: C46: its first strategy also has two wiring gaps (V15): an agent reads {{brief}} and
+#: {{count_plan}}, which no node of it produces; one small repair adds them to the start
+#: node's produces (a wiring-only change), with no second synthesis.
 UNWIRED = json.dumps({**_ONE, "nodes": [*_ONE["nodes"], {
     "id": "explain", "kind": "agent", "prompt_template": "Explain {{brief}} with {{count_plan}}",
     "writes": ["explain.md"], "produces": ["explanation"]}],
@@ -196,8 +196,9 @@ def test_the_reviews_before_the_gate_advise_and_send_nothing_back(worlds, runtim
     # C46: the real gap was repaired by one small call, not a second synthesis.
     assert nodes.count("repair_strategy") == 1, nodes
     repair = next(call for call in world.calls() if call["node"] == "repair_strategy")
-    assert "V15 [explain]: needs {{count_plan}}," in repair["prompt"]
-    assert "{{brief}} on `start` (the run's task)" in facts["strategy_review_advisory"]
+    assert "V15 [explain]: needs {{brief}}, {{count_plan}}," in repair["prompt"]
+    assert "repaired: brief, count_plan added to `start`'s produces" in \
+        facts["strategy_review_advisory"]
     facts = json.loads((world.run / "facts.json").read_text())
     assert facts["strategy_review_status"].startswith("Strategy review: FAIL, 1 unresolved")
     assert facts["design_review_status"].startswith("Design review: FAIL, 1 unresolved")

@@ -682,6 +682,7 @@
       ],
       "writes": [
         "brief.json",
+        "strategy-repair-input.json",
         "strategy-review.txt",
         "strategy.json"
       ],

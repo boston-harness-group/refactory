@@ -768,15 +768,28 @@ def review_design(ctx: Any) -> str:
     # more than `STRATEGY_SENDBACKS_CAP`.
     allowed = min(int(ctx.knob("design_attempts", 0)), STRATEGY_SENDBACKS_CAP)
     binding = min(max(allowed, WIRING_SENDBACKS), STRATEGY_SENDBACKS_CAP)
+    # C46: the strategy a repair answered is held to the strategy it was given: only its
+    # wiring may change (`repair_changes`), or it is set aside and the send-back follows.
+    repaired = bool(ctx.facts.get("strategy_repair_pending"))
+    ctx.set_fact("strategy_repair_pending", False)
+    notes: list[str] = [note for note in str(ctx.facts.get("strategy_declared") or "")
+                        .split("; ") if note] if repaired else []
+    if repaired and ctx.exists(REPAIR_INPUT):
+        given = ctx.read_text(REPAIR_INPUT)
+        accepted, added = repair_changes(given, raw)
+        if accepted:
+            notes += [f"repaired: {added}"] if added else []
+        else:
+            raw = given
+            ctx.write_text("strategy.json", raw)
+            ctx.set_fact("strategy", raw)
+            notes.append("a repair that changed more than the wiring was set aside")
     form, wiring = _review_parts(raw)
-    # C46: a fact an agent names that the task or a platform op supplies is declared in
-    # code, with no model call and no send-back; only a real gap goes to the repair.
-    # What code declared before this strategy's repair still holds for the repaired one.
-    declared: list[str] = [note for note in str(ctx.facts.get("strategy_declared") or "")
-                           .split("; ") if note] if ctx.facts.get("strategy_repair_pending") else []
+    # C46: a fact an agent names that a node of the strategy provably produces (it calls a
+    # platform op that declares it) is declared in code, with no model call.
     if any(problem.startswith("V15") for problem in wiring):
         raw, now = auto_declare(raw)
-        declared += now
+        notes += now
         if now:
             ctx.write_text("strategy.json", raw)
             ctx.set_fact("strategy", raw)
@@ -789,9 +802,8 @@ def review_design(ctx: Any) -> str:
                     f"{type(exc).__name__}: {exc}"]
     advisories = [f"- {_finding_source(problem)}: {_finding_advisory(problem)}"
                   for problem in coverage]
-    if declared:
-        advisories.insert(0, "- wiring: declared in code, as the platform supplies them: "
-                          + "; ".join(declared))
+    if notes:
+        advisories.insert(0, "- wiring: " + "; ".join(notes))
     sent = int(ctx.facts.get("design_attempts_used", 0) or 0)
     report = "\n".join(f"- {problem}" for problem in problems)
     # A rewrite also shows what is advisory, to fix while it is there, as design's does.
@@ -802,16 +814,14 @@ def review_design(ctx: Any) -> str:
     # repair (`repair_strategy`), not a whole synthesis: the problems name the node to fix.
     # One repair per strategy the synthesis writes; review checks the repaired one again,
     # and a repair that does not fix it falls back to the send-back below.
-    repaired = bool(ctx.facts.get("strategy_repair_pending"))
-    ctx.set_fact("strategy_repair_pending", False)
-    if (sends and not repaired and wiring and all(_V_RULE.match(p) for p in wiring)
-            and not (form and sent < allowed)):
+    if sends and not repaired and _repairable(wiring) and not (form and sent < allowed):
         ctx.set_fact("strategy_repair_pending", True)
         ctx.set_fact("strategy_repairs_used", int(ctx.facts.get("strategy_repairs_used", 0) or 0) + 1)
         ctx.set_fact("strategy_repair", _repair_brief(wiring, raw))
-        ctx.set_fact("strategy_declared", "; ".join(declared))
+        ctx.set_fact("strategy_declared", "; ".join(notes))
+        ctx.write_text(REPAIR_INPUT, raw)
         return Verdict("repair", "\n".join(f"- {problem}" for problem in wiring))
-    ctx.set_fact("strategy_declared", "" if sends else "; ".join(declared))
+    ctx.set_fact("strategy_declared", "" if sends else "; ".join(notes))
     if sends:
         ctx.set_fact("design_attempts_used", sent + 1)
         ctx.set_fact("design_review", report + advisory_block)
@@ -952,12 +962,6 @@ def _finding_advisory(problem: str) -> str:
     return problem
 
 
-#: The run's task fields every start node publishes: the walker's task and a DSH run's
-#: knobs carry them, and every platform prepare declares them (a test holds this to the
-#: platform's own graphs, `platform_producers`).
-TASK_FACTS = ("name", "brief")
-
-
 @functools.lru_cache(maxsize=1)
 def platform_producers() -> dict[str, frozenset[str]]:
     """Each platform op (``refactory_dsh.…`` call or evaluator) and the facts it declares,
@@ -980,17 +984,11 @@ def platform_producers() -> dict[str, frozenset[str]]:
     return {ref: frozenset(facts) for ref, facts in found.items()}
 
 
-def auto_declare(raw: str) -> tuple[str, list[str]]:
-    """Declare in code the facts a strategy's agents name and the platform supplies (C46).
-
-    For each fact an agent's prompt names that no earlier node declares (V15): a node
-    calling a platform op that declares it (`platform_producers`) gets it; a worktree fact
-    (`repo_change.produces`, what ``repo_change.locate`` returns) goes on the start node
-    when the strategy uses ``repo_change``; a task field (`TASK_FACTS`) on the start node.
-    Returns the strategy (as JSON) and one note per declaration; a fact nothing in the
-    platform makes is left for the repair. The validator checks the result again.
-    """
-    from refactory_dsh import repo_change
+def _strategy_graph(raw: str) -> tuple[dict[str, Any], dict[str, dict[str, Any]], Any,
+                                       list[tuple[str, str]]] | None:
+    """A strategy's payload, its nodes by id, its graph, and each (agent, fact) where an
+    agent's prompt names a fact no earlier node declares on every path (V15); None for a
+    shape `_review` names instead."""
     from refactory_dsh.nn import Graph
     from refactory_dsh.nn.validate import available_inputs, template_facts
 
@@ -1002,39 +1000,44 @@ def auto_declare(raw: str) -> tuple[str, list[str]]:
         knob_values = {str(k["name"]): k.get("default") for k in payload.get("knobs") or ()
                        if isinstance(k, dict) and "name" in k}
         available = available_inputs(graph)
-    except Exception:  # a shape `_review` names; nothing to declare
-        return raw, []
-    producers = platform_producers()
-    located = set(repo_change.produces())
-    start = nodes.get(graph.start)
-    refs = {node_id: str(node.get("call") or node.get("evaluator") or "")
-            for node_id, node in nodes.items()}
-    uses_repo_change = any(ref.startswith("refactory_dsh.repo_change:") for ref in refs.values()) \
-        or bool(start and located & set(start.get("produces") or ()))
-    notes: list[str] = []
-
-    def declare(node_id: str, fact: str, why: str) -> None:
-        produces = nodes[node_id].setdefault("produces", [])
-        if fact not in produces:
-            produces.append(fact)
-            notes.append(f"{{{{{fact}}}}} on `{node_id}` ({why})")
-
+    except Exception:
+        return None
+    missing = []
     for node_id in sorted(graph.reachable()):
         node = graph.nodes.get(node_id)
         if node is None or node.kind != "agent":
             continue
         have = available.get(node_id, set())
-        for fact in sorted(template_facts(node, knob_values)):
-            if ("fact", fact) in have:
-                continue
-            makers = [other for other, ref in refs.items()
-                      if other != node_id and fact in producers.get(ref, ())]
-            if makers:
-                declare(makers[0], fact, refs[makers[0]])
-            elif start is not None and fact in located and uses_repo_change:
-                declare(graph.start, fact, "repo_change.locate")
-            elif start is not None and fact in TASK_FACTS:
-                declare(graph.start, fact, "the run's task")
+        missing += [(node_id, fact) for fact in sorted(template_facts(node, knob_values))
+                    if ("fact", fact) not in have]
+    return payload, nodes, graph, missing
+
+
+def auto_declare(raw: str) -> tuple[str, list[str]]:
+    """Declare in code a fact a strategy's agent names that a node of it really produces
+    (C46): the node calls a platform op whose own declaration produces it
+    (`platform_producers`, read from the platform's graphs), as repo_change's materialise
+    produces ``change``. A fact no node of the strategy provably produces is a real gap,
+    left to the repair, so the builder produces it. Returns the strategy (as JSON) and one
+    note per declaration; the validator checks the result again."""
+    found = _strategy_graph(raw)
+    if found is None:
+        return raw, []
+    payload, nodes, _graph, missing = found
+    producers = platform_producers()
+    refs = {node_id: str(node.get("call") or node.get("evaluator") or "")
+            for node_id, node in nodes.items()}
+    notes: list[str] = []
+    for agent, fact in missing:
+        makers = [other for other, ref in refs.items()
+                  if other != agent and fact in producers.get(ref, ())]
+        if not makers:
+            continue
+        produces = nodes[makers[0]].setdefault("produces", [])
+        if fact not in produces:
+            produces.append(fact)
+            notes.append(f"{{{{{fact}}}}} declared on `{makers[0]}`, which calls "
+                         f"{refs[makers[0]]}, whose declaration produces it")
     if not notes:
         return raw, []
     return json.dumps(payload, indent=2) + "\n", notes
@@ -1044,15 +1047,83 @@ def auto_declare(raw: str) -> tuple[str, list[str]]:
 _V_RULE = re.compile(r"V\d+\b")
 
 
+def _repairable(wiring: list[str]) -> bool:
+    """Whether a small repair may fix the wiring: only the validator's V-rules, none of
+    them a graph that does not build or a review that crashed."""
+    return bool(wiring) and all(_V_RULE.match(problem) for problem in wiring)
+
+
+def _producer_hints(raw: str) -> list[str]:
+    """Create's own hint for each V15 gap (the shared validator's message is left alone):
+    the nodes that produce the fact but not before the agent on every path, or else the
+    start node, which must then produce it."""
+    found = _strategy_graph(raw)
+    if found is None:
+        return []
+    _payload, nodes, graph, missing = found
+    hints = []
+    for agent, fact in missing:
+        makers = sorted(other for other, node in nodes.items()
+                        if other != agent and fact in (node.get("produces") or ()))
+        if makers:
+            hints.append(f"{{{{{fact}}}}} for `{agent}`: {', '.join(f'`{m}`' for m in makers)} "
+                         f"produce{'s' if len(makers) == 1 else ''} it, but not before "
+                         f"`{agent}` on every path")
+        elif graph.start in nodes and graph.start != agent:
+            hints.append(f"{{{{{fact}}}}} for `{agent}`: nothing produces it; the start node "
+                         f"`{graph.start}` should produce it (and declare it in `produces`)")
+    return hints
+
+
+#: Where review keeps the strategy it sent to the repair, to compare the answer with.
+REPAIR_INPUT = "strategy-repair-input.json"
+#: The node fields a repair may change: the wiring.
+WIRING_FIELDS = ("produces", "reads")
+
+
+def repair_changes(before: str, after: str) -> tuple[bool, str]:
+    """Whether a repair changed only the wiring (`WIRING_FIELDS` of nodes that were there),
+    compared field by field in code, and what it added; ``(False, "")`` for anything else
+    (another field, a node, an edge, a knob, the approach)."""
+    try:
+        old = json.loads(before[before.index("{"): before.rindex("}") + 1])
+        new = json.loads(after[after.index("{"): after.rindex("}") + 1])
+        old_nodes, new_nodes = old.get("nodes"), new.get("nodes")
+        if not (isinstance(old_nodes, list) and isinstance(new_nodes, list)
+                and len(old_nodes) == len(new_nodes)):
+            return False, ""
+
+        def strip(payload: dict[str, Any]) -> dict[str, Any]:
+            return {**payload, "nodes": [
+                {k: v for k, v in node.items() if k not in WIRING_FIELDS}
+                if isinstance(node, dict) else node for node in payload["nodes"]]}
+
+        if strip(old) != strip(new):
+            return False, ""
+        added = []
+        for was, now in zip(old_nodes, new_nodes):
+            for field in WIRING_FIELDS:
+                extra = [str(item) for item in now.get(field) or ()
+                         if item not in (was.get(field) or ())]
+                if extra:
+                    added.append(f"{', '.join(extra)} added to `{now.get('id')}`'s {field}")
+        return True, "; ".join(added)
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return False, ""
+
+
 def _repair_brief(wiring: list[str], raw: str) -> str:
-    """What `repair_strategy` is given: the validator's problems, each naming the node to
-    fix where it can be inferred, and the strategy to edit as little as fixes them."""
+    """What `repair_strategy` is given: the validator's problems, create's hint for each
+    gap (`_producer_hints`), and the strategy to edit as little as fixes them. Only a
+    change to the nodes' `WIRING_FIELDS` is accepted (`repair_changes`)."""
+    hints = _producer_hints(raw)
     return ("The strategy below fails the graph validator's wiring checks:\n"
             + "\n".join(f"- {problem}" for problem in wiring)
-            + "\n\nMake the smallest edit to the strategy that fixes them, usually adding the "
-            "named fact to the named node's `produces`, and change nothing else. Answer with "
-            "the whole strategy JSON object and nothing else.\n\n## The strategy\n"
-            + raw.strip() + "\n")
+            + ("\n\nWhere each fact should come from:\n" + "\n".join(f"- {h}" for h in hints)
+               if hints else "")
+            + "\n\nFix them by changing only the nodes' `produces` and `reads` lists; any "
+            "other change is refused. Answer with the whole strategy JSON object and nothing "
+            "else.\n\n## The strategy\n" + raw.strip() + "\n")
 
 
 def strategy_review_status(problems: list[str]) -> str:

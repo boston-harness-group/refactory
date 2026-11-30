@@ -503,7 +503,7 @@ def _create_review_ctx(tmp_path, findings: dict, *, considered: int = 2, unwired
 
 
 #: The wiring problem `_create_review_ctx(unwired=True)` has (V15): a real gap, which
-#: nothing in the platform supplies (C46: a platform fact would be declared in code).
+#: no node of the strategy produces (C46: only a platform op's own output is declared in code).
 UNWIRED = "- V15 [explain]: needs {{plan_notes}}"
 
 

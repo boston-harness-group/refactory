@@ -22,12 +22,6 @@ FEEDBACK = {
     "d2_m3": "- V15 [emit]: needs {{repo_manifest}}" + _TAIL,
 }
 
-#: run -> what the platform supplies, which code declares (C46): the run's task (`brief`)
-#: and the worktree facts ``repo_change.locate`` returns (`emit_scope`).
-PLATFORM = {"c1_m3": ["brief"], "c1_m4": ["brief"], "c1_m6": ["emit_scope"], "d2_m3": []}
-#: run -> a real gap: a fact nothing in the platform makes, for the model repair.
-GAP = {"c1_m3": [], "c1_m4": [], "c1_m6": ["source_context"], "d2_m3": ["repo_manifest"]}
-
 #: run -> the facts its fix added to prepare's ``produces``.
 FIX = {"c1_m3": ["brief"], "c1_m4": ["brief"], "c1_m6": ["emit_scope", "source_context"],
        "d2_m3": ["repo_manifest"]}

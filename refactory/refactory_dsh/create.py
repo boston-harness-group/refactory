@@ -516,7 +516,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
             "review", "gate", evaluator=f"{OPS}:review_design",
             reads=("strategy.json", "brief.json", "research/", "strategy/"),
             # strategy.json and the strategy fact, when it declares a platform fact in code.
-            writes=("strategy-review.txt", "brief.json", "strategy.json"),
+            writes=("strategy-review.txt", "brief.json", "strategy.json",
+                    "strategy-repair-input.json"),
             produces=("strategy", "design_review", "design_attempts_used",
                       "finding_coverage", "strategy_review_status", "strategy_review_advisory",
                       "requires_input", "strategy_repair", "strategy_repair_pending",
