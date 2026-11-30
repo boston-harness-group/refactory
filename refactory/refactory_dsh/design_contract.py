@@ -401,6 +401,13 @@ def build_what_changed(
     return (items, mismatches)
 
 
+def changed_paths(text: str) -> list[str]:
+    """The file each ``## Changes`` bullet of design ``text`` names (`_extract_file_path`:
+    its first backticked path, or the text before " — "), in order; [] for a text without
+    the contract's sections."""
+    return [_extract_file_path(bullet) for bullet in parse(text).changes]
+
+
 def changed_file(path: str, diff_files: list[str]) -> str | None:
     """The file of ``diff_files`` that ``path`` names, or None (`_site_matches_diff`)."""
     return _site_matches_diff(f"`{path}`", diff_files)

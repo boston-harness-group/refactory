@@ -671,6 +671,12 @@ def annotate(workflow: Any, ledger: Ledger) -> Any:
     return workflow
 
 
+#: How a gate that only routes says so, at the start of its notes: `design_probe_steps`
+#: looks through it to the steps it routes to (create's front-end switches, C49, mark
+#: theirs with it).
+ROUTER_MARK = "Routes only."
+
+
 def design_probe_steps(workflow: Any) -> dict[str, str]:
     """Find the design-writing node from graph declarations.
 
@@ -678,6 +684,11 @@ def design_probe_steps(workflow: Any) -> dict[str, str]:
     'reloop' conditioned edge back to the writer, another node that reads F and
     leads into that gate (the check that verifies the writer's claims, including
     the probe ids it cites), and a downstream user gate that also reads F.
+
+    Routers (a gate no person answers whose notes start with `ROUTER_MARK`: create's
+    front-end switches, C49) are looked through: a reloop edge to a router names the writers it routes to, and a file a
+    router after the writer writes counts as the writer's (create's merged ``plan`` writes its design, which ``route_design`` makes
+    design.md). So create's ``design`` and ``plan`` are both its writers.
 
     Works on both the pre-lowered workflow (``build()``) and the IR
     (``to_workflow()``), using ``_is_gate_node`` / ``_is_user_gate``.
@@ -705,26 +716,75 @@ def design_probe_steps(workflow: Any) -> dict[str, str]:
         cond = _edge_condition(edge)
         outgoing.setdefault(src, []).append((dst, cond))
 
+    def _is_router(node_id: str) -> bool:
+        """A step that only routes: a gate no person answers whose notes start with
+        `ROUTER_MARK` (create's front-end switches, C49). The writer pattern looks
+        through it. Its notes are the IR gate's ``gate_prompt``."""
+        node = nodes.get(node_id)
+        if node is None or not _is_gate_node(node) or _is_user_gate(node):
+            return False
+        notes = getattr(node, 'notes', None) or getattr(node, 'gate_prompt', None) or ''
+        return str(notes).startswith(ROUTER_MARK)
+
+    def _through_routers(node_id: str, seen: set[str]) -> set[str]:
+        """The steps ``node_id`` stands for: itself, or the steps a router leads to."""
+        if node_id in seen:
+            return set()
+        seen.add(node_id)
+        if not _is_router(node_id):
+            return {node_id}
+        found: set[str] = set()
+        for dst, _ in outgoing.get(node_id, []):
+            found |= _through_routers(dst, seen)
+        return found
+
+    def _provides(node_id: str) -> set[str]:
+        """What a writer's work becomes: its writes, and the files a router after it writes
+        from them (create's merged plan's design, made design.md by `route_design`),
+        looking past the steps that are not agents or a person's gate."""
+        provided = set(getattr(nodes[node_id], 'writes', ()) or ())
+        pending, seen = [dst for dst, _ in outgoing.get(node_id, [])], {node_id}
+        while pending:
+            step = pending.pop()
+            if step in seen or step not in nodes:
+                continue
+            seen.add(step)
+            node = nodes[step]
+            if _is_agent_node(node) or _is_user_gate(node):
+                continue
+            if _is_router(step):
+                provided |= set(getattr(node, 'writes', ()) or ())
+            pending.extend(dst for dst, _ in outgoing.get(step, []))
+        return provided
+
+    # A gate's reloop edge names the writer it sends back to, directly or through routers.
+    sent_back: dict[str, set[str]] = {}
+    for gate_id, gate_node in nodes.items():
+        if not _is_gate_node(gate_node):
+            continue
+        for dst, cond in outgoing.get(gate_id, []):
+            if cond == 'reloop':
+                for writer in _through_routers(dst, set()):
+                    sent_back.setdefault(writer, set()).add(gate_id)
+
+    user_reads: set[str] = set()
+    for ug_node in nodes.values():
+        if _is_user_gate(ug_node):
+            user_reads |= set(getattr(ug_node, 'reads', ()) or ())
+
     result: dict[str, str] = {}
 
     for nid, node in nodes.items():
         if not _is_agent_node(node):
             continue
-        writes = set(getattr(node, 'writes', ()) or ())
-        if not writes:
+        if not (getattr(node, 'writes', ()) or ()):
             continue
-        user_reads: set[str] = set()
-        for ug_node in nodes.values():
-            if _is_user_gate(ug_node):
-                user_reads |= set(getattr(ug_node, 'reads', ()) or ())
-        shown = writes & user_reads
+        shown = _provides(nid) & user_reads
         if not shown:
             continue
 
-        for gate_id, gate_node in nodes.items():
-            if not _is_gate_node(gate_node) or gate_id == nid:
-                continue
-            if not any(dst == nid and cond == 'reloop' for dst, cond in outgoing.get(gate_id, [])):
+        for gate_id in sent_back.get(nid, ()):
+            if gate_id == nid:
                 continue
             # A check between the writer and its gate reads what the writer wrote.
             checked = any(

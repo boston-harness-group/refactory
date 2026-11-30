@@ -16,7 +16,7 @@ import pytest
 from refactory_dsh.run import BuildLoopStop
 
 from refactory_dsh import create as create_module
-from refactory_dsh import registry
+from refactory_dsh import plan_step, registry
 from refactory_dsh.create import CreateConfig, CreateError, CreateMode
 from refactory_dsh import create_ops, sandbox
 from refactory_dsh.create_ops import parse_files
@@ -213,7 +213,9 @@ def test_create_mode_is_itself_a_mode():
     front = {"prepare", "survey", "research_director", "record_findings", "gate_research",
              "strategy_director", "synthesize_strategy", "review", "repair_strategy", "design",
              "check_design_claims", "gate_design_review", "gate_strategy",
-             "classify_reloop", "scope_reloop"}
+             "classify_reloop", "scope_reloop",
+             # The front end's A/B switches and the merged plan (C49, TEMPORARY).
+             "plan", "check_codespec", *plan_step.ROUTERS}
     loop = (LOOP_NODES - {"deliver", "delivery_gate"}) | {"install", "install_gate"}
     assert set(graph.nodes) == front | loop, "the graph is create's front and design's loop"
     assert {node.kind for node in graph.nodes.values()} == {
@@ -1127,8 +1129,11 @@ def test_the_gate_send_back_router_defaults_to_the_approach(tmp_path):
     graph = CreateMode().build()
     routes = {(e.source, e.condition): e.target for e in graph.edges}
     assert routes[("gate_strategy", "reloop")] == "classify_reloop"
-    assert routes[("scope_reloop", "document")] == "design"
-    assert routes[("scope_reloop", "approach")] == "synthesize_strategy"
+    # Through the front end's switches (C49, TEMPORARY), whose `proceed` is today's path.
+    assert routes[("scope_reloop", "document")] == "route_redesign"
+    assert routes[("route_redesign", "proceed")] == "design"
+    assert routes[("scope_reloop", "approach")] == "route_plan"
+    assert routes[("route_plan", "proceed")] == "synthesize_strategy"
     assert routes[("scope_reloop", "research")] == "research_director"
 
 
@@ -1140,10 +1145,13 @@ def test_the_gate_comes_after_the_design_and_its_checks():
 
     graph = CreateMode().build()
     routes = {(e.source, e.condition): e.target for e in graph.edges}
-    assert routes[("review", "proceed")] == "design"
+    # Through the front end's switches (C49, TEMPORARY), whose `proceed` is today's path.
+    assert routes[("review", "proceed")] == "route_design"
+    assert routes[("route_design", "proceed")] == "design"
     assert routes[("design", None)] == "check_design_claims"
     assert routes[("check_design_claims", None)] == "gate_design_review"
-    assert routes[("gate_design_review", "reloop")] == "design"
+    assert routes[("gate_design_review", "reloop")] == "route_redesign"
+    assert routes[("route_redesign", "proceed")] == "design"
     assert routes[("gate_design_review", "proceed")] == "gate_strategy"
     assert routes[("gate_strategy", "proceed")] == ENTRY
     assert graph.nodes["gate_design_review"].evaluator == (

@@ -262,8 +262,9 @@ def _verifier_prompt(methods: str) -> str:
         "a cited file:line chain>\n"
         + MARKER_RULE + "\n\n"
         "design.md is in the run directory. Do NOT read it, or strategy.json, "
-        "or any review files, or the session transcripts under .refactory/workers/. "
-        "You verify the change against the brief and the repository only.\n\n"
+        "or any review files, or the session transcripts under "
+        ".refactory/workers/. You verify the change against the brief and the "
+        "repository only.\n\n"
         "End with a line that is exactly VERDICT: PASS when there are no "
         "blocking findings, or VERDICT: FAIL when there are any."
     )
@@ -285,8 +286,9 @@ def _design_verifier_prompt(methods: str) -> str:
         "a cited file:line chain>\n"
         + MARKER_RULE + "\n\n"
         "design.md is in the run directory. Do NOT read it, or strategy.json, "
-        "or any review files, or the session transcripts under .refactory/workers/. "
-        "You verify the change against the brief and the repository only.\n\n"
+        "or any review files, or the session transcripts under "
+        ".refactory/workers/. You verify the change against the brief and the "
+        "repository only.\n\n"
         "End with a line that is exactly VERDICT: PASS when there are no "
         "blocking findings, or VERDICT: FAIL when there are any."
     )

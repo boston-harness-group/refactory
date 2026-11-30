@@ -756,6 +756,22 @@ def wire_judged_qa(
     graph.connect("gate_overwatch", report, condition="proceed")
 
 
+#: What ``apply_corrections`` is told when the front may write a code spec behind the
+#: design (`wire_build_loop`'s *codespec*; create's merged plan, C49, TEMPORARY): the spec
+#: is corrected with the design until the builder has started, and left alone after.
+CODESPEC_CORRECTIONS = (
+    # Only before the builder's first attempt (no ``commit`` yet): after it the builder
+    # works from its own attempt, and the spec is not read again.
+    "{% if codespec == 'yes' %}{% if commit %}{% else %}"
+    "The run also has a code spec, `codespec/` in the run directory: the planner's draft "
+    "of the package, which the builder's first round starts from. Make the spec do what "
+    "the corrected design says too, editing the spec files the corrections touch, and "
+    "delete a spec file you cannot correct with confidence (the builder then writes it "
+    "from the design). "
+    "{% endif %}{% endif %}"
+)
+
+
 def wire_build_loop(
     graph: Graph,
     *,
@@ -771,6 +787,7 @@ def wire_build_loop(
     review_notes: Mapping[str, str] | None = None,
     report_writes: tuple[str, ...] = ("design.json",),
     report_produces: tuple[str, ...] = ("designed",),
+    codespec: bool = False,
 ) -> None:
     """Add the build loop to *graph*: its nodes, its edges and its review wiring.
 
@@ -795,6 +812,11 @@ def wire_build_loop(
     - *review_notes*: a mode's own rules for a reviewer (`REVIEWERS`), added to the end
       of its prompt.
     - *report_writes* and *report_produces*: the report op's file and fact.
+    - *codespec*: whether the front may write a code spec behind the design
+      (`plan_step.CODESPEC`, create's merged plan, C49, TEMPORARY): ``apply_corrections``
+      then corrects it with the design until the builder's first attempt. The mode's front
+      publishes the ``codespec`` fact the prompt branches on; without a spec the prompt
+      renders as before.
 
     *defaults* are the mode's knob defaults, from which ``prepare_check``'s iteration
     limit is set (`prepare_check_iterations`; a mode's ``graph`` follows the knobs'
@@ -1125,7 +1147,8 @@ def wire_build_loop(
             "one the design has up to date: one bullet "
             "per correction, quoting it and naming the section(s) of the design that "
             "now carry it. Write the updated `design.md`. "
-            "Return a short message listing what was changed."
+            + (CODESPEC_CORRECTIONS if codespec else "")
+            + "Return a short message listing what was changed."
         ),
         reads=("design.md",),
         writes=("design.md",),

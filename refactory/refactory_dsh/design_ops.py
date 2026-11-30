@@ -701,6 +701,18 @@ def route_refine_design(ctx: Any) -> Any:
     return Verdict("light", "light refine: skipping research and strategy")
 
 
+def skip_perspectives(ctx: Any, plan: str) -> None:
+    """Leave what the perspectives step would, empty, when it does not run: the
+    ``strategy_plan`` fact (*plan*, what the plan step is told instead), an empty
+    ``strategy-plan.json`` and an empty ``strategy/``. The plan and design steps declare
+    the last two as inputs, and the spine refuses a declared input that is not on disk.
+    Design's scoped change (`route_strategy`) and create's perspectives switch
+    (`plan_step.route_perspectives`) skip them this way."""
+    ctx.set_fact("strategy_plan", plan)
+    ctx.write_text("strategy-plan.json", "[]\n")
+    ctx.path("strategy").mkdir(parents=True, exist_ok=True)
+
+
 def route_strategy(ctx: Any) -> Any:
     """Send a scoped change straight to the plan; a full design weighs perspectives first.
 
@@ -711,12 +723,7 @@ def route_strategy(ctx: Any) -> Any:
     from refactory_dsh.nn import Verdict
 
     if ctx.facts.get("research_scope") == "scoped":
-        ctx.set_fact("strategy_plan", SCOPED_STRATEGY_PLAN)
-        # What the perspectives step would leave, empty: the plan and design steps
-        # declare them as inputs, and the spine refuses a declared input that is not
-        # on disk.
-        ctx.write_text("strategy-plan.json", "[]\n")
-        ctx.path("strategy").mkdir(parents=True, exist_ok=True)
+        skip_perspectives(ctx, SCOPED_STRATEGY_PLAN)
         return Verdict("scoped", "a scoped change is planned straight from the research")
     # `proceed` rather than a label of its own: a person's skip of this gate sends
     # proceed on the spine, and the full path is the one that loses nothing.
@@ -1498,7 +1505,9 @@ def design_card(facts: dict, design_text: str = "") -> str:
     first); then ``Pitfalls: N`` with one line each quoting
     the design lines that cite it (``- PIT-001 (high): § Changes: "…"``) or saying it is
     ``not mentioned``, never a verdict (dm-262); or the one line saying why they were not
-    listed. Everything the card listed under its old markdown heading is here, once.
+    listed. Before the pitfalls, a merged create plan's ``Code spec: …`` line and its
+    differences from the design, when it wrote one (``codespec_card``, C49).
+    Everything the card listed under its old markdown heading is here, once.
 
     Each item and the ``- `` lines under it are one paragraph, set apart by a blank line,
     so the question card, which renders it as text, keeps the lines apart.
@@ -1516,6 +1525,10 @@ def design_card(facts: dict, design_text: str = "") -> str:
     head, *rest = status.splitlines()
     lines.append(f"{head}, nothing blocks the build" if head == "Design review: PASS" else head)
     lines.extend(rest)
+    # Create's merged plan's code spec, behind the design (C49, TEMPORARY): one line that
+    # it is there and not reviewed, and how its files differ from the design's
+    # (`plan_step.check_codespec`). Never a reason the build waits.
+    lines.extend(line for line in str(facts.get("codespec_card") or "").splitlines() if line)
     coverage = str(facts.get("pitfall_coverage") or "").strip()
     # A graph with no pitfalls step (create's) says nothing about pitfalls on the card; the
     # reason stays in the pitfall_coverage fact. Design's graph always has the step.

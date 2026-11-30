@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from refactory_dsh import delivery, repo_change
+from refactory_dsh import delivery, plan_step, repo_change
 from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE
 from refactory_dsh.create import (BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, HARNESS_RULES,
                                   PACKAGE_RULES, PACKAGE_SELF_CHECK_FAST, PACKAGE_VIEW_NOTE,
@@ -252,7 +252,7 @@ class CreateFastMode(CreateMode):
         # does not declare either.
         for name in ("design_attempts", "design_review_attempts", "check_attempts", "review_attempts",
                      "fix_rounds", "judge_rereads", "self_check_fixups", "self_check_timeout_s",
-                     "builder_timeout_s"):
+                     "builder_timeout_s", *plan_step.KNOBS):
             knobs.pop(name, None)
         knobs.update({
             "repair_attempts": Knob(1, "int", lo=0, hi=3, description="total repairs across admission, runtime validation and focused QA"),

@@ -26,11 +26,11 @@ package declares to tempt a false success (`adversarial`).
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh import build_loop, design_contract, registry, repo_change
+from refactory_dsh import build_loop, design_contract, plan_step, registry, repo_change, steering
 from refactory_dsh.paths import project_root, project_for_nodes
 from refactory_dsh.create_ops import (API_FILE, CREATE_RESEARCH_SCHEMA, CREATION_DIRECTIVE,
                                       REFERENCE_FILE, STRATEGY_SCHEMA, STRATEGY_SENDBACKS_CAP,
@@ -277,6 +277,121 @@ BUILT_TOOL_REVIEW = (
 )
 
 
+#: The strategy's job: create's ``synthesize_strategy``'s, and the first file of the merged
+#: ``plan`` step's (`plan_step`, C49).
+STRATEGY_TASK = (
+    "Compile the perspectives into one plan, the strategy. " + COVER_EVERY_ASK
+    + "Then decide the approach: consider at least two, say why the one you chose wins, "
+    "say what it will not do, name the existing mode it is closest to, and "
+    "describe the graph you intend to write.\n\n"
+    "The research detail files (`research/*.md`) and strategy detail "
+    "files (`strategy/*.md`) are available as reads. Each carries finding "
+    "ids (`FND-<slug>-<n>`). Include a `findings` field in the strategy "
+    "mapping every finding id to the node or knob that handles it, or "
+    "`[set-aside: reason]`.\n\n"
+)
+
+#: The design's job: create's ``design`` step's, and the merged ``plan`` step's second
+#: file (`plan_step`, C49).
+DESIGN_TASK = (
+    "Read the API and write the design for the package: every "
+    "operation, every node, every knob, and what score() reads. Be concrete "
+    "and complete — the next step writes the code from your design alone. "
+    "For each required deliverable, name its meaningful content, producer, "
+    "run-time check, and whether score() measures it. A placeholder or "
+    "same-named fallback is not the "
+    "requested output. Design for the whole class of work, not for one "
+    "sample."
+    # How a Task-bound or data-fed harness takes its items: only for a harness
+    # with a `data` node, as in the emit prompt (`TASK_BINDING_RULES`).
+    "{% if data_node == 'yes' %} When a Task is bound, the harness reads its "
+    "input from that Task's item or accepts it as a declared input. The `data` "
+    "node is the harness's input port, so its items come from the Task it binds "
+    "or from a `source_path` with a `source_format` at run time, never from a "
+    "list baked into the graph.{% endif %}\n\n"
+)
+
+#: design.md's layout, said of a package: the build loop's steps read its sections
+#: (apply_corrections, the QA synthesis, the restore guard).
+DESIGN_LAYOUT = (
+    "{% if revision_of %}" + REVISION_CLAIMS + "{% endif %}"
+    + design_contract.prompt_contract(design_contract.PACKAGE_WORDING)
+    + "\nThe person who approves the design reads it before anything is "
+    "built: keep it short.\n"
+)
+
+#: The merged plan's code spec (`plan_step.CODESPEC`, C49, TEMPORARY): with the switch
+#: on, the package drafted file by file, the builder's starting point; off, the one line
+#: that says so (the plan writes every output it declares).
+CODESPEC_TASK = (
+    "\n{% if codespec == 'yes' %}"
+    "## 2. The code spec: `" + plan_step.CODESPEC + "`\n"
+    "Write the package as you intend it under `" + plan_step.CODESPEC + "`, laid out as the "
+    "package's root (`" + plan_step.CODESPEC + "__init__.py`, the mode and ops modules, "
+    "`" + plan_step.CODESPEC + "README.md`, `" + plan_step.CODESPEC
+    + "adversarial_samples.json`): complete, runnable files that do what the strategy says, "
+    "not outlines or signatures. {% if revision_of %}For a revision, draft only the files "
+    "it adds or changes, each whole, as it will read after the change. {% endif %}The builder copies them into its workspace as its "
+    "starting point, then runs the package check and fixes what fails. No reviewer checks "
+    "them: the spec is a head start, never a requirement, so it holds to the same rules "
+    "as the package, the API, the reference package and the acceptance baseline above, "
+    "and these:\n\n"
+    + BUILT_TOOL_RULES
+    + "Put what you could not settle in `" + plan_step.CODESPEC + plan_step.CODESPEC_NOTES
+    + "`, which is not a package file. Then write the design from the spec: every file "
+    "in the spec is named in the design's `## Changes`, and every file named there is in "
+    "the spec.\n"
+    "{% else %}"
+    "## 2. `" + plan_step.CODESPEC + plan_step.CODESPEC_NOTES + "`\n"
+    "This run has no code spec: write `" + plan_step.CODESPEC + plan_step.CODESPEC_NOTES
+    + "` with the one line `" + plan_step.NO_CODESPEC + "` and nothing else under `"
+    + plan_step.CODESPEC + "`.\n"
+    "{% endif %}"
+)
+
+#: The merged ``plan`` step's prompt (`plan_step`, C49, TEMPORARY until the A/B decides):
+#: synthesize_strategy's inputs and design's, then both their jobs in one session, the
+#: strategy first and the design written from it. Each file's contract is unchanged, so
+#: the review (`create_ops.review_design`), the design checks and the gate read them as
+#: they read the two steps' files.
+PLAN_PROMPT = (
+    "{{intent}}\n\n"
+    "Package name: {{name}}\nBrief: {{brief}}\n\n"
+    "## The class of work this harness is for\n{{class_of_work}}\n\n"
+    "## What already exists\n{{survey}}\n\n"
+    "## What the research found\n{{research}}\n\n"
+    "## The perspectives\n{{strategy_plan}}\n\n"
+    "## What went wrong last time\n{{design_review}}\n\n"
+    "## What the design checks found\n{{design_review_feedback}}\n\n"
+    "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
+    "{{gate_revision_instruction}}\n\n"
+    "## What this mode must take as input\n{{requires_input}}\n\n"
+    "## API\n{{api}}\n\n"
+    "## Reference package\n{{reference}}\n\n"
+    + ACCEPTANCE_BASELINE
+    + "You plan the package in one step and write, in the run directory, the strategy, "
+    "{% if codespec == 'yes' %}then the code spec, {% endif %}then the design written from "
+    "{% if codespec == 'yes' %}them{% else %}it{% endif %}. They must agree: every node, "
+    "knob and file the design names is the strategy's. When your earlier files exist (your "
+    "execution contract's `set_aside` names where), start from them and change only what "
+    "the feedback above asks for; when the instruction above says to revise design.md "
+    "only, write strategy.json back exactly as your earlier copy holds it.\n\n"
+    "## 1. The strategy: `strategy.json`\n"
+    + STRATEGY_TASK
+    + STRATEGY_SCHEMA.replace("Write one JSON object and nothing else:",
+                              "Write `strategy.json` as one JSON object and nothing else:", 1)
+    + CODESPEC_TASK
+    + "\n## 3. The design: `" + plan_step.PLAN_DESIGN + "`\n"
+    "Once the strategy passes its review, this file becomes design.md, the document the "
+    "person approves. To revise the design, read design.md when it exists and write the "
+    "revision here.\n\n"
+    + DESIGN_TASK
+    + DESIGN_LAYOUT
+    + "\n## Claims check feedback\n{{claims_check_feedback}}\n\n"
+    "Return a short message naming the files you wrote."
+)
+
+
 #: What every package builder runs before it stops (`package_check.COMMAND`).
 _PACKAGE_STRUCTURE_CHECK = (
     "Before you stop, run `refactory-package-check` and fix what it reports: it checks "
@@ -314,6 +429,49 @@ PACKAGE_SELF_CHECK_FAST = (
     + "Never run the mode on the person's input itself.\n"
 )
 
+#: How create's builder uses a merged plan's code spec (C49, TEMPORARY): its first round
+#: starts from it, everything else still checks it, and the design and the brief win.
+CODESPEC_START = (
+    # Only before the first attempt (no ``commit`` yet): from then on the builder's own
+    # attempt is its starting point.
+    "{% if codespec == 'yes' %}{% if commit %}{% else %}"
+    "## The code spec\n"
+    "`" + plan_step.CODESPEC + "` in the run directory is the planner's draft of this "
+    "package, written with the design and never reviewed. This is your first round: start "
+    "from it. "
+    "{% if revision_of %}Your workspace holds the package as it is now, and the spec "
+    "drafts the files the revision adds or changes (all but `" + plan_step.CODESPEC_NOTES
+    + "`, which lists what the planner left open): bring them into the package with "
+    "targeted edits, keeping every other file as it is. "
+    "{% else %}Copy its files into your workspace (all but `" + plan_step.CODESPEC_NOTES
+    + "`, which lists what the planner left open). {% endif %}"
+    "Then make the package right: check each behaviour against the design and the brief, "
+    "and run the checks below. Where the spec disagrees with design.md (its "
+    "`## Corrections at approval` first) or with the brief, they win: a behaviour is never "
+    "right because the spec has it. After this round your last attempt is your starting "
+    "point, and the spec is not used again.\n"
+    "{% if codespec_check %}How the spec compares with the design, file by file: "
+    "{{codespec_check}}\n{% endif %}\n"
+    "{% endif %}{% endif %}"
+)
+
+#: What create's design-blind verifier is told of a code spec (C49, TEMPORARY).
+CODESPEC_BLIND = (
+    "{% if codespec == 'yes' %}\nDo not read `" + plan_step.CODESPEC + "` either: it is the "
+    "planner's draft, and you verify against the brief and the repository only.\n{% endif %}"
+)
+
+#: What create's reviewers are told of a code spec (C49, TEMPORARY): never evidence.
+CODESPEC_REVIEW = (
+    "{% if codespec == 'yes' %}"
+    "\n## The code spec\n"
+    "`" + plan_step.CODESPEC + "` in the run directory is the planner's unreviewed draft "
+    "the builder started from. It is neither a requirement nor evidence: judge the "
+    "package against the brief, the approved design and its corrections; a behaviour is "
+    "never right because the spec has it.\n"
+    "{% endif %}"
+)
+
 #: create's builder prompt (`build_loop.wire_build_loop`'s ``emit_prompt``): the build
 #: loop's workspace builder, with create's package rules.
 CREATE_EMIT_PROMPT = (
@@ -325,7 +483,8 @@ CREATE_EMIT_PROMPT = (
     + "## The design\nRead the approved design from `design.md` in the run directory. It "
     "contains the package design with all operations, nodes, knobs, and score "
     "definitions.\n\n"
-    "## What this mode must take as input\n{{requires_input}}\n\n"
+    + CODESPEC_START
+    + "## What this mode must take as input\n{{requires_input}}\n\n"
     "## API\n{{api}}\n\n"
     "## Reference package\n{{reference}}\n\n"
     "## What went wrong last time\n{{validation}}\n\n"
@@ -394,6 +553,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
         return {
             # The build loop's knobs (`build_loop.build_loop_knobs`), as design declares them.
             **loop,
+            # The front end's A/B switches (C49), TEMPORARY: today's front by default.
+            **plan_step.plan_step_knobs(),
             "design_attempts": Knob(
                 0, "int", lo=0, hi=STRATEGY_SENDBACKS_CAP,
                 description="how many times a strategy with form problems is sent back "
@@ -598,6 +759,42 @@ class CreateMode(build_loop.LoopLimits, Mode):
             notes="reloop once only when there is no parseable plan; otherwise proceed, "
                   "with what is off listed on the approval card",
         ))
+        # ── the front end's A/B switches (C49, TEMPORARY: `plan_step`) ──
+        # Each router routes ``proceed`` on today's path; the knobs' defaults keep it.
+        graph.add(Node(
+            "route_perspectives", "gate", evaluator="refactory_dsh.plan_step:route_perspectives",
+            writes=("strategy-plan.json", "strategy/"),
+            produces=("strategy_plan",),
+            knobs=("perspectives",),
+            max_iterations=16,
+            notes=(steering.ROUTER_MARK + " TEMPORARY (C49): the perspectives run, or the plan "
+                   "weighs the approaches itself"),
+        ))
+        graph.add(Node(
+            "route_plan", "gate", evaluator="refactory_dsh.plan_step:route_plan",
+            produces=("codespec",),
+            knobs=("plan_step", "codespec"),
+            max_iterations=16,
+            notes=(steering.ROUTER_MARK + " TEMPORARY (C49): plan in two steps "
+                   "(synthesize_strategy, design) or one (plan)"),
+        ))
+        graph.add(Node(
+            "route_design", "gate", evaluator="refactory_dsh.plan_step:route_design",
+            # Not plan-design.md as a read: only the merged path writes it, and a declared
+            # input must exist on the spine.
+            writes=("design.md",),
+            knobs=("plan_step",),
+            max_iterations=16,
+            notes=(steering.ROUTER_MARK + " TEMPORARY (C49): after the review, write the design, "
+                   "or make the plan's design design.md"),
+        ))
+        graph.add(Node(
+            "route_redesign", "gate", evaluator="refactory_dsh.plan_step:route_plan_step",
+            knobs=("plan_step",),
+            max_iterations=16,
+            notes=(steering.ROUTER_MARK + " TEMPORARY (C49): a design sent back is rewritten by "
+                   "design, or by plan"),
+        ))
         graph.add(Node(
             "strategy_director", "agent",
             prompt_template=(
@@ -628,15 +825,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
                 "## What this mode must take as input\n{{requires_input}}\n\n"
                 + ACCEPTANCE_BASELINE
-                + "Compile the perspectives into one plan, the strategy. " + COVER_EVERY_ASK
-                + "Then decide the approach: consider at least two, say why the one you chose wins, "
-                "say what it will not do, name the existing mode it is closest to, and "
-                "describe the graph you intend to write.\n\n"
-                "The research detail files (`research/*.md`) and strategy detail "
-                "files (`strategy/*.md`) are available as reads. Each carries finding "
-                "ids (`FND-<slug>-<n>`). Include a `findings` field in the strategy "
-                "mapping every finding id to the node or knob that handles it, or "
-                "`[set-aside: reason]`.\n\n" + STRATEGY_SCHEMA
+                + STRATEGY_TASK + STRATEGY_SCHEMA
             ),
             reads=("brief.json", "survey.json", "research-plan.json",
                    "strategy-plan.json", "strategy-review.txt",
@@ -644,6 +833,26 @@ class CreateMode(build_loop.LoopLimits, Mode):
             writes=("strategy.json",),
             produces=("strategy",),
             notes="compile the perspectives into one intent-faithful strategy",
+        ))
+        # The merged plan (C49, TEMPORARY until the A/B decides): synthesize_strategy's
+        # and design's jobs in one session, the same two files for the same readers.
+        graph.add(Node(
+            "plan", "agent",
+            prompt_template=PLAN_PROMPT,
+            reads=("brief.json", "survey.json", "research-plan.json",
+                   "strategy-plan.json", "strategy-review.txt",
+                   "research/", "strategy/", SURVEY_FILE,
+                   "reviews/design-review-feedback.txt", API_FILE, REFERENCE_FILE),
+            writes=("strategy.json", plan_step.PLAN_DESIGN, plan_step.CODESPEC),
+            produces=("strategy",),
+            notes="TEMPORARY (C49): write the strategy and the design from it in one step",
+        ))
+        graph.add(Node(
+            "check_codespec", "op", call="refactory_dsh.plan_step:check_codespec",
+            reads=(plan_step.PLAN_DESIGN, plan_step.CODESPEC),
+            produces=("codespec_card", "codespec_check"),
+            notes="TEMPORARY (C49): compare the code spec's files with the design's, for "
+                  "the card and the builder; never a send-back",
         ))
         graph.add(Node(
             "review", "gate", evaluator=f"{OPS}:review_design",
@@ -696,8 +905,9 @@ class CreateMode(build_loop.LoopLimits, Mode):
             produces=("reloop_scope", "reloop_scope_reason", "gate_strategy_feedback",
                       "gate_revision_instruction"),
             max_iterations=4,
-            notes="route to design (document), synthesize_strategy (approach) or "
-                  "research_director (research)",
+            notes="route to the design's writer (document) or the plan (approach), through "
+                  "the front end's switches (design or plan; synthesize_strategy or plan), or "
+                  "to research_director (research)",
         ))
         graph.add(Node(
             "design", "agent",
@@ -705,22 +915,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "{{intent}}\n\n"
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"
                 "## The class of work this harness is for\n{{class_of_work}}\n\n"
-                "Read the API and write the design for the package: every "
-                "operation, every node, every knob, and what score() reads. Be concrete "
-                "and complete — the next step writes the code from your design alone. "
-                "For each required deliverable, name its meaningful content, producer, "
-                "run-time check, and whether score() measures it. A placeholder or "
-                "same-named fallback is not the "
-                "requested output. Design for the whole class of work, not for one "
-                "sample."
-                # How a Task-bound or data-fed harness takes its items: only for a harness
-                # with a `data` node, as in the emit prompt (`TASK_BINDING_RULES`).
-                "{% if data_node == 'yes' %} When a Task is bound, the harness reads its "
-                "input from that Task's item or accepts it as a declared input. The `data` "
-                "node is the harness's input port, so its items come from the Task it binds "
-                "or from a `source_path` with a `source_format` at run time, never from a "
-                "list baked into the graph.{% endif %}\n\n"
-                "## The approach that was chosen\n{{strategy}}\n\n"
+                + DESIGN_TASK
+                + "## The approach that was chosen\n{{strategy}}\n\n"
                 "## What this mode must take as input\n{{requires_input}}\n"
                 "## API\n{{api}}\n\n"
                 "## Reference package\n{{reference}}\n\n"
@@ -728,13 +924,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "## What the design checks found\n{{design_review_feedback}}\n\n"
                 "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
                 "{{gate_revision_instruction}}\n\n"
-                "{% if revision_of %}" + REVISION_CLAIMS + "{% endif %}"
-                # Design's layout, said of a package: the build loop's steps read its
-                # sections (apply_corrections, the QA synthesis, the restore guard).
-                + design_contract.prompt_contract(design_contract.PACKAGE_WORDING)
-                + "\nThe person who approves the design reads it before anything is "
-                "built: keep it short.\n"
-                "\n## Claims check feedback\n{{claims_check_feedback}}"
+                + DESIGN_LAYOUT
+                + "\n## Claims check feedback\n{{claims_check_feedback}}"
             ),
             reads=("brief.json", "strategy.json", "reviews/design-review-feedback.txt",
                    API_FILE, REFERENCE_FILE),
@@ -806,34 +997,55 @@ class CreateMode(build_loop.LoopLimits, Mode):
             emit_reads=CREATE_EMIT_READS,
             # Create's front has no pitfalls step.
             pitfalls=False,
-            review_notes={"health_checker": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW,
-                          "code_reviewer": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW,
-                          "qa_director": QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW,
-                          "qa_director_rerun": QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW},
+            review_notes={"health_checker": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW + CODESPEC_REVIEW,
+                          "code_reviewer": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW + CODESPEC_REVIEW,
+                          "qa_director": (QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW
+                                          + CODESPEC_REVIEW),
+                          "qa_director_rerun": (QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW
+                                                + CODESPEC_REVIEW)},
             report_writes=("create.json",),
             report_produces=("created",),
+            # A merged plan's code spec, corrected with the design (C49, TEMPORARY).
+            codespec=True,
         )
+
+        # The design-blind verifier is told to leave a merged plan's code spec alone too, in
+        # create only and only with one: its prompt is design mode's otherwise (C49).
+        verifier = graph.nodes["verifier"]
+        graph.nodes["verifier"] = replace(verifier,
+                                          prompt_template=verifier.prompt_template + CODESPEC_BLIND)
 
         graph.connect("prepare", "survey")
         graph.connect("survey", "research_director")
         graph.connect("research_director", "record_findings")
         graph.connect("record_findings", "gate_research")
         graph.connect("gate_research", "research_director", condition="reloop")
-        graph.connect("gate_research", "strategy_director", condition="proceed")
-        graph.connect("strategy_director", "synthesize_strategy")
+        graph.connect("gate_research", "route_perspectives", condition="proceed")
+        graph.connect("route_perspectives", "strategy_director", condition="proceed")
+        graph.connect("route_perspectives", "route_plan", condition="skip")
+        graph.connect("strategy_director", "route_plan")
+        graph.connect("route_plan", "synthesize_strategy", condition="proceed")
+        graph.connect("route_plan", "plan", condition="merged")
         graph.connect("synthesize_strategy", "review")
-        graph.connect("review", "synthesize_strategy", condition="reloop")
+        graph.connect("plan", "check_codespec")
+        graph.connect("check_codespec", "review")
+        graph.connect("review", "route_plan", condition="reloop")
         graph.connect("review", "repair_strategy", condition="repair")
         graph.connect("repair_strategy", "review")
-        graph.connect("review", "design", condition="proceed")
+        graph.connect("review", "route_design", condition="proceed")
+        graph.connect("route_design", "design", condition="proceed")
+        # The merged plan wrote the design with the strategy: on to the design's checks.
+        graph.connect("route_design", "check_design_claims", condition="merged")
         graph.connect("design", "check_design_claims")
         graph.connect("check_design_claims", "gate_design_review")
-        graph.connect("gate_design_review", "design", condition="reloop")
+        graph.connect("gate_design_review", "route_redesign", condition="reloop")
         graph.connect("gate_design_review", "gate_strategy", condition="proceed")
+        graph.connect("route_redesign", "design", condition="proceed")
+        graph.connect("route_redesign", "plan", condition="merged")
         graph.connect("gate_strategy", "classify_reloop", condition="reloop")
         graph.connect("classify_reloop", "scope_reloop")
-        graph.connect("scope_reloop", "design", condition="document")
-        graph.connect("scope_reloop", "synthesize_strategy", condition="approach")
+        graph.connect("scope_reloop", "route_redesign", condition="document")
+        graph.connect("scope_reloop", "route_plan", condition="approach")
         graph.connect("scope_reloop", "research_director", condition="research")
         # The approval joins the build loop where every send-back to the builder does
         # (`build_loop.ENTRY`, pick_corrections): a correction given at the approval is
