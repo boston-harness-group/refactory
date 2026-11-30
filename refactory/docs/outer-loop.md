@@ -51,7 +51,9 @@ candidates are kept. The `selection` setting (`loop/config.py:475`) controls how
   `loop/paired.py:14`) on same-round per-item val scores beats the incumbent, with
   Holm-Bonferroni correction across the round's candidates at `paired_alpha` (default
   0.10, `loop/config.py:539`). Among passing candidates, the one with the best paired
-  margin is kept. Parents are the pool, as under `pool`.
+  margin is kept. Parents are the pool, as under `pool`. The report and journal
+  give a re-scored candidate's val score as the mean of its measurements;
+  selection uses the gate's own comparisons, unchanged.
 
   **False-keep control.** `paired` controls the false-keep rate at `paired_alpha`
   (the probability of accepting a candidate that is not truly better). With the

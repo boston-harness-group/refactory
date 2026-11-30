@@ -55,6 +55,18 @@ from refactory_dsh.loop.config import EpochSummary, NOT_APPLIED, NO_VALIDATION, 
 from refactory_dsh.loop.report import _codes, _edit_record, _yield
 
 
+def _val_occasion_mean(occasions: Sequence[dict[str, Any]]) -> float | None:
+    """Mean of non-budget-stopped val occasion scores, for reporting only.
+
+    Val uses the same items every occasion (same seed), so each occasion's
+    score is the mean of the same set of items; averaging occasions is
+    equivalent to the per-item-mean-of-means that evidence.py computes.
+    """
+    scores = [o["score"] for o in occasions
+              if not o.get("budget_stopped") and o.get("score") is not None]
+    return sum(scores) / len(scores) if scores else None
+
+
 # ---------------------------------------------------------------------------
 # Pluggable selectors — one per ``selection`` value
 # ---------------------------------------------------------------------------
@@ -588,6 +600,17 @@ class _GatingMixin:
             if any(c.id not in gate.cache for c in wave):
                 return
 
+    def _val_mean(self, candidate_id: str) -> float | None:
+        """Mean of a candidate's non-budget-stopped val occasion scores, for reporting.
+
+        Val uses the same items every occasion (same seed), so the per-occasion mean
+        equals the per-item-mean-of-means that evidence.py computes for train.
+        Selection still uses the gate's own comparisons unchanged.
+        """
+        return _val_occasion_mean(
+            (self._part_results.get(candidate_id) or {}).get(task_module.VAL) or ()
+        )
+
     def best_score_fields(self, winner: Candidate) -> dict[str, Any]:
         """The report's ``best_score`` for ``winner``: with ``val_gate`` its val score,
         said so, with its train score (none when its train run failed) beside it;
@@ -595,7 +618,9 @@ class _GatingMixin:
         if not self.config.val_gate or self._custom_strategy is not None:
             return {"best_score": winner.score}
         gate = self._gate()
-        val = gate.cache.get(winner.id, gate.best_score if winner.id == gate.best_id else None)
+        val = (self._val_mean(winner.id) if self.selection_mode() == "paired" else None)
+        if val is None:
+            val = gate.cache.get(winner.id, gate.best_score if winner.id == gate.best_id else None)
         return {"best_score": val, "best_score_basis": "val: the validation gate's score",
                 "best_train_score": winner.score}
 

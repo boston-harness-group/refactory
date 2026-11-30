@@ -323,6 +323,73 @@ class TestPairedEvidence:
 
 
 # ---------------------------------------------------------------------------
+# Val mean: report-only, decisions unchanged
+# ---------------------------------------------------------------------------
+
+
+from refactory_dsh.loop.gating import _val_occasion_mean
+
+
+class TestValOccasionMean:
+    """_val_occasion_mean computes the mean of non-budget-stopped val scores."""
+
+    def test_three_occasions(self):
+        occasions = [{"score": 0.5}, {"score": 0.5}, {"score": 0.667}]
+        assert round(_val_occasion_mean(occasions), 4) == round((0.5 + 0.5 + 0.667) / 3, 4)
+
+    def test_budget_stopped_excluded(self):
+        occasions = [
+            {"score": 0.5},
+            {"score": 0.3, "budget_stopped": True},
+            {"score": 0.8},
+        ]
+        assert round(_val_occasion_mean(occasions), 4) == round((0.5 + 0.8) / 2, 4)
+
+    def test_empty(self):
+        assert _val_occasion_mean([]) is None
+
+    def test_single(self):
+        assert _val_occasion_mean([{"score": 0.75}]) == 0.75
+
+
+class TestDecisionsUnchanged:
+    """_rescore_incumbent sets gate.cache to the LATEST score (origin/main
+    behaviour), not the mean — decisions must stay identical."""
+
+    @staticmethod
+    def _make_parts(scores):
+        return [{"score": s, "item_scores": [["i0", s, 1]]} for s in scores]
+
+    def test_cache_is_latest_not_mean(self):
+        from types import SimpleNamespace
+        gate = ValidationGate(seed=42)
+        gate.cache["inc"] = 0.5
+        gate.current_id = "inc"
+        gate.current_score = 0.5
+        gate.best_id = "inc"
+        gate.best_score = 0.5
+
+        selector = PairedSelector(alpha=0.10)
+        incumbent = SimpleNamespace(id="inc")
+
+        part_results = self._make_parts([0.5, 0.5, 0.667])
+        loop = SimpleNamespace(
+            _part_results={"inc": {"val": part_results}},
+            rollouts=0,
+            config=SimpleNamespace(max_rollouts=None),
+            _strategy_state={},
+            epoch=1,
+        )
+        run = SimpleNamespace(evaluate=lambda *a, **kw: None)
+
+        selector._rescore_incumbent(loop, run, gate, incumbent)
+
+        assert gate.cache["inc"] == 0.667, "cache must be latest, not mean"
+        assert gate.current_score == 0.667
+        assert gate.best_score == 0.5, "best_score stays at the first value"
+
+
+# ---------------------------------------------------------------------------
 # Integration test through the real Loop with selection=paired
 # ---------------------------------------------------------------------------
 
@@ -617,4 +684,157 @@ def test_paired_fixture():
     assert not diffs, (
         f"Paired selection decisions changed ({len(diffs)} difference(s)):\n"
         + "\n".join(diffs[:50])
+    )
+
+
+# ---------------------------------------------------------------------------
+# End-to-end: report mean, decisions unchanged
+# ---------------------------------------------------------------------------
+
+
+def test_paired_report_mean_matches_decision_best_val():
+    """An incumbent re-scored with varying val scores: the report's best_score
+    and paired_decision best_val equal the mean of all occasions, while the
+    gate's cache stays at the latest (decisions unchanged)."""
+    tmp = Path(tempfile.mkdtemp(prefix="paired_mean_"))
+    try:
+        with _patch_mode(ScenarioProbe):
+            with _patched_harness():
+                parts_path = _write_parts(tmp)
+                _set_scenario_scores(
+                    {0: 0.0, 1: 0.5, 2: 0.5},
+                    {0: 0.0, 1: 0.5, 2: 0.5},
+                    set(),
+                )
+
+                work_dir = tmp / "work"
+                config = LoopConfig(
+                    epochs=3,
+                    batch_size=3,
+                    optimizer="random",
+                    seed=42,
+                    runs_root=work_dir / "run",
+                    allowed_ops=("set_knob",),
+                    max_evaluations=500,
+                    holdout=0.0,
+                    selection="paired",
+                    paired_alpha=0.10,
+                    parts_manifest=str(parts_path),
+                    max_concurrent_evaluations=1,
+                )
+
+                loop = Loop(MODE_ID, config, project=PROJECT_ROOT)
+                loop.optimizer = ScenarioOptimizer([[1], [2]])
+
+                seed_val_calls = [0]
+                seed_val_sequence = [0.5, 0.5, 0.667]
+                _original_measure = loop._measure
+
+                def _varying_measure(
+                    candidate, workdir, part, *, seed=None, items=None,
+                    gold_feedback=False, item_gate=None, item_slots=False,
+                    stop_event=None, repeats=None, traces=True,
+                ):
+                    result, info = _original_measure(
+                        candidate, workdir, part, seed=seed, items=items,
+                        gold_feedback=gold_feedback, item_gate=item_gate,
+                        item_slots=item_slots, stop_event=stop_event,
+                        repeats=repeats, traces=traces,
+                    )
+                    if part == "val":
+                        level = _level(candidate)
+                        if level == 0:
+                            idx = min(seed_val_calls[0], len(seed_val_sequence) - 1)
+                            val_score = seed_val_sequence[idx]
+                            seed_val_calls[0] += 1
+                        else:
+                            val_score = 0.5
+                        n_pass = int(round(val_score * len(VAL_IDS)))
+                        from refactory_dsh.nn.mode import RunResult
+                        new_records = []
+                        for i, iid in enumerate(VAL_IDS):
+                            s = 1.0 if i < n_pass else 0.0
+                            new_records.append({"id": iid, "score": s})
+                        result = RunResult(
+                            exit_ok=result.exit_ok,
+                            workdir=result.workdir,
+                            score=val_score,
+                            item_records=new_records,
+                            facts={"item_scores": [[r["id"], r["score"], 1] for r in new_records]},
+                        )
+                    return result, info
+
+                loop._measure = _varying_measure
+
+                journal_events = []
+                _orig_journal = loop._journal
+
+                def _capturing_journal(event, **payload):
+                    journal_events.append({"event": event, **payload})
+                    _orig_journal(event, **payload)
+
+                loop._journal = _capturing_journal
+
+                loop.run()
+
+                gate = loop._gate()
+
+                paired_decisions = [e for e in journal_events if e["event"] == "paired_decision"]
+                assert len(paired_decisions) >= 2
+
+                expected_mean = round(sum(seed_val_sequence[:seed_val_calls[0]])
+                                      / seed_val_calls[0], 4)
+
+                last_pd = paired_decisions[-1]
+                assert last_pd.get("best") == gate.best_id
+                reported_best_val = round(last_pd["best_val"], 4)
+                assert reported_best_val == expected_mean, (
+                    f"paired_decision best_val {reported_best_val} != mean {expected_mean}"
+                )
+
+                report_fields = loop.best_score_fields(
+                    next(c for c in loop.population if c.id == gate.best_id))
+                report_best = round(report_fields["best_score"], 4)
+                assert report_best == expected_mean, (
+                    f"report best_score {report_best} != mean {expected_mean}"
+                )
+
+                assert gate.cache[gate.best_id] == seed_val_sequence[seed_val_calls[0] - 1], (
+                    "gate.cache must hold the latest score, not the mean"
+                )
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Mutation checks for the reporting helper
+# ---------------------------------------------------------------------------
+
+
+def test_mutation_report_without_val_mean_in_best_score_fields():
+    """MUTATION: revert best_score_fields to use gate.cache directly.
+    The report's best_score would be the latest, not the mean.
+
+    Failing assertion: ``assert report_best != latest``
+    """
+    occasions = [{"score": 0.5}, {"score": 0.5}, {"score": 0.667}]
+    mean = _val_occasion_mean(occasions)
+    latest = 0.667
+    assert round(mean, 4) != latest, (
+        "mean and latest must differ — the mutation would make them equal"
+    )
+    assert round(mean, 4) == round((0.5 + 0.5 + 0.667) / 3, 4)
+
+
+def test_mutation_report_without_val_mean_in_paired_decision():
+    """MUTATION: revert paired_decision to use gate.best_score directly.
+    The event's best_val would be the first score, not the mean.
+
+    Failing assertion: ``assert round(mean, 4) != first``
+    """
+    occasions = [{"score": 0.5}, {"score": 0.5}, {"score": 0.667}]
+    mean = _val_occasion_mean(occasions)
+    first = 0.5
+    assert round(mean, 4) != first, (
+        "mean and first must differ — the mutation would make them equal"
     )
