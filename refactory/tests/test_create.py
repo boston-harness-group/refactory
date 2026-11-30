@@ -1184,7 +1184,7 @@ def test_the_gate_comes_after_the_design_and_its_checks():
     assert routes[("gate_design_review", "proceed")] == "gate_strategy"
     assert routes[("gate_strategy", "proceed")] == ENTRY
     assert graph.nodes["gate_design_review"].evaluator == (
-        "refactory_dsh.design_ops:gate_design_review")
+        "refactory_dsh.create_ops:gate_package_design_review")
     assert "design.md" in graph.nodes["gate_strategy"].reads
 
 
@@ -1206,6 +1206,8 @@ def test_the_card_shows_the_designs_summary_both_reviews_and_the_advisories(tmp_
         "Strategy review: PASS\n\nOther advisories: 1\n"
         "- research: the plan has 1 direction(s); three to five are suggested"), question
     assert "Approve the design before any code is written? It is in design.md" in question
+    # Create has no pitfalls step: the card says nothing about pitfalls (the fact keeps why).
+    assert "Pitfalls" not in question and "pitfalls check skipped" in ctx.facts["pitfall_coverage"]
 
 
 def test_a_design_without_changes_goes_back_once_then_to_the_gate_with_fail(tmp_path):
@@ -1230,6 +1232,20 @@ def test_a_design_without_changes_goes_back_once_then_to_the_gate_with_fail(tmp_
            "build needs, or it is empty: ## Changes" in question, question
     knob = CreateMode.declare()["design_review_attempts"]
     assert (knob.default, knob.hi) == (1, 2)
+
+
+def test_the_design_rewrite_cap_holds_when_the_knob_bound_is_bypassed(tmp_path):
+    """The owner's rule in code: create's design is rewritten at most twice, even for a
+    ``design_review_attempts`` its knob bound would refuse."""
+    from refactory_dsh.nn import RunContext
+
+    ctx = RunContext(tmp_path, knobs={"design_review_attempts": 5}, facts={}, task={})
+    ctx.write_json("brief.json", {"name": NAME, "brief": "count"})
+    ctx.write_text("design.md", DESIGN_ANSWER.split("## Changes")[0])
+    verdicts = [create_ops.gate_package_design_review(ctx) for _ in range(4)]
+    assert verdicts == ["reloop", "reloop", "proceed", "proceed"]
+    assert ctx.facts["design_review_rewrites"] == create_ops.STRATEGY_SENDBACKS_CAP == 2
+    assert ctx.facts["design_review_status"].startswith("Design review: FAIL, 1 unresolved")
 
 
 def test_an_edit_checks_its_designs_claims_and_a_new_package_skips_with_a_reason(tmp_path):

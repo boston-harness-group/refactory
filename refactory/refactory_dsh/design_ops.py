@@ -837,7 +837,11 @@ def _gate_reloop_feedback(workdir: Path, gate: str) -> str:
     return "\n".join(latest)
 
 
-def gate_design_review(ctx: Any) -> str:
+#: Why a graph without a pitfalls step lists no pitfalls (the ``pitfall_coverage`` fact).
+PITFALLS_SKIPPED = "pitfalls check skipped: no pitfalls_researcher in this graph"
+
+
+def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
     """Send a design back only when the build cannot proceed without a rewrite.
 
     One design pass, with no reviewer between the design and the person's gate: a
@@ -1006,8 +1010,7 @@ def gate_design_review(ctx: Any) -> str:
         else:
             advisories.append("pitfalls.json is missing")
     else:
-        ctx.set_fact("pitfall_coverage",
-                     "pitfalls check skipped: no pitfalls_researcher in this graph")
+        ctx.set_fact("pitfall_coverage", PITFALLS_SKIPPED)
 
     # ── advisory 5: finding coverage ──
     # Research and perspective findings are read by the design writer. A design cites
@@ -1020,6 +1023,10 @@ def gate_design_review(ctx: Any) -> str:
     # Rewrites are counted, not visits: a design a person sends back at gate_strategy
     # that then lacks ## Changes still gets the rewrite it has not had.
     allowed = int(ctx.knob("design_review_attempts", 1))
+    if max_rewrites is not None:
+        # A mode's own cap in code (create's `create_ops.gate_package_design_review`), not
+        # only its knob's bound.
+        allowed = min(allowed, max_rewrites)
     rewrites = int(ctx.facts.get("design_review_rewrites", 0) or 0)
     used = int(ctx.facts.get("design_review_attempts_used", 0)) + 1
     ctx.set_fact("design_review_attempts_used", used)
@@ -1404,8 +1411,8 @@ def design_review_status(facts: dict) -> str:
 
 def advisory_lines(advisories: list[str]) -> list[str]:
     """The card's ``Other advisories: N`` heading and its ``- `` items, or [] when there
-    are none. Design's approval card (`design_review_status`) and create's
-    (`create_ops.strategy_card`) list what their gates let through this way."""
+    are none. Design's approval card (`design_review_status`) lists what its gates let
+    through this way, create's strategy findings among them (``strategy_review_advisory``)."""
     return [f"Other advisories: {len(advisories)}", *advisories] if advisories else []
 
 
@@ -1438,7 +1445,9 @@ def design_card(facts: dict, design_text: str = "") -> str:
     lines.append(f"{head}, nothing blocks the build" if head == "Design review: PASS" else head)
     lines.extend(rest)
     coverage = str(facts.get("pitfall_coverage") or "").strip()
-    if coverage:
+    # A graph with no pitfalls step (create's) says nothing about pitfalls on the card; the
+    # reason stays in the pitfall_coverage fact. Design's graph always has the step.
+    if coverage and coverage != PITFALLS_SKIPPED:
         first, *entries = coverage.splitlines()
         if first.strip() == "Pitfall citations:":
             entries = [entry.strip() for entry in entries if entry.strip()]
