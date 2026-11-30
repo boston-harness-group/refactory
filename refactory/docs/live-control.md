@@ -406,9 +406,9 @@ uv run refactory graph-control acknowledge --run /absolute/run
 
 This writes an acknowledgement bound to the checkpoint's SHA, moves pending
 delivery markers and outputs whose fingerprints differ from the checkpoint's
-recorded values under `.refactory/set-aside/<timestamp>/`, never deleting them,
-and lists them in the command's output and in a `manifest.json` inside the
-directory.
+recorded values under `.refactory/set-aside/<timestamp>/`, and lists them in the
+command's output and in a `manifest.json` inside the directory. Only the latest
+three set-aside directories are kept; older ones are removed automatically.
 
 For a fork with some branches completed before the crash: completed branches'
 outputs match the checkpoint's recorded fingerprints and stay in place.

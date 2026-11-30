@@ -189,3 +189,16 @@ def test_set_aside_never_moves_the_runs_own_configuration(tmp_path):
     assert config.is_file()
     assert not output.exists()
     assert (directory / 'outputs/design.md').is_file()
+
+
+def test_set_aside_prunes_old_directories(tmp_path):
+    """Only the latest 3 set-aside directories are kept."""
+    parent = tmp_path / '.refactory/set-aside'
+    parent.mkdir(parents=True)
+    for i in range(5):
+        d = parent / f'2026010{i}T000000Z'
+        d.mkdir()
+        (d / 'manifest.json').write_text('{}')
+    recovery.prune_set_aside(tmp_path)
+    remaining = sorted(d.name for d in parent.iterdir())
+    assert remaining == ['20260102T000000Z', '20260103T000000Z', '20260104T000000Z']

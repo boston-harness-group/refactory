@@ -930,6 +930,9 @@ def _set_aside_reopened(root: Path, target: str) -> None:
         if kept.is_dir():
             (aside / "workspaces").mkdir(parents=True, exist_ok=True)
             shutil.move(str(kept), str(aside / "workspaces" / _slug(node)))
+    from refactory_dsh.recovery import prune_set_aside
+
+    prune_set_aside(root)
 
 
 def _move_walked(root: Path, target: str, facts: dict[str, Any] | None) -> None:
