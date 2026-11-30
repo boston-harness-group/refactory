@@ -485,28 +485,45 @@ def test_a_package_attempt_is_checked_whole_without_a_targeted_pass(tmp_path, mo
     assert verdict == "reloop" and "README is missing" in verdict.reason
 
 
-def test_the_package_self_check_is_the_structural_check(tmp_path, monkeypatch):
-    """`prepare_check`'s self-check on a package attempt runs only the model-free
-    structural check: problems go back as a fix-up, spending no attempt; a pass goes on
-    to the reviews."""
+def test_the_package_self_check_is_the_whole_package_check(tmp_path, monkeypatch):
+    """`prepare_check`'s self-check on a package attempt is the whole package check -- the
+    structure, the smoke on the brief's samples and the empty-input run -- under its own
+    attempt label: what fails goes back as a fix-up naming the stage, spending no attempt;
+    a pass goes on to the reviews. No test command runs."""
     from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
 
     ctx = _design_ctx(tmp_path, monkeypatch)
     monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
-    monkeypatch.setattr(package_check, "check", lambda *a, **k: pytest.fail("the whole check"))
-    found = [["ops.py:3 bakes a fixed item list into the graph with `inline_items`"]]
-    monkeypatch.setattr(package_check, "self_check", lambda ctx, attempt: found[0])
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    labels: list[str] = []
+    outcomes = [
+        (False, "ValueError: /plates is not a git repository", "smoke"),
+        (False, package_check.problems_text(["ops.py:3 bakes `inline_items`"]), "structure"),
+        (True, "the package check passed", "pass"),
+    ]
+
+    def check(ctx, *, attempt=""):
+        labels.append(attempt)
+        ok, detail, stage = outcomes.pop(0)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
     verdict = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
     assert verdict == "reloop"
-    assert verdict.reason.startswith("self-check fix-up 1 of 2: the package check found 1 "
-                                     "problem(s), before any review ran")
-    assert "inline_items" in verdict.reason
-    assert ctx.facts["self_check_fixup_count"] == 1
-    assert "attempts_used" not in ctx.facts
-    found[0] = []
-    assert design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2") == "proceed"
+    assert verdict.reason.startswith("self-check fix-up 1 of 2: the mode failed when run on "
+                                     "the brief's samples, before any review ran")
+    assert "is not a git repository" in verdict.reason
+    assert ctx.facts["self_check_fixup_count"] == 1 and "attempts_used" not in ctx.facts
+    verdict = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert verdict.reason.startswith("self-check fix-up 2 of 2: the package check found "
+                                     "problems in its structure")
+    assert design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a3") == "proceed"
+    assert labels == ["a1.self", "a2.self", "a3.self"]
     entries = design_ops._self_checks(ctx)
-    assert [entry["outcome"] for entry in entries] == ["fixup", "pass"]
+    assert [(e["outcome"], e["stage"]) for e in entries] == [
+        ("fixup", "smoke"), ("fixup", "structure"), ("pass", "pass")]
     assert entries[-1]["selection"] == [package_check.COMMAND]
 
 
@@ -650,3 +667,63 @@ def test_the_judging_window_catches_a_write_after_the_reviews(tmp_path, project,
     (plates / "p1.csv").write_text("well,value\nA1,10\n")
     with pytest.raises(BuildLoopStop, match="written again"):
         package_check.window_damage(ctx, "a2", "judging")
+
+
+def _counting_smokes(monkeypatch) -> list[str]:
+    """Count the smoke runs the package check makes (the new mode's, then the empty-input
+    run's, each one `sandbox.smoke` call)."""
+    calls: list[str] = []
+    real = sandbox.smoke
+
+    def smoke(identifier, workdir, **kwargs):
+        calls.append(str(workdir))
+        return real(identifier, workdir, **kwargs)
+
+    monkeypatch.setattr(sandbox, "smoke", smoke)
+    return calls
+
+
+def test_the_check_reuses_the_self_checks_smoke_on_the_same_commit(tmp_path, project, plates,
+                                                                    monkeypatch):
+    """The check beside the reviews stands on the self-check's smoke and empty-input run
+    when it checks the very tree the self-check passed, with the same samples, settings
+    and input: one smoke per round, the receipts restored and the reuse recorded. The
+    structure is checked again."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    calls = _counting_smokes(monkeypatch)
+    assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
+    ran = len(calls)
+    assert ran >= 1
+    smoke = ctx.read_json("smoke.json")
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    assert len(calls) == ran, "the check ran the smoke again"
+    assert result.payload["reused_from"] == "a1.self"
+    assert "were the self-check's, a1.self" in result.stdout
+    assert ctx.read_json("smoke.json") == smoke
+    assert ctx.read_json(empty_input.RECEIPT)["status"] == "pass"
+
+
+@pytest.mark.parametrize("change", ["commit", "input", "knob"])
+def test_the_check_runs_the_smoke_again_when_anything_differs(tmp_path, project, plates,
+                                                              monkeypatch, change):
+    """A fix-up's commit, a change to the person's input or a smoke setting since the
+    self-check: the check runs the smoke and the empty-input run itself."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    calls = _counting_smokes(monkeypatch)
+    assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
+    ran = len(calls)
+    if change == "commit":
+        repo = tmp_path / "package-repo"
+        commit = _commit(repo, {"notes.txt": "a fix-up\n"})
+        monkeypatch.setattr(worktree, "recorded", lambda _run: SimpleNamespace(
+            path=str(repo), head=commit, base=commit))
+        ctx.set_fact("commit", commit)
+    elif change == "input":
+        (plates / "p2.csv").write_text("well,value\nB1,0.4\n")
+    else:
+        ctx.knobs["smoke_items"] = 2
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    assert len(calls) == 2 * ran
+    assert "reused_from" not in result.payload

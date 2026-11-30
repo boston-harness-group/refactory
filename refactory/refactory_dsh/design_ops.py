@@ -2046,6 +2046,9 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         # The package check's own receipts, as the smoke gate recorded them.
         outcome.update(smoke=ctx.read_json("smoke.json", {}) or {},
                        revision=ctx.read_json("revision.json", None))
+        if result.payload.get("reused_from"):
+            # The smoke and the empty-input run were the self-check's, on the same commit.
+            outcome["reused_from"] = result.payload["reused_from"]
     if merged:
         # Each passed in the self-check on this commit; the check did not run them again.
         outcome["self_check_passed"] = len(merged)
@@ -2116,6 +2119,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
             "attempt": int(ctx.facts.get("attempts_used", 0)),
             "check_mode": "full",
             "targeted_command": targeted_command,
+            **({"reused_from": outcome["reused_from"]} if outcome.get("reused_from") else {}),
         })
         return "proceed"
 
@@ -2592,30 +2596,42 @@ def _fixup_self_check(ctx: Any, command: str, check_timeout: int, prev_record: d
 
 def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
                         saved_base_unavailable: str, attempt: str) -> Any:
-    """A package attempt's self-check: the package check's model-free part on its commit
-    (`package_check.self_check`), settled as a test self-check is: problems go back to
-    emit as a fix-up within the same bounds (`_settle_self_check`), a pass goes on to the
-    reviews and the whole package check."""
+    """A package attempt's self-check: the whole package check on its commit
+    (`package_check.check`) -- the structure, then the mode run on the brief's samples (on
+    protected copies, through the run's own model route) and with its input empty --
+    settled as a test self-check is: a failure goes back to emit as a fix-up within the
+    same bounds (`_settle_self_check`), a pass goes on to the reviews and the check beside
+    them.
+
+    The structure alone passed every time in the live create runs whose built mode then
+    failed on the sample (a folder it refused as "not a git repository", an inner loop that
+    failed), so each attempt cost a review round. Run here, that failure costs a fix-up,
+    which spends no attempt and runs no review. The run makes the smoke, not the builder:
+    its shell has neither the run's model route nor its input guard (`workspace`). The
+    attempt's view and input windows are its own (``<attempt>.self``), apart from the
+    check's beside the reviews.
+    """
     import time
 
     from refactory_dsh import package_check
     from refactory_dsh.failfast import PrepassResult
 
     started = time.monotonic()
-    problems = package_check.self_check(ctx, attempt)
+    result = package_check.check(ctx, attempt=f"{attempt}{package_check.SELF_CHECK}")
     elapsed = round(time.monotonic() - started, 3)
+    stage = str((result.payload or {}).get("stage") or "")
     name = package_check.COMMAND
     prepass = PrepassResult(
         ran=True, early_stop=False, targeted_command=None, check_mode="targeted", result=None,
-        digest_text=package_check.problems_text(problems) if problems else "",
+        digest_text="" if result.ok else str(result.stdout or ""),
         selection=[name], ran_ids=[name], commands=[name], elapsed_s=elapsed)
     entry: dict[str, Any] = {
         "attempt": int(ctx.facts.get("attempts_used", 0)) + 1,
         "commit": str(ctx.facts.get("commit") or ""), "fixups_before": _fixups_used(ctx),
-        "selection": [name], "how_selected": {"package": "the structural package check"},
+        "selection": [name], "how_selected": {"package": package_check.SELF_CHECK_SAYS},
         "ran": [name], "cut": [], "commands": [name], "notes": [], "limit_s": 0,
-        "duration_s": elapsed, "timings": []}
-    unparsed = f"the package check found {len(problems)} problem(s)" if problems else ""
+        "duration_s": elapsed, "timings": [], "stage": stage}
+    unparsed = "" if result.ok else package_check.STAGE_SAYS.get(stage, f"the package check failed at {stage}")
     return _settle_self_check(ctx, prepass, entry, base="", inherited=[], not_built=[],
                               unparsed=unparsed, prev_record=prev_record,
                               saved_base_unavailable=saved_base_unavailable, attempt=attempt,

@@ -474,3 +474,64 @@ def test_a_correction_at_the_gate_reaches_the_design_and_the_build(tmp_path, pro
     assert "in steps of two" in (run / "design.md").read_text()
     [builder] = _builder_prompts(second)
     assert "CORRECTION-NOTE: count in steps of two" in builder
+
+
+#: A mode that refuses the brief's sample folder at runtime, as a live create run's first
+#: build did ("not a git repository"), after writing into the folder it was given.
+NEEDS_A_REPO = '''\
+from pathlib import Path
+
+
+def summarise(ctx):
+    folder = Path(str(ctx.knob("input_dir", "") or "."))
+    (folder / "touched.txt").write_text("the mode wrote here")
+    if not (folder / ".git").exists():
+        raise ValueError(f"{folder} is not a git repository")
+    return {"rows": 0}
+'''
+
+
+def test_a_mode_that_fails_on_the_sample_is_fixed_before_any_review(tmp_path, project):
+    """The run's self-check runs the attempt on the brief's sample, on a protected copy,
+    before any review (`design_ops._package_self_check`). A mode whose structure is sound
+    but which fails at runtime there -- the live create runs' first builds -- goes back to
+    the builder as a fix-up, with what the mode said; the fixed attempt is the only one
+    reviewed, so the check beside the reviews sends nothing back. The person's sample is
+    never written: the mode ran on a copy."""
+    import hashlib
+
+    from test_empty_input_check import REFUSES, plate_files
+
+    plates = tmp_path / "plates"
+    plates.mkdir()
+    (plates / "p1.csv").write_text("well,value\nA1,0.1\nA2,0.2\n")
+    before = hashlib.sha256((plates / "p1.csv").read_bytes()).hexdigest()
+    broken = plate_files(NAME, NEEDS_A_REPO)
+    fixed = {"ops.py": plate_files(NAME, REFUSES)["ops.py"]}
+    model = FakeModel([*script()[:4], render(broken), render(fixed), *PASSING_REVIEWS,
+                       OVERWATCH_PASS])
+    create_module.create(_config(tmp_path, requires_input="input_dir",
+                                 samples=[f"input_dir={plates}"]), client=model)
+
+    builds = _builder_prompts(model)
+    assert len(builds) == 2
+    # The builder is told the run runs its mode on the samples as soon as it stops.
+    assert "the run itself runs the mode on the brief's samples" in builds[0]
+    told = builds[1].split("## What went wrong last time", 1)[1].split("## What the reviews", 1)[0]
+    assert "the mode failed when run on the brief's samples" in told
+    assert "is not a git repository" in told
+    # The fix-up ran no review; the one review round followed the fixed build.
+    reviews = [i for i, p in enumerate(model.prompts) if "You are the health checker." in p]
+    assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])
+    run = tmp_path / "run"
+    records = [json.loads(line) for line in (run / "self-check-record.jsonl").read_text().splitlines()]
+    assert [(r["outcome"], r.get("stage")) for r in records] == [("fixup", "smoke"), ("pass", "pass")]
+    # No send-back spent an attempt: the check beside the reviews passed the first one it
+    # saw, and the package is installed.
+    from refactory_dsh.run import _read_facts
+    assert json.loads((run / "create.json").read_text())["installed"] is True
+    assert int(_read_facts(run).get("attempts_used") or 0) == 0
+    # The person's sample is as it was; the broken mode wrote into its own copy.
+    assert sorted(p.name for p in plates.iterdir()) == ["p1.csv"]
+    assert hashlib.sha256((plates / "p1.csv").read_bytes()).hexdigest() == before
+    assert list((run / "smoke").glob("*/input-copies/**/touched.txt"))
