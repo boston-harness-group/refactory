@@ -17,6 +17,10 @@ each window instead (`window_baseline`, then ``check(..., at=...)``): a write ma
 before the window began is not blamed on it. What the run already found stays
 blamed the run's way: a damaged file keeps its original record in the window's
 baseline, so writing it again, even with the same content, is caught as repeated.
+
+The copies are checked too (C33, `snapshot_copies` before the run, `copy_changes` after):
+a write into them, ``.git`` included, is a write the mode would make into the person's
+folder in real use (`InputCopyChanged`).
 """
 
 from __future__ import annotations
@@ -615,7 +619,13 @@ def check(
     seen: dict[str, str] = state["seen"]
     new: list[str] = []
     blamed_before = _paths(state["history"])
-    for path in sorted(before.keys() | after.keys() | seen.keys()):
+    # Damage found under another input (a window over other inputs: an adversarial case
+    # points its input knob at a fixture) is not this check's to judge, nor to forget.
+    roots = [Path(inp.path) for inp in inputs]
+    judged = {path for path in seen
+              if path in before or path in after or any(Path(path).is_relative_to(root)
+                                                        for root in roots)}
+    for path in sorted(before.keys() | after.keys() | judged):
         orig, cur = before.get(path), after.get(path)
         if orig is None and cur is None:
             seen.pop(path, None)  # a file the mode added, since removed by the person
@@ -731,5 +741,102 @@ def _changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
         elif path not in after:
             changed.append(f"removed: {path}")
         elif _differs(before[path], after[path]):
+            changed.append(f"modified: {path}")
+    return changed
+
+
+# ── the copies themselves (C33) ──────────────────────────────────────────────────────
+
+
+class InputCopyChanged(ValueError):
+    """A run of the created mode wrote into its own copy of the input (C33).
+
+    The person's files were not touched, since the run was given copies, but a mode that
+    writes into the input it is handed (``git init``, a commit, a chmod, an edit in place)
+    would write into the person's folder in real use. A repairable code finding, typed:
+    its text quotes paths the mode chose, so it is never classified by its words.
+    """
+
+    def __init__(self, changes: list[str]):
+        self.changes = changes
+        summary = "; ".join(changes[:5]) + (f" (and {len(changes) - 5} more)"
+                                            if len(changes) > 5 else "")
+        super().__init__(
+            f"the run wrote into its copy of the input (the person's own files were not "
+            f"touched, but in real use they would be): {summary}. A created mode must "
+            "never write into its inputs: work on a copy or a scratch repository of its "
+            "own and hand back files, a patch or a branch")
+
+
+#: The parts of a ``.git`` folder whose change is a write into the repository: what HEAD
+#: points at, the branches and tags, the settings. Not the index or the objects, which git
+#: rewrites on a read-only command (``git status`` refreshes the index).
+_GIT_STATE = ("HEAD", "config", "packed-refs", "refs")
+
+
+def snapshot_copies(root: Path) -> dict[str, str]:
+    """Every file under ``root`` (a run's ``input-copies``), by its path relative to it,
+    as ``<sha256>:<mode bits>``: so an edit, an added or removed file and a chmod all show.
+
+    A ``.git`` is recorded too, unlike `_hash_path`: its presence (``<dir>/.git``, so a
+    ``git init`` shows) and its state (`_GIT_STATE`, so a commit, a new branch or a
+    changed setting shows).
+    """
+    root = Path(root)
+    found: dict[str, str] = {}
+    if not root.is_dir():
+        return found
+
+    def record(path: Path) -> str | None:
+        digest = _record(path)
+        if digest is None:
+            return None
+        try:
+            mode = stat.S_IMODE(path.lstat().st_mode)
+        except OSError:
+            return None
+        return f"{digest.split('@', 1)[0]}:{mode:o}"
+
+    for dirpath, dirnames, filenames in os.walk(root):
+        here = Path(dirpath)
+        if ".git" in dirnames or ".git" in filenames:
+            dot_git = here / ".git"
+            found[str(dot_git.relative_to(root))] = "git-dir" if dot_git.is_dir() else (
+                record(dot_git) or "git-file")
+            if dot_git.is_dir():
+                for part in _GIT_STATE:
+                    state = dot_git / part
+                    paths = [state] if state.is_file() else sorted(
+                        p for p in state.rglob("*") if p.is_file()) if state.is_dir() else []
+                    for path in paths:
+                        entry = record(path)
+                        if entry is not None:
+                            found[str(path.relative_to(root))] = entry
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        for name in filenames:
+            if name == ".git":
+                continue
+            entry = record(here / name)
+            if entry is not None:
+                found[str((here / name).relative_to(root))] = entry
+    return found
+
+
+def copy_changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """What changed between two `snapshot_copies`, each change named with its path."""
+    changed: list[str] = []
+    for path in sorted(before.keys() | after.keys()):
+        old, new = before.get(path), after.get(path)
+        if old == new:
+            continue
+        git = path.endswith("/.git") or path == ".git"
+        if old is None:
+            changed.append(f"added: {path}" + (" (a repository was created)" if git else ""))
+        elif new is None:
+            changed.append(f"removed: {path}")
+        elif old.split(":", 1)[0] == new.split(":", 1)[0]:
+            changed.append(f"permissions changed: {path} ({old.split(':', 1)[1]} -> "
+                           f"{new.split(':', 1)[1]})")
+        else:
             changed.append(f"modified: {path}")
     return changed

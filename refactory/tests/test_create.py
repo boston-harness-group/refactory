@@ -581,7 +581,7 @@ def _valid_package(name: str) -> dict[str, str]:
         ),
         "README.md": (
             "# Overview\nA counter mode for testing.\n"
-            "# Usage\nRun via the refactory CLI.\n"
+            f"# Usage\nRun `refactory ceo {name}/counter`.\n"
             "# Output\nProduces a best.json with the target value.\n"
             "# Limitations\nTest-only; not for production.\n"
         ),
@@ -2150,7 +2150,8 @@ def test_check_package_passes_with_readme(tmp_path, monkeypatch):
     """check_package passes when a compliant README is present."""
     files = _valid_package(NAME)
     files["README.md"] = (
-        "# Overview\nWhat.\n# Usage\nRun.\n# Output\nResults.\n# Limitations\nNone.\n"
+        f"# Overview\nWhat.\n# Usage\nRun `refactory ceo {NAME}/counter`.\n# Output\n"
+        "Results.\n# Limitations\nNone.\n"
     )
     _stage(tmp_path, NAME, files)
     monkeypatch.chdir(tmp_path)

@@ -17,7 +17,8 @@ builder within the loop's bounds; what no builder can fix stops the run with its
 
 The check is deterministic. A model's package is parsed, its graph is built in a
 subprocess, every call it names is resolved, and its score is checked to be real; then
-it runs on the brief's samples, on copies, and with its input empty.
+it runs on the brief's samples, on copies, with its input empty and on the cases the
+package declares to tempt a false success (`adversarial`).
 """
 
 from __future__ import annotations
@@ -122,8 +123,7 @@ PACKAGE_RULES = (
     "a path that repeats its directory buries the package inside itself. Write "
     "`__init__.py` (with `PACKAGE = nn.Package(...)`), a `README.md`, the ops module, and "
     "any module the ops or the mode need. The README must have sections covering: what "
-    "the mode does, how to run it, its outputs and its limits. Never write into the "
-    "person's input folders: a mode reads them, never modifies them. Use the declared ops "
+    "the mode does, how to run it, its outputs and its limits. Use the declared ops "
     "module path in every `call` and `evaluator`. When a Task is bound, the mode must "
     "accept that Task's per-item prompt as its input and produce what its `verify()` "
     "scores, and the graph's start node is a `data` node whose `subgraph_entry` and "
@@ -134,13 +134,69 @@ PACKAGE_RULES = (
     "the brief asks for it to go.\n\n"
 )
 
+#: What a built tool must guarantee, so it never lies about success (C33): in create's and
+#: edit's builder prompts (and their fast variants'), beside `BUILT_TOOL_REVIEW` for the
+#: reviewers. The package check enforces (d), the cases and the run command.
+BUILT_TOOL_RULES = (
+    "## What the built tool must guarantee\n"
+    "- (a) It checks the brief's success condition itself, directly, and reports failure "
+    "when it does not hold: no proxy. \"pytest passed\" or \"exit 0\" is not the condition. "
+    "A migration finds every remaining use of the old API by call name, whatever import "
+    "form brought it in; a check writer runs its check against the defect.\n"
+    "- (b) It tells a crash or error from a real failure: a step, test or check that errors "
+    "(an exception, a collection error, a missing import) is reported as an error, never "
+    "as success and never as a detected defect.\n"
+    "- (c) What it produces (tests, checks, patches) works in the person's own repo and CI: "
+    "normal imports and pytest's `tmp_path`, never a hard-coded sibling folder (such as "
+    "`repo/` beside the test) or a path of this run.\n"
+    "- (d) It never writes into its inputs: a mode reads them, never modifies them. It works "
+    "on a copy or a scratch repository of its own (no `git init`, commit, chmod or edit in "
+    "the given folder) and hands back files, a patch or a branch. The package check runs "
+    "it on copies and sends back any write into them, `.git` included.\n\n"
+    "## Adversarial cases\n"
+    "A new package declares one or two cases built to tempt a false success, matched to the "
+    "brief (an edit keeps its package's and updates them if the brief changes what they "
+    "test): a check that crashes for a tool that writes checks; an unusual import or call "
+    "form (`from pkg import mod`, a relative import, an alias) for a migration; a report "
+    "that does not reproduce for a patcher. Write them in `adversarial_samples.json` at the "
+    "package root, a JSON list of `{\"name\": ..., \"why\": <the false success it tempts>, "
+    "\"knobs\": {<knob>: <value>}, \"expect\": \"fail\" or \"no_success\"}`, and ship each "
+    "case's input as a small fixture in the package, named by a value starting `./` (such "
+    "as `\"./fixtures/crashing-check\"`). `fail`: the run must stop with an error; "
+    "`no_success`: it stops with an error or finishes with a score of 0 or below. After the "
+    "smoke, the package check runs each case on copies and sends back a mode that claims "
+    "success on one.\n\n"
+    "## The README's run command\n"
+    "Document running the mode exactly as `refactory ceo {{name}}/<mode> --knob "
+    "<name>=<value>`, with only knobs the mode declares. There is no `refactory run`; the "
+    "package check refuses any command that is not a real refactory invocation of the "
+    "package's mode.\n\n"
+)
+
+#: The reviewers' half of `BUILT_TOOL_RULES` (`wire_build_loop`'s ``review_notes``).
+BUILT_TOOL_REVIEW = (
+    "\n## Honest built tools\n"
+    "Each of these, broken, is BLOCKING against the file that breaks it: (a) the mode "
+    "checks the brief's success condition directly and refuses to report done when it does "
+    "not hold (a proxy such as \"pytest passed\" is a finding); (b) a crash or error is told "
+    "from a real failure and never counted as success or as detection; (c) the tests, "
+    "checks or patches it produces work in the person's own repo and CI (normal imports, "
+    "pytest `tmp_path`, no hard-coded sibling paths: run one from a fresh copy of the repo "
+    "to see); (d) it never writes into its inputs. `adversarial_samples.json` must hold one "
+    "or two cases matched to the brief that tempt a false success (a crashing check, an "
+    "unusual import or call form, a report that does not reproduce); a missing, trivial or "
+    "off-brief case is a finding. The README's run command is `refactory ceo "
+    "{{name}}/<mode> --knob <name>=<value>`.\n"
+)
+
+
 #: How create's builder checks its package before it stops (`package_check.COMMAND`).
 PACKAGE_SELF_CHECK = (
     "Before you stop, run `refactory-package-check` in your workspace and fix what it "
     "reports. It checks the package the way the build's check does, without running it "
     "or calling a model: its files, README, graph and contracts. The build's check then "
-    "also runs the mode on the brief's samples, on copies, and with its input empty, "
-    "beside the reviews. Never run the mode on the person's input itself.\n"
+    "also runs the mode on the brief's samples, on copies, with its input empty and on "
+    "its adversarial cases, beside the reviews. Never run the mode on the person's input itself.\n"
 )
 
 #: create's builder prompt (`build_loop.wire_build_loop`'s ``emit_prompt``): the build
@@ -161,6 +217,7 @@ CREATE_EMIT_PROMPT = (
     "## What the reviews refused\n{{qa_gate}}\n{{overwatch_review}}\n\n"
     + ACCEPTANCE_BASELINE
     + PACKAGE_RULES
+    + BUILT_TOOL_RULES
     + WORKSPACE_INTRO
     + PACKAGE_SELF_CHECK
     + WORKSPACE_STOP
@@ -546,10 +603,10 @@ class CreateMode(build_loop.LoopLimits, Mode):
             emit_reads=CREATE_EMIT_READS,
             # Create's front has no pitfalls step.
             pitfalls=False,
-            review_notes={"health_checker": PACKAGE_VIEW_NOTE,
-                          "code_reviewer": PACKAGE_VIEW_NOTE,
-                          "qa_director": QA_DIRECTOR_PACKAGE_NOTE,
-                          "qa_director_rerun": QA_DIRECTOR_PACKAGE_NOTE},
+            review_notes={"health_checker": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW,
+                          "code_reviewer": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW,
+                          "qa_director": QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW,
+                          "qa_director_rerun": QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW},
             report_writes=("create.json",),
             report_produces=("created",),
         )

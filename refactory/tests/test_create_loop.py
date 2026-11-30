@@ -74,6 +74,10 @@ def test_create_builds_in_its_workspace_checks_reviews_and_installs(tmp_path, pr
     builder_index = model.prompts.index(_builder_prompts(model)[0])
     assert model.cwds[builder_index] is not None
     assert "refactory-package-check" in _builder_prompts(model)[0]
+    # The rules for built tools, rendered with the package's name (C33).
+    assert "(d) It never writes into its inputs" in _builder_prompts(model)[0]
+    assert f"refactory ceo {NAME}/<mode> --knob" in _builder_prompts(model)[0]
+    assert "## Honest built tools" in next(p for p in model.prompts if "You are the QA director." in p)
     run = tmp_path / "run"
     assert (run / package_delivery.PACKAGE_REPO / ".git").is_dir()
     # The scratch repository is the run's own, never listed as one of the person's projects.
@@ -82,6 +86,8 @@ def test_create_builds_in_its_workspace_checks_reviews_and_installs(tmp_path, pr
     assert not [entry for entry in projects.load()["projects"] if entry.get("path") == repo]
     # The package check ran beside the reviews: smoke and empty input, on a view.
     assert json.loads((run / "smoke.json").read_text())["status"] == "pass"
+    # And its adversarial case: a target below one, which the counter refuses.
+    assert json.loads((run / "adversarial.json").read_text())["status"] == "pass"
     assert result.smoke_score == 3.0
     created = json.loads((run / "create.json").read_text())
     assert created["installed"] is True and created["package_path"] == str(installed)
@@ -231,3 +237,32 @@ def test_a_reviewer_write_into_the_persons_input_is_caught(tmp_path, project):
     assert "modified the person's input" in builds[1] and "p1.csv" in builds[1]
     created = json.loads((tmp_path / "run" / "create.json").read_text())
     assert any("p1.csv" in str(entry) for entry in created["input_damage"])
+
+
+# ── C33: the rules for built tools reach the builder and the reviewers ──────────────
+
+
+@pytest.mark.parametrize("mode_class", [CreateMode, EditMode], ids=["create", "edit"])
+def test_the_built_tool_rules_reach_the_builder_and_every_reviewer(mode_class):
+    from refactory_dsh.create import BUILT_TOOL_REVIEW, BUILT_TOOL_RULES
+
+    nodes = mode_class().build().nodes
+    emit = nodes["emit"].prompt_template
+    assert BUILT_TOOL_RULES in emit
+    for rule in ("(a) It checks the brief's success condition itself", "(b) It tells a crash",
+                 "(c) What it produces", "(d) It never writes into its inputs",
+                 "adversarial_samples.json", "refactory ceo {{name}}/<mode> --knob"):
+        assert rule in emit, rule
+    for reviewer in build_loop.REVIEWERS:
+        assert BUILT_TOOL_REVIEW in nodes[reviewer].prompt_template, reviewer
+
+
+@pytest.mark.parametrize("name", ["create_fast", "edit_fast"])
+def test_the_built_tool_rules_reach_the_fast_builder_and_its_qa(name):
+    from refactory_dsh import fast
+    from refactory_dsh.create import BUILT_TOOL_REVIEW, BUILT_TOOL_RULES
+
+    mode_class = {"create_fast": fast.CreateFastMode, "edit_fast": fast.EditFastMode}[name]
+    nodes = mode_class().build().nodes
+    assert BUILT_TOOL_RULES in nodes["emit"].prompt_template
+    assert BUILT_TOOL_REVIEW in nodes["focused_qa"].prompt_template

@@ -7,7 +7,7 @@ command. The builder writes the package in a clone of the run's own scratch
 repository (`package_delivery`: its base commit is the package an edit revises, or
 nothing), so every attempt is a commit. The structural package check is the
 self-check; the whole package check (structure, the smoke on the brief's samples, the
-empty-input run) runs beside the reviews on a view of the attempt's commit, so nothing
+empty-input run, the package's adversarial cases) runs beside the reviews on a view of the attempt's commit, so nothing
 is registered while the run works. The QA judge and the Overwatch decide, and only the
 reviewed commit is installed in `.factory/packages/<name>`, which the approval card
 names. Completion requires successful validation and current review.
@@ -130,6 +130,63 @@ smoke; the review round has its own window, opened before the reviews start and
 checked at `gate_check` (`package_check.review_window_damage`), so a reviewer that ran
 the package on the person's input and found it writes there sends the build back, and
 a write repeated after a send-back stops the run.
+
+The copies are checked too (C33): a mode that writes into the input it is handed would
+write into the person's folder in real use, whatever its run on a copy shows. The
+smoke records the copies (`input_guard.snapshot_copies`) just before the run and
+compares them after it; so does each adversarial case. Anything added, changed or
+removed, a permission change included, is a repairable finding (`InputCopyChanged`)
+that names each path in the copies, such as `added: knob-repo/.git (a repository was
+created)`. Unlike the baseline, the record covers `.git`: its presence, so a `git init`
+shows, and its state (`HEAD`, `config`, `packed-refs`, `refs/`), so a commit or a new
+branch shows; not the index or the objects, which a read-only `git status` or `git log`
+rewrites.
+
+After the smoke and the empty-input run pass, the package check runs the package's
+**adversarial cases** (`refactory_dsh.adversarial`, C33): one or two cases built to tempt
+a false success, which the builder declares in `adversarial_samples.json` at the
+package root:
+
+```json
+[{"name": "a generated check that crashes",
+  "why": "a check that errors must be reported as a failed generation, not as a detected defect",
+  "knobs": {"repo": "./fixtures/crashing-check"},
+  "expect": "fail"}]
+```
+
+`knobs` are knob values over the brief's samples; a value starting `./` names a fixture
+inside the package. `expect` is `fail` (the run must stop with an error) or `no_success`
+(it stops with an error, or finishes with a score of 0 or below; a mode whose smoke
+scored 0 or below cannot say so by its score, so finishing counts as success). An
+optional `mode` names the mode to run; the smoke's is the default. Each case runs the
+smoke's way: on copies, in its own input-guard window (`<attempt>.guard/adversarial`),
+with the person's input and the copies checked after. A case the mode reports as a
+success is a repairable finding that quotes the case's `why`; a case stopped at its
+limit or unable to start (no model) is inconclusive, a run warning. The receipt is
+`adversarial.json`. The structural check validates the declaration without running it
+(1-2 cases, each with a `name`, a `why`, string knob values the mode declares, a known
+`expect`, and `./` paths that exist inside the package) and requires it of a new package;
+an edit's package is held to it only when it has one.
+
+The structural check also holds the README's run commands to the CLI (C33). Every
+`refactory ...` line of a fenced code block, and every inline code span starting with
+`refactory` (after a `$` prompt, `uv run` or `VAR=value` settings; a `<placeholder>` is
+one value), is parsed with the CLI's own parser: one that does not parse, such as the
+invented `refactory run ...`, is a finding. A `refactory ceo <package>/<mode>` (or
+`refactory optimize`) must name this package, one of its modes and only knobs that mode
+declares (`--knob <name>=<value>`). A new package's README must show at least one
+`refactory ceo <package>/<mode>` command.
+
+The builder's prompt (create, edit and their fast variants) carries these as rules for
+the built tool (`create.BUILT_TOOL_RULES`), and every reviewer's prompt carries their
+review half (`create.BUILT_TOOL_REVIEW`): the tool checks the brief's success condition
+directly and refuses to report done when it does not hold, with no proxy such as
+"pytest passed"; it tells a crash or error from a real failure and never counts one as
+success or detection; what it produces (tests, checks, patches) works in the person's
+own repository and CI, with normal imports and pytest's `tmp_path`, never a hard-coded
+sibling path; it never writes into its inputs, working on a copy or a scratch repository
+and handing back files, a patch or a branch. The reviewers also judge whether the
+adversarial cases are meaningful for the brief.
 
 An edit starts from the package it revises: its scratch repository's base commit
 holds the package's files, so the builder changes only what the brief asks for and

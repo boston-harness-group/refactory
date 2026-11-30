@@ -1454,6 +1454,9 @@ def verify_sandboxed(
         f"    registry.install_workspace(Path(_shared), project_override=Path({str(project)!r}))\n"
         "problems = []\n"
         "warnings = []\n"
+        # Each constructed mode's knobs, for the checks made outside the sandbox (the
+        # README's run command, the adversarial cases: `create_ops.check_package`).
+        "modes = {}\n"
         f"requires_data_node = {bool(requires_data_node)!r}\n"
         f"required_tasks = {required_tasks!r}\n"
         f"required_inputs = {tuple(requires_input)!r}\n"
@@ -1478,6 +1481,7 @@ def verify_sandboxed(
         "    except Exception as exc:\n"
         "        problems.append(f'{identifier}: cannot be constructed: {exc}')\n"
         "        continue\n"
+        "    modes[identifier] = sorted((mode.state_dict().get('knobs') or {}).keys())\n"
         "    if not mode.is_scored() and not getattr(mode, 'unscored_reason', ''):\n"
         "        problems.append(f'{identifier} does not override score(), so it produces no signal')\n"
         "    if not mode.parameters():\n"
@@ -1582,7 +1586,7 @@ def verify_sandboxed(
         "                problems.append(msg)\n"
         "            else:\n"
         "                warnings.append(msg)\n"
-        "print(json.dumps({'problems': problems, 'warnings': warnings}))\n"
+        "print(json.dumps({'problems': problems, 'warnings': warnings, 'modes': modes}))\n"
     )
     return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)
 
