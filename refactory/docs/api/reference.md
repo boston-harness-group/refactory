@@ -844,6 +844,7 @@ create-mode: a mode whose output is a whole package.
 | class | `CreateMode` | `(state: 'dict[str, Any] \| None' = None) -> 'None'` |
 | class | `CreateResult` | `(package: 'str', mode: 'str', path: 'Path', files: 'list[str]' = <factory>, smoke_score: 'float \| None' = None, iterations: 'int' = 0, duration_s: 'float' = 0.0) -> None` |
 | function | `create` | `(config: 'CreateConfig', client: 'Any' = None, *, enable_recovery: 'bool' = False) -> 'CreateResult'` |
+| function | `create_delivery_nodes` | `() -> 'tuple[Node, Node]'` |
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
 | function | `parse_verdicts` | `(pairs: 'list[str]') -> 'dict[str, str]'` |
 | function | `result_from_run` | `(run: 'RunResult') -> 'dict[str, Any]'` |
@@ -853,6 +854,7 @@ create-mode: a mode whose output is a whole package.
 - **`CreateMode`** — Emit a package of modes from a brief.
 - **`CreateResult`** — What the run produced.
 - **`create`** — Run create-mode once. Returns what was created, or raises why it was not.
+- **`create_delivery_nodes`** — create's delivery (`build_loop.wire_build_loop`'s ``deliver`` and
 - **`main`** — ``python -m refactory_dsh.create --name <n> --brief <text> [--extends <mode>]``.
 - **`parse_verdicts`** — The gate verdicts a headless authoring run was given, as ``gate=value``.
 - **`result_from_run`** — The facts of a create-mode run, for a caller that drove the executor itself.
@@ -902,12 +904,14 @@ The build loop: from the builder's emission to delivery, shared by the modes tha
 
 | kind | name | signature |
 |---|---|---|
+| class | `LoopLimits` | `()` |
 | function | `build_loop_knobs` | `() -> 'dict[str, Knob]'` |
 | function | `builder_timeout` | `(values: 'dict[str, Any]') -> 'int'` |
 | function | `prepare_check_iterations` | `(knobs: 'dict[str, Any]') -> 'int'` |
-| function | `wire_build_loop` | `(graph: 'Graph', *, emit_prompt: 'str', report: 'str', deliver: 'Node', delivery_gate: 'Node', acceptance: 'str', defaults: 'Mapping[str, Any]', values: 'Mapping[str, Any]') -> 'None'` |
+| function | `wire_build_loop` | `(graph: 'Graph', *, emit_prompt: 'str', report: 'str', deliver: 'Node', delivery_gate: 'Node', acceptance: 'str', defaults: 'Mapping[str, Any]', values: 'Mapping[str, Any]', emit_reads: 'tuple[str, ...]' = ('brief.json', 'design.md', 'check.txt', 'check-record.json', 'graph-context.md'), pitfalls: 'bool' = True, review_notes: 'Mapping[str, str] \| None' = None, report_writes: 'tuple[str, ...]' = ('design.json',), report_produces: 'tuple[str, ...]' = ('designed',)) -> 'None'` |
 | function | `wire_judged_qa` | `(graph: 'Graph', *, back_to: 'str', report: 'str', coverage_rerun_target: 'str') -> 'None'` |
 
+- **`LoopLimits`** — The build loop's limits that follow a run's knobs, for a `Mode` that calls
 - **`build_loop_knobs`** — The knobs the build loop's nodes read, as design mode declares them.
 - **`builder_timeout`** — The builder's session limit, from the knob a person may set.
 - **`prepare_check_iterations`** — prepare_check's iteration limit: one more than the most reloops its knobs allow.
@@ -944,7 +948,7 @@ The steps a mode uses to change a repository: where it works, what lands, how it
 | function | `check_steps` | `(ctx: 'Any', command: 'str', run: 'Any', *, beside_reviews: 'bool') -> 'Any'` |
 | function | `knob_names` | `() -> 'tuple[str, ...]'` |
 | function | `knobs` | `() -> 'dict[str, Knob]'` |
-| function | `locate` | `(ctx: 'Any', name: 'str', task: 'dict[str, Any]', *, in_worktree: 'bool \| None' = None, needs_worktree: 'tuple[str, ...]' = (), output_only: 'tuple[str, ...]' = ()) -> 'dict[str, Any]'` |
+| function | `locate` | `(ctx: 'Any', name: 'str', task: 'dict[str, Any]', *, in_worktree: 'bool \| None' = None, needs_worktree: 'tuple[str, ...]' = (), output_only: 'tuple[str, ...]' = (), record: 'bool' = True) -> 'dict[str, Any]'` |
 | function | `materialise` | `(ctx: 'Any', *, source: 'Path \| None' = None, files: 'tuple[str, ...]' = ()) -> 'dict[str, Any]'` |
 | function | `materialise_node` | `(**fields: 'Any') -> 'Node'` |
 | function | `prepare_attempt` | `(ctx: 'Any', timeout: 'float') -> 'list[str]'` |
@@ -954,7 +958,7 @@ The steps a mode uses to change a repository: where it works, what lands, how it
 | function | `refuse_truncated` | `(path: 'Path', text: 'str') -> 'None'` |
 | function | `refused` | `(ctx: 'Any') -> 'str'` |
 | function | `remove_check_copy` | `(target: 'Path', run_id: 'str') -> 'None'` |
-| function | `report` | `(ctx: 'Any', name: 'str', payload: 'dict[str, Any]') -> 'dict[str, Any]'` |
+| function | `report` | `(ctx: 'Any', name: 'str', payload: 'dict[str, Any]', *, record: 'bool' = True) -> 'dict[str, Any]'` |
 | function | `run_check` | `(ctx: 'Any', command: 'str', timeout: 'float', *, triage_prep: 'bool' = True, prepared: 'bool' = False, beside_reviews: 'bool' = False, per_step: 'bool' = False) -> 'Any'` |
 | function | `wants_worktree` | `(ctx: 'Any') -> 'bool'` |
 

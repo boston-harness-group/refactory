@@ -71,7 +71,9 @@ it prints the size of the selection and how long the last finished run took. A b
 timeout retry keeps its workspace (`keep_workspace`); before it does, any process running inside
 the node's workspace is ended (`attempt_processes`). Materialise,
 the check, the reviews and the target guard read the derived `emit.txt` as they read
-an emitted one. create, edit and fast-create keep the emission-only builder.
+an emitted one. create, edit and create_fast/edit_fast have the same workspace builder:
+its clone is of the run's own scratch repository, whose root is the package's root
+(`package_delivery`).
 
 A build loop whose deliverable is a package of modes (its `acceptance` fact is `package`)
 is checked by create's checks instead of a test command (`package_check.py`): the attempt's
@@ -81,7 +83,11 @@ installed), and `check_package`, the smoke and the empty-input run are run again
 is no targeted pass, test guardedness or base comparison; the self-check is the structural
 `check_package` alone, and the builder has it as `refactory-package-check` on its clone's
 PATH. Each guarded run takes its own input baseline (`input_guard.window_baseline`), so a
-reviewer's earlier write into the person's input is not blamed on the smoke.
+reviewer's earlier write into the person's input is not blamed on the smoke; the review
+round has its own window, checked at `gate_check`. An edit is also held to keeping the
+README the package it revises has (`package_check.kept_problems`). create and edit set
+this acceptance in their prepare (`create_ops.prepare_create`); create_fast and edit_fast
+run the same package check as their focused check (`fast_ops._package_focused_check`).
 
 - **Prepared once per run.** The clone (`clones.prepare`, the product's half,
   reached through the `refactory.workspace_clone` entry point) shares the target's
@@ -146,9 +152,9 @@ reviewer's earlier write into the person's input is not blamed on the smoke.
 
 ### The builder probe
 
-The emit prompt's "do not apply or test your change anywhere", which create, edit
-and fast-create still carry, exists because direct edits to the worktree bypass
-materialise and the check. The builder probe gave design's builder a safe way to test
+The emit prompt's "do not apply or test your change anywhere", which the emission-only
+builders carried, existed because direct edits to the worktree bypass materialise and
+the check; every shipped builder now works in a workspace. The builder probe gave design's builder a safe way to test
 before its workspace did; its prompt no longer names it. Since dm-133, the probe is
 also available to `design_doc` via `--command` (no `--emission`); the clone
 runs at the run's base with `emission=None`, and the same isolation guarantees
@@ -1111,12 +1117,12 @@ surrogate) is refused the same way, naming the byte, rather than crashing collec
 is the one check, for any place that takes a path from an agent: materialise, create
 mode, and a workspace's collect step (dm-278).
 
-**A malformed header goes back to the builder in every mode (dm-215).** In create and
-the fast modes, as in design mode, `materialise` records a malformed header as
-`emission_refused`, and the gate sends the reason back to `emit` with the line quoted;
-the run does not end there. So does a path create mode cannot place inside the package
-(absolute, `..`, or a refused character): every path is placed before the package
-directory is cleared. The refusal bound above still applies.
+**A malformed header goes back to the builder in every mode (dm-215).** In every mode
+`materialise` records a refused emission as `emission_refused`, and the gate sends the
+reason back to `emit`; the run does not end there. A workspace builder whose answer
+changed nothing is told so, and a file name that cannot be carried (a refused
+character) is named; a path outside the package cannot be written from the workspace
+at all. The refusal bound above still applies.
 
 **Emitted paths are literal pathspecs (dm-215).** Every worktree git call runs with
 `GIT_LITERAL_PATHSPECS=1`: those through `worktree.git`, which delivery's go through

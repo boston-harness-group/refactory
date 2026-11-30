@@ -1,46 +1,53 @@
 # Authoring validation and intent audits
 
-Create/Edit execute what they built before reviewers sign off. One canonical
-runtime operation owns the current revision's smoke, including its generated
-score and any model/Task work. Design's declared acceptance command has the same
-place in its graph. Listing or registering a package only makes it available for
-execution; completion requires successful validation and current review.
+Create and Edit run design mode's build loop (`build_loop.wire_build_loop`) after
+their approved strategy and design: the same nodes and ops, with a package's
+acceptance check (`acceptance` `package`, `package_check`) in place of design's test
+command. The builder writes the package in a clone of the run's own scratch
+repository (`package_delivery`: its base commit is the package an edit revises, or
+nothing), so every attempt is a commit. The structural package check is the
+self-check; the whole package check (structure, the smoke on the brief's samples, the
+empty-input run) runs beside the reviews on a view of the attempt's commit, so nothing
+is registered while the run works. The QA judge and the Overwatch decide, and only the
+reviewed commit is installed in `.factory/packages/<name>`, which the approval card
+names. Completion requires successful validation and current review.
 
 ```mermaid
 flowchart TD
-  A[Brief, research, accepted strategy/design] --> B[Coder]
-  B --> C[Materialize and structural admission]
-  C --> D[Stage/register package]
-  D --> E[Canonical smoke]
-  E --> F{Repairable failure?}
-  F -->|yes, within shared bound| B
-  F -->|dependency, cancellation, uncertainty or exhaustion| X[Stop with diagnostics and unblock/recovery action]
-  F -->|passed| G[Separate health, code and adversarial QA]
-  G --> H[QA gate]
-  H -->|repair within shared bound| B
-  H --> I[Overwatch: intent versus final evidence]
-  I --> J[Audit gate]
-  J -->|missing evidence or defect, within bound| B
-  J -->|current evidence and PASS| K[Completion report]
+  A[Brief, research, accepted strategy/design] --> P[pick_corrections]
+  P --> B[Builder in its workspace, refactory-package-check]
+  B --> C[Materialise: the attempt's commit]
+  C --> S{Structural check}
+  S -->|problems, a fix-up| P
+  S -->|sound| G[Package check beside health, code and adversarial QA and the verifier]
+  G --> H{gate_check: check, input left as it was}
+  H -->|send back, within bound| P
+  H --> I[QA judge, then Overwatch]
+  I -->|redo, within fix_rounds| P
+  I -->|pass| K[Report: create.json]
+  K --> L{Install: package unchanged since prepare?}
+  L -->|yes| M[Installed]
+  L -->|conflict or draft| X[Halt; the work is kept on the run's branch]
 ```
 
-Fast Create retains a strategist, coder and one focused QA worker. Fast Edit
-retains coder then focused QA. Their smoke now precedes focused QA and shares
-`repair_attempts` with structural admission and QA failures. There is no added
-Overwatch worker or fan-out. Full Design retains separate health/code/adversarial
-reviews and Overwatch after its acceptance command; fast Design retains focused
-QA after that command.
+Fast Create retains a strategist, a workspace coder and one focused QA worker. Fast
+Edit retains coder then focused QA. Their focused check is the package check, which
+precedes focused QA and shares `repair_attempts` with QA failures; the package is
+installed once QA passes. There is no added Overwatch worker or fan-out. Full Design
+retains separate health/code/adversarial reviews and Overwatch after its acceptance
+command; fast Design retains focused QA after that command.
 
 ## Runtime receipts and repair
 
-`create_ops.gate_smoke` executes `smoke` once for each package attempt. Agent modes
+The package check (`package_check.check`) executes `smoke` once for each package
+attempt, on a project view of its commit (`<run>/accept/<attempt>`). Agent modes
 receive a model for that execution; they no longer make a preliminary incomplete
 keyless run. `smoke.json` records mode, sample inputs, run directory, status, score
 when measured, stdout/stderr, elapsed time and failure information. Distinct smoke
 directories preserve the outputs of earlier attempts. `revision.json` separately
 records comparison/provenance. Design retains its command and actual output.
 
-After the smoke passes, the gate runs the mode once more with its input empty
+After the smoke passes, the check runs the mode once more with its input empty
 (`refactory_dsh.empty_input`). Only declared input is emptied: a knob named in the
 brief's inputs (`--input`) points at an empty folder or file when its sample or
 default names one, and is the empty string otherwise; a data node reading a
@@ -116,14 +123,23 @@ with it: a file restored or re-saved unchanged is not a change, while a new writ
 damage already found is (records carry the write time). The baseline stores both the
 resolved inputs and their hashes, so `check(run_dir)` can verify without being passed
 the input list. Any change raises `InputChanged`, which is a repairable finding
-routed to the builder via `gate_smoke`.
+routed to the builder by the package check. On the build loop each guarded run takes
+its own baseline just before it starts (`input_guard.window_baseline`, in
+`<run>/accept/<attempt>.guard/`), so a reviewer's earlier write is not blamed on the
+smoke; the review round has its own window, opened before the reviews start and
+checked at `gate_check` (`package_check.review_window_damage`), so a reviewer that ran
+the package on the person's input and found it writes there sends the build back, and
+a write repeated after a send-back stops the run.
 
-An edit starts from the package it revises: the emission's `===FILE:` blocks
-replace or add files, a `===DELETE: <path>===` block removes one, and every
-other file (the README, data, anything not Python) is kept. Each attempt starts
-from the source package, not from the previous attempt. A symlink that leaves the
+An edit starts from the package it revises: its scratch repository's base commit
+holds the package's files, so the builder changes only what the brief asks for and
+every other file (the README, data, anything not Python) is kept. Each attempt builds
+on the previous one, as design's do. An edit that removes the package's README is sent
+back by the structural check (`package_check.kept_problems`). A symlink that leaves the
 package is dropped, never copied as the file it points at, and named in a run
-warning and in `create.json`'s `warnings`; one inside the package stays a link.
+warning and in `create.json`'s `warnings`; one inside the package stays a link. The
+install writes the package's `.origin.json`: the run, the smoke passed, and an edit's
+comparison with its source (`revision.json`).
 
 A Task-bound mode is smoked on `smoke_items` items of its train part, run at once.
 The train part is the one the mode's own runs use. Name the saved optimize profile
@@ -172,13 +188,11 @@ artifact/context identity at dispatch. Health, code and adversarial QA remain
 independent full-mode roles. They inspect canonical receipts and delivered output,
 then use targeted checks for uncovered requirements.
 
-The **qa_director** runs the built mode at least twice beyond smoke: once on a
-fresh input it constructs, and once on the brief's literal input form. Each run
-uses a copy of the inputs (never the person's originals). It records its runs in
-`reviews/qa-runs.json`; `gate_qa` validates this file exists, is well-formed, and
-contains both `fresh` and `literal` run kinds. When qa-runs.json is missing or
-incomplete, `gate_qa` returns a `reask_qa` verdict that routes back to
-`qa_director` (not the builder). An unscored mode that exits 0 must produce at
+Create's **qa_director** runs the built mode at least twice beyond smoke: once on a
+fresh input it constructs, and once on the brief's literal input form, from the
+review round's project view (`package_view`). Each run uses a copy of the inputs
+(never the person's originals). The QA judge weighs that evidence with the other
+reviews; no receipt file is enforced. An unscored mode that exits 0 must produce at
 least one of its terminal nodes' declared results, verified via
 `empty_input.describe`; data-body writes are checked under `passes/<node>/<item>/`.
 
