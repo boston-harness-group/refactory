@@ -653,6 +653,36 @@ def route_strategy(ctx: Any) -> Any:
     return Verdict("proceed", "a full design weighs perspectives before the plan")
 
 
+def reloop_classifier_prompt(subject: str, scopes: tuple[tuple[str, str], ...],
+                             default: str = "approach") -> str:
+    """The prompt of the agent that sorts a person's send-back at an approval gate
+    (``classify_reloop``): each scope with what it covers, and the JSON to write.
+    Design's gate (`DESIGN_RELOOP_SCOPES`) and create's (`create.CREATE_RELOOP_SCOPES`)
+    use it; `route_gate_reloop` routes on the answer."""
+    kinds = "".join(f"- **{name}**: {covers}\n" for name, covers in scopes)
+    names = " | ".join(f'"{name}"' for name, _ in scopes)
+    return (
+        f"The person reviewed the {subject} and sent it back with feedback.\n"
+        "Read their feedback above.\n\n"
+        f"Classify whether they want:\n{kinds}\n"
+        f"When in doubt, choose {default}.\n\n"
+        "Write exactly one JSON object with two fields:\n"
+        "```json\n"
+        f'{{"scope": {names}, '
+        '"reason": "one-line reason"}\n'
+        "```"
+    )
+
+
+#: How design's gate sorts a send-back: the document, or the approach behind it.
+DESIGN_RELOOP_SCOPES = (
+    ("document", "the feedback is about wording, formatting, structure, missing details, "
+                 "a site, or a test in design.md — the technical approach itself is fine."),
+    ("approach", "the feedback rejects or changes the strategy, architecture, algorithm "
+                 "choice, or component boundaries."),
+)
+
+
 def scope_reloop(ctx: Any) -> Any:
     """Route a strategy-gate reloop based on classify_reloop's classification.
 
@@ -664,13 +694,27 @@ def scope_reloop(ctx: Any) -> Any:
     Returns Verdict('document') or Verdict('approach').
     Defaults to 'approach' on any failure.
     """
-    DEFAULT = "approach"
-    DEFAULT_REASON = "unclear classification — defaulting to approach"
     REVISE_ONLY = (
         "design.md in your working directory is the document to revise: read it first. "
         "Revise only what the feedback above asks for; produce the full document. "
         "Do not reconsider the strategy."
     )
+    return route_gate_reloop(ctx, ("document", "approach"), instructions={"document": REVISE_ONLY})
+
+
+def route_gate_reloop(ctx: Any, scopes: tuple[str, ...], *,
+                      instructions: dict[str, str] | None = None,
+                      default: str = "approach") -> Any:
+    """Route a send-back at ``gate_strategy`` to the scope classify_reloop chose.
+
+    The scope is read from reloop-scope.json; one outside *scopes*, or no readable answer,
+    is *default*. The person's exact feedback comes from the intent ledger
+    (`_gate_reloop_feedback`), not from the classifier. Sets the facts reloop_scope,
+    reloop_scope_reason, gate_strategy_feedback and gate_revision_instruction (the
+    scope's entry in *instructions*, or ''), and returns ``Verdict(<scope>)``.
+    """
+    default_reason = f"unclear classification — defaulting to {default}"
+    instructions = instructions or {}
 
     # ── read the person's exact feedback from the intent ledger ──
     feedback = _gate_reloop_feedback(ctx.workdir, "gate_strategy")
@@ -678,11 +722,11 @@ def scope_reloop(ctx: Any) -> Any:
     try:
         text = ctx.read_text("reloop-scope.json")
     except (OSError, UnicodeDecodeError):
-        ctx.set_fact("reloop_scope", DEFAULT)
-        ctx.set_fact("reloop_scope_reason", DEFAULT_REASON)
+        ctx.set_fact("reloop_scope", default)
+        ctx.set_fact("reloop_scope_reason", default_reason)
         ctx.set_fact("gate_strategy_feedback", feedback)
         ctx.set_fact("gate_revision_instruction", "")
-        return Verdict(DEFAULT, DEFAULT_REASON)
+        return Verdict(default, default_reason)
 
     try:
         obj = json.loads(text) if isinstance(text, str) else {}
@@ -692,14 +736,14 @@ def scope_reloop(ctx: Any) -> Any:
     scope = obj.get("scope", "") if isinstance(obj, dict) else ""
     reason = obj.get("reason", "") if isinstance(obj, dict) else ""
 
-    if scope not in ("document", "approach"):
-        scope = DEFAULT
-        reason = reason or DEFAULT_REASON
+    if scope not in scopes:
+        scope = default
+        reason = reason or default_reason
 
     ctx.set_fact("reloop_scope", scope)
     ctx.set_fact("reloop_scope_reason", reason or f"classified as {scope}")
     ctx.set_fact("gate_strategy_feedback", feedback)
-    ctx.set_fact("gate_revision_instruction", REVISE_ONLY if scope == "document" else "")
+    ctx.set_fact("gate_revision_instruction", instructions.get(scope, ""))
     return Verdict(scope, reason or f"classified as {scope}")
 
 

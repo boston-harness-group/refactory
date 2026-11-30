@@ -5,6 +5,7 @@ strategy and design, then design mode's build loop (`build_loop.wire_build_loop`
 same nodes and ops design runs, with a package's acceptance check:
 
     prepare -> survey -> research -> strategy -> review -> gate_strategy (the person)
+    (a send-back is sorted: the approach is planned again, or research is redone first)
     -> design -> the build loop: pick_corrections -> emit (a workspace builder) ->
     materialise -> prepare_check (the structural package check) -> the reviews beside
     the package check (structure, smoke, empty input) -> gate_check -> the QA judge ->
@@ -34,10 +35,22 @@ from refactory_dsh.create_ops import (CREATE_RESEARCH_SCHEMA, CREATION_DIRECTIVE
 from refactory_dsh.build_loop import (ACCEPTANCE_BASELINE, WORKSPACE_INTRO, WORKSPACE_STOP,
                                       build_loop_knobs, wire_build_loop)
 from refactory_dsh.model import DEFAULT_TIMEOUT_S
+from refactory_dsh.design_ops import reloop_classifier_prompt
 from refactory_dsh.sandbox import DEFAULT_MODEL_SMOKE_TIMEOUT_S
 from refactory_dsh.nn import Graph, Knob, Mode, Node, RunResult
 
 OPS = "refactory_dsh.create_ops"
+
+#: How create's gate sorts a send-back (`design_ops.reloop_classifier_prompt`, C36-8):
+#: the approach, planned again from what was learned, or new research first.
+CREATE_RELOOP_SCOPES = (
+    ("approach", "the feedback rejects or changes the chosen approach, the graph, its nodes "
+                 "or knobs, its score, what it will or will not do, or how the strategy is "
+                 "written — what the research found is enough to answer it."),
+    ("research", "the feedback says something must be learned first: a question the research "
+                 "did not ask, a source or package it did not read, or a finding it got "
+                 "wrong."),
+)
 
 #: What the QA director is told about running the built mode beyond smoke.
 QA_RUN_RULE = (
@@ -484,6 +497,27 @@ class CreateMode(build_loop.LoopLimits, Mode):
             max_iterations=8,
             notes="check the intended graph before any code exists",
         ))
+        # ── sort the person's send-back at gate_strategy, as design does (C36-8) ──
+        # classify_reloop reads the person's feedback and says whether it changes the
+        # approach (synthesize_strategy writes the plan again from the research and
+        # perspectives it has) or asks for something to be learned first (research again,
+        # then the perspectives). Design's prompt and router (`design_ops`), create's scopes.
+        graph.add(Node(
+            "classify_reloop", "agent",
+            tool_policy="none",
+            prompt_template=reloop_classifier_prompt("strategy", CREATE_RELOOP_SCOPES),
+            writes=("reloop-scope.json",),
+            notes="classify the person's strategy-gate feedback as approach or research",
+        ))
+        graph.add(Node(
+            "scope_reloop", "gate",
+            evaluator=f"{OPS}:scope_strategy_reloop",
+            reads=("reloop-scope.json",),
+            produces=("reloop_scope", "reloop_scope_reason", "gate_strategy_feedback",
+                      "gate_revision_instruction"),
+            max_iterations=4,
+            notes="route to synthesize_strategy (approach) or research_director (research)",
+        ))
         # create-v2 puts a person here (`gate_strategy`), and it is the one v2 gate
         # this port keeps as-is: the strategy is a decision the person owns, and a
         # run that can approve its own strategy is not reviewed at all. A walker run
@@ -501,8 +535,9 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "Approve the strategy before any code is written? The chosen approach "
                 "is in strategy.json in the run directory, and the package is written "
                 "from it. Then, {{delivery}}; delivery.md there says more. Answer proceed "
-                "to build it and install it that way, or reloop to have the strategy "
-                "director choose another approach. "
+                "to build it and install it that way, or reloop with what to change: "
+                "the approach is planned again, or the research is redone first when "
+                "you ask for something to be learned. "
                 "Declared inputs: {{requires_input}}"
             ),
         ))
@@ -569,7 +604,10 @@ class CreateMode(build_loop.LoopLimits, Mode):
         graph.connect("synthesize_strategy", "review")
         graph.connect("review", "synthesize_strategy", condition="reloop")
         graph.connect("review", "gate_strategy", condition="proceed")
-        graph.connect("gate_strategy", "strategy_director", condition="reloop")
+        graph.connect("gate_strategy", "classify_reloop", condition="reloop")
+        graph.connect("classify_reloop", "scope_reloop")
+        graph.connect("scope_reloop", "synthesize_strategy", condition="approach")
+        graph.connect("scope_reloop", "research_director", condition="research")
         graph.connect("gate_strategy", "design", condition="proceed")
         # The design joins the build loop where every send-back to the builder does
         # (`build_loop.ENTRY`, pick_corrections): a correction given at the approval is

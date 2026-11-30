@@ -680,7 +680,10 @@ it never reads a review and never fails the run. In design mode the research and
 pitfalls gates never fail the run either: each sends its step back once only when it
 produced nothing parseable, and lists anything else it finds on the card. Create and
 edit use design's research gate too (C36-2), its findings listed on create's card as
-`research:` advisories; create has no `research_attempts` knob and no scoped research rule. docs/hardening.md, "One design pass", has the measurements
+`research:` advisories; create has no `research_attempts` knob and no scoped research rule.
+A send-back at create's gate is sorted as design's is (`classify_reloop`, `scope_reloop`):
+feedback on the approach re-runs `synthesize_strategy` only; a request for new research
+redoes the research, then the perspectives. docs/hardening.md, "One design pass", has the measurements
 behind this.
 
 **Design scale.** Scale is decided after research by a deterministic `classify_scale`

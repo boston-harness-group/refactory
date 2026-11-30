@@ -64,6 +64,23 @@
       "command_timeout_s": 130200,
       "_type": "FnNode"
     },
+    "classify_reloop": {
+      "id": "classify_reloop",
+      "reads": [],
+      "writes": [
+        "reloop-scope.json"
+      ],
+      "blocking": true,
+      "role": "ceo",
+      "model": "",
+      "prompt_template": "The person reviewed the strategy and sent it back with feedback.\nRead their feedback above.\n\nClassify whether they want:\n- **approach**: the feedback rejects or changes the chosen approach, the graph, its nodes or knobs, its score, what it will or will not do, or how the strategy is written \u2014 what the research found is enough to answer it.\n- **research**: the feedback says something must be learned first: a question the research did not ask, a source or package it did not read, or a finding it got wrong.\n\nWhen in doubt, choose approach.\n\nWrite exactly one JSON object with two fields:\n```json\n{\"scope\": \"approach\" | \"research\", \"reason\": \"one-line reason\"}\n```",
+      "tools": [],
+      "timeout": null,
+      "max_iterations": 1,
+      "post_checks": [],
+      "tool_policy": "none",
+      "_type": "AgentNode"
+    },
     "code_reviewer": {
       "id": "code_reviewer",
       "reads": [
@@ -302,7 +319,7 @@
       "evaluator_type": "user",
       "evaluator_role": null,
       "evaluator_command": null,
-      "gate_prompt": "{{strategy_card}}\n\nApprove the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop to have the strategy director choose another approach. Declared inputs: {{requires_input}}",
+      "gate_prompt": "{{strategy_card}}\n\nApprove the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop with what to change: the approach is planned again, or the research is redone first when you ask for something to be learned. Declared inputs: {{requires_input}}",
       "max_iterations": 4,
       "_type": "GateNode"
     },
@@ -625,6 +642,20 @@
       "max_iterations": 8,
       "_type": "GateNode"
     },
+    "scope_reloop": {
+      "id": "scope_reloop",
+      "reads": [
+        "reloop-scope.json"
+      ],
+      "writes": [],
+      "blocking": true,
+      "evaluator_type": "fn",
+      "evaluator_role": null,
+      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.create_ops:scope_strategy_reloop",
+      "gate_prompt": "route to synthesize_strategy (approach) or research_director (research)",
+      "max_iterations": 4,
+      "_type": "GateNode"
+    },
     "strategy_director": {
       "id": "strategy_director",
       "reads": [
@@ -749,6 +780,11 @@
       "condition": null
     },
     {
+      "source": "classify_reloop",
+      "target": "scope_reloop",
+      "condition": null
+    },
+    {
       "source": "design",
       "target": "pick_corrections",
       "condition": null
@@ -825,13 +861,13 @@
     },
     {
       "source": "gate_strategy",
-      "target": "design",
-      "condition": "proceed"
+      "target": "classify_reloop",
+      "condition": "reloop"
     },
     {
       "source": "gate_strategy",
-      "target": "strategy_director",
-      "condition": "reloop"
+      "target": "design",
+      "condition": "proceed"
     },
     {
       "source": "install",
@@ -934,6 +970,16 @@
       "condition": "reloop"
     },
     {
+      "source": "scope_reloop",
+      "target": "research_director",
+      "condition": "research"
+    },
+    {
+      "source": "scope_reloop",
+      "target": "synthesize_strategy",
+      "condition": "approach"
+    },
+    {
       "source": "strategy_director",
       "target": "synthesize_strategy",
       "condition": null
@@ -983,6 +1029,7 @@
     "revision_of": "",
     "allow_regression": 0.0,
     "apply_corrections__system_prompt": "",
+    "classify_reloop__system_prompt": "",
     "code_reviewer__system_prompt": "",
     "design__system_prompt": "",
     "early_asks_check__system_prompt": "",
@@ -1282,6 +1329,17 @@
       "values": [],
       "frozen": false,
       "description": "system prompt for apply_corrections",
+      "required": false
+    },
+    "classify_reloop__system_prompt": {
+      "default": "",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "system prompt for classify_reloop",
       "required": false
     },
     "code_reviewer__system_prompt": {

@@ -208,7 +208,8 @@ def test_create_mode_is_itself_a_mode():
     mode = CreateMode()
     graph = mode.graph()
     front = {"prepare", "survey", "research_director", "record_findings", "gate_research",
-             "strategy_director", "synthesize_strategy", "review", "gate_strategy", "design"}
+             "strategy_director", "synthesize_strategy", "review", "gate_strategy",
+             "classify_reloop", "scope_reloop", "design"}
     loop = (LOOP_NODES - {"deliver", "delivery_gate"}) | {"install", "install_gate"}
     assert set(graph.nodes) == front | loop, "the graph is create's front and design's loop"
     assert {node.kind for node in graph.nodes.values()} == {
@@ -1080,6 +1081,80 @@ def test_creates_research_shape_has_no_scoped_rule():
     """Create never sizes a change, so its research prompt promises no scoped rule."""
     prompt = CreateMode().build().nodes["research_director"].prompt_template
     assert "scoped" not in prompt and "Usually three to five directions" in prompt
+
+
+#: What marks each front agent's prompt, to count how often each was asked.
+FRONT_STEPS = {"research": "You are the research director",
+               "perspectives": "You are the strategy director",
+               "synthesize": "Compile the perspectives into one strategy",
+               "classify": "Classify whether they want"}
+
+
+def _front_steps(prompts: list[str]) -> dict[str, int]:
+    return {step: sum(marker in prompt for prompt in prompts)
+            for step, marker in FRONT_STEPS.items()}
+
+
+def _reloop_at_the_gate(tmp_path, scope: str, note: str, answers: list[str]):
+    """A create run stops at its gate, the person sends it back with *note*, the
+    classifier says *scope*, and the run resumes on *answers* to the gate again."""
+    from refactory_dsh.steering import Ledger
+
+    run = tmp_path / "run"
+    first = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME)])
+    stopped = create_module.create(
+        CreateConfig(name=NAME, brief="count", single_shot=True, workdir=run), client=first)
+    assert stopped.gate_stop == "gate_strategy", stopped.error
+    ledger = Ledger(run)
+    ledger.verdict("gate_strategy", "reloop")
+    ledger.note("correction", note)
+    second = FakeModel([json.dumps({"scope": scope, "reason": "test"}), *answers])
+    again = CreateMode.resume(run, model=second)
+    assert again.gate_stop == "gate_strategy", (again.error, again.gate_stop)
+    return second, again
+
+
+def test_an_approach_send_back_plans_again_without_the_perspectives(tmp_path):
+    """C36-8: a send-back about the approach re-runs synthesize_strategy only; the
+    perspectives and the research are not fanned out again."""
+    second, again = _reloop_at_the_gate(
+        tmp_path, "approach", "RELOOP-NOTE: use a single counting node",
+        [strategy_answer(NAME)])
+    assert _front_steps(second.prompts) == {"research": 0, "perspectives": 0,
+                                            "synthesize": 1, "classify": 1}
+    [synthesize] = [p for p in second.prompts if FRONT_STEPS["synthesize"] in p]
+    assert "RELOOP-NOTE" in synthesize
+    assert again.facts["reloop_scope"] == "approach"
+    assert "RELOOP-NOTE" in again.facts["gate_strategy_feedback"]
+
+
+def test_a_send_back_asking_for_new_research_redoes_the_research(tmp_path):
+    """C36-8: only a request for something to be learned re-runs research, then the
+    perspectives, then the plan."""
+    second, again = _reloop_at_the_gate(
+        tmp_path, "research", "RELOOP-NOTE: read the annealing package first",
+        [RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME)])
+    assert _front_steps(second.prompts) == {"research": 1, "perspectives": 1,
+                                            "synthesize": 1, "classify": 1}
+    assert again.facts["reloop_scope"] == "research"
+
+
+def test_the_strategy_send_back_router_defaults_to_the_approach(tmp_path):
+    """Design's router with create's scopes: anything else, design's `document` among it,
+    plans the approach again."""
+    from refactory_dsh.nn import RunContext
+
+    ctx = RunContext(tmp_path, knobs={}, facts={}, task={})
+    for answer, scope in (('{"scope": "research", "reason": "r"}', "research"),
+                          ('{"scope": "document", "reason": "d"}', "approach"),
+                          ("not json", "approach")):
+        ctx.write_text("reloop-scope.json", answer)
+        assert create_ops.scope_strategy_reloop(ctx) == scope
+    graph = CreateMode().build()
+    routes = {(e.source, e.condition): e.target for e in graph.edges}
+    assert routes[("gate_strategy", "reloop")] == "classify_reloop"
+    assert routes[("scope_reloop", "approach")] == "synthesize_strategy"
+    assert routes[("scope_reloop", "research")] == "research_director"
 
 
 def test_the_research_prompt_states_the_shape_and_the_retry(tmp_path):

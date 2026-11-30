@@ -782,6 +782,17 @@ def review_design(ctx: Any) -> str:
     return "proceed"
 
 
+def scope_strategy_reloop(ctx: Any) -> Any:
+    """Route a send-back at create's ``gate_strategy`` as design's `scope_reloop` does
+    (`design_ops.route_gate_reloop`, C36-8): ``approach`` (the default) plans again at
+    synthesize_strategy from the research and perspectives already there; ``research``
+    redoes the research, then the perspectives. Create's gate is on the strategy, so it
+    has no ``document`` scope yet."""
+    from refactory_dsh.design_ops import route_gate_reloop
+
+    return route_gate_reloop(ctx, ("approach", "research"))
+
+
 #: How `findings_coverage` words an unmapped finding; the card says what is missing.
 _UNMAPPED_FINDING = "research/perspective finding not addressed: "
 

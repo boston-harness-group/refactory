@@ -7680,6 +7680,11 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "condition": null,
+      "source": "classify_reloop",
+      "target": "scope_reloop"
+    },
+    {
+      "condition": null,
       "source": "design",
       "target": "pick_corrections"
     },
@@ -7754,14 +7759,14 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "target": "strategy_director"
     },
     {
+      "condition": "reloop",
+      "source": "gate_strategy",
+      "target": "classify_reloop"
+    },
+    {
       "condition": "proceed",
       "source": "gate_strategy",
       "target": "design"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_strategy",
-      "target": "strategy_director"
     },
     {
       "condition": null,
@@ -7864,6 +7869,16 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "target": "synthesize_strategy"
     },
     {
+      "condition": "research",
+      "source": "scope_reloop",
+      "target": "research_director"
+    },
+    {
+      "condition": "approach",
+      "source": "scope_reloop",
+      "target": "synthesize_strategy"
+    },
+    {
       "condition": null,
       "source": "strategy_director",
       "target": "synthesize_strategy"
@@ -7920,6 +7935,10 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "id": "review",
       "user": false
+    },
+    {
+      "id": "scope_reloop",
+      "user": false
     }
   ],
   "guidance": "",
@@ -7961,6 +7980,16 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       ],
       "notes": "run the brief's check, in a sandbox, beside the reviews",
       "role": "validation"
+    },
+    {
+      "call": "",
+      "id": "classify_reloop",
+      "kind": "agent",
+      "knobs": [
+        "classify_reloop__system_prompt"
+      ],
+      "notes": "classify the person's strategy-gate feedback as approach or research",
+      "role": "ceo"
     },
     {
       "call": "",
@@ -8081,7 +8110,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "gate_strategy",
       "kind": "gate",
       "knobs": [],
-      "notes": "{{strategy_card}}\n\nApprove the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop to have the strategy director choose another approach. Declared inputs: {{requires_input}}",
+      "notes": "{{strategy_card}}\n\nApprove the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop with what to change: the approach is planned again, or the research is redone first when you ask for something to be learned. Declared inputs: {{requires_input}}",
       "role": "ceo"
     },
     {
@@ -8265,6 +8294,15 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "ceo"
     },
     {
+      "call": "refactory_dsh.create_ops:scope_strategy_reloop",
+      "gate_kind": "fn",
+      "id": "scope_reloop",
+      "kind": "gate",
+      "knobs": [],
+      "notes": "route to synthesize_strategy (approach) or research_director (research)",
+      "role": "ceo"
+    },
+    {
       "call": "",
       "id": "strategy_director",
       "kind": "agent",
@@ -8394,6 +8432,18 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
         1800
       ],
       "value": 180,
+      "values": []
+    },
+    "classify_reloop__system_prompt": {
+      "default": "",
+      "description": "system prompt for classify_reloop",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
       "values": []
     },
     "code_reviewer__system_prompt": {
@@ -8801,7 +8851,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the approved strategy and design it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names.",
-    "reviewed_schema": "e17b5c85199dd5d846cda6740092e8ed79060ddc6d18ef4de8ceba2afd6e0aec"
+    "reviewed_schema": "f1063c914b3de0a50f6150e2fd077f5bbb605aac11cdf3314bce748705fca610"
   }
 }
 ```
@@ -11483,6 +11533,11 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "condition": null,
+      "source": "classify_reloop",
+      "target": "scope_reloop"
+    },
+    {
+      "condition": null,
       "source": "design",
       "target": "pick_corrections"
     },
@@ -11557,14 +11612,14 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "target": "strategy_director"
     },
     {
+      "condition": "reloop",
+      "source": "gate_strategy",
+      "target": "classify_reloop"
+    },
+    {
       "condition": "proceed",
       "source": "gate_strategy",
       "target": "design"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_strategy",
-      "target": "strategy_director"
     },
     {
       "condition": null,
@@ -11667,6 +11722,16 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "target": "synthesize_strategy"
     },
     {
+      "condition": "research",
+      "source": "scope_reloop",
+      "target": "research_director"
+    },
+    {
+      "condition": "approach",
+      "source": "scope_reloop",
+      "target": "synthesize_strategy"
+    },
+    {
       "condition": null,
       "source": "strategy_director",
       "target": "synthesize_strategy"
@@ -11723,6 +11788,10 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "id": "review",
       "user": false
+    },
+    {
+      "id": "scope_reloop",
+      "user": false
     }
   ],
   "guidance": "",
@@ -11764,6 +11833,16 @@ Revise an existing mode package on design mode's build loop: the run starts from
       ],
       "notes": "run the brief's check, in a sandbox, beside the reviews",
       "role": "validation"
+    },
+    {
+      "call": "",
+      "id": "classify_reloop",
+      "kind": "agent",
+      "knobs": [
+        "classify_reloop__system_prompt"
+      ],
+      "notes": "classify the person's strategy-gate feedback as approach or research",
+      "role": "ceo"
     },
     {
       "call": "",
@@ -11884,7 +11963,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "gate_strategy",
       "kind": "gate",
       "knobs": [],
-      "notes": "{{strategy_card}}\n\nApprove the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop to have the strategy director choose another approach. Declared inputs: {{requires_input}}",
+      "notes": "{{strategy_card}}\n\nApprove the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop with what to change: the approach is planned again, or the research is redone first when you ask for something to be learned. Declared inputs: {{requires_input}}",
       "role": "ceo"
     },
     {
@@ -12068,6 +12147,15 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "ceo"
     },
     {
+      "call": "refactory_dsh.create_ops:scope_strategy_reloop",
+      "gate_kind": "fn",
+      "id": "scope_reloop",
+      "kind": "gate",
+      "knobs": [],
+      "notes": "route to synthesize_strategy (approach) or research_director (research)",
+      "role": "ceo"
+    },
+    {
       "call": "",
       "id": "strategy_director",
       "kind": "agent",
@@ -12197,6 +12285,18 @@ Revise an existing mode package on design mode's build loop: the run starts from
         1800
       ],
       "value": 180,
+      "values": []
+    },
+    "classify_reloop__system_prompt": {
+      "default": "",
+      "description": "system prompt for classify_reloop",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
       "values": []
     },
     "code_reviewer__system_prompt": {
@@ -12604,7 +12704,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory.",
-    "reviewed_schema": "8e19252313e1516fb23807fe0f0957df24b89c337f433a81f55194168477be2f"
+    "reviewed_schema": "2f798c4b302bf8dd94884f10e6e474fbeb64ed9579aa04a214897b0e558404d2"
   }
 }
 ```
