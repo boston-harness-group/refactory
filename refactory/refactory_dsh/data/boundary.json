@@ -157,6 +157,7 @@
     "refactory_dsh.workspace"
   ],
   "product": [
+    "refactory_dsh.adversarial",
     "refactory_dsh.authoring_evidence",
     "refactory_dsh.base_check",
     "refactory_dsh.brief_guard",
