@@ -81,16 +81,20 @@ or via a frozen field binding to `route.max_completion_tokens`. A binding to an
 unfrozen knob, a cap of 0, or a binding whose knob is not in the node's `knobs` tuple
 are errors on new creates and warnings on edits (via `target_guard.warn`).
 
-The smoke runs on the brief's samples: the plan lists, for each input, the sample the
-brief names (`samples` in the strategy), and a sample is kept only if it appears in the
-brief word for word. The person's `--sample` values win over them. The builder is told
-the samples and not to make them knob defaults.
+In create and edit (not their fast variants, whose plan declares no inputs) the smoke
+runs on the brief's samples: the plan lists, for each input, the sample the brief names
+(`samples` in the strategy), and a sample is kept only if the brief names it whole (not
+as part of a longer path or word). The person's `--sample` values win over them. The
+builder is told the samples and not to make them knob defaults.
 
-The smoke runs on **copies** of the person's input files (C18): declared inputs, and
-any other knob whose sample or default names an existing path outside scratch
-folders, `.factory` and the project itself (a mode that leaves its input undeclared
-still reads it), are resolved via the describe payload, copied per attempt into
-`<attempt>/input-copies/`, and the knob overrides point the smoke at the copies. Each copy lives under a prefixed
+The smoke runs on **copies** of the person's input files (C18): declared inputs are
+resolved via the describe payload, copied per attempt into `<attempt>/input-copies/`,
+and the knob overrides point the smoke at the copies. So is a folder an undeclared knob
+defaults to, when it could be the person's input: under the project or the home
+folder, not the project or home folder itself, not a system, scratch, run or cache
+location, not a path the graph writes, not the person's own `--sample`, and at most
+5000 files and 200 MB (a bigger one is warned about and left unprotected). Files an
+undeclared knob defaults to are left alone, so a settings file keeps its neighbours. Each copy lives under a prefixed
 directory: `knob-<name>` for knob inputs, `data-<name>` for data-node `source_path`
 inputs; data-node copies carry the `source_format` from the describe payload.
 Directory inputs are copied recursively (symlinks followed); file inputs are copied

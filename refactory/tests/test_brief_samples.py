@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from refactory_dsh import create_ops, input_guard
 
 BRIEF = ("write a regression test. the sample repo is in /data/fixtures/c1/repo and "
@@ -91,56 +93,204 @@ def test_the_persons_sample_wins_over_the_briefs(tmp_path):
                                              "bug_report": "/mine/B9.txt"}
 
 
-def test_an_undeclared_knob_defaulting_to_an_existing_folder_is_guarded(tmp_path, monkeypatch):
-    from refactory_dsh import empty_input
-
-    monkeypatch.setattr(empty_input, "_temp_roots", lambda: ())  # tmp_path is under /tmp
+def _project_with_package(tmp_path: Path) -> Path:
     project = tmp_path / "proj"
     (project / ".factory" / "packages" / "p").mkdir(parents=True)
-    person = tmp_path / "persons-repo"
-    person.mkdir()
-    (person / "money.py").write_text("x = 1\n")
-    described = {"values": {
-        "target": str(person),                                   # undeclared, existing
-        "check": "python -m pytest",                             # a setting
-        "pkg_file": str(project / ".factory" / "packages" / "p"),  # the package's own
-        "here": str(project),                                    # the project itself
-        "bug_report": str(person / "money.py"),                  # declared
+    return project
+
+
+def test_an_undeclared_knob_defaulting_to_a_folder_of_input_is_guarded(tmp_path):
+    project = _project_with_package(tmp_path)
+    repo = project / "sample-repo"
+    repo.mkdir()
+    (repo / "money.py").write_text("x = 1\n")
+    (project / "settings.toml").write_text("a = 1\n")
+    (project / "out").mkdir()
+    described = {"writes": ["out"], "values": {
+        "target": str(repo),                                      # undeclared folder: guarded
+        "check": "python -m pytest",                              # a setting
+        "settings": str(project / "settings.toml"),               # a file: left alone
+        "pkg_dir": str(project / ".factory" / "packages" / "p"),  # the package's own
+        "here": str(project),                                     # the project itself
+        "out": "out",                                             # a path the graph writes
+        "python": "/usr/bin",                                     # a system location
+        "rng": "/dev",                                            # not under project or home
+        "bug_report": str(repo / "money.py"),                     # declared
     }}
 
-    found = input_guard.resolve("p/m", project, described, declared=("bug_report",))
+    found = input_guard.resolve("p/m", project, described, declared=("bug_report",),
+                                run_root=tmp_path / "run")
 
     assert {(i.name, i.path) for i in found} == {
-        ("bug_report", (person / "money.py").resolve()),
-        ("target", person.resolve()),
+        ("bug_report", (repo / "money.py").resolve()),
+        ("target", repo.resolve()),
     }
 
 
-def test_a_default_in_a_scratch_folder_is_not_guarded(tmp_path, monkeypatch):
-    from refactory_dsh import empty_input
-
-    scratch = tmp_path / "scratch"
-    (scratch / "x").mkdir(parents=True)
-    monkeypatch.setattr(empty_input, "_temp_roots", lambda: (scratch.resolve(),))
-    found = input_guard.resolve("p/m", tmp_path / "proj",
-                                {"values": {"out": str(scratch / "x")}})
+def test_the_persons_own_sample_for_an_undeclared_knob_is_left_alone(tmp_path):
+    project = _project_with_package(tmp_path)
+    out = project / "results"
+    out.mkdir()
+    found = input_guard.resolve("p/m", project, {"values": {"out": str(out)}},
+                                samples={"out": str(out)}, run_root=tmp_path / "run")
     assert found == []
 
 
-import pytest  # noqa: E402
+def test_a_cache_folder_is_not_guarded(tmp_path, monkeypatch):
+    project = _project_with_package(tmp_path)
+    cache = project / "hf-cache"
+    (cache / "models").mkdir(parents=True)
+    monkeypatch.setenv("HF_HOME", str(cache))
+    found = input_guard.resolve("p/m", project, {"values": {"models": str(cache / "models")}},
+                                run_root=tmp_path / "run")
+    assert found == []
+
+
+def test_a_folder_too_big_to_copy_is_warned_about_not_copied(tmp_path, monkeypatch):
+    from refactory_dsh import target_guard
+
+    project = _project_with_package(tmp_path)
+    data = project / "dataset"
+    data.mkdir()
+    for i in range(4):
+        (data / f"{i}.csv").write_text("1\n")
+    monkeypatch.setattr(input_guard, "_UNDECLARED_MAX_FILES", 3)
+    warned: list[str] = []
+    monkeypatch.setattr(target_guard, "warn", warned.append)
+    found = input_guard.resolve("p/m", project, {"values": {"data": str(data)}},
+                                run_root=tmp_path / "run")
+    assert found == []
+    assert len(warned) == 1 and "too big" in warned[0] and "'data'" in warned[0]
+
+
+@pytest.mark.parametrize(("value", "brief", "named"), [
+    ("/data/fixtures/c1/repo", "the repo is in /data/fixtures/c1/repo and", True),
+    ("/data/fixtures/c1/repo", "the repo is /data/fixtures/c1/repo.", True),
+    ("/data/fixtures/c1/repo", "(see /data/fixtures/c1/repo)", True),
+    ("/data/fixtures/c1/repo", "the repo is /data/fixtures/c1/repo2 and", False),
+    ("/data/fixtures/c1/repo", "the repo is /data/fixtures/c1/repo/sub", False),
+    ("B1", "the report is B12.txt", False),
+    ("3", "use 30 items", False),
+    ("/x/B1.txt", "first /x/B1.txt.gz then", False),
+])
+def test_a_sample_must_be_named_whole(value, brief, named):
+    assert create_ops._named_in(value, brief) is named
+
 
 from refactory_dsh import repo_change  # noqa: E402
 
 
-@pytest.mark.parametrize("marker", ["===END===", "===END FILE===", "=== end ===", "===EOF==="])
-def test_an_invented_end_marker_is_refused_not_written_into_the_file(marker):
-    answer = f"===FILE: tests/test_bug.py===\ndef test_x():\n    assert 1\n{marker}\n"
+@pytest.mark.parametrize("answer", [
+    "===FILE: tests/test_bug.py===\ndef test_x():\n    assert 1\n===END===\n",
+    "===FILE: a.py===\nx = 1\n===END FILE===\n\n===FILE: b.py===\ny = 2\n",
+    "===FILE: a.py===\nx = 1\n=== end ===",
+    "===FILE: a.py===\nx = 1\n===EOF===\n\n\n",
+])
+def test_an_invented_end_marker_closing_a_block_is_refused(answer):
     with pytest.raises(repo_change.AttemptRefused, match="no end marker"):
         repo_change._emitted(answer, edits=False)
 
 
-@pytest.mark.parametrize("body", ["Title\n=====\n", "x = '===ENDING==='\n", "# ===END=== of section\n",
-                                  "===ENDPOINT===\n"])
-def test_text_that_merely_looks_similar_is_kept(body):
+@pytest.mark.parametrize("body", [
+    "Title\n=====\n",
+    "x = '===ENDING==='\n",
+    "# ===END=== of section\n",
+    "===ENDPOINT===\n",
+    "=== End of report ===\nsigned\n",                       # a footer, then more text
+    "cat <<'EOF'\n===END===\nEOF\necho done\n",              # refactory's pre-compact.sh
+])
+def test_marker_like_text_inside_a_file_is_kept(body):
     files, _e, _d = repo_change._emitted(f"===FILE: README.md===\n{body}", edits=False)
     assert list(files.values()) == [body]
+
+
+def _smoke_with_brief_sample(tmp_path, monkeypatch, data_dir: Path, project: Path):
+    """gate_smoke with the sample only in brief.json (no `--sample`), the mode's own
+    default for the input empty: the C1 shape."""
+    from refactory_dsh import authoring_evidence as evidence, empty_input as _ei, lowering
+    from refactory_dsh import registry, sandbox
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files
+
+    _stage(project, good_files(NAME))
+    workdir = tmp_path / "run"
+    (workdir / ".refactory").mkdir(parents=True)
+    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    package = registry.workspace_root(project) / NAME
+    (workdir / "facts.json").write_text(json.dumps(
+        {"name": NAME, "revision_of": "", "package_path": str(package)}))
+    (workdir / "brief.json").write_text(json.dumps(
+        {"brief": f"the data is in {data_dir} today", "requires_input": ["input_path"],
+         "samples": {"input_path": str(data_dir)}}))
+    knobs_seen: list[dict] = []
+    monkeypatch.setattr(sandbox, "smoke", lambda *a, **k: knobs_seen.append(k.get("knobs") or {})
+                        or SandboxResult(ok=True, payload={"score": None, "iterations": 1}))
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": [f"{name}/mode"], "describe": {}}))
+    monkeypatch.setattr(_ei, "describe", lambda *a, **kw: {"values": {"input_path": ""}})
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+    monkeypatch.setattr(evidence, "record", lambda *a, **k: {})
+    monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({"smoke_items": 1}))
+    monkeypatch.setattr(create_ops, "repair", lambda ctx, reasons, **k: "repaired")
+    monkeypatch.chdir(workdir)
+    run_node("refactory_dsh.create_ops:gate_smoke", workdir=workdir, node_id="smoke")
+    return knobs_seen
+
+
+def test_the_smoke_runs_on_a_copy_of_the_briefs_sample(tmp_path, monkeypatch):
+    project = tmp_path / "proj"
+    data_dir = project / "sample"
+    data_dir.mkdir(parents=True)
+    (data_dir / "file.txt").write_text("original")
+
+    knobs_seen = _smoke_with_brief_sample(tmp_path, monkeypatch, data_dir, project)
+
+    assert knobs_seen, "the smoke must run, not refuse an empty required input"
+    copied = Path(knobs_seen[0]["input_path"])
+    assert copied != data_dir and "input-copies" in copied.parts
+    assert (copied / "file.txt").read_text() == "original"
+
+
+def test_the_empty_input_check_is_given_the_briefs_samples(tmp_path, monkeypatch):
+    from refactory_dsh import empty_input, registry, sandbox
+    from refactory_dsh.sandbox import SandboxResult
+
+    project = tmp_path / "proj"
+    data_dir = project / "sample"
+    data_dir.mkdir(parents=True)
+    ctx = _Ctx(tmp_path / "run", {"brief": f"data in {data_dir} now",
+                                  "requires_input": ["input_path"],
+                                  "samples": {"input_path": str(data_dir)}})
+    ctx.facts.update({"name": "pkg", "package_path": str(project / "pkg")})
+    ctx.write_json("smoke.json", {"mode": "pkg/mode"})
+    seen: dict = {}
+
+    def run(identifier, workdir, **kw):
+        seen.update(kw)
+        return {"status": "pass"}
+
+    monkeypatch.setattr(empty_input, "run", run)
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+    monkeypatch.setattr(create_ops, "_smoke_split", lambda ctx: ({}, {}))
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": ["pkg/mode"], "describe": {}}))
+
+    create_ops.check_empty_input(ctx)
+
+    assert seen["samples"] == {"input_path": str(data_dir)}
+
+
+def test_the_plan_cannot_adopt_a_truncated_sample(tmp_path):
+    brief = "the repo is /data/fixtures/c1/repo2 and the report /data/r/B12.txt."
+    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": brief})
+    create_ops._adopt_strategy_inputs(ctx, _strategy(
+        ["target", "bug_report"],
+        {"target": "/data/fixtures/c1/repo", "bug_report": "/data/r/B1"}))
+    assert "samples" not in ctx.read_json("brief.json")

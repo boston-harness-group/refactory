@@ -818,8 +818,8 @@ def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, 
                             inputs: list[str], *, source: str = "--input") -> None:
     """Record the plan's ``samples`` for declared inputs in ``brief.json``, and the fact.
 
-    A sample is kept only when it appears verbatim in the brief, so a plan cannot
-    invent one; the smoke then runs the mode on the person's sample (on protected
+    A sample is kept only when the brief names it whole (`_named_in`), so a plan cannot
+    invent or truncate one; the smoke then runs the mode on the person's sample (on protected
     copies) rather than on a default the builder hardcoded to it (c1_1129_2130)."""
     text = str(brief.get("brief") or "")
     raw = payload.get("samples")
@@ -827,7 +827,7 @@ def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, 
     if isinstance(raw, dict):
         for name, value in raw.items():
             value = str(value).strip() if isinstance(value, (str, int, float)) else ""
-            if name in inputs and value and value in text:
+            if name in inputs and value and _named_in(value, text):
                 samples[str(name)] = value
     if samples:
         brief["samples"] = samples
@@ -836,6 +836,23 @@ def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, 
     ctx.write_json("brief.json", brief)
     ctx.set_fact("requires_input", _requires_input_fact(
         tuple(inputs), source=source, samples=samples))
+
+
+def _named_in(value: str, text: str) -> bool:
+    """Whether *text* names *value* whole: not as part of a longer path or word
+    (``/data/repo`` is not named by ``/data/repo2``, nor ``B1`` by ``B12.txt``)."""
+    start = text.find(value)
+    while start != -1:
+        before = text[start - 1] if start else " "
+        end = start + len(value)
+        after = text[end] if end < len(text) else " "
+        later = text[end + 1] if end + 1 < len(text) else " "
+        if (before.isspace() or before in "([{\"'`=<") and (
+                after.isspace() or after in ",;:)]}\"'`>"
+                or (after in ".?!" and later.isspace())):
+            return True
+        start = text.find(value, start + 1)
+    return False
 
 
 def _brief_samples(ctx: Any) -> dict[str, str]:
@@ -2322,6 +2339,7 @@ def smoke(ctx: Any) -> dict[str, Any]:
         )
     guard_inputs = input_guard.resolve(
         identifier, project, ei_described, samples=samples, declared=declared,
+        run_root=ctx.workdir,
     )
     input_guard.baseline(ctx.workdir, guard_inputs)
     copies_dir = workdir / "input-copies"
@@ -2699,6 +2717,7 @@ def check_empty_input(ctx: Any) -> dict[str, Any]:
     from refactory_dsh import input_guard
     guard_inputs = input_guard.resolve(
         identifier, project, None, samples=samples, declared=declared,
+        run_root=ctx.workdir,
     )
     input_guard.baseline(ctx.workdir, guard_inputs)
     receipt = empty_input.run(

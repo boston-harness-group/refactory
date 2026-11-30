@@ -78,18 +78,16 @@ def resolve(
     *,
     samples: dict[str, str] | None = None,
     declared: tuple[str, ...] = (),
+    run_root: Path | None = None,
 ) -> list[DeclaredInput]:
     """Every declared input as (kind, name, resolved path).
 
     Covers ``brief.json`` inputs (by sample, else default), data-node sources from the
-    describe payload, and any other knob whose sample or default names an existing
-    path: a mode that leaves its input undeclared but defaults it to the person's
-    folder still reads (and could change) it, so it is copied and checked too
-    (c1_1129_2130: an undeclared ``target`` defaulted to the sample repo, and the
-    smoke git-initialised it). Scratch locations, ``.factory`` and paths that hold
-    the project itself are left out.
+    describe payload, and any folder an undeclared knob defaults to that could be the
+    person's input (c1_1129_2130: an undeclared ``target`` defaulted to the sample repo,
+    and the smoke git-initialised it).
     """
-    from refactory_dsh.empty_input import _as_path, _temp_roots, _under
+    from refactory_dsh.empty_input import _as_path, _looks_like_input, _normal, _under
 
     samples = samples or {}
     values = dict((described or {}).get("values") or {})
@@ -108,18 +106,33 @@ def resolve(
         seen.add(key)
         inputs.append(DeclaredInput(kind="knob", name=name, path=resolved))
 
-    scratch = _temp_roots()
-    project_root = Path(project).resolve()
-    for name in dict.fromkeys([*samples, *values]):
-        if name in declared:
+    # A folder an undeclared knob defaults to: the mode reads (and could change) it
+    # though it never declared it as input. Only folders that could be the person's
+    # input (`_looks_like_input`: under the project or home, not system, scratch or
+    # run locations), never a cache, a path the graph writes or a folder too big to
+    # copy per attempt. Files are left out (a settings file copied alone loses its
+    # neighbours), and so are the person's own `--sample` values.
+    writes = {_normal(w) for w in (described or {}).get("writes", ()) if _normal(w)}
+    run_root = Path(run_root) if run_root is not None else Path(project) / ".factory"
+    caches = _cache_roots()
+    for name, value in values.items():
+        if name in declared or name in samples or _normal(value) in writes:
             continue
-        real = _as_path(samples.get(name) or values.get(name) or "", project)
-        if real is None:
+        real = _as_path(value, project)
+        if real is None or not real.is_dir():
             continue
         resolved = real.resolve()
         key = str(resolved)
-        if (key in seen or _under(resolved, scratch) or ".factory" in resolved.parts
-                or project_root.is_relative_to(resolved)):
+        if (key in seen or ".factory" in resolved.parts or _under(resolved, caches)
+                or not _looks_like_input(resolved, project=Path(project), run_root=run_root)):
+            continue
+        if not _small_enough(resolved):
+            from refactory_dsh import target_guard
+            target_guard.warn(
+                f"the knob {name!r} defaults to {resolved}, which is not a declared input "
+                f"and is too big to copy for every attempt, so this run does not protect it; "
+                "declare it as an input to have it copied"
+            )
             continue
         seen.add(key)
         inputs.append(DeclaredInput(kind="knob", name=name, path=resolved))
@@ -142,6 +155,37 @@ def resolve(
                                     source_format=source_format))
 
     return inputs
+
+
+#: A folder an undeclared knob defaults to is copied for every attempt only below
+#: these sizes; a bigger one is warned about and left unprotected.
+_UNDECLARED_MAX_FILES = 5000
+_UNDECLARED_MAX_BYTES = 200 * 1024 * 1024
+
+
+def _cache_roots() -> tuple[Path, ...]:
+    """Download and build caches: never input, often huge."""
+    candidates = [Path.home() / ".cache"]
+    for var in ("XDG_CACHE_HOME", "HF_HOME", "UV_CACHE_DIR", "PIP_CACHE_DIR"):
+        if os.environ.get(var):
+            candidates.append(Path(os.environ[var]))
+    return tuple(sorted({c.resolve() for c in candidates if c.exists()}))
+
+
+def _small_enough(folder: Path) -> bool:
+    """Whether *folder* is under the copy limits; stops walking once over them."""
+    files = size = 0
+    for dirpath, dirnames, filenames in os.walk(folder):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_NAMES]
+        for filename in filenames:
+            files += 1
+            try:
+                size += (Path(dirpath) / filename).lstat().st_size
+            except OSError:
+                continue
+            if files > _UNDECLARED_MAX_FILES or size > _UNDECLARED_MAX_BYTES:
+                return False
+    return True
 
 
 def _hash_path(
