@@ -338,10 +338,54 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
                   adversarial=cases)
 
 
+#: The model route fields a smoke's model calls depend on (`DshModelClient.context`).
+_ROUTE_FIELDS = ("provider", "model", "worker_backend", "effort", "permission_mode",
+                 "role_routes", "node_routes", "provider_config")
+
+
+def _model_route(ctx: Any) -> dict[str, Any]:
+    """The run's model route as the smoke takes it (`create_ops._model_context`)."""
+    from refactory_dsh import create_ops
+
+    try:
+        context = create_ops._model_context(ctx)
+    except Exception as exc:  # noqa: BLE001 - a route that cannot be read is its own value
+        return {"unreadable": type(exc).__name__}
+    return {name: context.get(name) for name in _ROUTE_FIELDS}
+
+
+def _linked_state(ctx: Any) -> str:
+    """A digest of the files a project view links in from the person's project that the
+    package can load: its profiles and its other packages (their Tasks among them), by
+    path, size and modification time. The run directories beside them are left out."""
+    import hashlib
+
+    from refactory_dsh import registry
+    from refactory_dsh.paths import project_for_nodes
+    from refactory_dsh.profiles import PROFILE_ROOT
+
+    project = Path(project_for_nodes()).absolute()
+    name = str(ctx.facts.get("name") or "")
+    packages = project / registry.WORKSPACE
+    roots = [project / PROFILE_ROOT, *(sorted(entry for entry in packages.iterdir()
+                                              if entry.name != name)
+                                       if packages.is_dir() else ())]
+    digest = hashlib.sha256()
+    for root in roots:
+        for path in sorted(root.rglob("*")) if root.is_dir() else [root]:
+            if "__pycache__" in path.parts or not path.is_file():
+                continue
+            found = path.stat()
+            digest.update(f"{path}\0{found.st_size}\0{found.st_mtime_ns}\n".encode())
+    return digest.hexdigest()
+
+
 def _run_key(ctx: Any) -> dict[str, Any] | None:
     """What a package check's smoke, empty-input run and adversarial cases depend on,
-    besides the person's input: the tree of the commit, the brief, the samples and the settings the smoke
-    reads. None for a run without a worktree, whose files have no tree to compare."""
+    besides the person's input: the tree of the commit, the brief, the samples, the
+    settings the smoke reads, the model route, and the files the view links in from the
+    person's project. None for a run without a worktree, whose files have no tree to
+    compare."""
     from refactory_dsh import build_loop, create_ops, worktree
 
     found = worktree.recorded(ctx.workdir)
@@ -354,7 +398,8 @@ def _run_key(ctx: Any) -> dict[str, Any] | None:
         return None
     return {"tree": tree, "brief": ctx.read_json("brief.json", {}) or {},
             "samples": create_ops._smoke_samples(ctx),
-            "knobs": {name: ctx.knob(name, None) for name in build_loop.PACKAGE_CHECK_KNOBS}}
+            "knobs": {name: ctx.knob(name, None) for name in build_loop.PACKAGE_CHECK_KNOBS},
+            "route": _model_route(ctx), "linked": _linked_state(ctx)}
 
 
 def _keep_pass(ctx: Any, attempt: str, window: Path, detail: str) -> None:

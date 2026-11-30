@@ -702,9 +702,10 @@ def test_naming_only_a_task_yields_a_data_node_harness_bound_to_it(tmp_path):
     # the train part. CountingTask's two items split into alpha (train) and beta
     # (holdout), so the smoke runs alpha alone, which the Task scores 1.0.
     assert result.smoke_score == 1.0
-    # The self-check's smoke runs it (the check beside the reviews may stand on that one).
+    # The self-check's smoke runs it once: the check beside the reviews, on the same
+    # commit, stands on that smoke.
     passes = sorted(path.name for path in run_dir.glob("smoke/*/passes/*/*") if path.is_dir())
-    assert passes and set(passes) == {"alpha_0"}, passes
+    assert passes == ["alpha_0"], passes
 
     problems = create_ops.check_package(
         NAME, requires_data_node=True, requires_task_ref=TASK

@@ -1107,7 +1107,7 @@ def test_the_check_reuses_the_self_checks_smoke_on_the_same_commit(tmp_path, pro
     assert ctx.read_json(empty_input.RECEIPT)["status"] == "pass"
 
 
-@pytest.mark.parametrize("change", ["commit", "input", "knob"])
+@pytest.mark.parametrize("change", ["commit", "input", "knob", "brief", "linked"])
 def test_the_check_runs_the_smoke_again_when_anything_differs(tmp_path, project, plates,
                                                               monkeypatch, change):
     """A fix-up's commit, a change to the person's input or a smoke setting since the
@@ -1124,9 +1124,33 @@ def test_the_check_runs_the_smoke_again_when_anything_differs(tmp_path, project,
         ctx.set_fact("commit", commit)
     elif change == "input":
         (plates / "p2.csv").write_text("well,value\nB1,0.4\n")
-    else:
+    elif change == "knob":
         ctx.knobs["smoke_items"] = 2
+    elif change == "brief":
+        ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "brief": "summarise more"})
+    else:
+        # A sibling package in the person's project, linked into the view, changed.
+        sibling = registry.workspace_root(project) / "sibling_pkg"
+        sibling.mkdir(parents=True)
+        (sibling / "tasks.py").write_text("ITEMS = ()\n")
     result = package_check.check(ctx, attempt="a1")
     assert result.ok, result.stdout
     assert len(calls) == 2 * ran
     assert "reused_from" not in result.payload
+
+
+def test_a_self_check_clears_the_last_ones_pass(tmp_path, project, plates, monkeypatch):
+    """Each self-check starts by removing the pass the last one kept: a self-check that then
+    fails leaves nothing for the check beside the reviews to stand on."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    kept = ctx.workdir / package_check.ACCEPT / package_check.SELF_CHECK_PASS
+    assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
+    assert kept.is_file()
+
+    def fails(*args, **kwargs):
+        raise ValueError("the inner loop failed on the sample")
+
+    monkeypatch.setattr(create_ops, "smoke", fails)
+    result = package_check.check(ctx, attempt="a2" + package_check.SELF_CHECK)
+    assert not result.ok and result.payload["stage"] == "smoke"
+    assert not kept.exists()
