@@ -22,6 +22,7 @@ from dataclasses import replace
 from typing import Any, Sequence
 
 from .base import Candidate, Optimizer, Proposal, ProposalContext
+from .types import Draft, DraftSet
 from .policies import ParentSelector
 
 #: Attributes the loop sets on its optimizer that the proposer is the one to honour.
@@ -115,37 +116,56 @@ class PickedParent(Optimizer):
         self._picked = ((ctx.epoch, ctx.generation), chosen[0].id)
         return chosen[0]
 
+    def _resolve_parent(
+        self, ctx: ProposalContext, parents: Sequence[Candidate]
+    ) -> tuple[ProposalContext, Candidate | None]:
+        """Pick the parent and return ``(ctx, parent)``; ``parent`` is ``None``
+        when no candidate qualifies."""
+        by_id = {parent.id: parent for parent in parents}
+        named = str(ctx.strategy.get("parent") or "")
+        if named in by_id:
+            parent = by_id[named]
+            decision = {**ctx.strategy,
+                        "parent_picker": f"not used this round: the strategy chose "
+                                         f"candidate {parent.id}, so {self.picker.name} did not"}
+            return replace(ctx, parent=parent.id, strategy=decision, val_item_scores={}), parent
+        parent = by_id.get(ctx.parent or "")
+        if parent is None and self._picked and self._picked[0] == (ctx.epoch, ctx.generation):
+            parent = by_id.get(self._picked[1])
+        if parent is None:
+            parent = self.choose_parent(ctx, parents)
+        if parent is None:
+            return ctx, None
+        decision = {**ctx.strategy,
+                    "parent_picker": f"{self.picker.name} chose candidate {parent.id}: "
+                                     f"{self.picker.reason(parent)}"}
+        return replace(ctx, parent=parent.id, strategy=decision, val_item_scores={}), parent
+
     def propose(
         self, ctx: ProposalContext, n: int, parents: Sequence[Candidate]
     ) -> list[Proposal]:
         if not parents:
             return []
-        by_id = {parent.id: parent for parent in parents}
-        named = str(ctx.strategy.get("parent") or "")
-        if named in by_id:
-            # The strategy chose this round's node itself (tree_search's debug, draft or
-            # improve): its choice stands, and the request credits it, not the picker.
-            parent = by_id[named]
-            decision = {**ctx.strategy,
-                        "parent_picker": f"not used this round: the strategy chose "
-                                         f"candidate {parent.id}, so {self.picker.name} did not"}
-            ctx = replace(ctx, parent=parent.id, strategy=decision, val_item_scores={})
-            proposals = self.proposer.propose(ctx, n, [parent]) or []
-            return [replace(proposal, parent=parent.id) for proposal in proposals]
-        parent = by_id.get(ctx.parent or "")
-        if parent is None and self._picked and self._picked[0] == (ctx.epoch, ctx.generation):
-            parent = by_id.get(self._picked[1])
-        if parent is None:
-            # Called without the loop's step (a library caller, a strategy that
-            # narrowed the parents): pick now, from what was handed over.
-            parent = self.choose_parent(ctx, parents)
+        ctx, parent = self._resolve_parent(ctx, parents)
         if parent is None:
             return []
-        decision = {**ctx.strategy,
-                    "parent_picker": f"{self.picker.name} chose candidate {parent.id}: "
-                                     f"{self.picker.reason(parent)}"}
-        # The per-item val scores are the picker's: the proposer writes edits from
-        # train evidence and never sees them.
-        ctx = replace(ctx, parent=parent.id, strategy=decision, val_item_scores={})
         proposals = self.proposer.propose(ctx, n, [parent]) or []
         return [replace(proposal, parent=parent.id) for proposal in proposals]
+
+    def propose_drafts(
+        self, ctx: ProposalContext, k: int, n: int, parents: Sequence[Candidate]
+    ) -> DraftSet:
+        if not parents:
+            return DraftSet(requested=k)
+        ctx, parent = self._resolve_parent(ctx, parents)
+        if parent is None:
+            return DraftSet(requested=k)
+        ds = self.proposer.propose_drafts(ctx, k, n, [parent])
+        stamped = tuple(
+            Draft(proposal=replace(d.proposal, parent=parent.id), rank=d.rank)
+            for d in ds.drafts
+        )
+        return DraftSet(drafts=stamped, chosen=ds.chosen,
+                        ranking_reasoning=ds.ranking_reasoning,
+                        mode=ds.mode, requested=ds.requested,
+                        warning=ds.warning)

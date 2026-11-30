@@ -548,6 +548,11 @@ class LoopConfig:
     #: analysis but are not shown to later rounds. 1 (the default) is today's
     #: single-proposal behaviour. At most 5.
     proposal_drafts: int = 1
+    #: Which ranker chooses among K drafts when ``proposal_drafts > 1``.
+    #: ``"self"`` (the default): the proposer's own choice.  Resolved the way
+    #: ``parent_picker`` is: built-in names plus a package-provided ranker
+    #: (``Package.rankers``).
+    proposal_ranker: str = "self"
 
     def __post_init__(self) -> None:
         if not isinstance(self.proposal_drafts, int) or not 1 <= self.proposal_drafts <= 5:
