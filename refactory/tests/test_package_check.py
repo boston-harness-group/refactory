@@ -327,6 +327,8 @@ def test_an_adversarial_case_the_mode_reports_as_a_success_goes_back(tmp_path, p
     result = package_check.check(ctx, attempt="a1")
     assert not result.ok, result.stdout
     assert result.payload["stage"] == "adversarial"
+    # The self-check tells the builder which stage failed (C37 meets C33).
+    assert "adversarial cases" in package_check.STAGE_SAYS[result.payload["stage"]]
     assert "the case 'a folder with no plate CSV', declared to fail" in result.stdout
     assert "must not be reported" in result.stdout  # its why
     assert ctx.read_json("smoke.json")["status"] == "pass"
@@ -1098,9 +1100,13 @@ def test_the_check_reuses_the_self_checks_smoke_on_the_same_commit(tmp_path, pro
     ran = len(calls)
     assert ran >= 1
     smoke = ctx.read_json("smoke.json")
+    cases = ctx.read_json(adversarial.RECEIPT)
+    assert cases["cases"], "the self-check ran the package's adversarial cases"
     result = package_check.check(ctx, attempt="a1")
     assert result.ok, result.stdout
     assert len(calls) == ran, "the check ran the smoke again"
+    # The adversarial cases' receipt is restored with the others, and the result carries it.
+    assert ctx.read_json(adversarial.RECEIPT) == cases == result.payload["adversarial"]
     assert result.payload["reused_from"] == "a1.self"
     assert "were the self-check's, a1.self" in result.stdout
     assert ctx.read_json("smoke.json") == smoke
