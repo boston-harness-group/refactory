@@ -1,5 +1,7 @@
 # Datasets and Tasks
 
+> **Writing a new task?** See [tasks.md](tasks.md) for the Dataset + Scorer API.
+
 A mode normally walks its graph once. A mode with a **`data` node** walks a subgraph
 once per *item* — one benchmark instance, one row of a file, one directory — and an
 item can carry its own prompt and its own verdict. That is how a benchmark or a

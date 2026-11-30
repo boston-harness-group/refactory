@@ -1290,10 +1290,9 @@ def test_a_task_without_train_feedback_is_not_asked(tmp_path):
         max_evaluations=4), project=Path("."))
     loop.init()
     assert not loop._train_gold_feedback()  # noqa: SLF001
-    from refactory_dsh.task import Task
     from refactory_packages.livemath.tasks import LiveMathTask
 
-    assert LiveMathTask.train_feedback is Task.train_feedback
+    assert not LiveMathTask._offers_train_feedback
 
 
 def _pass_ctx(tmp_path: Path, part: str, flag: bool) -> RunContext:

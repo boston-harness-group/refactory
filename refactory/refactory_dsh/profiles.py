@@ -397,6 +397,25 @@ def load(project: Path, name: str, version: int | None = None) -> dict[str, Any]
     return _read_profile(root / f"{version or max(versions)}.json")
 
 
+def _card_digest(card_path: Path) -> str:
+    """Hash a TOML card file and its data source for fingerprinting."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib  # type: ignore[no-redef]
+    card_bytes = card_path.read_bytes()
+    h = hashlib.sha256(card_bytes)
+    card_data = tomllib.loads(card_bytes.decode())
+    source_rel = card_data.get("source", "")
+    if source_rel:
+        source_abs = Path(source_rel)
+        if not source_abs.is_absolute():
+            source_abs = card_path.parent / source_abs
+        if source_abs.is_file():
+            h.update(source_abs.read_bytes())
+    return h.hexdigest()
+
+
 def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None = None,
             overrides: dict[str, Any] | None = None, validate_settings: bool = True,
             recipe: dict[str, Any] | None = None, model_client: Any = None) -> dict[str, Any]:
@@ -439,7 +458,13 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
                 if key == "task_ref":
                     from refactory_dsh.task import load_task
                     task = load_task(ref, project)
-                    implementations[ref] = hashlib.sha256(Path(inspect.getfile(type(task))).read_bytes()).hexdigest()
+                    if ref.endswith(".toml"):
+                        card_path = Path(ref)
+                        if not card_path.is_absolute() and project is not None:
+                            card_path = project / card_path
+                        implementations[ref] = _card_digest(card_path)
+                    else:
+                        implementations[ref] = hashlib.sha256(Path(inspect.getfile(type(task))).read_bytes()).hexdigest()
                     inputs[f"task:{ref}"] = digest(task.instances())
                 elif ":" in ref:
                     module = importlib.import_module(ref.split(":", 1)[0])

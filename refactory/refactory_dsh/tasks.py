@@ -1,0 +1,420 @@
+"""Dataset + Scorer: the public task-authoring API.
+
+A task is a ``Dataset`` paired with a scorer through ``Task``.  The same
+task can be written as a Python class or as a no-code TOML card; both
+produce a ``Task`` that the runtimes, the loop and the profiles consume
+through the same ``refactory_dsh.task.Task`` protocol.
+
+::
+
+    from refactory_dsh import tasks
+
+    class MathQA(tasks.Dataset):
+        inputs = ("question",)
+        answer = "answer"
+        def __init__(self, path="data/math_qa.jsonl"):
+            self.rows = tasks.read_jsonl(path)
+        def __len__(self):
+            return len(self.rows)
+        def __getitem__(self, i):
+            return self.rows[i]
+
+    task = tasks.Task(MathQA(), scorer=tasks.exact_match)
+"""
+from __future__ import annotations
+
+import csv as _csv
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from refactory_dsh.task import (
+    Task as _BaseTask,
+    TaskError,
+    TaskInstance,
+    ToolEnvironment,
+    VerifyResult,
+)
+
+
+# ── Dataset ──────────────────────────────────────────────────────────────
+
+class Dataset:
+    """A collection of items, each a dict with a unique ``"id"`` key.
+
+    Subclass this and implement ``__len__`` and ``__getitem__``.  Declare
+    ``inputs`` (the fields any workflow node sees) and ``answer`` (the
+    field name of the gold answer, shown to analysts as the label).
+    """
+
+    #: The item fields a workflow node sees; every other field is hidden.
+    inputs: tuple[str, ...] = ()
+    #: The field name of the gold answer (grader-side, shown as the label).
+    answer: str = ""
+
+    def __len__(self) -> int:
+        raise NotImplementedError
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def transform(self, item: dict[str, Any], seed: int) -> dict[str, Any]:
+        """Return a seed-dependent variant of *item* (e.g. shuffled choices).
+
+        The default returns the item unchanged.  Override to vary items by
+        seed — the loop passes the evaluation's seed so the same item is
+        presented differently on each evaluation.
+        """
+        return item
+
+    split: dict[str, Any] | None = None
+    files: tuple[str, ...] = ()
+    tools: ToolEnvironment | None = None
+    context: tuple[str, ...] = ()
+
+    def setup(self, item: dict[str, Any], workspace: Path) -> None:
+        """Prepare the workspace for one item.  Nothing by default."""
+
+
+# ── Verdict ──────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Verdict:
+    """What one item's pass was worth."""
+
+    score: float
+    passed: bool
+    prediction: str = ""
+
+
+# ── Scorer output ────────────────────────────────────────────────────────
+
+class ScorerOutput:
+    """The output handed to a scorer function."""
+
+    __slots__ = ("reply", "files")
+
+    def __init__(self, reply: str, files: Mapping[str, Path]):
+        self.reply = reply
+        self.files = files
+
+
+# ── Built-in scorers ────────────────────────────────────────────────────
+
+def exact_match(item: dict[str, Any], output: ScorerOutput) -> Verdict:
+    """Score 1 when ``output.reply`` exactly matches the item's answer."""
+    expected = str(item.get("answer", "")).strip()
+    actual = output.reply.strip()
+    ok = actual == expected
+    return Verdict(score=1.0 if ok else 0.0, passed=ok, prediction=actual)
+
+
+# ── Readers ──────────────────────────────────────────────────────────────
+
+def read_jsonl(path: str | Path) -> list[dict[str, Any]]:
+    """Read a JSONL file into a list of dicts, assigning ``id`` where absent."""
+    rows: list[dict[str, Any]] = []
+    with open(path) as fh:
+        for index, line in enumerate(fh):
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                row = {"value": row}
+            row.setdefault("id", str(index))
+            rows.append(row)
+    return rows
+
+
+def read_csv(path: str | Path) -> list[dict[str, Any]]:
+    """Read a CSV file into a list of dicts, assigning ``id`` where absent."""
+    rows: list[dict[str, Any]] = []
+    with open(path, newline="") as fh:
+        for index, row in enumerate(_csv.DictReader(fh)):
+            row.setdefault("id", str(index))
+            rows.append(dict(row))
+    return rows
+
+
+# ── Task: the object a package exposes ───────────────────────────────────
+
+class Task(_BaseTask):
+    """A ``Dataset`` paired with a scorer: the object a package exposes.
+
+    Subclasses ``refactory_dsh.task.Task`` so every consumer (the walker,
+    the spine, profiles, the loop) works without changes.
+
+    When a subclass does not set ``grader_fields`` as a class attribute,
+    it is computed from the dataset's ``inputs``: every field not in
+    ``inputs`` (and not ``id``) is hidden, including ``path``.  A
+    subclass that needs ``path`` visible adds it to ``inputs``.
+
+    ``graded_files``, ``grader_outputs`` and ``item_files`` must be class
+    attributes (the validator reads them from the class, never the
+    instance); subclasses set them.
+    """
+
+    _dataset_api = True
+    _reply_correct_fn: Callable[[str, Mapping[str, Any]], bool | None] | None = None
+    _item_meta_fn: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None
+    _item_context_fn: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None
+    _train_feedback_on: bool = False
+
+    def __init__(
+        self,
+        dataset: Dataset,
+        *,
+        scorer: Callable[..., Verdict | float] | None = None,
+        train_feedback: bool = False,
+        reply_correct_fn: Callable[[str, Mapping[str, Any]], bool | None] | None = None,
+        item_meta_fn: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
+        item_context_fn: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
+    ):
+        super().__init__()
+        self._dataset = dataset
+        self._scorer_fn = scorer
+        self._train_feedback_on = train_feedback
+        self._offers_train_feedback = train_feedback
+        self._reply_correct_fn = reply_correct_fn
+        self._reads_replies = reply_correct_fn is not None
+        self._item_meta_fn = item_meta_fn
+        self._item_context_fn = item_context_fn
+        self._auto_grader_fields = "grader_fields" not in type(self).__dict__
+        cls_graded = type(self).graded_files
+        self._ds_graded_files = cls_graded if cls_graded else (
+            ("answer.txt",) if scorer else ()
+        )
+        if self._auto_grader_fields:
+            try:
+                n = len(dataset)
+            except (NotImplementedError, Exception):
+                n = 0
+            if n > 0:
+                first = dataset[0]
+                visible = set(dataset.inputs) | {"id"}
+                self.grader_fields = tuple(
+                    k for k in first if k not in visible
+                )
+
+    def instances(
+        self, *, part: str | None = None, seed: int | None = None,
+    ) -> list[TaskInstance]:
+        ds = self._dataset
+        has_transform = type(ds).transform is not Dataset.transform
+        result: list[TaskInstance] = []
+        for i in range(len(ds)):
+            item = dict(ds[i])
+            if "id" not in item:
+                raise TaskError(f"item at index {i} has no 'id' field")
+            if seed is not None and has_transform:
+                item = dict(ds.transform(item, seed))
+            mid = {k: v for k, v in item.items() if k != "id"}
+            # Auto-fill label/label_text from the answer field.
+            if ds.answer and ds.answer in mid and "label" not in mid:
+                answer_val = mid[ds.answer]
+                if isinstance(answer_val, dict):
+                    if "label" in answer_val:
+                        mid["label"] = str(answer_val["label"])
+                    if "text" in answer_val and "label_text" not in mid:
+                        mid["label_text"] = str(answer_val["text"])
+                else:
+                    mid["label"] = str(answer_val)
+                    if "label_text" not in mid:
+                        mid["label_text"] = str(answer_val)
+            path = mid.pop("path", None)
+            result.append(TaskInstance(
+                id=str(item["id"]),
+                path=str(path) if path is not None else None,
+                metadata=mid,
+            ))
+        if result and self._auto_grader_fields:
+            first = {"id": result[0].id, **result[0].metadata}
+            if result[0].path is not None:
+                first["path"] = result[0].path
+            visible = set(ds.inputs) | {"id"}
+            self.grader_fields = tuple(k for k in first if k not in visible)
+        return result
+
+    def setup(
+        self, instance: TaskInstance, workspace: Path,
+        *, part: str | None = None, seed: int | None = None,
+    ) -> None:
+        if type(self._dataset).setup is not Dataset.setup:
+            item = {"id": instance.id, **instance.metadata}
+            if instance.path:
+                item["path"] = instance.path
+            self._dataset.setup(item, workspace)
+
+    def verify(
+        self, instance: TaskInstance, workspace: Path,
+        *, part: str | None = None, seed: int | None = None,
+    ) -> VerifyResult | None:
+        if self._scorer_fn is None:
+            return None
+        item = {"id": instance.id, **instance.metadata}
+        if instance.path:
+            item["path"] = instance.path
+        reply_text = ""
+        if self._ds_graded_files:
+            answer_file = workspace / self._ds_graded_files[0]
+            if answer_file.exists():
+                reply_text = answer_file.read_text()
+        files: dict[str, Path] = {}
+        for entry in sorted(workspace.iterdir()):
+            if entry.is_file():
+                files[entry.name] = entry
+        output = ScorerOutput(reply=reply_text, files=files)
+        result = self._scorer_fn(item, output)
+        if isinstance(result, (int, float)):
+            score = float(result)
+            return VerifyResult(passed=score > 0, score=score)
+        if isinstance(result, Verdict):
+            return VerifyResult(
+                passed=result.passed, score=result.score,
+                prediction=result.prediction,
+            )
+        return None
+
+    def train_feedback(
+        self, instance: TaskInstance, workspace: Path,
+        *, part: str | None = None, seed: int | None = None,
+    ) -> Any:
+        if not self._train_feedback_on:
+            return None
+        return super().train_feedback(instance, workspace, part=part, seed=seed)
+
+    def reply_correct(self, reply: str, metadata: Mapping[str, Any]) -> bool | None:
+        if self._reply_correct_fn is not None:
+            return self._reply_correct_fn(reply, metadata)
+        return None
+
+    def item_meta(self, metadata: Mapping[str, Any]) -> dict[str, Any]:
+        if self._item_meta_fn is not None:
+            return self._item_meta_fn(metadata)
+        return super().item_meta(metadata)
+
+    def item_context_values(self, metadata: Mapping[str, Any]) -> dict[str, Any]:
+        if self._item_context_fn is not None:
+            return self._item_context_fn(metadata)
+        return super().item_context_values(metadata)
+
+    def parts_manifest(self) -> dict[str, list[str]] | None:
+        """Compute a train/val/test ID-list manifest from the dataset's split spec.
+
+        The split spec ``{val: 0.2, test: 0.2, seed: 0}`` means: shuffle all
+        item IDs with the given seed, then take val and test fractions of the
+        total (train is the remainder).  Returns ``None`` when no split is
+        configured.
+        """
+        import random as _random
+
+        split = getattr(self._dataset, "split", None)
+        if not split or not isinstance(split, dict):
+            return None
+        ids = [str(inst.id) for inst in self.instances()]
+        split_seed = split.get("seed")
+        if split_seed is not None:
+            ids = list(ids)
+            _random.Random(int(split_seed)).shuffle(ids)
+        else:
+            ids = sorted(ids)
+        n = len(ids)
+        val_frac = float(split.get("val", 0.0))
+        test_frac = float(split.get("test", 0.0))
+        if val_frac < 0 or test_frac < 0:
+            raise TaskError(
+                f"split fractions must be non-negative: val={val_frac}, test={test_frac}"
+            )
+        if val_frac + test_frac >= 1.0:
+            raise TaskError(
+                f"split fractions must sum to less than 1: val={val_frac} + test={test_frac} = {val_frac + test_frac}"
+            )
+        n_test = max(0, int(round(n * test_frac)))
+        n_val = max(0, int(round(n * val_frac)))
+        train_ids = ids[: n - n_test - n_val]
+        val_ids = ids[n - n_test - n_val: n - n_test] if n_val else None
+        test_ids = ids[n - n_test:] if n_test else None
+        manifest: dict[str, list[str]] = {"train": train_ids}
+        if val_ids is not None:
+            manifest["val"] = val_ids
+        if test_ids is not None:
+            manifest["test"] = test_ids
+        return manifest
+
+
+# ── Card loading ─────────────────────────────────────────────────────────
+
+_SCORERS: dict[str, Callable] = {
+    "exact_match": exact_match,
+}
+
+
+class _CardDataset(Dataset):
+    """A Dataset built from a TOML card."""
+
+    def __init__(self, rows: list[dict[str, Any]], *, inputs: tuple[str, ...],
+                 answer: str, id_field: str = "id"):
+        self.rows = rows
+        self.inputs = inputs
+        self.answer = answer
+        if id_field != "id":
+            for row in self.rows:
+                if id_field in row and "id" not in row:
+                    row["id"] = row[id_field]
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        return self.rows[index]
+
+
+def load_card(path: str | Path) -> Task:
+    """Build a ``Task`` from a TOML card file."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib  # type: ignore[no-redef]
+
+    path = Path(path)
+    with open(path, "rb") as fh:
+        card = tomllib.load(fh)
+
+    source = card.get("source", "")
+    id_field = card.get("id", "id")
+    inputs = tuple(card.get("inputs", []))
+    answer = card.get("answer", "answer")
+    scorer_name = card.get("scorer", "exact_match")
+    split_spec = card.get("split")
+
+    source_path = Path(source)
+    if not source_path.is_absolute():
+        source_path = path.parent / source_path
+
+    suffix = source_path.suffix.lower()
+    if suffix == ".jsonl":
+        rows = read_jsonl(source_path)
+    elif suffix == ".csv":
+        rows = read_csv(source_path)
+    else:
+        raise TaskError(
+            f"card source {source!r}: unsupported format {suffix!r}"
+        )
+
+    scorer = _SCORERS.get(scorer_name)
+    if scorer is None:
+        raise TaskError(
+            f"card scorer {scorer_name!r}: unknown; known: "
+            f"{', '.join(_SCORERS)}"
+        )
+
+    ds = _CardDataset(rows, inputs=inputs, answer=answer, id_field=id_field)
+    # Dynamic class so graded_files is a class attribute.
+    card_cls = type("CardTask", (Task,), {"graded_files": ("answer.txt",)})
+    task = card_cls(ds, scorer=scorer)
+
+    if split_spec and isinstance(split_spec, dict):
+        ds.split = dict(split_spec)
+
+    return task

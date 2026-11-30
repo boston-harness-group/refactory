@@ -1254,3 +1254,311 @@ def test_context_follows_the_parent_between_steps(tmp_path):
         assert context.item_records == loop._train_item_records[leader.id]
         assert "parent" not in context.strategy
         assert "parent" not in loop.strategy_decision
+
+
+# ── Review round 3, item 1-3: loop wiring for _task_parts_manifest ────
+
+
+from refactory_dsh.tasks import Dataset as _Dataset, Task as _NewTask, exact_match as _exact_match  # noqa: E402
+
+SPLIT_TASK_REF = "parts_split_task"
+SPLIT_NAMES = tuple(str(i) for i in range(10))
+
+
+class _SplitDs(_Dataset):
+    inputs = ("q",)
+    answer = "answer"
+
+    def __init__(self):
+        self._rows = [{"id": str(i), "q": f"Q{i}", "answer": f"A{i}"} for i in range(10)]
+        self.split = {"val": 0.2, "test": 0.2, "seed": 0}
+
+    def __len__(self):
+        return len(self._rows)
+
+    def __getitem__(self, i):
+        return self._rows[i]
+
+
+class _SplitNewTask(_NewTask):
+    name = SPLIT_TASK_REF
+    graded_files = ("answer.txt",)
+
+    def __init__(self):
+        super().__init__(_SplitDs(), scorer=_exact_match)
+
+    def verify(self, instance, workspace, **kw):
+        return task_module.VerifyResult(passed=True, score=1.0)
+
+
+task_module.register_task(SPLIT_TASK_REF, _SplitNewTask)
+
+
+def _split_probe_graph(task_ref: str = SPLIT_TASK_REF) -> nn.Graph:
+    graph = nn.Graph()
+    graph.add(nn.Node(
+        "data", "data", subgraph_entry="work", subgraph_exit="work",
+        task_ref=task_ref, writes=("current_item.json",), produces=("item_scores",),
+    ))
+    graph.add(nn.Node(
+        "work", "op", call="loop_ops:record_item",
+        reads=("current_item.json",), writes=("seen.json",), produces=("seen",),
+    ))
+    graph.add(nn.Node(
+        "finish", "op", call="loop_ops:write_best",
+        writes=("best.json",), produces=("best",),
+    ))
+    graph.connect("data", "finish")
+    return graph
+
+
+class SplitProbe(nn.Mode):
+    name = "split_probe"
+
+    def build(self) -> nn.Graph:
+        return _split_probe_graph()
+
+    def score(self, run: nn.RunResult) -> float:
+        scores = [entry["score"] for entry in run.facts.get("item_scores", [])]
+        return sum(scores) / len(scores) if scores else 0.0
+
+
+def test_task_parts_manifest_wired_through_loop(tmp_path):
+    """After loop.init(), parts.json equals task.parts_manifest() and train
+    evaluations see no test ids."""
+    with _patch_mode(SplitProbe):
+        loop = Loop(
+            MODE, LoopConfig(epochs=1, batch_size=1, optimizer="random", seed=1,
+                             runs_root=tmp_path / "run"),
+            project=Path("."),
+        )
+        loop.init()
+
+        expected = _SplitNewTask().parts_manifest()
+        installed = json.loads((loop.root / task_module.MANIFEST).read_text())
+        assert installed == expected, "parts.json must equal task.parts_manifest()"
+
+        seed = loop.population[0]
+        run = Run(_loop=loop)
+        run.evaluate(seed)
+        train_ids = {r["id"] for r in run.item_records(seed)}
+        test_ids = set(expected["test"])
+        val_ids = set(expected.get("val") or [])
+        assert not train_ids & test_ids, "train must not see test items"
+        assert not train_ids & val_ids, "train must not see val items"
+
+
+def test_explicit_config_manifest_overrides_task_split(tmp_path):
+    """LoopConfig(parts_manifest=<file>) wins over the task's split."""
+    explicit = {"train": ["0", "1", "2"], "test": ["9"]}
+    manifest_path = tmp_path / "explicit.json"
+    manifest_path.write_text(json.dumps(explicit))
+
+    with _patch_mode(SplitProbe):
+        loop = Loop(
+            MODE, LoopConfig(epochs=1, batch_size=1, optimizer="random", seed=1,
+                             runs_root=tmp_path / "run",
+                             parts_manifest=str(manifest_path)),
+            project=Path("."),
+        )
+        loop.init()
+
+        installed = json.loads((loop.root / task_module.MANIFEST).read_text())
+        assert installed == explicit, "explicit manifest must win"
+
+
+def test_no_split_task_writes_no_manifest(tmp_path, monkeypatch):
+    """A task without a split produces no parts.json in the run root."""
+    with _patch_mode(SplitProbe):
+        loop = Loop(
+            MODE, LoopConfig(epochs=1, batch_size=1, optimizer="random", seed=1,
+                             runs_root=tmp_path / "run"),
+            project=Path("."),
+        )
+        monkeypatch.setattr(type(loop), "_task_parts_manifest", lambda self: None)
+        loop.init()
+        assert not (loop.root / task_module.MANIFEST).exists(), \
+            "with no split, no parts.json should be written"
+
+
+# ── Item 2: _task_parts_manifest raises on errors ─────────────────────
+
+
+def test_malformed_split_raises(tmp_path):
+    """A split with fractions summing to >= 1 raises TaskError."""
+    from refactory_dsh.task import TaskError as _TaskError
+
+    class _BadDs(_Dataset):
+        inputs = ()
+        def __len__(self): return 10
+        def __getitem__(self, i): return {"id": str(i)}
+
+    d = _BadDs()
+    d.split = {"val": 0.5, "test": 0.6, "seed": 0}
+    t = _NewTask(d)
+    with pytest.raises(_TaskError, match="sum to less than 1"):
+        t.parts_manifest()
+
+
+def test_negative_fraction_raises(tmp_path):
+    """A split with a negative fraction raises TaskError."""
+    from refactory_dsh.task import TaskError as _TaskError
+
+    class _NegDs(_Dataset):
+        inputs = ()
+        def __len__(self): return 10
+        def __getitem__(self, i): return {"id": str(i)}
+
+    d = _NegDs()
+    d.split = {"val": -0.1, "test": 0.2, "seed": 0}
+    t = _NewTask(d)
+    with pytest.raises(_TaskError, match="non-negative"):
+        t.parts_manifest()
+
+
+def test_task_load_failure_raises_loop_error(tmp_path):
+    """A task that fails to load raises LoopError, not silent None."""
+    from refactory_dsh.loop import LoopError  # noqa: F811
+
+    class _BadRefProbe(nn.Mode):
+        name = "bad_ref_probe"
+
+        def build(self) -> nn.Graph:
+            return _split_probe_graph(task_ref="nonexistent_task_ref_xyz")
+
+        def score(self, run: nn.RunResult) -> float:
+            return 0.0
+
+    with _patch_mode(_BadRefProbe):
+        loop = Loop(
+            MODE, LoopConfig(epochs=1, batch_size=1, optimizer="random", seed=1,
+                             runs_root=tmp_path / "run"),
+            project=Path("."),
+        )
+        with pytest.raises(LoopError, match="cannot load task"):
+            loop.init()
+
+
+# ── Item 3: multiple data nodes with disagreeing splits ───────────────
+
+
+def test_multiple_data_nodes_same_manifest_ok(tmp_path):
+    """Two data nodes with the same split produce the same manifest — accepted."""
+    class _TwoDataMode(nn.Mode):
+        name = "two_data"
+
+        def build(self) -> nn.Graph:
+            graph = nn.Graph()
+            graph.add(nn.Node(
+                "data1", "data", subgraph_entry="work1", subgraph_exit="work1",
+                task_ref=SPLIT_TASK_REF, writes=("current_item.json",), produces=("item_scores",),
+            ))
+            graph.add(nn.Node(
+                "work1", "op", call="loop_ops:record_item",
+                reads=("current_item.json",), writes=("seen.json",), produces=("seen",),
+            ))
+            graph.add(nn.Node(
+                "data2", "data", subgraph_entry="work2", subgraph_exit="work2",
+                task_ref=SPLIT_TASK_REF, writes=("current_item.json",), produces=("scores2",),
+            ))
+            graph.add(nn.Node(
+                "work2", "op", call="loop_ops:record_item",
+                reads=("current_item.json",), writes=("seen.json",), produces=("seen2",),
+            ))
+            graph.add(nn.Node(
+                "finish", "op", call="loop_ops:write_best",
+                writes=("best.json",), produces=("best",),
+            ))
+            graph.connect("data1", "data2")
+            graph.connect("data2", "finish")
+            return graph
+
+        def score(self, run: nn.RunResult) -> float:
+            return 0.0
+
+    with _patch_mode(_TwoDataMode):
+        loop = Loop(
+            MODE, LoopConfig(epochs=1, batch_size=1, optimizer="random", seed=1,
+                             runs_root=tmp_path / "run"),
+            project=Path("."),
+        )
+        loop.init()
+        assert (loop.root / task_module.MANIFEST).exists()
+
+
+SPLIT_TASK_REF_B = "parts_split_task_b"
+
+
+class _SplitDsB(_Dataset):
+    inputs = ("q",)
+    answer = "answer"
+
+    def __init__(self):
+        self._rows = [{"id": str(i), "q": f"Q{i}", "answer": f"A{i}"} for i in range(10)]
+        self.split = {"val": 0.3, "test": 0.1, "seed": 42}
+
+    def __len__(self):
+        return len(self._rows)
+
+    def __getitem__(self, i):
+        return self._rows[i]
+
+
+class _SplitNewTaskB(_NewTask):
+    name = SPLIT_TASK_REF_B
+    graded_files = ("answer.txt",)
+
+    def __init__(self):
+        super().__init__(_SplitDsB(), scorer=_exact_match)
+
+    def verify(self, instance, workspace, **kw):
+        return task_module.VerifyResult(passed=True, score=1.0)
+
+
+task_module.register_task(SPLIT_TASK_REF_B, _SplitNewTaskB)
+
+
+def test_multiple_data_nodes_disagree_raises(tmp_path):
+    """Two data nodes with different splits raise LoopError."""
+    from refactory_dsh.loop import LoopError  # noqa: F811
+
+    class _DisagreeMode(nn.Mode):
+        name = "disagree"
+
+        def build(self) -> nn.Graph:
+            graph = nn.Graph()
+            graph.add(nn.Node(
+                "data1", "data", subgraph_entry="work1", subgraph_exit="work1",
+                task_ref=SPLIT_TASK_REF, writes=("current_item.json",), produces=("item_scores",),
+            ))
+            graph.add(nn.Node(
+                "work1", "op", call="loop_ops:record_item",
+                reads=("current_item.json",), writes=("seen.json",), produces=("seen",),
+            ))
+            graph.add(nn.Node(
+                "data2", "data", subgraph_entry="work2", subgraph_exit="work2",
+                task_ref=SPLIT_TASK_REF_B, writes=("current_item.json",), produces=("scores2",),
+            ))
+            graph.add(nn.Node(
+                "work2", "op", call="loop_ops:record_item",
+                reads=("current_item.json",), writes=("seen.json",), produces=("seen2",),
+            ))
+            graph.add(nn.Node(
+                "finish", "op", call="loop_ops:write_best",
+                writes=("best.json",), produces=("best",),
+            ))
+            graph.connect("data1", "data2")
+            graph.connect("data2", "finish")
+            return graph
+
+        def score(self, run: nn.RunResult) -> float:
+            return 0.0
+
+    with _patch_mode(_DisagreeMode):
+        loop = Loop(
+            MODE, LoopConfig(epochs=1, batch_size=1, optimizer="random", seed=1,
+                             runs_root=tmp_path / "run"),
+            project=Path("."),
+        )
+        with pytest.raises(LoopError, match="disagree"):
+            loop.init()
