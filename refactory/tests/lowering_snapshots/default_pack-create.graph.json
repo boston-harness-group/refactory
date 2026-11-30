@@ -302,7 +302,7 @@
       "evaluator_type": "user",
       "evaluator_role": null,
       "evaluator_command": null,
-      "gate_prompt": "Approve the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop to have the strategy director choose another approach. Declared inputs: {{requires_input}}",
+      "gate_prompt": "{{strategy_card}}\n\nApprove the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop to have the strategy director choose another approach. Declared inputs: {{requires_input}}",
       "max_iterations": 4,
       "_type": "GateNode"
     },

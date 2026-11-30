@@ -755,16 +755,29 @@ def review_design(ctx: Any) -> str:
     it needs no new machinery: it is the same validator the loop uses, applied to
     the design's declared nodes and knobs rather than to a built graph. Calls are not
     resolved, because the package that will define them does not exist yet.
+
+    Only those structural problems (`_review`) send the strategy back. Research coverage
+    is advisory, as at design's gate (`design_ops.gate_design_review`): a finding the
+    strategy's ``findings`` field does not map to a declared node or knob, or set aside
+    with ``[set-aside: reason]``, is listed on the person's approval card
+    (`strategy_card`) and never costs a strategy pass (C34).
     """
+    from refactory_dsh import findings_coverage
+    from refactory_dsh.design_ops import _advisory_block
+
     raw = ctx.read_text("strategy.json")
     attempts_allowed = int(ctx.knob("design_attempts", 2))
     problems = _review(raw)
-    from refactory_dsh import findings_coverage
-    problems.extend(findings_coverage.gate_problems(ctx, document='strategy.json'))
+    advisories = [f"- research: {_finding_advisory(problem)}" for problem in
+                  findings_coverage.gate_problems(ctx, document='strategy.json')]
     used = int(ctx.facts.get("design_attempts_used", 0)) + 1
     report = "\n".join(f"- {problem}" for problem in problems)
-    ctx.write_text("strategy-review.txt", report or "ok\n")
-    ctx.set_fact("design_review", report or "(the intended design is coherent)")
+    # A rewrite also shows what is advisory, to fix while it is there, as design's does.
+    advisory_block = _advisory_block([line[2:] for line in advisories])
+    ctx.write_text("strategy-review.txt", (report or "ok") + advisory_block + "\n")
+    ctx.set_fact("design_review", (report + advisory_block) if report
+                 else "(the intended design is coherent)")
+    ctx.set_fact("strategy_card", strategy_card(advisories) if not problems else "")
     if not problems:
         _adopt_strategy_inputs(ctx, raw)
         return "proceed"
@@ -774,6 +787,32 @@ def review_design(ctx: Any) -> str:
         )
     ctx.set_fact("design_attempts_used", used)
     return Verdict("reloop", report)
+
+
+#: How `findings_coverage` words an unmapped finding; the card says what is missing.
+_UNMAPPED_FINDING = "research/perspective finding not addressed: "
+
+
+def _finding_advisory(problem: str) -> str:
+    """A finding-coverage problem as the approval card words it."""
+    if problem.startswith(_UNMAPPED_FINDING):
+        return ("finding not mapped to a node or knob, nor [set-aside: reason]: "
+                + problem.removeprefix(_UNMAPPED_FINDING))
+    return problem
+
+
+def strategy_card(advisories: list[str]) -> str:
+    """Create's approval card (``gate_strategy``), as plain text, with design's helpers.
+
+    The headline -- ``Strategy review: PASS, nothing blocks the build``, the only one a
+    card can carry, since a strategy with a structural problem goes back instead -- then
+    ``Other advisories: N`` and each ``- research: …`` finding the review let through
+    (`design_ops.advisory_lines`, as design's card lists them).
+    """
+    from refactory_dsh.design_ops import advisory_lines, card_text
+
+    return card_text(["Strategy review: PASS, nothing blocks the build",
+                      *advisory_lines(advisories)])
 
 
 def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:

@@ -1296,10 +1296,15 @@ def design_review_status(facts: dict) -> str:
         advisories.extend(f"- {step}: {ln[2:]}"
                           for ln in str(facts.get(f"{step}_advisory") or "").splitlines()
                           if ln.startswith("- "))
-    if advisories:
-        lines.append(f"Other advisories: {len(advisories)}")
-        lines.extend(advisories)
+    lines.extend(advisory_lines(advisories))
     return "\n".join(lines)
+
+
+def advisory_lines(advisories: list[str]) -> list[str]:
+    """The card's ``Other advisories: N`` heading and its ``- `` items, or [] when there
+    are none. Design's approval card (`design_review_status`) and create's
+    (`create_ops.strategy_card`) list what their gates let through this way."""
+    return [f"Other advisories: {len(advisories)}", *advisories] if advisories else []
 
 
 def design_card(facts: dict, design_text: str = "") -> str:
@@ -1339,6 +1344,13 @@ def design_card(facts: dict, design_text: str = "") -> str:
             lines.extend(f"- {entry}" for entry in entries)
         else:
             lines.append(f"Pitfalls: {coverage}")
+    return card_text(lines)
+
+
+def card_text(lines: list[str]) -> str:
+    """An approval card's lines as plain text (dm-163): each item and the ``- `` lines
+    under it are one paragraph, set apart by a blank line, so the question card, which
+    renders it as text, keeps the lines apart."""
     paragraphs: list[list[str]] = []
     for line in lines:
         if line.startswith("- ") and paragraphs:

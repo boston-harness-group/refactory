@@ -477,7 +477,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
             reads=("strategy.json", "brief.json", "research/", "strategy/"),
             writes=("strategy-review.txt", "brief.json"),
             produces=("design_review", "design_attempts_used",
-                      "finding_coverage", "requires_input"),
+                      "finding_coverage", "strategy_card", "requires_input"),
             knobs=("design_attempts",),
             max_iterations=8,
             notes="check the intended graph before any code exists",
@@ -492,7 +492,10 @@ class CreateMode(build_loop.LoopLimits, Mode):
             "gate_strategy", "gate", gate_kind="user",
             reads=("strategy.json", "brief.json", "delivery.md"),
             max_iterations=4,
+            # The card (`create_ops.strategy_card`) lists what the review let through,
+            # as design's approval card does (`design_ops.design_card`).
             notes=(
+                "{{strategy_card}}\n\n"
                 "Approve the strategy before any code is written? The chosen approach "
                 "is in strategy.json in the run directory, and the package is written "
                 "from it. Then, {{delivery}}; delivery.md there says more. Answer proceed "

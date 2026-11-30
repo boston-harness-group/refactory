@@ -8083,7 +8083,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "gate_strategy",
       "kind": "gate",
       "knobs": [],
-      "notes": "Approve the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop to have the strategy director choose another approach. Declared inputs: {{requires_input}}",
+      "notes": "{{strategy_card}}\n\nApprove the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop to have the strategy director choose another approach. Declared inputs: {{requires_input}}",
       "role": "ceo"
     },
     {
@@ -8815,7 +8815,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the approved strategy and design it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names.",
-    "reviewed_schema": "2bfc1df3f33dd30739e5cb8bd91042b45eadde7cd75ef4eb38ec840be3b44f15"
+    "reviewed_schema": "c9498e3a3bc9065bdc48cd588a780644e9e4e18c7b4bd071dae277941f46ff80"
   }
 }
 ```
@@ -11900,7 +11900,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "gate_strategy",
       "kind": "gate",
       "knobs": [],
-      "notes": "Approve the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop to have the strategy director choose another approach. Declared inputs: {{requires_input}}",
+      "notes": "{{strategy_card}}\n\nApprove the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop to have the strategy director choose another approach. Declared inputs: {{requires_input}}",
       "role": "ceo"
     },
     {
@@ -12632,7 +12632,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory.",
-    "reviewed_schema": "f1cf39679c091786fc98db85ada688f8705de633001f12be8bc02233ad4297dc"
+    "reviewed_schema": "1261ec77b88f52853a1e87c4b98f1feedcc72938c99d1f66b88c97e9916dcbbf"
   }
 }
 ```
