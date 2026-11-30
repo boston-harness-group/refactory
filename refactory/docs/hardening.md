@@ -83,20 +83,24 @@ installed), and `check_package`, the smoke, the empty-input run and the package'
 adversarial cases are run against it. There
 is no targeted pass, test guardedness or base comparison. The builder has the structural
 `check_package` as `refactory-package-check` on its clone's PATH; the run's self-check, in
-`prepare_check` before the reviews start, is the whole package check under its own attempt
-label (`<attempt>.self`, `design_ops._package_self_check`), and a failure there is a
-bounded fix-up. The check beside the reviews checks the structure again and, on the same
+`prepare_check` before the reviews start, is the package check's structure, smoke and
+empty-input run under its own attempt label (`<attempt>.self`,
+`design_ops._package_self_check`), and a failure there is a bounded fix-up. The
+adversarial cases are left to the check beside the reviews, so their minutes overlap the
+review round instead of holding up the builder; a case reported as a success fails that
+check and goes back from `gate_check`, and an inconclusive one is a warning. The check beside the reviews checks the structure again and, on the same
 tree, brief, samples, smoke settings, model route, files linked in from the person's
-project and person's input, stands on the self-check's smoke, empty-input run and
-adversarial cases
+project and person's input, stands on the self-check's smoke and empty-input run
 (`package_check._reusable`; the evidence and `check-record.json` say `reused_from`);
-anything different runs them again. Each guarded run takes its own input baseline
+anything different runs them again; the cases always run there, in a window of their
+own (`<attempt>.guard/adversarial`). Each guarded run takes its own input baseline
 (`input_guard.window_baseline`), just before it starts. The self-check's smoke runs before
 the review window opens, so nothing a reviewer does is blamed on it; when the check beside
 the reviews runs its own smoke, a reviewer's write made before that smoke starts is not
 blamed on it, but one made while it runs is (the smoke's window is checked first), and a
 write is blamed once, whichever window finds it. When the check reuses the self-check's
-runs, a reviewer's write is the review window's to find. The review round
+runs, a reviewer's write before the cases start is the review window's to find; one
+made while they run is the cases' window's, as with the smoke. The review round
 has its own window, opened before the reviews and checked at `gate_check`, and the steps
 after it (the probe rerun, a QA re-run, the QA judge and the overwatch) another, opened at
 `gate_check` and checked at `gate_overwatch`; each resolves the person's inputs as the

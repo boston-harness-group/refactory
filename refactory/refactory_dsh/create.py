@@ -225,10 +225,11 @@ PACKAGE_SELF_CHECK = (
     "Before you stop, run `refactory-package-check` in your workspace and fix what it "
     "reports. It checks the package the way the build's check does, without running it "
     "or calling a model: its files, README, graph and contracts. As soon as you stop, the "
-    "run itself runs the mode on the brief's samples (on copies, with a model), with its "
-    "input empty and on its adversarial cases, before any review: a mode that fails there "
-    "comes back to you to fix. So write it to take the brief's samples as they are, in the "
-    "form the brief gives them. Never run the mode on the person's input itself.\n"
+    "run itself runs the mode on the brief's samples (on copies, with a model) and with "
+    "its input empty, before any review: a mode that fails there comes back to you to fix. "
+    "So write it to take the brief's samples as they are, in the form the brief gives "
+    "them. Its adversarial cases run during the review, and one it reports as a success "
+    "sends the build back. Never run the mode on the person's input itself.\n"
 )
 
 #: create's builder prompt (`build_loop.wire_build_loop`'s ``emit_prompt``): the build

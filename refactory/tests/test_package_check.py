@@ -327,8 +327,6 @@ def test_an_adversarial_case_the_mode_reports_as_a_success_goes_back(tmp_path, p
     result = package_check.check(ctx, attempt="a1")
     assert not result.ok, result.stdout
     assert result.payload["stage"] == "adversarial"
-    # The self-check tells the builder which stage failed (C37 meets C33).
-    assert "adversarial cases" in package_check.STAGE_SAYS[result.payload["stage"]]
     assert "the case 'a folder with no plate CSV', declared to fail" in result.stdout
     assert "must not be reported" in result.stdout  # its why
     assert ctx.read_json("smoke.json")["status"] == "pass"
@@ -1075,8 +1073,8 @@ def test_the_judging_window_catches_a_write_after_the_reviews(tmp_path, project,
 
 
 def _counting_smokes(monkeypatch) -> list[str]:
-    """Count the smoke runs the package check makes (the new mode's, then the empty-input
-    run's, each one `sandbox.smoke` call)."""
+    """Count the smoke runs the package check makes (the new mode's, the empty-input
+    run's and each adversarial case's, each one `sandbox.smoke` call)."""
     calls: list[str] = []
     real = sandbox.smoke
 
@@ -1088,6 +1086,11 @@ def _counting_smokes(monkeypatch) -> list[str]:
     return calls
 
 
+def _case_runs(calls: list[str]) -> list[str]:
+    """The adversarial cases' runs among `_counting_smokes`'s."""
+    return [call for call in calls if "smoke-adversarial" in call]
+
+
 def test_the_check_reuses_the_self_checks_smoke_on_the_same_commit(tmp_path, project, plates,
                                                                     monkeypatch):
     """The check beside the reviews stands on the self-check's smoke and empty-input run
@@ -1096,17 +1099,24 @@ def test_the_check_reuses_the_self_checks_smoke_on_the_same_commit(tmp_path, pro
     structure is checked again."""
     ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
     calls = _counting_smokes(monkeypatch)
-    assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
+    own = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert own.ok, own.stdout
+    # The self-check leaves the package's adversarial cases to the check beside the
+    # reviews: the builder never waits on them.
+    assert not _case_runs(calls) and not ctx.exists(adversarial.RECEIPT)
+    assert "the adversarial cases run beside the reviews" in own.stdout
     ran = len(calls)
     assert ran >= 1
     smoke = ctx.read_json("smoke.json")
-    cases = ctx.read_json(adversarial.RECEIPT)
-    assert cases["cases"], "the self-check ran the package's adversarial cases"
     result = package_check.check(ctx, attempt="a1")
     assert result.ok, result.stdout
-    assert len(calls) == ran, "the check ran the smoke again"
-    # The adversarial cases' receipt is restored with the others, and the result carries it.
-    assert ctx.read_json(adversarial.RECEIPT) == cases == result.payload["adversarial"]
+    # It ran neither the smoke nor the empty-input run again, only the one declared case,
+    # in a window of its own.
+    assert len(calls) == ran + 1 and len(_case_runs(calls)) == 1, calls
+    cases = ctx.read_json(adversarial.RECEIPT)
+    assert cases["status"] == "pass" and cases == result.payload["adversarial"]
+    guard = Path(result.payload["view"]).parent / "a1.guard"
+    assert (guard / "adversarial" / input_guard.BASELINE_FILE).is_file()
     assert result.payload["reused_from"] == "a1.self"
     assert "were the self-check's, a1.self" in result.stdout
     assert ctx.read_json("smoke.json") == smoke
@@ -1141,7 +1151,8 @@ def test_the_check_runs_the_smoke_again_when_anything_differs(tmp_path, project,
         (sibling / "tasks.py").write_text("ITEMS = ()\n")
     result = package_check.check(ctx, attempt="a1")
     assert result.ok, result.stdout
-    assert len(calls) == 2 * ran
+    # The smoke and the empty-input run again, and the one case.
+    assert len(calls) == 2 * ran + 1 and len(_case_runs(calls)) == 1
     assert "reused_from" not in result.payload
 
 
@@ -1160,3 +1171,85 @@ def test_a_self_check_clears_the_last_ones_pass(tmp_path, project, plates, monke
     result = package_check.check(ctx, attempt="a2" + package_check.SELF_CHECK)
     assert not result.ok and result.payload["stage"] == "smoke"
     assert not kept.exists()
+
+
+# ── the adversarial cases run beside the reviews, not in the self-check ─────────────
+
+
+def test_a_false_success_case_passes_the_self_check_and_fails_the_check_beside_the_reviews(
+        tmp_path, project, plates, monkeypatch):
+    """The self-check does not run the cases, so a mode that claims success on one reaches
+    the reviews; the check beside them runs the case on the reused smoke and fails with
+    its reason, which `gate_check` sends back to the builder."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, COUNTS_ANY_FILE), plates)
+    own = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert own.ok, own.stdout
+    assert not ctx.exists(adversarial.RECEIPT)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok
+    assert result.payload["stage"] == "adversarial"
+    assert result.payload["reused_from"] == "a1.self"
+    assert "the case 'a folder with no plate CSV', declared to fail" in result.stdout
+    assert ctx.read_json(adversarial.RECEIPT)["status"] == "finding"
+
+
+def test_an_inconclusive_case_is_a_warning_and_does_not_fail_the_check(
+        tmp_path, project, plates, monkeypatch, capsys):
+    """A case stopped before it ended (d2_m3: 1180 s, inconclusive) is a warning: the
+    check beside the reviews passes and says so."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    real = sandbox.smoke
+
+    def stopped(identifier, workdir, **kwargs):
+        if "smoke-adversarial" in str(workdir):
+            return sandbox.SandboxResult(ok=False, timed_out=True, returncode=-9,
+                                         timeout_kind="inactivity", elapsed_s=300.0)
+        return real(identifier, workdir, **kwargs)
+
+    monkeypatch.setattr(sandbox, "smoke", stopped)
+    assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    assert result.payload["adversarial"]["status"] == "inconclusive"
+    assert "the adversarial cases: inconclusive" in result.stdout
+    assert "an adversarial case was inconclusive" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_a_reviewers_write_around_the_cases_is_blamed_only_while_they_run(
+        tmp_path, project, plates, monkeypatch, when):
+    """The cases run beside the reviews in a window of their own, opened as they start. A
+    reviewer's write into the person's input before that is not the cases' (the review
+    round's window finds it at `gate_check`); one made while they run is, as with the
+    smoke beside the reviews. Either way the write is found, once."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
+    package_check.open_review_window(ctx, "a1")
+    if when == "before":
+        real = create_ops.check_adversarial
+
+        def reviewer_writes_first(*args, **kwargs):
+            (plates / "p2.csv").write_text("well,value\nB1,0.4\n")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(create_ops, "check_adversarial", reviewer_writes_first)
+    else:
+        real_smoke = sandbox.smoke
+
+        def reviewer_writes_meanwhile(identifier, workdir, **kwargs):
+            if "smoke-adversarial" in str(workdir):
+                (plates / "p2.csv").write_text("well,value\nB1,0.4\n")
+            return real_smoke(identifier, workdir, **kwargs)
+
+        monkeypatch.setattr(sandbox, "smoke", reviewer_writes_meanwhile)
+    result = package_check.check(ctx, attempt="a1")
+    found = package_check.review_window_damage(ctx, "a1")
+    if when == "before":
+        assert result.ok, result.stdout
+        assert result.payload["reused_from"] == "a1.self"
+        assert "modified the person's input" in found and "p2.csv" in found
+    else:
+        assert not result.ok and result.payload["stage"] == "adversarial"
+        assert "p2.csv" in result.stdout
+        assert found == ""  # blamed once, by the cases' window
+    assert sorted(p.name for p in plates.iterdir()) == ["p1.csv", "p2.csv"]

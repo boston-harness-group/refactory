@@ -577,3 +577,37 @@ def test_the_built_tool_rules_reach_the_fast_builder_and_its_qa(name):
     nodes = mode_class().build().nodes
     assert BUILT_TOOL_RULES in nodes["emit"].prompt_template
     assert BUILT_TOOL_REVIEW in nodes["focused_qa"].prompt_template
+
+
+def test_a_false_success_on_an_adversarial_case_goes_back_from_gate_check(tmp_path, project):
+    """The self-check runs no adversarial case (d2_m3: one ran 1180 s while the builder
+    waited), so a mode that claims success on its case passes it and reaches the reviews.
+    The check beside the reviews runs the case, fails with its reason, and `gate_check`
+    sends the build back with it; the fixed mode is installed."""
+    from test_empty_input_check import REFUSES, plate_files
+    from test_package_check import COUNTS_ANY_FILE
+
+    plates = tmp_path / "plates"
+    plates.mkdir()
+    (plates / "p1.csv").write_text("well,value\nA1,0.1\nA2,0.2\n")
+    claims = plate_files(NAME, COUNTS_ANY_FILE)
+    fixed = {"ops.py": plate_files(NAME, REFUSES)["ops.py"]}
+    model = FakeModel(script(render(claims), render(fixed)))
+    create_module.create(_config(tmp_path, requires_input="input_dir",
+                                 samples=[f"input_dir={plates}"]), client=model)
+
+    builds = _builder_prompts(model)
+    assert len(builds) == 2
+    assert "Its adversarial cases run during the review" in builds[0]
+    told = builds[1].split("## What went wrong last time", 1)[1].split("## What the reviews", 1)[0]
+    assert "the case 'a folder with no plate CSV', declared to fail" in told
+    run = tmp_path / "run"
+    records = [json.loads(line) for line in (run / "self-check-record.jsonl").read_text().splitlines()]
+    # Both self-checks passed: the case was never on the builder's path. The one send-back
+    # was gate_check's, for the failing check.
+    assert [r["outcome"] for r in records] == ["pass", "pass"]
+    from refactory_dsh.run import _read_facts
+    assert int(_read_facts(run).get("combined_sendback_count") or 0) == 1
+    assert json.loads((run / "adversarial.json").read_text())["status"] == "pass"
+    assert json.loads((run / "create.json").read_text())["installed"] is True
+    assert sorted(p.name for p in plates.iterdir()) == ["p1.csv"]

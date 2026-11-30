@@ -8,14 +8,14 @@ acceptance check (`acceptance` `package`, `package_check`) in place of design's 
 command. The builder writes the package in a clone of the run's own scratch
 repository (`package_delivery`: its base commit is the package an edit revises, or
 nothing), so every attempt is a commit. The builder runs the structural package check
-(`refactory-package-check`) before it stops; the run's self-check is then the whole
-package check (structure, the smoke on the brief's samples, the empty-input run, the
-package's adversarial cases) on a view of the attempt's commit, before any review, so
-nothing is registered while the run works and a mode that fails on its samples or claims
-success on one of its adversarial cases goes back to the builder as a fix-up. The check
-beside the reviews checks the structure again and reuses the self-check's smoke,
-empty-input run and adversarial cases when the commit and everything they depend on are
-unchanged. The QA judge and the Overwatch decide, and only the
+(`refactory-package-check`) before it stops; the run's self-check is then the package
+check's structure, smoke on the brief's samples and empty-input run, on a view of the
+attempt's commit, before any review, so nothing is registered while the run works and a
+mode that fails on its samples goes back to the builder as a fix-up. The check beside the
+reviews checks the structure again, reuses the self-check's smoke and empty-input run
+when the commit and everything they depend on are unchanged, and runs the package's
+adversarial cases, in parallel with the reviews: a case the mode reports as a success
+sends the build back from `gate_check`, and an inconclusive case is a warning. The QA judge and the Overwatch decide, and only the
 reviewed commit is installed in `.factory/packages/<name>`, which the approval card
 names. Create's design is written to design's light template (`## Summary`, `## Changes`,
 `## Tests`; `design_contract.PACKAGE_WORDING` says them of a package's files and checks),
@@ -28,9 +28,9 @@ flowchart TD
   A[Brief, research, strategy, approved design.md] --> P[pick_corrections]
   P --> B[Builder in its workspace, refactory-package-check]
   B --> C[Materialise: the attempt's commit]
-  C --> S{Self-check: the whole package check, smoke on the samples}
+  C --> S{Self-check: structure, smoke on the samples, empty input}
   S -->|fails, a fix-up| P
-  S -->|passes| G[Package check beside health, code and adversarial QA and the verifier; same commit: reuses the smoke]
+  S -->|passes| G[Package check beside health, code and adversarial QA and the verifier; same commit: reuses the smoke; runs the adversarial cases]
   G --> H{gate_check: check, input left as it was}
   H -->|send back, within bound| P
   H --> I[QA judge, then Overwatch]
