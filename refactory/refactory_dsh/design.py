@@ -241,11 +241,12 @@ EXPLORER_PROMPT = (
 )
 
 
-class DesignMode(Mode):
+class DesignMode(build_loop.LoopLimits, Mode):
     """Design, emit and check a software artifact.
 
     Unscored on purpose, like create-mode: its run is judged by whether the artifact
-    passes the check the brief declared.
+    passes the check the brief declared. Its loop's limits follow the knobs
+    (`build_loop.LoopLimits`).
     """
 
     name = "design"
@@ -302,33 +303,6 @@ class DesignMode(Mode):
             **delivery.knobs(),
         }
 
-
-    #: The gates whose iteration limits follow the knobs' values.
-    _LIMITS = {"prepare_check": prepare_check_iterations}
-
-    def graph(self) -> Graph:
-        """The graph, with prepare_check's limit following the knobs."""
-        graph = super().graph()
-        for name, limit in self._LIMITS.items():
-            if name in graph.nodes:
-                graph.nodes[name].max_iterations = limit(self.values())
-        builder = graph.nodes.get("emit")
-        if builder is not None and builder.retry is not None:
-            builder.timeout_s = builder_timeout(self.values())
-        return graph
-
-    def state_dict(self) -> dict[str, Any]:
-        """The state, with those limits following the knobs' values, so a lowered run (the
-        spine) gets the limits the walker does."""
-        state = super().state_dict()
-        for name, limit in self._LIMITS.items():
-            node = state["graph"].get("nodes", {}).get(name)
-            if node is not None:
-                node["max_iterations"] = limit(self.values())
-        node = state["graph"].get("nodes", {}).get("emit")
-        if node is not None and node.get("retry") is not None:
-            node["timeout_s"] = builder_timeout(self.values())
-        return state
 
     def build(self) -> Graph:
         graph = Graph()

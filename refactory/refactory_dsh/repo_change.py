@@ -316,7 +316,7 @@ def _run_id(workdir: Path) -> str:
 
 
 def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
-                   output_only: tuple[str, ...] = ()) -> dict[str, Any]:
+                   output_only: tuple[str, ...] = (), record: bool = True) -> dict[str, Any]:
     """Give the run its own worktree of its target, and say what that means (#351).
 
     The target is the repository ``target`` names -- relative to the project the run
@@ -406,7 +406,8 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
             target_guard.warn(f"{target} has earlier runs, whose work is on their branches, not on main: "
                               f"{target_guard._named(others)}. This run starts from main; pass "
                               "base=<branch> to build on one of them instead.")
-    projects.record_run(target, run=ctx.workdir, branch=found.branch, base=found.base, status="running")
+    if record:
+        projects.record_run(target, run=ctx.workdir, branch=found.branch, base=found.base, status="running")
     return {"target": str(target), "worktree": found.path, "branch": found.branch, "base": found.base,
             "source": found.path, "check_root": f"the root of the run's worktree, {found.path}",
             "emit_scope": (
@@ -436,7 +437,8 @@ def wants_worktree(ctx: Any) -> bool:
 
 
 def locate(ctx: Any, name: str, task: dict[str, Any], *, in_worktree: bool | None = None,
-           needs_worktree: tuple[str, ...] = (), output_only: tuple[str, ...] = ()) -> dict[str, Any]:
+           needs_worktree: tuple[str, ...] = (), output_only: tuple[str, ...] = (),
+           record: bool = True) -> dict[str, Any]:
     """Where the run works, as facts for the mode's prepare op to return.
 
     ``name`` is the run's artifact, and a new project's name. In a worktree unless
@@ -449,12 +451,15 @@ def locate(ctx: Any, name: str, task: dict[str, Any], *, in_worktree: bool | Non
     output is their declared file.  The agent-delivery bracket refuses one that
     changed the run's worktree while it ran; in a worktree run, target
     changes are failures and launcher-checkout changes are warnings.
+
+    ``record`` off leaves the target out of the projects list (`projects.record_run`): a
+    target that is the run's own scratch repository (create mode's) is no project.
     """
     _artifact_name(name)
     if in_worktree is None:
         in_worktree = wants_worktree(ctx)
     if in_worktree:
-        located = _open_worktree(ctx, name, task, output_only=output_only)
+        located = _open_worktree(ctx, name, task, output_only=output_only, record=record)
     else:
         given = [knob for knob in ("target", "base", "setup", "generate", *needs_worktree)
                  if str(task.get(knob) or ctx.knob(knob, "") or "").strip()]
@@ -1545,14 +1550,15 @@ def _verification_result(ctx: Any) -> dict[str, Any]:
     return found if isinstance(found, dict) and found.get("verified") is False else {}
 
 
-def report(ctx: Any, name: str, payload: dict[str, Any]) -> dict[str, Any]:
+def report(ctx: Any, name: str, payload: dict[str, Any], *, record: bool = True) -> dict[str, Any]:
     """Settle the run's place, write the mode's report ``name`` from ``payload``, and return it.
 
     Call it from the mode's report op, after the mode's own completion checks. A run in a
     worktree is refused if the worktree moved, warned about anything not on its branch, and
     given its branch, base and diff stat in the report; only once the report is written is it
     recorded as succeeded, which keeps its worktree and branch. A run without one is refused
-    if another run claimed its artifact directory.
+    if another run claimed its artifact directory. ``record`` off leaves the projects list
+    alone, as `locate`'s does.
     """
     verification = _verification_result(ctx)
     if verification:
@@ -1591,8 +1597,9 @@ def report(ctx: Any, name: str, payload: dict[str, Any]) -> dict[str, Any]:
     # Recording it here prematurely would persist through a failed delivery.
     if not ctx.facts.get("delivery_plan"):
         worktree.record_outcome(found, "succeeded")
-    projects.record_run(Path(found.target), run=ctx.workdir, branch=found.branch, base=found.base,
-                        status="succeeded")
+    if record:
+        projects.record_run(Path(found.target), run=ctx.workdir, branch=found.branch, base=found.base,
+                            status="succeeded")
     # Clean up the base worktree (created by base_check for the base comparison gate)
     from refactory_dsh import base_check
     run_id = Path(found.path).name.removeprefix("run-")

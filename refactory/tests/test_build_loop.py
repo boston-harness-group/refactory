@@ -118,8 +118,48 @@ def test_seams_change_what_they_name():
 
 
 def test_unknown_acceptance_is_refused():
-    with pytest.raises(ValueError, match="unknown acceptance check 'package'"):
-        _design_loop(DesignMode(), acceptance="package")
+    with pytest.raises(ValueError, match="unknown acceptance check 'cobol'"):
+        _design_loop(DesignMode(), acceptance="cobol")
+
+
+def test_a_package_loop_reads_the_smokes_knobs_and_declares_its_receipts():
+    """The package check runs the smoke beside the reviews, so the nodes that may run it
+    read the smoke's knobs and may write its receipts; a design loop's nodes do not."""
+    graph = _design_loop(DesignMode(), acceptance="package")
+    base = _design_loop(DesignMode())
+    for name in ("check", "gate_check", "prepare_check"):
+        assert set(build_loop.PACKAGE_CHECK_KNOBS) <= set(graph.nodes[name].knobs), name
+        assert set(build_loop.PACKAGE_CHECK_WRITES) <= set(graph.nodes[name].writes), name
+        assert not set(build_loop.PACKAGE_CHECK_KNOBS) & set(base.nodes[name].knobs), name
+    assert "package_view" in graph.nodes["prepare_check"].produces
+    assert "package_view" not in base.nodes["prepare_check"].produces
+
+
+def test_the_review_and_report_seams():
+    """A front with no code map or pitfalls step, its own reviewer rules and its own
+    report file: each seam changes what it names, and design's defaults are design's."""
+    mode = DesignMode()
+    graph = _design_loop(
+        mode, emit_reads=("brief.json", "design.md"), pitfalls=False,
+        review_notes={"qa_director": "\nRUN IT TWICE\n", "health_checker": "\nVIEW\n"},
+        report_writes=("create.json",), report_produces=("created",))
+    base = _design_loop(mode)
+    assert graph.nodes["emit"].reads == ("brief.json", "design.md")
+    assert base.nodes["emit"].reads == build_loop.DESIGN_EMIT_READS
+    assert "pitfalls.json" not in graph.nodes["code_reviewer"].reads
+    assert "{{pitfalls}}" not in graph.nodes["code_reviewer"].prompt_template
+    assert "pitfalls.json" in base.nodes["code_reviewer"].reads
+    # After the loop's own text (`wire_reviews` adds its evidence rules after both).
+    assert "Changed functions:\n{{changed_functions}}\n\n\nRUN IT TWICE\n" in (
+        graph.nodes["qa_director"].prompt_template)
+    assert "\nVIEW\n" in graph.nodes["health_checker"].prompt_template
+    assert "RUN IT TWICE" not in base.nodes["qa_director"].prompt_template
+    assert (graph.nodes["code_reviewer"].prompt_template.split("Artifact directory", 1)[1]
+            == base.nodes["code_reviewer"].prompt_template.split("Artifact directory", 1)[1])
+    assert (graph.nodes["report"].writes, graph.nodes["report"].produces) == (
+        ("create.json",), ("created",))
+    with pytest.raises(ValueError, match="not reviewers"):
+        _design_loop(mode, review_notes={"overwatch": "x"})
 
 
 def test_design_declares_the_loop_knobs():

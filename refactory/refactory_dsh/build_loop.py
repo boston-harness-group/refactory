@@ -11,9 +11,12 @@ the builder.
 
 `wire_build_loop` adds it to a graph. A mode keeps its own front (research, strategy,
 the design and its approval gate) and connects its approval to `ENTRY`. What differs
-between modes is a parameter: the builder's prompt, the report's op, the delivery
-nodes and the kind of acceptance check. `build_loop_knobs` declares the knobs the
-loop's nodes read.
+between modes is a parameter: the builder's prompt and reads, the report's op and file,
+the delivery nodes, the kind of acceptance check, and a reviewer's own rules. Design
+mode calls it with its test check and pull request; create and edit with the package
+check (``acceptance`` ``package``, `package_check`) and the install
+(`package_delivery`). `build_loop_knobs` declares the knobs the loop's nodes read, and
+`LoopLimits` makes the limits a run's knobs set reach both runtimes.
 
 Public reusable blocks
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -40,9 +43,30 @@ OPS = "refactory_dsh.design_ops"
 #: every send-back to the builder comes back here.
 ENTRY = "pick_corrections"
 
-#: The acceptance checks the loop knows. ``tests``: the brief's check is a test command,
-#: run with targeted selection in the self-check and in full beside the reviews.
-ACCEPTANCE_KINDS = ("tests",)
+#: The acceptance checks the loop knows (`design_ops.ACCEPTANCES`). ``tests``: the brief's
+#: check is a test command, run with targeted selection in the self-check and in full beside
+#: the reviews. ``package``: the attempt is a package of modes, checked as create mode
+#: checks one (`package_check`): its structure in the self-check, and its structure, smoke
+#: and empty-input run beside the reviews.
+ACCEPTANCE_KINDS = ("tests", "package")
+
+#: The knobs a package check reads (`package_check.check`: the smoke's budget, samples,
+#: split and items, and an edit's comparison), on the nodes that may run it.
+PACKAGE_CHECK_KNOBS = ("smoke_timeout_s", "smoke_items", "sample_knobs", "profile", "holdout",
+                       "parts_manifest", "allow_regression")
+
+#: The receipts a package check writes in the run directory (`package_check.check`): the
+#: smoke's, an edit's comparison, the empty-input run's, and the input guard's record of
+#: damage to the person's input.
+PACKAGE_CHECK_WRITES = ("smoke.json", "revision.json", "empty-input.json", "input-damage.json")
+
+#: What design mode's builder reads (`wire_build_loop`'s ``emit_reads``). A declared input
+#: must exist on the spine, so a mode whose front writes no code map leaves it out.
+DESIGN_EMIT_READS = ("brief.json", "design.md", "check.txt", "check-record.json", GRAPH_CONTEXT)
+
+#: The reviewers whose prompts a mode may add its own rules to (`wire_build_loop`'s
+#: ``review_notes``).
+REVIEWERS = ("health_checker", "code_reviewer", "qa_director", "qa_director_rerun")
 
 #: The timeout recovery rule (`Node.retry`): a session that times out, on inactivity or
 #: at its `timeout_s` (the graph's own limit, `model.DeclaredTimeout`, recorded
@@ -114,7 +138,8 @@ BUILDER_WORKSPACE = {"kind": "clone", "of": "attempt", "collect": "diff"}
 #: design, the full check runs beside the reviews in ``fork_qa``). The workspace has the
 #: command ``refactory-targeted-tests`` (``targeted_tests``), which runs the self-check's own
 #: selection for the builder's change; ``{{builder_tests}}`` is the time a self-check measured.
-WORKSPACE_BRIEFING = (
+#: The briefing's opening, every builder's: where it works and how it edits.
+WORKSPACE_INTRO = (
     "## Your workspace\n"
     "Your workspace is a prepared clone of the last attempt, with its dependencies "
     "installed and its setup and generate commands run; its path is in the execution "
@@ -122,6 +147,16 @@ WORKSPACE_BRIEFING = (
     "since the last attempt; the run's base commit is {{base}}.\n"
     "Change existing files with targeted edits (`edit`), not by rewriting the whole file.\n"
     "Make the edits in this session; use subagents only for short, read-only analysis in parallel.\n"
+)
+
+#: The briefing's close, every builder's: when to stop, and what its answer is.
+WORKSPACE_STOP = (
+    "When you are done, stop: the workspace's diff is your answer. The runtime turns it "
+    "into the next attempt, which the check and the reviews then judge. Return a short "
+    "completion message.\n"
+)
+
+WORKSPACE_BRIEFING = WORKSPACE_INTRO + (
     "Run there, as often as you need, the tests your change touches: the test files you "
     "changed or added, and the tests that import the modules you changed. Run the brief's "
     "own example or CLI path there too. They run there as they run in the check.\n"
@@ -137,10 +172,7 @@ WORKSPACE_BRIEFING = (
     "the workspace's 10-minute per-command cap, and a run killed early is a run wasted. If "
     "you wrap another command that might hang in `timeout`, give it about twice the time it "
     "needs.\n"
-    "When you are done, stop: the workspace's diff is your answer. The runtime turns it "
-    "into the next attempt, which the check and the reviews then judge. Return a short "
-    "completion message.\n"
-)
+) + WORKSPACE_STOP
 
 ACCEPTANCE_BASELINE = (
     "Acceptance baseline: the original brief and explicit user steering, then any "
@@ -448,6 +480,44 @@ def build_loop_knobs() -> dict[str, Knob]:
     }
 
 
+class LoopLimits:
+    """The build loop's limits that follow a run's knobs, for a `Mode` that calls
+    `wire_build_loop` (mixed in before `Mode`).
+
+    ``prepare_check``'s iteration limit follows the knobs (`prepare_check_iterations`), and
+    the builder's session limit follows ``builder_timeout_s`` (`builder_timeout`), in the
+    graph a run walks and in the state a lowered run (the spine) is given, so both
+    runtimes get the same limits.
+    """
+
+    #: The gates whose iteration limits follow the knobs' values.
+    _LIMITS = {"prepare_check": prepare_check_iterations}
+
+    def graph(self) -> Graph:
+        """The graph, with prepare_check's limit following the knobs."""
+        graph = super().graph()  # type: ignore[misc]
+        for name, limit in self._LIMITS.items():
+            if name in graph.nodes:
+                graph.nodes[name].max_iterations = limit(self.values())  # type: ignore[attr-defined]
+        builder = graph.nodes.get("emit")
+        if builder is not None and builder.retry is not None:
+            builder.timeout_s = builder_timeout(self.values())  # type: ignore[attr-defined]
+        return graph
+
+    def state_dict(self) -> dict[str, Any]:
+        """The state, with those limits following the knobs' values, so a lowered run (the
+        spine) gets the limits the walker does."""
+        state = super().state_dict()  # type: ignore[misc]
+        for name, limit in self._LIMITS.items():
+            node = state["graph"].get("nodes", {}).get(name)
+            if node is not None:
+                node["max_iterations"] = limit(self.values())  # type: ignore[attr-defined]
+        node = state["graph"].get("nodes", {}).get("emit")
+        if node is not None and node.get("retry") is not None:
+            node["timeout_s"] = builder_timeout(self.values())  # type: ignore[attr-defined]
+        return state
+
+
 def wire_judged_qa(
     graph: Graph,
     *,
@@ -611,6 +681,11 @@ def wire_build_loop(
     acceptance: str,
     defaults: Mapping[str, Any],
     values: Mapping[str, Any],
+    emit_reads: tuple[str, ...] = DESIGN_EMIT_READS,
+    pitfalls: bool = True,
+    review_notes: Mapping[str, str] | None = None,
+    report_writes: tuple[str, ...] = ("design.json",),
+    report_produces: tuple[str, ...] = ("designed",),
 ) -> None:
     """Add the build loop to *graph*: its nodes, its edges and its review wiring.
 
@@ -627,7 +702,14 @@ def wire_build_loop(
       ``report`` and ``done``. The gate routes ``reloop`` back to the builder (through
       `ENTRY`) and ``proceed`` to ``done``. Design mode's open a pull request.
     - *acceptance*: the kind of check that decides acceptance, one of
-      `ACCEPTANCE_KINDS`.
+      `ACCEPTANCE_KINDS`. The mode's prepare publishes it as the ``acceptance`` fact,
+      which the check, the self-check and the builder's workspace read.
+    - *emit_reads*: the run files the builder is given (`DESIGN_EMIT_READS` by default).
+    - *pitfalls*: whether the code reviewer checks the change against the pitfalls a
+      ``pitfalls_researcher`` wrote (``pitfalls.json``); a front without one passes False.
+    - *review_notes*: a mode's own rules for a reviewer (`REVIEWERS`), added to the end
+      of its prompt.
+    - *report_writes* and *report_produces*: the report op's file and fact.
 
     *defaults* are the mode's knob defaults, from which ``prepare_check``'s iteration
     limit is set (`prepare_check_iterations`; a mode's ``graph`` follows the knobs'
@@ -637,10 +719,15 @@ def wire_build_loop(
     if acceptance not in ACCEPTANCE_KINDS:
         raise ValueError(f"unknown acceptance check {acceptance!r}: the build loop knows "
                          + ", ".join(ACCEPTANCE_KINDS))
+    extra = dict(review_notes or {})
+    unknown = sorted(set(extra) - set(REVIEWERS))
+    if unknown:
+        raise ValueError(f"review notes for {', '.join(unknown)}, which are not reviewers: "
+                         + ", ".join(REVIEWERS))
     graph.add(Node(
         "emit", "agent",
         prompt_template=emit_prompt,
-        reads=("brief.json", "design.md", "check.txt", "check-record.json", GRAPH_CONTEXT),
+        reads=tuple(emit_reads),
         writes=(repo_change.EMIT_FILE,),
         produces=("emit",),
         feedback_keys=("validation", "qa_gate", "overwatch_review"),
@@ -677,8 +764,10 @@ def wire_build_loop(
                       "empty_emission_fingerprint")
     check_writes = ("check.txt", "validation.txt", "authoring-evidence.json",
                     "check-record.json", "test-guardedness.json", CHECK_VERDICT,
-                    "timeout-output.txt")
-    check_knobs = ("check_attempts", "check_timeout_s", "check_attempt_cap")
+                    "timeout-output.txt",
+                    *(PACKAGE_CHECK_WRITES if acceptance == "package" else ()))
+    check_knobs = ("check_attempts", "check_timeout_s", "check_attempt_cap",
+                   *(PACKAGE_CHECK_KNOBS if acceptance == "package" else ()))
     self_check_produces = (*check_produces, *repo_change.CHECK_PRODUCES,
                            "review_feedback", "review_baseline",
                            "self_check_fixup_count", "total_self_check_fixups_used",
@@ -689,7 +778,9 @@ def wire_build_loop(
         resource_role="final_validation",
         reads=("brief.json",),
         writes=(*check_writes, *repo_change.CHECK_WRITES, CHECK_PREP, SELF_CHECK_RECORD),
-        produces=self_check_produces,
+        # A package run's reviewers run the package from a project view of the attempt
+        # (`package_check.open_review_window`).
+        produces=(*self_check_produces, *(("package_view",) if acceptance == "package" else ())),
         knobs=(*check_knobs, "self_check_fixups",
                "self_check_timeout_s", "fix_rounds"),
         # From the knobs, so the build loop's stop always comes first: 45 with the
@@ -784,6 +875,7 @@ def wire_build_loop(
             + SEVERITY_RULE + " " + MARKER_RULE + "\n"
             "{{review_instructions}}\n"
             "Changed functions:\n{{changed_functions}}\n\n"
+            + extra.get("health_checker", "")
         ),
         reads=("brief.json", "design.md", "changed-functions.json"),
         writes=("reviews/health-check.md",),
@@ -793,10 +885,10 @@ def wire_build_loop(
     graph.add(Node(
         "code_reviewer", "agent",
         prompt_template=(
-            "## Pitfalls\n{{pitfalls}}\n\n"
-            "Check the built change against every high-risk pitfall. A high pitfall "
-            "the code contradicts is BLOCKING.\n\n"
-            "Artifact directory (absolute): {{artifact}}\n"
+            ("## Pitfalls\n{{pitfalls}}\n\n"
+             "Check the built change against every high-risk pitfall. A high pitfall "
+             "the code contradicts is BLOCKING.\n\n" if pitfalls else "")
+            + "Artifact directory (absolute): {{artifact}}\n"
             "Read and run the delivered files at this exact path; do not infer it "
             "from your working directory. {{change}}\n\n"
             "Brief: {{brief}}\n\n"
@@ -822,8 +914,9 @@ def wire_build_loop(
             "When a false claim about design.md is found, report it against the code file "
             "that relies on the claim, not against design.md, because a blocking finding against design.md "
             "is downgraded by scope_filter_findings.\n"
+            + extra.get("code_reviewer", "")
         ),
-        reads=("brief.json", "design.md", "emit.txt", "pitfalls.json",
+        reads=("brief.json", "design.md", "emit.txt", *(("pitfalls.json",) if pitfalls else ()),
                "changed-functions.json"),
         writes=("reviews/code-review.md",),
         produces=("code_review",),
@@ -857,6 +950,7 @@ def wire_build_loop(
             + SEVERITY_RULE + " " + MARKER_RULE + "\n"
             "{{review_instructions}}\n"
             "Changed functions:\n{{changed_functions}}\n\n"
+            + extra.get("qa_director", "")
         ),
         reads=("brief.json", "design.md", "strategy.json",
                "changed-functions.json"),
@@ -889,6 +983,7 @@ def wire_build_loop(
             + SEVERITY_RULE + " " + MARKER_RULE + "\n"
             "{{review_instructions}}\n"
             "Changed functions:\n{{changed_functions}}\n\n"
+            + extra.get("qa_director_rerun", "")
         ),
         reads=("brief.json", "design.md", "reviews/qa.md",
                "changed-functions.json"),
@@ -904,8 +999,8 @@ def wire_build_loop(
                          "and the early asks judge"))
     graph.add(Node(
         "report", "op", call=report,
-        writes=("design.json",),
-        produces=("designed",),
+        writes=tuple(report_writes),
+        produces=tuple(report_produces),
         notes="summarise what was designed",
     ))
     # After the report, so only a run whose reviews passed and whose sign-offs held

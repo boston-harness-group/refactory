@@ -397,13 +397,9 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
 
             print(f"refactory: warning: {readiness['warning']}", file=sys.stderr)
     ctx.write_json("brief.json", {"name": name, "brief": brief, "check": check})
-    # Write initial check-record.json so emit finds its input
-    ctx.write_json("check-record.json", {"status": "not_run", "validation": "(no check has run yet)"})
-    for feedback in ("research-review.txt", "check.txt"):
-        ctx.write_text(feedback, "not run: initial authoring pass; no prior feedback\n")
+    ctx.write_text("research-review.txt", "not run: initial authoring pass; no prior feedback\n")
     ctx.write_text("reviews/design-review-feedback.txt",
                    "not run: initial design pass; no prior review\n")
-    from refactory_dsh.create_ops import UNREFUSED
 
     # Pitfalls facts and file are written only by full design mode (whose
     # prepare node declares them); design_fast calls with deliver=False and
@@ -419,26 +415,12 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
         "pitfalls": "(no pitfalls analysis yet)",
         "pitfalls_review": "(no pitfalls review has run yet)",
     } if deliver else {}
-    # Write feedback-initial.json so a redo before QA re-fills
-    feedback_initial = {
-        "validation": "(no check has run yet)",
-        **UNREFUSED,
-    }
-    ctx.write_json("feedback-initial.json", feedback_initial)
     # ── deliverable_kind: repository change vs artifact ──
     has_target = bool(str(task.get("target") or ctx.knob("target", "") or "").strip())
     has_refine = bool(str(task.get("refine") or ctx.knob("refine", "") or "").strip())
     has_source_project = bool(str(task.get("source_project") or ctx.knob("source_project", "") or "").strip())
     deliverable_kind = "repository_change" if (has_target or has_refine or has_source_project) else "artifact"
-    from refactory_dsh.authoring_evidence import (
-        REPO_CHANGE_REVIEW_INSTRUCTIONS,
-        ARTIFACT_REVIEW_INSTRUCTIONS,
-    )
-    review_instructions = (
-        REPO_CHANGE_REVIEW_INSTRUCTIONS if deliverable_kind == "repository_change"
-        else ARTIFACT_REVIEW_INSTRUCTIONS
-    )
-    from refactory_dsh.verification import verification_methods
+    loop_facts = build_loop_start(ctx, brief=brief, deliverable_kind=deliverable_kind)
 
     claims_facts = {
         "claims_check_feedback": "",
@@ -452,25 +434,52 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
         "gate_strategy_feedback": "",
         "gate_revision_instruction": "",
     } if deliver else {}
-    # The requirements_and_corrections fact: the brief's asks and the person's gate
-    # corrections, for the verifier's hunk-revert method. Initially just the brief;
-    # apply_corrections updates it with the gate corrections after approval.
-    requirements_and_corrections = brief if brief else "(no requirements yet)"
-    return {"name": name, "brief": brief, "check": check, "validation": "(no check has run yet)",
+    return {"name": name, "brief": brief, "check": check, "validation": loop_facts["validation"],
             "check_probe_warning": check_probe_warning,
             "research_review": "(no research review has run yet)",
             "research_scope": research_scope, "research_scope_reason": research_scope_reason,
             "design_review_feedback": "(no design review has run yet)",
             "design_review_findings": "(no findings yet)",
-            "builder_tests": NO_BUILDER_TESTS,
-            "deliverable_kind": deliverable_kind,
-            "review_instructions": review_instructions,
-            "verification_methods": verification_methods(deliverable_kind),
-            "requirements_and_corrections": requirements_and_corrections,
+            **loop_facts,
             **pitfalls_facts,
             **claims_facts,
             **({"acceptance": acceptance} if package else {}),
-            **UNREFUSED, **located, **planned, **finishing}
+            **located, **planned, **finishing}
+
+
+def build_loop_start(ctx: Any, *, brief: str, deliverable_kind: str) -> dict[str, Any]:
+    """What the build loop (`build_loop.wire_build_loop`) reads before its first attempt:
+    its initial feedback files, and the facts its builder, reviewers and gates read.
+
+    A mode's prepare op calls it (design's `prepare_design`, create's
+    `create_ops.prepare_create`) and returns the facts with its own. ``deliverable_kind`` is
+    ``repository_change`` or ``artifact``: the reviewers' instructions and the verifier's
+    methods follow it.
+    """
+    from refactory_dsh.authoring_evidence import (
+        ARTIFACT_REVIEW_INSTRUCTIONS, REPO_CHANGE_REVIEW_INSTRUCTIONS)
+    from refactory_dsh.create_ops import UNREFUSED
+    from refactory_dsh.verification import verification_methods
+
+    # Initial check-record.json, so emit finds its input.
+    ctx.write_json("check-record.json", {"status": "not_run", "validation": "(no check has run yet)"})
+    ctx.write_text("check.txt", "not run: initial authoring pass; no prior feedback\n")
+    # feedback-initial.json, so a redo before QA re-fills.
+    ctx.write_json("feedback-initial.json", {"validation": "(no check has run yet)", **UNREFUSED})
+    return {
+        "validation": "(no check has run yet)",
+        "builder_tests": NO_BUILDER_TESTS,
+        "deliverable_kind": deliverable_kind,
+        "review_instructions": (REPO_CHANGE_REVIEW_INSTRUCTIONS
+                                if deliverable_kind == "repository_change"
+                                else ARTIFACT_REVIEW_INSTRUCTIONS),
+        "verification_methods": verification_methods(deliverable_kind),
+        # The brief's asks and the person's gate corrections, for the verifier's
+        # hunk-revert method. Initially just the brief; pick_corrections adds the gate
+        # corrections after approval.
+        "requirements_and_corrections": brief if brief else "(no requirements yet)",
+        **UNREFUSED,
+    }
 
 
 #: What the builder's briefing says about the time of its targeted tests before any self-check
@@ -2291,6 +2300,12 @@ def prepare_check(ctx: Any) -> Any:
         return "draft"
     try:
         verdict = _prepare_attempt(ctx)
+        if str(verdict) == "proceed" and _package(ctx):
+            # The reviewers may run the package on the person's input beside its check:
+            # what they leave there is judged at `gate_check` (`package_check.review_window`).
+            from refactory_dsh import package_check
+
+            ctx.set_fact("package_view", package_check.open_review_window(ctx, _prepared_attempt(ctx)))
         if str(verdict) == "reloop" and not repo_change.refused(ctx):
             # A send-back from the self-check is a finish run's round (`finish.allows_round`);
             # a refused emission's retry is not, as nothing was applied.  On a non-finish run
@@ -2988,13 +3003,14 @@ def gate_check(ctx: Any) -> Any:
                     ctx, stopped, check_failing=True) is not None:
                 return "draft"
             raise stopped
+        damaged = _reviews_input_damage(ctx, attempt)
         label = str(decided.get("verdict") or "")
-        if label == "proceed":
+        if label == "proceed" and not damaged:
             # Check passed — also check early_asks findings.
             return _gate_check_early_asks(ctx)
         # Check failed — compose combined send-back.
-        reason = str(decided.get("reason") or "")
-        return _gate_check_combined_sendback(ctx, reason)
+        reason = str(decided.get("reason") or "") if label != "proceed" else ""
+        return _gate_check_combined_sendback(ctx, "\n\n".join(filter(None, (reason, damaged))))
     validation = (ctx.read_json(evidence.EVIDENCE, {}) if ctx.exists(evidence.EVIDENCE)
                   else {}).get("validation", {})
     if (validation.get("status") == "skipped" and validation.get("source") == "person"
@@ -3007,9 +3023,22 @@ def gate_check(ctx: Any) -> Any:
             raise
         return "draft"
     _record_check_verdict(ctx, attempt, verdict)
-    if str(verdict) == "proceed":
+    damaged = _reviews_input_damage(ctx, attempt)
+    if str(verdict) == "proceed" and not damaged:
         return _gate_check_early_asks(ctx)
-    return _gate_check_combined_sendback(ctx, getattr(verdict, "reason", "") or str(verdict))
+    reason = (getattr(verdict, "reason", "") or str(verdict)) if str(verdict) != "proceed" else ""
+    return _gate_check_combined_sendback(ctx, "\n\n".join(filter(None, (reason, damaged))))
+
+
+def _reviews_input_damage(ctx: Any, attempt: str) -> str:
+    """On a package run, what the review round wrote into the person's input, for the
+    builder (`package_check.review_window_damage`); empty otherwise. A write repeated
+    after a send-back stops the run."""
+    if not _package(ctx):
+        return ""
+    from refactory_dsh import package_check
+
+    return package_check.review_window_damage(ctx, attempt)
 
 
 def _read_early_asks_verdict(ctx: Any) -> list[dict[str, Any]]:

@@ -24,7 +24,13 @@ The check runs beside the reviews, and a reviewer may run the mode on the person
 while it does. So each guarded run takes its own input baseline just before it starts
 (`input_guard.window_baseline`, kept in ``<run>/accept/<attempt>.guard/``): a write made
 before that is not blamed on the smoke. Damage the run already found keeps its original
-record there, so a fix that writes the same file again is still caught as repeated.
+record there, so a fix that writes the same file again is still caught as repeated. The
+review round has a window of its own too (`open_review_window`, before the reviews start;
+`review_window_damage`, at ``gate_check`` once they are done), and its own project view
+of the attempt for the reviewers to run the package from (the ``package_view`` fact).
+
+An edit keeps the files it does not need to change: the run starts from the package it
+revises, and an attempt that drops that package's README is sent back (`kept_problems`).
 
 `check` returns a `SandboxResult`, the shape of a check command's result, for
 `design_ops._full_check`: a pass, or a failure whose ``stdout`` is what goes back to the
@@ -50,6 +56,7 @@ import tarfile
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 #: Where each attempt's project view is made, inside the run directory.
@@ -168,18 +175,52 @@ def attempt_view(ctx: Any, attempt: str) -> Path:
                       source=Path(str(ctx.facts.get("artifact") or ctx.workdir)))
 
 
+#: The files an edit keeps unless its brief asks otherwise: a revision that drops the
+#: package's README is sent back (earlier edits deleted it every time).
+KEPT_BY_AN_EDIT = ("README.md",)
+
+
+def edit_keeps(ctx: Any) -> list[str]:
+    """The files of `KEPT_BY_AN_EDIT` the package an edit revises has: the run's base
+    commit (the source package's files, `create_ops.prepare_create`). None for a creation,
+    or a run without a worktree."""
+    from refactory_dsh import worktree
+
+    found = worktree.recorded(ctx.workdir)
+    if not str(ctx.facts.get("revision_of") or "").strip() or found is None:
+        return []
+    kept = []
+    for name in KEPT_BY_AN_EDIT:
+        try:
+            worktree.git(Path(found.path), "cat-file", "-e", f"{found.base}:{name}")
+        except ValueError:
+            continue
+        kept.append(name)
+    return kept
+
+
+def kept_problems(root: Path, keep: list[str] | tuple[str, ...]) -> list[str]:
+    """What an edit removed of the files it keeps (`edit_keeps`), as reasons."""
+    return [f"the edit removed {name}, which the package it revises has: an edit keeps the "
+            f"files it does not need to change, so restore {name} and change in it only what "
+            "the brief asks for" for name in keep if not (Path(root) / name).is_file()]
+
+
 def structural(ctx: Any, view: Path) -> list[str]:
     """`create_ops.check_package` on the view's package, with the run's requirements:
-    everything wrong with it that is found without running it, as a list of reasons."""
-    from refactory_dsh import create_ops
+    everything wrong with it that is found without running it, as a list of reasons. An
+    edit is also held to keeping the files it keeps (`kept_problems`)."""
+    from refactory_dsh import create_ops, registry
 
     brief = ctx.read_json("brief.json", {}) or {}
     requirements = create_ops.package_requirements(ctx)
+    name = str(ctx.facts["name"])
     try:
         inputs = tuple(brief.get("requires_input")
                        or create_ops.declared_inputs(ctx.knob("requires_input", "")))
-        return create_ops.check_package(str(ctx.facts["name"]), project_override=view,
-                                        requires_input=inputs, **requirements)
+        kept = kept_problems(registry.workspace_root(view) / name, edit_keeps(ctx))
+        return kept + create_ops.check_package(name, project_override=view,
+                                               requires_input=inputs, **requirements)
     except Exception as exc:  # noqa: BLE001 - a check that cannot run is the package's finding
         return [f"{type(exc).__name__}: {exc}"]
 
@@ -243,6 +284,75 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     return result(True, detail, stage="pass", smoke=smoke, empty_input=empty)
 
 
+# ── the review round's input window ──────────────────────────────────────────────────
+
+
+def _review_window(ctx: Any, attempt: str) -> Path:
+    return view_root(ctx, attempt).parent / f"{attempt}.guard" / "reviews"
+
+
+def review_inputs(ctx: Any) -> list[Any]:
+    """The person's inputs the reviewers might run the package on: each declared input the
+    brief's samples point at (`input_guard.resolve`, without running the package)."""
+    from refactory_dsh import create_ops, input_guard
+    from refactory_dsh.paths import project_for_nodes
+
+    brief = ctx.read_json("brief.json", {}) or {}
+    declared = tuple(brief.get("requires_input")
+                     or create_ops.declared_inputs(ctx.knob("requires_input", "")))
+    return input_guard.resolve("", project_for_nodes(), None,
+                               samples=create_ops._smoke_samples(ctx), declared=declared,
+                               run_root=Path(ctx.workdir))
+
+
+def open_review_window(ctx: Any, attempt: str) -> str:
+    """Open the attempt's review round (`design_ops.prepare_check`, just before it starts).
+
+    The reviewers get a project view of the attempt of their own (`attempt_view`, apart
+    from the check's), where the package runs as it would installed; its path is
+    returned, for the ``package_view`` fact their prompts name. And the baseline of the
+    person's input the round is judged against is taken (`input_guard.window_baseline`;
+    `review_window_damage` reads it). The check's smoke takes its own windows (`check`), so
+    a write it makes is blamed on it, and once.
+    """
+    from refactory_dsh import input_guard
+
+    if not attempt:
+        return ""
+    view = attempt_view(ctx, f"{attempt}.review")
+    window = _review_window(ctx, attempt)
+    window.mkdir(parents=True, exist_ok=True)
+    input_guard.window_baseline(Path(ctx.workdir), window, review_inputs(ctx))
+    return str(view)
+
+
+def review_window_damage(ctx: Any, attempt: str) -> str:
+    """What the attempt's review round wrote into the person's input, for the builder: a
+    reviewer that ran the package on the person's own input found a package that writes
+    into it (`design_ops.gate_check`). Empty when nothing changed, or no window was opened.
+    A write the build was already sent back for, made again, stops the run
+    (`BuildLoopStop`), as the smoke gate stops it."""
+    from refactory_dsh import input_guard
+    from refactory_dsh.run import BuildLoopStop
+
+    window = _review_window(ctx, attempt)
+    if not attempt or not (window / input_guard.BASELINE_FILE).is_file():
+        return ""
+    try:
+        input_guard.check(Path(ctx.workdir), at=window)
+    except input_guard.InputChanged as exc:
+        if exc.repeated:
+            raise BuildLoopStop(
+                f"{input_guard.stop_notice(Path(ctx.workdir))}your input was written again "
+                f"during the reviews after the build went back for a fix "
+                f"({'; '.join(exc.changes[:3])}), so the fix did not stop it (or something "
+                "else wrote there); restore it from your own copy and rerun") from exc
+        return ("a review run of the package modified the person's input: "
+                f"{'; '.join(exc.changes[:3])}. A created mode must never write into its "
+                "input folders")
+    return ""
+
+
 # ── the builder's self-check command ─────────────────────────────────────────────────
 
 
@@ -266,6 +376,7 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
         "requires_task_refs": [str(ref) for ref in task_refs],
         "requires_input": [str(name) for name in brief.get("requires_input") or ()],
         "is_new": not str(facts.get("revision_of") or "").strip(),
+        "keep": edit_keeps(SimpleNamespace(workdir=Path(workdir), facts=facts)),
     }
     (root / CONTEXT).write_text(json.dumps(context))
     from refactory_dsh.targeted_tests import BIN
@@ -313,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
     os.environ["REFACTORY_PROJECT"] = str(context["project"])
     view = build_view(clone / OWN / "package-check" / "view", name,
                       project=Path(context["project"]), source=clone)
-    problems = create_ops.check_package(
+    problems = kept_problems(clone, context.get("keep") or ()) + create_ops.check_package(
         name, project_override=view,
         requires_data_node=bool(context.get("requires_data_node")),
         requires_task_refs=tuple(context.get("requires_task_refs") or ()),
