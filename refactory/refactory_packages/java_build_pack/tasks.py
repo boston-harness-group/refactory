@@ -18,8 +18,10 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
-from refactory_dsh.task import Task, TaskInstance, VerifyResult
+from refactory_dsh.task import TaskInstance, VerifyResult
+from refactory_dsh.tasks import Dataset, Task
 
 #: The item directory a checkout ships, beside this module.
 ITEMS = Path(__file__).resolve().parent / "items"
@@ -69,51 +71,65 @@ def java_bin() -> Path | None:
     return None
 
 
+class JavaBuildDataset(Dataset):
+    """Item directories under the package's shipped ``items/`` tree."""
+
+    inputs = ("main_class", "main_args")
+
+    def __init__(self, root: Path | None = None) -> None:
+        self._root = root or ITEMS
+        self._items: list[dict[str, Any]] | None = None
+
+    def _load(self) -> list[dict[str, Any]]:
+        if self._items is None:
+            root = self._root
+            if not root.is_dir():
+                raise FileNotFoundError(
+                    f"the Java item directory {root} does not exist; the package ships it, "
+                    "so this is a broken install rather than an empty selection"
+                )
+            items: list[dict[str, Any]] = []
+            for child in sorted(root.iterdir()):
+                if not child.is_dir():
+                    continue
+                entry = json.loads((child / "item.json").read_text())
+                items.append({
+                    "id": child.name,
+                    "path": str(child),
+                    "main_class": str(entry.get("main_class") or ""),
+                    "main_args": str(entry.get("main_args") or ""),
+                })
+            self._items = items
+        return self._items
+
+    def __len__(self) -> int:
+        return len(self._load())
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        return self._load()[index]
+
+    def setup(self, item: dict[str, Any], workspace: Path) -> None:
+        """Copy this item's sources into the run directory, replacing the previous item's."""
+        source = Path(item["path"]) / "src"
+        for stale in ("src", "out"):
+            shutil.rmtree(workspace / stale, ignore_errors=True)
+        shutil.copytree(source, workspace / "src")
+
+
 class JavaBuildTask(Task):
     """Small Java source trees, each with its entry point and the output it must print."""
 
     name = "java_build"
-    #: ``verify`` runs the pass's build.sh.
     graded_files = ("build.sh",)
+    grader_fields: tuple[str, ...] = ()
 
-    def items_root(self) -> Path:
-        """Where this Task reads its items: the directory the package ships."""
-        return ITEMS
+    def __init__(self) -> None:
+        super().__init__(JavaBuildDataset())
 
-    def instances(self) -> list[TaskInstance]:
-        """One instance per source tree, in id order, with its entry point as metadata.
-
-        A missing directory is refused by name: a broken install and an empty selection must not look alike.
-        """
-        root = self.items_root()
-        if not root.is_dir():
-            raise FileNotFoundError(
-                f"the Java item directory {root} does not exist; the package ships it, "
-                "so this is a broken install rather than an empty selection"
-            )
-        listed: list[TaskInstance] = []
-        for child in sorted(root.iterdir()):
-            if not child.is_dir():
-                continue
-            entry = json.loads((child / "item.json").read_text())
-            listed.append(TaskInstance(
-                id=child.name,
-                path=str(child),
-                metadata={
-                    "main_class": str(entry.get("main_class") or ""),
-                    "main_args": str(entry.get("main_args") or ""),
-                },
-            ))
-        return listed
-
-    def setup(self, instance: TaskInstance, workspace: Path) -> None:
-        """Copy this item's sources into the run directory, replacing the previous item's."""
-        source = Path(instance.path or "") / "src"
-        for stale in ("src", "out"):
-            shutil.rmtree(Path(workspace) / stale, ignore_errors=True)
-        shutil.copytree(source, Path(workspace) / "src")
-
-    def verify(self, instance: TaskInstance, workspace: Path) -> VerifyResult:
+    def verify(
+        self, instance: TaskInstance, workspace: Path,
+        *, part: str | None = None, seed: int | None = None,
+    ) -> VerifyResult:
         """Run the script the pass wrote and score it on what the program printed.
 
         One is what the whole pass is worth: the script compiled the tree and the entry point printed exactly the output recorded beside the sources. A missing script, a non-zero exit, a timeout, or different output are all zero, and the details carry what was observed so a reader can tell them apart.

@@ -1,38 +1,45 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
-from refactory_dsh.task import Task, TaskInstance, VerifyResult
+from refactory_dsh.tasks import Dataset, ScorerOutput, Task, Verdict
+
+
+class CountingDataset(Dataset):
+    """Two fixed items with no inputs and no answer field."""
+
+    inputs = ()
+
+    def __len__(self) -> int:
+        return 2
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        return [{"id": "alpha"}, {"id": "beta"}][index]
+
+
+def _counting_score(item: dict, output: ScorerOutput) -> Verdict:
+    seen_path = output.files.get("seen.json")
+    if seen_path is None or not seen_path.exists():
+        return Verdict(score=0.0, passed=False)
+    try:
+        recorded = json.loads(seen_path.read_text())
+    except json.JSONDecodeError:
+        return Verdict(score=0.0, passed=False)
+    ids = [str(entry) for entry in recorded.get("ids", [])]
+    enough = len(ids) >= int(recorded.get("min_items", 1))
+    passed = enough and item["id"] in ids
+    score = 1.0 if item["id"] == "alpha" and passed else 0.5 if passed else 0.0
+    return Verdict(score=score, passed=passed)
 
 
 class CountingTask(Task):
     """Two items, each judged by whether the pass wrote its own record."""
 
     name = "counting"
-    #: ``verify`` reads the pass's seen.json.
+    grader_fields: tuple[str, ...] = ()
     graded_files = ("seen.json",)
 
-    def instances(self):
-        return [TaskInstance(id="alpha"), TaskInstance(id="beta")]
-
-    def verify(self, instance, workspace: Path) -> VerifyResult:
-        """Whether this pass did its share of the work the run asked for.
-
-        A pass counts only if the item was processed *and* the whole run has processed
-        at least `min_items`: the run's own knob is part of the judgement, so the knob
-        is a real search axis rather than a declared number nothing reads.
-        """
-        import json
-
-        seen = workspace / "seen.json"
-        if not seen.exists():
-            return VerifyResult(passed=False, score=0.0)
-        try:
-            recorded = json.loads(seen.read_text())
-        except json.JSONDecodeError:
-            return VerifyResult(passed=False, score=0.0)
-        ids = [str(entry) for entry in recorded.get("ids", [])]
-        enough = len(ids) >= int(recorded.get("min_items", 1))
-        passed = enough and instance.id in ids
-        score = 1.0 if instance.id == "alpha" and passed else 0.5 if passed else 0.0
-        return VerifyResult(passed=passed, score=score)
+    def __init__(self) -> None:
+        super().__init__(CountingDataset(), scorer=_counting_score)

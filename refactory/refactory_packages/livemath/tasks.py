@@ -11,9 +11,10 @@ import glob as _glob
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
-from refactory_dsh.task import Task, TaskInstance, VerifyResult
+from refactory_dsh.task import VerifyResult
+from refactory_dsh.tasks import Dataset, ScorerOutput, Task, Verdict
 
 from .grading import evaluate, normalize_label as _normalize_label, parse_choice_label
 from .shuffling import shuffle_item_choices
@@ -153,6 +154,100 @@ def load_items(data_path: str) -> list[dict]:
     return items
 
 
+# ── Dataset ──────────────────────────────────────────────────────────────
+
+
+class LiveMathDataset(Dataset):
+    """LiveMathematicianBench items with per-seed choice shuffling."""
+
+    inputs = ("question", "choices", "theorem_type")
+    answer = "correct_choice"
+
+    def __init__(self, data_path: str, shuffle_choices: bool = True) -> None:
+        self._data_path = data_path
+        self.shuffle = shuffle_choices
+        self._items: list[dict] | None = None
+
+    def _load(self) -> list[dict]:
+        if self._items is None:
+            self._items = load_items(self._data_path)
+        return self._items
+
+    def __len__(self) -> int:
+        return len(self._load())
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        item = self._load()[index]
+        correct_choice = item["correct_choice"]
+        return {
+            "id": item["id"],
+            "label": _normalize_label(correct_choice["label"]),
+            "label_text": correct_choice["text"],
+            "question": item["question"],
+            "choices": item["choices"],
+            "correct_choice": correct_choice,
+            "theorem": item.get("theorem", ""),
+            "sketch": item.get("sketch", ""),
+            "theorem_type": item.get("theorem_type", []),
+        }
+
+    def transform(self, item: dict[str, Any], seed: int) -> dict[str, Any]:
+        if not self.shuffle:
+            return item
+        shuffled = shuffle_item_choices(item, seed)
+        correct_choice = shuffled["correct_choice"]
+        return {
+            "id": shuffled["id"],
+            "label": _normalize_label(correct_choice["label"]),
+            "label_text": correct_choice["text"],
+            "question": shuffled["question"],
+            "choices": shuffled["choices"],
+            "correct_choice": correct_choice,
+            "theorem": shuffled.get("theorem", ""),
+            "sketch": shuffled.get("sketch", ""),
+            "theorem_type": shuffled.get("theorem_type", []),
+        }
+
+
+# ── Scorer ───────────────────────────────────────────────────────────────
+
+
+def _livemath_score(item: dict, output: ScorerOutput) -> Verdict:
+    if not output.reply:
+        return Verdict(score=0.0, passed=False)
+    result = evaluate(
+        output.reply,
+        item["correct_choice"],
+        item["choices"],
+    )
+    return Verdict(
+        passed=bool(result["em"]),
+        score=result["em"],
+        prediction=result["predicted_label"],
+    )
+
+
+def _livemath_reply_correct(
+    reply: str, metadata: Mapping[str, Any],
+) -> bool | None:
+    choices = list(metadata.get("choices") or [])
+    correct = metadata.get("correct_choice") or {}
+    label = parse_choice_label(str(reply or ""), choices)
+    valid = {_normalize_label(choice.get("label", "")) for choice in choices}
+    if label not in valid or not correct:
+        return None
+    return label == _normalize_label(correct.get("label", ""))
+
+
+def _livemath_item_meta(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    from .skillopt_view import task_type
+
+    return {"task_type": task_type(metadata)}
+
+
+# ── Task ─────────────────────────────────────────────────────────────────
+
+
 class LiveMathTask(Task):
     """LiveMathematicianBench Task — loads items and grades solver passes.
 
@@ -164,97 +259,30 @@ class LiveMathTask(Task):
     """
 
     name = "livemath"
-    #: ``verify`` grades the solver's reply in answer.txt, and only that.
     graded_files = ("answer.txt",)
-    #: The answer, and what states it: the correct choice (and its label and text),
-    #: and the theorem and its sketch, which state the correct option. The grader
-    #: reads them from the instance; ``current_item.json`` never carries them.
     grader_fields = ("correct_choice", "label", "label_text", "theorem", "sketch")
-    #: What the optimizer's analysts see of each item's kind: SkillOpt's task type
-    #: (`item_meta`).
     item_metadata = ("task_type",)
+    _reads_replies = True
+    _reply_correct_fn = staticmethod(_livemath_reply_correct)
+    _item_meta_fn = staticmethod(_livemath_item_meta)
 
-    def item_meta(self, metadata: dict) -> dict:
-        """SkillOpt's task type, exactly (rollout.py:132): the item's first theorem type,
-        else ``math_mcq``."""
-        from .skillopt_view import task_type
+    @property
+    def shuffle_choices(self) -> bool:
+        return self._dataset.shuffle
 
-        return {"task_type": task_type(metadata)}
+    @shuffle_choices.setter
+    def shuffle_choices(self, value: bool) -> None:
+        self._dataset.shuffle = value
 
     def __init__(
         self,
         data_path: str | None = None,
         shuffle_choices: bool = True,   # configs/livemathematicianbench/default.yaml:20
     ) -> None:
-        self.data_path = data_path or os.environ.get("LIVEMATH_DATA_PATH", "")
-        self.shuffle_choices = shuffle_choices
-        self._items: list[dict] | None = None
-
-    def _load(self) -> list[dict]:
-        if self._items is None:
-            self._items = load_items(self.data_path)
-        return self._items
-
-    def instances(
-        self, *, part: str | None = None, seed: int | None = None,
-    ) -> list[TaskInstance]:
-        """Load items and return TaskInstance list.
-
-        When shuffle_choices is True and seed is not None, each item's choices
-        are shuffled per SkillOpt's dataloader.py:200-226, using the seed the
-        outer loop passes (F18). ``part`` does not change the items: the loader
-        selects the part from the parts manifest.
-        """
-        raw_items = self._load()
-        result: list[TaskInstance] = []
-        for item in raw_items:
-            if self.shuffle_choices and seed is not None:
-                item = shuffle_item_choices(item, seed)
-            correct_choice = item["correct_choice"]
-            result.append(TaskInstance(
-                id=item["id"],
-                metadata={
-                    "label": _normalize_label(correct_choice["label"]),
-                    "label_text": correct_choice["text"],
-                    "question": item["question"],
-                    "choices": item["choices"],
-                    "correct_choice": correct_choice,
-                    "theorem": item.get("theorem", ""),
-                    "sketch": item.get("sketch", ""),
-                    "theorem_type": item.get("theorem_type", []),
-                },
-            ))
-        return result
-
-    def reply_correct(self, reply: str, metadata: Any) -> bool | None:
-        """Whether a reply's choice (read as `verify` reads answer.txt,
-        ``grading.parse_choice_label``) is the item's correct one; ``None`` when it names
-        none of the item's choices."""
-        choices = list(metadata.get("choices") or [])
-        correct = metadata.get("correct_choice") or {}
-        label = parse_choice_label(str(reply or ""), choices)
-        valid = {_normalize_label(choice.get("label", "")) for choice in choices}
-        if label not in valid or not correct:
-            return None
-        return label == _normalize_label(correct.get("label", ""))
-
-    def verify(self, instance: TaskInstance, workspace: Path) -> VerifyResult:
-        """Grade the solver's pass using SkillOpt's evaluator logic.
-
-        With tool_policy=none the agent node's captured reply is the raw model
-        response written to answer.txt — the text reaches extract_answer unchanged.
-        """
-        answer_path = workspace / "answer.txt"
-        if not answer_path.exists():
-            return VerifyResult(passed=False, score=0.0)
-        text = answer_path.read_text()
-        result = evaluate(
-            text,
-            instance.metadata["correct_choice"],
-            instance.metadata["choices"],
-        )
-        return VerifyResult(
-            passed=bool(result["em"]),
-            score=result["em"],
-            prediction=result["predicted_label"],
+        data_path = data_path or os.environ.get("LIVEMATH_DATA_PATH", "")
+        super().__init__(
+            LiveMathDataset(data_path, shuffle_choices=shuffle_choices),
+            scorer=_livemath_score,
+            reply_correct_fn=_livemath_reply_correct,
+            item_meta_fn=_livemath_item_meta,
         )

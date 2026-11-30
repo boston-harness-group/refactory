@@ -1,0 +1,4 @@
+source = "data.jsonl"
+inputs = ["question"]
+answer = "answer"
+scorer = "exact_match"

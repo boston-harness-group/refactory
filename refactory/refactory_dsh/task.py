@@ -199,6 +199,19 @@ class Task:
         """Judge one pass, or ``None`` when the Task has no opinion."""
         return None
 
+    #: Whether this Task tells train attempts what their answer is worth
+    #: (overrides ``train_feedback``). Old-API subclasses that override
+    #: ``train_feedback`` must set this to ``True``; ``tasks.Task`` sets it
+    #: from its ``train_feedback=`` constructor flag. Checked by
+    #: ``offers_train_feedback`` and the loop's gold-feedback decision.
+    _offers_train_feedback: bool = False
+    #: Whether this Task reads a step's reply as an answer
+    #: (overrides ``reply_correct``). Old-API subclasses that override
+    #: ``reply_correct`` must set this to ``True``; ``tasks.Task`` sets it
+    #: from its ``reply_correct_fn=`` constructor flag. Checked by
+    #: ``reply_judge``.
+    _reads_replies: bool = False
+
     def train_feedback(
         self, instance: TaskInstance, workspace: Path,
         *, part: str | None = None, seed: int | None = None,
@@ -242,6 +255,13 @@ def load_task(ref: str, project: Path | None = None) -> Task:
     ref = (ref or "").strip()
     if not ref:
         raise TaskError("an empty Task reference names no Task")
+    if ref.endswith(".toml"):
+        from refactory_dsh.tasks import load_card
+
+        card_path = Path(ref)
+        if not card_path.is_absolute() and project is not None:
+            card_path = Path(project) / card_path
+        return load_card(card_path)
     if ":" in ref:
         module_name, _, attribute = ref.partition(":")
         try:
@@ -484,7 +504,14 @@ def offers_train_feedback(state: dict[str, Any]) -> bool:
 
     graph = Graph.from_state(state.get("graph") or {})
     refs = sorted({n.task_ref for n in graph.nodes.values() if n.kind == "data" and n.task_ref})
-    return any(type(load_task(ref)).train_feedback is not Task.train_feedback for ref in refs)
+    for ref in refs:
+        task = load_task(ref)
+        if getattr(task, "_dataset_api", False):
+            if task._offers_train_feedback:
+                return True
+        elif type(task).train_feedback is not Task.train_feedback:
+            return True
+    return False
 
 
 def integrity_declaration(state: dict[str, Any]) -> dict[str, dict[str, str]]:
@@ -589,7 +616,10 @@ def reply_judge(state: dict[str, Any]) -> Any:
     tasks = []
     for ref in sorted({n.task_ref for n in graph.nodes.values() if n.kind == "data" and n.task_ref}):
         task = load_task(ref)
-        if type(task).reply_correct is not Task.reply_correct:
+        if getattr(task, "_dataset_api", False):
+            if task._reads_replies:
+                tasks.append(task)
+        elif type(task).reply_correct is not Task.reply_correct:
             tasks.append(task)
     if not tasks:
         return None
