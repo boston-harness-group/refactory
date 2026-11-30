@@ -619,7 +619,10 @@ class Executor:
 
             self.ctx.iteration = len(self.steps)
             self.ctx.node_id = current
-            self.ctx.attempt = count_attempt(self.ctx.workdir, current)
+            # Counted for the nodes the spine runs through its node runner too (an op, a
+            # function gate), so the two runtimes keep the same count (`count_attempt`).
+            if node.kind == "op" or (node.kind == "gate" and node.evaluator):
+                self.ctx.attempt = count_attempt(self.ctx.workdir, current)
             # As authored, as the spine hands them to its ops (`graph.op_io`).
             self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
             self.ctx._produced = set()  # noqa: SLF001
@@ -798,7 +801,10 @@ class Executor:
                 continue
             self.ctx.iteration = len(self.steps)
             self.ctx.node_id = current
-            self.ctx.attempt = count_attempt(self.ctx.workdir, current)
+            # Counted for the nodes the spine runs through its node runner too (an op, a
+            # function gate), so the two runtimes keep the same count (`count_attempt`).
+            if node.kind == "op" or (node.kind == "gate" and node.evaluator):
+                self.ctx.attempt = count_attempt(self.ctx.workdir, current)
             # As authored, as the spine hands them to its ops (`graph.op_io`).
             self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
             self.ctx._produced = set()  # noqa: SLF001

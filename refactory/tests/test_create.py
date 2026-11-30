@@ -1512,6 +1512,8 @@ def test_a_mode_that_takes_the_input_passes(tmp_path, monkeypatch):
         "knobs=('target',)))",
         "knobs=('target', 'package_path')))",
     )
+    # Read, as a knob must be (C59: a declared knob nothing reads is named).
+    files["ops.py"] += "\n\ndef _input(ctx):\n    return ctx.knob('package_path', '')\n"
     _stage(tmp_path, NAME, files)
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("REFACTORY_PROJECT")  # the working directory is the project
