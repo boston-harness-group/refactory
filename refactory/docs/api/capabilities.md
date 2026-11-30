@@ -13354,11 +13354,11 @@ Revise a small mode package with a workspace coder that starts from its files, t
 
 ## fix_pack/make_pass
 
-Change a repository until a failing check passes, on a branch of its own, through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.
+Change a repository until a failing check passes, in its own clone of it (the repository is only read; the fix comes back as result/changes.patch and files, or as a branch in the repository with branch_in_target), through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.
 
 ```json
 {
-  "description": "change a repository until a failing check passes, on a branch of its own",
+  "description": "change a repository until a failing check passes, in a clone of its own; the fix comes back as a patch",
   "edges": [
     {
       "condition": "reloop",
@@ -13518,7 +13518,7 @@ Change a repository until a failing check passes, on a branch of its own, throug
     },
     "branch_in_target": {
       "default": false,
-      "description": "make the run's branch (refactory/run-<id>) and its worktree in the target git repository itself; off (the default), the run works in a clone inside its run folder, the repository is only read, and the change comes back as result/changes.patch and the changed files under result/files/",
+      "description": "make the run's branch (refactory/run-<id>) and its worktree in the target git repository itself; off (the default), the run works in a clone inside its run folder, the repository is only read, and the change comes back as result/changes.patch and the changed files under result/files/. On, it writes the repository's config once, [extensions] worktreeConfig = true, to give the run's worktree hooks of its own, as design's runs do",
       "frozen": true,
       "kind": "bool",
       "range": [
@@ -13590,7 +13590,7 @@ Change a repository until a failing check passes, on a branch of its own, throug
     },
     "include_uncommitted": {
       "default": false,
-      "description": "start from the target's uncommitted changes instead of only committed HEAD; copies modified, staged, untracked and deleted files into the worktree and commits them as the run's base",
+      "description": "with branch_in_target on, start from the target's uncommitted changes instead of only committed HEAD (copies modified, staged, untracked and deleted files into the worktree and commits them as the run's base); the clone a built mode's run works in by default always starts from them",
       "frozen": true,
       "kind": "bool",
       "range": [
@@ -13680,8 +13680,8 @@ Change a repository until a failing check passes, on a branch of its own, throug
       "cli": "refactory ceo fix_pack/make_pass",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
-    "purpose": "Change a repository until a failing check passes, on a branch of its own, through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.",
-    "reviewed_schema": "12c7a01659675742348d2eb6ee6a7cda582e31f8fdda61aa88eaccd28a7b7284"
+    "purpose": "Change a repository until a failing check passes, in its own clone of it (the repository is only read; the fix comes back as result/changes.patch and files, or as a branch in the repository with branch_in_target), through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.",
+    "reviewed_schema": "dbe5537eb40c7d631ea92cbd18188d3a55253c3dc727a71eec69f1e432dcbf75"
   }
 }
 ```

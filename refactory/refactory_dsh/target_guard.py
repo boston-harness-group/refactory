@@ -66,10 +66,12 @@ def _git(root: Path, *args: str) -> str | None:
     """What a git command prints in ``root``, or None when git cannot answer there.
 
     ``--no-optional-locks`` keeps `status` from refreshing the index, so watching the
-    target never writes to it.
+    target never writes to it, and no fsmonitor or untracked cache is used, so no hook of
+    the person's runs (C40).
     """
     try:
-        result = subprocess.run([git_exe.program(*args), "--no-optional-locks", "-C", str(root), *args],
+        result = subprocess.run([git_exe.program(*args), "--no-optional-locks", "-C", str(root),
+                                 "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", *args],
                                 capture_output=True, timeout=120)
     except (OSError, subprocess.SubprocessError):
         return None

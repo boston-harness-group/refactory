@@ -22,7 +22,7 @@ class MakePass(nn.Mode):
     """Change a repository until its check passes."""
 
     name = "make_pass"
-    description = "change a repository until a failing check passes, on a branch of its own"
+    description = "change a repository until a failing check passes, in a clone of its own; the fix comes back as a patch"
     unscored_reason = "it is judged by whether the check it was given passes, which its own gate requires"
 
     @classmethod

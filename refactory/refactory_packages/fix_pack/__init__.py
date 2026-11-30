@@ -15,7 +15,7 @@ from .mode import MakePass
 
 PACKAGE = Package(
     name="fix_pack",
-    description="Make a failing check pass in a repository, on a branch of its own.",
+    description="Make a failing check pass in a repository, in a clone of its own; the fix comes back as a patch.",
     modes=(MakePass,),
     # repo_change is named too, so a run pins the steps it calls as well as its own.
     ops=("refactory_packages.fix_pack.ops", "refactory_dsh.repo_change", "refactory_dsh.verification"),

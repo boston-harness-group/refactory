@@ -41,18 +41,21 @@ RUNTIMES = [
         reason="the spine drain needs Node and the installed workspace (pnpm install)")])]
 
 
-def _tree(root: Path) -> dict[str, tuple[int, str]]:
-    """Every entry under ``root``, ``.git`` included: its mode and what it holds."""
-    found: dict[str, tuple[int, str]] = {}
-    for path in sorted(root.rglob("*")):
-        mode = path.lstat().st_mode
+def _tree(root: Path) -> dict[str, tuple[int, str, int, int, int]]:
+    """Every entry under ``root``, ``.git`` included, ``root`` itself too: its mode, what
+    it holds, its inode and its modification and change times. A write that puts back
+    the same bytes, a file replaced by a copy, a hard link to it (``git clone --shared``
+    or a hard-linked clone) all show."""
+    found: dict[str, tuple[int, str, int, int, int]] = {}
+    for path in [root, *sorted(root.rglob("*"))]:
+        info = path.lstat()
         if path.is_symlink():
             held = "link:" + os.readlink(path)
         elif path.is_file():
             held = hashlib.sha256(path.read_bytes()).hexdigest()
         else:
             held = "dir"
-        found[str(path.relative_to(root))] = (mode, held)
+        found[str(path.relative_to(root))] = (info.st_mode, held, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
     return found
 
 
@@ -178,3 +181,107 @@ def test_design_and_create_keep_working_in_the_repository():
     assert repo_change.BRANCH_IN_TARGET not in DesignFastMode().declare()
     fix = registry.resolve(REPO_ROOT, "fix_pack/make_pass")[1]()
     assert fix.declare()[repo_change.BRANCH_IN_TARGET].default is False
+
+
+def _clone(tmp_path: Path, repo: Path) -> Path:
+    run = tmp_path / "run"
+    run.mkdir(exist_ok=True)
+    return target_snapshot.clone_repository(repo, run)
+
+
+def test_relative_submodule_urls_resolve_as_in_the_persons_repository(tmp_path):
+    lib = git_repo(tmp_path / "lib")
+    repo = git_repo(tmp_path / "person")
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "../lib", "lib")
+    git(repo, "commit", "-qm", "lib")
+    linked = tmp_path / "unused"
+    linked.mkdir()
+    before = _state(repo, linked)
+    clone = _clone(tmp_path, repo)
+    assert _state(repo, linked) == before
+    assert git(clone, "config", "submodule.lib.url") == str(lib)
+    assert git(clone, "remote") == ""
+    git(clone, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
+    assert (clone / "lib" / "app.py").read_text() == "print('app')\n"
+
+
+#: A required filter like git-lfs's: its clean stores the content in the repository's own
+#: store, its smudge can only give back what is there (or it would need a remote).
+_STORE = 'd="$(git rev-parse --path-format=absolute --git-common-dir)/fakelfs"; mkdir -p "$d"'
+FILTER = {
+    "filter.fake.clean": f'{_STORE}; t="$d/tmp.$$"; cat >"$t"; h=$(git hash-object "$t"); '
+                         'mv "$t" "$d/$h"; echo "pointer $h"',
+    "filter.fake.smudge": f'{_STORE}; read p h; if [ -f "$d/$h" ]; then cat "$d/$h"; '
+                          'else echo "no remote to fetch $h from" >&2; exit 1; fi',
+    "filter.fake.required": "true",
+}
+
+
+def test_a_required_smudge_filter_never_runs_on_the_clone(tmp_path, monkeypatch):
+    """git-lfs's smudge needs the person's remote: the clone never checks HEAD out, it
+    copies what the person has on disk and adds it, which runs the clean filter."""
+    monkeypatch.setenv("GIT_CONFIG_COUNT", str(len(FILTER)))
+    for index, (key, value) in enumerate(FILTER.items()):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{index}", key)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{index}", value)
+    repo = git_repo(tmp_path / "person")
+    (repo / ".gitattributes").write_text("*.dat filter=fake\n")
+    (repo / "data.dat").write_text("the real content\n")
+    (repo / "app.py").write_text("def answer():\n    return 41\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "data")
+    assert git(repo, "cat-file", "-p", "HEAD:data.dat").startswith("pointer ")
+    outcome = _walker(tmp_path / "run", repo)
+    assert outcome["ok"], outcome["error"]
+    payload = json.loads((tmp_path / "run" / "result.json").read_text())
+    assert payload["changed"] == ["app.py"]
+    clone = Path(payload["target"])
+    assert git(clone, "show", f"{payload['base']}:data.dat").startswith("pointer ")
+
+
+def test_a_base_on_a_remote_tracking_branch_resolves_in_the_clone(tmp_path):
+    from refactory_dsh import worktree
+
+    repo = git_repo(tmp_path / "person")
+    first = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-ref", "refs/remotes/origin/main", first)
+    (repo / "later.py").write_text("x = 1\n")
+    git(repo, "add", "later.py")
+    git(repo, "commit", "-qm", "later")
+    clone = _clone(tmp_path, repo)
+    assert worktree.resolve_base(clone, "origin/main") == first
+
+
+def test_the_persons_fsmonitor_hook_never_runs(person, tmp_path):
+    repo, linked = person
+    marker = tmp_path / "fsmonitor-ran"
+    hook = tmp_path / "fsmonitor-hook"
+    hook.write_text(f"#!/bin/sh\necho ran >> {marker}\nexit 1\n")
+    hook.chmod(0o755)
+    git(repo, "config", "core.fsmonitor", str(hook))
+    marker.unlink(missing_ok=True)
+    outcome = _walker(tmp_path / "run", repo)
+    assert outcome["ok"], outcome["error"]
+    assert not marker.exists(), "the person's fsmonitor hook ran"
+
+
+def test_sparse_and_factory_files_are_kept_and_a_nested_repository_is_named(tmp_path, capsys):
+    repo = git_repo(tmp_path / "person")
+    for name in ("keep/a.txt", "out/b.txt", ".factory/c.txt"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(f"{name}\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "files")
+    git(repo, "sparse-checkout", "set", "--no-cone", "/*", "!/out/")
+    assert not (repo / "out" / "b.txt").exists()
+    git_repo(repo / "vendor")
+    (repo / ".factory" / "c.txt").write_text("changed\n")
+    (repo / ".factory" / "runs" / "old").mkdir(parents=True)
+    (repo / ".factory" / "runs" / "old" / "log.txt").write_text("an earlier run\n")
+    clone = _clone(tmp_path, repo)
+    tree = set(git(clone, "ls-tree", "-r", "--name-only", "HEAD").splitlines())
+    assert {"keep/a.txt", "out/b.txt", ".factory/c.txt"} <= tree
+    assert ".factory/runs/old/log.txt" not in tree, "refactory's own runs are no input"
+    assert git(clone, "show", "HEAD:.factory/c.txt") == "changed", "a tracked file there is the person's"
+    assert "vendor" not in git(clone, "ls-tree", "--name-only", "HEAD").splitlines()
+    assert f"{repo / 'vendor'} is a repository of its own" in capsys.readouterr().err

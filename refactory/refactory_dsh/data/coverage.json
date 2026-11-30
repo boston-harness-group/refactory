@@ -276,8 +276,8 @@
         "cli": "refactory ceo fix_pack/make_pass",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
-      "purpose": "Change a repository until a failing check passes, on a branch of its own, through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.",
-      "reviewed_schema": "12c7a01659675742348d2eb6ee6a7cda582e31f8fdda61aa88eaccd28a7b7284"
+      "purpose": "Change a repository until a failing check passes, in its own clone of it (the repository is only read; the fix comes back as result/changes.patch and files, or as a branch in the repository with branch_in_target), through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.",
+      "reviewed_schema": "dbe5537eb40c7d631ea92cbd18188d3a55253c3dc727a71eec69f1e432dcbf75"
     },
     "java_build_pack/build": {
       "doc": "refactory/docs/concepts.md",

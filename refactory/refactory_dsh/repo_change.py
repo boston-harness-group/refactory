@@ -142,7 +142,17 @@ def knobs(*, clone_option: bool = True) -> dict[str, Knob]:
         description="make the run's branch (refactory/run-<id>) and its worktree in the target git "
                     "repository itself; off (the default), the run works in a clone inside its run "
                     "folder, the repository is only read, and the change comes back as "
-                    "result/changes.patch and the changed files under result/files/")} if clone_option else {}
+                    "result/changes.patch and the changed files under result/files/. On, it writes "
+                    "the repository's config once, [extensions] worktreeConfig = true, to give the "
+                    "run's worktree hooks of its own, as design's runs do")} if clone_option else {}
+    uncommitted = ("with branch_in_target on, start from the target's uncommitted changes instead of "
+                   "only committed HEAD (copies modified, staged, untracked and deleted files into "
+                   "the worktree and commits them as the run's base); the clone a built mode's run "
+                   "works in by default always starts from them") if clone_option else (
+                   "start from the target's uncommitted changes instead "
+                   "of only committed HEAD; copies modified, staged, "
+                   "untracked and deleted files into the worktree and "
+                   "commits them as the run's base")
     return {
         "target": Knob("", "str", frozen=True,
                        description="the git repository to change, or a plain folder, which the run "
@@ -162,11 +172,7 @@ def knobs(*, clone_option: bool = True) -> dict[str, Knob]:
                                      "before setup and each check; whatever it changes in tracked files "
                                      "is amended into the attempt. A generator that itself needs a build "
                                      "includes that build in its own command"),
-        "include_uncommitted": Knob(False, "bool", frozen=True,
-                                    description="start from the target's uncommitted changes instead "
-                                                "of only committed HEAD; copies modified, staged, "
-                                                "untracked and deleted files into the worktree and "
-                                                "commits them as the run's base"),
+        "include_uncommitted": Knob(False, "bool", frozen=True, description=uncommitted),
         **option,
     }
 

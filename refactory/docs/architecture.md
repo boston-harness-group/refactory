@@ -870,21 +870,36 @@ is a declaration rather than a special case in the library:
   meant is the person's to say, and a repository with no commits is still refused too.
 - **A built mode's git target is cloned, and only read too (C40).** A mode built on
   `repo_change` (fix_pack, a created package) never makes a branch, worktree, commit,
-  hook run or index write in the person's repository. `locate` clones it into
-  `<run>/target-snapshot/<name>` (`git clone --no-hardlinks`, which only reads its
-  `.git`), with every branch and tag and no remote, checks out HEAD's commit, and commits
-  the person's working state on top as one commit: staged, unstaged and untracked
-  changes and deletions, as `git ls-files --cached --others --exclude-standard` lists
-  them (ignored files stay out; a staged and a different unstaged version of a file
-  come in as the one on disk). A `base` the run names is resolved in the clone. The run
-  then works and delivers as a plain folder's does: `result/changes.patch`, the files
-  under `result/files/`, `result.json`'s `apply`, and a line listing the changed files
-  on the command line; the guard watches the repository, reading it without optional
-  locks so it never refreshes the index. The `branch_in_target` knob (off by default)
-  puts the run's branch and worktree in the repository instead, as before C40.
-  Design and design_fast's prepare, which deliver a pull request from the person's
-  repository at their request, and create's own scratch repository, keep working in
-  the repository (`locate(..., clone_git_target=False)`); they declare no such knob.
+  config or index write in the person's repository, nor runs a hook or filter of
+  theirs there. `locate` copies its `.git` into `<run>/target-snapshot/<name>/.git` as a
+  mirror (`git clone --mirror --no-hardlinks --dissociate`: it only reads their `.git`,
+  copies every branch, tag and remote-tracking ref, and borrows no alternates), makes
+  that a work tree with no remote, and reads HEAD's commit into the index without
+  checking it out, so a required smudge filter (git-lfs, git-crypt) never runs there.
+  The person's working state is then copied from their work tree and committed on top
+  as one commit: staged, unstaged and untracked changes and deletions, as `git ls-files
+  --cached --others --exclude-standard` lists them. Ignored files stay out; a staged and
+  a different unstaged version of a file come in as the one on disk; a file
+  sparse-checkout leaves out stays as committed; untracked files under `.factory` (runs,
+  artifacts) stay out, tracked ones come in; an untracked repository inside is left out
+  with a run warning. Relative submodule URLs are resolved as the person's repository
+  resolves them (against its default remote, or itself), so `git submodule update
+  --init` in the run works. A `base` the run names, `origin/main` included, is resolved
+  in the clone. The object store is copied once per run, so a large repository costs
+  its size in disk and copy time at prepare; git's own steps keep their timeouts, and
+  no wall clock bounds the model's work. The run then delivers as a plain folder's
+  does: `result/changes.patch`, the files under `result/files/`, `result.json`'s
+  `apply`, and a line listing the changed files on the command line. Such a run is not
+  listed in `refactory projects`, which lists the repositories runs branched in; its
+  result is in its run folder. The guard watches the repository, reading it without
+  optional locks, fsmonitor or untracked cache, so nothing there is refreshed or run.
+  The `branch_in_target` knob (off by default) puts the run's branch and worktree in the
+  repository instead, as before C40; it then also writes the repository's config once,
+  `[extensions] worktreeConfig = true` (`git_hooks._isolate_hooks`), to give the run's
+  worktree hooks of its own, as design's runs do. Design and design_fast's prepare,
+  which deliver a pull request from the person's repository at their request, and
+  create's own scratch repository, keep working in the repository
+  (`locate(..., clone_git_target=False)`); they declare no such knob.
 
   ¹ The refusal puts the folder back: the guard's restore (`target_guard.restore_target`)
   writes the refused step's changed files back to their earlier bytes, setting the

@@ -164,40 +164,100 @@ def snapshot(original: Path, run: Path) -> Path:
 def _read_git(repo: Path, *args: str) -> str:
     """What a reading git command prints in the person's repository ``repo``.
 
-    No optional locks (`GIT_OPTIONAL_LOCKS`), so nothing is refreshed there: a `status`
-    or `ls-files` that rewrote the index would change the person's `.git`.
+    No optional locks (`GIT_OPTIONAL_LOCKS`) and no fsmonitor or untracked cache, so
+    nothing there is refreshed and no hook of theirs runs.
     """
-    return worktree.git(repo, "-c", "core.fsmonitor=false", *args, env=_env(GIT_OPTIONAL_LOCKS="0"))
+    return worktree.git(repo, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", *args,
+                        env=_env(GIT_OPTIONAL_LOCKS="0"))
 
 
-def _working_files(original: Path, run: Path) -> list[str]:
-    """The paths git sees in ``original``'s work tree: tracked and untracked, not ignored.
+def _working_state(original: Path, run: Path) -> tuple[list[str], list[str], list[str]]:
+    """What the person has on disk, as git sees it: ``(present, deleted, nested)``.
 
-    What a person has there, committed or not, minus what their ignores leave out (a
-    ``node_modules``, a build). The run folder and ``.factory`` are the run's own.
+    ``present`` is every tracked or untracked, not ignored file in the work tree, to copy;
+    ``deleted`` every tracked file gone from it. A tracked file git does not check out
+    there (sparse-checkout's skip-worktree), and one in the run folder, is in neither: the
+    run keeps it as committed. Untracked files under ``.factory`` are refactory's own runs
+    and artifacts, and are left out; tracked ones are the person's. ``nested`` names
+    untracked repositories inside, whose files git does not list.
     """
-    listed = _read_git(original, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-    found: list[str] = []
-    for relative in dict.fromkeys(path for path in listed.split("\0") if path):
+    present: list[str] = []
+    deleted: list[str] = []
+    nested: list[str] = []
+
+    def in_run(relative: str) -> bool:
+        return (original / relative).resolve().is_relative_to(run)
+
+    for entry in _read_git(original, "ls-files", "-z", "-t", "--cached").split("\0"):
+        if not entry:
+            continue
+        tag, relative = entry[0], entry[2:]
         full = original / relative
-        if ".factory" in Path(relative).parts or full.resolve().is_relative_to(run):
+        if tag == "S" or in_run(relative):
             continue
         if full.is_symlink() or full.is_file():
-            found.append(relative)
-    return found
+            present.append(relative)
+        elif not full.exists():
+            deleted.append(relative)
+    for relative in _read_git(original, "ls-files", "-z", "--others", "--exclude-standard").split("\0"):
+        if not relative or ".factory" in Path(relative).parts or in_run(relative.rstrip("/")):
+            continue
+        full = original / relative
+        if relative.endswith("/"):
+            # git lists an untracked repository of its own as one folder, not its files.
+            nested.append(relative.rstrip("/"))
+        elif full.is_symlink() or full.is_file():
+            present.append(relative)
+    return list(dict.fromkeys(present)), deleted, nested
+
+
+def _submodule_urls(original: Path, staging: Path) -> None:
+    """Resolve the submodules' URLs in the clone as git would in the person's repository.
+
+    A relative URL (``../lib``) is relative to the person's default remote, or to their
+    repository itself when it has none; the clone has no remote, so its own resolution
+    would point into the run. The URLs the person has set are kept as they are.
+    """
+    if not (staging / ".gitmodules").is_file():
+        return
+    for line in _quiet(original, "config", "--local", "--get-regexp", r"^submodule\..*\.url$").splitlines():
+        key, _, value = line.partition(" ")
+        _git(staging, "config", key, value)
+    branch = _quiet(original, "symbolic-ref", "-q", "--short", "HEAD").strip()
+    remote = (_quiet(original, "config", "--get", f"branch.{branch}.remote").strip() if branch else "") or "origin"
+    upstream = _quiet(original, "config", "--get", f"remote.{remote}.url").strip() or str(original)
+    _git(staging, "config", f"remote.{remote}.url", upstream)
+    try:
+        _git(staging, "submodule", "init", "-q")
+    finally:
+        _git(staging, "config", "--remove-section", f"remote.{remote}")
+
+
+def _quiet(repo: Path, *args: str) -> str:
+    """What a reading git command prints in the person's repository, or nothing when it
+    finds nothing (an unset key, a detached HEAD)."""
+    try:
+        return _read_git(repo, *args)
+    except ValueError:
+        return ""
 
 
 def clone_repository(original: Path, run: Path) -> Path:
     """The run's own clone of the person's git repository ``original``, made once per run.
 
     A built mode never works in the person's repository (C40): no branch, worktree,
-    commit, hook or index write there. The clone copies the repository's objects into
-    ``<run>/target-snapshot/<name>`` (``git clone --no-hardlinks``, which only reads the
-    person's ``.git``), with every branch and tag, HEAD's commit checked out, and no remote,
-    so nothing can be pushed back. Then the person's working state -- staged, unstaged and
-    untracked changes, and deletions -- is committed on top, as one commit, so the run
-    starts from what the person has on disk. A ``base`` the run names is resolved in the
-    clone instead. A redo keeps the clone it made.
+    commit, hook, filter or index write there. The person's ``.git`` is copied into
+    ``<run>/target-snapshot/<name>/.git`` as a mirror (``git clone --mirror --no-hardlinks
+    --dissociate``, which only reads it: every branch, tag and remote-tracking ref, and
+    no alternates borrowed), then made a work tree with no remote, so nothing can be
+    pushed back or fetched. HEAD's commit is read into the index, never checked out (a
+    filter such as git-lfs's smudge would need the person's remote), and the person's
+    working state -- staged, unstaged and untracked changes and deletions -- is copied
+    from their work tree and committed on top, so the run starts from what they have on
+    disk. Submodule URLs are resolved as the person's repository would resolve them. The
+    whole object store is copied once per run: a large repository costs its size in
+    disk and time here. A ``base`` the run names is resolved in the clone. A redo keeps
+    the clone it made.
     """
     original, run = Path(original).expanduser().resolve(), Path(run).resolve()
     name = original.name or "repository"
@@ -215,44 +275,59 @@ def clone_repository(original: Path, run: Path) -> Path:
         if leftover.exists() or leftover.is_symlink():
             input_guard._make_writable(leftover)
             shutil.rmtree(leftover)
-    staging.parent.mkdir(parents=True, exist_ok=True)
+    staging.mkdir(parents=True)
     head = _read_git(original, "rev-parse", "--verify", "HEAD^{commit}").strip()
-    files = _working_files(original, run)
+    present, deleted, nested = _working_state(original, run)
     try:
-        _git(staging.parent, "clone", "-q", "--no-hardlinks", "--no-checkout", str(original), str(staging))
-        # Every branch the person has, as a branch of the clone, then no way back to theirs.
-        for ref in _git(staging, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/").split():
-            if ref != "refs/remotes/origin/HEAD":
-                _git(staging, "update-ref", "refs/heads/" + ref.removeprefix("refs/remotes/origin/"), ref)
-        _git(staging, "remote", "remove", "origin")
-        _git(staging, "checkout", "-q", "--force", "--detach", head)
-        for tracked in _git(staging, "ls-files", "-z").split("\0"):
-            if tracked and ((staging / tracked).is_symlink() or (staging / tracked).is_file()):
-                (staging / tracked).unlink()
-        for relative in files:
+        _git(staging, "clone", "-q", "--mirror", "--no-hardlinks", "--dissociate", str(original),
+             str(staging / ".git"))
+        _git(staging, "config", "core.bare", "false")
+        # The mirror's remote fetches into every ref; its section goes, its refs stay.
+        _git(staging, "config", "--remove-section", "remote.origin")
+        _git(staging, "update-ref", "--no-deref", "HEAD", head)
+        _git(staging, "read-tree", head)
+        for relative in present:
             source, copied = original / relative, staging / relative
             copied.parent.mkdir(parents=True, exist_ok=True)
-            if copied.is_symlink() or copied.exists():
-                copied.unlink()
             if source.is_symlink():
                 copied.symlink_to(os.readlink(source))
             else:
                 shutil.copy2(source, copied)
                 copied.chmod(copied.stat().st_mode | 0o200)
-        _git(staging, "add", "--all", "--force")
-        if _git(staging, "status", "--porcelain").strip():
+        if present:
+            _git_input(staging, "\0".join(present), "add", "--force", "--pathspec-from-file=-",
+                       "--pathspec-file-nul")
+        if deleted:
+            _git_input(staging, "\0".join(deleted), "rm", "-q", "--cached", "--ignore-unmatch",
+                       "--pathspec-from-file=-", "--pathspec-file-nul")
+        _submodule_urls(original, staging)
+        if _git(staging, "diff", "--cached", "--name-only", head).strip():
             _git(staging, "commit", "-q", "--no-verify", "-m", f"Working state of {original}")
     except (ValueError, shutil.Error, OSError) as error:
         if staging.exists():
             input_guard._make_writable(staging)
             shutil.rmtree(staging, ignore_errors=True)
         raise ValueError(f"the target {original} could not be cloned into this run's {dest}: {error}") from error
+    for repository in nested:
+        from refactory_dsh import target_guard
+
+        target_guard.warn(f"{original / repository} is a repository of its own, untracked in {original}, "
+                          "so this run's clone of it leaves its files out")
     commit = worktree.git(staging, "rev-parse", "HEAD", env=_env()).strip()
     worktree._write_json(staging / ".git" / RECORD, {
         "original": str(original), "kind": "clone", "head": head, "commit": commit, "run": str(run),
-        "created": datetime.now(timezone.utc).isoformat()})
+        "nested": nested, "created": datetime.now(timezone.utc).isoformat()})
     staging.rename(dest)
     return dest
+
+
+def _git_input(repo: Path, text: str, *args: str) -> None:
+    """A git command in the run's own clone that reads ``text`` on its standard input."""
+    command = [*worktree.NO_HOOKS, "-c", "commit.gpgsign=false", *args]
+    done = subprocess.run([git_exe.program(*command), "-C", str(repo), *command], input=text.encode(),
+                          capture_output=True, timeout=600, env=_env(**worktree.COMMITTER, GIT_LITERAL_PATHSPECS="1"))
+    if done.returncode != 0:
+        raise ValueError(f"git {' '.join(args)} failed in {repo}: {done.stderr.decode(errors='replace').strip()}")
 
 
 def _kind(target: Path | str) -> str:
@@ -337,9 +412,10 @@ def apply_command(found: worktree.Worktree, run: Path) -> str | None:
 
 def no_pull_request(original: Path | str) -> str:
     """Why delivery opens no pull request for a snapshot target, for the plan and the gate."""
-    return (f"the target {original} is a plain folder, not a git repository, so there is no repository to "
-            f"open a pull request on; the change comes back as {RESULT}/{PATCH} and the changed files under "
-            f"{RESULT}/{FILES}/ in the run's folder, and your folder is never written")
+    return (f"the target {original} was copied into the run (a plain folder snapshotted, or a repository "
+            f"cloned), so there is no repository of yours this run may push to; the change comes back as "
+            f"{RESULT}/{PATCH} and the changed files under {RESULT}/{FILES}/ in the run's folder, and your "
+            "folder is never written")
 
 
 def describe(original: Path | str, snapshot_path: Path | str) -> str:
