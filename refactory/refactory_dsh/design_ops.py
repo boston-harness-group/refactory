@@ -3116,8 +3116,10 @@ def _reviews_input_damage(ctx: Any, attempt: str) -> str:
 
 def _judging_input_damage(ctx: Any) -> str:
     """On a package run, what the steps after the reviews wrote into the person's input
-    (`package_check.window_damage` of the ``judging`` window `gate_check` opened); empty
-    otherwise."""
+    (`package_check.window_damage` of the ``judging`` window `gate_check` opened), checked
+    on entry to each gate that routes out of the judging (``gate_qa``, ``gate_overwatch``);
+    empty otherwise. The damage is the run's record (``create.json`` reports it), and a
+    write repeated after a send-back stops the run."""
     if not _package(ctx):
         return ""
     from refactory_dsh import package_check
@@ -4328,6 +4330,15 @@ def gate_qa(ctx: Any) -> Any:
     from refactory_dsh import judges
     from refactory_dsh.create_ops import record_follow_ups
 
+    damaged = _judging_input_damage(ctx)
+    if damaged:
+        # A package run: the probe rerun, a QA re-run or the QA judge ran the package on
+        # the person's input and found it writes there (`package_check.window_damage`).
+        # Checked before any route out of this gate, a redo included, which would go back
+        # to the builder without passing gate_overwatch.
+        _note_unresolved(ctx, QA_UNRESOLVED, "QA gate", [damaged])
+        return _send_back(ctx, "reviews/qa-gate.txt", "qa_gate", "reloop: " + damaged,
+                          into=QA_DRAFT)
     for name, _ in DESIGN_QA_REVIEWS:
         if ctx.exists(name):
             unavailable = judges.UNAVAILABLE_LINE.search(ctx.read_text(name))
@@ -4534,6 +4545,13 @@ def _judge_overwatch(ctx: Any) -> Any:
     from refactory_dsh import judges
     from refactory_dsh.create_ops import record_follow_ups
 
+    damaged = _judging_input_damage(ctx)
+    if damaged:
+        # A package run: a step after the reviews ran the package on the person's input
+        # and found it writes there (`package_check.window_damage`). Checked first, so no
+        # route out of the judging leaves it unseen.
+        _note_unresolved(ctx, OVERWATCH_UNRESOLVED, "overwatch gate", [damaged])
+        return _overwatch_back(ctx, "reloop: " + damaged)
     late = unapplied_corrections(ctx.workdir, ctx.facts)
     if late:
         # dm-226: a correction given while this attempt was built or reviewed was never
@@ -4545,12 +4563,6 @@ def _judge_overwatch(ctx: Any) -> Any:
                                     "approved, and this attempt was built without them; they are "
                                     "applied to design.md before the next round:\n"
                                     + "\n".join(f"- {text}" for text in late))
-    damaged = _judging_input_damage(ctx)
-    if damaged:
-        # A package run: a step after the reviews ran the package on the person's input
-        # and found it writes there (`package_check.window_damage`).
-        _note_unresolved(ctx, OVERWATCH_UNRESOLVED, "overwatch gate", [damaged])
-        return _overwatch_back(ctx, "reloop: " + damaged)
     stale = evidence.current_problems(ctx, ("overwatch",))
     if stale:
         _note_unresolved(ctx, OVERWATCH_UNRESOLVED, "overwatch gate", stale)
