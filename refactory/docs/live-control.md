@@ -534,6 +534,10 @@ apart from the prompt they amend and stops them from piling up
 - Corrections are capped at 4000 characters per node. Over the cap, the oldest
   are dropped, the newest is always kept whole, and the prompt carries a note
   saying how many earlier corrections were dropped.
+- The `wf_edit` result lists the text of every correction the edit removed,
+  under `replaced` (superseded) and `dropped` (cut by the cap), so the CEO can
+  restate anything a person said that still holds. `additive` with
+  `set-prompt` is ignored, and the result carries a `warning` saying so.
 
 The corrections are saved in the checkpoint (`prompt_amendments`), so the rule
 holds after a resume. A checkpoint written before this rule existed restores

@@ -128,13 +128,20 @@ export const PROMPT_AMENDMENT_CAP = 4000
  */
 interface PromptAmendments { base: string; edits: string[]; dropped: number; rendered: string }
 
+/**
+ * What one {@link Spine.amendPrompt} call removed, so the driver can restate what
+ * still holds: `replaced` are earlier corrections this one superseded, `dropped`
+ * those cut by {@link PROMPT_AMENDMENT_CAP}.
+ */
+export interface PromptAmendmentResult { replaced: string[]; dropped: string[] }
+
 /** Whitespace-normalised text, so near-identical corrections compare equal. */
 function normalizeAmendment(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
 /** Keep the newest corrections within the cap; the newest always survives. */
-function capAmendments(edits: string[]): { kept: string[]; dropped: number } {
+function capAmendments(edits: string[]): { kept: string[]; dropped: string[] } {
   const kept: string[] = []
   let total = 0
   for (let index = edits.length - 1; index >= 0; index--) {
@@ -143,14 +150,14 @@ function capAmendments(edits: string[]): { kept: string[]; dropped: number } {
     kept.unshift(edit)
     total += edit.length
   }
-  return { kept, dropped: edits.length - kept.length }
+  return { kept, dropped: edits.slice(0, edits.length - kept.length) }
 }
 
 /** The prompt a node carries: its base, a note when corrections were dropped, then the corrections. */
 function renderAmendments(base: string, edits: string[], dropped: number): string {
   const note = dropped > 0
-    ? `[${dropped} earlier correction${dropped === 1 ? ' was' : 's were'} dropped to keep this step's `
-      + `corrections under ${PROMPT_AMENDMENT_CAP} characters; the corrections below are the newest.]`
+    ? `[${dropped} earlier correction${dropped === 1 ? ' was' : 's were'} dropped because this step's `
+      + `corrections passed the ${PROMPT_AMENDMENT_CAP}-character limit; the corrections below are the newest.]`
     : ''
   return [base, note, ...edits].filter(part => part !== '').join('\n\n')
 }
@@ -1910,9 +1917,11 @@ export class Spine {
    * @param text - the amendment text; must not be empty.
    * @param mode - `set` replaces the prompt, `append` adds a correction paragraph.
    * @param options - `additive` keeps this node's earlier corrections (`append` only).
-   * @returns nothing; the amended prompt is reported by {@link state} and {@link view}.
+   * @returns the earlier corrections this call replaced or dropped; the amended
+   *   prompt is reported by {@link state} and {@link view}.
    */
-  amendPrompt(node: string, text: string, mode: PromptAmendmentMode, options: { additive?: boolean } = {}): void {
+  amendPrompt(node: string, text: string, mode: PromptAmendmentMode,
+    options: { additive?: boolean } = {}): PromptAmendmentResult {
     const body = this.nodes.get(node)
     if (body === undefined) throw new Error(`unknown node ${node}`)
     const field = promptField(body)
@@ -1947,25 +1956,31 @@ export class Spine {
         }
       }
     }
+    const prior = this.promptAmendments.get(node)
+    const current = prior !== undefined && prior.rendered === existing
+      ? prior
+      : { base: existing, edits: [], dropped: 0, rendered: existing }
+    const result: PromptAmendmentResult = { replaced: [], dropped: [] }
     if (mode === 'set') {
       body[field] = text
       this.promptAmendments.delete(node)
+      result.replaced = [...current.edits]
     } else {
-      const prior = this.promptAmendments.get(node)
-      const current = prior !== undefined && prior.rendered === existing
-        ? prior
-        : { base: existing, edits: [], dropped: 0, rendered: existing }
       const additive = options.additive === true
       const key = normalizeAmendment(text)
-      const earlier = additive ? current.edits.filter(edit => normalizeAmendment(edit) !== key) : []
-      const { kept, dropped } = capAmendments([...earlier, text])
-      const total = (additive ? current.dropped : 0) + dropped
+      // A restatement of the same text is not a loss, so it is not reported as replaced.
+      const others = current.edits.filter(edit => normalizeAmendment(edit) !== key)
+      if (!additive) result.replaced = others
+      const { kept, dropped } = capAmendments([...(additive ? others : []), text])
+      result.dropped = dropped
+      const total = (additive ? current.dropped : 0) + dropped.length
       const rendered = renderAmendments(current.base, kept, total)
       body[field] = rendered
       this.promptAmendments.set(node, { base: current.base, edits: kept, dropped: total, rendered })
     }
     this.promptEdits.add(node)
     this.log.push(`prompt ${node} ${mode}${mode === 'append' && options.additive === true ? ' additive' : ''}`)
+    return result
   }
 
   /** Stop at a graph boundary after owned in-flight work has returned. */

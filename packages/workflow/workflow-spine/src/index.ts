@@ -45,7 +45,7 @@ import { presentCall, presentResult, presentationMeta } from './present.ts'
 export { Spine, validateGraph } from './spine.ts'
 export { commandOf, dataCommandOf, isDeterministic, reasonOf, runDataCommand, runWarningsOf, verdictOf, NODE_ENV_KEY, REASON_LIMIT } from './execute.ts'
 export type { CommandFailure, CommandOutcome, CommandRunnerConfig, NodeManifest } from './execute.ts'
-export type { DataPass, GraphIssue, NodeView, PromptAmendmentMode, SpineNext } from './spine.ts'
+export type { DataPass, GraphIssue, NodeView, PromptAmendmentMode, PromptAmendmentResult, SpineNext } from './spine.ts'
 export type { AgentWorkspace, ToolPolicy, WorkflowEdge, WorkflowGraph, WorkflowNode } from './types.ts'
 export { BUILD_STAMP, computeSourceStamp, validateBuild } from './build-stamp.ts'
 
@@ -3067,7 +3067,7 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.tools.register(defineTool({
     name: `${toolPrefix}_edit`,
-    description: 'Edit the live graph: `pause` arms a stop BEFORE the named node (including before data setup); `unpause` releases only that boundary after the person asks to continue. A paused run stays stopped across wf_next calls; skip, redo and expansion require explicit unpause first. An armed boundary cannot be skipped. `skip` bypasses a due or future node through its unambiguous continuation, preserving concurrent peers; skipping an unopened fork/data node bypasses its body. Conditional-only gates and already-entered containers require explicit routing or finishing their current work. `unskip` restores a future skipped node. If you already dispatched a worker for skipped work, stop that owned worker explicitly; editing the spine does not cancel it; `set-prompt` replaces an agent/llm node\'s whole prompt and forgets earlier corrections; `append-prompt` adds a correction paragraph that REPLACES your earlier `append-prompt` corrections on that node, so restate anything from them that still holds, or pass `additive: true` to keep them (an identical correction is never added twice, and the oldest are dropped past 4000 characters of corrections); `set-prompt` is refused when the replacement drops a template placeholder (a double-brace variable) present in the current prompt — use `append-prompt` instead. This is how a person\'s correction reaches the node\'s prompt — follow it with `wf_redo` to run that node again. Returns only a confirmation — call `wf_next` to learn the next node. Do not use skip on a check node (a node that produces runtime evidence); only a person can skip the check via graph-control.',
+    description: 'Edit the live graph: `pause` arms a stop BEFORE the named node (including before data setup); `unpause` releases only that boundary after the person asks to continue. A paused run stays stopped across wf_next calls; skip, redo and expansion require explicit unpause first. An armed boundary cannot be skipped. `skip` bypasses a due or future node through its unambiguous continuation, preserving concurrent peers; skipping an unopened fork/data node bypasses its body. Conditional-only gates and already-entered containers require explicit routing or finishing their current work. `unskip` restores a future skipped node. If you already dispatched a worker for skipped work, stop that owned worker explicitly; editing the spine does not cancel it; `set-prompt` replaces an agent/llm node\'s whole prompt and forgets earlier corrections; `append-prompt` adds a correction paragraph that REPLACES your earlier `append-prompt` corrections on that node, so restate anything from them that still holds, or pass `additive: true` to keep them (an identical correction is never added twice, and the oldest are dropped past 4000 characters of corrections). The result lists any corrections the edit removed under `replaced` and `dropped`: restate anything in them that still holds; `set-prompt` is refused when the replacement drops a template placeholder (a double-brace variable) present in the current prompt — use `append-prompt` instead. This is how a person\'s correction reaches the node\'s prompt — follow it with `wf_redo` to run that node again. Returns only a confirmation — call `wf_next` to learn the next node. Do not use skip on a check node (a node that produces runtime evidence); only a person can skip the check via graph-control.',
     parameters: {
       node: { type: 'string', required: true, description: 'The node id to edit.' },
       action: { type: 'string', required: true, enum: ['skip', 'unskip', 'set-prompt', 'append-prompt', 'pause', 'unpause'], description: 'The edit.' },
@@ -3103,8 +3103,20 @@ export function apply(ctx: Context, config: Config): void {
         if (args.text === undefined || args.text.trim() === '') {
           throw new Error(`${toolPrefix}_edit action '${args.action}' needs a non-empty prompt amendment in 'text'`)
         }
-        spine.amendPrompt(args.node, args.text, args.action === 'set-prompt' ? 'set' : 'append',
+        const setPrompt = args.action === 'set-prompt'
+        const { replaced, dropped } = spine.amendPrompt(args.node, args.text, setPrompt ? 'set' : 'append',
           { additive: args.additive === true })
+        return sync(json({
+          status: 'edited', node: args.node, action: args.action,
+          ...(replaced.length > 0 ? { replaced } : {}),
+          ...(dropped.length > 0 ? { dropped } : {}),
+          ...(replaced.length > 0 || dropped.length > 0
+            ? { note: 'These earlier corrections are no longer in the prompt. Restate anything in them that still holds.' }
+            : {}),
+          ...(setPrompt && args.additive === true
+            ? { warning: '`additive` applies only to `append-prompt`; it was ignored, and set-prompt replaced the whole prompt.' }
+            : {}),
+        }))
       }
       return sync(json({ status: 'edited', node: args.node, action: args.action }))
     },
