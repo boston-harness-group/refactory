@@ -146,20 +146,34 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
     collecting = False
     asking = False  # the gate has asked since the last verdict
     asked: list[dict[str, Any]] = []  # the person's corrections while it was asking
+    # A steer call records its verdict and note before it resumes, so a refused resume
+    # and the same command run again record the answer twice: a correction whose
+    # identical text was collected before a later gate_strategy answer in this window is
+    # that retry's copy (or the note repeated with the verdict), and is collected once.
+    # One repeated with no answer between -- given again after the approval -- is the
+    # person's word again, and is applied again.
+    answers = 0  # gate_strategy verdicts so far
+    seen: dict[str, int] = {}  # each text collected in this window: answers before it
 
-    def collect(entry: dict[str, Any]) -> None:
-        said[entry["text"]] = occurrence = said.get(entry["text"], 0) + 1
-        corrections.append((_entry_key(entry, occurrence), entry["text"]))
+    def collect(entry: dict[str, Any], before: int) -> None:
+        text = entry["text"]
+        if text in seen and seen[text] < before:
+            return
+        seen[text] = before
+        said[text] = occurrence = said.get(text, 0) + 1
+        corrections.append((_entry_key(entry, occurrence), text))
 
     for entry in entries:
         kind = entry.get("kind", "")
         if kind == "gate-visit":
             if _field(entry, "gate") == "gate_strategy" and not asking:
-                asking, asked = True, []
+                asking, asked, seen = True, [], {}
             continue
         # A verdict for gate_strategy=proceed starts collecting; any other verdict stops it.
         if kind == "verdict":
             gate, verdict = _field(entry, "gate"), _field(entry, "verdict").lower()
+            if gate == "gate_strategy":
+                answers += 1
             if gate and verdict:
                 # Its id, not its text: using the answer marks it consumed in place.
                 named = _field(entry, "id")
@@ -174,6 +188,8 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
                 # An expired verdict must never set collecting or approval,
                 # even when it is the very first verdict (no prior approval).
                 if consumed == "expired" and not went_on:
+                    # What was said for an answer that expired went with it: the gate
+                    # asks again (a new visit), and that opens a new window.
                     collecting = asking = False
                     continue
                 if approved and not went_on:
@@ -184,7 +200,7 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
                 if collecting:
                     # What the person said while the gate asked is part of this approval.
                     for said_first in asked:
-                        collect(said_first)
+                        collect(said_first, answers - 1)
                 asking, asked = False, []
                 if gate == "gate_strategy":
                     approval = named or str(entry.get("at"))
@@ -193,8 +209,8 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
         if kind in ("correction", "constraint") and (collecting or asking):
             if entry.get("scope") == "product" and entry.get("source") == "user-relayed":
                 if collecting:
-                    collect(entry)
-                else:
+                    collect(entry, answers)
+                elif entry["text"] not in {said_first["text"] for said_first in asked}:
                     asked.append(entry)
     return approval, corrections
 

@@ -300,6 +300,42 @@ def test_headless_prints_gate_commands_when_stopped_at_user_gate(monkeypatch, tm
     assert "proceed" in captured.err or "halt" in captured.err
 
 
+def test_headless_gate_printout_falls_back_to_two_commands_without_steer_resume(
+        monkeypatch, tmp_path, capsys):
+    """A run whose resume command is not the graph control's cannot be resumed by
+    `steer --resume`: the printout answers the gate, then names that command (C26)."""
+    from refactory_dsh import workers
+
+    home = tmp_path / "dsh-home"
+    _profile(home, "graph", ["@deepseek-ai/dsh-base", dsh_profile.GRAPH_BUNDLE])
+    _link_bundle(home, "graph", dsh_profile.GRAPH_BUNDLE,
+                 ROOT / "packages" / "bundle" / "graph")
+    monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+    workdir = tmp_path / "run"
+    other = f"python -m some_main --resume {workdir}"
+
+    class _Run:
+        returncode = 1
+
+    def _graph(argv, **kwargs):
+        refactory = workdir / ".refactory"
+        refactory.mkdir(parents=True, exist_ok=True)
+        (refactory / "spine-status.json").write_text(
+            json.dumps({"status": "refused", "nodes": ["approve"],
+                        "error": "gate approve is answered by a person"}))
+        config = json.loads((refactory / "run-config.json").read_text())
+        (refactory / "run-config.json").write_text(json.dumps({**config, "resume_command": other}))
+        return _Run()
+
+    monkeypatch.setattr(workers, "run_graph_command", _graph)
+    assert interactive.run(WITH_A_GATE, workdir=workdir, project=ROOT, headless=True) == 1
+    err = capsys.readouterr().err
+    assert f"    refactory steer --run {workdir} --verdict approve=<verdict>\n" in err
+    assert f"  Then continue the run:\n    {other}\n" in err
+    assert "--resume\n" not in err.split("Then continue the run")[0]
+
+
 def test_note_recorded_as_correction_with_reloop(tmp_path):
     """A reloop verdict with a note records the note as a `correction` entry."""
     ledger = steering.Ledger.seed(tmp_path, "test intent")

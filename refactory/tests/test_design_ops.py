@@ -56,8 +56,10 @@ def _setup_run(tmp_path: Path) -> Path:
 def test_single_steer_call_correction_collected(tmp_path):
     """One _steer call with verdict and correction collects the correction.
 
-    Fails without the reorder in _steer: the note lands before the verdict,
-    so pick_gate_corrections never sees it after the proceed entry.
+    Pins the one-call path end to end: the note is recorded with the verdict and
+    pick_gate_corrections hands it to apply_corrections. (The note's place before or
+    after the verdict no longer decides this since C26; the order itself is pinned by
+    test_verdict_note_and_resume_in_one_command.)
     """
     from refactory_dsh.console import _steer
     from refactory_dsh.design_ops import pick_gate_corrections
@@ -170,8 +172,8 @@ def test_card_command_note_collected_without_explicit_kind(tmp_path):
     """The card's command omits --kind; NOTE_KINDS maps proceed→correction,
     which pick_gate_corrections collects.
 
-    Fails without the reorder: the auto-derived constraint note lands before
-    the verdict.
+    Pins the kind a note given with a proceed and no --kind records, and that
+    pick_gate_corrections collects a note recorded that way.
     """
     from refactory_dsh.console import _steer
     from refactory_dsh.design_ops import pick_gate_corrections
@@ -1149,3 +1151,64 @@ def test_on_the_walker_a_correction_before_the_proceed_reaches_apply_corrections
     assert len(applied) == 1 and "- PROBE use Decimal" in applied[0]
     import json as _json
     assert _json.loads((run / "facts.json").read_text())["gate_corrections"] == "- PROBE use Decimal"
+
+
+# ── review follow-ups: what closes the window, and a retried answer ──────────
+
+
+def test_an_expired_steered_verdict_drops_what_was_said_before_it(tmp_path):
+    """A steered proceed whose review changed before the gate used it expires: it closes
+    the window, so a note typed before it is not the next approval's correction. The gate
+    asks again (a new visit: the pending answer no longer matches), and what is said
+    then is."""
+    from refactory_dsh.design_ops import gate_corrections_due
+    from refactory_dsh.steering import Ledger
+
+    run = _setup_run(tmp_path)
+    ledger = Ledger(run)
+    ledger.note("correction", "said before the expired answer")
+    entry = ledger.verdict("gate_strategy", "proceed")
+    (run / "design.md").write_text("# changed under the answer\n")
+    review = ledger.visit("gate_strategy", ["design.md", "delivery.md"])
+    assert ledger.take_verdict("gate_strategy", review, ["proceed", "reloop"]) == ""
+    assert entry["id"] in ledger.path.read_text() and "consumed: expired" in ledger.path.read_text()
+    ledger.note("correction", "use Decimal")
+    ledger.verdict("gate_strategy", "proceed", review=review, answered=True)
+    assert [text for _, text in gate_corrections_due(run)[1]] == ["use Decimal"]
+
+
+def test_a_verdict_on_another_gate_closes_the_window(tmp_path):
+    from refactory_dsh.design_ops import gate_corrections_due
+    from refactory_dsh.steering import Ledger
+
+    run = _setup_run(tmp_path)
+    ledger = Ledger(run)
+    ledger.note("correction", "said before the other gate's answer")
+    ledger.verdict("delivery_gate", "proceed", approval=True)
+    ledger.note("correction", "use Decimal")
+    ledger.verdict("gate_strategy", "proceed", approval=True)
+    assert [text for _, text in gate_corrections_due(run)[1]] == []
+
+
+def test_a_retried_steer_call_collects_its_correction_once(tmp_path):
+    """`steer --verdict ... --note ... --resume` records the answer before it resumes; a
+    refused resume and the same command again record it twice. Collected once; and a note
+    typed first, then repeated with the verdict, is one correction too."""
+    from refactory_dsh.console import _steer
+    from refactory_dsh.design_ops import gate_corrections_due, pick_gate_corrections
+
+    run = _setup_run(tmp_path)
+    for _ in range(2):
+        _steer(run, verdicts=["gate_strategy=proceed"], kind="correction", note="use Decimal")
+    assert [text for _, text in gate_corrections_due(run)[1]] == ["use Decimal"]
+    ctx = _Ctx(run)
+    assert pick_gate_corrections(ctx) == "proceed"
+    assert ctx.facts["gate_corrections"] == "- use Decimal"
+
+    typed_first = _setup_run(tmp_path / "x") if (tmp_path / "x").mkdir() is None else None
+    _steer(typed_first, kind="correction", note="use Decimal")
+    _steer(typed_first, kind="correction", note="use Decimal")  # typed twice while asked
+    _steer(typed_first, verdicts=["gate_strategy=proceed"], kind="correction", note="use Decimal")
+    _steer(typed_first, kind="correction", note="and log reconnects")
+    assert [text for _, text in gate_corrections_due(typed_first)[1]] == [
+        "use Decimal", "and log reconnects"]
