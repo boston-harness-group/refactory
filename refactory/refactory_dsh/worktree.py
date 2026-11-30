@@ -1692,12 +1692,15 @@ def _install_env() -> dict[str, str]:
     environment and their real HOME, whose `~/.npmrc`, `~/.netrc`, uv configuration and
     keyrings are how most private indexes sign in.
     """
-    from refactory_dsh.sandbox import is_secret
+    from refactory_dsh.sandbox import git_config_env, is_secret
 
     env = {name: value for name, value in os.environ.items()
            if not name.startswith(("REFACTORY_", "DSH_"))
            and name not in ("PYTHONPATH", "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "VENV_BIN", "NODE_BIN")
            and (not is_secret(name) or name.upper().startswith(REGISTRY_ENV))}
+    # git's environment configuration goes whole or not at all: a kept count with its
+    # keys dropped (they look like secrets by name) stops every git command (C63).
+    env = git_config_env(dict(os.environ), env)
     # Suppress git hook managers so installs in the worktree do not rewrite the
     # shared repository's hooks (#347).  Nobody answers an install's prompts
     # either, so it is told it runs unattended.

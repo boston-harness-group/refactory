@@ -27,6 +27,7 @@ import contextvars
 import json
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -415,6 +416,56 @@ def ast_check(name: str, project: Path | None = None) -> list[str]:
 def is_secret(name: str) -> bool:
     """Whether an environment name looks like a credential, which a sandboxed run never sees."""
     return any(marker in name.upper() for marker in _SECRET_MARKERS)
+
+
+#: What in a git setting passed through the environment (`GIT_CONFIG_KEY_n` and its
+#: value) marks it as a credential: an extra header carries a token, a credential
+#: helper or a URL may carry a password.
+_GIT_CONFIG_SECRETS = (
+    "EXTRAHEADER", "CREDENTIAL", "TOKEN", "PASSWORD", "AUTH", "SECRET",
+    "SSHCOMMAND", "ASKPASS",
+)
+
+_USERINFO_RE = re.compile(r"://[^/@]+:[^/@]+@")
+
+
+def _git_config_is_secret(key: str, value: str) -> bool:
+    """Whether a git config key/value pair looks like a credential."""
+    combined = f"{key} {value}".upper()
+    if any(marker in combined for marker in _GIT_CONFIG_SECRETS):
+        return True
+    if _USERINFO_RE.search(value):
+        return True
+    return False
+
+
+def git_config_env(source: dict[str, str], kept: dict[str, str]) -> dict[str, str]:
+    """``kept`` with git's environment configuration whole or not at all (C63).
+
+    git reads ``GIT_CONFIG_COUNT`` settings from ``GIT_CONFIG_KEY_<n>`` and
+    ``GIT_CONFIG_VALUE_<n>``, and refuses to start ("missing config key") when the count
+    names one that is missing. A name filter that drops ``*KEY*`` as a secret kept the
+    count and the values and dropped the keys. Here the set from ``source`` is kept when
+    it is complete and no setting looks like a credential (`_GIT_CONFIG_SECRETS`,
+    `_USERINFO_RE`), and dropped whole otherwise.
+    """
+    out = {name: value for name, value in kept.items()
+           if name != "GIT_CONFIG_COUNT" and not name.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+    try:
+        count = int(source.get("GIT_CONFIG_COUNT", ""))
+    except ValueError:
+        return out
+    if count < 0:
+        return out
+    whole = {"GIT_CONFIG_COUNT": str(count)}
+    for index in range(count):
+        key, value = source.get(f"GIT_CONFIG_KEY_{index}"), source.get(f"GIT_CONFIG_VALUE_{index}")
+        if key is None or value is None:
+            return out
+        if _git_config_is_secret(key, value):
+            return out
+        whole.update({f"GIT_CONFIG_KEY_{index}": key, f"GIT_CONFIG_VALUE_{index}": value})
+    return {**out, **whole}
 
 
 def scrub(env: dict[str, str] | None = None) -> dict[str, str]:
