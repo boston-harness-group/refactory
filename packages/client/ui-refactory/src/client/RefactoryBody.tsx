@@ -589,6 +589,11 @@ function Steering({
           {ledger.control.error && <> · {ledger.control.error}</>}
         </p>
       )}
+      {ledger.delegations !== undefined && ledger.delegations.length > 0 && (
+        <p className={css.statusLine} data-refactory-delegations>
+          {t('steering.delegated', { handed: ledger.delegations.map(d => d.describe).join('; ') })}
+        </p>
+      )}
       {ledger.reply !== undefined && (
         <div data-refactory-reply={ledger.reply.status}>
           <p className={css.statusLine}>{ledger.reply.echo}</p>

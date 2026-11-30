@@ -683,6 +683,15 @@ describe('refactoryConsole — steering a run', () => {
     expect(steering.reply).toEqual({ id: 'r1', status: 'pending', echo: 'Understood: pause the run. Do that? (yes/no)', action: 'stop' })
   })
 
+  it('carries what the person handed to the CEO to the panel', async () => {
+    const { service, subprocess } = await setup()
+    subprocess.answer({ ...STEERING, delegations: [{ id: 'd1', scope: 'gate', gate: 'gate_strategy',
+      at: '2026-11-30T14:02:00+00:00', describe: 'gate_strategy, every time it is asked (since 14:02)', given_by: 'r1' }] })
+    const steering = await service.steer({ run: '/runs/live' }, signal())
+    expect(steering.delegations).toEqual([{ id: 'd1', scope: 'gate', gate: 'gate_strategy',
+      at: '2026-11-30T14:02:00+00:00', describe: 'gate_strategy, every time it is asked (since 14:02)' }])
+  })
+
   it('confirms or drops a waiting reply by its id', async () => {
     const { service, subprocess } = await setup()
     subprocess.answer(STEERING)

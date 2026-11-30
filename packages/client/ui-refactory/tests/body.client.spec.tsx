@@ -604,6 +604,18 @@ describe('the steering the picker offers for the run it reads', () => {
     expect(missing(view, 'data-refactory-reply-confirm')).toBe(true)
   })
 
+  it('shows what the person handed to the CEO', () => {
+    const { view } = mountBody({
+      choices: { kind: 'ready', value: CHOICES },
+      watching: '/runs/live',
+      frame: { kind: 'ready', value: FRAME },
+      steering: { kind: 'ready', value: { ...STEERING, delegations: [{ id: 'd1', scope: 'gate', gate: 'gate_strategy',
+        at: '2026-11-30T14:02:00+00:00', describe: 'gate_strategy, every time it is asked (since 14:02)' }] } },
+    })
+    expect(at(view, 'data-refactory-delegations').textContent)
+      .toContain('gate_strategy, every time it is asked (since 14:02)')
+  })
+
   it('offers the gate and the verdicts it accepts only while a gate is waiting', () => {
     const waiting = mountBody({
       choices: { kind: 'ready', value: CHOICES },

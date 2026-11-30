@@ -98,7 +98,8 @@ its own channel -- the question itself, the panel, the run's chat, `refactory st
 refused and names where to answer it). It expires when its question is answered some other
 way or is put again, and when the run moves on to another question.
 
-The CEO cannot decide for you. Words that come through the CEO's session (`wf_steer text`,
+The CEO cannot decide for you unless you hand it the decision (see
+[Handing a decision to the CEO](#handing-a-decision-to-the-ceo)). Words that come through the CEO's session (`wf_steer text`,
 or `steer --source ceo`) may add a note or put a question for you; anything else -- approve,
 send back, pause, carry on, a draft, or a yes or no to a held reply -- is refused, and so is a
 `--verdict` with `--source ceo`. A line you typed in the run's chat is read by the run before
@@ -120,6 +121,24 @@ pause is never a halt: nothing is deleted. `steer` continues a spine run it answ
 `--resume` does), and prints the main that continues a walked run. Every reply and what became
 of it is in `.refactory/replies.jsonl`; a live terminal prints each one's line, whichever way
 it was said. A reply that cannot be read changes nothing and says so; the flags always work.
+
+### Handing a decision to the CEO
+
+You can hand a decision to whoever drives the run, in your own words: "you decide on the
+design gate", "you decide this time", "use your judgement for the rest of this run". That
+reply is read and applied with your authority, like any other, and asked about first. It
+reaches one asking of the question (`visit`), the question every time it is asked (`gate`),
+or every question for the rest of the run (`run`). "I'll decide again" takes every
+delegation back.
+
+While a delegation covers a question, the CEO's words (`wf_steer text`) may approve it, send
+it back, or answer the CEO's own reply held there. Each is said back as done for you, for
+example `CEO approved on your behalf (you delegated gate_strategy at 14:02).`, and recorded in
+the ledger as the CEO's (`by: ceo`, with the delegation's id); the CEO's corrections with it
+are its own notes, not your requirements. Without a delegation, or once you take it back,
+the CEO's words never decide. Decisions between questions -- a pause, a draft, carrying on --
+stay yours. `refactory status`, `refactory steer` (its `delegations`) and the panel show
+what you handed over. Delegations are kept in `.refactory/delegations.jsonl`.
 
 ### Sending the design back, or taking a draft, while the run works
 

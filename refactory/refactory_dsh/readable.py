@@ -89,6 +89,10 @@ def format_status(payload: dict[str, Any]) -> str:
         for w in dict.fromkeys(warnings):
             lines.append(f"Warning: {w}")
 
+        handed = [d.get('describe', '') for d in payload.get('delegations') or [] if isinstance(d, dict)]
+        if handed:
+            lines.append("The CEO decides for you: " + "; ".join(handed))
+
         drs = activity.get('design_review_status')
         if isinstance(drs, str) and drs.strip():
             lines.append("")

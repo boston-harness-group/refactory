@@ -40,10 +40,14 @@ from typing import Any
 
 #: What a reply can ask for.
 ACTIONS: tuple[str, ...] = ("approve", "correct", "send_back", "stop", "resume", "question",
-                            "deliver_draft")
+                            "deliver_draft", "delegate", "revoke")
 
 #: The actions that cost work, which are always confirmed first.
-COSTLY: frozenset[str] = frozenset({"stop", "send_back", "deliver_draft"})
+COSTLY: frozenset[str] = frozenset({"stop", "send_back", "deliver_draft", "delegate"})
+
+#: What the CEO may do where the person handed it the decision (`delegation`): answer the
+#: question for them. Decisions between questions stay the person's.
+DELEGABLE = frozenset({"approve", "send_back"})
 
 #: How sure the judge is. Only ``high`` acts without asking.
 CONFIDENCES: tuple[str, ...] = ("high", "medium", "low")
@@ -121,6 +125,10 @@ class Reading:
     #: Whether every correction is a whole clause of the reply (`_verbatim`); when one is
     #: not, the whole reply stands in for them and the reading is asked about.
     verbatim: bool = True
+    #: For a ``delegate``: how far it reaches (`delegation.SCOPES`). For the CEO's act
+    #: under a delegation: the delegation's id.
+    scope: str = ""
+    delegation: str = ""
 
     def needs_confirmation(self) -> bool:
         """Ask before acting: an unsure or mixed reading, one that costs work, or one
@@ -190,6 +198,11 @@ The actions:
 - resume: they want a paused run to carry on.
 - question: they are asking something, not deciding anything.
 - deliver_draft: they want what exists now delivered as it is ("give me what you have").
+- delegate: they hand the decision to whoever drives the run ("you decide on this one", "use
+  your judgement for the rest of this run"). Set delegate_scope: "visit" for this time the
+  question is asked only, "gate" for this question every time it is asked (the default), or
+  "run" for every question for the rest of the run.
+- revoke: they take decisions back ("I'll decide again").
 
 Fields:
 - corrections: each change they ask for, copied word for word from the message: an exact
@@ -202,7 +215,7 @@ Fields:
 - understood: one plain sentence saying what you understood.
 
 Answer with exactly one JSON object and nothing else:
-{{"action": "...", "corrections": [], "question": "", "confidence": "high", "mixed": false, "understood": "..."}}
+{{"action": "...", "corrections": [], "question": "", "confidence": "high", "mixed": false, "understood": "...", "delegate_scope": ""}}
 """
 
 
@@ -273,8 +286,13 @@ def parse(answer: str, text: str, place: dict[str, Any], *, source: str = "user-
     confidence = str(data.get("confidence") or "low").strip().lower()
     # A decision said with a condition or a doubt is never taken as said.
     hedged = action in ("approve", "send_back", "stop", "resume", "deliver_draft") and _hedged(text)
+    from refactory_dsh.delegation import SCOPES
+
+    scope = str(data.get("delegate_scope") or "").strip().lower() if action == "delegate" else ""
+    if action == "delegate" and scope not in SCOPES:
+        scope = "gate"
     return Reading(
-        text=text, action=action, corrections=corrections, verbatim=verbatim,
+        text=text, action=action, corrections=corrections, verbatim=verbatim, scope=scope,
         question=" ".join(str(data.get("question") or "").split()),
         confidence=confidence if confidence in CONFIDENCES else "low",
         mixed=data.get("mixed") is True or hedged,
@@ -424,6 +442,13 @@ def understood(reading: Reading) -> str:
         return "carry on"
     if reading.action == "question":
         return f"a question ({_quote(reading.question or reading.text)})"
+    if reading.action == "delegate":
+        where = {"run": "every question for the rest of the run",
+                 "visit": f"{reading.gate or 'the question'}, this time it is asked"}.get(
+            reading.scope, f"{reading.gate or 'the question'}, every time it is asked")
+        return f"let the CEO decide {where}"
+    if reading.action == "revoke":
+        return "you decide again"
     return "deliver what exists now as a draft"
 
 
@@ -484,11 +509,13 @@ def _at_gate(root: Path, reading: Reading, place: dict[str, Any], *,
     labels = [label.lower() for label in reading.labels]
     ledger = Ledger(root)
 
+    by = {"by": CEO, "delegation": reading.delegation} if reading.delegation else {}
+
     def verdict(value: str) -> dict[str, Any]:
         if live is not None:
-            entry = ledger.verdict(gate, value, review=str(live.get("review") or ""), answered=True)
+            entry = ledger.verdict(gate, value, review=str(live.get("review") or ""), answered=True, **by)
         else:
-            entry = ledger.verdict(gate, value)
+            entry = ledger.verdict(gate, value, **by)
         return {"verdict": value, "verdict_id": entry.get("id", "")}
 
     if reading.action in ("approve", "send_back"):
@@ -496,7 +523,7 @@ def _at_gate(root: Path, reading: Reading, place: dict[str, Any], *,
         if value not in labels:
             raise ReplyError(f"this question does not take that answer; it takes {', '.join(labels)}")
         done = verdict(value)
-        done["notes"] = _note_corrections(root, reading, source=reading.source)
+        done["notes"] = _note_corrections(root, reading, source=CEO if reading.delegation else reading.source)
         done.update(_continue(root, place, live=live is not None))
         then = "Going ahead." if value == APPROVE else "Redoing it."
         return then, done
@@ -537,8 +564,12 @@ def apply(run_root: Path, reading: Reading, *, live: dict[str, Any] | None = Non
         raise ReplyError(reading.echo)
     try:
         if reading.channel == CEO and reading.action not in CEO_ACTIONS:
-            raise ReplyError(_only_the_person(reading))
-        if reading.gate:
+            _delegated(root, reading)
+        if reading.action == "delegate":
+            then, done = _delegate(root, reading)
+        elif reading.action == "revoke":
+            then, done = _revoke(root, reading)
+        elif reading.gate:
             then, done = _at_gate(root, reading, place, live=live)
         else:
             then, done = _mid_run(root, reading, place)
@@ -548,9 +579,68 @@ def apply(run_root: Path, reading: Reading, *, live: dict[str, Any] | None = Non
         _save(root, reading)
         raise ReplyError(reading.echo) from exc
     reading.status, reading.applied = APPLIED, done
-    reading.echo = echo(reading, then)
+    reading.echo = _on_behalf(root, reading, then) if reading.delegation else echo(reading, then)
     _save(root, reading)
     return reading
+
+
+# ── what the person handed to the CEO ──────────────────────────────────────
+
+
+def _delegated(root: Path, reading: Reading) -> None:
+    """The CEO's act at a question the person handed it, or refused. Records the
+    delegation's id on the reading."""
+    from refactory_dsh import delegation
+
+    found = delegation.covering(root, reading.gate, _round(root, reading.gate)) \
+        if reading.action in DELEGABLE else None
+    if found is None:
+        raise ReplyError(_only_the_person(reading))
+    reading.delegation = found.id
+
+
+def _on_behalf(root: Path, reading: Reading, then: str) -> str:
+    """The CEO's act under a delegation, said back as done for the person."""
+    from refactory_dsh import delegation
+
+    given = next((d for d in delegation.all_of(root) if d.id == reading.delegation), None)
+    at = given.at[11:16] if given is not None and len(given.at) >= 16 else "?"
+    where = (given.gate if given is not None and given.gate else "every question") if given else "?"
+    verb = {"approve": "approved", "send_back": "sent it back"}.get(reading.action, reading.action)
+    said = _corrections(reading)
+    return (f"CEO {verb} on your behalf (you delegated {where} at {at}){': with ' + said if said else ''}. "
+            f"{then}").strip()
+
+
+def _user_gate(root: Path) -> str:
+    """The run's one person's question, for a delegation said while none is waiting."""
+    nodes = (_lowered(root).get("nodes") or {})
+    gates = [node for node, body in nodes.items() if isinstance(body, dict)
+             and body.get("_type") == "GateNode" and body.get("evaluator_type") == "user"]
+    if len(gates) != 1:
+        raise ReplyError("say which question to hand over, or hand over every question for the rest of the run")
+    return gates[0]
+
+
+def _delegate(root: Path, reading: Reading) -> tuple[str, dict[str, Any]]:
+    from refactory_dsh import delegation
+
+    gate = "" if reading.scope == "run" else (reading.gate or _user_gate(root))
+    if reading.scope == "visit" and not reading.gate:
+        raise ReplyError("no question is waiting, so there is no \"this time\" to hand over")
+    given = delegation.give(root, reading.scope, gate, _round(root, gate), reply_id=reading.id)
+    where = "every question" if reading.scope == "run" else gate
+    return (f"The CEO may now approve or send back {where} for you, until you say you'll decide "
+            "again."), {"delegation": given.id}
+
+
+def _revoke(root: Path, reading: Reading) -> tuple[str, dict[str, Any]]:
+    from refactory_dsh import delegation
+
+    taken = delegation.revoke(root, reply_id=reading.id)
+    if not taken:
+        return "Nothing was handed to the CEO.", {}
+    return "The CEO no longer decides for you.", {"revoked": [d.id for d in taken]}
 
 
 def _where_a_correction_goes(root: Path) -> str:
@@ -953,12 +1043,18 @@ def respond(run_root: Path, text: str, *, source: str = "user-relayed", channel:
     bare = _bare(body)
     if channel == CEO:
         if bare in YES or bare in NO:
-            raise ReplyError(_only_the_person())
+            from refactory_dsh import delegation
+
+            own = waiting(root, place, CEO)
+            if own is None or delegation.covering(root, own.gate, own.round) is None:
+                raise ReplyError(_only_the_person())
+            return confirm(root, own.id, channel=CEO, live=live) if bare in YES else decline(
+                root, own.id, channel=CEO)
         earlier = _already_read(root, body)
         if earlier is not None:
             raise ReplyError(f"the person's words were already read (reply {earlier.id}, {earlier.status}): "
                              "do not pass them on again")
-    held = waiting(root, place, channel) if channel != CEO else None
+    held = waiting(root, place, channel)
     if held is not None and bare in YES:
         return confirm(root, held.id, channel=channel, live=live)
     if held is not None and bare in NO:
@@ -969,10 +1065,13 @@ def respond(run_root: Path, text: str, *, source: str = "user-relayed", channel:
         held.status = REPLACED
         _save(root, held)
     if channel == CEO and reading.action not in CEO_ACTIONS:
-        reading.status = REFUSED
-        reading.echo = echo(reading, f"Not done: {_only_the_person(reading)}.")
-        _save(root, reading)
-        raise ReplyError(reading.echo)
+        try:
+            _delegated(root, reading)
+        except ReplyError:
+            reading.status = REFUSED
+            reading.echo = echo(reading, f"Not done: {_only_the_person(reading)}.")
+            _save(root, reading)
+            raise ReplyError(reading.echo) from None
     if reading.needs_confirmation():
         reading.echo = echo(reading, "Do that? (yes/no)")
         _save(root, reading)
@@ -985,10 +1084,15 @@ _CHANNEL_NAMES = {"cli": "the terminal command", "panel": "the panel", "chat": "
 
 
 def _held(run_root: Path, identifier: str, channel: str, place: dict[str, Any] | None) -> Reading:
-    """The reading ``identifier`` held for a yes, answerable from ``channel`` now."""
-    if channel == CEO:
-        raise ReplyError(_only_the_person())
+    """The reading ``identifier`` held for a yes, answerable from ``channel`` now: the
+    person's, in the channel it was said in; the CEO only its own, at a question the
+    person handed it."""
     reading = find(run_root, identifier)
+    if channel == CEO:
+        from refactory_dsh import delegation
+
+        if reading.channel != CEO or delegation.covering(run_root, reading.gate, reading.round) is None:
+            raise ReplyError(_only_the_person())
     if reading.status != PENDING:
         raise ReplyError(f"that reply was already {reading.status}")
     if reading.channel != channel:

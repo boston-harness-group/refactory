@@ -207,6 +207,7 @@ class Ledger:
     def verdict(
         self, gate: str, value: str, *, approval: bool = False,
         review: str | None = None, answered: bool = False, reason: str = "",
+        by: str = "", delegation: str = "",
     ) -> dict[str, Any]:
         """Record a one-use answer for the current review, or explicit upfront approval.
 
@@ -237,6 +238,9 @@ class Ledger:
             "source": "upfront" if approval else "interactive",
             "consumed": "used" if answered else "no",
             **({"reason": " ".join(reason.split())} if reason.strip() else {}),
+            # The CEO answering a question the person handed it (`delegation`).
+            **({"by": by} if by else {}),
+            **({"delegation": delegation} if delegation else {}),
         }
         self._decision_entry(entry)
         return entry

@@ -69,6 +69,7 @@ import type {
   RefactorySingleRunRequest,
   RefactoryStartReceipt,
   RefactoryStartRequest,
+  RefactoryDelegation,
   RefactoryReply,
   RefactorySteering,
   RefactorySteerRequest,
@@ -242,6 +243,19 @@ function gateVerdicts(value: unknown): Readonly<Record<string, string>> {
   return Object.fromEntries(Object.entries(value).map(([gate, verdict]) => [gate, scalar(verdict)]))
 }
 
+
+/**
+ * The run's reading of the person's words, when this call carried any.
+ * @param value - the console's `reply` member.
+ * @returns `{ reply }`, or nothing when the call read no words.
+ */
+function delegationsOf(value: unknown): { delegations?: readonly RefactoryDelegation[] } {
+  if (!Array.isArray(value) || value.length === 0) return {}
+  return { delegations: value.filter(isRecord).map(entry => ({
+    id: text(entry.id), scope: text(entry.scope), gate: text(entry.gate), at: text(entry.at),
+    describe: text(entry.describe),
+  })) }
+}
 
 /**
  * The run's reading of the person's words, when this call carried any.
@@ -786,6 +800,7 @@ export class RefactoryConsole extends TypertRemoteService {
       finished: answer.finished === true,
       control: controlReceipt(answer.control),
       ...replyOf(answer.reply),
+      ...delegationsOf(answer.delegations),
     }
   }
 

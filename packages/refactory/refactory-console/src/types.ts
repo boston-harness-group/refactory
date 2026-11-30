@@ -317,6 +317,8 @@ export interface RefactorySteering {
    * the one line it says back, and whether it was done or waits for their yes.
    */
   readonly reply?: RefactoryReply
+  /** Decisions the person handed to the CEO, still in force (`refactory_dsh.delegation`). */
+  readonly delegations?: readonly RefactoryDelegation[]
   /** Pending or most recent control, retained across panel refreshes. */
   readonly control?: {
     readonly action: string
@@ -330,6 +332,19 @@ export interface RefactorySteering {
     readonly recovered?: boolean
     readonly recovered_control?: { readonly action: string; readonly target?: string }
   } | null
+}
+
+/** A decision the person handed to the CEO: which question, how far, and since when. */
+export interface RefactoryDelegation {
+  readonly id: string
+  /** `visit` (this asking), `gate` (this question every time), or `run` (every question). */
+  readonly scope: string
+  /** The question; empty for `run`. */
+  readonly gate: string
+  /** When it was given. */
+  readonly at: string
+  /** Plain words for it: "gate_strategy, every time it is asked (since 14:02)". */
+  readonly describe: string
 }
 
 /** How the run read the person's words (`refactory_dsh.reply`). */

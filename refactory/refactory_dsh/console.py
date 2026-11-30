@@ -639,7 +639,15 @@ def status(run_root: Path, *, after: int = 0, activity_after: int = 0,
         "item_results": _item_results(run_root),
         "activity": activity,
         **({"verified": False, "unverified": left_unverified} if left_unverified is not None else {}),
+        "delegations": _delegations(run_root),
     }
+
+
+def _delegations(run_root: Path) -> list[dict[str, Any]]:
+    """The decisions the person handed to the CEO, still in force."""
+    from refactory_dsh import delegation
+
+    return [{**d.to_dict(), "describe": d.describe()} for d in delegation.active(run_root)]
 
 
 def _state(run_root: Path, events: list[dict[str, Any]], console: dict[str, Any]) -> str:
@@ -1033,6 +1041,10 @@ def _steer(
         "control": latest_receipt(run_root),
     }
     payload["_effective_kind"] = _effective_kind
+    from refactory_dsh import delegation
+
+    # What the person handed to the CEO, and how far it reaches (`delegation`).
+    payload["delegations"] = [{**d.to_dict(), "describe": d.describe()} for d in delegation.active(run_root)]
     if (note is not None and effective_kind in ("correction", "constraint")
             and scope == "product" and source == "user-relayed"):
         from refactory_dsh.design_ops import late_correction_notice
