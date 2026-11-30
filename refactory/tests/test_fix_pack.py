@@ -174,3 +174,94 @@ def test_with_its_worktree_off_the_check_writes_no_guardedness_placeholder(tmp_p
     assert result.gate_verdicts.get("check") == "proceed", "the check ran and passed"
     assert not (tmp_path / "run" / "test-guardedness.json").exists(), \
         "test-guardedness.json should not be written on no-worktree runs"
+
+
+VERIFY_FAIL = "BLOCKING: app.py:2: answer() is hard-coded, not computed\n\nVERDICT: FAIL"
+
+
+def test_a_verifier_that_did_not_pass_makes_the_report_say_so(repo, tmp_path, capsys):
+    """c1/c2_1129: the verifier named the defect and the run reported done. Still no
+    builder round for it (#475), but the report says verified: false."""
+    fix = _edit("app.py", "    return 41\n", "    return 42\n")
+    mode = registry.resolve(REPO_ROOT, "fix_pack/make_pass")[1]()
+    model = FakeModel([fix, VERIFY_FAIL])
+    result = mode.run(tmp_path / "run", model=model, task={"check": CHECK, "target": str(repo)})
+
+    assert result.exit_ok, result.error
+    assert len(model.prompts) == 2, "no builder round for the verifier"
+    payload = json.loads((tmp_path / "run" / "result.json").read_text())
+    assert payload["verified"] is False
+    assert len(payload["verification_unresolved"]) == 1
+    assert "answer() is hard-coded" in payload["verification_unresolved"][0]
+    unresolved = (tmp_path / "run" / "reviews" / "verification-unresolved.md").read_text()
+    assert "answer() is hard-coded" in unresolved and "did not state" not in unresolved
+    assert "not verified" in capsys.readouterr().err
+
+
+def test_a_passing_verifier_leaves_the_report_clean(repo, tmp_path):
+    fix = _edit("app.py", "    return 41\n", "    return 42\n")
+    result, _model = _run(tmp_path / "run", fix, target=str(repo))
+    assert result.exit_ok, result.error
+    payload = json.loads((tmp_path / "run" / "result.json").read_text())
+    assert "verified" not in payload and "verification_unresolved" not in payload
+
+
+def test_a_later_clean_verification_clears_an_earlier_result(tmp_path):
+    from refactory_dsh import verification
+
+    class Ctx:
+        workdir = tmp_path
+
+        def path(self, name):
+            return tmp_path / name
+
+        def exists(self, name):
+            return (tmp_path / name).exists()
+
+        def read_text(self, name):
+            return (tmp_path / name).read_text()
+
+        def write_text(self, name, text):
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text(text)
+
+    ctx = Ctx()
+    ctx.write_text(verification.VERIFICATION_RESULT_FILE, '{"verified": false, "unresolved": ["old"]}')
+    ctx.write_text("reviews/verification-unresolved.md", "old\n")
+    ctx.write_text("reviews/verification.md", "No blocking findings.\n\nVERDICT: PASS")
+
+    assert verification.gate_verification_generic(ctx) == "proceed"
+    assert not ctx.exists(verification.VERIFICATION_RESULT_FILE)
+    assert not ctx.exists("reviews/verification-unresolved.md")
+
+
+def test_design_fast_reports_are_not_marked_by_the_generic_gate(tmp_path):
+    """design_fast writes verification-unresolved.md for its own never-blocking
+    verifier; only the generic gate's result file marks a report unverified."""
+    from refactory_dsh import repo_change
+
+    class Ctx:
+        def exists(self, name):
+            return (tmp_path / name).exists()
+
+        def read_json(self, name, default=None):
+            return json.loads((tmp_path / name).read_text())
+
+    (tmp_path / "reviews").mkdir()
+    (tmp_path / "reviews" / "verification-unresolved.md").write_text("a follow-up\n")
+    assert repo_change._verification_result(Ctx()) == {}
+
+
+def test_only_a_failed_verification_result_marks_the_report(tmp_path):
+    from refactory_dsh import repo_change, verification
+
+    class Ctx:
+        def exists(self, name):
+            return (tmp_path / name).exists()
+
+        def read_json(self, name, default=None):
+            return json.loads((tmp_path / name).read_text())
+
+    (tmp_path / "reviews").mkdir()
+    (tmp_path / verification.VERIFICATION_RESULT_FILE).write_text('{"verified": true}')
+    assert repo_change._verification_result(Ctx()) == {}

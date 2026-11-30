@@ -12572,7 +12572,7 @@ Change a repository until a failing check passes, on a branch of its own, throug
       "id": "gate_verification",
       "kind": "gate",
       "knobs": [],
-      "notes": "advisory verification gate; always proceeds",
+      "notes": "verification gate: always proceeds; a verifier that did not pass the change makes the report say verified: false",
       "role": "ceo"
     },
     {
@@ -12798,7 +12798,7 @@ Change a repository until a failing check passes, on a branch of its own, throug
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Change a repository until a failing check passes, on a branch of its own, through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.",
-    "reviewed_schema": "f8a8af2a8b668afed29eaf63a3c9a489ed91d3c8b31ffc916443adc40a22d1a6"
+    "reviewed_schema": "47d4d25f3daa636409047c8bd946eabc22f26e22cea667d889807bdec5313dd2"
   }
 }
 ```
