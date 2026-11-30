@@ -1431,3 +1431,25 @@ def test_module_is_product_identifies_checkout_modules(tmp_path):
     assert probe_rerun._module_is_product("mypkg", roots)
     assert not probe_rerun._module_is_product("json", roots)
     assert not probe_rerun._module_is_product("os", roots)
+def test_only_a_probe_failing_for_the_product_on_the_run_s_copy_is_confirmed(tmp_path, monkeypatch):
+    """`confirmed_on_run_copies` (C52's interface): true only for a probe this rerun found
+    failing for the product's reason on the run's own copy of the attempt -- an
+    assertion -- and false for a pass, a probe broken by its own error, and a probe that
+    only runs an existing test."""
+    probes = {
+        "R1-1.py": "# R1: double(3) is 7\nfrom calc import double\nassert double(3) == 7\n",
+        "R1-2.py": "# R1: double(3) is 6\nfrom calc import double\nassert double(3) == 6\n",
+        "R1-3.py": ("# R1: double, with a name the probe never defined\nfrom calc import double\n\n\n"
+                    "def test_it():\n    assert double(undefined_value) == 6\n"),
+        "R1-4.py": "# R1: the existing test\nimport subprocess, sys\n"
+                   "subprocess.run([sys.executable, '-m', 'pytest', 'tests/test_calc.py'])\nsys.exit(1)\n",
+    }
+    ctx = _run(tmp_path, monkeypatch, "", probes)
+    results = probe_rerun.read_results(ctx)
+    flags = {entry["file"]: (entry["status"], entry[probe_rerun.CONFIRMED])
+             for entry in results["probes"]}
+    assert flags["R1-1.py"] == ("fail", True)
+    assert flags["R1-2.py"] == ("pass", False)
+    assert flags["R1-3.py"] == ("probe_error", False)
+    assert flags["R1-4.py"] == ("fail", False)  # only an existing test: never confirmed
+    assert probe_rerun.CONFIRMED == "confirmed_on_run_copies"

@@ -14,8 +14,7 @@ on a known-buggy commit showed why the file matters: where the bugs were, it wro
 - ``reviews/probe-results.md`` (and ``.json``) records each probe's exit code, pass/fail
   and the last lines of its output;
 - a PROBED line naming no probe file, a missing one, or one that only invokes a test the
-  repository had before the change is UNVERIFIED (`design_ops._check_unverified_coverage`
-  gives it the coverage rule's one QA-director re-run, then lists it as advisory);
+  repository had before the change is UNVERIFIED, listed for the judges in the results;
 - each probe runs with the check's interpreter and the checkout's sources importable
   (`probe_environment`); one that stops before reaching the change because of that
   environment -- the project's own package not importable, a missing interpreter or Node
@@ -30,7 +29,11 @@ on a known-buggy commit showed why the file matters: where the bugs were, it wro
   runs on, and its agents' ``python`` is that one (`package_check.install`);
 - any other probe that fails -- an assertion, a crash in the product's code, a name the
   change was to add -- is a defect finding (kind defect, severity high, breaks its
-  requirement) that `design_ops.gate_qa` sends back;
+  requirement, `defects`) that the judges' gate sends back unless the judges set it
+  aside. Its entry in ``probe-results.json`` says ``confirmed_on_run_copies: true``
+  (`CONFIRMED`): it failed for the product's reason when this rerun ran it on the run's
+  own copy of the attempt, not only in the verifier's workspace. Every other entry says
+  false. A probe the two judges disagree on blocks only when it is confirmed;
 - the same probes run on the base at the same time (`rerun_probes`): a requirement none of
   whose passing probes fails there -- they pass with the change reverted, declare only
   preserved behaviour, or could not run on the base -- is an advisory finding for the
@@ -67,6 +70,11 @@ PROBES_TOTAL_S = 600
 PREPARE_TIMEOUT_S = 600
 #: How many trailing output lines the table keeps.
 TAIL_LINES = 5
+
+#: A probe result's flag: it failed for the product's reason (an assertion, a crash in the
+#: product's code) when this rerun ran it on the run's own copy of the attempt
+#: (`rerun_probes`). The judges' gate needs it to send a disputed probe back.
+CONFIRMED = "confirmed_on_run_copies"
 
 PROBE_NAME = re.compile(r"^[A-Za-z0-9_.-]+\.(?:py|sh)$")
 _PROBE_REF = re.compile(r"reviews/probes/([A-Za-z0-9_.-]+\.(?:py|sh))\b")
@@ -1082,6 +1090,10 @@ def rerun_probes(ctx: Any) -> dict[str, Any]:
             if entry["file"] not in base_rerun_files:
                 base_results["probes"].append(entry)
         base_results["probes"].sort(key=lambda e: e["file"])
+    # Confirmed on the run's own copy of the attempt: a probe this rerun found failing for
+    # the product's reason, not one broken by its own error, stopped or not run.
+    for entry in results.get("probes", []):
+        entry[CONFIRMED] = entry.get("status") == "fail" and not entry.get("existing_tests")
     base_results["checkout"] = "the base check's worktree" if shared is not None else "the probes' base clone"
     _base_revert_discriminate(results, base_results, round(sum(base_wall), 2))
     text = write_results(workdir, results)
