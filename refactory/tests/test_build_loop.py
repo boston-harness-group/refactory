@@ -97,7 +97,9 @@ def test_seams_change_what_they_name():
     )
     base = _design_loop(mode)
 
-    assert graph.nodes["emit"].prompt_template == "Build {{name}}."
+    # The mode's prompt, behind the fix prompt a pending fix takes instead (C51).
+    from refactory_dsh import fix_tier
+    assert graph.nodes["emit"].prompt_template == fix_tier.emit_template("Build {{name}}.")
     assert graph.nodes["report"].call == "pkg.ops:report_package"
     assert graph.nodes["emit"].timeout_s == 600 != base.nodes["emit"].timeout_s
     assert (graph.nodes["prepare_check"].max_iterations
@@ -154,8 +156,11 @@ def test_the_review_and_report_seams():
         graph.nodes["qa_director"].prompt_template)
     assert "\nVIEW\n" in graph.nodes["health_checker"].prompt_template
     assert "RUN IT TWICE" not in base.nodes["qa_director"].prompt_template
-    assert (graph.nodes["code_reviewer"].prompt_template.split("Artifact directory", 1)[1]
-            == base.nodes["code_reviewer"].prompt_template.split("Artifact directory", 1)[1])
+    # The full review (behind a narrow round's prompt, C51) differs only by the pitfalls.
+    def full(node):
+        template = node.prompt_template
+        return template[template.index("{% endif %}{% else %}"):].split("Artifact directory", 1)[1]
+    assert full(graph.nodes["code_reviewer"]) == full(base.nodes["code_reviewer"])
     assert (graph.nodes["report"].writes, graph.nodes["report"].produces) == (
         ("create.json",), ("created",))
     with pytest.raises(ValueError, match="not reviewers"):

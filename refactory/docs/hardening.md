@@ -3780,3 +3780,47 @@ walker's visit order), `test_build_loop_stop.py` and `test_delivery_drafts.py` (
 and the spine's `parallel-judges.spec.ts` (both modes' lowered graphs: both judges due at
 once, the gate only after both, a reread of one judge alone, invariants over completion
 orders).
+
+## 34. Small fix rounds (C51)
+
+**What it was.** Every send-back reran the whole loop: a fresh builder with the full
+prompt (the 8 KB template, `api.md`, the design), the self-check, every reviewer, the
+verifier and the check, and both judges, 20 to 45 minutes even for one small fix. The
+self-check's own fix-ups started a fresh full builder too: 3 in c1 (23.5 min) and 4 in c2
+(46 min) of m6_1130_1422.
+
+**What it is** (`fix_tier`):
+
+- **Exact, decided in code** (`fix_tier.classify`). A send-back from `gate_judges` is a fix
+  round only when every item names a file of the attempt (not a run document or a probe
+  file), states a problem, is a `defect`, `check` or `test` (an unbuilt `ask` is
+  design-level), no judge marked it `"scope": "broad"`, there are at most 5 items in at most
+  3 files, nothing else rides along (a stale review, input damage, a correction, a late
+  correction), and the round being sent back was not itself a fix round. Anything else is a
+  full round, as before. `gate_check`'s own send-backs stay full.
+- **The builder** (`emit`, the same node and workspace) gets `FIX_PROMPT` while `fix_now` is
+  set: the items, the files they name, a one-line brief, how to stop; nothing inlined from
+  the API, the reference or the design. On DSH it continues its last session
+  (`workers.resumable`, `DshModelClient.with_resume`, asked for by the fact
+  `resume_session_of`): the earlier receipt's `runtime_session_id`, its store copied beside
+  the new receipt, `--session-id`. Another backend, no session, or one DSH will not adopt
+  runs a fresh session with the same prompt. Both runtimes resume through their own dispatch
+  (`worker_node.execute`, the walker).
+- **The self-check's fix-ups** set `fix_now` to the failing tests (or the package stage),
+  and any other reloop of `prepare_check` (a refused emission, an empty diff) to its reason;
+  they take the same prompt and the same resumed session, and still spend no round.
+- **The re-review.** In a fix round each reviewer that raised an item re-reviews only it,
+  against `git diff {{fix_base}}..HEAD`; the others write one line; the verifier and the
+  early asks judge stand down (so no verifier probe is rerun that round); the whole check
+  runs beside them and stays binding. A package's self-check is its structure only, since
+  the whole package check runs beside the reviews right after. Both judges confirm the
+  items (`fix_tier.JUDGE_FIX_NOTE`) and anything the fix diff breaks.
+- **Caps.** A fix round is a send-back like any other (`_send_back`): it counts in
+  `fix_rounds`, `review_attempts` and `attempts_used`. With the default `fix_rounds=1`, a
+  failed fix round ends in a draft, as a failed full round does.
+
+**Tests that hold it.** `test_fix_tier.py` (the rule, the prompts, resuming the session and
+its fallbacks), `test_fix_round_runs.py` (design and create runs on the walker: a fix
+round, a full round, a failed fix round followed by a full one, the cap; `gate_judges` and
+the builder's prompt on the spine node by node; the session resumed through the walker's
+and the spine worker's dispatch), and `test_create_loop.py` (the self-check's fix-up).

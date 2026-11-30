@@ -73,6 +73,15 @@ def _design(run: Path, model: FakeModel, repo: Path, *, check: str = "python too
                           "target": str(repo)})
 
 
+def _builds(model: FakeModel) -> list[int]:
+    """The builder's sessions: its full prompt, or the short fix prompt a narrow round (or a
+    self-check's fix-up) gives it (C51, `fix_tier`)."""
+    from refactory_dsh import fix_tier
+
+    return [index for index, prompt in enumerate(model.prompts)
+            if EMIT_MARK in prompt or fix_tier.FIX_MARK in prompt]
+
+
 def _prompts(model: FakeModel, mark: str) -> list[int]:
     """The positions, in the order the model was asked, of the prompts carrying ``mark``."""
     return [index for index, prompt in enumerate(model.prompts) if mark in prompt]
@@ -147,12 +156,15 @@ def test_a_judge_redo_sends_its_must_fix_to_the_builder_once(tmp_path):
     result = _design(run, model, repo)
 
     assert result.exit_ok, result.error
-    emits = _prompts(model, EMIT_MARK)
+    emits = _builds(model)
     assert len(emits) == 2, "exactly one reloop"
     assert len(_prompts(model, QA_JUDGE_MARK)) == 2
     second = model.prompts[emits[1]]
     assert "[code_reviewer] tool.py:1: prints the wrong word (why: the brief asks for built)" in second
-    assert "add a --quiet flag" in second, "follow-ups ride along, to fix only if cheap"
+    # One exact item: a fix round (C51), which carries only what holds the change back;
+    # the follow-ups go to the pull request.
+    from refactory_dsh import fix_tier
+    assert fix_tier.FIX_MARK in second and "add a --quiet flag" not in second
     assert result.facts["review_attempts_used"] == 1
     assert (run / "reviews/qa-gate.txt").read_text().startswith("proceed:")
 
@@ -417,7 +429,7 @@ def test_an_overwatch_redo_counts_toward_the_review_limit_and_stops_at_it(tmp_pa
     [item] = fact["unresolved"]
     assert "tool.py:1: no test shows built is printed" in item["text"]
     assert (item["source"], item["rounds"]) == ("overwatch", [1, 2])
-    emits = _prompts(model, EMIT_MARK)
+    emits = _builds(model)
     assert len(emits) == 2
     assert "tool.py:1: no test shows built is printed" in model.prompts[emits[1]]
 
@@ -922,7 +934,7 @@ def test_a_high_severity_product_defect_still_sends_the_change_back(tmp_path):
         _round(_tool("built"), overwatch=overwatch_judgment("pass"))))
     result = _design(tmp_path / "run", model, repo)
     assert result.exit_ok, result.error
-    emits = _prompts(model, EMIT_MARK)
+    emits = _builds(model)
     assert len(emits) == 2 and "crashes on empty input" in model.prompts[emits[1]]
 
 

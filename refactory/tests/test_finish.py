@@ -12,6 +12,8 @@ through both runtimes' real entry points.
 """
 from __future__ import annotations
 
+from refactory_dsh.fix_tier import FIX_MARK
+
 import difflib
 import json
 
@@ -847,7 +849,7 @@ def test_a_finish_gets_one_fix_round_across_its_gates(opened_pull, tmp_path):
     result, model = _finish(run, opened_pull, [*_attempt(render({"tool.py": "print('built')\n"}), judge=redo),
                                                *_attempt(failing)])
     assert result.exit_ok, (result.error, result.gate_stop)
-    assert sum(WRITE_ARTIFACT in p for p in model.prompts) == 2
+    assert sum(WRITE_ARTIFACT in p or FIX_MARK in p for p in model.prompts) == 2
     assert sum(QA_JUDGE_MARK in p for p in model.prompts) == 1
     assert finish.ROUND_SPENT in result.facts["draft_delivery"]["reason"]
     assert result.facts["finish_rounds"] == 1
@@ -884,7 +886,7 @@ def test_a_self_check_round_then_a_review_send_back_is_one_round(opened_pull, tm
     result, model = _finish(run, opened_pull, [broken, *_attempt(fixed, judge=redo)],
                             check="python -m pytest -q tests")
     assert result.exit_ok, (result.error, result.gate_stop)
-    assert sum(WRITE_ARTIFACT in p for p in model.prompts) == 2
+    assert sum(WRITE_ARTIFACT in p or FIX_MARK in p for p in model.prompts) == 2
     assert result.facts["finish_rounds"] == 1
     assert finish.ROUND_SPENT in result.facts["draft_delivery"]["reason"], result.facts["draft_delivery"]
 

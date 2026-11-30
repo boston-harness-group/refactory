@@ -15,6 +15,7 @@ import sys
 import pytest
 
 from refactory_dsh import create_ops, lowering
+from refactory_dsh.fix_tier import FIX_MARK
 from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE, is_non_core, split_core
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
                            RESEARCH_ANSWER, VERIFICATION_ANSWER, FakeModel, git_repo,
@@ -96,7 +97,7 @@ def test_a_non_core_only_round_delivers_with_follow_ups(tmp_path):
         qa_judgment("proceed", follow_ups=[FOLLOW_UP]), overwatch_judgment("pass")])
 
     assert run.exit_ok, run.error
-    assert len([p for p in model.prompts if BUILDER in p]) == 1
+    assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 1
     assert int(run.facts.get("review_attempts_used", 0)) == 0
     follow_ups = (tmp_path / "run/reviews/follow-ups.md").read_text()
     assert "add a test for an empty input file" in follow_ups
@@ -117,7 +118,7 @@ def test_a_blocking_tag_in_a_design_review_decides_nothing(tmp_path):
         qa_judgment("proceed"), overwatch_judgment("pass")])
 
     assert run.exit_ok, run.error
-    assert len([p for p in model.prompts if BUILDER in p]) == 1
+    assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 1
     assert split_core(create_ops.blocking_findings(untagged))[0], "the parser called it core"
 
 
@@ -125,11 +126,13 @@ def test_non_core_findings_ride_along_with_a_core_defect(tmp_path):
     run, model = _design_run(tmp_path, [
         *_planning(), BUILT,
         *_round(code=f"code review: two findings.\n\n{CORE}\n\n{NON_CORE}"),
-        qa_judgment("redo", must_fix=[MUST_FIX], follow_ups=[FOLLOW_UP]),
+        # An unbuilt ask, so a full round, whose builder gets the follow-ups too (an exact
+        # defect would be a fix round, C51, carrying only what holds the change back).
+        qa_judgment("redo", must_fix=[{**MUST_FIX, "kind": "ask"}], follow_ups=[FOLLOW_UP]),
         REBUILT, *_round(), overwatch_judgment("pass")])
 
     assert run.exit_ok, run.error
-    builders = [p for p in model.prompts if BUILDER in p]
+    builders = [p for p in model.prompts if BUILDER in p or FIX_MARK in p]
     assert len(builders) == 2
     assert "prints nothing when run as a script" in builders[1]
     assert "Follow-ups (fix them only if it is cheap" in builders[1]
@@ -149,7 +152,7 @@ def test_a_judge_redo_holds_the_change_back_whatever_the_tags_say(tmp_path):
         REBUILT, *_round(), overwatch_judgment("pass")])
 
     assert run.exit_ok, run.error
-    assert len([p for p in model.prompts if BUILDER in p]) == 2
+    assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 2
 
 
 def test_a_follow_up_a_later_round_fixed_is_not_listed(tmp_path):
@@ -163,7 +166,7 @@ def test_a_follow_up_a_later_round_fixed_is_not_listed(tmp_path):
         REBUILT, *_round(), overwatch_judgment("pass")])
 
     assert run.exit_ok, run.error
-    assert len([p for p in model.prompts if BUILDER in p]) == 2
+    assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 2
     assert json.loads((tmp_path / "run/reviews/follow-ups.json").read_text()) == {
         "qa": [], "overwatch": []}
     assert "## Follow-ups" not in (tmp_path / "run/pull-request.md").read_text()
@@ -195,7 +198,7 @@ def test_an_overwatch_pass_naming_non_core_findings_delivers_with_them(tmp_path)
     run, model = _design_run(tmp_path, [*_planning(), BUILT, *_round(), overwatch])
 
     assert run.exit_ok, run.error
-    assert len([p for p in model.prompts if BUILDER in p]) == 1
+    assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 1
     recorded = json.loads((tmp_path / "run/reviews/follow-ups.json").read_text())
     assert recorded["overwatch"] == ["README.md: document the tool's output"]
     assert "document the tool's output" in (tmp_path / "run/pull-request.md").read_text()

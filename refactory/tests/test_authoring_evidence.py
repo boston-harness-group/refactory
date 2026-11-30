@@ -50,8 +50,10 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
                        (tmp_path / "run/.refactory/validation-history").glob("*/authoring-evidence.json"))
                       if "smoke" in row.get("validation", {})}
     assert len(smoke_workdirs) >= 2, "smoke must have run in at least two distinct workdirs"
+    from refactory_dsh.fix_tier import FIX_MARK
     builds = [prompt for prompt in client.prompts
-              if "Write the package `" in prompt or "Current stage: write the package" in prompt]
+              if "Write the package `" in prompt or "Current stage: write the package" in prompt
+              or FIX_MARK in prompt]
     assert len(builds) == 2 and "deliberate runtime defect" in builds[1]
     history = [json.loads(path.read_text()) for path in
                (tmp_path / "run/.refactory/validation-history").glob("*/authoring-evidence.json")]
@@ -305,9 +307,9 @@ def test_audit_instructions_tell_probing_reviewers_to_stage_fixtures_in_the_run(
     from refactory_dsh.create import CreateMode
     from refactory_dsh.design import DesignMode
 
-    # The node that writes the evidence map: the QA judge in design and in create, which
-    # runs design's loop (so the correction audit can measure the map before the overwatch).
-    for graph, writer in ((CreateMode().build(), "qa_judge"), (DesignMode().build(), "qa_judge")):
+    # The node that writes the evidence map: the overwatch, in design and in create, which
+    # runs design's loop (C52: the correction audit measures the code reviewer's sites).
+    for graph, writer in ((CreateMode().build(), "overwatch"), (DesignMode().build(), "overwatch")):
         prompt = graph.nodes[writer].prompt_template
         assert "Write intent-audit.json as" in prompt
         assert "scratch/" in prompt
@@ -686,47 +688,6 @@ def test_failure_message_count_matches_attempts_used(tmp_path):
 
 
 # ── ask 4: audit reloop end-to-end ───────────────────────────────────────
-
-
-def test_evidence_map_problems_reach_the_design_overwatch_as_evidence(tmp_path, monkeypatch):
-    """Design mode has no free audit round: a map that leaves a requirement uncovered is
-    listed in the correction audit the overwatch reads, the overwatch runs once, nothing
-    is spent, and its pass decides."""
-    from refactory_dsh.design import DesignMode
-    from test_edit_design import _design_answers
-
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-
-    overwatch_prompts = []
-
-    class AuditModel(FakeModel):
-        def complete(self, prompt, *, system="", workdir=None, **workspace):
-            text = super().complete(prompt, system=system, workdir=workdir, **workspace)
-            if "You are the overwatch" in prompt:
-                overwatch_prompts.append(prompt)
-            if "You are the QA judge" in prompt:
-                # The QA judge writes the map; this one leaves `design` uncovered.
-                run_dir = tmp_path / "run"
-                ev = json.loads((run_dir / evidence.EVIDENCE).read_text())
-                rows = [{"id": item["id"], "requirement": item.get("text", ""),
-                         "status": "pass",
-                         "evidence": [{"path": "brief.json", "detail": "verified requirement"}]}
-                        for item in ev["requirements"] if item["id"] != "design"]
-                run_dir.joinpath(evidence.AUDIT).write_text(json.dumps({"requirements": rows}))
-            return text
-
-    model = AuditModel(_design_answers([render({"answer.py": "print(42)"})]))
-    result = DesignMode().run(
-        tmp_path / "run", model=model,
-        verdicts={"gate_strategy": "proceed"},
-        task={"name": "audit_reloop",
-              "brief": "Deliver the answer and explanation",
-              "check": "python answer.py"},
-    )
-    assert result.exit_ok, result.error
-    assert len(overwatch_prompts) == 1, "the overwatch runs once"
-    assert "design: no requirement evidence in intent audit" in overwatch_prompts[0]
-    assert result.facts.get("attempts_used", 0) == 0
 
 
 # ── dm-33: process notes ─────────────────────────────────────────────────

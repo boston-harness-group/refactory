@@ -1388,6 +1388,10 @@ class Executor:
         # The node's own bound on its session, as the spine applies it (#307).
         if node.timeout_s is not None and callable(getattr(client, "with_wall", None)):
             client = client.with_wall(node.timeout_s)
+        # A fix for the builder resumes its last session where the runtime can, as the
+        # spine's worker does (`workers.resumable`, `worker_node.execute`).
+        from refactory_dsh.workers import resumable
+        client = resumable(client, self.ctx.workdir, node.id, self.ctx.facts)
         # Re-fill feedback keys before rendering — a failure to re-derive
         # a declared key refuses the dispatch (dm-120).
         values = {**self.ctx.knobs, **self.ctx.facts}

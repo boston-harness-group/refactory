@@ -23,6 +23,8 @@ completion, or an object:
   (`tests_support.apply_in_workspace`), and the runtime derives its output from them;
 - ``files``: ``{path: text}`` written relative to the completion's working directory
   first, as an agent with tools writes beside its answer;
+- ``correction_sites``: the code reviewer's report ends with where each correction is
+  built (C52), for the correction audit.
 - ``judge``: a judgment built from what the run holds — ``early_asks`` (every ask built,
   and every correction the prompt gives), ``intent_audit`` (every requirement of
   `authoring-evidence.json` passed, written to `intent-audit.json`) or ``corrections_met``
@@ -123,8 +125,27 @@ def _intent_audit(cwd: Path) -> None:
 
 
 
-def _correction_overwatch(cwd: Path, *, met_by_scenario: bool = False) -> None:
-    run = _run_dir(cwd)
+def _correction_sites(cwd: Path, answer: str) -> str:
+    """The code reviewer's report, ending with where each correction is built (C52): the
+    sites the correction audit measures before both judges."""
+    facts = json.loads((_run_dir(cwd) / "facts.json").read_text())
+    try:
+        baseline = json.loads(facts.get("review_baseline") or "[]")
+    except ValueError:
+        baseline = []
+    rows = [{"id": item["id"], "clauses": [{"clause": item.get("text", ""), "sites": [
+                {"site": "tool.py:2", "tests": ["tests/test_pin.py::test_pin"],
+                 "scope": "connected"}]}]}
+            for item in baseline if isinstance(item, dict)
+            and item.get("kind") in ("correction", "constraint")]
+    if not rows:
+        return answer
+    return answer.rstrip() + "\n\n```json\n" + json.dumps({"correction_sites": rows}) + "\n```\n"
+
+
+def _correction_overwatch(cwd: Path) -> None:
+    # The overwatch writes the evidence map too (C52).
+    _intent_audit(cwd)    run = _run_dir(cwd)
     baseline = json.loads((run / "authoring-evidence.json").read_text())
     audit = json.loads((run / "correction-audit.json").read_text())
     by_id = {item.get("id"): item for item in audit if isinstance(item, dict)}
@@ -271,6 +292,8 @@ def main(argv: list[str]) -> int:
         time.sleep(float(answer["hold_s"]))
     if answer.get("repo_questions"):
         text = _repo_questions(cwd, text)
+    if answer.get("correction_sites"):
+        text = _correction_sites(cwd, text)
     sys.stdout.write(text)
     return 0
 

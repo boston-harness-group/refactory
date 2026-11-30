@@ -37,7 +37,11 @@ HELPER = "Add helper.py with a helper()."
 
 
 def _emits(model: FakeModel) -> list[str]:
-    return [prompt for prompt in model.prompts if EMIT in prompt]
+    """The builder's sessions: the full prompt, or the short fix prompt a self-check's
+    fix-up gives it (C51, `fix_tier`)."""
+    from refactory_dsh.fix_tier import FIX_MARK
+
+    return [prompt for prompt in model.prompts if EMIT in prompt or FIX_MARK in prompt]
 
 
 def _judged(model: FakeModel) -> list[str]:
@@ -975,7 +979,8 @@ class _Builder(FakeModel):
 
     def complete(self, prompt, *, system="", workdir=None, **workspace):
         answer = super().complete(prompt, system=system, workdir=workdir, **workspace)
-        if EMIT in prompt:
+        from refactory_dsh.fix_tier import FIX_MARK
+        if EMIT in prompt or FIX_MARK in prompt:
             assert workspace.get("cwd") is not None, "design's builder works in its workspace"
             return self.said.pop(0) if self.said else "Done."
         return answer

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from refactory_dsh.fix_tier import FIX_MARK
+
 import json
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -263,7 +265,7 @@ def test_verifier_findings_go_to_the_qa_judge_unparsed_and_the_pr_not_a_round(tm
         task={"name": "advisory_full", "brief": "a tool", "check": "python tool.py"},
     )
     assert result.exit_ok, result.error
-    assert len([p for p in model.prompts if "What went wrong last time" in p]) == 1
+    assert len([p for p in model.prompts if "What went wrong last time" in p or FIX_MARK in p]) == 1
     assert int(result.facts.get("review_attempts_used", 0)) == 0
     # A new artifact: the verifier was given every method.
     verifier = next(p for p in model.prompts if "design.md is in the run directory" in p)
@@ -303,7 +305,7 @@ def test_overwatch_sends_back_a_verifier_finding_that_breaks_an_ask(tmp_path, mo
         task={"name": "overwatch_verifier", "brief": "a tool", "check": "python tool.py"},
     )
     assert result.exit_ok, result.error
-    builders = [p for p in model.prompts if "What went wrong last time" in p]
+    builders = [p for p in model.prompts if "What went wrong last time" in p or FIX_MARK in p]
     assert len(builders) == 2
     assert "which the brief forbids" in builders[1]
     assert not (tmp_path / "run" / "reviews" / "verification-unresolved.md").exists()
@@ -341,7 +343,7 @@ def test_joint_fix_round(tmp_path, monkeypatch):
     )
     assert result.exit_ok, result.error
     # The emit prompt in round 2 must carry both findings
-    emit_prompts = [p for p in model.prompts if "What went wrong last time" in p]
+    emit_prompts = [p for p in model.prompts if "What went wrong last time" in p or FIX_MARK in p]
     assert len(emit_prompts) == 2
     second_emit = emit_prompts[1]
     assert "missing feature" in second_emit and "noise" in second_emit

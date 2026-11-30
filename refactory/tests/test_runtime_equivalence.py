@@ -137,10 +137,12 @@ SCRIPT: dict[str, list[Any]] = {
     # verifier's workspace is a clone, seconds on a machine with slow process spawns), and
     # reviewers run one after another do not (`MEET`, `test_the_review_branches_run_at_once`).
     "health_checker": [{"text": REVIEW_ANSWERS[0], "repo_questions": True, **MEET}],
-    "code_reviewer": [{"text": REVIEW_ANSWERS[1], "repo_questions": True, **MEET}],
+    "code_reviewer": [{"text": REVIEW_ANSWERS[1], "repo_questions": True,
+                       "correction_sites": True, **MEET}],
     "qa_director": [{"text": REVIEW_ANSWERS[2], "repo_questions": True, **MEET}],
     "verifier": [{"text": VERIFICATION_ANSWER, **MEET}],
-    "qa_judge": [{"text": QA_PROCEED, "judge": "intent_audit"}],
+    # The judges judge in parallel; the overwatch writes the evidence map (C52).
+    "qa_judge": [{"text": QA_PROCEED}],
     "overwatch": [{"judge": "correction_overwatch"}],
 }
 

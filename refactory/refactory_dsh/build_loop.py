@@ -647,6 +647,7 @@ def wire_judged_qa(
     the evidence map (the overwatch writes it) and the evidence reads to these nodes by
     name.
     """
+    from refactory_dsh import fix_tier
     from refactory_dsh.authoring_evidence import CORRECTION_SITES
 
     # ── the verifier's probe files, rerun by deterministic code (refactory_dsh.probe_rerun) ──
@@ -723,7 +724,8 @@ def wire_judged_qa(
                    notes="start the QA judge and the overwatch at once, on the same reviews"))
     graph.add(Node(
         "qa_judge", "agent",
-        prompt_template=QA_JUDGE_PROMPT if runtime_rules else _qa_judge_prompt(judge_rule(False)),
+        prompt_template=(QA_JUDGE_PROMPT if runtime_rules else _qa_judge_prompt(judge_rule(False)))
+        + fix_tier.JUDGE_FIX_NOTE,
         # Not reviews/verification.md: the verifier is optional, and a declared input
         # must exist on the spine. The synthesis carries its report when it gave one.
         reads=("brief.json", "design.md", "reviews/qa-synthesized.md", EVIDENCE),
@@ -745,7 +747,8 @@ def wire_judged_qa(
     graph.add(Node(
         "overwatch", "agent",
         prompt_template=(OVERWATCH_PROMPT if runtime_rules
-                         else OVERWATCH_PROMPT.replace(JUDGE_RULE, judge_rule(False))),
+                         else OVERWATCH_PROMPT.replace(JUDGE_RULE, judge_rule(False)))
+        + fix_tier.JUDGE_FIX_NOTE,
         # Not correction-audit.json: a declared input must exist on the spine, and a
         # correction audit a person skipped leaves none this round (synthesize_qa sets the
         # last round's aside). The prompt reads it when it is there.
@@ -777,7 +780,7 @@ def wire_judged_qa(
         writes=("reviews/qa-gate.txt", "reviews/overwatch-gate.txt", "reviews/follow-ups.json",
                 "reviews/follow-ups.md"),
         produces=("qa_gate", "overwatch_review", "draft_delivery", "qa_unresolved",
-                  "overwatch_unresolved", "finish_rounds"),
+                  "overwatch_unresolved", "finish_rounds", *fix_tier.FACTS),
         knobs=("fix_rounds",),
         max_iterations=6,
         notes="one decision from both judges: what either holds the change back for goes "
@@ -881,9 +884,13 @@ def wire_build_loop(
     if unknown:
         raise ValueError(f"review notes for {', '.join(unknown)}, which are not reviewers: "
                          + ", ".join(REVIEWERS))
+    from refactory_dsh import fix_tier
+
     graph.add(Node(
         "emit", "agent",
-        prompt_template=emit_prompt,
+        # A pending fix (a narrow round's items, or a self-check's failures) gets the short
+        # fix prompt, in the builder's own resumed session where the runtime can (C51).
+        prompt_template=fix_tier.emit_template(emit_prompt, acceptance),
         reads=tuple(emit_reads),
         writes=(repo_change.EMIT_FILE,),
         produces=("emit",),
@@ -928,9 +935,9 @@ def wire_build_loop(
     self_check_produces = (*check_produces, *repo_change.CHECK_PRODUCES,
                            "review_feedback", "review_baseline",
                            "self_check_fixup_count", "total_self_check_fixups_used",
-                           "draft_delivery", "early_asks_rereads",
-                           "early_asks_reread", "finish_rounds")
-    graph.add(Node(
+                           "builder_tests", "draft_delivery", "early_asks_rereads",
+                           "early_asks_reread", "finish_rounds", "fix_now",
+                           "resume_session_of")    graph.add(Node(
         "prepare_check", "gate", evaluator=f"{OPS}:prepare_check", role="validation",
         resource_role="final_validation",
         reads=("brief.json",),
@@ -977,7 +984,7 @@ def wire_build_loop(
         writes=(*check_writes, *repo_change.CHECK_WRITES),
         produces=(*check_produces, *repo_change.CHECK_PRODUCES, "draft_delivery",
                   "combined_sendback_count", "early_asks_sendback_count",
-                  "finish_rounds"),
+                  "finish_rounds", *fix_tier.FACTS),
         knobs=(*check_knobs, "fix_rounds"), max_iterations=8,
         notes="compose one send-back from check failures and review findings without "
               "spending an attempt; the combined send-back names every failing test "
@@ -1226,3 +1233,26 @@ def wire_build_loop(
     graph.connect(delivery_gate.id, "done", condition="proceed")
     from refactory_dsh.authoring_evidence import wire_reviews
     wire_reviews(graph, check_beside=True, audit_node="overwatch", judge_nodes=("overwatch",))
+    narrow_reviews(graph)
+
+
+def narrow_reviews(graph: Graph) -> None:
+    """In a narrow round (C51, `fix_tier`), each reviewer re-reviews only the items it
+    raised, against the fix diff, and the verifier and the early asks judge have nothing to
+    do. Wrapped around the whole prompt once `wire_reviews` has added its context, so a
+    narrow round's prompt carries none of the full review's."""
+    from dataclasses import replace
+
+    from refactory_dsh import fix_tier
+
+    for name in fix_tier.REVIEWERS:
+        node = graph.nodes[name]
+        graph.nodes[name] = replace(node, prompt_template=fix_tier.reviewer_template(
+            name, node.prompt_template, node.writes[0]))
+    idle = {"verifier": ("reviews/verification.md",
+                         "the line `A fix round: the verifier did not run.`", ""),
+            "early_asks_check": (EARLY_ASKS_VERDICT, '`{"items": []}`', EARLY_ASKS_JUDGE_MARK)}
+    for name, (writes, line, who) in idle.items():
+        node = graph.nodes[name]
+        graph.nodes[name] = replace(node, prompt_template=fix_tier.idle_template(
+            node.prompt_template, writes, line, who))

@@ -56,7 +56,19 @@ def _config(tmp_path, **overrides) -> CreateConfig:
 
 
 def _builder_prompts(model) -> list[str]:
-    return [prompt for prompt in model.prompts if BUILDER in prompt]
+    """The builder's sessions: its full prompt, or the short fix prompt a self-check's
+    fix-up or a narrow round gives it (C51, `fix_tier`)."""
+    from refactory_dsh import fix_tier
+
+    return [prompt for prompt in model.prompts if BUILDER in prompt or fix_tier.FIX_MARK in prompt]
+
+
+def _told(prompt: str) -> str:
+    """What the builder was told went wrong: the fix prompt's items, or the full prompt's
+    "What went wrong last time"."""
+    if "## What to fix\n" in prompt:
+        return prompt.split("## What to fix\n", 1)[1].split("\n\nChange the files", 1)[0]
+    return prompt.split("## What went wrong last time", 1)[1].split("## What the reviews", 1)[0]
 
 
 def test_create_builds_in_its_workspace_checks_reviews_and_installs(tmp_path, project):
@@ -111,7 +123,10 @@ def test_a_failing_package_check_sends_one_fix_up_with_its_reason(tmp_path, proj
 
     builds = _builder_prompts(model)
     assert len(builds) == 2
-    assert "README" in builds[1].split("## What went wrong last time", 1)[1].split("##", 1)[0]
+    assert "README" in _told(builds[1])
+    # The fix-up is the short fix prompt, with only what failed (C51, `fix_tier`).
+    from refactory_dsh import fix_tier
+    assert fix_tier.FIX_MARK in builds[1] and BUILDER not in builds[1]
     # The fix-up ran no review: one review round, after the second build.
     reviews = [i for i, prompt in enumerate(model.prompts) if "You are the health checker." in prompt]
     assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])
@@ -524,7 +539,7 @@ def test_a_mode_that_fails_on_the_sample_is_fixed_before_any_review(tmp_path, pr
     assert len(builds) == 2
     # The builder is told the run runs its mode on the samples as soon as it stops.
     assert "the run itself runs the mode on the brief's samples" in builds[0]
-    told = builds[1].split("## What went wrong last time", 1)[1].split("## What the reviews", 1)[0]
+    told = _told(builds[1])
     assert "the mode failed when run on the brief's samples" in told
     assert "is not a git repository" in told
     # It also wrote into its copy of the sample (C33): the builder is told both at once.
@@ -620,9 +635,8 @@ def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path,
 
     builds = _builder_prompts(model)
     assert len(builds) == 2
-    assert "on its adversarial cases and with its input scripts swapped for a probe, all at once, before any review" in builds[0]
-    told = builds[1].split("## What went wrong last time", 1)[1].split("## What the reviews", 1)[0]
-    assert "the case 'a folder with no plate CSV', declared to fail" in told
+    assert "on its adversarial cases, all at once, before any review" in builds[0]
+    told = _told(builds[1])    assert "the case 'a folder with no plate CSV', declared to fail" in told
     reviews = [i for i, p in enumerate(model.prompts) if "You are the health checker." in p]
     assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])
     run = tmp_path / "run"

@@ -581,6 +581,37 @@ def session_store(receipt: Path, choice: str | None = None) -> Path | None:
     return receipt.with_suffix('.dsh')
 
 
+#: The fact a product gate sets to the node whose last session the node's next dispatch
+#: continues (`resumable`): the build loop's fix rounds set it to its builder (C51,
+#: `refactory_dsh.fix_tier`), and clear it for a full round.
+RESUME_FACT = "resume_session_of"
+
+
+def last_session(workdir: Path, node: str) -> Path | None:
+    """The receipt of ``node``'s last completed model session that recorded a session id,
+    or None."""
+    found: list[tuple[str, Path]] = []
+    for path in (Path(workdir) / '.refactory' / 'workers').glob('worker-*.json'):
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if (record.get('node_id') == node and record.get('state') == 'completed'
+                and record.get('runtime_session_id')):
+            found.append((str(record.get('finished') or record.get('started') or ''), path))
+    return max(found)[1] if found else None
+
+
+def resumable(client: Any, workdir: Path, node: str, facts: dict[str, Any]) -> Any:
+    """``client``, set to continue ``node``'s last session when the run's facts ask for it
+    (`RESUME_FACT` names ``node``) and the client can (``with_resume``); otherwise
+    unchanged, and the node runs a fresh session. Both runtimes' dispatch calls it."""
+    if str(facts.get(RESUME_FACT) or "") != node or not callable(getattr(client, "with_resume", None)):
+        return client
+    receipt = last_session(workdir, node)
+    return client if receipt is None else client.with_resume(receipt)
+
+
 def session_store_rows(store: Path | None) -> list[dict[str, Any]]:
     """Point DSH's session log and its storage domains (the projection cache) at ``store``.
 

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh import delivery, finish, repo_change, sandbox, unbuilt_check, worktree
+from refactory_dsh import delivery, finish, fix_tier, repo_change, sandbox, unbuilt_check, worktree
 from refactory_dsh.code_graph import GRAPH_CONTEXT
 from refactory_dsh.invocations import CHECK_PREP, CHECK_VERDICT, SELF_CHECK_RECORD
 from refactory_dsh.nn import Verdict
@@ -2467,6 +2467,8 @@ def prepare_check(ctx: Any) -> Any:
     # Nothing a last attempt prepared or decided may stand for this one.
     for name in (CHECK_PREP, CHECK_VERDICT):
         ctx.path(name).unlink(missing_ok=True)
+    # The builder has had the fix it was given (C51): what it fixes next is this visit's.
+    _set_facts(ctx, {"fix_now": "", "resume_session_of": ""})
     if ctx.facts.get("draft_delivery"):
         return "draft"
     try:
@@ -2477,6 +2479,10 @@ def prepare_check(ctx: Any) -> Any:
             from refactory_dsh import package_check
 
             ctx.set_fact("package_view", package_check.open_review_window(ctx, _prepared_attempt(ctx)))
+        if str(verdict) == "reloop" and not str(ctx.facts.get("fix_now") or "").strip():
+            # A reloop the self-check's fix-up did not word (a refused emission, an empty
+            # diff): the builder's next session fixes what it says (`fix_tier`).
+            _set_facts(ctx, fix_tier.self_check_facts([getattr(verdict, "reason", "") or str(verdict)]))
         if str(verdict) == "reloop" and not repo_change.refused(ctx):
             # A send-back from the self-check is a finish run's round (`finish.allows_round`);
             # a refused emission's retry is not, as nothing was applied.  On a non-finish run
@@ -2640,6 +2646,11 @@ def _fixup_self_check(ctx: Any, command: str, check_timeout: int, prev_record: d
                               command=command)
 
 
+#: What a narrow round's package self-check records (C51, `fix_tier`).
+FIX_ROUND_STRUCTURE = ("a fix round: the package's structure only; the whole package check "
+                       "runs beside the reviews")
+
+
 def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
                         saved_base_unavailable: str, attempt: str) -> Any:
     """A package attempt's self-check: the whole package check on its commit
@@ -2663,7 +2674,17 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
     from refactory_dsh.failfast import PrepassResult
 
     started = time.monotonic()
-    result = package_check.check(ctx, attempt=f"{attempt}{package_check.SELF_CHECK}")
+    if ctx.facts.get("fix_round") == "review":
+        # A narrow round (C51): only the structure here; the whole package check, the
+        # smoke included, runs beside the reviews right after, and stays binding.
+        from types import SimpleNamespace
+
+        problems = package_check.self_check(ctx, f"{attempt}{package_check.SELF_CHECK}")
+        result = SimpleNamespace(
+            ok=not problems, stdout=package_check.problems_text(problems) if problems else "",
+            payload={"stage": "structure" if problems else "pass"})
+    else:
+        result = package_check.check(ctx, attempt=f"{attempt}{package_check.SELF_CHECK}")
     elapsed = round(time.monotonic() - started, 3)
     stage = str((result.payload or {}).get("stage") or "")
     name = package_check.COMMAND
@@ -2675,7 +2696,9 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
         "attempt": int(ctx.facts.get("attempts_used", 0)) + 1,
         "commit": str(ctx.facts.get("commit") or ""), "fixups_before": _fixups_used(ctx),
         "selection": [name], "how_selected": {"package": package_check.SELF_CHECK_SAYS},
-        "ran": [name], "cut": [], "commands": [name], "notes": [], "limit_s": 0,
+        "ran": [name], "cut": [], "commands": [name],
+        "notes": [FIX_ROUND_STRUCTURE] if ctx.facts.get("fix_round") == "review" else [],
+        "limit_s": 0,
         "duration_s": elapsed, "timings": [], "stage": stage}
     unparsed = "" if result.ok else package_check.STAGE_SAYS.get(stage, f"the package check failed at {stage}")
     return _settle_self_check(ctx, prepass, entry, base="", inherited=[], not_built=[],
@@ -3014,6 +3037,13 @@ def _self_check_fixup(ctx: Any, prepass: Any, entry: dict[str, Any], number: int
     detail = "\n".join(parts)
     ctx.write_text("check.txt", detail + "\n")
     ctx.set_fact("validation", detail)
+    # The builder fixes only what failed, in its own resumed session (C51, `fix_tier`).
+    found_lines = [lead, *(f"- {test_id}" for test_id in prepass.failing_ids)]
+    if prepass.digest_text:
+        found_lines += ["", prepass.digest_text]
+    if not_built:
+        found_lines += ["", "Asks and corrections not built:", *_not_built_lines(not_built)]
+    _set_facts(ctx, fix_tier.self_check_facts(found_lines))
     ctx.set_fact("self_check_fixup_count", number)
     ctx.set_fact("total_self_check_fixups_used", run_used)
     _record_self_check(ctx, {**entry, "outcome": "fixup", "fixup": number})
@@ -3107,11 +3137,14 @@ def _prepared_attempt(ctx: Any) -> str:
 
 
 def gate_check(ctx: Any) -> Any:
-    """Gate after the review fork (`_gate_check`). On a package run whose attempt goes on
+    """Gate after the review fork (`_gate_check`). Its send-back is always a full round
+    (`fix_tier`): a narrow round whose full check fails goes back to the whole loop. On a package run whose attempt goes on
     to the judging, the judging's input window opens here (`package_check.open_window`):
     the probe rerun, the QA judge and the overwatch may run the package too, and
     `gate_judges` judges what they left in the person's input."""
     routed = _gate_check(ctx)
+    if str(routed) != "proceed":
+        _set_facts(ctx, fix_tier.cleared())
     if str(routed) == "proceed" and _package(ctx):
         from refactory_dsh import package_check
 
@@ -4445,6 +4478,24 @@ def _held_suffix(judgment: Any, who: str, passed: str) -> str:
     return f" (the {who} {passed} with this listed as must-fix)"
 
 
+def _set_facts(ctx: Any, facts: dict[str, Any]) -> None:
+    for name, value in facts.items():
+        ctx.set_fact(name, value)
+
+
+def _fix_round(ctx: Any, items: list[dict[str, str]], *, others: list[str]) -> tuple[bool, str]:
+    """Decide whether the judges' send-back is a narrow round (`fix_tier.classify`), set
+    its facts (or clear them for a full round), and say why. A round that was narrow itself
+    and comes back again is followed by a full one."""
+    found = worktree.recorded(ctx.workdir)
+    root = Path(found.path) if found is not None else None
+    narrow, why = fix_tier.classify(items, root, others=others,
+                                    after_narrow=ctx.facts.get("fix_round") == "review")
+    _set_facts(ctx, fix_tier.facts_for(items, base=str(ctx.facts.get("commit") or ""))
+               if narrow else fix_tier.cleared())
+    return narrow, why
+
+
 def gate_judges(ctx: Any) -> Any:
     """Gate after both judges (C52): one decision from the QA judge and the overwatch, who
     judged the same reviews in parallel, never on the reviews' prose.
@@ -4582,7 +4633,13 @@ def gate_judges(ctx: Any) -> Any:
                        "reloop: in the judges' one list (reviews/qa-gate.txt)\n"
                        + "".join(f"- {line}\n" for line in ow_lines))
         ctx.set_fact("overwatch_review", "(the overwatch's items are in the judges' list above)")
+        narrow, why = _fix_round(ctx, [*qa_blocking, *ow_blocking], others=[
+            *qa_structural, *overwatch_structural,
+            *(judges.correction_line(item) for item in (*unmet, *unjudged))])
+        reason += f"\n{'A fix round' if narrow else 'A full round'}: {why}."
         routed = _send_back(ctx, "reviews/qa-gate.txt", "qa_gate", reason)
+        if str(routed) != "reloop":
+            _set_facts(ctx, fix_tier.cleared())
         if isinstance(ctx.facts.get("draft_delivery"), dict):
             # On as a draft: what holds nothing back still goes to the pull request.
             record_follow_ups(ctx, "qa", qa_follow)
@@ -4592,9 +4649,12 @@ def gate_judges(ctx: Any) -> Any:
         return routed
 
     # ── nothing holds the change back ──
+    # A fix round's reviews answer only their items, not the repository questions.
+    narrowed = ctx.facts.get("fix_round") == "review"
+    _set_facts(ctx, fix_tier.cleared())
     record_follow_ups(ctx, "qa", qa_follow)
     record_follow_ups(ctx, "overwatch", ow_follow)
-    advisory = _review_questions_advisory(ctx)
+    advisory = "" if narrowed else _review_questions_advisory(ctx)
     summary = qa_unread or "the QA judge found nothing that must be fixed"
     dismissed = [f"dismissed [{item['source']}] {item['finding']} — {item['why']}"
                  for item in (qa.dismissed if qa is not None else ())]
@@ -4667,7 +4727,10 @@ def audit_corrections(ctx: Any) -> dict[str, Any]:
     ctx.write_json("correction-audit.json", [])
     review = ctx.read_text("reviews/code-review.md") if ctx.exists("reviews/code-review.md") else ""
     rows, problem = evidence.correction_sites(review)
-    ctx.write_json(evidence.CORRECTION_SITES, {"requirements": rows})
+    if rows or not (ctx.facts.get("fix_round") == "review" and ctx.exists(evidence.CORRECTION_SITES)):
+        # A narrow round's code review names only its items' results: the sites it named
+        # last round stand (`fix_tier`).
+        ctx.write_json(evidence.CORRECTION_SITES, {"requirements": rows})
     problems = evidence.correction_audit_problems(ctx, removed_sites=True,
                                                   sites_from=evidence.CORRECTION_SITES)
     if not ctx.exists("site-revert-results.json"):

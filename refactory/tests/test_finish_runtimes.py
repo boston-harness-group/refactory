@@ -97,7 +97,7 @@ SCRIPT: dict[str, list[Any]] = {
     "code_reviewer": [{"text": REVIEW_ANSWERS[1], "repo_questions": True}],
     "qa_director": [{"text": REVIEW_ANSWERS[2], "repo_questions": True}],
     "verifier": [VERIFICATION_ANSWER],
-    "qa_judge": [{"text": QA_PROCEED, "judge": "intent_audit"}],
+    "qa_judge": [{"text": QA_PROCEED}],  # the overwatch writes the evidence map (C52)
     "overwatch": [{"judge": "correction_overwatch"}],
     # Never asked: a finish skips them. An answer is here so a run that wrongly asks one
     # fails on the assertion that names it, not on a missing script.

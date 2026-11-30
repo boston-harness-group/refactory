@@ -329,10 +329,13 @@ def test_a_broken_package_is_refused_and_then_regenerated(tmp_path):
     )
     assert result.smoke_score and result.smoke_score > 0
     # The last agent call is overwatch now, so the retry is the last *emit* prompt.
-    emit_prompts = [prompt for prompt in model.prompts if "Write the package" in prompt]
+    # The retry is a self-check fix-up: the short fix prompt (C51, `fix_tier`).
+    from refactory_dsh.fix_tier import FIX_MARK
+    emit_prompts = [prompt for prompt in model.prompts
+                    if "Write the package" in prompt or FIX_MARK in prompt]
     retry_prompt = emit_prompts[-1]
     assert len(emit_prompts) == 2, "the run must have retried the emit once"
-    assert "What went wrong last time" in retry_prompt
+    assert "## What to fix" in retry_prompt
     assert "PACKAGE" in retry_prompt, (
         "the retry must say what was wrong; the AST check reports the manifest"
     )
@@ -351,7 +354,8 @@ def test_a_package_that_never_works_fails_loudly(tmp_path):
     )
     assert not result.exit_ok and "nothing was installed" in (result.error or "")
     assert not (registry.workspace_root(project_for_nodes()) / NAME).exists()
-    prompts = [p for p in model.prompts if "Write the package" in p]
+    from refactory_dsh.fix_tier import FIX_MARK
+    prompts = [p for p in model.prompts if "Write the package" in p or FIX_MARK in p]
     assert len(prompts) > 1 and "PACKAGE" in prompts[1]
 
 

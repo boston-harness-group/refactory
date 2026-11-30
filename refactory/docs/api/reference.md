@@ -908,6 +908,7 @@ The build loop: from the builder's emission to delivery, shared by the modes tha
 | function | `build_loop_knobs` | `() -> 'dict[str, Knob]'` |
 | function | `builder_timeout` | `(values: 'dict[str, Any]') -> 'int'` |
 | function | `judge_rule` | `(runtime_rules: 'bool' = True) -> 'str'` |
+| function | `narrow_reviews` | `(graph: 'Graph') -> 'None'` |
 | function | `prepare_check_iterations` | `(knobs: 'dict[str, Any]') -> 'int'` |
 | function | `wire_build_loop` | `(graph: 'Graph', *, emit_prompt: 'str', report: 'str', deliver: 'Node', delivery_gate: 'Node', acceptance: 'str', defaults: 'Mapping[str, Any]', values: 'Mapping[str, Any]', emit_reads: 'tuple[str, ...]' = ('brief.json', 'design.md', 'check.txt', 'check-record.json', 'graph-context.md'), pitfalls: 'bool' = True, review_notes: 'Mapping[str, str] \| None' = None, report_writes: 'tuple[str, ...]' = ('design.json',), report_produces: 'tuple[str, ...]' = ('designed',)) -> 'None'` |
 | function | `wire_judged_qa` | `(graph: 'Graph', *, back_to: 'str', report: 'str', runtime_rules: 'bool' = True) -> 'None'` |
@@ -916,6 +917,7 @@ The build loop: from the builder's emission to delivery, shared by the modes tha
 - **`build_loop_knobs`** — The knobs the build loop's nodes read, as design mode declares them.
 - **`builder_timeout`** — The builder's session limit, from the knob a person may set.
 - **`judge_rule`** — `JUDGE_RULE`, without `RUNTIME_CLAUSE` for a loop whose artifact is not built for
+- **`narrow_reviews`** — In a narrow round (C51, `fix_tier`), each reviewer re-reviews only the items it
 - **`prepare_check_iterations`** — prepare_check's iteration limit: one more than the most reloops its knobs allow.
 - **`wire_build_loop`** — Add the build loop to *graph*: its nodes, its edges and its review wiring.
 - **`wire_judged_qa`** — Add the QA-judging subgraph to *graph*: the probe rerun, the synthesis, the
@@ -1144,12 +1146,14 @@ Worker routes and durable receipts over DSH's named-provider registry.
 | function | `environment` | `(context: 'dict[str, Any] \| None') -> 'dict[str, str]'` |
 | function | `event` | `(workdir: 'Path', record: 'dict[str, Any]', state: 'str', summary: 'str') -> 'None'` |
 | function | `finish` | `(path: 'Path', state: 'str', *, error: 'str \| None' = None) -> 'dict[str, Any]'` |
+| function | `last_session` | `(workdir: 'Path', node: 'str') -> 'Path \| None'` |
 | function | `lower_workflow` | `(workflow: 'Any', workdir: 'Path', model_context: 'dict[str, Any] \| None', declarations: 'dict[str, Any] \| None' = None) -> 'Any'` |
 | function | `now` | `() -> 'str'` |
 | function | `observer_patch` | `(path: 'Path', route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None' = None, *, session_store: 'Path \| None' = None) -> 'None'` |
 | function | `permission_patch` | `(route: 'dict[str, Any]', *, workspace_root: 'Path \| None' = None) -> 'list[dict[str, Any]]'` |
 | function | `provider_rows` | `(route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None') -> 'list[dict[str, Any]]'` |
 | function | `resolve_route` | `(base: 'dict[str, Any]', *, role: 'str' = 'worker', node: 'str' = '', role_routes: 'dict[str, Any] \| None' = None, node_routes: 'dict[str, Any] \| None' = None) -> 'dict[str, Any]'` |
+| function | `resumable` | `(client: 'Any', workdir: 'Path', node: 'str', facts: 'dict[str, Any]') -> 'Any'` |
 | function | `run_graph_command` | `(argv: 'list[str]', *, workdir: 'Path', context: 'dict[str, Any]', timeout: 'float \| None' = None, env: 'dict[str, str] \| None' = None, stop_condition: 'Any \| None' = None, **kwargs: 'Any') -> 'Any'` |
 | function | `session_patch` | `(workdir: 'Path') -> 'Path \| None'` |
 | function | `session_store` | `(receipt: 'Path', choice: 'str \| None' = None) -> 'Path \| None'` |
@@ -1169,10 +1173,12 @@ Worker routes and durable receipts over DSH's named-provider registry.
 - **`claude_code_version`** — The X.Y.Z ``executable --version`` starts with, or empty when it says none. With
 - **`claude_executable_choice`** — The Claude Code executable a claude_code route names, else `CLAUDE_EXECUTABLE_ENV`'s;
 - **`environment`** — Nonsecret resolved context for graph-owned calls.
+- **`last_session`** — The receipt of ``node``'s last completed model session that recorded a session id,
 - **`lower_workflow`** — Resolve explicit node workers before graph dispatch, preserving all edges.
 - **`permission_patch`** — Scope DSH bypass to this runtime, without leaking through child env.
 - **`provider_rows`** — Declare selected provider routes to a runtime that cannot see profiles.
 - **`resolve_route`** — Explicit node overrides role overrides run; runtime supplies empty fields.
+- **`resumable`** — ``client``, set to continue ``node``'s last session when the run's facts ask for it
 - **`run_graph_command`** — Inherit terminal IO while polling graph resource and coordinator receipts.
 - **`session_patch`** — A patch that gives a coordinator started without a model client its own store.
 - **`session_store`** — The DSH session store of the process a receipt records, or None for the shared one.
