@@ -2032,7 +2032,7 @@ def prepare_create(ctx: Any) -> dict[str, Any]:
     target_guard.record(ctx.workdir, project, output_only=repo_change.OUTPUT_ONLY,
                         also=(Path(located["worktree"]),))
     loop = design_ops.build_loop_start(ctx, brief=str(prepared["brief"]),
-                                       deliverable_kind="artifact")
+                                       deliverable_kind="artifact", package=True)
     # The deliverable is a package, not a drawing or a data file (`PACKAGE_REVIEW_INSTRUCTIONS`).
     from refactory_dsh.authoring_evidence import PACKAGE_REVIEW_INSTRUCTIONS
     loop["review_instructions"] = PACKAGE_REVIEW_INSTRUCTIONS

@@ -463,7 +463,8 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
     has_refine = bool(str(task.get("refine") or ctx.knob("refine", "") or "").strip())
     has_source_project = bool(str(task.get("source_project") or ctx.knob("source_project", "") or "").strip())
     deliverable_kind = "repository_change" if (has_target or has_refine or has_source_project) else "artifact"
-    loop_facts = build_loop_start(ctx, brief=brief, deliverable_kind=deliverable_kind)
+    loop_facts = build_loop_start(ctx, brief=brief, deliverable_kind=deliverable_kind,
+                                   package=package)
 
     claims_facts = {
         "claims_check_feedback": "",
@@ -490,7 +491,8 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
             **located, **planned, **finishing}
 
 
-def build_loop_start(ctx: Any, *, brief: str, deliverable_kind: str) -> dict[str, Any]:
+def build_loop_start(ctx: Any, *, brief: str, deliverable_kind: str,
+                     package: bool = False) -> dict[str, Any]:
     """What the build loop (`build_loop.wire_build_loop`) reads before its first attempt:
     its initial feedback files, and the facts its builder, reviewers and gates read.
 
@@ -502,7 +504,7 @@ def build_loop_start(ctx: Any, *, brief: str, deliverable_kind: str) -> dict[str
     from refactory_dsh.authoring_evidence import (
         ARTIFACT_REVIEW_INSTRUCTIONS, REPO_CHANGE_REVIEW_INSTRUCTIONS)
     from refactory_dsh.create_ops import UNREFUSED
-    from refactory_dsh.verification import verification_methods
+    from refactory_dsh.verification import STUB_WARNING, verification_methods
 
     # Initial check-record.json, so emit finds its input.
     ctx.write_json("check-record.json", {"status": "not_run", "validation": "(no check has run yet)"})
@@ -516,6 +518,7 @@ def build_loop_start(ctx: Any, *, brief: str, deliverable_kind: str) -> dict[str
                                 if deliverable_kind == "repository_change"
                                 else ARTIFACT_REVIEW_INSTRUCTIONS),
         "verification_methods": verification_methods(deliverable_kind),
+        "stub_warning": STUB_WARNING if package else "",
         # The brief's asks and the person's gate corrections, for the verifier's
         # hunk-revert method. Initially just the brief; pick_corrections adds the gate
         # corrections after approval.

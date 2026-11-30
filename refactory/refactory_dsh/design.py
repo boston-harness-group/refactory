@@ -355,7 +355,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                       "research_scope_reason", "qa_gate",
                       "overwatch_review", "design_review_feedback", "design_review_findings",
                       "deliverable_kind", "review_instructions", "verification_methods",
-                      "requirements_and_corrections",
+                      "stub_warning", "requirements_and_corrections",
                       *repo_change.produces(), "delivery", "delivery_plan",
                       "has_pitfalls_step", "pitfalls", "pitfalls_review",
                       "claims_check_feedback", "design_review_status", "refine_context",

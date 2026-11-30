@@ -515,7 +515,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
                       "overwatch_review", "source_hash", "source_existed", "dest_hash",
                       "dest_existed", "check", "acceptance", "delivery",
                       "deliverable_kind", "review_instructions", "verification_methods",
-                      "requirements_and_corrections", "finish_items_check",
+                      "stub_warning", "requirements_and_corrections", "finish_items_check",
                       "design_review_feedback", "design_review_status", "claims_check_feedback",
                       "gate_strategy_feedback", "gate_revision_instruction",
                       *repo_change.produces()),

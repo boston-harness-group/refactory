@@ -368,6 +368,8 @@ _FRAMES = (re.compile(r"^([^\s:][^:\n]*\.py):\d+: (?:in \S+|[A-Za-z_][\w.]*)\s*$
            re.compile(r'File "([^"]+\.py)", line \d+'))
 #: Where installed code lives, never the product.
 _INSTALLED = {".venv", "venv", "site-packages", "dist-packages", "node_modules"}
+#: A pytest fixture in the traceback: a fixture or setup error of the probe itself.
+_FIXTURE_SETUP = re.compile(r"@pytest\.fixture")
 
 
 def faked_modules(text: str) -> list[str]:
@@ -401,11 +403,17 @@ def _module_is_product(name: str, roots: list[Path]) -> bool:
 
 def _crash_fault(kind: str, message: str, text: str, checkout: Path, roots: list[Path],
                  faked: list[str]) -> str:
-    """Why a crash is the probe's own error, or ``""`` when it is the product's. A crash
-    that reaches a module the probe faked is the probe's; so is one whose frames are all
-    the probe's own (or installed code it called) -- unless it is an import error, or the
-    product missing an attribute the probe uses of it, which is the probe's verdict on the
-    change."""
+    """Why a crash is the probe's own error, or ``""`` when it is the product's.
+
+    A crash is the probe's own (``"probe broken: ..."``) only when it is:
+    - against a stand-in or stubbed module the probe faked;
+    - a NameError or SyntaxError in the probe's own code;
+    - a fixture or setup error of the probe itself.
+
+    Everything else -- TypeError, AttributeError on product objects,
+    CalledProcessError, decode errors, any failure caused by product output --
+    stays the product's defect (``""``).
+    """
     blob = f"{message}\n{text}"
     for name in faked:
         if re.search(rf"(?:module|from) '{re.escape(name)}(?:\.[\w.]+)?'", blob):
@@ -414,17 +422,11 @@ def _crash_fault(kind: str, message: str, text: str, checkout: Path, roots: list
     frames = _frames(text, checkout)
     if any(_product(frame, checkout) for frame in frames):
         return ""
-    if kind in ("ImportError", "ModuleNotFoundError"):
-        # A module or name the change was to add, or one it removed: the probe's verdict on
-        # the change. (One not installed at all is `environment_failure`'s.)
-        return ""
-    if kind == "AttributeError":
-        named = re.search(r"module '([\w.]+)' has no attribute", blob)
-        if named and _module_is_product(named[1].split(".")[0], roots):
-            return ""  # the product lacks what the probe uses of it
-    if not frames and kind not in ("SyntaxError", "IndentationError", "TabError", "NameError"):
-        return ""  # nothing to say it was the probe's own: it stays the probe's verdict
-    return f"probe broken: {kind} in the probe's own code" + (f": {message}" if message else "")
+    if kind in ("SyntaxError", "IndentationError", "TabError", "NameError"):
+        return f"probe broken: {kind} in the probe's own code" + (f": {message}" if message else "")
+    if _FIXTURE_SETUP.search(text):
+        return f"probe broken: {kind} in the probe's own code" + (f": {message}" if message else "")
+    return ""
 
 
 def classify_failure(text: str, code: int | None, output: str, cases: list[Any] | None,
@@ -566,10 +568,34 @@ def reset_checkout(repo: Path) -> None:
     worktree.git(repo, "clean", "-fdqx", *(f"--exclude={name}" for name in (*EXCLUDED_DIRS, f"/{OWN}")))
 
 
+def _check_probed_claims(probes: list[dict[str, Any]], report: str) -> list[dict[str, str]]:
+    """Check PROBED claims in ``report`` against the probe results."""
+    by_file = {entry["file"]: entry for entry in probes}
+    unverified: list[dict[str, str]] = []
+    for claim in probed_claims(report):
+        entry = by_file.get(claim["file"]) if claim["file"] else None
+        if not claim["file"]:
+            why = "its PROBED line names no probe file under reviews/probes/"
+        elif entry is None:
+            why = f"its probe file reviews/probes/{claim['file']} does not exist"
+        elif entry.get("existing_tests"):
+            why = (f"its probe file {claim['file']} only invokes tests the repository already had: "
+                   + ", ".join(entry["existing_tests"]))
+        elif entry.get("status") == "no_check":
+            why = f"its probe file {claim['file']} passed without checking anything: " + str(
+                entry.get("no_check") or "")
+        else:
+            continue
+        unverified.append({"id": claim["requirement"], "requirement": f"{claim['line']} ({why})",
+                           "why": why})
+    return unverified
+
+
 def run_probes(probes: Path, checkout: Path, report: str, *, base: str, env: dict[str, str] | None = None,
                reset: Callable[[Path], None] | None = None, per_probe_s: float = PROBE_TIMEOUT_S,
                total_s: float = PROBES_TOTAL_S, check: str = "",
-               roots: list[Path] | None = None, python: str | None = None) -> dict[str, Any]:
+               roots: list[Path] | None = None, python: str | None = None,
+               only: set[str] | None = None) -> dict[str, Any]:
     """Run each probe file in ``probes`` in the scratch ``checkout``; check ``report``'s claims.
 
     ``checkout`` is a clone at the attempt's commit, made for this; ``reset`` puts it back
@@ -590,6 +616,8 @@ def run_probes(probes: Path, checkout: Path, report: str, *, base: str, env: dic
     files = _base_files(checkout, base)
     names = sorted(path.name for path in probes.iterdir()
                    if path.is_file() and PROBE_NAME.match(path.name)) if probes.is_dir() else []
+    if only is not None:
+        names = [n for n in names if n in only]
     started = time.monotonic()
     results: list[dict[str, Any]] = []
     for name in names:
@@ -643,26 +671,8 @@ def run_probes(probes: Path, checkout: Path, report: str, *, base: str, env: dic
         results.append(entry)
     if reset is not None:
         reset(checkout)
-    by_file = {entry["file"]: entry for entry in results}
-    unverified: list[dict[str, str]] = []
-    for claim in probed_claims(report):
-        entry = by_file.get(claim["file"]) if claim["file"] else None
-        if not claim["file"]:
-            why = "its PROBED line names no probe file under reviews/probes/"
-        elif entry is None:
-            why = f"its probe file reviews/probes/{claim['file']} does not exist"
-        elif entry["existing_tests"]:
-            why = (f"its probe file {claim['file']} only invokes tests the repository already had: "
-                   + ", ".join(entry["existing_tests"]))
-        elif entry.get("status") == "no_check":
-            why = f"its probe file {claim['file']} passed without checking anything: " + str(
-                entry.get("no_check") or "")
-        else:
-            continue
-        unverified.append({"id": claim["requirement"], "requirement": f"{claim['line']} ({why})",
-                           "why": why})
-    return {"probes": results, "unverified": unverified, "per_probe_s": per_probe_s,
-            "total_s": total_s}
+    return {"probes": results, "unverified": _check_probed_claims(results, report),
+            "per_probe_s": per_probe_s, "total_s": total_s}
 
 
 def defects(results: dict[str, Any]) -> list[dict[str, str]]:
@@ -910,7 +920,8 @@ def _base_clone(workdir: Path, found: Any, facts: dict[str, Any]) -> tuple[Path,
 
 
 def _run_on_shared_base(probes: Path, base_wt: Path, env: dict[str, str], *, base: str,
-                        check: str, roots: list[Path]) -> dict[str, Any]:
+                        check: str, roots: list[Path], python: str | None = None,
+                        only: set[str] | None = None) -> dict[str, Any]:
     """Run the probes in the base check's own worktree without disturbing it.
 
     No reset and no clean: the worktree holds what the base check built and installed
@@ -930,7 +941,8 @@ def _run_on_shared_base(probes: Path, base_wt: Path, env: dict[str, str], *, bas
              if (base_wt / PROBES / name).is_file()}
     try:
         return run_probes(probes, base_wt, "", base=base, env={**env, "PYTHONDONTWRITEBYTECODE": "1"},
-                          reset=None, check=check, roots=roots, total_s=PROBES_TOTAL_S)
+                          reset=None, check=check, roots=roots, total_s=PROBES_TOTAL_S,
+                          python=python, only=only)
     finally:
         for name in names:
             copy = base_wt / PROBES / name
@@ -972,14 +984,28 @@ def rerun_probes(ctx: Any) -> dict[str, Any]:
     if int(ctx.facts.get("probe_repairs_used", 0) or 0) > 0 and (
             ctx.facts.get("probe_repairs_commit") == str(ctx.facts.get("commit") or "")):
         # The verifier's repairs of its broken probes on this attempt (`gate_probes`),
-        # over its first files.
-        sources.append(workdir / ROOT / _slug(REPAIR_NODE) / "repo" / PROBES)
+        # over its first files -- only the files named for repair, so a genuinely failing
+        # probe is not rewritten.
+        repair_source = workdir / ROOT / _slug(REPAIR_NODE) / "repo" / PROBES
+        ask = str(ctx.facts.get("probe_repair_ask") or "")
+        repair_names: set[str] | None = {
+            m.group(1) for m in re.finditer(r'`reviews/probes/([^`\s]+)`', ask)} or None
+        sources.append(repair_source)
+    else:
+        repair_source = None
+        repair_names = None
     for source in sources:
         if source.is_dir():
             probes.mkdir(parents=True, exist_ok=True)
             for path in source.iterdir():
                 if path.is_file() and not path.is_symlink() and PROBE_NAME.match(path.name):
+                    if source is repair_source and repair_names and path.name not in repair_names:
+                        continue
                     shutil.copyfile(path, probes / path.name)
+    # When rerunning after a repair, only the repaired probes need to run again.
+    prev: dict[str, Any] | None = None
+    if repair_names is not None and ctx.exists(RESULTS_JSON):
+        prev = read_results(ctx)
     report = ctx.read_text("reviews/verification.md") if ctx.exists("reviews/verification.md") else ""
     found = view.files(workdir)
     if found is None:
@@ -1001,6 +1027,10 @@ def rerun_probes(ctx: Any) -> dict[str, Any]:
         finally:
             base_wall.append(time.monotonic() - began)
 
+    # A package runs on refactory's own interpreter, so its probes do: it imports
+    # `refactory_dsh` for real (d2_m6's probes stubbed it where it did not).
+    python = sys.executable if str(ctx.facts.get("acceptance") or "") == "package" else None
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         head_prepare = pool.submit(view.checkout_for_probes, workdir,
                                    workdir / ROOT / "probe_rerun", "attempt",
@@ -1016,14 +1046,13 @@ def rerun_probes(ctx: Any) -> dict[str, Any]:
             home.mkdir(parents=True, exist_ok=True)
             base_env = {**os.environ, **worktree.check_environment(shared, home)}
             base_side = pool.submit(timed, _run_on_shared_base, probes, shared, base_env,
-                                    base=found.base, check=check, roots=roots)
+                                    base=found.base, check=check, roots=roots,
+                                    python=python, only=repair_names)
         prepared = head_prepare.result()
-        # A package runs on refactory's own interpreter, so its probes do: it imports
-        # `refactory_dsh` for real (d2_m6's probes stubbed it where it did not).
-        python = sys.executable if str(ctx.facts.get("acceptance") or "") == "package" else None
         head = pool.submit(run_probes, probes, Path(prepared["path"]), report, base=found.base,
                            env=_overlay(prepared.get("env") or {}), reset=reset_checkout,
-                           check=check, roots=roots, total_s=PROBES_TOTAL_S, python=python)
+                           check=check, roots=roots, total_s=PROBES_TOTAL_S, python=python,
+                           only=repair_names)
         if shared is None:
             assert base_prepare is not None
             try:
@@ -1033,9 +1062,26 @@ def rerun_probes(ctx: Any) -> dict[str, Any]:
             else:
                 base_side = pool.submit(timed, run_probes, probes, base_path, "", base=found.base,
                                         env=base_env, reset=clones._clean, check=check,
-                                        roots=roots, total_s=PROBES_TOTAL_S, python=python)
+                                        roots=roots, total_s=PROBES_TOTAL_S, python=python,
+                                        only=repair_names)
         results = head.result()
         base_results = base_side.result() if base_side is not None else {"probes": [], "note": base_note}
+    # Merge selective rerun results with previous full results.
+    if prev is not None:
+        rerun_files = {e["file"] for e in results.get("probes", [])}
+        for entry in prev.get("probes", []):
+            if entry["file"] not in rerun_files:
+                stripped = {k: v for k, v in entry.items()
+                            if k not in ("discriminating", "base_exit_code", "base_unavailable")}
+                results["probes"].append(stripped)
+        results["probes"].sort(key=lambda e: e["file"])
+        results["unverified"] = _check_probed_claims(results["probes"], report)
+        base_rerun_files = {e["file"] for e in base_results.get("probes", [])}
+        prev_base = prev.get("base_run", {})
+        for entry in prev_base.get("probes", []):
+            if entry["file"] not in base_rerun_files:
+                base_results["probes"].append(entry)
+        base_results["probes"].sort(key=lambda e: e["file"])
     base_results["checkout"] = "the base check's worktree" if shared is not None else "the probes' base clone"
     _base_revert_discriminate(results, base_results, round(sum(base_wall), 2))
     text = write_results(workdir, results)
@@ -1051,8 +1097,8 @@ PROBE_REPAIRS = 1
 
 #: The repair's prompt: short, about the probe files only.
 PROBE_REPAIR_PROMPT = (
-    "You are the verifier. The runtime reran your probes on this attempt, and these failed "
-    "of their own error, not the product's:\n\n{{probe_repair_ask}}\n\n"
+    "You are the verifier. The runtime reran your probes on this attempt, and these "
+    "crashed because of errors in their own code:\n\n{{probe_repair_ask}}\n\n"
     "Repair only these probe files. Copy each from the run-directory path given into "
     "`reviews/probes/` in your workspace under the same name, and fix it there: import the "
     "real code (never stub or replace `refactory_dsh` or any module in `sys.modules`), and "
@@ -1081,6 +1127,11 @@ def gate_probes(ctx: Any) -> str:
     if broken:
         for entry in broken:
             entry["dropped"] = True
+        for entry in broken:
+            results.setdefault("unverified", []).append({
+                "id": entry["requirement"],
+                "requirement": f"{entry.get('header', '')} ({entry.get('probe_error', 'probe broken')}; dropped)",
+                "why": f"its probe {entry['file']} was broken and dropped: {entry.get('probe_error', '')}"})
         write_results(Path(ctx.workdir), results)
     ctx.set_fact("probe_repair_ask", "")
     ctx.set_fact("probe_repairs_used", used)

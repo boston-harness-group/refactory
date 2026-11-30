@@ -1225,11 +1225,14 @@ def test_a_broken_probe_goes_back_to_the_verifier_once_then_is_dropped(tmp_path)
     assert "R2-1.py" not in ask  # a real failure is the builder's, not the verifier's
     assert (ctx.facts["probe_repairs_used"], ctx.facts["probe_repairs_commit"]) == (1, "c1")
     # Repaired and still broken: dropped with a note, and the run goes on.
+    # Its requirement is marked unverified.
     assert probe_rerun.gate_probes(ctx) == "proceed"
     results = probe_rerun.read_results(ctx)
     assert results["probes"][0]["dropped"] is True
     assert "probe broken: it replaces refactory_dsh (dropped)" in ctx.read_text(probe_rerun.RESULTS_MD)
     assert [item["where"] for item in probe_rerun.defects(results)] == ["reviews/probes/R2-1.py"]
+    assert any(item["id"] == "R1" for item in results["unverified"])
+    assert any("dropped" in item["why"] for item in results["unverified"] if item["id"] == "R1")
     # The next attempt has its own repair.
     ctx.set_fact("commit", "c2")
     assert probe_rerun.gate_probes(ctx) == "repair"
@@ -1302,9 +1305,10 @@ def test_a_package_runs_its_probes_on_refactorys_interpreter(tmp_path, monkeypat
 
 
 def test_the_verifier_is_told_not_to_stub_refactory_modules_and_the_repair_too():
-    from refactory_dsh.verification import DESIGN_VERIFIER_PROMPT
+    from refactory_dsh.verification import DESIGN_VERIFIER_PROMPT, STUB_WARNING
 
-    assert "Never stub refactory modules in a probe" in DESIGN_VERIFIER_PROMPT
+    assert "{{stub_warning}}" in DESIGN_VERIFIER_PROMPT
+    assert "Never stub refactory modules" in STUB_WARNING
     assert "never stub or replace `refactory_dsh`" in probe_rerun.PROBE_REPAIR_PROMPT
     graph = DesignMode().graph()
     assert graph.nodes["repair_probes"].prompt_template == probe_rerun.PROBE_REPAIR_PROMPT
@@ -1318,3 +1322,112 @@ def test_a_real_failure_beside_a_probes_own_mistake_is_still_a_defect(tmp_path):
     results = _probe_package(tmp_path, {"R1-1.py": probe})
     assert results["probes"][0]["status"] == "fail"
     assert len(probe_rerun.defects(results)) == 1
+
+
+# ── product defects that _crash_fault must not hide ───────────────────────────────────
+
+@pytest.mark.parametrize("probe", [
+    "# R1: strict mode\nfrom calc import double\ndouble(3, strict=True)\n",
+    "# R1: strict mode\nfrom calc import double\n\n\ndef test_strict():\n    double(3, strict=True)\n",
+], ids=["script", "pytest"])
+def test_typeerror_unexpected_keyword_is_a_defect(tmp_path, monkeypatch, probe):
+    """prepare(3, strict=True) when the product lacks the strict keyword."""
+    ctx = _run(tmp_path, monkeypatch, REPORT.format("reviews/probes/R1-1.py"), {"R1-1.py": probe})
+    entry = probe_rerun.read_results(ctx)["probes"][0]
+    assert entry["status"] == "fail", entry
+    assert "probe_error" not in entry, f"should be defect: {entry.get('probe_error')}"
+
+
+@pytest.mark.parametrize("probe", [
+    "# R1: load returns dict\nfrom calc import double\nresult = double(3)\nresult['value']\n",
+    ("# R1: load returns dict\nfrom calc import double\n\n\n"
+     "def test_subscript():\n    result = double(3)\n    result['value']\n"),
+], ids=["script", "pytest"])
+def test_typeerror_subscript_none_is_a_defect(tmp_path, monkeypatch, probe):
+    """load()['value'] when the product returns None (or here, an int)."""
+    ctx = _run(tmp_path, monkeypatch, REPORT.format("reviews/probes/R1-1.py"), {"R1-1.py": probe})
+    entry = probe_rerun.read_results(ctx)["probes"][0]
+    assert entry["status"] == "fail", entry
+    assert "probe_error" not in entry, f"should be defect: {entry.get('probe_error')}"
+
+
+@pytest.mark.parametrize("probe", [
+    "# R1: has total\nfrom calc import double\nresult = double(3)\nresult.total()\n",
+    ("# R1: has total\nfrom calc import double\n\n\n"
+     "def test_total():\n    result = double(3)\n    result.total()\n"),
+], ids=["script", "pytest"])
+def test_attributeerror_on_product_object_is_a_defect(tmp_path, monkeypatch, probe):
+    """make().total() when the method is missing (AttributeError on an object)."""
+    ctx = _run(tmp_path, monkeypatch, REPORT.format("reviews/probes/R1-1.py"), {"R1-1.py": probe})
+    entry = probe_rerun.read_results(ctx)["probes"][0]
+    assert entry["status"] == "fail", entry
+    assert "probe_error" not in entry, f"should be defect: {entry.get('probe_error')}"
+
+
+@pytest.mark.parametrize("probe", [
+    ("# R1: config is valid\nimport json, tempfile\nfrom calc import double\n"
+     "with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:\n"
+     "    f.write('{broken')\n    name = f.name\n"
+     "with open(name) as f:\n    json.load(f)\n"),
+    ("# R1: config is valid\nimport json, tempfile\nfrom calc import double\n\n\n"
+     "def test_json():\n"
+     "    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:\n"
+     "        f.write('{broken')\n        name = f.name\n"
+     "    with open(name) as f:\n        json.load(f)\n"),
+], ids=["script", "pytest"])
+def test_json_decode_error_from_product_output_is_a_defect(tmp_path, monkeypatch, probe):
+    """The product writes broken config.json, and the probe's json.load raises."""
+    ctx = _run(tmp_path, monkeypatch, REPORT.format("reviews/probes/R1-1.py"), {"R1-1.py": probe})
+    entry = probe_rerun.read_results(ctx)["probes"][0]
+    assert entry["status"] == "fail", entry
+    assert "probe_error" not in entry, f"should be defect: {entry.get('probe_error')}"
+
+
+@pytest.mark.parametrize("probe", [
+    ("# R1: CLI works\nimport subprocess, sys\n"
+     "subprocess.run([sys.executable, '-c', 'import sys; sys.exit(1)'], check=True)\n"),
+    ("# R1: CLI works\nimport subprocess, sys\n\n\n"
+     "def test_cli():\n"
+     "    subprocess.run([sys.executable, '-c', 'import sys; sys.exit(1)'], check=True)\n"),
+], ids=["script", "pytest"])
+def test_called_process_error_is_a_defect(tmp_path, monkeypatch, probe):
+    """The product's CLI exits non-zero under subprocess.run(check=True)."""
+    ctx = _run(tmp_path, monkeypatch, REPORT.format("reviews/probes/R1-1.py"), {"R1-1.py": probe})
+    entry = probe_rerun.read_results(ctx)["probes"][0]
+    assert entry["status"] == "fail", entry
+    assert "probe_error" not in entry, f"should be defect: {entry.get('probe_error')}"
+
+
+# ── mutation tests for _INSTALLED and _module_is_product ──────────────────────────────
+
+def test_installed_code_frames_are_not_product(tmp_path):
+    """Removing the _INSTALLED check would count installed-code frames as product frames,
+    turning a probe's own NameError into a defect."""
+    checkout = tmp_path
+    (checkout / "calc.py").write_text("x = 1\n")
+    # A NameError with a frame in both the probe and installed code (e.g. pytest runner).
+    # With _INSTALLED: the pytest frame is not product → NameError → probe broken.
+    # Without _INSTALLED: the frame in .venv would be product → returns "" → defect.
+    venv = checkout / ".venv" / "lib" / "python" / "site-packages" / "pytest" / "__init__.py"
+    venv.parent.mkdir(parents=True)
+    venv.write_text("x = 1\n")
+    tb = (f'File "{checkout / "reviews/probes/R1-1.py"}", line 2, in test_it\n'
+          f'    assert undefined_name == 3\n'
+          f'File "{venv}", line 1, in <module>\n'
+          f'    x = 1\n'
+          f'NameError: name \'undefined_name\' is not defined')
+    result = probe_rerun._crash_fault("NameError", "name 'undefined_name' is not defined",
+                                      tb, checkout, [checkout], [])
+    assert result.startswith("probe broken:"), f"should be probe broken: {result}"
+
+
+def test_module_is_product_identifies_checkout_modules(tmp_path):
+    """Narrowing _module_is_product would miss product modules in the checkout."""
+    roots = [tmp_path]
+    (tmp_path / "ops.py").write_text("x = 1\n")
+    (tmp_path / "mypkg").mkdir()
+    (tmp_path / "mypkg" / "__init__.py").write_text("x = 1\n")
+    assert probe_rerun._module_is_product("ops", roots)
+    assert probe_rerun._module_is_product("mypkg", roots)
+    assert not probe_rerun._module_is_product("json", roots)
+    assert not probe_rerun._module_is_product("os", roots)
