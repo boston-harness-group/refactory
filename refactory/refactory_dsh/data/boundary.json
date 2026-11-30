@@ -196,6 +196,7 @@
     "refactory_dsh.tools.gen_api_reference",
     "refactory_dsh.tools.gen_discovery",
     "refactory_dsh.tools.gen_tutorial",
+    "refactory_dsh.tools.task_fixtures",
     "refactory_dsh.tools.recipes",
     "refactory_dsh.tools.replay_round",
     "refactory_dsh.tools.request_sizes",

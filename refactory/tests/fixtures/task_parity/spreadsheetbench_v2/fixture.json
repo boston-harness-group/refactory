@@ -1,0 +1,211 @@
+{
+  "task_ref": "refactory_packages.spreadsheetbench_v2.tasks:SpreadsheetBenchV2Task",
+  "declarations": {
+    "graded_files": [
+      "pred.xlsx",
+      "final.json"
+    ],
+    "item_files": {
+      "input": "item/input.xlsx"
+    },
+    "tool_environment": {
+      "summary": "python3 (and python) = Python 3.12 with openpyxl 3.1.5, pandas 2.3.3, numpy 2.5.4",
+      "packages": [
+        [
+          "openpyxl",
+          "3.1.5"
+        ],
+        [
+          "pandas",
+          "2.3.3"
+        ],
+        [
+          "numpy",
+          "2.5.4"
+        ]
+      ],
+      "private_tmp": false,
+      "has_hidden": true,
+      "has_reads": false
+    },
+    "grader_fields": [
+      "gold_path",
+      "input_path"
+    ],
+    "item_metadata": [
+      "category"
+    ],
+    "item_context": [
+      "spreadsheet_preview"
+    ]
+  },
+  "parts": {
+    "train/seed_0": {
+      "ids": [
+        "sb2-synth-001",
+        "sb2-synth-002"
+      ],
+      "items": {
+        "sb2-synth-001": {
+          "current_item": "033256c591913472e0c92467c6d92b47b309f05e04d5332489f8a7b01caabe2b",
+          "begin": "033256c591913472e0c92467c6d92b47b309f05e04d5332489f8a7b01caabe2b",
+          "item_files": {
+            "input": "a04c2f4890fec1af502885d4e2fc7ae6e088dd7c502ebf0d79d1d82067e9c4aa"
+          },
+          "item_meta": "5f1ef69ada34d6a04eeea65e5ac02a8056c81188079a6a7c4a37c1fafe967c32",
+          "item_context": "01faf61123cb04e4dfcda7c531273cc6235b5773358f8a62696cfa05ab3246a6"
+        },
+        "sb2-synth-002": {
+          "current_item": "069d5cec3fbac7134afd34435c0d4f765b562837682436f36d4985bc5cede806",
+          "begin": "069d5cec3fbac7134afd34435c0d4f765b562837682436f36d4985bc5cede806",
+          "item_files": {
+            "input": "a04c2f4890fec1af502885d4e2fc7ae6e088dd7c502ebf0d79d1d82067e9c4aa"
+          },
+          "item_meta": "f55e8fe6e7f0886181fbd3d237b30cc6a455e37348d28d4ffe8cfbe333d8bd43",
+          "item_context": "01faf61123cb04e4dfcda7c531273cc6235b5773358f8a62696cfa05ab3246a6"
+        }
+      },
+      "verify": {
+        "sb2-synth-001": {
+          "empty": "2aa1cbc4b5c5183034f24a69e642cda2445b47b238c257d9b3c22d143e0cf994",
+          "gold_pred": "3b56001f31b67133f240ed590262f535734adab47a91cc916ac38b0460457a93",
+          "wrong_pred": "a0ded37969977fb75c06ba1d4f6558290f99c1913faafc9708762e1bffa23192"
+        },
+        "sb2-synth-002": {
+          "empty": "3d3e0fad6548094a7bc88f78d7d053f439c11e896551f609adcc1ab83dcc46ec"
+        }
+      }
+    },
+    "train/seed_1": {
+      "ids": [
+        "sb2-synth-002",
+        "sb2-synth-001"
+      ],
+      "items": {
+        "sb2-synth-002": {
+          "current_item": "069d5cec3fbac7134afd34435c0d4f765b562837682436f36d4985bc5cede806",
+          "begin": "069d5cec3fbac7134afd34435c0d4f765b562837682436f36d4985bc5cede806",
+          "item_files": {
+            "input": "a04c2f4890fec1af502885d4e2fc7ae6e088dd7c502ebf0d79d1d82067e9c4aa"
+          },
+          "item_meta": "f55e8fe6e7f0886181fbd3d237b30cc6a455e37348d28d4ffe8cfbe333d8bd43",
+          "item_context": "01faf61123cb04e4dfcda7c531273cc6235b5773358f8a62696cfa05ab3246a6"
+        },
+        "sb2-synth-001": {
+          "current_item": "033256c591913472e0c92467c6d92b47b309f05e04d5332489f8a7b01caabe2b",
+          "begin": "033256c591913472e0c92467c6d92b47b309f05e04d5332489f8a7b01caabe2b",
+          "item_files": {
+            "input": "a04c2f4890fec1af502885d4e2fc7ae6e088dd7c502ebf0d79d1d82067e9c4aa"
+          },
+          "item_meta": "5f1ef69ada34d6a04eeea65e5ac02a8056c81188079a6a7c4a37c1fafe967c32",
+          "item_context": "01faf61123cb04e4dfcda7c531273cc6235b5773358f8a62696cfa05ab3246a6"
+        }
+      },
+      "verify": {
+        "sb2-synth-002": {
+          "empty": "3d3e0fad6548094a7bc88f78d7d053f439c11e896551f609adcc1ab83dcc46ec"
+        },
+        "sb2-synth-001": {
+          "empty": "2aa1cbc4b5c5183034f24a69e642cda2445b47b238c257d9b3c22d143e0cf994",
+          "gold_pred": "3b56001f31b67133f240ed590262f535734adab47a91cc916ac38b0460457a93",
+          "wrong_pred": "a0ded37969977fb75c06ba1d4f6558290f99c1913faafc9708762e1bffa23192"
+        }
+      }
+    },
+    "val/seed_0": {
+      "ids": [
+        "sb2-synth-003"
+      ],
+      "items": {
+        "sb2-synth-003": {
+          "current_item": "cebbd7dc48347bec326c7575044fd9fbc0d563e1734ac27ea864d788bfc20795",
+          "begin": "cebbd7dc48347bec326c7575044fd9fbc0d563e1734ac27ea864d788bfc20795",
+          "item_files": {
+            "input": "a04c2f4890fec1af502885d4e2fc7ae6e088dd7c502ebf0d79d1d82067e9c4aa"
+          },
+          "item_meta": "809513b6b7cbfd04519e67e29d2183dbb887f7701ee65b1fe6537ff7b749cac3",
+          "item_context": "01faf61123cb04e4dfcda7c531273cc6235b5773358f8a62696cfa05ab3246a6"
+        }
+      },
+      "verify": {
+        "sb2-synth-003": {
+          "empty": "1ee84a9b89af2b34135269f70faae85427c2d1fed7217acc7e864bf23bf8bb29"
+        }
+      }
+    },
+    "val/seed_1": {
+      "ids": [
+        "sb2-synth-003"
+      ],
+      "items": {
+        "sb2-synth-003": {
+          "current_item": "cebbd7dc48347bec326c7575044fd9fbc0d563e1734ac27ea864d788bfc20795",
+          "begin": "cebbd7dc48347bec326c7575044fd9fbc0d563e1734ac27ea864d788bfc20795",
+          "item_files": {
+            "input": "a04c2f4890fec1af502885d4e2fc7ae6e088dd7c502ebf0d79d1d82067e9c4aa"
+          },
+          "item_meta": "809513b6b7cbfd04519e67e29d2183dbb887f7701ee65b1fe6537ff7b749cac3",
+          "item_context": "01faf61123cb04e4dfcda7c531273cc6235b5773358f8a62696cfa05ab3246a6"
+        }
+      },
+      "verify": {
+        "sb2-synth-003": {
+          "empty": "1ee84a9b89af2b34135269f70faae85427c2d1fed7217acc7e864bf23bf8bb29"
+        }
+      }
+    },
+    "test/seed_0": {
+      "ids": [
+        "sb2-synth-004"
+      ],
+      "items": {
+        "sb2-synth-004": {
+          "current_item": "4611da08197f20f949bb9be08f80f9c0c426ca09a4bc36a9e1700af0f7abc864",
+          "begin": "4611da08197f20f949bb9be08f80f9c0c426ca09a4bc36a9e1700af0f7abc864",
+          "item_files": {
+            "input": "a04c2f4890fec1af502885d4e2fc7ae6e088dd7c502ebf0d79d1d82067e9c4aa"
+          },
+          "item_meta": "5f1ef69ada34d6a04eeea65e5ac02a8056c81188079a6a7c4a37c1fafe967c32",
+          "item_context": "01faf61123cb04e4dfcda7c531273cc6235b5773358f8a62696cfa05ab3246a6"
+        }
+      },
+      "verify": {
+        "sb2-synth-004": {
+          "empty": "6528822383519a117036a70c7cb5ebda8d5523734a9b302be50be4e2ce0d8a13"
+        }
+      }
+    },
+    "test/seed_1": {
+      "ids": [
+        "sb2-synth-004"
+      ],
+      "items": {
+        "sb2-synth-004": {
+          "current_item": "4611da08197f20f949bb9be08f80f9c0c426ca09a4bc36a9e1700af0f7abc864",
+          "begin": "4611da08197f20f949bb9be08f80f9c0c426ca09a4bc36a9e1700af0f7abc864",
+          "item_files": {
+            "input": "a04c2f4890fec1af502885d4e2fc7ae6e088dd7c502ebf0d79d1d82067e9c4aa"
+          },
+          "item_meta": "5f1ef69ada34d6a04eeea65e5ac02a8056c81188079a6a7c4a37c1fafe967c32",
+          "item_context": "01faf61123cb04e4dfcda7c531273cc6235b5773358f8a62696cfa05ab3246a6"
+        }
+      },
+      "verify": {
+        "sb2-synth-004": {
+          "empty": "6528822383519a117036a70c7cb5ebda8d5523734a9b302be50be4e2ce0d8a13"
+        }
+      }
+    }
+  },
+  "grader_secrets_train": [
+    "03879fe01e9a50aeae0738fd83c59959eb412d76fafae79b7e741705ff6a93dd",
+    "54fe69f39af1198d616d1e44deec95849b8f958b6637aef013ee25d9ecc4a096",
+    "606d44baef20175cb62c042e07ac85e6dd381dc8561acb6d09243e5763f14c71",
+    "62f61fbe4d1eaae82a08fc0cdb5579dcc741cb213440b0ab080c2ae840019d52",
+    "82e83aa69a8441908348a7f2fe484ee629a5f8320e3a4104e46aed17571a6ca0",
+    "b8eba342a14b61d44c03a38e3854041b069c09d5253d0d9e343bae3d85d244ba",
+    "e4ea9b32630d7b713e850ef50dcb95a31038c7ae0f5fc4badbf6ac8a4e391c65",
+    "eaf5378faadcf11e579c55a76591368a1a691e9ca219d9bd47a7a04c023d9790"
+  ],
+  "recalc_mode": "stand-in"
+}
