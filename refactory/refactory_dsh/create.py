@@ -186,6 +186,15 @@ BUILT_TOOL_RULES = (
     "- (d) It never writes into its inputs (no `git init`, commit, chmod or edit there): it "
     "works on a copy or scratch repository and hands back files, a patch or a branch. "
     "The package check runs it on copies and sends back any write into them.\n\n"
+    "## Verdicts from tests and scripts\n"
+    "In the mode's ops, decide anything that rests on a test or script failing or passing "
+    "with `refactory_dsh.outcomes`, never from an exit code or output you parse: a crash "
+    "exits 1 just as a real failure does.\n"
+    "```python\n"
+    "from refactory_dsh.outcomes import run_tests, run_script\n"
+    "t = run_tests([\"tests/test_repro.py\"], cwd=repo)  # .failed_for_the_right_reason\n"
+    "s = run_script([\"python\", \"check.py\"], cwd=repo)  # .crashed, .failed_on_purpose\n"
+    "```\n\n"
     "## Adversarial cases\n"
     "A new package declares one or two cases that tempt a false success for this brief "
     "(an edit keeps and updates its package's): a crashing check for a check writer, an "
@@ -214,8 +223,9 @@ BUILT_TOOL_REVIEW = (
     "to see); (d) it never writes into its inputs. `adversarial_samples.json` must hold one "
     "or two cases matched to the brief that tempt a false success (a crashing check, an "
     "unusual import or call form, a report that does not reproduce); a missing, trivial or "
-    "off-brief case is a finding. The README's run command is `refactory ceo "
-    "{{name}}/<mode> --knob <name>=<value>`.\n"
+    "off-brief case is a finding. A verdict the mode takes from an exit code or from "
+    "pytest's output parsed by hand, not from `refactory_dsh.outcomes`, is a finding. The "
+    "README's run command is `refactory ceo {{name}}/<mode> --knob <name>=<value>`.\n"
 )
 
 

@@ -41,6 +41,31 @@ pytestmark = [
 
 NAME = "looped_counter"
 BRIEF = "Count to a target."
+
+
+def _with_outcomes(files: dict[str, str]) -> dict[str, str]:
+    """The counter, whose ``start`` decides whether its target is usable from a script's
+    outcome (`refactory_dsh.outcomes.run_script`, C41), as a built package is told to: a
+    package built from the template imports the helper and runs it on each runtime."""
+    ops = files["ops.py"].replace('''def start(ctx):
+    target = int(ctx.knob("target", 3))''', '''def start(ctx):
+    import sys
+
+    from refactory_dsh.outcomes import run_script
+
+    target = int(ctx.knob("target", 3))
+    probe = run_script([sys.executable, "-c", "import sys; sys.exit(int(sys.argv[1]) < 1)",
+                        str(target)], cwd=ctx.workdir)
+    if probe.crashed or probe.failed_on_purpose:
+        raise ValueError(f"the target must be at least 1 ({probe.summary})")''').replace(
+        '''    ctx.write_json("state.json", {"value": 0, "target": target})
+    return {"value": 0}''', '''    ctx.write_json("state.json", {"value": 0, "target": target, "probe": probe.summary})
+    return {"value": 0}''')
+    assert ops != files["ops.py"]
+    return {**files, "ops.py": ops}
+
+
+FILES = _with_outcomes(good_files(NAME))
 QA_PROCEED = json.dumps({"verdict": "proceed", "must_fix": [], "follow_ups": [], "dismissed": []})
 
 SCRIPT: dict[str, list[Any]] = {
@@ -50,7 +75,7 @@ SCRIPT: dict[str, list[Any]] = {
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],
     "synthesize_strategy": [strategy_answer(NAME)],
     "design": [DESIGN_ANSWER],
-    "emit": [render(good_files(NAME))],
+    "emit": [render(FILES)],
     "early_asks_check": [{"judge": "early_asks"}],
     "health_checker": [REVIEW_ANSWERS[0]],
     "code_reviewer": [REVIEW_ANSWERS[1]],
@@ -161,8 +186,11 @@ def test_a_create_run_builds_once_checks_reviews_and_installs(worlds, runtime):
     # The package check ran beside the reviews, and the reviewed package is installed.
     assert json.loads((world.run / "smoke.json").read_text())["status"] == "pass"
     installed = world.project / ".factory" / "packages" / NAME
-    for relative, text in good_files(NAME).items():
+    for relative, text in FILES.items():
         assert (installed / relative).read_text() == text, relative
+    # The package imported `refactory_dsh.outcomes` and ran a script with it in its smoke.
+    states = [json.loads(path.read_text()) for path in (world.run / "smoke").rglob("state.json")]
+    assert states and all(state.get("probe") == "exited 0" for state in states), states
     created = json.loads((world.run / "create.json").read_text())
     assert created["installed"] is True and created["install_result"] == "installed"
     assert created["smoke_score"] == 3.0

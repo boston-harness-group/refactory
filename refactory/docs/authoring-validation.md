@@ -224,6 +224,49 @@ sibling path; it never writes into its inputs, working on a copy or a scratch re
 and handing back files, a patch or a branch. The reviewers also judge whether the
 adversarial cases are meaningful for the brief.
 
+### Verdicts from tests and scripts (`refactory_dsh.outcomes`)
+
+A built tool often decides something from whether tests or a script fail: a reproducer
+"catches" a bug when its test fails, a checker passes a fix when the suite passes.
+Builders wrote that verdict from pytest's exit code or output, and a crash exits 1 just
+as a real failure does: c1_m4 spent eight fix-ups on a tool that counted a crashing test
+as a reproduced bug, d2_m3's counted a `NameError` on fixed code as "defect caught", and
+d1_m5's could not tell a crashing reproducer from a fixed one (C41). The builder's rules
+tell it to decide with the shared helper instead, and the reviewers flag a verdict taken
+from an exit code or hand-parsed output:
+
+```python
+from refactory_dsh.outcomes import run_tests, run_script
+t = run_tests(["tests/test_repro.py"], cwd=repo)  # .failed_for_the_right_reason
+s = run_script(["python", "check.py"], cwd=repo)  # .crashed, .failed_on_purpose
+```
+
+`run_tests` runs pytest with a JUnit XML report it owns and puts each test in one of
+five outcomes:
+
+| outcome | what ended the test |
+|---|---|
+| `passed` | nothing |
+| `failed` | an `AssertionError` or `pytest.fail`: a failure for the right reason |
+| `crashed` | any other exception in the test, a fixture error, a collection, import or syntax error |
+| `skipped` | `pytest.skip` |
+| `xfailed` | an expected failure |
+
+The run itself is a crash, beside its tests, when pytest exits 2 to 5 (interrupted,
+internal error, usage error, no tests collected), writes no report (pytest is missing)
+or an unreadable one, or is stopped. `failed_for_the_right_reason` is at least one
+`failed` and no crash; `all_passed` is at least one `passed`, none `failed`, no crash;
+`crashed` lists each crash's test, type and message; `summary` says it in plain words.
+A subclass of `AssertionError` is not recognised by name and counts as a crash, the
+safe side for a verdict. `run_script` runs a command (an argument list, or a shell
+string) and reports its exit code and whether a non-zero exit came with an uncaught
+Python traceback (`crashed`, with its type and message) or not (`failed_on_purpose`); a
+command that cannot start is a crash. Neither raises on what it runs. Both stop what
+they run as the platform stops a command (`sandbox.run_command`): after
+`sandbox.DEFAULT_TIMEOUT_S` (or the given `inactivity_s`) with no output, at the
+platform's backstop, or past its output limit, with no other wall-clock limit; output
+marks a watched run around them as working (`activity.mark`).
+
 An edit starts from the package it revises: its scratch repository's base commit
 holds the package's files, so the builder changes only what the brief asks for and
 every other file (the README, data, anything not Python) is kept. Each attempt builds
