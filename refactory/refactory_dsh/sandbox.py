@@ -304,6 +304,24 @@ def missing_init(root: Path) -> str:
     )
 
 
+def _says_why_unscored(cls: ast.ClassDef) -> bool:
+    """Whether a mode class sets ``unscored_reason`` in its body (``nn.Mode``'s
+    declaration that it is unscored on purpose). A string literal must be non-empty;
+    any other value is left to the loaded-package check, which reads the real value."""
+    for node in cls.body:
+        targets: list[ast.expr] = []
+        value: ast.expr | None = None
+        if isinstance(node, ast.Assign):
+            targets, value = list(node.targets), node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        if not any(getattr(t, "id", "") == "unscored_reason" for t in targets):
+            continue
+        if isinstance(value, ast.Constant):
+            return isinstance(value.value, str) and bool(value.value.strip())
+        return value is not None
+    return False
+
 def ast_check(name: str, project: Path | None = None) -> list[str]:
     """Everything wrong with a package that can be seen without importing it.
 
@@ -365,10 +383,11 @@ def ast_check(name: str, project: Path | None = None) -> list[str]:
         declared = any("Mode" in base for base in bases)
         if declared and "build" not in methods:
             problems.append(f"class {class_name} looks like a Mode but declares no build()")
-        if declared and "score" not in methods:
+        if declared and "score" not in methods and not _says_why_unscored(cls):
             problems.append(
                 f"class {class_name} looks like a Mode but declares no score(), so it "
-                "produces no signal"
+                "produces no signal; define score(), or set unscored_reason to say why "
+                "it is unscored on purpose"
             )
 
     for rel_path, module in sorted(parsed.items()):

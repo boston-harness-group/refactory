@@ -81,6 +81,10 @@ EMISSION_PATH = r"[^\s=`'\"]+"
 #: The blocks `emit.txt` is written in: a whole file, edits to an existing one, or its
 #: removal. Edits are what keep a small change to a long file small (#330 I4).
 BLOCK = re.compile(rf"^===(FILE|EDIT|DELETE):\s*({EMISSION_PATH})\s*===\s*$", re.MULTILINE)
+#: An end marker a builder invents (`===END===`, `===END FILE===`, `===EOF===`). There
+#: is none: a block ends where the next header starts, so such a line would land in
+#: the file as text (c1_1129_2130: in the created mode's tests).
+STRAY_END = re.compile(r"^===\s*(END|EOF)\b[^=\n]*===\s*$", re.IGNORECASE | re.MULTILINE)
 
 #: The lines that frame one edit in an `===EDIT:` block: text copied from the file, and
 #: what replaces it.
@@ -561,6 +565,13 @@ def _emitted(answer: str, *, edits: bool) -> tuple[dict[Path, str], Edits, tuple
             f"emit.txt has a malformed block header: {bad_lines[0]!r}; "
             f"a header must be exactly {kinds} <relative path>=== "
             "where the path contains no whitespace, '=', backtick, or quotes"
+        )
+    stray = STRAY_END.search(answer)
+    if stray:
+        raise AttemptRefused(
+            f"emit.txt has the line {stray.group(0).strip()!r}, which is not a block header; "
+            "there is no end marker: a block ends where the next header starts (or at the "
+            "end of emit.txt), so that line would be written into the file. Remove it"
         )
     matches = list(BLOCK.finditer(answer))
     if not matches:

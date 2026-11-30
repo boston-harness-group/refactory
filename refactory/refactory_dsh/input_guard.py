@@ -81,10 +81,15 @@ def resolve(
 ) -> list[DeclaredInput]:
     """Every declared input as (kind, name, resolved path).
 
-    Covers knob defaults, samples, ``brief.json`` inputs, and data-node
-    sources from the describe payload.
+    Covers ``brief.json`` inputs (by sample, else default), data-node sources from the
+    describe payload, and any other knob whose sample or default names an existing
+    path: a mode that leaves its input undeclared but defaults it to the person's
+    folder still reads (and could change) it, so it is copied and checked too
+    (c1_1129_2130: an undeclared ``target`` defaulted to the sample repo, and the
+    smoke git-initialised it). Scratch locations, ``.factory`` and paths that hold
+    the project itself are left out.
     """
-    from refactory_dsh.empty_input import _as_path
+    from refactory_dsh.empty_input import _as_path, _temp_roots, _under
 
     samples = samples or {}
     values = dict((described or {}).get("values") or {})
@@ -99,6 +104,22 @@ def resolve(
         resolved = real.resolve()
         key = str(resolved)
         if key in seen:
+            continue
+        seen.add(key)
+        inputs.append(DeclaredInput(kind="knob", name=name, path=resolved))
+
+    scratch = _temp_roots()
+    project_root = Path(project).resolve()
+    for name in dict.fromkeys([*samples, *values]):
+        if name in declared:
+            continue
+        real = _as_path(samples.get(name) or values.get(name) or "", project)
+        if real is None:
+            continue
+        resolved = real.resolve()
+        key = str(resolved)
+        if (key in seen or _under(resolved, scratch) or ".factory" in resolved.parts
+                or project_root.is_relative_to(resolved)):
             continue
         seen.add(key)
         inputs.append(DeclaredInput(kind="knob", name=name, path=resolved))
