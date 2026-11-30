@@ -618,6 +618,7 @@ Write one JSON object and nothing else:
  "start": "<node id>",
  "score": "<which produced fact score() reads, and why that is the right number>",
  "inputs": ["<knob names the mode must accept as input data, empty when the mode generates without input>"],
+ "samples": {"<input knob>": "<the sample the brief gives for it, copied exactly: a path or a short text>"},
  "findings": {"FND-<slug>-<n>": "<node or knob that handles it, or [set-aside: reason]>"}}
 
 Rules:
@@ -657,7 +658,12 @@ Rules:
 - `inputs` names every knob that receives *data to process* (a file, a folder, text),
   as opposed to a *setting* (a threshold, a model name, a timeout). Each must be a
   declared knob with `required: true`. A mode that generates output without input data
-  has an empty `inputs` list.
+  has an empty `inputs` list. A folder or repository the mode reads or changes is an
+  input too, not only the item it processes (a repo *and* a bug report: two inputs).
+- `samples` gives, for each input the brief names a sample for, that sample copied
+  exactly from the brief. The smoke runs the mode on them, on protected copies. Leave
+  out an input the brief gives no sample for; never invent one. Sample paths are not
+  knob defaults: the mode must not default an input to the person's sample.
 """
 
 
@@ -778,11 +784,12 @@ def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
     (set by ``prepare_create`` from ``--input``), the strategy's list is ignored.
     """
     brief = ctx.read_json("brief.json", {}) or {}
-    if brief.get("requires_input_source") == "--input":
-        return
     try:
         payload = json.loads(raw_strategy[raw_strategy.index("{"): raw_strategy.rindex("}") + 1])
     except (ValueError, json.JSONDecodeError):
+        return
+    if brief.get("requires_input_source") == "--input":
+        _adopt_strategy_samples(ctx, brief, payload, brief.get("requires_input") or [])
         return
     raw_inputs = payload.get("inputs")
     if raw_inputs is not None and not isinstance(raw_inputs, list):
@@ -798,14 +805,74 @@ def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
             # A reloop's new plan declares no inputs: drop the earlier plan's.
             brief.pop("requires_input", None)
             brief.pop("requires_input_source", None)
+            brief.pop("samples", None)
             ctx.write_json("brief.json", brief)
             ctx.set_fact("requires_input", _requires_input_fact(()))
         return
     brief["requires_input"] = strategy_inputs
     brief["requires_input_source"] = "plan"
+    _adopt_strategy_samples(ctx, brief, payload, strategy_inputs, source="the plan")
+
+
+def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, Any],
+                            inputs: list[str], *, source: str = "--input") -> None:
+    """Record the plan's ``samples`` for declared inputs in ``brief.json``, and the fact.
+
+    A sample is kept only when the brief names it whole (`_named_in`), so a plan cannot
+    invent or truncate one; the smoke then runs the mode on the person's sample (on protected
+    copies) rather than on a default the builder hardcoded to it (c1_1129_2130)."""
+    text = str(brief.get("brief") or "")
+    raw = payload.get("samples")
+    samples: dict[str, str] = {}
+    if isinstance(raw, dict):
+        for name, value in raw.items():
+            value = str(value).strip() if isinstance(value, (str, int, float)) else ""
+            if name in inputs and value and _named_in(value, text):
+                samples[str(name)] = value
+    if samples:
+        brief["samples"] = samples
+    else:
+        brief.pop("samples", None)
     ctx.write_json("brief.json", brief)
     ctx.set_fact("requires_input", _requires_input_fact(
-        tuple(strategy_inputs), source="the plan"))
+        tuple(inputs), source=source, samples=samples))
+
+
+def _named_in(value: str, text: str) -> bool:
+    """Whether *text* names *value* whole: not as part of a longer path or word
+    (``/data/repo`` is not named by ``/data/repo2``, nor ``B1`` by ``B12.txt``). A
+    trailing ``/`` and sentence punctuation after it are allowed."""
+
+    def char(at: int) -> str:
+        return text[at] if 0 <= at < len(text) else " "
+
+    def ends_here(at: int) -> bool:
+        after, later = char(at), char(at + 1)
+        return (after.isspace() or after in ",;:)]}\"'`>"
+                or (after in ".?!" and (later.isspace() or later in ",;:)]}\"'`>")))
+
+    start = text.find(value)
+    while start != -1:
+        end = start + len(value)
+        before = char(start - 1)
+        if (before.isspace() or before in "([{\"'`=<:") and (
+                ends_here(end) or (char(end) == "/" and ends_here(end + 1))):
+            return True
+        start = text.find(value, start + 1)
+    return False
+
+
+def _brief_samples(ctx: Any) -> dict[str, str]:
+    """The samples the plan took from the brief, for inputs it declared."""
+    brief = ctx.read_json("brief.json", {}) or {}
+    raw = brief.get("samples")
+    return {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+
+
+def _smoke_samples(ctx: Any) -> dict[str, str]:
+    """The knob values a smoke runs with: the brief's samples, then the person's
+    ``--sample`` values, which win."""
+    return {**_brief_samples(ctx), **_sample_knobs(ctx.knob("sample_knobs", ""))}
 
 
 def _review(raw: str) -> list[str]:
@@ -1209,7 +1276,8 @@ def _evict(module_name: str) -> None:
         del sys.modules[cached]
 
 
-def _requires_input_fact(inputs: tuple[str, ...] | list[str], *, source: str = "") -> str:
+def _requires_input_fact(inputs: tuple[str, ...] | list[str], *, source: str = "",
+                         samples: dict[str, str] | None = None) -> str:
     """The ``requires_input`` fact text for a list of input names."""
     if not inputs:
         return (
@@ -1228,6 +1296,13 @@ def _requires_input_fact(inputs: tuple[str, ...] | list[str], *, source: str = "
         "reading a file under that name from the run directory. A mode that "
         "hardcodes a fixture instead of accepting the input is refused by "
         "validation."
+        + (
+            " The smoke runs the mode with these samples from the brief, on copies: "
+            + ", ".join(f"`{name}` = `{value}`" for name, value in samples.items())
+            + ". Do not use them as knob defaults, and never change the input the "
+            "mode is given in place: work on a copy inside the run directory."
+            if samples else ""
+        )
     )
 
 
@@ -2249,7 +2324,7 @@ def smoke(ctx: Any) -> dict[str, Any]:
     if not described_result.ok:
         raise ValueError(f"the package could not be read: {described_result.problem()}")
     identifier = described_result.payload["ids"][0]
-    samples = _sample_knobs(ctx.knob("sample_knobs", ""))
+    samples = _smoke_samples(ctx)
     _check_empty_required_inputs(identifier, samples, ctx)
     agent_nodes = _agent_nodes(name)
     context = _model_context(ctx)
@@ -2271,6 +2346,7 @@ def smoke(ctx: Any) -> dict[str, Any]:
         )
     guard_inputs = input_guard.resolve(
         identifier, project, ei_described, samples=samples, declared=declared,
+        run_root=ctx.workdir,
     )
     input_guard.baseline(ctx.workdir, guard_inputs)
     copies_dir = workdir / "input-copies"
@@ -2644,10 +2720,11 @@ def check_empty_input(ctx: Any) -> dict[str, Any]:
     # never a val or test item. The smoke has just drawn it, so it cannot be refused here.
     split, _record = _smoke_split(ctx)
     project = project_for_nodes()
-    samples = _sample_knobs(ctx.knob("sample_knobs", ""))
+    samples = _smoke_samples(ctx)
     from refactory_dsh import input_guard
     guard_inputs = input_guard.resolve(
         identifier, project, None, samples=samples, declared=declared,
+        run_root=ctx.workdir,
     )
     input_guard.baseline(ctx.workdir, guard_inputs)
     receipt = empty_input.run(
@@ -2749,7 +2826,7 @@ def _revision(
         reason = f"{revision} is unscored, so there is no score to compare against"
     if not reason and [n for n in source.build().nodes.values() if n.kind == "agent"]:
         reason = f"{revision} calls a model, and one sample of it is not a score"
-    samples = _sample_knobs(ctx.knob("sample_knobs", ""))
+    samples = _smoke_samples(ctx)
     missing_samples = sorted(set(samples) - set(state["knobs"]))
     if not reason and missing_samples:
         reason = (
