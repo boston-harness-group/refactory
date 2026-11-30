@@ -109,9 +109,12 @@ def _emit(ctx: nn.RunContext, answer: str) -> dict[str, Any]:
     return produced
 
 
-def _tree(ctx: nn.RunContext, rev: str = "HEAD") -> list[str]:
-    found = ctx.facts["worktree"]
-    return sorted(subprocess.run(["git", "-C", found, "ls-tree", "-r", "--name-only", rev],
+def _tree(ctx: nn.RunContext, rev: str = "") -> list[str]:
+    """The files of ``rev`` (by default the run's branch, its last attempt) in the run's
+    scratch repository, which keeps them after the install removes the worktree."""
+    repo = ctx.facts["target"]
+    return sorted(subprocess.run(["git", "-C", repo, "ls-tree", "-r", "--name-only",
+                                  rev or ctx.facts["branch"]],
                                  capture_output=True, text=True, check=True).stdout.split())
 
 
@@ -137,6 +140,9 @@ def test_an_edit_that_emits_only_ops_keeps_the_readme_and_the_data(tmp_path, pro
     shared = _install(ctx)
 
     assert shared == registry.workspace_root(project) / NAME
+    # The run's worktree is gone once the package is installed; its branch stays.
+    assert not Path(ctx.facts["worktree"]).exists()
+    assert "ops.py" in _tree(ctx)
     assert (shared / "README.md").read_text() == README, "the edit deleted the README"
     assert (shared / "data" / "plate.csv").read_text() == PLATE, "the edit deleted the data"
     assert (shared / "notes.txt").read_text() == NOTES
@@ -271,8 +277,8 @@ def test_links_out_of_the_package_are_dropped_and_links_inside_stay_links(tmp_pa
         create_ops._dropped_link_warning(NAME, "absolute_out.txt"),
         create_ops._dropped_link_warning(NAME, "data/escaping.txt")]
 
-    worktree = Path(ctx.facts["worktree"])
-    for root in (worktree, installed):
+    assert "data/latest.csv" in _tree(ctx)
+    for root in (installed,):
         assert not os.path.lexists(root / "absolute_out.txt"), "a link out was copied"
         assert not os.path.lexists(root / "data" / "escaping.txt"), "a link out was copied"
         assert (root / "data" / "latest.csv").is_symlink()
@@ -294,3 +300,18 @@ def test_a_write_in_place_clears_what_an_earlier_answer_left(tmp_path, project):
     assert not (root / "stale.py").exists(), "an earlier answer's file survived"
     assert (root / "ops.py").read_text() == good_files(NAME)["ops.py"]
     assert ctx.read_json("staging/manifest.json")["kept"] == []
+
+
+def test_a_failing_read_back_leaves_the_worktree(tmp_path, project, monkeypatch):
+    """Review round 2: the worktree is released only once the registry reads the installed
+    package back, so a read-back that fails leaves the reviewed commit where a retry of the
+    install finds it."""
+    from refactory_dsh import sandbox
+
+    ctx = _start(tmp_path, monkeypatch, edit=False)
+    _emit(ctx, render(good_files(NAME)))
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: sandbox.SandboxResult(
+        ok=False, returncode=1, stderr="it does not import"))
+    with pytest.raises(ValueError, match="installed but not readable"):
+        package_delivery.install_package(ctx)
+    assert Path(ctx.facts["worktree"]).is_dir()

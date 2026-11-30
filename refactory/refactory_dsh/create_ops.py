@@ -2427,6 +2427,28 @@ def _check_empty_required_inputs(
             )
 
 
+def guarded_inputs(ctx: Any, identifier: str, project: Path, *, timeout_s: int) -> list[Any]:
+    """The person's inputs a run of ``identifier`` (loaded from ``project``) could reach, as
+    the input guard protects them (C18): its declared inputs, by the brief's samples or the
+    mode's defaults, the folders an undeclared knob defaults to that could be the person's
+    input, and its data nodes' sources (`input_guard.resolve`, with the mode described by
+    `empty_input.describe`). The smoke copies them, and every input window's baseline
+    holds them (`package_check.open_review_window`)."""
+    from refactory_dsh import empty_input as _ei, input_guard, target_guard
+
+    brief = ctx.read_json("brief.json", {}) or {}
+    declared = tuple(brief.get("requires_input")
+                     or declared_inputs(ctx.knob("requires_input", "")))
+    try:
+        described = _ei.describe(identifier, project, timeout_s=min(timeout_s, _ei.DESCRIBE_TIMEOUT_S))
+    except (ValueError, OSError) as error:
+        described = None
+        target_guard.warn(f"input protection is off for this run: describe failed ({error})")
+    return input_guard.resolve(identifier, project_for_nodes(), described,
+                               samples=_smoke_samples(ctx), declared=declared,
+                               run_root=ctx.workdir)
+
+
 def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None) -> dict[str, Any]:
     """One canonical execution of the revision, followed by optional comparison.
 
@@ -2469,21 +2491,9 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None) -
     if budget is not None:
         budget.checkpoint()
         context["budget_ledger"] = str(budget.path)
-    declared = declared_inputs(ctx.knob("requires_input", ""))
-    brief = ctx.read_json("brief.json", {}) or {}
-    declared = tuple(brief.get("requires_input") or declared)
-    from refactory_dsh import empty_input as _ei, input_guard, target_guard
-    try:
-        ei_described = _ei.describe(identifier, project, timeout_s=min(timeout_s, _ei.DESCRIBE_TIMEOUT_S))
-    except (ValueError, OSError) as _desc_err:
-        ei_described = None
-        target_guard.warn(
-            f"input protection is off for this run: describe failed ({_desc_err})"
-        )
-    guard_inputs = input_guard.resolve(
-        identifier, person, ei_described, samples=samples, declared=declared,
-        run_root=ctx.workdir,
-    )
+    from refactory_dsh import input_guard
+
+    guard_inputs = guarded_inputs(ctx, identifier, project, timeout_s=timeout_s)
     if guard is None:
         input_guard.baseline(ctx.workdir, guard_inputs)
     else:

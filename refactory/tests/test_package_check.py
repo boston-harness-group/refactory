@@ -582,6 +582,30 @@ def test_the_builders_command_checks_its_working_tree(tmp_path, project, monkeyp
     assert (clone / ".refactory" / "package-check" / "view").is_dir()
 
 
+@pytest.mark.parametrize("revision_of, blocks", [("", True), (f"{NAME}/plate", False)],
+                         ids=["create", "edit"])
+def test_the_builders_command_follows_create_or_edit_on_the_readme(tmp_path, project,
+                                                                   revision_of, blocks):
+    """Review round 1, M9: a README problem blocks a new package's check and only warns on
+    an edit's, so the builder's command does the same: it follows the run."""
+    clone = tmp_path / "node" / "repo"
+    _commit(clone, {**plate_files(NAME, REFUSES), "README.md": "# plates\n"})
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / "brief.json").write_text(json.dumps({"task_refs": [], "data_node": False,
+                                                    "requires_input": ["input_dir"]}))
+    prepared = {"path": str(clone), "base": "", "env": {"PATH": "/usr/bin"}}
+    package_check.install(workdir, tmp_path / "node", prepared,
+                          {"name": NAME, "acceptance": "package", "revision_of": revision_of})
+    context = json.loads((tmp_path / "node" / package_check.CONTEXT).read_text())
+    assert context["is_new"] is blocks
+    done = subprocess.run([str(tmp_path / "node" / "bin" / package_check.COMMAND)], cwd=clone,
+                          env={**os.environ, "PATH": prepared["env"]["PATH"]},
+                          capture_output=True, text=True, timeout=300, check=False)
+    assert done.returncode == (1 if blocks else 0), done.stdout + done.stderr
+    assert ("README is missing sections" in done.stdout) is blocks
+
+
 def test_the_clone_gets_the_command_only_on_a_package_run(tmp_path, monkeypatch):
     from refactory_dsh import clones, targeted_tests
 
@@ -682,6 +706,39 @@ def test_a_passing_package_check_proceeds(tmp_path, monkeypatch):
     assert ctx.read_json("authoring-evidence.json")["validation"]["status"] == "pass"
 
 
+def test_the_check_evidence_carries_the_smokes_and_the_comparisons_receipts(tmp_path,
+                                                                             monkeypatch):
+    """Review round 1, M24: the evidence the reviewers read as authoritative holds the
+    package check's own receipts, as the smoke gate's did."""
+    from refactory_dsh import design_ops
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+
+    def passing(ctx, *, attempt=""):
+        ctx.write_json("smoke.json", {"status": "pass", "score": 3.0, "workdir": "/w"})
+        ctx.write_json("revision.json", {"revision_of": "src/mode", "before_score": 2.0})
+        return sandbox.SandboxResult(ok=True, stdout="the package check passed")
+
+    monkeypatch.setattr(package_check, "check", passing)
+    design_ops._full_check(ctx, package_check.COMMAND, 180, {}, None, beside_reviews=True,
+                           check_attempt="a1")
+    validation = ctx.read_json("authoring-evidence.json")["validation"]
+    assert validation["smoke"] == {"status": "pass", "score": 3.0, "workdir": "/w"}
+    assert validation["revision"] == {"revision_of": "src/mode", "before_score": 2.0}
+
+
+def test_a_package_is_held_to_its_declared_inputs(tmp_path, project, plates, monkeypatch):
+    """Review round 1, M29: the structural check, the self-check on the loop, holds the
+    package to the inputs the brief declares: one that does not take input_dir goes back."""
+    from tests_support import good_files
+
+    ctx = _run(tmp_path, monkeypatch, good_files(NAME), plates, declared=("input_dir",))
+    problems = package_check.self_check(ctx, "a1")
+    assert any("input_dir" in problem for problem in problems), problems
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "requires_input": []})
+    assert package_check.self_check(ctx, "a2") == []
+
+
 def test_a_package_attempt_is_checked_whole_without_a_targeted_pass(tmp_path, monkeypatch):
     from refactory_dsh import design_ops, failfast
 
@@ -745,3 +802,115 @@ def test_acceptance_defaults_to_tests_and_refuses_anything_else(tmp_path):
     assert design_ops.acceptance(nn.RunContext(tmp_path, facts={"acceptance": "package"})) == "package"
     with pytest.raises(ValueError, match="not one of"):
         design_ops.acceptance(nn.RunContext(tmp_path, facts={"acceptance": "lint"}))
+
+
+# ── the review rounds' input windows resolve inputs as the smoke does (review round 1, M1)
+
+
+def _defaults_to(files: dict[str, str], folder: Path) -> dict[str, str]:
+    """The plate package with ``input_dir`` defaulting to ``folder``."""
+    return {**files, "mode.py": files["mode.py"].replace(
+        'nn.Knob("", "str", description="folder of plate CSVs")',
+        f'nn.Knob({str(folder)!r}, "str", description="folder of plate CSVs")')}
+
+
+def _reviewer_writes(ctx, path: Path) -> str:
+    """Open the attempt's review round, write into ``path`` as a reviewer that ran the
+    package on the person's input would, and return what the round's check says."""
+    view = package_check.open_review_window(ctx, "a1")
+    assert Path(view).is_dir()
+    path.write_text("well,value\nA1,9\n")
+    return package_check.review_window_damage(ctx, "a1")
+
+
+def test_a_declared_input_with_no_sample_is_watched_at_its_default(tmp_path, project,
+                                                                    monkeypatch):
+    """The brief declares input_dir and names no sample: the round watches the folder the
+    mode defaults to, as the smoke does."""
+    folder = tmp_path / "default-plates"
+    folder.mkdir()
+    (folder / "p1.csv").write_text("well,value\nA1,0.1\n")
+    ctx = _run(tmp_path, monkeypatch, _defaults_to(plate_files(NAME, REFUSES), folder), folder)
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {}})
+    said = _reviewer_writes(ctx, folder / "p1.csv")
+    assert "a review run of the package modified the person's input" in said
+    assert str(folder / "p1.csv") in said
+
+
+def test_an_undeclared_input_like_default_folder_is_watched(tmp_path, project, monkeypatch):
+    """The C1 incident: a knob nobody declared defaults to a folder in the person's project,
+    which the mode could change. The round watches it, as the smoke does."""
+    folder = project / "plates"
+    folder.mkdir()
+    (folder / "p1.csv").write_text("well,value\nA1,0.1\n")
+    ctx = _run(tmp_path, monkeypatch, _defaults_to(plate_files(NAME, REFUSES), folder), folder,
+               declared=())
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {}})
+    said = _reviewer_writes(ctx, folder / "p1.csv")
+    assert "modified the person's input" in said and str(folder / "p1.csv") in said
+
+
+_SOURCE_MODE = '''\
+"""Summarise every file of a folder, one item each."""
+from refactory_dsh import nn
+
+OPS = "refactory_packages.{name}.ops"
+
+
+class Plate(nn.Mode):
+    name = "plate"
+    description = "count the files of a folder"
+
+    @classmethod
+    def declare(cls):
+        return {{"min_items": nn.Knob(1, "int", lo=1, hi=10)}}
+
+    def build(self):
+        graph = nn.Graph()
+        graph.add(nn.Node("data", "data", subgraph_entry="work", subgraph_exit="work",
+                          source_path={source!r}, source_format="directory",
+                          writes=("current_item.json",), produces=("item_scores",)))
+        graph.add(nn.Node("work", "op", call=OPS + ":record", knobs=("min_items",),
+                          reads=("current_item.json",), writes=("seen.json",),
+                          produces=("value",)))
+        graph.connect("data", "work")
+        return graph
+
+    def score(self, run):
+        return 0.0
+'''
+
+
+def test_a_data_node_source_is_watched(tmp_path, project, monkeypatch):
+    """A data node reading a source_path: the round watches that folder, as the smoke does."""
+    from tests_support import good_data_files
+
+    folder = tmp_path / "items"
+    folder.mkdir()
+    (folder / "p1.csv").write_text("well,value\nA1,0.1\n")
+    files = good_data_files(NAME, "unused:Task")
+    files["mode.py"] = _SOURCE_MODE.format(name=NAME, source=str(folder))
+    files["__init__.py"] = files["__init__.py"].replace("Chore", "Plate")
+    ctx = _run(tmp_path, monkeypatch, files, folder, declared=())
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {}})
+    said = _reviewer_writes(ctx, folder / "p1.csv")
+    assert "modified the person's input" in said and str(folder / "p1.csv") in said
+
+
+def test_the_judging_window_catches_a_write_after_the_reviews(tmp_path, project, plates,
+                                                              monkeypatch):
+    """M2: the probe rerun, a QA re-run, the QA judge and the overwatch run after the
+    review round is closed; the judging window (opened from the review round's inputs)
+    catches a write they make, and a repeat after a send-back stops the run."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    package_check.open_review_window(ctx, "a1")
+    assert package_check.review_window_damage(ctx, "a1") == ""
+    package_check.open_window(ctx, "a1", "judging")
+    (plates / "p1.csv").write_text("well,value\nA1,9\n")
+    said = package_check.window_damage(ctx, "a1", "judging")
+    assert "after the reviews" in said and str(plates / "p1.csv") in said
+    package_check.open_review_window(ctx, "a2")
+    package_check.open_window(ctx, "a2", "judging")
+    (plates / "p1.csv").write_text("well,value\nA1,10\n")
+    with pytest.raises(BuildLoopStop, match="written again"):
+        package_check.window_damage(ctx, "a2", "judging")

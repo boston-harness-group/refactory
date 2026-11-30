@@ -112,9 +112,27 @@ def delivery_md(text: str, located: dict[str, Any]) -> str:
 
 
 def _kept(ctx: Any) -> tuple[worktree.Worktree, str, str]:
+    """The run's worktree, the reviewed commit, and where the work stays: the run's own
+    scratch repository, on its branch (`release_worktree` removes only the worktree)."""
     found = worktree.require_current(ctx.workdir)
     commit = str(ctx.facts.get("commit") or found.head)
-    return found, commit, f"{found.path} (branch {found.branch}, commit {commit[:12]})"
+    return found, commit, f"{found.target} (branch {found.branch}, commit {commit[:12]})"
+
+
+def release_worktree(found: worktree.Worktree) -> None:
+    """Remove the run's worktree of its scratch repository, and its record, once the run is
+    over (installed, or halted with the work kept): the branch and its commits stay in the
+    run's ``package-repo``, so nothing is left under the worktrees folder for a package."""
+    path, target = Path(found.path), Path(found.target)
+    if path.exists():
+        worktree.git(target, "worktree", "remove", "--force", str(path))
+    worktree.git(target, "worktree", "prune")
+    record = path.with_name(f"{path.name}.json")
+    record.unlink(missing_ok=True)
+    try:
+        path.parent.rmdir()  # the scratch repository's slot, when nothing else is in it
+    except OSError:
+        pass
 
 
 def judged_complete(ctx: Any) -> None:
@@ -212,15 +230,21 @@ def install_package(ctx: Any) -> dict[str, Any]:
     from refactory_dsh.create_ops import install_conflict, swap_in
     from refactory_dsh.package_check import _archive
 
+    from refactory_dsh.delivery import _validate_design_after_corrections
+
     name = str(ctx.facts["name"])
     project = _project(ctx)
     found, commit, kept = _kept(ctx)
     shared = destination(project, name)
+    # As design's delivery does: a correction that lost a section of design.md the run's
+    # record is read from is undone.
+    _validate_design_after_corrections(Path(ctx.workdir))
     draft = delivery.draft_fact(ctx)
     if draft:
         reason = (f"the reviews did not pass within the run's limits ({draft.get('reason', '')}), "
                   f"so nothing was installed; the work is kept at {kept}")
         report = _update_report(ctx, installed=False, install_result=DRAFT, install_note=reason)
+        release_worktree(found)
         return {"install_result": DRAFT, "install_note": reason,
                 "created": json.dumps(report, default=str)}
     try:
@@ -228,6 +252,7 @@ def install_package(ctx: Any) -> dict[str, Any]:
     except ValueError as conflict:
         report = _update_report(ctx, installed=False, install_result=CONFLICT,
                                 install_note=str(conflict))
+        release_worktree(found)
         return {"install_result": CONFLICT, "install_note": str(conflict),
                 "created": json.dumps(report, default=str)}
     built = Path(ctx.workdir) / "install" / uuid.uuid4().hex
@@ -247,6 +272,9 @@ def install_package(ctx: Any) -> dict[str, Any]:
     described = sandbox.describe_package(name, project=project)
     if not described.ok:
         raise ValueError(f"the package is installed but not readable: {described.problem()}")
+    # Only once the registry reads it back: a read-back that fails leaves the worktree, so
+    # a retry of this step finds the reviewed commit where it was.
+    release_worktree(found)
     ctx.write_json("registered.json", described.payload["describe"])
     registered = ", ".join(described.payload["ids"])
     report = _update_report(ctx, installed=True, install_result=INSTALLED,
