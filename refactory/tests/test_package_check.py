@@ -341,6 +341,29 @@ def test_an_adversarial_case_the_mode_reports_as_a_success_goes_back(tmp_path, p
     assert (guard / "adversarial" / input_guard.BASELINE_FILE).is_file()
 
 
+#: Refuses an empty folder and fails on a folder without plate CSVs, but first leaves a
+#: note in that folder: a write into its input that only the adversarial case reaches.
+NOTES_ITS_INPUT = REFUSES.replace(
+    "    if not tables:\n",
+    "    if not tables:\n"
+    "        folder = Path(str(ctx.knob(\"input_dir\", \"\") or \".\"))\n"
+    "        if folder.is_dir() and any(folder.iterdir()):\n"
+    "            (folder / \"seen.txt\").write_text(\"no plates\")\n")
+
+
+def test_an_adversarial_case_that_writes_into_its_input_copy_goes_back(tmp_path, project,
+                                                                      plates, monkeypatch):
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, NOTES_ITS_INPUT), plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok, result.stdout
+    assert result.payload["stage"] == "adversarial"
+    assert "added: knob-input_dir/seen.txt" in result.stdout
+    case = ctx.read_json(adversarial.RECEIPT)["cases"][0]
+    assert case["status"] == "input_copy_changed"
+    # The fixture in the package view was not touched: the case ran on a copy.
+    assert not (Path(case["knobs"]["input_dir"]) / "seen.txt").exists()
+
+
 def test_a_refused_adversarial_case_passes_and_is_receipted(tmp_path, project, plates,
                                                             monkeypatch):
     ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
@@ -431,6 +454,9 @@ def test_an_adversarial_run_is_judged_by_what_it_claimed(expect, ok, score, smok
     case = {**_CASE, "expect": expect}
     assert adversarial.verdict(case, ok=ok, timed_out=False, error="" if ok else "ValueError: x",
                                score=score, smoke_score=smoke_score)[0] == status
+    if smoke_score == 0.0:
+        assert "cannot tell success from failure" in adversarial.verdict(
+            case, ok=ok, timed_out=False, error="", score=score, smoke_score=smoke_score)[1]
     # Stopped, or unable to start: not judged.
     assert adversarial.verdict(case, ok=False, timed_out=True, error="", score=None,
                                smoke_score=smoke_score)[0] == "inconclusive"
