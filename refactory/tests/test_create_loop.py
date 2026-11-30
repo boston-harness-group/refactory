@@ -522,7 +522,7 @@ def test_a_mode_that_fails_on_the_sample_is_fixed_before_any_review(tmp_path, pr
     builds = _builder_prompts(model)
     assert len(builds) == 2
     # The builder is told the run runs its mode on the samples as soon as it stops.
-    assert "the run itself runs the mode on the brief's samples" in builds[0]
+    assert "the run runs the mode on copies of the brief's samples" in builds[0]
     told = builds[1].split("## What went wrong last time", 1)[1].split("## What the reviews", 1)[0]
     assert "the mode failed when run on the brief's samples" in told
     assert "is not a git repository" in told
@@ -594,7 +594,8 @@ def test_each_builder_is_told_when_its_adversarial_cases_run(name):
         assert "during the review" not in emit and "before the focused QA" in emit
     else:
         assert PACKAGE_SELF_CHECK in emit and PACKAGE_SELF_CHECK_FAST not in emit
-        assert "on its adversarial cases, all at once, before any review" in emit
+        assert "When you stop, before any review, the run runs the mode" in emit
+        assert "on its adversarial cases" in emit
 
 
 def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path, project):
@@ -617,7 +618,8 @@ def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path,
 
     builds = _builder_prompts(model)
     assert len(builds) == 2
-    assert "on its adversarial cases, all at once, before any review" in builds[0]
+    assert "before any review, the run runs the mode" in builds[0]
+    assert "on its adversarial cases" in builds[0]
     told = builds[1].split("## What went wrong last time", 1)[1].split("## What the reviews", 1)[0]
     assert "the case 'a folder with no plate CSV', declared to fail" in told
     reviews = [i for i, p in enumerate(model.prompts) if "You are the health checker." in p]

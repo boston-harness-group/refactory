@@ -300,7 +300,7 @@ def test_design_emit_works_in_a_clone_whose_diff_is_its_answer():
     of the last attempt, runs what it needs there, and stops; the runtime derives emit.txt
     from the clone's diff (`workspace.py`). So the block grammar (`emit_scope`), "write
     nothing but emit.txt" and the probe instruction are gone from its prompt, and its
-    checklist reverts in the workspace rather than in a draft emit.txt."""
+    checklist reverts nothing: the check and the correction audit do (owner, 2026-11-30)."""
     from refactory_dsh.fast import DesignFastMode
 
     for mode in (DesignMode(), DesignFastMode()):
@@ -313,7 +313,8 @@ def test_design_emit_works_in_a_clone_whose_diff_is_its_answer():
                      "{{probe_instruction}}", "Answer with file blocks"):
             assert gone not in prompt, gone
     checklist = DesignMode().build().nodes["emit"].prompt_template
-    assert "revert that change in the workspace and run the same test again: it must fail" in checklist
+    assert "needs a test that fails without it; run that test once" in checklist
+    assert "revert that change in the workspace" not in checklist
     assert "draft emit.txt" not in checklist
 
 

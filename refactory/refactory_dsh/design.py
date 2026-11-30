@@ -56,11 +56,13 @@ CODE_GRAPH_WAIT_MAX_S = 540
 #: no longer reverts and reruns to prove a test (owner, 2026-11-30): the check runs its new
 #: tests against the base (`base_check.compute_test_guardedness`, blocking) and the
 #: correction audit reverts each correction's code and runs its test
-#: (`base_check.compute_site_reverts`, blocking).
+#: (`base_check.compute_site_reverts`, blocking). An ask that is not a correction gets only
+#: the first: its new tests must fail on the base, with the whole change gone.
 EMIT_CHECKLIST = (
     "\n## Before you stop\n"
     "- Each correction made at the design gate and each ask in the brief needs a test that "
-    "fails without it; run that test once. The checks revert your change and rerun it.\n"
+    "fails without it; run that test once. The check runs your new tests without your "
+    "change, and the audit reverts each correction's code and reruns its test.\n"
     "- Avoid a test that calls the helper under test instead of driving the real path the "
     "brief names, test inputs nothing uses (such as a verdict list nothing consumes), and "
     "assertions on results the test built by hand.\n"
@@ -355,7 +357,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                       "deliverable_kind", "review_instructions", "verification_methods",
                       "requirements_and_corrections",
                       *repo_change.produces(), "delivery", "delivery_plan",
-                      "has_pitfalls_step", "pitfalls", "pitfalls_review", "builder_tests",
+                      "has_pitfalls_step", "pitfalls", "pitfalls_review",
                       "claims_check_feedback", "design_review_status", "refine_context",
                       "gate_strategy_feedback", "gate_revision_instruction", "finish",
                       "finish_items_check"),

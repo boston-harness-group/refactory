@@ -1154,7 +1154,7 @@ Worker routes and durable receipts over DSH's named-provider registry.
 | function | `session_store_choice` | `(value: 'str \| None' = None) -> 'str'` |
 | function | `session_store_rows` | `(store: 'Path \| None') -> 'list[dict[str, Any]]'` |
 | function | `validate_route` | `(route: 'dict[str, Any]') -> 'dict[str, Any]'` |
-| function | `write_patch` | `(path: 'Path', runtime_root: 'Path', route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None' = None, *, workspace_root: 'Path \| None' = None, tool_home: 'Path \| None' = None, system_prompt: 'str' = '', tool_policy: 'str' = '', seal: 'dict[str, Any] \| None' = None, session_store: 'Path \| None' = None) -> 'None'` |
+| function | `write_patch` | `(path: 'Path', runtime_root: 'Path', route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None' = None, *, workspace_root: 'Path \| None' = None, tool_home: 'Path \| None' = None, system_prompt: 'str' = '', tool_policy: 'str' = '', seal: 'dict[str, Any] \| None' = None, session_store: 'Path \| None' = None, quiet_command_s: 'int' = 0) -> 'None'` |
 
 - **`GraphTelemetry`** — One coordinator receipt; node subprocesses own distinct worker receipts.
 - **`StepRoutes`** — The routes a run names -- its own, and each role's and node's in its route maps --

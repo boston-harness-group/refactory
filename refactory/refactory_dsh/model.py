@@ -1869,7 +1869,8 @@ class DshModelClient:
     def observes_activity(self) -> bool:
         """Whether this is a node session on a backend that reports activity
         (`ACTIVITY_BACKENDS`): inactivity, not a wall, ends it."""
-        return self._worker_backend in ACTIVITY_BACKENDS and bool(getattr(self, "_node_id", ""))
+        return (getattr(self, "_worker_backend", "") in ACTIVITY_BACKENDS
+                and bool(getattr(self, "_node_id", "")))
 
     def backstop_limit(self) -> int:
         """The harness backstop on this node's session (`DEFAULT_BACKSTOP_S` unless set)."""
@@ -1881,7 +1882,8 @@ class DshModelClient:
         activity only, else 0 (off)."""
         if not self.observes_activity():
             return 0
-        limit = self._inactivity_s if self._inactivity_s is not None else DEFAULT_INACTIVITY_S
+        chosen = getattr(self, "_inactivity_s", None)
+        limit = chosen if chosen is not None else DEFAULT_INACTIVITY_S
         return max(0, limit)
 
     def _last_frame(self, started_epoch: float) -> float:

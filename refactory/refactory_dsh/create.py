@@ -276,8 +276,8 @@ _SAMPLES_AS_GIVEN = (
 #: catches what it should: it runs the adversarial cases and the empty input.
 PACKAGE_SELF_CHECK = (
     TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
-    + "When you stop, the run runs the mode on copies of the brief's samples, on empty "
-    "input and on its adversarial cases; a mode that fails or claims success on a case "
+    + "When you stop, before any review, the run runs the mode on copies of the brief's "
+    "samples, on empty input and on its adversarial cases; a mode that fails or claims success on a case "
     "comes back to you. " + _SAMPLES_AS_GIVEN
     + "Never run the mode on the person's input itself.\n"
 )
@@ -286,11 +286,10 @@ PACKAGE_SELF_CHECK = (
 #: `package_check.check`) runs the samples, the empty input and the adversarial cases at
 #: once, before its focused QA.
 PACKAGE_SELF_CHECK_FAST = (
-    _PACKAGE_STRUCTURE_CHECK
-    + "As soon as you stop, the run's focused check runs the mode on the brief's samples "
-    "(on copies, with a model), with its input empty and on its adversarial cases, before "
-    "the focused QA: a mode that fails there, or reports success on one of its cases, "
-    "comes back to you to fix. " + _SAMPLES_AS_GIVEN
+    TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
+    + "When you stop, before the focused QA, the focused check runs the mode on copies of "
+    "the brief's samples, on empty input and on its adversarial cases; a mode that fails or claims success on a "
+    "case comes back to you. " + _SAMPLES_AS_GIVEN
     + "Never run the mode on the person's input itself.\n"
 )
 
@@ -514,7 +513,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
                       "design_review", "api", "reference", "task_ref", "class_of_work",
                       "data_node", "requires_input", "research_review", "qa_gate",
                       "overwatch_review", "source_hash", "source_existed", "dest_hash",
-                      "dest_existed", "check", "acceptance", "delivery", "builder_tests",
+                      "dest_existed", "check", "acceptance", "delivery",
                       "deliverable_kind", "review_instructions", "verification_methods",
                       "requirements_and_corrections", "finish_items_check",
                       "design_review_feedback", "design_review_status", "claims_check_feedback",

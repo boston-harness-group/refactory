@@ -413,7 +413,7 @@ class DesignFastMode(DesignMode):
                       "deliverable_kind", "review_instructions", "verification_methods",
                       "requirements_and_corrections",
                       "source_project", "source_files", "repair_feedback", "repairs_used",
-                      "builder_tests", *repo_change.produces()),
+                      *repo_change.produces()),
             notes="read the artifact brief, and say where the run works",
         ))
         _strategy_node(graph, artifact=True)

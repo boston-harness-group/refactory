@@ -511,7 +511,6 @@ def build_loop_start(ctx: Any, *, brief: str, deliverable_kind: str) -> dict[str
     ctx.write_json("feedback-initial.json", {"validation": "(no check has run yet)", **UNREFUSED})
     return {
         "validation": "(no check has run yet)",
-        "builder_tests": NO_BUILDER_TESTS,
         "deliverable_kind": deliverable_kind,
         "review_instructions": (REPO_CHANGE_REVIEW_INSTRUCTIONS
                                 if deliverable_kind == "repository_change"
@@ -523,12 +522,6 @@ def build_loop_start(ctx: Any, *, brief: str, deliverable_kind: str) -> dict[str
         "requirements_and_corrections": brief if brief else "(no requirements yet)",
         **UNREFUSED,
     }
-
-
-#: What the builder's briefing says about the time of its targeted tests before any self-check
-#: has measured them. The command itself (`targeted_tests.COMMAND`) is the same on every
-#: dispatch: it selects for the workspace's change as it is when the builder runs it.
-NO_BUILDER_TESTS = "No self-check has timed these tests yet."
 
 
 #: What a scoped change's plan is compiled from, in place of the perspectives step.
@@ -2580,9 +2573,6 @@ def _fixup_self_check(ctx: Any, command: str, check_timeout: int, prev_record: d
         alone=selection.alone,
     )
     _record_self_check_passed(ctx, command, prepass.passed_ids, here)
-    # The builder's next briefing: how long this self-check's tests took.
-    ctx.set_fact("builder_tests",
-                 builder_tests(command, prepass, [*earlier, {"timings": prepass.timings}], root))
     inherited, base = [], ""
     if prepass.failing_ids:
         _, inherited, base = _the_changes_failures(
@@ -2745,35 +2735,6 @@ def targeted_command(command: str, names: list[str], root: Path) -> tuple[str, s
     ids = [name for name in names if "::" in name or " > " in name]
     return build_probe_command(command, ids, root=root,
                                test_files=[name for name in names if name not in ids])
-
-
-def builder_tests(command: str, prepass: Any, entries: list[dict[str, Any]], root: Path) -> str:
-    """What the builder's briefing says about the time of the tests a self-check ran.
-
-    The tests are those the self-check selected, which the builder's command runs
-    (`targeted_tests`). The time is what the self-check measured: its elapsed seconds when
-    every selected test ran, else the sum of the files' own measured seconds
-    (`test_selection.costs_from_record`) when each is known and none is a lower bound.
-    With no measurement, or a check that cannot be targeted, it says none was timed,
-    rather than guess.
-    """
-    from refactory_dsh import test_selection
-
-    names = list(prepass.selection)
-    line, refusal = targeted_command(command, names, root)
-    if refusal or not line:
-        return NO_BUILDER_TESTS
-    seconds: float | None = None
-    if prepass.ran_ids and not prepass.cut_ids and not prepass.notes:
-        seconds = prepass.elapsed_s
-    else:
-        files = {test_selection._file_of(name) for name in names}
-        costs = test_selection.costs_from_record(entries, root)
-        if files <= costs.keys() and not files & set(test_selection.lower_bounds(entries)):
-            seconds = sum(costs[name] for name in files)
-    if not seconds:
-        return NO_BUILDER_TESTS
-    return f"The last self-check's tests took about {max(1, round(seconds))} s."
 
 
 def _fixup_changes(root: Path, found: Any, last: dict[str, Any]) -> tuple[list[str], str]:

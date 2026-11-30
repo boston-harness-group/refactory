@@ -362,7 +362,8 @@ def test_only_design_modes_builder_checks_each_correction_fails_without_its_chan
     assert EMIT_CHECKLIST in emit and emit.index(WORKSPACE_BRIEFING) < emit.index(EMIT_CHECKLIST)
     for line in ("Each correction made at the design gate and each ask in the brief needs a "
                  "test that fails without it; run that test once.",
-                 "The checks revert your change and rerun it.",
+                 "The check runs your new tests without your change, and the audit reverts "
+                 "each correction's code and reruns its test.",
                  "calls the helper under test", "a verdict list nothing consumes",
                  "results the test built by hand"):
         assert line in EMIT_CHECKLIST, line
@@ -410,7 +411,8 @@ def test_the_workspace_builder_runs_only_the_tests_of_the_code_it_touched():
     assert briefed == {"default_pack-design": WORKSPACE_BRIEFING,
                        "default_pack-design_fast": WORKSPACE_BRIEFING_FAST}
     scoped = {key for key, node in told.items() if node is not None and TEST_SCOPE in node.prompt_template}
-    assert {"default_pack-design", "default_pack-design_fast", "default_pack-create"} <= scoped
+    assert scoped == {"default_pack-design", "default_pack-design_fast", "default_pack-create",
+                      "default_pack-edit", "default_pack-create_fast", "default_pack-edit_fast"}
     for line in ("Run only the tests of the code you touched (its modules' test files) and your "
                  "new tests", "no wider sweeps, no revert-and-rerun proofs"):
         assert line in TEST_SCOPE, line

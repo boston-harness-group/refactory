@@ -2,13 +2,13 @@
  *
  * The overlay `workers.write_patch` writes composes onto DSH's base and headless profiles;
  * its `refactory-quiet-commands` plugin, through a real AgentLoop and a scripted model,
- * runs each `bash` call under the guard. The `bash` here runs `bash -c` as DSH's local
- * executor does and returns what it printed; the scripted model calls it once per command
- * in the request and the result each call returned is reported, with what the tool was
- * given and how long it took.
+ * runs each call of DSH's real `bash` tool (`dsh-tool-bash` over the local executor, with
+ * the overlay's own bash configuration) under the guard. The scripted model calls `bash`
+ * once per command in the request; reported are the result each call returned, how long
+ * it took, and the command a later hook (`tools/post-execute`) saw, which must be the one
+ * the model wrote.
  */
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -21,6 +21,7 @@ const packagePath = (prefix, packageName) => {
   assert.ok(folder, `missing installed package ${prefix}`)
   return join(root, 'node_modules/.pnpm', folder, 'node_modules', packageName)
 }
+const load = async name => { const mod = await import(pathToFileURL(join(packagePath(`@deepseek-ai+${name}@`, `@deepseek-ai/${name}`), 'lib/index.js')).href); return mod.default ?? mod }
 const project = createRequire(join(root, 'package.json'))
 const installed = createRequire(project.resolve('@deepseek-ai/dsh/package.json'))
 const boot = await import(pathToFileURL(installed.resolve('@deepseek-ai/dsh-app-boot')).href)
@@ -36,26 +37,21 @@ const testkit = await import(pathToFileURL(join(packagePath('@deepseek-ai+dsh-ag
 const { LlmAdapter, createUserMessage } = await import(pathToFileURL(join(packagePath('@deepseek-ai+dsh-llm@', '@deepseek-ai/dsh-llm'), 'lib/index.js')).href)
 const ctx = new Context()
 await testkit.mountAgentLoopTestDependencies(ctx)
-const given = []
-const results = []
-ctx.tools.register({
-  name: 'bash', description: 'test bash',
-  parameters: { type: 'object', properties: { command: { type: 'string' } } },
-  output: { schema: { type: 'string' }, render: value => [{ type: 'text', text: value }] },
-  async execute(args) {
-    given.push(args.command)
-    const started = Date.now()
-    const child = spawn('bash', ['-c', args.command], { cwd: request.cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
-    let text = ''
-    child.stdout.on('data', chunk => { text += chunk })
-    child.stderr.on('data', chunk => { text += chunk })
-    const code = await new Promise(done => child.on('close', status => done(status)))
-    results.push({ text, code, elapsed_ms: Date.now() - started })
-    return `${text}[exit code: ${code}]`
-  },
-})
+const configOf = id => entries.find(row => row.id === id)?.config ?? {}
+await ctx.plugin(await load('dsh-subprocess-local'), {})
+await ctx.plugin(await load('dsh-shell-env'), { dshHome: join(request.cwd, '.dsh-home'), ...configOf('shell-env') })
+await ctx.plugin(await load('dsh-bash-local'), { cwd: request.cwd, ...configOf('bash-sandbox') })
+await ctx.plugin(await load('dsh-tool-bash'), configOf('tool-bash'))
 const plugin = await import(pathToFileURL(quietRow.name).href)
 plugin.apply(ctx, quietRow.config)
+const started = new Map()
+const results = []
+ctx.on('tools/pre-execute', (exec, next) => { started.set(exec.callId, Date.now()); return next() })
+ctx.on('tools/post-execute', (exec, result, next) => {
+  results.push({ seen: exec.arguments.command, elapsed_ms: Date.now() - started.get(exec.callId),
+    text: result.content.map(block => block.text ?? '').join('') })
+  return next()
+})
 let requests = 0
 class ScriptedAdapter extends LlmAdapter {
   providerInfo(provider) { return { id: provider, name: 'Scripted provider' } }
@@ -65,7 +61,7 @@ class ScriptedAdapter extends LlmAdapter {
     const command = request.commands[requests++]
     if (command !== undefined) {
       const block = { type: 'tool-call', id: `call-${requests}`, name: 'bash',
-        arguments: JSON.stringify({ command }) }
+        arguments: JSON.stringify({ command, description: 'Run the scripted command' }) }
       yield { type: 'block-start', index: 0, blockType: 'tool-call' }
       yield { type: 'block-end', index: 0, block }
       yield { type: 'finish', reason: { kind: 'stop' } }
@@ -84,7 +80,7 @@ const handle = await harness.create('quiet-commands-test', { provider: 'scripted
 try {
   handle.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }] }))
   await handle.whenIdle()
-  console.log(JSON.stringify({ config: quietRow.config, given, results }))
+  console.log(JSON.stringify({ config: quietRow.config, results }))
 } finally {
   handle.cancel({ kind: 'disposed' })
 }

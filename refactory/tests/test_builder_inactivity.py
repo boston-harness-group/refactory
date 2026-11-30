@@ -225,6 +225,47 @@ def test_a_stop_dsh_sends_the_guard_reaches_the_command(tmp_path):
     assert _gone(int((tmp_path / "child.pid").read_text()))
 
 
+def test_a_sigkill_dsh_sends_the_group_ends_the_command_too(tmp_path):
+    # DSH starts the command as a group's leader and SIGKILLs that group: the guard cannot
+    # pass that on, so the command must still be in it.
+    guard = subprocess.Popen([sys.executable, "-I", str(workers.QUIET_GUARD), "30", "--", "bash", "-c",
+                              "sleep 60 & echo $! > child.pid; echo ready; wait"],
+                             cwd=tmp_path, stdout=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        assert guard.stdout.readline() == "ready\n"
+        os.killpg(guard.pid, signal.SIGKILL)
+        assert guard.wait(timeout=20) == -signal.SIGKILL
+    finally:
+        guard.kill()
+        guard.wait()
+    assert _gone(int((tmp_path / "child.pid").read_text())), "the command outlived the group's SIGKILL"
+
+
+def test_a_background_process_holding_the_output_gets_the_exit_grace_and_is_left_alone(tmp_path):
+    elapsed, done = _guard(tmp_path, "sleep 20 & echo $! > bg.pid; echo hi", window=30)
+    pid = int((tmp_path / "bg.pid").read_text())
+    try:
+        assert (done.returncode, done.stdout) == (0, "hi\n") and "stopped" not in done.stderr
+        assert quiet_guard.EXIT_GRACE_S <= elapsed < 10
+        assert not _gone_now(pid), "the guard killed a background process the command left"
+    finally:
+        os.kill(pid, signal.SIGKILL)
+
+
+def _gone_now(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return Path(f"/proc/{pid}/stat").read_text().split(") ")[-1].startswith("Z")
+
+
+def test_a_command_that_closes_its_output_and_goes_quiet_is_still_stopped(tmp_path):
+    elapsed, done = _guard(tmp_path, "echo bye; exec >&- 2>&-; sleep 60")
+    assert done.returncode == 124 and done.stdout == "bye\n" and STOPPED in done.stderr
+    assert elapsed < 10
+
+
 def _patch(tmp_path: Path, **overrides) -> list[dict]:
     patch = tmp_path / "patch.yml"
     settings = dict(workspace_root=tmp_path, tool_home=tmp_path / ".refactory", quiet_command_s=7)
@@ -265,9 +306,10 @@ def _dsh_installed() -> None:
 
 
 def test_dsh_runs_each_bash_call_under_the_guard(tmp_path):
-    """Through a real AgentLoop with the overlay `write_patch` writes: a silent command is
-    stopped and the agent reads why; one that keeps printing runs past the window; the
-    command reaches bash as the model wrote it, quotes and all."""
+    """Through a real AgentLoop and DSH's real bash tool, with the overlay `write_patch`
+    writes: a silent command is stopped and the agent reads why; one that keeps printing
+    runs past the window; the command reaches bash as the model wrote it, quotes and all;
+    and the hooks after the call see the model's command, not the guard's."""
     _dsh_installed()
     patch = tmp_path / "patch.yml"
     workers.write_patch(patch, ROOT, {"worker_backend": "dsh", "permission_mode": "skip",
@@ -283,13 +325,13 @@ def test_dsh_runs_each_bash_call_under_the_guard(tmp_path):
                             env={"PATH": os.environ.get("PATH", "/usr/bin"), "HOME": str(tmp_path)})
     assert result.returncode == 0, result.stderr
     observed = json.loads(result.stdout.splitlines()[-1])
-    assert all(shlex.split(given)[:3] == ["exec", sys.executable, "-I"] for given in observed["given"])
+    assert [call["seen"] for call in observed["results"]] == commands
     silent, chatty, quoted = observed["results"]
-    assert silent["code"] == 124 and silent["text"].startswith("started\n") and STOPPED in silent["text"]
-    assert silent["elapsed_ms"] < 10_000
-    assert chatty["code"] == 0 and chatty["text"].count("tick") == 6 and "stopped" not in chatty["text"]
-    assert chatty["elapsed_ms"] > 2_000
-    assert quoted == {**quoted, "code": 0, "text": "IT'S 42\n"}
+    assert silent["text"].startswith("started\n") and STOPPED in silent["text"]
+    assert "[exit code: 124]" in silent["text"] and silent["elapsed_ms"] < 10_000
+    assert chatty["text"].count("tick") == 6 and "stopped" not in chatty["text"]
+    assert "exit code" not in chatty["text"] and chatty["elapsed_ms"] > 2_000
+    assert quoted["text"].startswith("IT'S 42\n"), quoted
 
 
 #: A stand-in DSH CLI: runs each command through the quiet-command plugin its patch gives

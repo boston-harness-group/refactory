@@ -856,7 +856,7 @@ def wire_build_loop(
     self_check_produces = (*check_produces, *repo_change.CHECK_PRODUCES,
                            "review_feedback", "review_baseline",
                            "self_check_fixup_count", "total_self_check_fixups_used",
-                           "builder_tests", "draft_delivery", "early_asks_rereads",
+                           "draft_delivery", "early_asks_rereads",
                            "early_asks_reread", "finish_rounds")
     graph.add(Node(
         "prepare_check", "gate", evaluator=f"{OPS}:prepare_check", role="validation",

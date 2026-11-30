@@ -125,6 +125,7 @@
     "refactory_dsh.paths",
     "refactory_dsh.pin",
     "refactory_dsh.profiles",
+    "refactory_dsh.quiet_guard",
     "refactory_dsh.recovery",
     "refactory_dsh.registry",
     "refactory_dsh.run",
@@ -354,6 +355,11 @@
       "path": "refactory_dsh/no_tools_plugin.mjs",
       "classification": "core",
       "reason": "no-tools registry guard and provider boundary used by workers"
+    },
+    {
+      "path": "refactory_dsh/quiet_commands_plugin.mjs",
+      "classification": "core",
+      "reason": "runs each bash call of a node session under quiet_guard, used by workers"
     },
     {
       "path": "refactory_dsh/tools_plugin.mjs",

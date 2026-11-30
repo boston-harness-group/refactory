@@ -876,32 +876,7 @@ def test_the_self_check_runs_its_selection_and_the_builder_runs_only_its_own_tes
     for prompt in (first_emit, second_emit):
         assert TEST_SCOPE in prompt
         assert "refactory-targeted-tests" not in prompt and "tests took about" not in prompt
-        assert design_ops.NO_BUILDER_TESTS not in prompt and "{{builder_tests}}" not in prompt
-
-
-def test_the_builder_is_told_a_time_only_when_the_run_measured_one(tmp_path):
-    """A self-check that ran everything states its elapsed time; one cut at its limit
-    states the sum of its files' measured times, or that none was timed when a file has none
-    or only a lower bound. It never guesses."""
-    repo = _target(tmp_path / "repo", {**PINNED, "tests/test_other.py": "def test_other():\n    pass\n"})
-    check = "python -m pytest -q -n 4 tests"
-    names = ["tests/test_pin.py", "tests/test_other.py"]
-
-    def prepass(**fields):
-        return SimpleNamespace(**{"selection": names, "ran_ids": names, "cut_ids": [], "notes": [],
-                                  "elapsed_s": 41.4, "timings": [], **fields})
-
-    none = design_ops.NO_BUILDER_TESTS
-    assert design_ops.builder_tests(check, prepass(), [], repo) == (
-        "The last self-check's tests took about 41 s.")
-    cut = prepass(ran_ids=names[:1], cut_ids=names[1:])
-    assert design_ops.builder_tests(check, cut, [], repo) == none
-    timed = [{"timings": [{"tests": [name], "s": 7.0, "counted": True}]} for name in names]
-    assert "took about 14 s" in design_ops.builder_tests(check, cut, timed, repo)
-    bounded = [{"timings": [{"tests": [names[0]], "s": 7.0, "counted": True},
-                            {"tests": [names[1]], "s": 9.0, "counted": True, "timed_out": True}]}]
-    assert design_ops.builder_tests(check, cut, bounded, repo) == none
-    assert design_ops.builder_tests(check, prepass(selection=[]), [], repo) == none
+        assert "self-check has timed" not in prompt and "{{builder_tests}}" not in prompt
 
 
 def test_a_fixup_runs_the_last_self_checks_failures_first(tmp_path, monkeypatch):

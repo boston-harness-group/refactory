@@ -656,6 +656,9 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
         if route['worker_backend'] in ('dsh', 'openshell'):
             # DSH otherwise promotes expired commands to unbounded background jobs.
             # Apply to workspace tools only, not the spine's whole-node executor.
+            # Where the guard runs, a command's only limit is its silence. openshell runs
+            # commands in its gateway, where the guard's interpreter and script are not, so
+            # it keeps the 10-minute wall.
             from refactory_dsh.model import DEFAULT_BACKSTOP_S
             wall_ms = DEFAULT_BACKSTOP_S * 1000 if quiet else WORKSPACE_COMMAND_TIMEOUT_MS
             rows.extend([
