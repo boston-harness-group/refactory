@@ -190,3 +190,26 @@ def test_apply_itself_refuses_the_ceos_decision_without_a_delegation(tmp_path):
         with pytest.raises(ReplyError, match="Only the person"):
             reply.apply(run, reading)
     assert _verdicts(run) == [] and delegation.active(run) == []
+
+
+@pytest.mark.parametrize("scope", ["gate", "run"])
+@pytest.mark.parametrize("action, words", [("stop", "stop for now"),
+                                           ("deliver_draft", "give me what you have")])
+def test_a_delegation_never_lets_the_ceo_pause_or_take_a_draft(tmp_path, judge, scope, action, words):
+    """Pins `DELEGABLE`: at a question the person handed over, for that question or for the
+    rest of the run, the CEO may approve or send back, never stop the run or take a draft."""
+    from refactory_dsh import graph_control
+
+    run = _at_gate(tmp_path)
+    _hand_over(run, judge, scope)
+    judge.answers.append(said(action))
+    asked: list[str] = []
+    original = graph_control.request
+    graph_control.request = lambda root, act, **_: asked.append(act) or {}
+    try:
+        with pytest.raises(ReplyError, match="Only the person"):
+            reply.respond(run, words, channel="ceo")
+    finally:
+        graph_control.request = original
+    assert asked == [] and _verdicts(run) == []
+    assert reply.readings(run)[-1].status == "refused"
