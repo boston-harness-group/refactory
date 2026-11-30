@@ -465,19 +465,32 @@ def count_attempt(workdir: Path, node_id: str) -> int:
     """Count one more visit of ``node_id`` in the run at ``workdir`` and return it, from 1.
 
     Kept on disk, so the walker and the spine (one process per node) count alike, and a
-    resumed run goes on counting."""
+    resumed run goes on counting. Nodes run at once (a fork's branches, a data node's
+    passes) count under one lock, and the file is replaced whole, so no visit is lost."""
+    import fcntl
     import json
+    import os
+    import tempfile
 
     path = Path(workdir) / ATTEMPTS_FILE
     try:
-        counts = json.loads(path.read_text())
-        counts = counts if isinstance(counts, dict) else {}
-    except (OSError, ValueError):
-        counts = {}
-    counts[node_id] = int(counts.get(node_id) or 0) + 1
-    try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(counts, sort_keys=True))
+        lock = open(path.with_suffix(".lock"), "a")
     except OSError:
-        pass
-    return counts[node_id]
+        return 1
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            counts = json.loads(path.read_text())
+            counts = counts if isinstance(counts, dict) else {}
+        except (OSError, ValueError):
+            counts = {}
+        counts[node_id] = int(counts.get(node_id) or 0) + 1
+        try:
+            handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".attempts-")
+            with os.fdopen(handle, "w") as out:
+                out.write(json.dumps(counts, sort_keys=True))
+            os.replace(temporary, path)
+        except OSError:
+            pass
+        return counts[node_id]

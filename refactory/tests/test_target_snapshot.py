@@ -445,3 +445,25 @@ def test_a_repository_between_the_folder_and_the_run_or_at_the_run_is_not_plain(
     git_repo(tmp_path / "repo")
     (tmp_path / "repo" / "sub").mkdir()
     assert not target_snapshot.is_plain_folder(tmp_path / "repo" / "sub", run=tmp_path / "repo")
+
+
+def test_the_runs_claim_evidence_survives_the_report_on_a_plain_folder(folder, tmp_path):
+    """C56: a repo_change mode on a plain folder writes its patch and files under result/
+    at report time, and keeps the rest: the claim's checks `outcomes.record_claim` wrote
+    there earlier survive, for the package check to read."""
+    from refactory_dsh import outcomes
+
+    run = tmp_path / "run"
+    outcomes.record_claim(run, outcomes.BEFORE, outcomes.ClaimRun(holds=True, detail="41"))
+    result = _fix_pack(run, folder, FIX)
+    assert result.exit_ok, result.error
+    kept = run / outcomes.RESULT_DIR
+    assert outcomes.read_claim(run, outcomes.BEFORE).detail == "41"
+    assert (kept / target_snapshot.PATCH).is_file() and (kept / target_snapshot.FILES).is_dir()
+    # A second report replaces the patch and the files, still keeping the evidence.
+    payload = json.loads((run / "result.json").read_text())
+    (Path(payload["result_files"]) / "stale.txt").write_text("from an earlier report\n")
+    found = worktree.recorded(run)
+    target_snapshot.write_result(found, run, folder)
+    assert not (Path(payload["result_files"]) / "stale.txt").exists()
+    assert outcomes.read_claim(run, outcomes.BEFORE).detail == "41"

@@ -185,6 +185,8 @@
     "refactory_dsh.discovery",
     "refactory_dsh.edit",
     "refactory_dsh.empty_input",
+    "refactory_dsh.claim_check",
+    "refactory_dsh.hygiene",
     "refactory_dsh.fast",
     "refactory_dsh.failfast",
     "refactory_dsh.fast_ops",

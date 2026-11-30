@@ -208,30 +208,42 @@ before it changes anything or calls an agent, and again on its result, with
 `record_claim(workdir, AFTER, run)` keep `result/claim-before.json` and
 `result/claim-after.json` in the run's folder, and the second writes the verdict
 (`result/claim.json`: `resolved`, `still_holds`, `unchecked`, or `not_reproducible`).
-`claim_from_tests` and `claim_from_script` read a check's `run_tests` or `run_script`
-outcome as the claim holding, not holding or crashed (a crash is never the claim holding).
-When the claim does not hold on the original, the tool returns `not_reproducible` and
-changes nothing: an honest result, not a failure. The package check (`claim_check`)
-refuses such a mode when its smoke on the brief's sample kept no before-run showing the
-claim held, and runs it once more beside the smoke, on copies, with the platform telling
-the before-check the claim is already satisfied (`outcomes.PROBE_ENV`): it must report
-`not_reproducible`, keep no after-run, write nothing into its copies and make no model
-call, so the reproduction runs before any paid agent. Both are repairable findings; the
-receipt is `claim-check.json`. A tool with no claim is not asked.
+`claim_from_tests` and `claim_from_script` read a `run_tests` or `run_script` outcome as
+the claim holding, not holding or crashed (a crash never holds), mark the check
+deterministic, and keep how to run it again. When the claim does not hold on the
+original, the tool returns `not_reproducible(workdir, before)` (which refuses a
+before-check that held, crashed or is missing) and changes nothing. A repo_change run's
+report replaces only `result/changes.patch` and `result/files/`, so this evidence stays.
 
-The package check's **hygiene** (`refactory_dsh.hygiene`, C59). The smoke also reports
-what `score()` gives on an empty run (no facts, an empty folder): the same number as on
-the smoke's output means the score measures nothing, refused unless the mode declares
-itself unscored (`unscored_reason`). A run that changed files (repo_change's `files`)
-must declare where its change may go, `Mode.output_scope` (globs; `dir/` covers what is
-under it), and stay there: a stray `explanation.txt` committed beside a fix is refused.
-The structural check names a declared knob nothing reads (no `ctx.knob`, field binding or
-prompt slot) and a gate that sends work back comparing a retry counter with a number in
-its code while reading no knob, in a new package (an edit is warned). Each op and gate
-gets its visit in the run, counted from 1, as `ctx.attempt` (both runtimes; kept in
-`.refactory/attempts.json`), to compare with a knob. The QA director turns each README or
-report claim, and each stated constraint, into a probe; a rule said only in a prompt, or
-a test guard that misses `conftest.py` or pytest config, is unbacked.
+The package check (`claim_check`) holds such a mode to it. Under the check, `outcomes`
+signs the claim files (`outcomes.KEY_ENV`), so one written by hand is refused. The smoke
+on the brief's sample must keep a before-run showing the claim held (only the run's own
+`result/` folders count, never its input copies); a deterministic before-run, and its
+after-run while that folder is there, are run again in a sandbox and must agree. Beside
+the smoke, on copies, the mode runs once more with the platform telling the before-check
+the claim is already satisfied (`outcomes.PROBE_ENV`): it must report `not_reproducible`,
+keep no after-run, end ok and write nothing into its copies, and, when its reproduction is
+a test or a script, make no model call (a claim only a model can judge, such as a feature
+request, may). Only agent nodes' model calls are counted; a call an op makes to a model
+API itself is not seen. What the check cannot be sure of (a before-run that cannot be run
+again) is advice, not a refusal. The receipt is `claim-check.json`.
+
+The package check's **hygiene** (`refactory_dsh.hygiene`, C59) refuses only what it is
+sure of: a worktree run's change (its branch's diff) outside the globs the mode declares in
+`Mode.output_scope`. Everything else is advice: a `score()` that gives the same number on
+the smoke's output and on an empty run (it may measure nothing, or the sample's honest
+result may be zero), a change with no declared scope or a scope of `*`, a directory run's
+files outside the scope (it lists every file it copied), a declared knob no code was found
+reading (an op's `ctx.knob`, a field binding, a prompt slot, a dynamic `f"{step}_task"`
+read, or a platform helper the package calls, such as `repo_change.locate`), and a gate
+comparing a retry counter with a number of 2 or more written in its code or a module
+constant, while reading no knob. Advice goes to `package-advice.md` in the run directory,
+which the reviewers are pointed at, and to the run's warnings. Each op and function gate
+gets its visit in the run, counted from 1, as `ctx.attempt` on both runtimes, kept in
+`.refactory/attempts.json` (under a lock, replaced whole) in every run folder. The
+reviewers turn each README or report claim, and each stated constraint, into a probe; a
+rule said only in a prompt, or a test guard that misses `conftest.py` or pytest config, is
+unbacked.
 
 The structural check also holds the README's run commands to the CLI (C33). Every
 `refactory ...` line of a fenced code block, and every inline code span starting with

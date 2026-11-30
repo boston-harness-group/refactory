@@ -124,6 +124,8 @@ class TestOutcome:
     returncode: int | None = None
     stopped: str = ""
     tail: str = ""
+    #: How it was run, so the package check can run it again (C56): kind, args, cwd, ...
+    invocation: dict[str, Any] = field(default_factory=dict)
 
     def _of(self, outcome: str, *, judged: bool = True) -> list[TestCase]:
         return [test for test in self.tests if test.outcome == outcome and test.judged == judged]
@@ -194,6 +196,8 @@ class ScriptOutcome:
     error_type: str = ""
     message: str = ""
     stopped: str = ""
+    #: How it was run, so the package check can run it again (C56).
+    invocation: dict[str, Any] = field(default_factory=dict)
 
     @property
     def failed_on_purpose(self) -> bool:
@@ -225,7 +229,10 @@ def run_tests(args: Sequence[str], cwd: str | os.PathLike[str], env: dict[str, s
                     "-o", "junit_family=xunit1", f"--rootdir={Path(cwd).resolve()}",
                     "--continue-on-collection-errors"], cwd, env, inactivity_s)
         outcome = TestOutcome(returncode=ran.returncode, stopped=ran.stopped,
-                              tail=ran.stdout + ran.stderr)
+                              tail=ran.stdout + ran.stderr, invocation={
+                                  "kind": "tests", "args": [str(a) for a in args],
+                                  "cwd": str(Path(cwd).resolve()), "python": python or "",
+                                  "judge": None if judge is None else [str(j) for j in judge]})
         tests = _read_report(report)
         outcome.tests = tests or []
         crash = outcome.run_crashes.append
@@ -267,7 +274,10 @@ def run_script(cmd: str | Sequence[str], cwd: str | os.PathLike[str],
     error_type, message = _crash_of(ran)
     return ScriptOutcome(returncode=ran.returncode, stdout=ran.stdout, stderr=ran.stderr,
                          crashed=bool(error_type), error_type=error_type, message=message,
-                         stopped=ran.stopped)
+                         stopped=ran.stopped, invocation={
+                             "kind": "script",
+                             "cmd": cmd if isinstance(cmd, str) else [str(c) for c in cmd],
+                             "cwd": str(Path(cwd).resolve())})
 
 
 def script_crash(returncode: int | None, output: str) -> tuple[str, str]:
@@ -572,20 +582,30 @@ PROBE_ENV = "REFACTORY_CLAIM_PROBE"
 PROBE_SATISFIED = "satisfied"
 
 
+#: Set by the package check for its runs of the mode: the key `record_claim` signs the
+#: claim files with, so a file written by hand, not by `outcomes`, is told apart.
+KEY_ENV = "REFACTORY_CLAIM_SEAL"
+
+
 @dataclass
 class ClaimRun:
     """One check of the claim. ``holds``: the claim was seen (the bug shows, the requested
     behaviour is missing). ``crashed``: the check itself crashed, so it tells nothing.
-    ``detail`` and ``output`` are what it found, kept as evidence."""
+    ``detail`` and ``output`` are what it found, kept as evidence. ``deterministic``: the
+    check is code that runs the same way again (a test or a script, `claim_from_tests`,
+    `claim_from_script`), not a model's judgement; ``invocation`` is how to run it again."""
 
     holds: bool
     crashed: bool = False
     detail: str = ""
     output: str = ""
+    deterministic: bool = False
+    invocation: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> dict[str, Any]:
         return {"holds": self.holds, "crashed": self.crashed, "detail": self.detail,
-                "output": self.output[-TAIL_BYTES:]}
+                "output": self.output[-TAIL_BYTES:], "deterministic": self.deterministic,
+                "invocation": self.invocation}
 
 
 def claim_from_tests(outcome: TestOutcome) -> ClaimRun:
@@ -593,52 +613,89 @@ def claim_from_tests(outcome: TestOutcome) -> ClaimRun:
     check crashed when anything judged crashed."""
     crashed = bool(outcome.crashed)
     return ClaimRun(holds=outcome.failed_for_the_right_reason, crashed=crashed,
-                    detail=outcome.summary, output=outcome.tail)
+                    detail=outcome.summary, output=outcome.tail, deterministic=True,
+                    invocation=dict(outcome.invocation))
 
 
 def claim_from_script(outcome: ScriptOutcome, *, holds_when_exit: str = "nonzero") -> ClaimRun:
     """A script's verdict on the claim: by default it holds when the script exits non-zero
     on purpose (a reproducer that fails while the bug is there); ``holds_when_exit="zero"``
-    for a script that succeeds while the claim holds."""
+    for a script that succeeds while the claim holds. A crash never counts as holding."""
     holds = (outcome.returncode == 0 if holds_when_exit == "zero"
              else outcome.failed_on_purpose)
     return ClaimRun(holds=holds and not outcome.crashed, crashed=outcome.crashed,
-                    detail=outcome.summary, output=outcome.stdout + outcome.stderr)
+                    detail=outcome.summary, output=outcome.stdout + outcome.stderr,
+                    deterministic=True,
+                    invocation={**outcome.invocation, "holds_when_exit": holds_when_exit})
+
+
+def _signed(payload: dict[str, Any]) -> dict[str, Any]:
+    """``payload`` with the package check's signature (`KEY_ENV`), when it set a key."""
+    import hashlib
+    import hmac
+    import json
+
+    key = os.environ.get(KEY_ENV, "")
+    if not key:
+        return payload
+    body = json.dumps(payload, sort_keys=True, default=str).encode()
+    return {**payload, "signature": hmac.new(key.encode(), body, hashlib.sha256).hexdigest()}
+
+
+def signed_by(data: dict[str, Any], key: str) -> bool:
+    """Whether ``data`` (a claim file) carries `record_claim`'s signature under ``key``."""
+    import hashlib
+    import hmac
+    import json
+
+    signature = str(data.get("signature") or "")
+    body = json.dumps({k: v for k, v in data.items() if k != "signature"}, sort_keys=True,
+                      default=str).encode()
+    return bool(signature) and hmac.compare_digest(
+        signature, hmac.new(key.encode(), body, hashlib.sha256).hexdigest())
 
 
 def record_claim(workdir: str | os.PathLike[str], stage: str, run: ClaimRun) -> ClaimRun:
     """Keep one check of the claim as ``result/claim-<stage>.json`` and return it; after
     the second, write the verdict (`claim_verdict`) to ``result/claim.json``. In the
     platform's "already satisfied" run (`PROBE_ENV`), the before-check is recorded, and
-    returned, as not holding."""
+    returned, as not holding. Only this module writes these files: under the package
+    check they are signed (`KEY_ENV`), so one written by hand is told apart."""
+    import json
+
     if stage not in (BEFORE, AFTER):
         raise ValueError(f"a claim check is {BEFORE!r} or {AFTER!r}, not {stage!r}")
     if stage == BEFORE and os.environ.get(PROBE_ENV) == PROBE_SATISFIED:
         run = ClaimRun(holds=False, detail="the platform's case: the claim is already "
-                       "satisfied on this input", output=run.output)
+                       "satisfied on this input", output=run.output,
+                       deterministic=run.deterministic, invocation=run.invocation)
     folder = Path(workdir) / RESULT_DIR
     folder.mkdir(parents=True, exist_ok=True)
-    import json
-
     payload = {"stage": stage, **run.to_json(),
                **({"probe": PROBE_SATISFIED} if os.environ.get(PROBE_ENV) else {})}
-    (folder / f"claim-{stage}.json").write_text(json.dumps(payload, indent=2) + "\n")
+    (folder / f"claim-{stage}.json").write_text(json.dumps(_signed(payload), indent=2) + "\n")
     if stage == AFTER:
         before = read_claim(workdir, BEFORE)
         (folder / VERDICT_FILE).write_text(json.dumps(
-            {"verdict": claim_verdict(before, run)}, indent=2) + "\n")
+            _signed({"verdict": claim_verdict(before, run)}), indent=2) + "\n")
     return run
 
 
-def not_reproducible(workdir: str | os.PathLike[str], before: ClaimRun) -> dict[str, Any]:
-    """The tool's honest result when the claim does not hold on the original: written to
-    ``result/claim.json``, and returned for the op to report. No change is made."""
+def not_reproducible(workdir: str | os.PathLike[str], before: ClaimRun | None) -> dict[str, Any]:
+    """The tool's honest result when the claim did not hold on the original (``before``,
+    as `record_claim` returned it): written to ``result/claim.json``, and returned for the
+    op to report. No change is made. Raises `ValueError` for a before-check that held,
+    crashed or is missing: that is not a claim that does not reproduce."""
     import json
 
+    if before is None or before.holds or before.crashed:
+        raise ValueError("not_reproducible needs the before-check that found the claim not "
+                         "holding (record_claim's return), not one that held, crashed or "
+                         "was not made")
     verdict = {"verdict": NOT_REPRODUCIBLE, "detail": before.detail}
     folder = Path(workdir) / RESULT_DIR
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / VERDICT_FILE).write_text(json.dumps(verdict, indent=2) + "\n")
+    (folder / VERDICT_FILE).write_text(json.dumps(_signed(verdict), indent=2) + "\n")
     return verdict
 
 
@@ -652,7 +709,26 @@ def read_claim(workdir: str | os.PathLike[str], stage: str) -> ClaimRun | None:
     except (OSError, ValueError):
         return None
     return ClaimRun(holds=bool(data.get("holds")), crashed=bool(data.get("crashed")),
-                    detail=str(data.get("detail") or ""), output=str(data.get("output") or ""))
+                    detail=str(data.get("detail") or ""), output=str(data.get("output") or ""),
+                    deterministic=bool(data.get("deterministic")),
+                    invocation=dict(data.get("invocation") or {}))
+
+
+def rerun(invocation: dict[str, Any], *, inactivity_s: int | None = None) -> ClaimRun | None:
+    """Run a kept check of the claim again (its ``invocation``), as the tool ran it; None
+    when it cannot be run again (no invocation, or its folder is gone)."""
+    kind = invocation.get("kind")
+    cwd = Path(str(invocation.get("cwd") or ""))
+    if kind not in ("tests", "script") or not cwd.is_dir():
+        return None
+    if kind == "tests":
+        return claim_from_tests(run_tests(invocation.get("args") or [], cwd,
+                                          python=invocation.get("python") or None,
+                                          judge=invocation.get("judge"),
+                                          inactivity_s=inactivity_s))
+    return claim_from_script(run_script(invocation.get("cmd") or "", cwd,
+                                        inactivity_s=inactivity_s),
+                             holds_when_exit=str(invocation.get("holds_when_exit") or "nonzero"))
 
 
 def claim_verdict(before: ClaimRun | None, after: ClaimRun | None) -> str:

@@ -359,12 +359,16 @@ def write_result(found: worktree.Worktree, run: Path, original: Path) -> dict[st
     """
     repo, run = Path(found.path), Path(run).resolve()
     result = run / RESULT
-    if result.exists():
-        input_guard._make_writable(result)
-        shutil.rmtree(result)
     files = result / FILES
-    files.mkdir(parents=True)
     patch = result / PATCH
+    # Only what this writes is replaced: the rest of result/ is the run's own evidence
+    # (`outcomes.record_claim`'s claim files, C56), kept.
+    if files.exists():
+        input_guard._make_writable(files)
+        shutil.rmtree(files)
+    if patch.exists() or patch.is_symlink():
+        patch.unlink()
+    files.mkdir(parents=True)
     diff = ("diff", "--binary", "--no-color", "--no-ext-diff", found.base, found.head)
     done = subprocess.run([git_exe.program(*diff), "-C", str(repo), *diff], capture_output=True, timeout=300,
                           env=_env())

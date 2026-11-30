@@ -1446,6 +1446,9 @@ def smoke(
         "scored = bool(mode.is_scored()) and not getattr(mode, 'unscored_reason', '')\n"
         "_files = (getattr(result, 'facts', None) or {}).get('files')\n"
         "changed = [str(f) for f in _files] if isinstance(_files, (list, tuple)) else None\n"
+        # A worktree run's files are its branch's diff (it says ``commit``); a directory
+        # run's list every file it copied.
+        "changed_is_diff = bool((getattr(result, 'facts', None) or {}).get('commit'))\n"
         "output_scope = list(getattr(mode, 'output_scope', ()) or ())\n"
         "try:\n"
         "    knobs = {name: entry.get('value') for name, entry in"
@@ -1456,6 +1459,7 @@ def smoke(
         " 'score': result.score, 'iterations': result.iterations, 'knobs': knobs,"
         " 'model_calls': getattr(result, 'model_calls', None),"
         " 'degraded_score': degraded_score, 'scored': scored, 'changed': changed,"
+        " 'changed_is_diff': changed_is_diff,"
         " 'output_scope': output_scope,"
         " 'timeout_kind': getattr(result, 'timeout_kind', None),"
         " 'item_limit': sample.get('item_limit'), 'sample': sample}, default=str))\n"

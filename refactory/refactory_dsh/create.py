@@ -105,7 +105,8 @@ PACKAGE_VIEW_NOTE = (
     "is linked in around it (set `REFACTORY_PROJECT={{package_view}}`, and run from "
     "there). The package check runs beside you: its smoke runs the mode on the brief's "
     "samples and with its input empty, and its receipts (`smoke.json`, "
-    "`empty-input.json`) are in the run directory once it is done.\n"
+    "`empty-input.json`) are in the run directory once it is done; what it could not be "
+    "sure of is in `package-advice.md` there: check each item.\n"
 )
 
 #: What create's QA director adds to the build loop's: run the built mode beyond the smoke.
@@ -231,9 +232,8 @@ BUILT_TOOL_RULES = (
     "what it needs as a declared read or in its prompt, never by having it search. The "
     "package check runs the mode with each input script swapped for a probe, and sends "
     "back a run on the person's folder or an agent that reached outside its run.\n"
-    "- (f) Every knob is read; a loop's limit is a knob, compared with `ctx.attempt` "
-    "(from 1). A mode that changes files declares `output_scope` (globs) and stays in it; "
-    "score() must differ on an empty run.\n\n"
+    "- (f) Read every knob; a retry limit is a knob, compared with `ctx.attempt` (from 1). "
+    "A mode that changes files declares `output_scope` (globs).\n\n"
     "## Test and script verdicts\n"
     "Decide a verdict on a Python test or script failing with `refactory_dsh.outcomes`, "
     "never its exit code: a crash exits 1 too.\n"
@@ -279,7 +279,10 @@ BUILT_TOOL_REVIEW = (
     "or two cases matched to the brief that tempt a false success (a crashing check, an "
     "unusual import or call form, a report that does not reproduce); a missing, trivial or "
     "off-brief case is a finding. A Python test or script verdict read from an exit code "
-    "a crash could also give, not from `refactory_dsh.outcomes`, is a finding. The "
+    "a crash could also give, not from `refactory_dsh.outcomes`, is a finding. (e) A tool "
+    "acting on a claim checks it on the original before any change, keeps both checks "
+    "through `outcomes`, and stops with \"not reproducible\" when it does not hold. (f) Its "
+    "knobs are read, its retry limits are knobs, and its change stays in `output_scope`. The "
     "README's run command is `refactory ceo {{name}}/<mode> --knob <name>=<value>`, run "
     "from the project folder; a README that does not say so, or does not say where a run's "
     "results land (its run folder, `.factory/interactive/{{name}}-<mode>/`, and the files "

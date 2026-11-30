@@ -2016,8 +2016,10 @@ def check_package(
     is_new: bool = True,
     requires_adversarial: bool = False,
     requires_success: dict[str, Any] | None = None,
+    advice: list[str] | None = None,
 ) -> list[str]:
-    """Everything wrong with a staged package, as a list of reasons.
+    """Everything wrong with a staged package, as a list of reasons; ``advice``, when
+    given, gathers what the check could not be sure of (`hygiene.knob_advice`).
 
     A generated package is **never imported here**. It is parsed, and then every
     semantic check — the name, the ops modules, each mode's construction, its score
@@ -2090,14 +2092,10 @@ def check_package(
     )
     problems.extend(checked.payload.get("problems") or [])
     from refactory_dsh import adversarial, hygiene
-    # Knobs nothing reads, loops bound to no knob (C59): refused in a new package, warned
-    # of in an edit, as an output cap is.
-    for found in hygiene.knob_problems(root, checked.payload.get("knob_use") or {}):
-        if is_new:
-            problems.append(found)
-        else:
-            from refactory_dsh import target_guard
-            target_guard.warn(f"hygiene (non-blocking): {found}")
+    # Knobs no code was found reading, retry limits bound to no knob (C59): advice for the
+    # reviewers, never a refusal (a check that cannot be sure must not refuse a sound tool).
+    if advice is not None:
+        advice.extend(hygiene.knob_advice(root, checked.payload.get("knob_use") or {}))
     modes = checked.payload.get("modes") if checked.ok else None
     problems.extend(readme_command_problems(root, name, modes, required=is_new))
     problems.extend(adversarial.problems(root, required=requires_adversarial, modes=modes,
@@ -2787,7 +2785,8 @@ def smoke_failure_kind(ctx: Any, detail: str, *, workdir: Path | None = None,
 
 def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
           described: Any = None, check_input: bool = True,
-          agent_nodes: list[str] | None = None) -> dict[str, Any]:
+          agent_nodes: list[str] | None = None,
+          env: dict[str, str] | None = None) -> dict[str, Any]:
     """One canonical execution of the revision, followed by optional comparison.
 
     ``project`` is the project the package is loaded from, when that is not the person's
@@ -2860,7 +2859,7 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
     result = sandbox.smoke(
         identifier, workdir, project=project, model=bool(agent_nodes),
         knobs=smoke_knobs or None, model_context=context, timeout_s=timeout_s,
-        smoke_items=smoke_items, **split,
+        smoke_items=smoke_items, env=env, **split,
     )
     try:
         if check_input:
@@ -2941,7 +2940,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
         "item_limit": result.payload.get("item_limit"),
         # What the package check's hygiene reads (C59, `hygiene`).
         **{key: result.payload.get(key) for key in (
-            "degraded_score", "scored", "changed", "output_scope", "model_calls")},
+            "degraded_score", "scored", "changed", "changed_is_diff", "output_scope",
+            "model_calls")},
         # The split sampled and the items each Task-bound node ran, so a reader can see
         # that no val or test item ran (`_smoke_split`, `sandbox.smoke_sample`).
         "split": split_record,

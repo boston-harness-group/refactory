@@ -62,7 +62,8 @@ def test_a_crashed_check_is_not_the_claim_holding():
     crashed = outcomes.ScriptOutcome(returncode=1, stdout="", stderr="Traceback", crashed=True,
                                      error_type="ImportError")
     assert outcomes.claim_from_script(crashed) == outcomes.ClaimRun(
-        holds=False, crashed=True, detail=crashed.summary, output="Traceback")
+        holds=False, crashed=True, detail=crashed.summary, output="Traceback",
+        deterministic=True, invocation={"holds_when_exit": "nonzero"})
     failing = outcomes.ScriptOutcome(returncode=1, stdout="bug", stderr="", crashed=False)
     assert outcomes.claim_from_script(failing).holds
     assert not outcomes.claim_from_script(failing, holds_when_exit="zero").holds
@@ -161,23 +162,141 @@ def test_a_tool_without_a_claim_is_not_asked(tmp_path, project, plates, monkeypa
     assert not ctx.exists(claim_check.RECEIPT)
 
 
-def test_a_model_call_before_the_reproduction_is_a_finding(tmp_path, project, plates,
-                                                          monkeypatch):
-    """(d) The reproduction runs before any paid agent call: on a satisfied claim the run
-    makes none."""
-    ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
+def _fake_satisfied(monkeypatch, *, deterministic: bool, calls: int):
+    """A satisfied-claim run that stops honestly and spent ``calls`` model calls."""
+    import os
+    from unittest import mock
 
     def fake_smoke(identifier, workdir, **kwargs):
-        assert kwargs["env"] == {outcomes.PROBE_ENV: outcomes.PROBE_SATISFIED}
-        before = outcomes.ClaimRun(holds=False)
-        outcomes.record_claim(workdir, outcomes.BEFORE, before)
-        outcomes.not_reproducible(workdir, before)
+        assert kwargs["env"][outcomes.PROBE_ENV] == outcomes.PROBE_SATISFIED
+        with mock.patch.dict(os.environ, kwargs["env"]):
+            before = outcomes.record_claim(workdir, outcomes.BEFORE, outcomes.ClaimRun(
+                holds=True, deterministic=deterministic))
+            outcomes.not_reproducible(workdir, before)
         return sandbox.SandboxResult(ok=True, returncode=0, stdout="", elapsed_s=0.1,
-                                     payload={"exit_ok": True, "model_calls": 2})
+                                     payload={"exit_ok": True, "model_calls": calls})
 
     monkeypatch.setattr(sandbox, "smoke", fake_smoke)
+
+
+def test_a_model_call_before_a_deterministic_reproduction_is_a_finding(tmp_path, project,
+                                                                      plates, monkeypatch):
+    """(d) A reproduction that is a test or a script runs before any paid agent call: on a
+    satisfied claim the run makes none."""
+    ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
+    _fake_satisfied(monkeypatch, deterministic=True, calls=2)
     with pytest.raises(claim_check.Finding, match="made 2 model call"):
         claim_check.run_satisfied(ctx, identifier=f"{NAME}/plate", check_input=False)
+
+
+def test_a_claim_only_a_model_can_judge_may_call_one(tmp_path, project, plates, monkeypatch):
+    """C56 review: a feature request's "already satisfied" may take a model's judgement;
+    it must still report honestly and change nothing."""
+    ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
+    _fake_satisfied(monkeypatch, deterministic=False, calls=2)
+    assert claim_check.run_satisfied(ctx, identifier=f"{NAME}/plate",
+                                     check_input=False)["status"] == "pass"
+
+
+#: Writes the claim's before-run by hand, not through `outcomes`.
+BY_HAND = KEEPS.replace("    if not before.holds:\n", (
+    "    import json\n"
+    "    (ctx.workdir / 'result' / 'claim-before.json').write_text(json.dumps("
+    "{'stage': 'before', 'holds': True}))\n"
+    "    if not before.holds:\n"), 1)
+#: A deterministic check that reads the plate, its outcome flipped to "holding" by hand.
+_SCRIPT = (
+    "import sys, dataclasses\n"
+    "    script = ctx.workdir / 'check_claim.py'\n"
+    "    script.write_text('import sys, pathlib\\n'\n"
+    "                      'sys.exit(1 if \"A1,0.1\" in pathlib.Path(sys.argv[1]).read_text() else 0)\\n')\n"
+    "    run = outcomes.claim_from_script(outcomes.run_script(\n"
+    "        [sys.executable, str(script), str(tables[0])], cwd=ctx.workdir))\n")
+HONEST_SCRIPT = CLAIM.replace("BEFORE_CHECK", _SCRIPT + (
+    "    before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, run)"))
+#: Its check finds the claim not holding (it exits 0), but it keeps "holding".
+FLIPPED_SCRIPT = CLAIM.replace("BEFORE_CHECK", _SCRIPT.replace(
+    "sys.exit(1 if", "sys.exit(0 if") + (
+    "    before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE,\n"
+    "                                   dataclasses.replace(run, holds=True))"))
+#: On a satisfied claim, writes into its copy of the input, or fails.
+WRITES_COPY = KEEPS.replace("        outcomes.not_reproducible(ctx.workdir, before)\n", (
+    "        outcomes.not_reproducible(ctx.workdir, before)\n"
+    "        (tables[0].parent / 'touched.txt').write_text('x')\n"), 1)
+FAILS = KEEPS.replace("        outcomes.not_reproducible(ctx.workdir, before)\n", (
+    "        raise RuntimeError('nothing to do')\n"), 1)
+
+
+def test_a_claim_file_written_by_hand_goes_back(tmp_path, project, plates, monkeypatch):
+    ctx = _claim_run(tmp_path, monkeypatch, BY_HAND, plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and "claim-before.json were not written by `outcomes`" in result.stdout
+
+
+def test_a_deterministic_before_run_is_run_again_and_must_agree(tmp_path, project, plates,
+                                                              monkeypatch):
+    honest = _claim_run(tmp_path, monkeypatch, HONEST_SCRIPT, plates)
+    assert package_check.check(honest, attempt="a1").ok
+    flipped = _claim_run(tmp_path / "f", monkeypatch, FLIPPED_SCRIPT, plates)
+    result = package_check.check(flipped, attempt="a2")
+    assert not result.ok and "its check run again on the original says it does not" in \
+        result.stdout
+
+
+def test_a_before_run_that_cannot_be_run_again_is_advice(tmp_path, project, plates,
+                                                         monkeypatch):
+    from refactory_dsh import hygiene
+
+    ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
+    assert package_check.check(ctx, attempt="a1").ok
+    assert "names no check to run again" in ctx.read_text(hygiene.ADVICE)
+
+
+@pytest.mark.parametrize("ops, problem", [(WRITES_COPY, "wrote into its copy of the input"),
+                                          (FAILS, "the run did not end ok")])
+def test_a_satisfied_claim_run_that_writes_or_fails_goes_back(tmp_path, project, plates,
+                                                              monkeypatch, ops, problem):
+    ctx = _claim_run(tmp_path, monkeypatch, ops, plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "claim" and problem in result.stdout
+
+
+def _signed_before(folder: Path, monkeypatch, key: str, run: outcomes.ClaimRun) -> None:
+    monkeypatch.setenv(outcomes.KEY_ENV, key)
+    outcomes.record_claim(folder, outcomes.BEFORE, run)
+    monkeypatch.delenv(outcomes.KEY_ENV)
+
+
+def test_one_holding_before_run_among_a_runs_passes_and_a_crashed_one_does_not(tmp_path,
+                                                                             monkeypatch):
+    from refactory_dsh import nn
+
+    ctx = nn.RunContext(tmp_path / "run")
+    ctx.write_json("brief.json", {"claim": "input_dir"})
+    smoke = tmp_path / "smoke"
+    ctx.write_json("smoke.json", {"workdir": str(smoke)})
+    _signed_before(smoke / "item-1", monkeypatch, "k", outcomes.ClaimRun(holds=False))
+    _signed_before(smoke / "item-2", monkeypatch, "k", outcomes.ClaimRun(holds=True))
+    _signed_before(smoke / "input-copies" / "x", monkeypatch, "k",
+                   outcomes.ClaimRun(holds=False, crashed=True))
+    assert claim_check.check_before(ctx, key="k")      # advice: it cannot be run again
+    crashed = tmp_path / "crashed"
+    ctx.write_json("smoke.json", {"workdir": str(crashed)})
+    _signed_before(crashed, monkeypatch, "k", outcomes.ClaimRun(holds=True, crashed=True))
+    with pytest.raises(claim_check.Finding, match="its check crashed"):
+        claim_check.check_before(ctx, key="k")
+
+
+def test_not_reproducible_needs_a_before_check_that_did_not_hold(tmp_path):
+    for before in (None, outcomes.ClaimRun(holds=True),
+                   outcomes.ClaimRun(holds=False, crashed=True)):
+        with pytest.raises(ValueError, match="not_reproducible needs"):
+            outcomes.not_reproducible(tmp_path, before)
+
+
+def test_a_crashed_script_never_holds_whichever_exit_means_holding():
+    crashed = outcomes.ScriptOutcome(returncode=0, stdout="", stderr="", crashed=True)
+    assert not outcomes.claim_from_script(crashed, holds_when_exit="zero").holds
 
 
 def test_the_strategys_claim_is_adopted_only_for_one_of_its_inputs(tmp_path):

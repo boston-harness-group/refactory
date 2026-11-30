@@ -28,13 +28,15 @@ def _constant(files: dict[str, str], *, unscored: bool = False) -> dict[str, str
     return {**files, "mode.py": mode}
 
 
-def test_a_score_that_is_the_same_on_an_empty_run_goes_back(tmp_path, project, plates,
+def test_a_score_that_is_the_same_on_an_empty_run_is_advice(tmp_path, project, plates,
                                                             monkeypatch):
+    """C59 review: an honest zero (a report with no findings) equals an empty run's, so a
+    constant score is advice for the reviewers, never a refusal."""
     ctx = _run(tmp_path, monkeypatch, _constant(plate_files(NAME, REFUSES)), plates)
     result = package_check.check(ctx, attempt="a1")
-    assert not result.ok and result.payload["stage"] == "smoke"
+    assert result.ok, result.stdout
     assert "score() gives 1.0 on the smoke's output and the same on an empty run" in \
-        result.stdout
+        ctx.read_text(hygiene.ADVICE)
 
 
 def test_a_score_that_reads_the_run_passes_and_an_unscored_mode_is_not_asked(
@@ -51,13 +53,12 @@ def test_a_score_that_reads_the_run_passes_and_an_unscored_mode_is_not_asked(
 
 # ── knobs nothing reads, loop limits bound to no knob ────────────────────────────────
 
-def test_a_knob_nothing_reads_goes_back_before_anything_runs(tmp_path, project, plates,
-                                                            monkeypatch):
+def test_a_knob_nothing_reads_is_advice(tmp_path, project, plates, monkeypatch):
     ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES, knobs=_CONFIG_KNOBS), plates)
-    result = package_check.check(ctx, attempt="a1")
-    assert not result.ok and result.payload["stage"] == "structure"
-    assert "plate_pkg/plate: knob(s) config, reference are declared but nothing reads them" \
-        in result.stdout
+    problems = package_check.structural(ctx, package_check.attempt_view(ctx, "a1"))
+    assert problems == []
+    assert "plate_pkg/plate: no code was found reading knob(s) config, reference" in \
+        ctx.read_text(hygiene.ADVICE)
 
 
 def _package(root: Path, ops: str) -> Path:
@@ -77,46 +78,60 @@ def check(ctx):
 @pytest.mark.parametrize("limit, flagged", [
     ("used >= 3", True),                                   # a literal limit
     ("ctx.attempt >= 3", True),                            # the visit count, still literal
+    ("ctx.attempt >= MAX_ATTEMPTS", True),                 # a module constant
     ("used >= int(ctx.knob('attempts', 3))", False),       # bound to a knob
     ("ctx.attempt >= int(ctx.knob('attempts', 3))", False),
     ("ctx.facts.get('done')", False),                      # no counter: not a retry limit
+    ("int(ctx.facts.get('failure_count', 0)) == 0", False),  # a data count, not a limit
+    ("int(ctx.facts.get('entry_count', 0)) > 0", False),
+    ("len(ctx.facts.get('rows') or []) >= 3", False),      # a number, no counter
 ])
-def test_a_retry_limit_written_in_the_code_is_named(tmp_path, limit, flagged):
-    root = _package(tmp_path / "pkg", GATE.replace("LIMIT", limit))
+def test_a_retry_limit_written_in_the_code_is_advice(tmp_path, limit, flagged):
+    root = _package(tmp_path / "pkg", "MAX_ATTEMPTS = 3\n" + GATE.replace("LIMIT", limit))
     use = {"pkg/m": {"knobs": ["attempts"], "bound": [],
                      "gates": [["check", "refactory_packages.pkg.ops:check"]]}}
-    problems = [p for p in hygiene.knob_problems(root, use) if "gate" in p]
-    assert bool(problems) == flagged, problems
+    advice = [line for line in hygiene.knob_advice(root, use) if "gate" in line]
+    assert bool(advice) == flagged, advice
     if flagged:
-        assert "gate 'check' sends work back, but its limit is bound to no knob" in problems[0]
+        assert "gate 'check' compares a retry counter with a number in its code" in advice[0]
 
 
-def test_a_knob_read_by_a_binding_a_prompt_or_the_code_is_read(tmp_path):
-    root = _package(tmp_path / "pkg", "def run(ctx):\n    return ctx.knob('depth')\n")
-    use = {"pkg/m": {"knobs": ["depth", "cap", "style", "idle", "agent__system_prompt"],
+def test_a_knob_read_by_a_binding_a_prompt_the_code_or_a_helper_is_read(tmp_path):
+    root = _package(tmp_path / "pkg", (
+        "from refactory_dsh import repo_change\n\n"
+        "def run(ctx):\n    found = repo_change.locate(ctx)\n"
+        "    step = 'solve'\n    return ctx.knob('depth'), ctx.knob(f'{step}_task')\n"))
+    use = {"pkg/m": {"knobs": ["depth", "cap", "style", "idle", "agent__system_prompt",
+                               "worktree", "base", "solve_task"],
                      "bound": ["cap", "style"], "gates": []}}
-    assert hygiene.knob_problems(root, use) == [
-        "pkg/m: knob(s) idle are declared but nothing reads them (no ctx.knob, field "
-        "binding or prompt slot): read each, or drop it"]
+    assert hygiene.knob_advice(root, use) == [
+        "pkg/m: no code was found reading knob(s) idle (no ctx.knob, field binding, prompt "
+        "slot or platform helper): check each is read"]
 
 
 # ── the output scope ────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("changed, scope, reason", [
-    (["tests/test_bug.py"], ["tests/"], ""),
-    (["tests/test_bug.py", "explanation.txt"], ["tests/*.py"], "explanation.txt, outside"),
-    (["src/a.py"], [], "declares no `output_scope`"),
-    (None, [], ""),
+@pytest.mark.parametrize("changed, scope, is_diff, refused, advised", [
+    (["tests/test_bug.py"], ["tests/"], True, "", ""),
+    (["tests/test_bug.py", "explanation.txt"], ["tests/*.py"], True, "explanation.txt, outside", ""),
+    (["tests/test_bug.py", "explanation.txt"], ["tests/*.py"], False, "",
+     "lie outside the mode's output_scope"),
+    (["src/a.py"], [], True, "", "declares no `output_scope`"),
+    (["src/a.py"], ["*"], True, "", "allows any path"),
+    (None, [], False, "", ""),
 ])
-def test_a_change_stays_in_the_declared_output_scope(tmp_path, changed, scope, reason):
+def test_a_change_stays_in_the_declared_output_scope(tmp_path, changed, scope, is_diff, refused,
+                                                     advised):
     ctx = nn.RunContext(tmp_path)
     ctx.write_json("smoke.json", {"score": 1.0, "degraded_score": "error: KeyError",
-                                  "scored": True, "changed": changed, "output_scope": scope})
-    if not reason:
-        assert hygiene.check_smoke(ctx)["status"] == "pass"
+                                  "scored": True, "changed": changed, "output_scope": scope,
+                                  "changed_is_diff": is_diff})
+    if refused:
+        with pytest.raises(hygiene.Finding, match=refused):
+            hygiene.check_smoke(ctx)
         return
-    with pytest.raises(hygiene.Finding, match=reason):
-        hygiene.check_smoke(ctx)
+    advice = hygiene.check_smoke(ctx)
+    assert (advised in " ".join(advice)) if advised else advice == []
 
 
 # ── the visit count, on both runtimes ────────────────────────────────────────────────
@@ -191,6 +206,69 @@ def test_the_spines_node_runner_counts_visits_from_one(tmp_path, monkeypatch):
     assert [count_attempt(tmp_path, "check") for _ in range(3)] == [1, 2, 3]
     assert count_attempt(tmp_path, "other") == 1
     assert json.loads((tmp_path / ATTEMPTS_FILE).read_text()) == {"check": 3, "other": 1}
+
+
+def _count_many(workdir: str, node: str) -> None:
+    from refactory_dsh.nn.executor.context import count_attempt
+
+    for _ in range(50):
+        count_attempt(Path(workdir), node)
+
+
+def test_visits_counted_at_once_are_never_lost(tmp_path):
+    """C59 review: nodes run at once (a fork's branches, a data node's passes) count
+    under one lock, the file replaced whole: 4 processes x 50 visits lose none."""
+    import multiprocessing
+
+    from refactory_dsh.nn.executor.context import ATTEMPTS_FILE
+
+    context = multiprocessing.get_context("spawn")
+    workers = [context.Process(target=_count_many, args=(str(tmp_path), node))
+               for node in ("b", "d", "b", "d")]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(60)
+    assert json.loads((tmp_path / ATTEMPTS_FILE).read_text()) == {"b": 100, "d": 100}
+
+
+def test_the_walker_counts_only_what_the_spine_counts(tmp_path, monkeypatch):
+    """The spine's node runner counts ops and function gates; the walker counts the same
+    nodes, never an agent's or a person's gate's visit, so both leave the same file."""
+    import os
+
+    from refactory_dsh.nn.executor.context import ATTEMPTS_FILE
+    from tests_support import FakeModel
+
+    modules = tmp_path / "modules"
+    modules.mkdir()
+    (modules / "c59_counted.py").write_text(_COUNTED)
+    monkeypatch.syspath_prepend(str(modules))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(
+        filter(None, [str(modules), os.environ.get("PYTHONPATH", "")])))
+
+    class Mixed(nn.Mode):
+        name = "mixed"
+
+        @classmethod
+        def declare(cls):
+            return {"rounds": nn.Knob(2, "int", lo=1, hi=5)}
+
+        def build(self):
+            graph = nn.Graph()
+            graph.add(nn.Node("step", "op", call="c59_counted:step", produces=("seen",)))
+            graph.add(nn.Node("think", "agent", prompt_template="Think.", writes=("t.md",)))
+            graph.add(nn.Node("again", "gate", evaluator="c59_counted:again",
+                              knobs=("rounds",), max_iterations=5))
+            graph.connect("step", "think")
+            graph.connect("think", "again")
+            graph.connect("again", "step", condition="reloop")
+            graph.connect("again", "step", condition="proceed")
+            return graph
+
+    Mixed().run(tmp_path / "run", model=FakeModel(["a thought"] * 4), max_steps=8)
+    counts = json.loads((tmp_path / "run" / ATTEMPTS_FILE).read_text())
+    assert set(counts) == {"step", "again"}, counts
 
 
 # ── the prompts ─────────────────────────────────────────────────────────────────────

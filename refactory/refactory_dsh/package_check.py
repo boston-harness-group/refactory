@@ -262,9 +262,13 @@ def structural(ctx: Any, view: Path) -> list[str]:
         inputs = tuple(brief.get("requires_input")
                        or create_ops.declared_inputs(ctx.knob("requires_input", "")))
         kept = kept_problems(registry.workspace_root(view) / name, edit_keeps(ctx))
-        return kept + create_ops.check_package(
+        advice: list[str] = []
+        problems = kept + create_ops.check_package(
             name, project_override=view, requires_input=inputs,
-            requires_adversarial=requirements["is_new"], **requirements)
+            requires_adversarial=requirements["is_new"], advice=advice, **requirements)
+        from refactory_dsh import hygiene
+        hygiene.advise(ctx, advice)
+        return problems
     except Exception as exc:  # noqa: BLE001 - a check that cannot run is the package's finding
         return [f"{type(exc).__name__}: {exc}"]
 
@@ -411,6 +415,7 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     into the person's input (one found again after a fix first), then the first failure
     in `STAGES` order."""
     from refactory_dsh import claim_check, create_ops, hygiene, input_guard, sandbox
+    from refactory_dsh import outcomes as claim_outcomes
 
     name = str(ctx.facts["name"])
     try:
@@ -428,12 +433,15 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
         record = ctx.read_json("smoke.json", {}) or {}
         identifier, described = str(record.get("mode") or ""), record.get("described")
 
+    key = claim_check.new_key()
+
     def smoke_job() -> Any:
         ran = create_ops.smoke(ctx, project=view, guard=guard / "smoke", described=described,
-                               check_input=False, agent_nodes=agent_nodes)
-        # A claim-driven tool kept a before-run showing its claim held (C56); the score
-        # measures something and the change stays in its declared scope (C59).
-        claim_check.check_before(ctx)
+                               check_input=False, agent_nodes=agent_nodes,
+                               env={claim_outcomes.KEY_ENV: key})
+        # A claim-driven tool kept, through `outcomes`, a before-run showing its claim held
+        # (C56); the change stays in its declared scope, and what is not sure is advice (C59).
+        claim_check.check_before(ctx, key=key)
         hygiene.check_smoke(ctx)
         return ran
 
