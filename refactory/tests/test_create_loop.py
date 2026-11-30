@@ -89,6 +89,9 @@ def test_create_builds_in_its_workspace_checks_reviews_and_installs(tmp_path, pr
     # The installed package says where it came from and that its smoke passed.
     origin = json.loads((installed / registry.ORIGIN).read_text())
     assert origin[registry.SMOKE] == registry.SMOKE_PASSED and origin["run_id"]
+    # Nothing is left under the worktrees folder once the package is installed (L5).
+    from refactory_dsh import worktree
+    assert not Path(worktree.recorded(run).path).exists()
 
 
 def test_a_failing_package_check_sends_one_fix_up_with_its_reason(tmp_path, project):
@@ -197,6 +200,16 @@ def test_an_install_conflict_is_refused_and_the_work_kept(tmp_path, project):
     assert created["installed"] is False and created["install_result"] == "conflict"
     assert created["branch"] in result.error and created["commit"][:12] in result.error
     assert len(_builder_prompts(model)) == 1, "a conflict is never sent back to the builder"
+    # Review round 1, L5: the worktree is removed; the work stays on the run's branch of its
+    # own package-repo, which the refusal names.
+    repo = tmp_path / "run" / package_delivery.PACKAGE_REPO
+    assert str(repo.resolve()) in result.error
+    from refactory_dsh import worktree
+    assert not Path(worktree.recorded(tmp_path / "run").path).exists()
+    import subprocess
+    kept = subprocess.run(["git", "-C", str(repo), "show", f"{created['commit']}:mode.py"],
+                          capture_output=True, text=True, check=True).stdout
+    assert kept == good_files(NAME)["mode.py"]
 
 
 class _ReviewerWritesInput(FakeModel):
@@ -231,3 +244,110 @@ def test_a_reviewer_write_into_the_persons_input_is_caught(tmp_path, project):
     assert "modified the person's input" in builds[1] and "p1.csv" in builds[1]
     created = json.loads((tmp_path / "run" / "create.json").read_text())
     assert any("p1.csv" in str(entry) for entry in created["input_damage"])
+
+
+class _OverwatchWritesInput(_ReviewerWritesInput):
+    """The overwatch, after the reviews, runs the package on the person's own input."""
+
+    def complete(self, prompt, *, system="", workdir=None, cwd=None, env=None, confine=False):
+        if "Write `overwatch-verdict.json`" in prompt and not self.wrote:
+            (self.plates / "p1.csv").write_text("well,value\nA1,9\n")
+            self.wrote = True
+        return FakeModel.complete(self, prompt, system=system, workdir=workdir, cwd=cwd,
+                                  env=env, confine=confine)
+
+
+def test_a_write_into_the_persons_input_after_the_reviews_is_caught(tmp_path, project):
+    """Review round 1, M2: the probe rerun, a QA re-run, the QA judge and the overwatch run
+    after the review round closes at gate_check; gate_overwatch judges what they left."""
+    from test_empty_input_check import REFUSES, plate_files
+
+    plates = tmp_path / "plates"
+    plates.mkdir()
+    (plates / "p1.csv").write_text("well,value\nA1,0.1\nA2,0.2\n")
+    files = plate_files(NAME, REFUSES)
+    retouched = {"README.md": files["README.md"] + "\nIt never writes into its input.\n"}
+    model = _OverwatchWritesInput([*script()[:4], render(files), *PASSING_REVIEWS, OVERWATCH_PASS,
+                                   render(retouched), *PASSING_REVIEWS, OVERWATCH_PASS], plates)
+    create_module.create(_config(tmp_path, requires_input="input_dir",
+                                 samples=[f"input_dir={plates}"]), client=model)
+
+    builds = _builder_prompts(model)
+    assert len(builds) == 2
+    assert "after the reviews" in builds[1] and "p1.csv" in builds[1]
+
+
+@pytest.mark.parametrize("smoke, revision, expected", [
+    ({"score": 3.0, "ok": True, "model": "none"}, None,
+     {"smoke_score": 3.0, "smoke_ok": True}),
+    ({"score": None, "ok": False, "model": "used"}, None,
+     {"smoke_score": None, "smoke_ok": False, "smoke_model": "used"}),
+    ({"score": 3.0, "ok": True}, {"revision_of": "src/m", "before_score": 2.0, "after_score": 3.0,
+                                  "regressed": False, "note": ""},
+     {"smoke_score": 3.0, "smoke_ok": True, "before_score": 2.0, "after_score": 3.0,
+      "regressed": False, "revision_note": "compared with src/m: 2.0 → 3.0"}),
+], ids=["passed", "failed-with-a-model", "an-edit"])
+def test_the_installs_smoke_facts_come_from_the_receipts(tmp_path, smoke, revision, expected):
+    """Review round 1, M11: the facts the smoke gate set, read back from the receipts of the
+    check that passed (`package_delivery.smoke_facts`)."""
+    from refactory_dsh import nn
+
+    ctx = nn.RunContext(tmp_path / "run", facts={"revision_of": "src/m" if revision else ""})
+    ctx.write_json("smoke.json", smoke)
+    if revision:
+        ctx.write_json("revision.json", revision)
+    assert package_delivery.smoke_facts(ctx) == expected
+
+
+# ── review round 1: design's layout for create, and refactory's own rules kept to design ──
+
+
+@pytest.mark.parametrize("mode", [CreateMode, EditMode])
+def test_creates_design_has_designs_layout_in_a_packages_words(mode):
+    """A1: the build loop's steps read design.md's sections (apply_corrections, the QA
+    synthesis, the restore guard), so create's design node asks for them, said of a
+    package; design's own wording is unchanged."""
+    from refactory_dsh import design_contract
+
+    prompt = mode().build().nodes["design"].prompt_template
+    assert design_contract.prompt_contract(design_contract.PACKAGE_WORDING) in prompt
+    for section in ("`## Summary`", "`## Changes`", "`## Tests`"):
+        assert section in prompt
+    assert "relative to the package's root" in prompt
+    assert "## Failure trace" not in prompt and "## Runtime coverage" not in prompt
+    assert "repo-relative id" in design_contract.prompt_contract()
+
+
+def test_the_install_restores_a_design_a_correction_broke(tmp_path, project, monkeypatch):
+    """A1: as design's delivery does, a correction that lost ## Changes is undone."""
+    from refactory_dsh import nn
+
+    monkeypatch.setattr(package_delivery, "_kept", lambda ctx: (None, "a" * 40, "<kept>"))
+    monkeypatch.setattr(package_delivery, "release_worktree", lambda found: None)
+    ctx = nn.RunContext(tmp_path / "run", facts={"name": NAME, "draft_delivery": {
+        "reason": "limit", "unresolved": []}})
+    approved = "# Count\n\n## Summary\n\nCounts.\n\n## Changes\n\n- `ops.py` — the steps\n"
+    ctx.write_text("design.md.pre_corrections", approved)
+    ctx.write_text("design.md", "# Count\n\n## Summary\n\nCounts, corrected.\n")
+    package_delivery.install_package(ctx)
+    assert ctx.read_text("design.md") == approved
+
+
+@pytest.mark.parametrize("mode", [CreateMode, EditMode])
+def test_refactorys_own_rules_never_reach_a_packages_reviewers(mode):
+    """A2: refactory's runtime parity (the walker and the spine) and its CI's time budget
+    are design's rules; a package a create run builds has neither. Design keeps them."""
+    from refactory_dsh.design import DesignMode
+    from refactory_dsh.verification import RUNTIMES_SWEEP
+
+    nodes = mode().build().nodes
+    for node in ("health_checker", "code_reviewer", "qa_director", "qa_director_rerun",
+                 "verifier", "qa_judge", "overwatch", "early_asks_check"):
+        prompt = nodes[node].prompt_template
+        for word in ("walker", "spine", "CI time budget"):
+            assert word not in prompt, (node, word)
+    design = DesignMode().build().nodes
+    assert build_loop.TEST_REVIEW_RULES in design["code_reviewer"].prompt_template
+    assert build_loop.RUNTIME_CLAUSE in design["qa_judge"].prompt_template
+    assert build_loop.RUNTIME_CLAUSE in design["overwatch"].prompt_template
+    assert RUNTIMES_SWEEP in design["verifier"].prompt_template

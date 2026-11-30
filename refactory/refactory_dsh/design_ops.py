@@ -2960,6 +2960,19 @@ def _prepared_attempt(ctx: Any) -> str:
 
 
 def gate_check(ctx: Any) -> Any:
+    """Gate after the review fork (`_gate_check`). On a package run whose attempt goes on
+    to the judging, the judging's input window opens here (`package_check.open_window`):
+    the probe rerun, a QA re-run, the QA judge and the overwatch may run the package too,
+    and `gate_overwatch` judges what they left in the person's input."""
+    routed = _gate_check(ctx)
+    if str(routed) == "proceed" and _package(ctx):
+        from refactory_dsh import package_check
+
+        package_check.open_window(ctx, _prepared_attempt(ctx), "judging")
+    return routed
+
+
+def _gate_check(ctx: Any) -> Any:
     """Gate after the review fork: route on the check and the early asks judge together.
 
     Composes one send-back from check failures and early-asks findings without spending an
@@ -3043,6 +3056,17 @@ def _reviews_input_damage(ctx: Any, attempt: str) -> str:
     from refactory_dsh import package_check
 
     return package_check.review_window_damage(ctx, attempt)
+
+
+def _judging_input_damage(ctx: Any) -> str:
+    """On a package run, what the steps after the reviews wrote into the person's input
+    (`package_check.window_damage` of the ``judging`` window `gate_check` opened); empty
+    otherwise."""
+    if not _package(ctx):
+        return ""
+    from refactory_dsh import package_check
+
+    return package_check.window_damage(ctx, _prepared_attempt(ctx), "judging")
 
 
 def _read_early_asks_verdict(ctx: Any) -> list[dict[str, Any]]:
@@ -4465,6 +4489,12 @@ def _judge_overwatch(ctx: Any) -> Any:
                                     "approved, and this attempt was built without them; they are "
                                     "applied to design.md before the next round:\n"
                                     + "\n".join(f"- {text}" for text in late))
+    damaged = _judging_input_damage(ctx)
+    if damaged:
+        # A package run: a step after the reviews ran the package on the person's input
+        # and found it writes there (`package_check.window_damage`).
+        _note_unresolved(ctx, OVERWATCH_UNRESOLVED, "overwatch gate", [damaged])
+        return _overwatch_back(ctx, "reloop: " + damaged)
     stale = evidence.current_problems(ctx, ("overwatch",))
     if stale:
         _note_unresolved(ctx, OVERWATCH_UNRESOLVED, "overwatch gate", stale)

@@ -223,6 +223,15 @@ Then the edge-case sweep: per requirement, each class as PROBED (probe file
 `reviews/probes/<file>`, command, output, result), "READ, not probed", NOT APPLICABLE (why) or UNCHECKED. Then the existing verification methods below.
 """
 
+#: The edge-case sweep's runtime class in `_HUNK_REVERT_METHOD`: refactory's own two
+#: runtimes (the walker and the spine). A build loop whose artifact is a package of modes
+#: leaves it out of its verifier's prompt (`build_loop.wire_build_loop`).
+_SWEEP_START = "- Both runtimes: whenever the brief names both the walker and the spine"
+_SWEEP_END = "is not shown built there.\n"
+RUNTIMES_SWEEP = _HUNK_REVERT_METHOD[
+    _HUNK_REVERT_METHOD.index(_SWEEP_START):
+    _HUNK_REVERT_METHOD.index(_SWEEP_END, _HUNK_REVERT_METHOD.index(_SWEEP_START)) + len(_SWEEP_END)]
+
 _HUNK_REVERT_JUDGING = """
 ### Judging
 - A hunk implementing a requirement or correction that no test catches when reverted:
