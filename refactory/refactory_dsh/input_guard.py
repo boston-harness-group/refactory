@@ -194,7 +194,7 @@ def _small_enough(folder: Path) -> bool:
         for filename in filenames:
             files += 1
             try:
-                size += (Path(dirpath) / filename).lstat().st_size
+                size += (Path(dirpath) / filename).stat().st_size  # copy() follows links
             except OSError:
                 continue
             if files > _UNDECLARED_MAX_FILES or size > _UNDECLARED_MAX_BYTES:

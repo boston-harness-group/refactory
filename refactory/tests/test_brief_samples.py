@@ -323,3 +323,18 @@ def test_a_small_folder_linking_to_a_big_one_is_not_taken_for_small(tmp_path, mo
 ])
 def test_common_spellings_around_a_whole_sample_still_name_it(value, brief):
     assert create_ops._named_in(value, brief)
+
+
+def test_a_linked_big_file_counts_at_its_target_size(tmp_path, monkeypatch):
+    from refactory_dsh import target_guard
+
+    project = _project_with_package(tmp_path)
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * 2048)
+    data = project / "data"
+    data.mkdir()
+    (data / "big.bin").symlink_to(big)
+    monkeypatch.setattr(input_guard, "_UNDECLARED_MAX_BYTES", 1024)
+    monkeypatch.setattr(target_guard, "warn", lambda _m: None)
+    assert input_guard.resolve("p/m", project, {"values": {"data": str(data)}},
+                               run_root=tmp_path / "run") == []
