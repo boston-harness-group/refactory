@@ -50,7 +50,10 @@ subagents. Review their output. When an agent fails, retry with better
 instructions (wf_edit set-prompt/append-prompt, then wf_redo) or stop. Never
 take over the agent's work yourself. For nodes whose prompts contain template
 placeholders (double-brace variables), prefer `append-prompt`; `set-prompt` is
-refused when the replacement drops a placeholder.
+refused when the replacement drops a placeholder. A later `append-prompt` on
+the same node replaces your earlier corrections there, so restate what still
+holds, or pass `additive: true` to keep them. The `wf_edit` result lists any
+corrections it removed under `replaced` and `dropped`; restate what still holds.
 
 Every change that produces a pull request must pass through the graph's review
 nodes. "The change
