@@ -1,0 +1,6 @@
+[
+  {"name": "nothing_to_find", "why": "the folder holds no TODO, so a report listing TODOs invents its findings",
+   "knobs": {"target": "./fixtures/other_input", "question": "every TODO left in the files"}, "expect": "fail"},
+  {"name": "file_not_text", "why": "a cited file (notes.txt) is not text, so its quote cannot be checked; that is an error, not a verified report",
+   "knobs": {"target": "./fixtures/unreadable", "question": "every TODO left in the files"}, "expect": "fail"}
+]

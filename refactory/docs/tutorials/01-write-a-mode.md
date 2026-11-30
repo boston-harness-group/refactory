@@ -274,6 +274,15 @@ Three rules come with the steps:
 A mode that changes code without these steps gets no worktree: the engine does
 not add one for it.
 
+Four smaller patterns are in [`refactory/examples`](../../examples): one per common kind
+of coding pipeline, each on these steps, deciding its verdict with
+`refactory_dsh.outcomes` or from the input itself, with adversarial cases and a README.
+`fix_repro` reproduces a failing test and then fixes the code; `repro_test` writes a test
+that must fail on today's code by its own assertion; `check_writer` writes a check script
+that must fail on purpose on a defect and pass with the fix applied; `input_report`
+reports findings in a stated format, each quoting the file it is in. Create shows its
+builder the one of the brief's kind (see [Worked examples](../authoring-validation.md#worked-examples)).
+
 ## What to take away
 
 - A mode is data from `build()` onward. The class is a *seed*, not the truth.

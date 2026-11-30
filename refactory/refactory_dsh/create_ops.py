@@ -378,7 +378,7 @@ def prepare(ctx: Any) -> dict[str, Any]:
     metadata = _binding_metadata(task_refs, data_node)
     task_ref = metadata["task_ref"]
     ctx.write_text(API_FILE, API)
-    reference = write_reference(ctx, revision, extends)
+    reference = write_reference(ctx, revision, extends, brief)
     # Feedback files are declared worker inputs even on the first pass. Initialize
     # them truthfully; only their later gates can record actual validation.
     for feedback in ("research-review.txt", "strategy-review.txt", "validation.txt"):
@@ -546,14 +546,20 @@ def research_problems(ctx: Any, raw: str, research_scope: str, *,
     return problems
 
 
-def write_reference(ctx: Any, revision: str, extends: str) -> str:
+def write_reference(ctx: Any, revision: str, extends: str, brief: str = "") -> str:
     """Write the reference package's source to `REFERENCE_FILE` and return what the
     prompts show of it (the ``reference`` fact): what it is, and where its source is.
+    A new package that names no reference gets the worked example of its brief's kind
+    (`examples.write_reference`).
 
     The source of a mid-size package is tens of thousands of characters, and four prompts
     showed it whole, the builder's too, whose workspace already holds an edit's package.
     The file is always written, so the nodes that declare it as a read find it.
     """
+    if not revision and not extends:
+        from refactory_dsh import examples
+
+        return examples.write_reference(ctx, brief)
     full = _revision_source(revision) if revision else _reference(extends)
     ctx.write_text(REFERENCE_FILE, full + "\n")
     files = full.count("# --- ")
@@ -904,7 +910,25 @@ def review_design(ctx: Any) -> str:
     ctx.set_fact("strategy_review_status", strategy_review_status(problems) + success_check_line(ctx.workdir))
     ctx.set_fact("strategy_review_advisory", "\n".join(_collapsed(advisories)))
     _adopt_strategy_inputs(ctx, raw)
+    _reference_for_strategy(ctx, raw)
     return "proceed"
+
+
+def _reference_for_strategy(ctx: Any, raw: str) -> None:
+    """A new package's worked example, picked again with the approved strategy's approach
+    (its ``chosen`` and ``why``), which settles a brief whose words name no kind."""
+    from refactory_dsh import examples
+
+    brief = ctx.read_json("brief.json", {}) or {}
+    if brief.get("extends") or brief.get("mode"):
+        return
+    try:
+        strategy = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
+    except ValueError:
+        strategy = {}
+    approach = " ".join(str(strategy.get(key) or "") for key in ("chosen", "why")) if isinstance(
+        strategy, dict) else ""
+    ctx.set_fact("reference", examples.write_reference(ctx, str(brief.get("brief") or ""), approach))
 
 
 def scope_strategy_reloop(ctx: Any) -> Any:

@@ -10,7 +10,7 @@ from dataclasses import replace
 
 from refactory_dsh import delivery, plan_step, repo_change
 from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE
-from refactory_dsh.create import (BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, HARNESS_RULES,
+from refactory_dsh.create import (BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, HARNESS_RULES, REFERENCE_LINE,
                                   PACKAGE_RULES, PACKAGE_SELF_CHECK_FAST, PACKAGE_VIEW_NOTE,
                                   CreateMode,
                                   create_delivery_nodes)
@@ -287,6 +287,7 @@ class CreateFastMode(CreateMode):
                 +
                 "Class of work: {{class_of_work}}\nInputs: {{requires_input}}\n"
                 "API: {{api}}\nSelected reference: {{survey}}\nReference source: {{reference}}\n"
+                + REFERENCE_LINE +
                 "Last check: {{validation}}\nRepair findings: {{repair_feedback}}\n"
                 "Implement the smallest complete reusable package that satisfies the brief. "
                 "Use the supplied API and reference source directly. Inspect reference files "

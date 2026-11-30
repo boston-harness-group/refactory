@@ -1,0 +1,9 @@
+--- a/calc.py
++++ b/calc.py
+@@ -1,5 +1,5 @@
+ def add(a, b):
+-    return a - b
++    return a + b
+ 
+ 
+ from missing_module import rounding  # noqa: E402

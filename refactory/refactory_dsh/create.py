@@ -487,6 +487,12 @@ CODESPEC_REVIEW = (
 
 #: create's builder prompt (`build_loop.wire_build_loop`'s ``emit_prompt``): the build
 #: loop's workspace builder, with create's package rules.
+#: The builder's one line on `reference.md` (create's and create_fast's builder prompts):
+#: the worked example of the brief's kind, or the package it extends or revises, is there
+#: (`create_ops.write_reference`).
+REFERENCE_LINE = ("Read `reference.md` in the run directory first and adapt its pattern; "
+                  "don't search other checkouts.\n\n")
+
 CREATE_EMIT_PROMPT = (
     "Write the package `{{name}}` as complete, runnable Python.\n\n"
     "{{intent}}\n\n"
@@ -499,7 +505,8 @@ CREATE_EMIT_PROMPT = (
     + CODESPEC_START
     + "## What this mode must take as input\n{{requires_input}}\n\n"
     "## API\n{{api}}\n\n"
-    "## Reference package\n{{reference}}\n\n"
+    "## Reference package\n{{reference}}\n"
+    + REFERENCE_LINE +
     "## What went wrong last time\n{{validation}}\n\n"
     "## What the reviews refused\n{{qa_gate}}\n{{overwatch_review}}\n\n"
     + ACCEPTANCE_BASELINE
@@ -872,11 +879,11 @@ class CreateMode(build_loop.LoopLimits, Mode):
             reads=("strategy.json", "brief.json", "research/", "strategy/"),
             # strategy.json and the strategy fact, when it declares a platform fact in code.
             writes=("strategy-review.txt", "brief.json", "strategy.json",
-                    "strategy-repair-input.json"),
+                    "strategy-repair-input.json", REFERENCE_FILE),
             produces=("strategy", "design_review", "design_attempts_used",
                       "finding_coverage", "strategy_review_status", "strategy_review_advisory",
                       "requires_input", "strategy_repair", "strategy_repair_pending",
-                      "strategy_repairs_used", "strategy_declared"),
+                      "strategy_repairs_used", "strategy_declared", "reference"),
             knobs=("design_attempts",),
             # Each strategy is reviewed again after its one repair (C46).
             max_iterations=16,

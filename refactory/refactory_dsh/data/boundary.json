@@ -232,7 +232,8 @@
     "refactory_dsh.probe_rerun",
     "refactory_dsh.check_probe",
     "refactory_dsh.ending",
-    "refactory_dsh.narration"
+    "refactory_dsh.narration",
+    "refactory_dsh.examples"
   ],
   "allowed_leaks": {
     "refactory_dsh.steering": [

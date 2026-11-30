@@ -279,6 +279,34 @@ not say to run it from the project folder, or where a run's results land, is a r
 finding. The create run's own ending names the same command and folder
 ([What a headless run prints](cli.md#what-a-headless-run-prints)).
 
+### Worked examples
+
+A new package that names no reference (`--extends`) is shown a worked example of its
+brief's kind: `refactory_dsh.examples` picks it from the brief's words, with no model call,
+and `create_ops.write_reference` puts its whole source (code, README, adversarial cases and
+fixtures) in `reference.md` with the reason and "adapt this pattern; don't search other
+checkouts". The builder's prompt has one line pointing at the file. When the brief's words
+name no kind, the strategy review picks again with the approved strategy's approach
+(`chosen`, `why`); when nothing fits, the file says so and holds the closest example. In
+the C1 and D1 runs before this, a third of the builder's first round went to hunting for
+`fix_pack` in other checkouts, and C1, a test writer, then adapted a code changer.
+
+| kind | example | its verdict |
+|---|---|---|
+| changes code | `fix_repro/fix` | the person's test fails by assertion before the change; it and the suite pass after, the test unchanged |
+| writes tests | `repro_test/write_test` | the new test is the only change and fails by its own assertion on today's code |
+| writes a check | `check_writer/write_check` | the script fails on purpose on the defect and exits 0 with the fix applied |
+| writes a report | `input_report/report` | `report.json` in the stated format, every quote found in the file it names |
+
+Each works on the run's own copy of its input (`repo_change.locate`), hands its result back
+under `result/` (`repo_change.report`), refuses an empty input, and declares two
+adversarial cases, one of them a crash. `tests/test_worked_examples.py` runs each through
+create's own package check (the structure, the smoke on its sample on the spine, the
+empty-input run and its cases) and on the walker. They borrow structure from
+remote-factory's contributed workflows (a deterministic study of the input before the
+model works, a bounded reloop with the last run's output), and not their gates, which
+grep the builder's own account. Design mode never reads them.
+
 ### Verdicts from tests and scripts (`refactory_dsh.outcomes`)
 
 A built tool often decides something from whether tests or a script fail: a reproducer
