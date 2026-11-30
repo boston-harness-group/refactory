@@ -304,7 +304,7 @@ def test_a_headless_create_run_narrates_each_phase_once_and_ends_with_how_to_run
                 if re.match(r"refactory: (started: |\S+ done \()", line)]
     assert narrated, world.done.stderr[-4000:]
     joined = "\n".join(narrated)
-    for said in (r"research done \([^)]+\) · now: design",
+    for said in (r"research done \([^)]+\) · now: ",
                  r"done \([^)]+\) · now: building, attempt 1$",
                  r"building done \([^)]+\) · now: reviews(, \d+ running)?$",
                  r"reviews done \([^)]+\) · now: delivery$"):

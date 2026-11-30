@@ -1446,6 +1446,7 @@ Documentation: [refactory/docs/live-control.md](../../../refactory/docs/live-con
       "description": "",
       "enum": [
         "pause",
+        "pause-now",
         "resume",
         "stop",
         "preview",
@@ -1576,7 +1577,7 @@ Documentation: [refactory/docs/live-control.md](../../../refactory/docs/live-con
     }
   },
   "purpose": "Preview or queue boundary pause/resume/stop/rerun/redeliver/acknowledge/amend-command/withdraw/confirm-completion/skip controls. Recovery preserves saved routes and rejects unknown side effects or stale fingerprints; a rerun of a failed run takes acknowledge_failure once its side effects are inspected. resume --acknowledge-failure also starts an owner for a failed checkpoint. acknowledge transitions an executing or failed checkpoint whose owner died. amend-command corrects a run's setup, check or generate command. withdraw removes a stale queued control. stop on a terminal run signals the lingering owner directly. redeliver brings a finished or failed-at-deliver run up to date with main in one command. confirm-completion writes a person-only completion_override into spine-status.json, allowing update_goal complete despite a non-done status. skip queues a person's skip for a check node (a runtime_evidence producer); the source 'person' is hard-coded.",
-  "reviewed_schema": "6803b6cd1e9aa6cedad1384e73d36cc69ab180ce7d6345a1401d3369ef2c0437"
+  "reviewed_schema": "40678f8e472faa977c58184854e555965665b5e877e9d68b83ee0650777dfa3c"
 }
 ```
 
@@ -3511,6 +3512,17 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "required": false,
       "type": "integer"
     },
+    "unverified_ok": {
+      "default": false,
+      "description": "report a run that finished with verified: false as plainly done; by default it is 'done, unverified' (ok, with unverified: true)",
+      "flags": [
+        "--unverified-ok"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
     "validation_reserve_s": {
       "default": null,
       "description": "",
@@ -3571,7 +3583,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Use a mode once. For a person present prefer wf_open so runtime user gates can ask; console run executes headlessly and reports durable output.",
-  "reviewed_schema": "bc78064cf4257c5d2c56394f82879ae1592b9850466b12397b3bd25393a9356c"
+  "reviewed_schema": "2f5ca1960f01b350e7dae5ffa7dd50de1593ee013cdc3c7189c25a5e74a804c2"
 }
 ```
 
@@ -4845,6 +4857,45 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "required": false,
       "type": "string"
     },
+    "channel": {
+      "default": "cli",
+      "description": "where the words were said: the terminal command (default), the panel, the run's chat, or the CEO's session, whose words may only add a note or ask a question; a reply held for a yes is answered only where it was said",
+      "enum": [
+        "cli",
+        "panel",
+        "chat",
+        "ceo"
+      ],
+      "flags": [
+        "--channel"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "confirm": {
+      "default": null,
+      "description": "do the reply that is waiting for your yes",
+      "flags": [
+        "--confirm"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "decline": {
+      "default": null,
+      "description": "drop the reply that is waiting for your yes",
+      "flags": [
+        "--decline"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
     "gates": {
       "default": false,
       "description": "also report the `user` gates this run is stopped at, and the verdicts each accepts, so a caller can offer the answer the gate routes on",
@@ -5036,10 +5087,20 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "positional": false,
       "required": false,
       "type": "array"
+    },
+    "words": {
+      "default": null,
+      "description": "what you want, in your own words (approve, correct, send back, pause, carry on, ask, or take what exists as a draft); read, said back in one line, then done, or held for your yes when it is unclear or costs work",
+      "flags": [],
+      "nargs": "?",
+      "position": 0,
+      "positional": true,
+      "required": false,
+      "type": "string"
     }
   },
   "purpose": "Read or append to the run\u2019s intent ledger. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. A stop ends the search and still runs the final test evaluation; abort stops without it.",
-  "reviewed_schema": "485c08f23fdd3f17cd075d2e7d4cbd1ce6934f8d94580293156b82b20354e9ba"
+  "reviewed_schema": "71782f54e6ed0d655cd6f3b65f7cd61c4c1e510f52ac019b86f01fb4fad5b376"
 }
 ```
 
@@ -5844,6 +5905,17 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "required": false,
       "type": "integer"
     },
+    "unverified_ok": {
+      "default": false,
+      "description": "exit 0 when the run finished but its verifier did not pass the result (verified: false); by default such a run exits 5, 'done, unverified'",
+      "flags": [
+        "--unverified-ok"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
     "validation_reserve_s": {
       "default": null,
       "description": "elapsed seconds retained for required final validation",
@@ -5926,7 +5998,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-  "reviewed_schema": "af424d1339f5535d4bf1837fa01998da94e71f044962e820ad2cd3bcb4e4dc0e"
+  "reviewed_schema": "55f99d1aa20a774b9d2d4cb5ffb334c4c3319d17860ea5c366a133cb2f8e6f3b"
 }
 ```
 
@@ -6851,6 +6923,46 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
   },
   "purpose": "Replay the verifier on an existing run directory and a commit; when the original worktree is gone, check out a temporary worktree of the given commit and remove it after the run.",
   "reviewed_schema": "8a960b0ec94e5a1f7583894729b991bba2858816ddfc8fb16217f850dc0be09c"
+}
+```
+
+## cli:trust
+
+Record a project the person trusts, outside the project, so its packages may run when it is found by standing in it.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "let `ceo` and `list` run the packages of a project you trust",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {
+        "folder": "/path/to/project"
+      },
+      "explanation": "Trust a project so `refactory ceo` and `refactory list`, run from it or any folder inside it, use the packages in its .factory/packages."
+    }
+  ],
+  "interfaces": {
+    "chat": "Unavailable in chat: trusting a project lets its code run, so only the person grants it, at the terminal.",
+    "cli": "refactory trust",
+    "panel": "Unavailable as a panel control: trusting a project lets its code run, so only the person grants it, at the terminal."
+  },
+  "parameters": {
+    "folder": {
+      "default": "",
+      "description": "the project (default: the one the working directory is in, else it)",
+      "flags": [],
+      "nargs": "?",
+      "position": 0,
+      "positional": true,
+      "required": false,
+      "type": "string"
+    }
+  },
+  "purpose": "Record a project the person trusts, outside the project, so its packages may run when it is found by standing in it.",
+  "reviewed_schema": "984e8c2ed8100a2a16f03443f3c6528c6d86b5e3578bdae370c1b67fe98a9e1d"
 }
 ```
 
@@ -7885,6 +7997,11 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "condition": null,
+      "source": "repair_strategy",
+      "target": "review"
+    },
+    {
+      "condition": null,
       "source": "report",
       "target": "install"
     },
@@ -7897,6 +8014,11 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "condition": null,
       "source": "research_director",
       "target": "record_findings"
+    },
+    {
+      "condition": "repair",
+      "source": "review",
+      "target": "repair_strategy"
     },
     {
       "condition": "proceed",
@@ -8422,6 +8544,16 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "code_reviewer"
     },
     {
+      "call": "",
+      "id": "repair_strategy",
+      "kind": "agent",
+      "knobs": [
+        "repair_strategy__system_prompt"
+      ],
+      "notes": "make the smallest edit to strategy.json that fixes its wiring problems",
+      "role": "ceo"
+    },
+    {
       "call": "refactory_dsh.package_delivery:report_created",
       "id": "report",
       "kind": "op",
@@ -8705,19 +8837,19 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "values": []
     },
     "design_attempts": {
-      "default": 1,
-      "description": "how many times a strategy whose intended graph does not hold together is sent back before it goes to the approval gate as it is, its problems on the card; research coverage is advisory and never sends it back",
+      "default": 0,
+      "description": "how many times a strategy with form problems is sent back before it goes on, its problems on the approval card (default 0: advice only); a graph that does not wire up is sent back at least once; research coverage never sends it back",
       "frozen": false,
       "kind": "int",
       "range": [
         0,
         2
       ],
-      "value": 1,
+      "value": 0,
       "values": []
     },
     "design_review_attempts": {
-      "default": 1,
+      "default": 0,
       "description": "how many times a design whose ## Changes section is missing or empty is sent back for a rewrite before it goes to the approval gate as it is; every other finding is advisory and never sends it back",
       "frozen": false,
       "kind": "int",
@@ -8725,7 +8857,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
         0,
         2
       ],
-      "value": 1,
+      "value": 0,
       "values": []
     },
     "early_asks_check__system_prompt": {
@@ -8947,6 +9079,18 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "value": "",
       "values": []
     },
+    "repair_strategy__system_prompt": {
+      "default": "",
+      "description": "system prompt for repair_strategy",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
     "requires_input": {
       "default": "",
       "description": "the inputs the produced mode must accept, comma-separated (e.g. `package` or `source_tree`); each must be received as a knob named after it or read from the run directory",
@@ -9136,7 +9280,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "c40aaf9e30d25abacceee31424ece112e2a92c9a87fd943dd2fdc5b2f0940fdc"
+    "reviewed_schema": "af811cb37f0b892aa9e1b31bcc31c5084cb4f4177832bd9df0c1c4f10353d069"
   }
 }
 ```
@@ -10865,7 +11009,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "values": []
     },
     "design_review_attempts": {
-      "default": 1,
+      "default": 0,
       "description": "how many times a design whose ## Changes section is missing or empty is sent back for a rewrite before it goes to the approval gate as it is; every other finding is advisory and never sends it back",
       "frozen": false,
       "kind": "int",
@@ -10873,7 +11017,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
         0,
         3
       ],
-      "value": 1,
+      "value": 0,
       "values": []
     },
     "early_asks_check__system_prompt": {
@@ -11340,7 +11484,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt \u2014 first or fix-up \u2014 runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch; a `target` that is a plain folder, in no git repository, is snapshotted into the run and only read, and its change comes back as result/changes.patch and the changed files under result/files/, with no pull request), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the \"code_graph\" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.",
-    "reviewed_schema": "c532a0fff4f3127264ac6950b4ac6f479dcd09fc568e3acbd9a71ddede7102c7"
+    "reviewed_schema": "8f6b57fd9eb452fef05cf81c9c9b6db9ada8e1e79eb852f1a4b4f11f425a6928"
   }
 }
 ```
@@ -12073,6 +12217,11 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "condition": null,
+      "source": "repair_strategy",
+      "target": "review"
+    },
+    {
+      "condition": null,
       "source": "report",
       "target": "install"
     },
@@ -12085,6 +12234,11 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "condition": null,
       "source": "research_director",
       "target": "record_findings"
+    },
+    {
+      "condition": "repair",
+      "source": "review",
+      "target": "repair_strategy"
     },
     {
       "condition": "proceed",
@@ -12610,6 +12764,16 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "code_reviewer"
     },
     {
+      "call": "",
+      "id": "repair_strategy",
+      "kind": "agent",
+      "knobs": [
+        "repair_strategy__system_prompt"
+      ],
+      "notes": "make the smallest edit to strategy.json that fixes its wiring problems",
+      "role": "ceo"
+    },
+    {
       "call": "refactory_dsh.package_delivery:report_created",
       "id": "report",
       "kind": "op",
@@ -12893,19 +13057,19 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "values": []
     },
     "design_attempts": {
-      "default": 1,
-      "description": "how many times a strategy whose intended graph does not hold together is sent back before it goes to the approval gate as it is, its problems on the card; research coverage is advisory and never sends it back",
+      "default": 0,
+      "description": "how many times a strategy with form problems is sent back before it goes on, its problems on the approval card (default 0: advice only); a graph that does not wire up is sent back at least once; research coverage never sends it back",
       "frozen": false,
       "kind": "int",
       "range": [
         0,
         2
       ],
-      "value": 1,
+      "value": 0,
       "values": []
     },
     "design_review_attempts": {
-      "default": 1,
+      "default": 0,
       "description": "how many times a design whose ## Changes section is missing or empty is sent back for a rewrite before it goes to the approval gate as it is; every other finding is advisory and never sends it back",
       "frozen": false,
       "kind": "int",
@@ -12913,7 +13077,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
         0,
         2
       ],
-      "value": 1,
+      "value": 0,
       "values": []
     },
     "early_asks_check__system_prompt": {
@@ -13135,6 +13299,18 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "value": "",
       "values": []
     },
+    "repair_strategy__system_prompt": {
+      "default": "",
+      "description": "system prompt for repair_strategy",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
     "requires_input": {
       "default": "",
       "description": "the inputs the produced mode must accept, comma-separated (e.g. `package` or `source_tree`); each must be received as a knob named after it or read from the run directory",
@@ -13324,7 +13500,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "6766bc3388898cf2df4a5e2b5fbd945be3b607dad0afc1375147803f0ba881e4"
+    "reviewed_schema": "b98511fa13dd937dc2951fe167215ff45daa900e6dd831709c09278e94db0c8e"
   }
 }
 ```
@@ -13878,7 +14054,7 @@ Change a repository until a failing check passes, in its own clone of it (the re
     {
       "condition": "proceed",
       "source": "check",
-      "target": "verifier"
+      "target": "verification_inputs"
     },
     {
       "condition": null,
@@ -13904,6 +14080,11 @@ Change a repository until a failing check passes, in its own clone of it (the re
       "condition": null,
       "source": "prepare",
       "target": "emit"
+    },
+    {
+      "condition": null,
+      "source": "verification_inputs",
+      "target": "verifier"
     },
     {
       "condition": null,
@@ -13988,6 +14169,14 @@ Change a repository until a failing check passes, in its own clone of it (the re
       "kind": "op",
       "knobs": [],
       "notes": "say which branch holds the fix",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.verification:write_verification_inputs",
+      "id": "verification_inputs",
+      "kind": "op",
+      "knobs": [],
+      "notes": "write the run's brief and every input in full, for the verifier (C57)",
       "role": "ceo"
     },
     {
@@ -14191,7 +14380,7 @@ Change a repository until a failing check passes, in its own clone of it (the re
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Change a repository until a failing check passes, in its own clone of it (the repository is only read; the fix comes back as result/changes.patch and files, or as a branch in the repository with branch_in_target), through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.",
-    "reviewed_schema": "dbe5537eb40c7d631ea92cbd18188d3a55253c3dc727a71eec69f1e432dcbf75"
+    "reviewed_schema": "8c2e97f5378680d664d237d27d0f80251743a8db833a44f0400962253f0928db"
   }
 }
 ```
