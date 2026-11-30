@@ -3125,7 +3125,7 @@ def archive_receipts(ctx: Any) -> None:
     """Move the last smoke's receipts aside (`.refactory/validation-history/prior`), so a
     receipt never outlives the attempt it was for."""
     for name in ("smoke.json", "revision.json", "empty-input.json", "adversarial.json",
-                 "probe.json", "claim-check.json"):
+                 "probe.json", "claim-check.json", "platform-cases.json"):
         if ctx.exists(name):
             path = ctx.workdir / ".refactory" / "validation-history" / "prior"
             path.mkdir(parents=True, exist_ok=True)
@@ -3162,10 +3162,10 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
     (`package_check`), whose ``guard`` folder holds the smoke's own input baseline.
     """
     from refactory_dsh import adversarial, authoring_evidence as evidence, claim_check, empty_input, input_guard
-    from refactory_dsh import hygiene, input_probe, reach_scan
+    from refactory_dsh import hygiene, input_probe, platform_cases, reach_scan
 
     if isinstance(exc, (empty_input.Finding, adversarial.Finding, claim_check.Finding,
-                        hygiene.Finding, input_guard.InputCopyChanged,
+                        platform_cases.Finding, hygiene.Finding, input_guard.InputCopyChanged,
                         reach_scan.ReachedOutside, input_probe.ProbeFinding)):
         # A typed, repairable code finding: its reason quotes file names the mode chose,
         # so it is never classified by its words (`evidence.failure_kind`). The empty-input
@@ -3175,7 +3175,9 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
         detail = str(exc)
         receipt = ({"empty_input": exc.receipt} if isinstance(exc, empty_input.Finding) else
                    {"adversarial": exc.receipt} if isinstance(exc, adversarial.Finding) else
-                   {"claim": exc.receipt} if isinstance(exc, claim_check.Finding) else {})
+                   {"claim": exc.receipt} if isinstance(exc, claim_check.Finding) else
+                   {"platform_cases": exc.receipt} if isinstance(exc, platform_cases.Finding)
+                   else {})
         evidence.record(ctx, {"status": "code_failure", "detail": detail,
                               "smoke": ctx.read_json("smoke.json", {}), **receipt,
                               "revision": ctx.read_json("revision.json", None)})
@@ -3371,10 +3373,24 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
                     identifier: str, described: Any = None,
                     only: set[str] | None = None,
                     check_input: bool = True,
-                    agent_nodes: list[str] | None = None) -> dict[str, Any] | None:
+                    agent_nodes: list[str] | None = None,
+                    cases: list[dict[str, Any]] | None = None,
+                    prepare: Any = None,
+                    output_root: Path | None = None,
+                    receipt_name: str = "",
+                    timeout_s: int | None = None) -> dict[str, Any] | None:
     """Run each case the package declares to tempt a false success (`adversarial`), and
     check the person's input and the cases' copies after; `judge_adversarial` gives the
     verdicts. None when there is nothing to run.
+
+    The platform's own cases (`platform_cases`) run the same way, with four more
+    arguments: ``cases``, the cases to run instead of the package's; ``prepare``, called
+    with each case's plan and its copies' knob values once its inputs are copied and
+    before the run (where a case changes its copy of the input); ``output_root``, where the
+    runs go instead of the run directory's ``smoke-adversarial`` (a folder the builder is
+    never told of, `platform_cases.cases_root`); ``receipt_name``, the receipt written when
+    a run writes into its copies; and ``timeout_s``, each run's limit instead of
+    `adversarial.TIMEOUT_S`.
 
     ``project`` and ``guard`` are `smoke`'s. Each case runs as the smoke runs, but on one
     item and within `adversarial.TIMEOUT_S` (or the smoke's limit, when shorter), and the
@@ -3402,10 +3418,13 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
     view = Path(project) if project is not None else None
     project = view or person
     root = registry.workspace_root(project) / name
-    try:
-        cases = adversarial.load(root) or []
-    except ValueError:
-        cases = []  # the structural check refused it already
+    if cases is None:
+        try:
+            cases = adversarial.load(root) or []
+        except ValueError:
+            cases = []  # the structural check refused it already
+    receipt_name = receipt_name or adversarial.RECEIPT
+    runs_root = Path(output_root) if output_root is not None else ctx.workdir / "smoke-adversarial"
     if only is not None:
         cases = [case for case in cases if case.get("name") in only]
     if not identifier or not cases:
@@ -3414,7 +3433,7 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
     declared = tuple(brief.get("requires_input") or declared_inputs(ctx.knob("requires_input", "")))
     context = _model_context(ctx)
     smoke_timeout = int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S))
-    timeout_s = max(1, min(adversarial.TIMEOUT_S, smoke_timeout))
+    timeout_s = max(1, min(int(timeout_s or adversarial.TIMEOUT_S), smoke_timeout))
     budget = getattr(ctx, "budget", None)
     if budget is not None:
         budget.checkpoint()
@@ -3443,7 +3462,7 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
                    if str(case["knobs"][knob]).startswith(adversarial.IN_PACKAGE)
                    and knob not in named]
         planned.append({"case": case, "mode": mode, "samples": samples, "inputs": inputs,
-                        "workdir": ctx.workdir / "smoke-adversarial" / uuid.uuid4().hex})
+                        "workdir": runs_root / uuid.uuid4().hex})
     # The person's inputs the smoke guards (a case's run may still reach them), and any
     # other input of a case that is not one of the package's fixtures.
     smoke_inputs = guarded_inputs(ctx, identifier, project, timeout_s=timeout_s,
@@ -3462,6 +3481,8 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
                                                             run_dir=workdir)
         for node_id, override in source_overrides.items():
             write_source(workdir, node_id=node_id, **override)
+        if prepare is not None:
+            prepare(entry, knob_overrides)
         before = input_guard.snapshot_copies(copies)
         result = sandbox.smoke(
             entry["mode"], workdir, project=project, model=model,
@@ -3493,7 +3514,7 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
             input_guard.check(ctx.workdir, at=guard)
     except input_guard.InputChanged as exc:
         receipt.update(status="input_changed", changes=exc.changes)
-        ctx.write_json(adversarial.RECEIPT, receipt)
+        ctx.write_json(receipt_name, receipt)
         raise
     written = [change for outcome in outcomes for change in outcome["written"]]
     if written:
@@ -3501,7 +3522,7 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
             if outcome["written"]:
                 entry.update(status="input_copy_changed", changes=outcome["written"])
         receipt.update(status="input_copy_changed", changes=written)
-        ctx.write_json(adversarial.RECEIPT, receipt)
+        ctx.write_json(receipt_name, receipt)
         raise input_guard.InputCopyChanged(written)
     from refactory_dsh import reach_scan
     reached = [finding for entry in planned for finding in reach_scan.findings(entry["workdir"])]
@@ -3511,6 +3532,20 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         raise reach_scan.ReachedOutside(reached)
     return {"receipt": receipt, "planned": planned, "results": results,
             "outcomes": outcomes}
+
+
+def case_outcome(result: Any, workdir: Path) -> tuple[bool, str, Any]:
+    """``(ok, error, score)`` of one case's run (`run_adversarial`): it ended ok, with no
+    item of its pipeline failing, and the score it reported then (None otherwise)."""
+    from refactory_dsh.optim.base import pipeline_item_errors
+
+    error = result.problem() if not result.ok else str(result.payload.get("error") or "")
+    ok = result.ok and result.payload.get("exit_ok") is not False
+    item_errors = pipeline_item_errors(_read_smoke_item_records(Path(workdir)))
+    if ok and item_errors:
+        ok, error = False, "; ".join(f"{e['kind']} (item {e.get('item')}): {e.get('first')}"
+                                     for e in item_errors[:2])
+    return ok, error, (result.payload.get("score") if ok else None)
 
 
 def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
@@ -3523,7 +3558,6 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
     carried into the receipt as they are. Each case's ``ran`` says whether it ran at all (a
     platform failure leaves it unjudged), so a reuse runs it again."""
     from refactory_dsh import adversarial, target_guard
-    from refactory_dsh.optim.base import pipeline_item_errors
 
     kept = list(kept or [])
     if ran is None:
@@ -3536,13 +3570,7 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
     finding = ""
     for plan, entry, outcome in zip(planned, results, outcomes):
         result, case = outcome["result"], plan["case"]
-        error = result.problem() if not result.ok else str(result.payload.get("error") or "")
-        ok = result.ok and result.payload.get("exit_ok") is not False
-        item_errors = pipeline_item_errors(_read_smoke_item_records(Path(entry["workdir"])))
-        if ok and item_errors:
-            ok, error = False, "; ".join(f"{e['kind']} (item {e.get('item')}): {e.get('first')}"
-                                         for e in item_errors[:2])
-        score = result.payload.get("score") if ok else None
+        ok, error, score = case_outcome(result, Path(entry["workdir"]))
         status, reason = adversarial.verdict(
             case, ok=ok, timed_out=result.timed_out, error=error, score=score,
             smoke_score=smoke_score, returncode=result.returncode)

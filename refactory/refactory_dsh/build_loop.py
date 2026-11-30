@@ -54,13 +54,13 @@ ACCEPTANCE_KINDS = ("tests", "package")
 #: The knobs a package check reads (`package_check.check`: the smoke's budget, samples,
 #: split and items, and an edit's comparison), on the nodes that may run it.
 PACKAGE_CHECK_KNOBS = ("smoke_timeout_s", "smoke_items", "sample_knobs", "profile", "holdout",
-                       "parts_manifest", "allow_regression")
+                       "parts_manifest", "allow_regression", "platform_cases")
 
 #: The receipts a package check writes in the run directory (`package_check.check`): the
 #: smoke's, an edit's comparison, the empty-input run's, the adversarial cases', the input
 #: probe's (`input_probe`), and the input guard's record of damage to the person's input.
 PACKAGE_CHECK_WRITES = ("smoke.json", "revision.json", "empty-input.json", "adversarial.json",
-                        "probe.json", "input-damage.json")
+                        "probe.json", "input-damage.json", "platform-cases.json")
 
 #: What design mode's builder reads (`wire_build_loop`'s ``emit_reads``). A declared input
 #: must exist on the spine, so a mode whose front writes no code map leaves it out.

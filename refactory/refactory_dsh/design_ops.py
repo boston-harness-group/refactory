@@ -4463,9 +4463,9 @@ def gate_qa(ctx: Any) -> Any:
     # A requirement no probe verified against the base: advisory, for the pull request.
     not_on_base = probe_rerun.base_revert_findings(probe_results)
     conflicts = judges.brief_conflicts(judgment) if judgment is not None else {}
-    settle = [(item, conflicts[Path(item["where"]).name]) for item in failing
-              if Path(item["where"]).name in conflicts]
-    failing = [item for item in failing if Path(item["where"]).name not in conflicts]
+    cleared = {id(item): judges.conflict_for(item, conflicts, failing) for item in failing}
+    settle = [(item, cleared[id(item)]) for item in failing if cleared[id(item)] is not None]
+    failing = [item for item in failing if cleared[id(item)] is None]
     brief_conflicts = [f"brief conflict for the person to settle: {item['where']} "
                        f"({item['what']}) conflicts with the ask \"{why['conflicts_with']}\""
                        + (f" — {why['why']}" if why.get("why") else "")

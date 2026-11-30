@@ -27,7 +27,6 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from refactory_dsh import agent_json
@@ -255,14 +254,43 @@ def unavailable(judgment: Judgment) -> str:
     return ""
 
 
+def _case_path(text: str) -> str:
+    return "/".join(part for part in str(text).strip().split("/") if part not in ("", "."))
+
+
 def brief_conflicts(judgment: Judgment) -> dict[str, dict[str, str]]:
-    """The failing probes the judge dismissed as a brief conflict, by probe file name.
+    """The failing probes the judge dismissed as a brief conflict, by the case the
+    dismissal names (its ``probe``, as the judge wrote it, normalised).
 
     Only a dismissal that names both the ``probe`` file and the other brief ask it
     ``conflicts_with`` counts; the QA gate then lists the probe for the person to settle
-    instead of sending the change back. Any other failing probe still blocks."""
-    return {Path(item["probe"]).name: item for item in judgment.dismissed
-            if item.get("probe") and item.get("conflicts_with")}
+    instead of sending the change back. Any other failing probe still blocks. Which
+    failing item a dismissal clears is `conflict_for`'s to say."""
+    return {_case_path(item["probe"]): item for item in judgment.dismissed
+            if _case_path(item.get("probe") or "") and item.get("conflicts_with")}
+
+
+def conflict_for(item: dict[str, str], conflicts: dict[str, dict[str, str]],
+                 failing: list[dict[str, str]]) -> dict[str, str] | None:
+    """The dismissal (`brief_conflicts`) that clears the failing ``item``, keyed by its case
+    id (its ``case``, else its ``where``), or None. A dismissal names the item's whole path,
+    or its trailing part (``R1-1.py``, ``probes/R1-1.py``) when that names one failing item
+    alone: two cases of the same file name in different folders (a verifier's probe and a
+    platform case) are never cleared by one dismissal."""
+    case = _case_path(item.get("case") or item.get("where") or "")
+    if not case:
+        return None
+    if case in conflicts:
+        return conflicts[case]
+    for key, dismissal in conflicts.items():
+        if not case.endswith("/" + key):
+            continue
+        named = [other for other in failing if _case_path(
+            other.get("case") or other.get("where") or "").split("/")[-len(key.split("/")):]
+            == key.split("/")]
+        if len(named) == 1:
+            return dismissal
+    return None
 
 
 def must_fix_line(item: dict[str, str]) -> str:

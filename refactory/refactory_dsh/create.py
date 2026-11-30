@@ -258,7 +258,13 @@ BUILT_TOOL_RULES = (
     "\"expect\": \"fail\" | \"no_success\"}`; a value starting `./` is a small, non-empty "
     "fixture you ship in the package. `fail`: the run must stop with an error; "
     "`no_success`: it errors or finishes scoring 0 or below. The package check runs each "
-    "on copies and sends back a mode that claims success on one.\n\n"
+    "on copies and sends back a mode that claims success on one.\n"
+    "The package check also runs cases of the platform's own, on copies of the brief's "
+    "sample, which you never see: the input's code made to crash on import (the mode "
+    "must not report success on a check that crashed), an unrelated failing test added "
+    "beside the input's tests (the mode must leave it alone, and it must not decide the "
+    "result), and the mode run again on its own result (where the condition already holds "
+    "it changes nothing and reports nothing to do).\n\n"
     + README_OUTLINE
 )
 
@@ -690,6 +696,15 @@ class CreateMode(build_loop.LoopLimits, Mode):
             # The escape hatch from the smoke step's regression refusal. A person may
             # intend to trade score for something the score does not measure, and that
             # has to be sayable before the run rather than discovered as a failure.
+            # The platform's own adversarial cases (C58 v1, `platform_cases`): on by
+            # default; off leaves the package check to the package's own cases.
+            "platform_cases": Knob(
+                True, "bool",
+                description="run the platform's own cases in the package check beside the "
+                            "smoke: the input's code crashing, an unrelated failing test, "
+                            "and the mode run again on its own result; off skips them "
+                            "(default true)",
+            ),
             "allow_regression": Knob(
                 False, "bool",
                 description="for an edit: skip original-mode execution and score comparison; "

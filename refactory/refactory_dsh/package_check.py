@@ -97,7 +97,7 @@ SELF_CHECK = ".self"
 SELF_CHECK_PASS = "self-check-pass.json"
 #: The receipts a reused smoke, empty-input run and adversarial cases stand for.
 REUSED_RECEIPTS = ("smoke.json", "empty-input.json", "revision.json", "adversarial.json",
-                   "probe.json", "claim-check.json")
+                   "probe.json", "claim-check.json", "platform-cases.json")
 #: What the self-check is, in its record.
 SELF_CHECK_SAYS = ("the package check: its structure, then the mode run on the brief's "
                    "samples, with its input empty, on its adversarial cases and with its input "
@@ -112,6 +112,9 @@ STAGE_SAYS = {
     "probe": "the mode ran an input script on the person's own folder, not on its own copy",
     "claim": ("the mode's evidence for its claim was missing or wrong, or it did not stop "
               "honestly on a claim already satisfied"),
+    "platform": ("the mode reported a false success on one of the platform's own cases: "
+                 "its input's code crashing, an unrelated failing test, or its own result "
+                 "run again"),
 }
 
 
@@ -345,11 +348,13 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     empty = ctx.read_json("empty-input.json", {}) or {}
     cases = ctx.read_json(adversarial.RECEIPT, {}) or {}
     probe = ctx.read_json("probe.json", {}) or {}
+    platform = ctx.read_json("platform-cases.json", {}) or {}
     detail = (f"the package check passed: the structure is sound; the smoke of "
               f"{smoke.get('mode')} finished (score {smoke.get('score')}); the empty-input "
               f"check: {empty.get('status') or 'not run'}; the adversarial cases: "
               f"{cases.get('status') or 'none declared'}; the input probe: "
-              f"{probe.get('status') or 'not run'}")
+              f"{probe.get('status') or 'not run'}; the platform's cases: "
+              f"{platform.get('status') or 'not run'}")
     if self_check:
         _keep_pass(ctx, attempt, guard, detail)
     if reused is not None:
@@ -359,17 +364,21 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
                    + (f"; {ran_here} case(s) it had not judged ran here" if ran_here else "")
                    + ")")
     return result(True, detail, stage="pass", smoke=smoke, empty_input=empty,
-                  adversarial=cases, **reuse)
+                  adversarial=cases, platform_cases=platform, **reuse)
 
 
 #: The package check's runs of the mode, each in its own input-guard window, in the order
 #: their failures are reported.
-STAGES = ("smoke", "empty-input", "adversarial", "probe", "claim")
+STAGES = ("smoke", "empty-input", "adversarial", "probe", "claim", "platform")
 
 #: Each stage's receipt, which says when the person's input changed in its window.
 _RECEIPTS = {"smoke": "smoke.json", "empty-input": "empty-input.json",
              "adversarial": "adversarial.json", "probe": "probe.json",
-             "claim": "claim-check.json"}
+             "claim": "claim-check.json", "platform": "platform-cases.json"}
+
+#: Each stage's input-guard windows under the guard folder: its own name, except the
+#: platform's cases, which run in two groups (`platform_cases.WINDOWS`).
+_STAGE_WINDOWS = {"platform": ("platform", "platform-holds")}
 
 
 def _mark_input_changed(ctx: Any, stage: str, exc: Any) -> None:
@@ -414,10 +423,15 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     the stage's own window), or ``("", None, "")``: a budget run out first, then a write
     into the person's input (one found again after a fix first), then the first failure
     in `STAGES` order."""
-    from refactory_dsh import claim_check, create_ops, hygiene, input_guard, sandbox
+    import threading
+
+    from refactory_dsh import claim_check, create_ops, hygiene, input_guard, platform_cases, sandbox
     from refactory_dsh import outcomes as claim_outcomes
 
     name = str(ctx.facts["name"])
+    # Set when the smoke has ended, whatever its end: the platform's already-holds cases
+    # run on its change, so they wait for it (`platform_cases.run`).
+    smoke_done = threading.Event()
     try:
         agent_nodes = create_ops._agent_nodes(name, view, strict=True)
     except ValueError as exc:
@@ -436,14 +450,16 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     key = claim_check.new_key()
 
     def smoke_job() -> Any:
-        ran = create_ops.smoke(ctx, project=view, guard=guard / "smoke", described=described,
-                               check_input=False, agent_nodes=agent_nodes,
-                               env={claim_outcomes.KEY_ENV: key})
-        # A claim-driven tool kept, through `outcomes`, a before-run showing its claim held
-        # (C56); the change stays in its declared scope, and what is not sure is advice (C59).
-        claim_check.check_before(ctx, key=key)
-        hygiene.check_smoke(ctx)
-        return ran
+        try:
+            ran = create_ops.smoke(ctx, project=view, guard=guard / "smoke",
+                                   described=described, check_input=False,
+                                   agent_nodes=agent_nodes,
+                                   env={claim_outcomes.KEY_ENV: key})
+            claim_check.check_before(ctx, key=key)
+            hygiene.check_smoke(ctx)
+            return ran
+        finally:
+            smoke_done.set()
 
     def mode_jobs(mode: str, about: Any) -> dict[str, Any]:
         from refactory_dsh import input_probe
@@ -466,6 +482,12 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
             jobs["adversarial"] = lambda: create_ops.run_adversarial(
                 ctx, project=view, guard=guard / "adversarial", identifier=mode,
                 described=about, only=only, check_input=False, agent_nodes=agent_nodes)
+        if smoke and platform_cases.enabled(ctx):
+            # The platform's own cases (C58), beside the smoke: a finding is a self-check
+            # fix-up, never a review round's send-back.
+            jobs["platform"] = lambda: platform_cases.run(
+                ctx, project=view, guard=guard, identifier=mode, described=about,
+                agent_nodes=agent_nodes, smoke_done=smoke_done)
         return jobs
 
     ran: list[str] = []
@@ -494,15 +516,15 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
             "not run")
     # The person's input, against each window, once every run has ended.
     for stage in STAGES:
-        window = guard / stage
-        if stage not in ran or not (window / input_guard.BASELINE_FILE).is_file():
-            continue
-        try:
-            input_guard.check(ctx.workdir, at=window)
-        except input_guard.InputChanged as exc:
-            _mark_input_changed(ctx, stage, exc)
-            if not isinstance(failures.get(stage), input_guard.InputChanged) or exc.repeated:
-                failures[stage] = exc
+        for window in (guard / name for name in _STAGE_WINDOWS.get(stage, (stage,))):
+            if stage not in ran or not (window / input_guard.BASELINE_FILE).is_file():
+                continue
+            try:
+                input_guard.check(ctx.workdir, at=window)
+            except input_guard.InputChanged as exc:
+                _mark_input_changed(ctx, stage, exc)
+                if not isinstance(failures.get(stage), input_guard.InputChanged) or exc.repeated:
+                    failures[stage] = exc
     budget = [stage for stage in STAGES if _budget_ran_out(failures.get(stage))]
     if budget:
         return budget[0], failures[budget[0]], ""
@@ -522,6 +544,12 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
                                          smoke_score=smoke_score, kept=kept)
         except Exception as exc:  # noqa: BLE001 - a finding, judged as the smoke gate's
             return "adversarial", exc, ""
+    if smoke:
+        smoke_score = (ctx.read_json("smoke.json", {}) or {}).get("score")
+        try:
+            platform_cases.judge(ctx, outcomes.get("platform"), smoke_score=smoke_score)
+        except Exception as exc:  # noqa: BLE001 - a finding, judged as the smoke gate's
+            return "platform", exc, ""
     return "", None, ""
 
 
@@ -700,6 +728,8 @@ WINDOWS = {
     "adversarial": "the adversarial cases' run",
     "probe": "the input-probe run",
     "claim": "the claim-already-satisfied run",
+    "platform": "the platform's own cases' run (crash and noisy baseline)",
+    "platform-holds": "the platform's own cases' run on the smoke's result",
     "reviews": "a review run of the package",
     "judging": ("a run of the package after the reviews (a probe rerun, a QA re-run, the "
                 "QA judge or the overwatch)"),
