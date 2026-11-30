@@ -671,7 +671,9 @@ def test_status_shows_run_warnings(tmp_path):
 
 
 def test_status_shows_steer_then_resume_at_gate(tmp_path):
-    """At a user gate, status shows the steer and resume commands, not resume alone."""
+    """At a user gate, status shows the steer command that answers it and resumes the run
+    in one (C26), not resume alone; a run another command continues gets that command
+    after the steer."""
     run_dir = tmp_path / "gate_run"
     run_dir.mkdir()
     ref = run_dir / ".refactory"
@@ -703,13 +705,15 @@ def test_status_shows_steer_then_resume_at_gate(tmp_path):
     readable = _run("status", "--run", str(run_dir))
     assert readable.returncode == 0
     output = readable.stdout
-    assert "refactory steer --run" in output
-    assert "gate_strategy=<verdict>" in output
-    assert "refactory graph-control resume --run" in output
-    # The steer command must appear before the resume command.
-    steer_pos = output.index("refactory steer --run")
-    resume_pos = output.index("refactory graph-control resume --run")
-    assert steer_pos < resume_pos
+    steer = f'Next: refactory steer --run {run_dir} --verdict gate_strategy=<verdict> [--note "..."]'
+    assert f"{steer} --resume\n" in output
+    assert "refactory graph-control resume --run" not in output
+
+    walked = f"python -m refactory_dsh.design --resume {run_dir}"
+    (ref / "run-config.json").write_text(json.dumps({"resume_command": walked}))
+    output = _run("status", "--run", str(run_dir)).stdout
+    assert f"{steer}\n      {walked}\n" in output
+    assert "--resume\n      " not in output
 
 
 def test_status_is_readable_by_default_and_json_behind_flag(tmp_path):

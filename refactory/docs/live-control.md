@@ -40,9 +40,14 @@ refactory: <gate> is waiting for a person.
   Accepted verdicts: <verdicts>; give another in place of proceed to answer differently.
 ```
 
-One `steer` call writes the verdict first, then the note (recorded as a correction when the verdict is proceed or reloop and no `--kind` is given), then resumes the run, so the run reads both. A note given on its own while the gate is asking, before the verdict, counts too: the approval's corrections are every correction the person gave from the gate's question to the next verdict.
+One `steer` call writes the verdict first, then the note (recorded as a correction when the verdict is proceed or reloop and no `--kind` is given), then resumes the run, so the run reads both. A note given on its own while the gate is asking, before the verdict, counts too: an approval's corrections, and a reloop's feedback, are what the person said from the gate's question to the verdict, and after it. A note given before the gate asked belongs to an earlier step. `refactory status` on a run waiting at a gate suggests the same single command.
 
-A walker run (`python -m refactory_dsh.design` etc.) stops with `GateStop`; graph-control has no controls for a walked run, so it prints the steer command and then its own main to continue (`python -m refactory_dsh.design --resume <dir>`).
+**Walker runs need the resume step.** A walker run (`refactory design`, `refactory create`, `python -m refactory_dsh.design` etc.) stops with `GateStop`. `steer --resume` cannot continue it: graph-control has no controls for a walked run, so `--resume` records the verdict and the note and then refuses. Such a run, and `refactory status` on it, prints the steer command without `--resume` and then its own main to continue:
+
+```
+refactory steer --run <dir> --verdict gate_strategy=proceed --note "..."
+python -m refactory_dsh.design --resume <dir>
+```
 
 You can also answer via the native panel, the owning CEO session, or an explicit verdict:
 

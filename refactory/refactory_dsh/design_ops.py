@@ -731,9 +731,14 @@ def scope_reloop(ctx: Any) -> Any:
 
 
 def _gate_reloop_feedback(workdir: Path, gate: str) -> str:
-    """The person's reloop feedback for ``gate``: correction and constraint
-    entries recorded between the gate's latest reloop verdict and the next
-    verdict (or end of ledger). Returns the person's exact words."""
+    """The person's reloop feedback for ``gate``: their correction and constraint entries
+    for its latest reloop verdict. Returns the person's exact words.
+
+    Those recorded while the gate asked -- from its visit (the first ``gate-visit`` since
+    the last verdict, as `gate_corrections_due` reads it) to the reloop verdict -- and
+    those recorded after the verdict, until the next verdict or the gate's next ask. A
+    person who types what is wrong and then answers reloop means it for that reloop
+    (C26); a note given before the gate asked belongs to an earlier step."""
     from refactory_dsh.steering import LEDGER, parse_entries
 
     ledger_path = Path(workdir) / LEDGER
@@ -741,30 +746,31 @@ def _gate_reloop_feedback(workdir: Path, gate: str) -> str:
         return ""
     entries = parse_entries(ledger_path.read_text())
 
-    # Walk forward: find the latest reloop verdict for this gate, then
-    # collect correction/constraint entries until the next verdict.
-    last_reloop_idx = None
-    for i, entry in enumerate(entries):
+    latest: list[str] = []  # the latest reloop's feedback
+    current: list[str] | None = None  # the reloop being collected after its verdict
+    asking = False  # the gate has asked since the last verdict
+    asked: list[str] = []  # what the person said while it asked
+    for entry in entries:
         kind = entry.get("kind", "")
+        if kind == "gate-visit":
+            if _field(entry, "gate") == gate and not asking:
+                asking, asked, current = True, [], None
+            continue
         if kind == "verdict":
-            fields = {k.strip(): v.strip()
-                      for line in entry.get("text", "").splitlines()
-                      for k, sep, v in [line.partition(":")] if sep}
-            if fields.get("gate") == gate and fields.get("verdict", "").lower() == "reloop":
-                last_reloop_idx = i
-
-    if last_reloop_idx is None:
-        return ""
-
-    parts = []
-    for entry in entries[last_reloop_idx + 1:]:
-        kind = entry.get("kind", "")
-        if kind == "verdict":
-            break
+            if (_field(entry, "gate") == gate
+                    and _field(entry, "verdict").lower() == "reloop"):
+                current = latest = list(asked)
+            else:
+                current = None
+            asking, asked = False, []
+            continue
         if kind in ("correction", "constraint"):
             if entry.get("scope") == "product" and entry.get("source") == "user-relayed":
-                parts.append(entry["text"])
-    return "\n".join(parts)
+                if current is not None:
+                    current.append(entry["text"])
+                elif asking:
+                    asked.append(entry["text"])
+    return "\n".join(latest)
 
 
 def gate_design_review(ctx: Any) -> str:
