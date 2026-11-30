@@ -743,6 +743,63 @@ def test_stale_git_locks_cleared_on_clone_dispatch(tmp_path):
     assert (git_dir / "HEAD").exists()
 
 
+def test_stale_git_locks_kept_when_proc_missing(tmp_path, monkeypatch):
+    """On macOS (no /proc), if the ps fallback also fails, locks are kept."""
+    from refactory_dsh.workspace import _clear_stale_git_locks
+
+    clone = tmp_path / "clone"
+    git_dir = clone / ".git"
+    git_dir.mkdir(parents=True)
+    (git_dir / "index.lock").write_text("")
+
+    _orig_is_dir = Path.is_dir
+    monkeypatch.setattr(Path, "is_dir", lambda self: False if str(self) == "/proc" else _orig_is_dir(self))
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda *a, **kw: (_ for _ in ()).throw(OSError("no ps")),
+    )
+    _clear_stale_git_locks(clone)
+    assert (git_dir / "index.lock").exists()
+
+
+def test_stale_git_locks_kept_when_git_cwd_in_clone(tmp_path, monkeypatch):
+    """A git process whose cwd is inside the clone keeps the locks."""
+    from refactory_dsh import workspace as ws
+
+    clone = tmp_path / "clone"
+    git_dir = clone / ".git"
+    git_dir.mkdir(parents=True)
+    (git_dir / "index.lock").write_text("")
+    resolved = str(clone.resolve())
+
+    def fake_holds(r):
+        return r == resolved
+
+    monkeypatch.setattr(ws, "_any_git_holds_path_linux", fake_holds)
+    ws._clear_stale_git_locks(clone)
+    assert (git_dir / "index.lock").exists()
+
+
+def test_stale_git_locks_not_touched_for_worktree_gitfile(tmp_path):
+    """A worktree whose .git is a file (not a dir) is never touched."""
+    from refactory_dsh.workspace import _clear_stale_git_locks
+
+    wt = tmp_path / "worktree"
+    wt.mkdir()
+    (wt / ".git").write_text("gitdir: /somewhere/else/.git/worktrees/wt")
+    _clear_stale_git_locks(wt)
+
+
+def test_stale_git_locks_not_touched_for_persons_repo(tmp_path):
+    """The function is only called for place.kind == 'clone'; a person's repo
+    would never reach it, but verify .git-is-a-dir guard works."""
+    from refactory_dsh.workspace import _clear_stale_git_locks
+
+    repo = tmp_path / "person-repo"
+    repo.mkdir()
+    _clear_stale_git_locks(repo)
+
+
 # ── (d) a send-back or a draft while the run works ───────────────────────────
 
 

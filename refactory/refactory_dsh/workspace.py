@@ -42,6 +42,7 @@ import functools
 import hashlib
 import importlib.metadata
 import json
+import logging
 import os
 import platform
 import re
@@ -1646,6 +1647,85 @@ def _digest(text: str) -> str:
 # ── clean-up ──────────────────────────────────────────────────────────────────
 
 
+_log = logging.getLogger(__name__)
+
+
+def _git_process_uses_path(pid: int, resolved: str) -> bool:
+    """Return True if git process *pid* may be working inside *resolved*.
+
+    Checks command-line arguments, cwd, and ``GIT_DIR``/``GIT_WORK_TREE`` env vars.
+    If the process isn't git (or its cmdline is unreadable), returns False.
+    Once identified as git, returns True on any read error — fail safe.
+    """
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+    args = cmdline.decode("utf-8", errors="replace").split("\0")
+    if not args or "git" not in os.path.basename(args[0]):
+        return False
+    if resolved in " ".join(args):
+        return True
+    try:
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+        if cwd.startswith(resolved):
+            return True
+    except OSError:
+        return True
+    try:
+        env_bytes = Path(f"/proc/{pid}/environ").read_bytes()
+        env_str = env_bytes.decode("utf-8", errors="replace")
+        for var in env_str.split("\0"):
+            if var.startswith(("GIT_DIR=", "GIT_WORK_TREE=")):
+                val = var.split("=", 1)[1]
+                if val.startswith(resolved):
+                    return True
+    except OSError:
+        return True
+    return False
+
+
+def _any_git_holds_path_linux(resolved: str) -> bool:
+    """Linux: scan ``/proc`` for a git process whose args, cwd, or env reference *resolved*."""
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        if _git_process_uses_path(int(entry), resolved):
+            return True
+    return False
+
+
+def _any_git_holds_path_fallback(resolved: str) -> bool | None:
+    """Non-Linux: use ``ps`` to find git processes, then check args.
+
+    Returns None if detection itself fails (ps unavailable etc.), signalling
+    the caller to keep the locks.
+    """
+    try:
+        result = subprocess.run(
+            ["ps", "-A", "-o", "pid=,command="],
+            capture_output=True, text=True, timeout=5,
+        )
+        if result.returncode != 0:
+            return None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) < 2:
+            continue
+        cmd = parts[1]
+        first_word = cmd.split()[0] if cmd.split() else ""
+        if "git" not in os.path.basename(first_word):
+            continue
+        if resolved in cmd:
+            return True
+    return False
+
+
 def _clear_stale_git_locks(workspace_path: Path) -> None:
     """Remove ``*.lock`` files in the workspace's ``.git/`` when no git process is alive for it."""
     git_dir = workspace_path / ".git"
@@ -1654,16 +1734,17 @@ def _clear_stale_git_locks(workspace_path: Path) -> None:
     locks = list(git_dir.glob("*.lock"))
     if not locks:
         return
-    path_str = str(workspace_path.resolve())
-    for entry in os.listdir("/proc"):
-        if not entry.isdigit():
-            continue
-        try:
-            cmdline = Path(f"/proc/{entry}/cmdline").read_bytes()
-        except OSError:
-            continue
-        args = cmdline.decode("utf-8", errors="replace").split("\0")
-        if args and "git" in os.path.basename(args[0]) and path_str in " ".join(args):
+    resolved = str(workspace_path.resolve())
+    has_proc = Path("/proc").is_dir()
+    if has_proc:
+        if _any_git_holds_path_linux(resolved):
+            return
+    else:
+        held = _any_git_holds_path_fallback(resolved)
+        if held is None:
+            _log.warning("cannot detect git processes; keeping %d lock(s) in %s", len(locks), git_dir)
+            return
+        if held:
             return
     for lock in locks:
         lock.unlink(missing_ok=True)
