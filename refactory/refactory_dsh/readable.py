@@ -153,8 +153,11 @@ def format_steer(payload: dict[str, Any]) -> str:
                 resume_cmd = config.get('resume_command', resume_cmd)
             except (OSError, ValueError):
                 pass
-        lines.append("Continue the run:")
-        lines.append(f"  {resume_cmd}")
+        # A call that resumed the run itself (`steer ... --resume`) has nothing left to
+        # tell the person to type.
+        if payload.get('recorded_control') != 'resume':
+            lines.append("Continue the run:")
+            lines.append(f"  {resume_cmd}")
 
     if has_note:
         kind = payload.get('recorded_kind', 'info')
@@ -162,6 +165,11 @@ def format_steer(payload: dict[str, Any]) -> str:
         late = payload.get('late_correction')
         if isinstance(late, dict) and late.get('message'):
             lines.append(str(late['message']))
+
+    if payload.get('recorded_control') == 'resume':
+        control = payload.get('control')
+        message = control.get('message') if isinstance(control, dict) else ''
+        lines.append(f"Resumed the run: {message}" if message else "Resumed the run.")
 
     if not has_verdict and not has_note:
         entries = payload.get('entries') or []

@@ -26,26 +26,28 @@ Graph activity is appended to `.refactory/events.jsonl`; checkpoints, worker rec
 
 Pending user gates retain their prompt and accepted verdicts.
 
-**Live mode (no `--headless`).** When a run reaches a user gate, the terminal shows the gate's own prompt (including the delivery line, with the run's facts filled in), the accepted verdicts, and asks the person to pick one. After choosing a verdict, the person may add an optional multi-line note (ending with a line containing only `.`); the note is recorded as steering in the intent ledger — a correction with reloop, a constraint with proceed.
+**Live mode (no `--headless`).** When a run reaches a user gate, the terminal shows the gate's own prompt (including the delivery line, with the run's facts filled in), the accepted verdicts, and asks the person to pick one. After choosing a verdict, the person may add an optional multi-line note (ending with a line containing only `.`); the note is recorded as a correction in the intent ledger, with reloop or proceed alike, so a proceed's note is built into the design it approves.
 
-**Headless mode.** A headless DSH run stops at a user gate and prints the exact commands to answer it later. A walker run (``python -m refactory_dsh.design`` etc.) stops with ``GateStop`` and prints the same commands:
+**Headless mode.** A headless DSH run stops at a user gate and prints the one command that answers it and continues the run:
 
 ```
 refactory: <gate> is waiting for a person.
   <the gate's prompt>
-  Answer it with one of <verdicts> (add --note "..." to say why):
-    refactory steer --run <dir> --verdict <gate>=<verdict>
-  Then continue the run:
-    refactory graph-control resume --run <dir>
+  Approve it and continue the run:
+    refactory steer --run <dir> --verdict <gate>=proceed --resume
+  Approve it with a correction for the design and continue the run:
+    refactory steer --run <dir> --verdict <gate>=proceed --note "..." --resume
+  Accepted verdicts: <verdicts>; give another in place of proceed to answer differently.
 ```
 
-A walker run names its own main instead (`python -m refactory_dsh.design --resume <dir>`):
-graph-control has no controls for a walked run and refuses it by naming that command.
+One `steer` call writes the verdict first, then the note (recorded as a correction when the verdict is proceed or reloop and no `--kind` is given), then resumes the run, so the run reads both. A note given on its own while the gate is asking, before the verdict, counts too: the approval's corrections are every correction the person gave from the gate's question to the next verdict.
+
+A walker run (`python -m refactory_dsh.design` etc.) stops with `GateStop`; graph-control has no controls for a walked run, so it prints the steer command and then its own main to continue (`python -m refactory_dsh.design --resume <dir>`).
 
 You can also answer via the native panel, the owning CEO session, or an explicit verdict:
 
 ```bash
-uv run refactory steer --run /absolute/run --verdict gate_name=proceed
+uv run refactory steer --run /absolute/run --verdict gate_name=proceed --note "use Decimal" --resume
 ```
 
 The allowed verdict comes from that gate. The answer is scoped to the run and invocation, not to whichever chat is visible. Reading or answering a persisted question does not grant a second session permission to drive the graph. Each CEO session owns its workflow; concurrent runs need distinct work directories. A native question left pending after a disconnect stays pending until a valid answer reaches the owner. A restarted owner must pass the recovery checks below.

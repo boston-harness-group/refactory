@@ -12,6 +12,9 @@ Each test that pins a fix fails without its corresponding change:
 - Two corrections: two correction notes before resume are both collected.
 - Multi-line: a correction containing a ``## `` heading survives whole.
 - Escaped boundary: a ``\\## [`` line reaches apply_corrections unescaped.
+- C26: verdict, note and ``--resume`` in one steer call; a proceed's note is a
+  correction on the CLI and the bridge; a correction given after the gate asked and
+  before the proceed is collected on both runtimes, one given before it asked is not.
 """
 from __future__ import annotations
 
@@ -145,14 +148,15 @@ def test_non_gate_corrections_not_collected(tmp_path):
     assert pick_gate_corrections(ctx_c) == "skip"
     assert "0" in ctx_c.facts["design_corrections_applied"]
 
-    # (d) Correction written before a proceed verdict (earlier unrelated call).
+    # (d) Correction written before the gate asked (an earlier step's), then a proceed.
+    # One written after the gate asked is the approval's (C26), tested below.
     run_d = tmp_path / "run_d"
     run_d.mkdir()
     (run_d / "design.md").write_text("# placeholder\n")
     (run_d / "delivery.md").write_text("delivery\n")
     ledger_d = Ledger.seed(run_d, "Build a tool.")
-    ledger_d.visit("gate_strategy", ["design.md", "delivery.md"])
     ledger_d.note("correction", "stale correction")
+    ledger_d.visit("gate_strategy", ["design.md", "delivery.md"])
     ledger_d.verdict("gate_strategy", "proceed", approval=True)
     ctx_d = _Ctx(run_d)
     assert pick_gate_corrections(ctx_d) == "skip"
@@ -163,7 +167,7 @@ def test_non_gate_corrections_not_collected(tmp_path):
 
 
 def test_card_command_note_collected_without_explicit_kind(tmp_path):
-    """The card's command omits --kind; NOTE_KINDS maps proceed→constraint,
+    """The card's command omits --kind; NOTE_KINDS maps proceed→correction,
     which pick_gate_corrections collects.
 
     Fails without the reorder: the auto-derived constraint note lands before
@@ -898,3 +902,250 @@ def test_timeout_output_txt_written_next_to_check(tmp_path, monkeypatch):
     assert "[stdout] line_1" in timeout_output
     assert "[stderr] err_line" in timeout_output
     assert "inactivity" in timeout_output
+
+
+# ── C26: one command at the gate, and one kind for a proceed's note ──────────
+
+
+def _graph_run(tmp_path: Path) -> Path:
+    """A spine run stopped at gate_strategy, as `steer --resume` finds one."""
+    import json as _json
+
+    run = _setup_run(tmp_path)
+    (run / ".refactory").mkdir()
+    (run / ".refactory/spine-status.json").write_text(_json.dumps(
+        {"status": "refused", "nodes": ["gate_strategy"]}))
+    return run
+
+
+def test_verdict_note_and_resume_in_one_command(tmp_path, monkeypatch, capsys):
+    """`steer --verdict gate_strategy=proceed --note ... --resume` is the whole answer: the
+    verdict, then the note, are in the ledger before the run is resumed, the note is a
+    correction, and the output does not tell the person to resume again."""
+    import json as _json
+
+    from refactory_dsh import console, graph_control
+    from refactory_dsh.design_ops import pick_gate_corrections
+    from refactory_dsh.steering import Ledger
+
+    run = _graph_run(tmp_path)
+    resumed: list[tuple[Path, str, list[str]]] = []
+
+    def request(root, action, **_):
+        resumed.append((Path(root), action, [e["kind"] for e in Ledger(root).entries()]))
+        return {"action": action, "status": "queued", "message": "Recovery requested."}
+
+    monkeypatch.setattr(graph_control, "request", request)
+    capsys.readouterr()
+    assert console.main(["steer", "--run", str(run), "--verdict", "gate_strategy=proceed",
+                         "--note", "use Decimal", "--resume"]) == 0
+    out = _json.loads(capsys.readouterr().out)["text"]
+    [(root, action, kinds)] = resumed
+    assert (root, action) == (run, "resume")
+    assert kinds[-2:] == ["verdict", "correction"], kinds
+    assert "Recorded verdict gate_strategy=proceed" in out
+    assert "Note recorded (correction)." in out
+    assert "Resumed the run: Recovery requested." in out
+    assert "Continue the run" not in out
+    ctx = _Ctx(run)
+    assert pick_gate_corrections(ctx) == "proceed"
+    assert ctx.facts["gate_corrections"] == "- use Decimal"
+
+
+def test_a_verdict_without_resume_still_says_how_to_continue(tmp_path, monkeypatch, capsys):
+    import json as _json
+
+    from refactory_dsh import console
+
+    run = _graph_run(tmp_path)
+    capsys.readouterr()
+    assert console.main(["steer", "--run", str(run), "--verdict", "gate_strategy=proceed"]) == 0
+    out = _json.loads(capsys.readouterr().out)["text"]
+    assert f"Continue the run:\n  refactory graph-control resume --run {run}" in out
+    assert "Resumed the run" not in out
+
+
+def _bridge(run: Path, monkeypatch, capsys, **request) -> dict:
+    """One call of the gate bridge the spine (GUI, panel, terminal) answers through."""
+    import io
+    import json as _json
+
+    from refactory_dsh import steering
+
+    reads = ["delivery.md", "design.md"]
+    body = {"gate": "gate_strategy", "reads": reads, "labels": ["proceed", "reloop"], **request}
+    if "review" not in body:
+        body["review"] = steering.Ledger(run).review("gate_strategy", reads)
+    monkeypatch.chdir(run)
+    monkeypatch.setattr("sys.stdin", io.StringIO(_json.dumps(body)))
+    capsys.readouterr()
+    assert steering.main() == 0, capsys.readouterr().err
+    return _json.loads(capsys.readouterr().out)
+
+
+def test_a_proceeds_note_is_a_correction_on_the_cli_and_the_bridge(tmp_path, monkeypatch, capsys):
+    """The same answer records the same kind on both gate-answer paths: before, the CLI
+    recorded a proceed's note as a constraint and the bridge as a correction."""
+    from refactory_dsh.console import _steer
+    from refactory_dsh.steering import Ledger
+
+    (tmp_path / "cli").mkdir()
+    (tmp_path / "bridge").mkdir()
+    cli = _setup_run(tmp_path / "cli")
+    payload = _steer(cli, verdicts=["gate_strategy=proceed"], kind="info", note="use Decimal")
+    assert payload["_effective_kind"] == "correction"
+    assert Ledger(cli).entries()[-1]["kind"] == "correction"
+
+    bridge = _setup_run(tmp_path / "bridge")
+    _bridge(bridge, monkeypatch, capsys, action="answer", verdict="proceed",
+            feedback="use Decimal")
+    assert Ledger(bridge).entries()[-1]["kind"] == "correction"
+    assert Ledger(bridge).entries()[-1]["text"] == "use Decimal"
+
+
+# ── C26: a correction given while the gate asks, before the proceed ─────────
+
+
+def test_a_correction_given_before_the_proceed_is_collected(tmp_path):
+    """The person types the correction first and approves after (`steer --note`, then
+    `steer --verdict`): the correction is the approval's, not dropped."""
+    from refactory_dsh.console import _steer
+    from refactory_dsh.design_ops import pick_gate_corrections
+    from refactory_dsh.steering import Ledger
+
+    run = _setup_run(tmp_path)
+    _steer(run, kind="correction", note="use Decimal")
+    entry = _steer(run, verdicts=["gate_strategy=proceed"])
+    # As the gate uses the answer when the run resumes.
+    scope = entry["recorded_scopes"]["gate_strategy=proceed"]
+    assert Ledger(run).take_verdict("gate_strategy", scope, ["proceed", "reloop"]) == "proceed"
+    ctx = _Ctx(run)
+    assert pick_gate_corrections(ctx) == "proceed"
+    assert ctx.facts["gate_corrections"] == "- use Decimal"
+    assert ctx.facts["design_corrections_applied"] == "1 correction(s)"
+
+
+def test_a_correction_given_before_the_gate_asked_is_not_collected(tmp_path):
+    """A note recorded before the gate's visit belongs to an earlier step."""
+    from refactory_dsh.design_ops import gate_corrections_due, pick_gate_corrections
+    from refactory_dsh.steering import Ledger
+
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "design.md").write_text("# placeholder\n")
+    (run / "delivery.md").write_text("delivery\n")
+    ledger = Ledger.seed(run, "Build a tool.")
+    ledger.note("correction", "said while the design was drafted")
+    review = ledger.visit("gate_strategy", ["design.md", "delivery.md"])
+    ledger.note("correction", "use Decimal")
+    ledger.verdict("gate_strategy", "proceed", review=review, answered=True)
+    assert [text for _, text in gate_corrections_due(run)[1]] == ["use Decimal"]
+    ctx = _Ctx(run)
+    assert pick_gate_corrections(ctx) == "proceed"
+    assert ctx.facts["gate_corrections"] == "- use Decimal"
+
+
+def test_a_gate_asked_again_without_an_answer_keeps_what_was_said(tmp_path):
+    """A walked run resumed with no verdict, or a spine gate asked again after the person's
+    text was a reply, visits the gate again: it is the same question, so the correction
+    given at the first ask still counts."""
+    from refactory_dsh.design_ops import gate_corrections_due
+    from refactory_dsh.steering import Ledger
+
+    run = _setup_run(tmp_path)
+    ledger = Ledger(run)
+    ledger.note("correction", "use Decimal")
+    review = ledger.visit("gate_strategy", ["design.md", "delivery.md"])
+    assert [e["kind"] for e in ledger.entries()].count("gate-visit") == 2
+    ledger.verdict("gate_strategy", "proceed", review=review, answered=True)
+    assert [text for _, text in gate_corrections_due(run)[1]] == ["use Decimal"]
+
+
+def test_a_reloop_closes_the_window_and_its_note_is_not_reapplied(tmp_path):
+    """Said before a reloop, it was that reloop's feedback: the redesign took it, and the
+    next approval does not collect it again. Nor does a note on another gate's visit."""
+    from refactory_dsh.design_ops import gate_corrections_due
+    from refactory_dsh.steering import Ledger
+
+    run = _setup_run(tmp_path)
+    ledger = Ledger(run)
+    ledger.note("correction", "rethink the storage")
+    review = ledger.review("gate_strategy", ["design.md", "delivery.md"])
+    ledger.verdict("gate_strategy", "reloop", review=review, answered=True)
+    (run / "design.md").write_text("# redone\n")
+    ledger.visit("delivery_gate", ["design.md"])
+    ledger.note("correction", "said at another gate")
+    review = ledger.visit("gate_strategy", ["design.md", "delivery.md"])
+    ledger.note("correction", "use Decimal")
+    ledger.verdict("gate_strategy", "proceed", review=review, answered=True)
+    assert [text for _, text in gate_corrections_due(run)[1]] == ["use Decimal"]
+
+
+def test_process_and_ceo_notes_while_the_gate_asks_are_not_collected(tmp_path):
+    from refactory_dsh.design_ops import gate_corrections_due
+    from refactory_dsh.steering import Ledger
+
+    run = _setup_run(tmp_path)
+    ledger = Ledger(run)
+    ledger.note("correction", "process thing", scope="process")
+    ledger.note("correction", "ceo thing", source="ceo")
+    ledger.note("info", "just info")
+    ledger.note("constraint", "no new dependencies")
+    review = ledger.review("gate_strategy", ["design.md", "delivery.md"])
+    ledger.verdict("gate_strategy", "proceed", review=review, answered=True)
+    assert [text for _, text in gate_corrections_due(run)[1]] == ["no new dependencies"]
+
+
+@pytest.mark.parametrize("answer", ["bridge", "panel"])
+def test_on_the_spine_a_correction_before_the_answer_is_collected(tmp_path, monkeypatch, capsys,
+                                                                  answer):
+    """The spine's gate asks through the bridge (`begin` records the visit); the person's
+    note box or typed text records a correction; then the person approves, through the
+    question (`answer`) or the panel's steer verdict the gate polls for (`poll`)."""
+    from refactory_dsh.console import _steer
+    from refactory_dsh.design_ops import pick_gate_corrections
+    from refactory_dsh.steering import Ledger
+
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "design.md").write_text("# placeholder\n")
+    (run / "delivery.md").write_text("delivery\n")
+    Ledger.seed(run, "Build a tool.")
+    begun = _bridge(run, monkeypatch, capsys, action="begin")
+    assert begun["verdict"] == ""
+    _steer(run, kind="correction", note="use Decimal")
+    if answer == "bridge":
+        _bridge(run, monkeypatch, capsys, action="answer", review=begun["review"], verdict="proceed")
+    else:
+        _steer(run, verdicts=["gate_strategy=proceed"])
+        polled = _bridge(run, monkeypatch, capsys, action="poll", review=begun["review"])
+        assert polled["verdict"] == "proceed"
+    ctx = _Ctx(run)
+    assert pick_gate_corrections(ctx) == "proceed"
+    assert ctx.facts["gate_corrections"] == "- use Decimal"
+
+
+@pytest.mark.usefixtures("fake_gh")
+def test_on_the_walker_a_correction_before_the_proceed_reaches_apply_corrections(
+        tmp_path, monkeypatch, capsys):
+    """design stops at gate_strategy; the person says the correction, then approves, then
+    resumes: apply_corrections gets it and the pull request lists it."""
+    from refactory_dsh import console, design
+    from test_walker_gate_core import POST_GATE_PROCEED, PRE_GATE, _patch_model
+    from tests_support import DESIGN_DOC_ANSWER, FakeModel
+
+    run = tmp_path / "probe_run"
+    fake = FakeModel(list(PRE_GATE))
+    _patch_model(monkeypatch, fake)
+    monkeypatch.chdir(tmp_path)
+    assert design.main(["--name", "probe_tool", "--brief", "a tool", "--check", "python tool.py",
+                        "--no-worktree", "--workdir", str(run)]) == 2
+    assert console.main(["steer", "--run", str(run), "--kind", "correction",
+                         "--note", "PROBE use Decimal"]) == 0
+    assert console.main(["steer", "--run", str(run), "--verdict", "gate_strategy=proceed"]) == 0
+    fake.answers = [DESIGN_DOC_ANSWER, *POST_GATE_PROCEED]
+    assert design.main(["--resume", str(run)]) == 0
+    applied = [p for p in fake.prompts if "corrections when approving the design, or since" in p]
+    assert len(applied) == 1 and "- PROBE use Decimal" in applied[0]
+    import json as _json
+    assert _json.loads((run / "facts.json").read_text())["gate_corrections"] == "- PROBE use Decimal"

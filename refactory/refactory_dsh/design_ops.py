@@ -116,6 +116,15 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
     so a design approved again is corrected from scratch. Each correction is
     ``(key, text)``, keyed by its ledger entry.
 
+    It also includes the ones the person gave while the gate was asking, before they
+    approved: from the gate's visit (its ``gate-visit`` entry, which both runtimes record
+    when the gate asks) to the proceed verdict. A person who types "use Decimal" and then
+    approves means it for this design. The window opens at the first visit after the
+    last verdict -- a gate asked again with no answer between (a walked run resumed with
+    no verdict, a spine gate re-asked after the person's text was a reply) is the same
+    question -- and any verdict closes it, so a note given before the gate asked belongs
+    to an earlier step and is not collected.
+
     Only a verdict the run went on from counts once one has: answered at the gate, given
     up front, or a steered answer the gate used (a ``used`` verdict-use). A steered answer
     still pending after that -- a ``proceed`` or a stray ``reloop`` given mid-build -- is
@@ -135,8 +144,19 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
     approval = ""
     approved = False
     collecting = False
+    asking = False  # the gate has asked since the last verdict
+    asked: list[dict[str, Any]] = []  # the person's corrections while it was asking
+
+    def collect(entry: dict[str, Any]) -> None:
+        said[entry["text"]] = occurrence = said.get(entry["text"], 0) + 1
+        corrections.append((_entry_key(entry, occurrence), entry["text"]))
+
     for entry in entries:
         kind = entry.get("kind", "")
+        if kind == "gate-visit":
+            if _field(entry, "gate") == "gate_strategy" and not asking:
+                asking, asked = True, []
+            continue
         # A verdict for gate_strategy=proceed starts collecting; any other verdict stops it.
         if kind == "verdict":
             gate, verdict = _field(entry, "gate"), _field(entry, "verdict").lower()
@@ -154,21 +174,28 @@ def gate_corrections_due(workdir: Path) -> tuple[str, list[tuple[str, str]]]:
                 # An expired verdict must never set collecting or approval,
                 # even when it is the very first verdict (no prior approval).
                 if consumed == "expired" and not went_on:
-                    collecting = False
+                    collecting = asking = False
                     continue
                 if approved and not went_on:
                     # A pending verdict (consumed: no) after the run already
                     # went on is simply skipped (it decides nothing yet).
                     continue
                 collecting = (gate == "gate_strategy" and verdict == "proceed")
+                if collecting:
+                    # What the person said while the gate asked is part of this approval.
+                    for said_first in asked:
+                        collect(said_first)
+                asking, asked = False, []
                 if gate == "gate_strategy":
                     approval = named or str(entry.get("at"))
                     approved = approved or went_on
             continue
-        if collecting and kind in ("correction", "constraint"):
+        if kind in ("correction", "constraint") and (collecting or asking):
             if entry.get("scope") == "product" and entry.get("source") == "user-relayed":
-                said[entry["text"]] = occurrence = said.get(entry["text"], 0) + 1
-                corrections.append((_entry_key(entry, occurrence), entry["text"]))
+                if collecting:
+                    collect(entry)
+                else:
+                    asked.append(entry)
     return approval, corrections
 
 

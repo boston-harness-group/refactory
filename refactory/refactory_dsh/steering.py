@@ -853,9 +853,13 @@ def interactive(
     return annotate(workflow, ledger), ledger
 
 
-#: Maps a verdict label to the note kind ``console._steer`` should use when the
-#: person gives ``--verdict`` and ``--note`` together with no explicit ``--kind``.
-NOTE_KINDS: dict[str, str] = {"reloop": "correction", "proceed": "constraint"}
+#: Maps a verdict label to the note kind a note given with that verdict records, when
+#: no kind is named: ``console._steer`` (``--verdict`` with ``--note`` and no ``--kind``)
+#: and the gate bridge's ``answer`` (a GUI or panel answer with feedback) both read it,
+#: so one answer records the same entry on either path. A proceed's note is a
+#: ``correction`` to the design it approves, the kind `pick_gate_corrections` and
+#: ``apply_corrections`` are written for.
+NOTE_KINDS: dict[str, str] = {"reloop": "correction", "proceed": "correction"}
 
 
 def strip_steering(text: str) -> str:
@@ -920,12 +924,12 @@ def main() -> int:
             if verdict not in [l.lower() for l in labels] and verdict != "halt":
                 raise SteeringError(f"gate {gate!r} does not accept {verdict!r}")
             result = ledger.verdict(gate, verdict, review=review, answered=True)
-            # Record feedback as steering in the intent ledger.  The kind matches
-            # what ``console steer --kind correction`` records for the same note,
-            # so both gate-answer paths produce the same entry kind (ASK-2a).
+            # Record feedback as steering in the intent ledger, with the kind
+            # ``console steer`` records for a note given with the same verdict
+            # (``NOTE_KINDS``), so both gate-answer paths produce the same entry (ASK-2a).
             feedback = str(request.get("feedback") or "").strip()
             if feedback:
-                kind = str(request.get("kind", "")) or ("correction" if verdict == "reloop" else "correction" if verdict == "proceed" else "info")
+                kind = str(request.get("kind", "")) or NOTE_KINDS.get(verdict, "info")
                 ledger.note(kind, feedback)
         else:
             raise SteeringError("unknown user-gate decision action")

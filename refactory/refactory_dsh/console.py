@@ -2041,6 +2041,7 @@ def main(argv: list[str] | None = None) -> int:
             payload['recorded_verdicts'] = list(args.verdict)
             payload['recorded_note'] = args.note
             payload['recorded_kind'] = payload.pop('_effective_kind', args.kind)
+            payload['recorded_control'] = asked
             from refactory_dsh import readable
             payload['text'] = readable.format_steer(payload)
         elif args.verb == "best":

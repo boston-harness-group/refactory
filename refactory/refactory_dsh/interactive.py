@@ -558,7 +558,7 @@ def run(
         import logging
         logging.getLogger(__name__).warning("run-end cleanup under %s: %s", workdir, exc)
     # In headless mode, when the run stopped at a user gate, print the exact
-    # commands a person uses to answer it and resume. Printed once, only here.
+    # command a person uses to answer it and resume. Printed once, only here.
     if headless and code != 0:
         try:
             from refactory_dsh import console
@@ -572,10 +572,13 @@ def run(
                 if prompt:
                     for line in prompt.splitlines():
                         print(f"  {line}", file=sys.stderr)
-                print(f"  Answer it with one of {verdicts_str} (add --note \"...\" to correct the design before it is built):", file=sys.stderr)
-                print(f"    refactory steer --run {workdir} --verdict {gate_id}=<verdict>", file=sys.stderr)
+                if gate_info.get("ceo_notes"):
+                    print(f"  CEO observation:", file=sys.stderr)
+                    for ceo_line in gate_info["ceo_notes"].splitlines():
+                        print(f"    {ceo_line}", file=sys.stderr)
                 # Read the resume command from run-config.json when available.
-                resume_cmd = f"refactory graph-control resume --run {workdir}"
+                graph_resume = f"refactory graph-control resume --run {workdir}"
+                resume_cmd = graph_resume
                 config_path = workdir / ".refactory/run-config.json"
                 if config_path.exists():
                     try:
@@ -584,12 +587,24 @@ def run(
                         resume_cmd = _cfg.get("resume_command", resume_cmd)
                     except (OSError, ValueError):
                         pass
-                if gate_info.get("ceo_notes"):
-                    print(f"  CEO observation:", file=sys.stderr)
-                    for ceo_line in gate_info["ceo_notes"].splitlines():
-                        print(f"    {ceo_line}", file=sys.stderr)
-                print(f"  Then continue the run:", file=sys.stderr)
-                print(f"    {resume_cmd}", file=sys.stderr)
+                steer = f"refactory steer --run {workdir} --verdict {gate_id}="
+                if resume_cmd != graph_resume:
+                    # `steer --resume` is the graph control's resume; a run another
+                    # command continues is answered, then continued with that command.
+                    print(f"  Answer it with one of {verdicts_str} (add --note \"...\" to correct the design before it is built):", file=sys.stderr)
+                    print(f"    {steer}<verdict>", file=sys.stderr)
+                    print(f"  Then continue the run:", file=sys.stderr)
+                    print(f"    {resume_cmd}", file=sys.stderr)
+                    continue
+                # One command answers the gate and continues the run: the verdict, then
+                # the note, are in the ledger before the run reads them.
+                approve = "proceed" if "proceed" in verdicts else "<verdict>"
+                act = "Approve" if approve == "proceed" else "Answer"
+                print(f"  {act} it and continue the run:", file=sys.stderr)
+                print(f"    {steer}{approve} --resume", file=sys.stderr)
+                print(f"  {act} it with a correction for the design and continue the run:", file=sys.stderr)
+                print(f"    {steer}{approve} --note \"...\" --resume", file=sys.stderr)
+                print(f"  Accepted verdicts: {verdicts_str}; give another in place of {approve} to answer differently.", file=sys.stderr)
         except (OSError, ValueError, KeyError, TypeError):
             pass  # gate diagnostic; do not mask the run's exit code
         # A run that stopped short of its end names the nodes it never reached;
