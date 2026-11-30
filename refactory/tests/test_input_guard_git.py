@@ -244,3 +244,97 @@ def test_a_failure_after_the_repository_is_in_place_removes_it(tmp_path, monkeyp
     knobs, _ = input_guard.copy([_inp(worktree)], run_dir / "input-copies", run_dir=run_dir)
 
     assert not (Path(knobs["target"]) / ".git").exists()
+
+
+def _read_only(path: Path) -> None:
+    for p in sorted(path.rglob("*"), reverse=True) + [path]:
+        if not p.is_symlink():
+            p.chmod(p.stat().st_mode & ~0o222)
+
+
+def _writable(path: Path) -> None:
+    for p in [path, *path.rglob("*")]:
+        if not p.is_symlink():
+            p.chmod(p.stat().st_mode | 0o200)
+
+
+def test_a_read_only_repository_with_core_worktree_cannot_reach_the_original(tmp_path):
+    repo = _repo(tmp_path / "repo")
+    _git(repo, "config", "core.worktree", str(repo))
+    _read_only(repo)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    try:
+        knobs, _ = input_guard.copy([_inp(repo)], run_dir / "input-copies", run_dir=run_dir)
+        copy = Path(knobs["target"])
+        _git(copy, "rm", "-q", "money.py")
+        assert (repo / "money.py").exists()
+    finally:
+        _writable(repo)
+
+
+def test_a_read_only_linked_worktree_still_gets_a_repository(tmp_path, monkeypatch):
+    repo = _repo(tmp_path / "repo")
+    worktree = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", "-b", "feat", str(worktree))
+    _read_only(worktree)
+    warned: list[str] = []
+    monkeypatch.setattr(target_guard, "warn", warned.append)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    try:
+        knobs, _ = input_guard.copy([_inp(worktree)], run_dir / "input-copies", run_dir=run_dir)
+        assert _git(Path(knobs["target"]), "symbolic-ref", "--short", "HEAD") == "feat"
+        assert warned == []
+    finally:
+        _writable(worktree)
+
+
+def test_a_stale_ref_lock_is_not_copied(tmp_path):
+    repo = _repo(tmp_path / "repo")
+    (repo / ".git" / "refs" / "heads" / "main.lock").write_text("")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+
+    knobs, _ = input_guard.copy([_inp(repo)], run_dir / "input-copies", run_dir=run_dir)
+    copy = Path(knobs["target"])
+    (copy / "money.py").write_text("changed\n")
+    _git(copy, "commit", "-q", "-am", "moves main")
+
+
+def test_an_unclearable_core_worktree_stops_the_copy(tmp_path, monkeypatch):
+    repo = _repo(tmp_path / "repo")
+    real_run = subprocess.run
+
+    def run(args, *a, **k):
+        if "--unset-all" in list(args):
+            return subprocess.CompletedProcess(args, 4, "", "could not lock config file")
+        return real_run(args, *a, **k)
+
+    monkeypatch.setattr(input_guard.subprocess, "run", run)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+
+    with pytest.raises(input_guard.InputCopyFailed, match="core.worktree"):
+        input_guard.copy([_inp(repo)], run_dir / "input-copies", run_dir=run_dir)
+
+
+def test_after_a_failed_read_only_copy_the_next_attempt_still_copies(tmp_path):
+    src = tmp_path / "src"
+    (src / "sub").mkdir(parents=True)
+    (src / "sub" / "ok.txt").write_text("ok\n")
+    secret = src / "zz-unreadable.txt"
+    secret.write_text("x\n")
+    secret.chmod(0)
+    _read_only(src)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    dest = run_dir / "input-copies"
+    try:
+        with pytest.raises(input_guard.InputCopyFailed):
+            input_guard.copy([_inp(src)], dest, run_dir=run_dir)
+        secret.chmod(0o444)
+        knobs, _ = input_guard.copy([_inp(src)], dest, run_dir=run_dir)
+        assert (Path(knobs["target"]) / "sub" / "ok.txt").read_text() == "ok\n"
+    finally:
+        _writable(src)

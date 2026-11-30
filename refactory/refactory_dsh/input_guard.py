@@ -284,9 +284,16 @@ def copy(
     are left out for the same reason. Copies are made writable. Deletes the previous
     attempt's copies first.
     """
-    if dest.exists():
-        shutil.rmtree(dest)
-    dest.mkdir(parents=True, exist_ok=True)
+    try:
+        if dest.exists():
+            # A copy that failed partway may still hold read-only entries.
+            _make_writable(dest)
+            shutil.rmtree(dest)
+        dest.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise InputCopyFailed(
+            f"could not clear the previous protected copies at {dest}: {exc}"
+        ) from exc
 
     run_resolved = run_dir.resolve()
     knob_overrides: dict[str, str] = {}
@@ -299,11 +306,13 @@ def copy(
             full = (d / entry).resolve()
             if entry in _COPY_SKIP_NAMES:
                 ignored.add(entry)
-            elif d.name == ".git" and (entry == "worktrees" or entry.endswith(".lock")):
-                # `worktrees/` registers the person's linked worktrees: git in the copy
-                # (`worktree repair`) would rewrite their `.git` files to point into
-                # the copy, and the copy is deleted next attempt. A lock left by a git
-                # command running in the original would block every commit in the copy.
+            elif ".git" in d.parts and (
+                    entry.endswith(".lock") or (entry == "worktrees" and (d / "HEAD").is_file())):
+                # A git dir's `worktrees/` (the top one, or a submodule's under
+                # `.git/modules`) registers the person's linked worktrees: git in the
+                # copy (`worktree repair`) would rewrite their `.git` files to point
+                # into the copy, which is deleted next attempt. A lock left by a git
+                # command running in the original would block that ref in the copy.
                 ignored.add(entry)
             elif entry == ".git" and (d / entry).is_file() and not _pointer_stays_inside(
                     d / entry, root_resolved):
@@ -332,10 +341,11 @@ def copy(
                     inp.path, copy_dest, symlinks=False, dirs_exist_ok=True,
                     ignore=_ignore,
                 )
+                # Writable first: the git steps below write into the copy.
+                _make_writable(copy_dest)
                 if (inp.path / ".git").is_file() and not (copy_dest / ".git").exists():
                     _standalone_repo(inp.path, copy_dest)
                 _detach_worktree_setting(copy_dest)
-                _make_writable(copy_dest)
             else:
                 copy_dest.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(inp.path, copy_dest / inp.path.name)
@@ -396,10 +406,21 @@ def _detach_worktree_setting(copy_dest: Path) -> None:
     config = copy_dest / ".git" / "config"
     if not config.is_file():
         return
-    subprocess.run(
-        ["git", "config", "--file", str(config), "--unset-all", "core.worktree"],
-        capture_output=True, timeout=30,
-    )
+    try:
+        done = subprocess.run(
+            ["git", "config", "--file", str(config), "--unset-all", "core.worktree"],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise InputCopyFailed(
+            f"could not clear core.worktree in the protected copy {copy_dest}: {exc}"
+        ) from exc
+    # 5: the setting was not there.
+    if done.returncode not in (0, 5):
+        raise InputCopyFailed(
+            f"could not clear core.worktree in the protected copy {copy_dest}, so git "
+            f"there could act on your files: {done.stderr.strip()}"
+        )
 
 
 def _standalone_repo(original: Path, copy_dest: Path) -> None:
