@@ -465,7 +465,9 @@ def test_today_path_not_hidden(tmp_path):
     graph_w = _data_graph(task_ref="parity_grader")
     result_w = execute(graph_w, tmp_path / "walk", max_steps=200)
     assert result_w.exit_ok, result_w.error
-    for cp in (tmp_path / "walk").rglob("current_item.json"):
+    walk_files = list((tmp_path / "walk").rglob("current_item.json"))
+    assert len(walk_files) > 0
+    for cp in walk_files:
         ci_w = json.loads(cp.read_text())
         assert "path" in ci_w
         assert "answer" not in ci_w
