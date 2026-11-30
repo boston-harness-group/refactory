@@ -471,3 +471,62 @@ def test_an_interrupted_run_stops_what_it_started(tmp_path, monkeypatch):
     real_sleep(0.5)
     with pytest.raises(ProcessLookupError):
         os.kill(int(pid_file.read_text()), 0)
+
+
+# ── C41 re-review: log lines, parametrized tests, judge paths ─────────────────────────
+
+
+@pytest.mark.parametrize("logged", [
+    "No module named 'plugins.optional'; running without it",
+    "python3: can't open file 'cache.json', using defaults",
+    "SyntaxError: the input file is not valid",
+    'File "data.csv", line 3\nSyntaxError: bad row',
+])
+def test_a_script_that_logs_those_words_and_exits_on_purpose_is_not_a_crash(tmp_path, logged):
+    script = tmp_path / "s.py"
+    script.write_text(f"import sys\nprint('starting', file=sys.stderr)\n"
+                      f"print({logged!r}, file=sys.stderr)\nsys.exit(1)\n")
+    outcome = run_script([sys.executable, str(script)], cwd=tmp_path)
+    assert (outcome.crashed, outcome.failed_on_purpose) == (False, True), outcome.stderr
+
+
+def test_a_syntax_error_raised_while_running_is_caught_by_its_traceback(tmp_path):
+    outcome = run_script([sys.executable, "-c", "compile('def f(:', 'x', 'exec')"], cwd=tmp_path)
+    assert outcome.crashed and outcome.error_type == "SyntaxError"
+
+
+def test_a_parametrized_test_is_judged_by_its_name_across_its_cases(tmp_path):
+    repo = _project(tmp_path, **{"test_p.py": (
+        "import pytest\n\n@pytest.mark.parametrize('x', [1, 2])\ndef test_new(x):\n"
+        "    assert x == 1\n\ndef test_other():\n    assert 0\n")})
+    outcome = run_tests(["test_p.py"], cwd=repo, judge=["test_p.py::test_new"])
+    assert sorted(t.nodeid for t in outcome.tests if t.judged) == [
+        "test_p.py::test_new[1]", "test_p.py::test_new[2]"]
+    assert outcome.crashed == [] and outcome.failed_for_the_right_reason
+    assert [t.nodeid for t in outcome.not_judged] == ["test_p.py::test_other"]
+    one = run_tests(["test_p.py"], cwd=repo, judge=["test_p.py::test_new[1]"])
+    assert one.all_passed
+
+
+@pytest.mark.parametrize("entry", ["./tests/test_new.py", "tests//test_new.py",
+                                   "tests/../tests/test_new.py", "./tests/test_new.py::test_new"])
+def test_a_judged_path_is_normalised(tmp_path, entry):
+    repo = _tests_folder(tmp_path)
+    outcome = run_tests(["tests"], cwd=repo, judge=[entry])
+    assert outcome.all_passed and outcome.crashed == [], outcome.summary
+    assert [t.nodeid for t in outcome.tests if t.judged] == ["tests/test_new.py::test_new"]
+
+
+def test_a_judged_dot_names_every_test(tmp_path):
+    repo = _tests_folder(tmp_path)
+    outcome = run_tests(["tests"], cwd=repo, judge=["."])
+    assert outcome.not_judged == [] and not outcome.all_passed
+
+
+def test_an_abnormal_pytest_exit_is_a_crash(tmp_path):
+    repo = _project(tmp_path, **{"test_p.py": "def test_a():\n    pass\n"})
+    fake = tmp_path / "fake-python"
+    fake.write_text("#!/bin/sh\nexit 7\n")
+    fake.chmod(0o755)
+    outcome = run_tests(["test_p.py"], cwd=repo, python=str(fake))
+    assert "Exit7" in [c["type"] for c in outcome.crashed]

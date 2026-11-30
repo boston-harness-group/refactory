@@ -259,7 +259,8 @@ in one of five outcomes:
 | `xfailed` | an expected failure |
 
 `judge` names the tests the verdict is about, by node id, file or folder relative to
-`cwd` (or absolute): only those count, the rest are reported (`not_judged`), and a judged
+`cwd` (or absolute; `./` and `..` are normalised), and a test's name covers all of its
+parametrized cases, as pytest's own selection does: only those count, the rest are reported (`not_judged`), and a judged
 name no collected test matches is a crash. Without it every test counts. A collection
 error in a file that is not judged does not stop the run (pytest runs with
 `--continue-on-collection-errors`). The run itself is a crash when pytest exits 2 to 5
@@ -273,8 +274,9 @@ side for a verdict.
 
 `run_script` runs a command (an argument list, or a shell string) and says whether it
 crashed: an uncaught Python exception (a traceback, an exception group, a `SyntaxError`
-or `IndentationError`), Python unable to start it ("can't open file", "No module
-named"), a command that could not run (exit 126 or 127, or not started at all), or a
+or `IndentationError` in the script itself), Python unable to start it (its own "can't
+open file" or "No module named" as stderr's first line; a program that logs those words
+is not one), a command that could not run (exit 126 or 127, or not started at all), or a
 signal (a negative exit), which is never on purpose. Any other non-zero exit is
 `failed_on_purpose`; an exit of 0 is never a crash, whatever it printed. Neither raises
 on what it runs. Both stop what they run as the platform stops a command

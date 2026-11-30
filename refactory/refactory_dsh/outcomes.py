@@ -71,9 +71,15 @@ PYTEST_EXITS = {2: "pytest was interrupted", 3: "pytest hit an internal error",
                 4: "pytest was called wrongly", 5: "pytest collected no tests"}
 #: Exit codes a shell gives a command it could not run (not executable, not found).
 CANNOT_RUN = {126: "the command is not executable", 127: "the command was not found"}
-#: Python failing to start a script or module: no traceback, an exit of 1 or 2.
-_PYTHON_START = re.compile(r"can't open file|No module named |Error while finding module")
-#: A Python syntax error is printed without a "Traceback" line.
+#: Python failing to start a script or module, as the interpreter says it on stderr's
+#: first line, before any output of the program's own (which never ran): ``python: can't
+#: open file '…': [Errno 2] …``, ``python: No module named …``.
+_PYTHON_START = re.compile(
+    r"(?:\S*/)?python[\w.]*: (?:can't open file '.*': \[Errno \d+\]|No module named \S+"
+    r"|Error while finding module specification for )")
+#: A Python syntax error in the script itself is printed without a "Traceback" line, as
+#: the whole of stderr: ``File "…", line N``, the code, a caret, then the error.
+_SYNTAX_START = re.compile(r'\s*File ".*", line \d+')
 _SYNTAX = re.compile(r"^((?:Syntax|Indentation|Tab)Error): ?(.*)$", re.M)
 _TRACEBACK = "Traceback (most recent call last):"
 
@@ -279,12 +285,14 @@ def _crash_of(ran: _Ran) -> tuple[str, str]:
     found = _traceback(ran.stderr)
     if found[0]:
         return found
+    # Only Python's own failure to start, as the first thing on stderr: a program that
+    # logs these words and exits on purpose is not one.
     syntax = list(_SYNTAX.finditer(ran.stderr))
-    if syntax:
+    if syntax and _SYNTAX_START.match(ran.stderr):
         return syntax[-1].group(1), syntax[-1].group(2).strip()
-    start = _PYTHON_START.search(ran.stderr)
-    if start:
-        return "CannotStart", _line_at(ran.stderr, start.start())
+    first = ran.stderr.lstrip("\n").split("\n", 1)[0]
+    if _PYTHON_START.match(first):
+        return "CannotStart", first.strip()
     return "", ""
 
 
@@ -352,19 +360,26 @@ def _judge(outcome: TestOutcome, cwd: str | os.PathLike[str], judge: Sequence[st
 
 
 def _relative(entry: str, root: Path) -> str:
+    """A judged entry as pytest names it: its path relative to ``root``, normalised
+    (``./tests/x.py``, ``tests//x.py``, ``tests/../tests/x.py`` and an absolute path all
+    read ``tests/x.py``)."""
     path, sep, rest = entry.partition("::")
-    candidate = Path(path)
-    if candidate.is_absolute():
+    full = Path(os.path.normpath(root / path))
+    for candidate in (full, full.resolve()):
         try:
-            path = candidate.resolve().relative_to(root).as_posix()
+            path = candidate.relative_to(root).as_posix()
+            break
         except ValueError:
-            pass
-    return (path.rstrip("/") or path) + sep + rest
+            continue
+    return ("" if path == "." else path) + sep + rest
 
 
 def _names(entry: str, nodeid: str) -> bool:
-    """A judged entry names a test: its node id, its file, or a folder above it."""
-    return nodeid == entry or nodeid.startswith(entry + "::") or nodeid.startswith(entry + "/")
+    """A judged entry names a test, as pytest's own selection does: its node id, every
+    case of a parametrized test (``test_new`` names ``test_new[1]``), its file, or a
+    folder above it; an empty entry (``.``) names every test."""
+    return (not entry or nodeid == entry or nodeid.startswith(entry + "::")
+            or nodeid.startswith(entry + "/") or nodeid.startswith(entry + "["))
 
 
 def _error_type(message: str, text: str | None) -> str:
@@ -401,12 +416,6 @@ def _traceback(stderr: str) -> tuple[str, str]:
         if found and (found.group(2) is not None or found.group(1)[0].isupper()):
             return found.group(1).rsplit(".", 1)[-1], (found.group(2) or "").strip()
     return "Exception", "an uncaught exception (its type was not printed)"
-
-
-def _line_at(text: str, index: int) -> str:
-    start = text.rfind("\n", 0, index) + 1
-    end = text.find("\n", index)
-    return text[start:end if end >= 0 else None].strip()
 
 
 def _first_line(text: str) -> str:
