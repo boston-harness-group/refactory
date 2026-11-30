@@ -1026,8 +1026,9 @@ model call both runtimes make (`DshModelClient.complete`) reads it and confines 
 | Reads of other runs, file tools | the run fence refuses a path in another run's folder, and a `glob`/`grep` from a folder that would sweep another run | Enforced |
 | Reads of other runs, shell | none yet | Not enforced (read confinement is later work) |
 | Temporary files and caches | `TMPDIR`, pip, uv, npm and pnpm caches, `XDG_CACHE_HOME` in `<run>/.agent/`; each command gets a `/tmp` of its own (`run_shield.sh`) | Enforced (Linux) |
-| Sockets outside the run (tmux, ssh-agent, the session bus, docker) | their environment (`TMUX`, `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS`, `DOCKER_HOST`, `XDG_RUNTIME_DIR`, ...) is removed; the shield gives each command its own `/tmp` and `/run/user` and puts `/dev/null` over the known socket files. Landlock does not govern connecting to a socket, so without bubblewrap the shield makes user and mount namespaces itself; where it cannot, the run is refused | Enforced (Linux); an abstract socket, or one in a folder of its own choosing (`~/...`), is not covered |
-| The run's record and the fence's log | read only for every command (the shield); the fence refuses a `write`/`edit` into `<run>/.refactory`; and the run is remembered in the environment of the process that started it (`REFACTORY_CONFINED_RUNS`), so a record that goes missing never opens it up | Enforced |
+| Sockets outside the run (tmux, ssh-agent, the session bus, docker) | their environment (`TMUX`, `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS`, `DOCKER_HOST`, `XDG_RUNTIME_DIR`, ...) is removed; the shield gives each command its own `/tmp`, `/run/user`, `/proc` (a PID namespace) and network namespace, and puts `/dev/null` over the known socket files. Landlock governs none of these, so without bubblewrap the shield makes user, mount, PID and network namespaces itself; where it cannot, the run is refused | Enforced (Linux): abstract sockets and `/proc/<pid>/root` of host processes are out of reach too; a socket file in a folder of the agent's own choosing under `~` is not covered |
+| The host's own services and the person's credentials (`ssh localhost`) | the command's network namespace has its own loopback, so nothing on the host's loopback answers; a package that declares `NETWORK = True` gets outbound access through pasta, which maps neither the host's loopback nor its gateway; `~/.ssh`, `~/.gnupg`, `~/.config/gh`, `~/.aws`, `~/.netrc`, `~/.git-credentials`, the DSH home, Hugging Face's token and the like read empty; every variable that could carry a credential (`SSH_*`, `*_ASKPASS`, `*TOKEN*`, `*SECRET*`, `*API_KEY*`, ...) is dropped for the command (not for the worker, whose model calls go out from outside the shield) | Enforced (Linux); with `NETWORK`, a host service bound to a non-loopback address is reachable, though without the person's keys; a declared `NETWORK` without pasta is refused |
+| The run's `.refactory` (its record, the fence's log, its state) | read only for every command (the shield; its working folder is entered again through the new mounts); the fence refuses a `write`/`edit` into it; and the run is remembered in the environment of the process that started it (`REFACTORY_CONFINED_RUNS`), so a record that goes missing never opens it up | Enforced |
 | No runner, no shield, or a backend with its own sandbox | refused in one sentence naming `REFACTORY_WORKSPACE_SANDBOX=unconfined` | Enforced (fails closed) |
 
 `HOME` stays the person's, read only: their git and pip settings apply, `pip install
@@ -1053,8 +1054,10 @@ package, and every input the brief declares in it). At the run's start, on both 
 (`Mode.run`, `evaluate_on_dsh`, `interactive.prepare`), each is copied into
 `<run>/inputs/<knob>` and its knob points at the copy for the whole run; a repo_change
 `target` points at the run's own snapshot or clone (C31, C40) and is not copied twice. The
-originals stay in `.refactory/inputs.json`, read only by repo_change's snapshot and by
-delivery (the patch and files name the person's folder). No fact names the original any
+originals are kept outside the run (`~/.refactory/confined-inputs/`, or under
+`REFACTORY_HOME`), which every confined command finds empty and the run fence refuses; only
+repo_change's snapshot and delivery read them (the patch and files name the person's
+folder). `.refactory/inputs.json` says only what was done with each input. No fact names the original any
 more (`target_snapshot_of` is gone), and emit's scope no longer prints its path. The person
 may keep an input in place with `REFACTORY_INPUTS_IN_PLACE=<knob>` (`branch_in_target` for
 a repository); a copy above 5000 files or 200 MB is made and its cost said in a warning.

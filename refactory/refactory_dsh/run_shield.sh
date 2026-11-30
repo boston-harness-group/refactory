@@ -3,28 +3,57 @@
 # profile arguments (bubblewrap's dialect: the folder the command may write is the one
 # ``--bind``), then ``--`` and the command.
 #
-# Beyond DSH's write policy it closes what that policy leaves open (C45 review):
-# - the shared /tmp, where tmux's, ssh-agent's and other programs' sockets live: the
-#   command gets a /tmp of its own;
-# - /run/user (the session bus, systemd's user manager, a desktop's sockets): an empty one;
-# - the named socket files (docker's, podman's, the system bus, SSH_AUTH_SOCK's, TMUX's):
-#   /dev/null over each;
-# - the run's own record and the run fence's log: read only, so a command cannot switch
-#   the confinement off or erase what it did.
-# Connecting to a Unix socket is not something Landlock controls, so on a host without
-# bubblewrap the command runs in user and mount namespaces made here, as the caller's own
-# uid, under DSH's Landlock launcher. Any step that fails stops it: nothing runs half
-# shielded.
+# Beyond DSH's write policy it closes what that policy leaves open (C45 reviews):
+# - the shared /tmp, where tmux's, ssh-agent's and other programs' sockets live, and
+#   /run/user (the session bus, systemd's user manager): the command gets empty ones;
+# - the named socket files (docker's, podman's, the system bus, SSH_AUTH_SOCK's) and the
+#   person's credentials (~/.ssh, ~/.gnupg, ~/.config/gh, ~/.aws, ~/.netrc, the DSH home,
+#   ...): an empty folder over each folder and /dev/null over each file;
+# - the host's network: the command gets a network namespace of its own, so nothing on
+#   the host's loopback (an sshd, a model proxy) and no abstract socket is reachable. A
+#   package that declares NETWORK gets outbound access through pasta, which never maps
+#   the host's loopback or gateway;
+# - the run's own .refactory (its record, the fence's log): read only;
+# - the host's processes: a PID namespace of its own and a fresh /proc;
+# - the environment: every variable that could carry a credential or name a socket.
+# Landlock governs none of these, so without bubblewrap the command runs in user, mount,
+# PID and network namespaces made here, as the caller's own uid, under DSH's Landlock
+# launcher. Any step that fails stops it: nothing runs half shielded.
 #
 # Arguments: refactory-shield, the runner (bwrap or landlock), the Landlock launcher (or
-# -), the caller's uid and gid, the socket files to cover (colon-separated), the files and
-# folders to make read only (colon-separated); then DSH's profile arguments, --, the command.
+# -), the caller's uid and gid, the paths to cover (colon-separated), the paths to make
+# read only (colon-separated), the network (none or outbound); then DSH's profile
+# arguments, --, the command.
 set -u
 fail() { echo "refactory-shield: $1" >&2; exit 97; }
+
+# The variables a command must not see: credentials, and the sockets and helpers that
+# would reach a program outside the run.
+dropped() {
+    local name
+    for name in $(compgen -e); do
+        case "$name" in
+            SSH_*|*_ASKPASS|*ASKPASS*|GIT_SSH*|GIT_ASKPASS|GIT_CONFIG_PARAMETERS|*TOKEN*|*SECRET*|\
+            *PASSWORD*|*PASSWD*|*CREDENTIAL*|*API_KEY*|*APIKEY*|*_AUTH|*_AUTH_*|AWS_*|AZURE_*|\
+            GOOGLE_APPLICATION_CREDENTIALS|CLOUDSDK_*|KUBECONFIG|DOCKER_*|CONTAINER_HOST|TMUX*|\
+            DBUS_*|XDG_RUNTIME_DIR|GPG_*|DISPLAY|WAYLAND_*|DSH_HOME|REFACTORY_MODEL_DSH_HOME|\
+            GH_*|GITHUB_*|HF_TOKEN|HUGGING_FACE_*|ANTHROPIC_*|OPENAI_*|NETRC|KRB5*)
+                echo "$name" ;;
+        esac
+    done
+}
+
 if [ "${1:-}" = refactory-shield-inner ]; then
-    # Root of a new user namespace, in a new mount namespace: shield, then drop back.
+    # Root of new user, mount, PID (and, without NETWORK, network) namespaces: shield,
+    # then drop back to the caller's uid.
     shift
-    landlock="$1"; uid="$2"; gid="$3"; hide="$4"; keep="$5"; root="$6"; shift 6
+    landlock="$1"; uid="$2"; gid="$3"; cover="$4"; keep="$5"; network="$6"; root="$7"; shift 7
+    if [ "$network" = none ]; then
+        ip link set lo up 2>/dev/null || true
+    fi
+    # The working folder by its path: once the mounts below are made, the same path must
+    # lead through them (a folder held open from before would lead around them).
+    workdir="$(pwd)"
     exec {root_fd}<"$root" || fail "cannot open $root"
     mount -n -t tmpfs -o mode=1777 shield /tmp || fail "cannot give the command its own /tmp"
     case "$root/" in
@@ -35,22 +64,29 @@ if [ "${1:-}" = refactory-shield-inner ]; then
     if [ -d /run/user ]; then
         mount -n -t tmpfs -o mode=0755 shield /run/user || fail "cannot cover /run/user"
     fi
-    IFS=: read -r -a hidden <<< "$hide"
-    for s in "${hidden[@]}"; do
-        [ -n "$s" ] && [ -e "$s" ] || continue
-        mount -n --bind /dev/null "$s" || fail "cannot cover $s"
+    IFS=: read -r -a covered <<< "$cover"
+    for c in "${covered[@]}"; do
+        [ -n "$c" ] && [ -e "$c" ] || continue
+        if [ -d "$c" ] && [ ! -L "$c" ]; then
+            mount -n -t tmpfs -o mode=0700,size=64k shield "$c" || fail "cannot cover $c"
+        else
+            mount -n --bind /dev/null "$c" || fail "cannot cover $c"
+        fi
     done
     IFS=: read -r -a kept <<< "$keep"
     for k in "${kept[@]}"; do
         [ -n "$k" ] && [ -e "$k" ] || continue
         { mount -n --bind "$k" "$k" && mount -n -o remount,bind,ro "$k"; } || fail "cannot make $k read only"
     done
+    for name in $(dropped); do unset "$name"; done
+    cd "$workdir" || fail "cannot enter $workdir"
     exec unshare --user --map-user="$uid" --map-group="$gid" -- \
         "$landlock" --ro / --rw /dev/null --rw /tmp --rw "$root" -- "$@"
     fail "cannot start the command"
 fi
+
 [ "${1:-}" = refactory-shield ] || fail "bad arguments"
-kind="$2"; landlock="$3"; uid="$4"; gid="$5"; hide="$6"; keep="$7"; shift 7
+kind="$2"; landlock="$3"; uid="$4"; gid="$5"; cover="$6"; keep="$7"; network="$8"; shift 8
 profile=()
 while [ $# -gt 0 ] && [ "$1" != -- ]; do profile+=("$1"); shift; done
 [ "${1:-}" = -- ] || fail "no command"
@@ -60,21 +96,37 @@ for ((i = 0; i + 1 < ${#profile[@]}; i++)); do
     [ "${profile[$i]}" = --bind ] && root="${profile[$((i + 1))]}"
 done
 [ -n "$root" ] || fail "no folder to write in the profile"
+# Outbound access for a package that declares NETWORK: its own network namespace through
+# pasta, with no mapping of the host's loopback or gateway, and no port forwarded.
+outbound=()
+if [ "$network" = outbound ]; then
+    command -v pasta >/dev/null 2>&1 || fail "no pasta for the network this package declares"
+    outbound=(pasta --quiet --config-net --no-map-gw -t none -u none -T none -U none --)
+elif [ "$network" != none ]; then
+    fail "unknown network $network"
+fi
 case "$kind" in
     bwrap)
         extra=()
         case " ${profile[*]} " in *" --tmpfs /tmp "*) ;; *) extra+=(--tmpfs /tmp --bind "$root" "$root") ;; esac
         [ -d /run/user ] && extra+=(--tmpfs /run/user --bind "$root" "$root")
-        IFS=: read -r -a hidden <<< "$hide"
-        for s in "${hidden[@]}"; do [ -n "$s" ] && [ -e "$s" ] && extra+=(--ro-bind /dev/null "$s"); done
+        [ "$network" = none ] && extra+=(--unshare-net)
+        IFS=: read -r -a covered <<< "$cover"
+        for c in "${covered[@]}"; do
+            [ -n "$c" ] && [ -e "$c" ] || continue
+            if [ -d "$c" ] && [ ! -L "$c" ]; then extra+=(--tmpfs "$c"); else extra+=(--ro-bind /dev/null "$c"); fi
+        done
         IFS=: read -r -a kept <<< "$keep"
         for k in "${kept[@]}"; do [ -n "$k" ] && [ -e "$k" ] && extra+=(--ro-bind "$k" "$k"); done
-        exec bwrap "${profile[@]}" "${extra[@]}" -- "$@"
+        for name in $(dropped); do extra+=(--unsetenv "$name"); done
+        exec "${outbound[@]}" bwrap "${profile[@]}" "${extra[@]}" -- "$@"
         fail "cannot start bubblewrap" ;;
     landlock)
         [ -x "$landlock" ] || fail "no Landlock launcher at $landlock"
-        exec unshare --user --map-root-user --mount -- \
-            bash "$0" refactory-shield-inner "$landlock" "$uid" "$gid" "$hide" "$keep" "$root" "$@"
+        namespaces=(--user --map-root-user --mount --pid --fork --mount-proc)
+        [ "$network" = none ] && namespaces+=(--net)
+        exec "${outbound[@]}" unshare "${namespaces[@]}" -- \
+            bash "$0" refactory-shield-inner "$landlock" "$uid" "$gid" "$cover" "$keep" "$network" "$root" "$@"
         fail "cannot make the command's namespaces" ;;
     *) fail "unknown runner $kind" ;;
 esac

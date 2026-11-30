@@ -144,7 +144,7 @@ _CWD_SENTINEL_FILE = ".refactory-cwd-sentinel"
 _ALLOWED_ENV = (
     "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "PYTHONPATH", "VIRTUAL_ENV",
     "REFACTORY_WORKDIR", "REFACTORY_KNOBS", "DSH_WORKFLOW_NODE", "SYSTEMROOT",
-    "REFACTORY_BUDGET_LEDGER", "REFACTORY_PYTHON_BIN", "REFACTORY_CONFINED_RUNS",
+    "REFACTORY_BUDGET_LEDGER", "REFACTORY_PYTHON_BIN", "REFACTORY_CONFINED_RUNS", "REFACTORY_HOME",
 )
 
 
@@ -1314,8 +1314,10 @@ def smoke(
     Path(workdir).mkdir(parents=True, exist_ok=True)
     # create's view of the package lies in create's own run folder: the smoke's agents may
     # read it, though it is another run's (C45 review).
-    run_confine.mark(Path(workdir), package=identifier.split("/", 1)[0], by=run_confine.SMOKE,
-                     allow=(str(project),) if run_confine.in_a_run(project) else ())
+    package_name = identifier.split("/", 1)[0]
+    run_confine.mark(Path(workdir), package=package_name, by=run_confine.SMOKE,
+                     allow=(str(project),) if run_confine.in_a_run(project) else (),
+                     network=run_confine.declares_network(registry.workspace_root(project) / package_name))
     client = (
         "from refactory_dsh.model import DshModelClient\n"
         "from refactory_dsh.dsh_runtime import evaluate_on_dsh\n"

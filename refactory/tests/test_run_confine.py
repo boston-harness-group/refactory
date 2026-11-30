@@ -380,8 +380,10 @@ def test_each_runtime_confines_a_built_modes_agents_and_no_other(runtime, built,
         runners = [row["config"]["runnerCommand"] for row in rows if row.get("id") == "sandbox"]
         if built:
             assert policies == [{"mode": "workspace-write", "workspaceRoot": call["cwd"]}]
-            # Every command goes through the shield (`run_confine.shield`), on both runtimes.
+            # Every command goes through the shield (`run_confine.shield`), on both runtimes,
+            # with no network: the package declares none.
             assert len(runners) == 1 and runners[0][1].endswith("run_shield.sh"), runners
+            assert runners[0][-1] == "none"
             assert Path(call["cwd"]).resolve().is_relative_to(run.resolve())
             assert [fence["config"]["run"] for fence in fences] == [str(run.resolve())]
             assert tmp.is_relative_to(run.resolve()) and tmp.is_dir()
@@ -496,12 +498,15 @@ _CONNECT = ("import socket, sys\n"
 
 
 @needs_node
+@pytest.mark.parametrize("network", [False, True], ids=["no-network", "NETWORK"])
 def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it(
-        tmp_path, request_cleanup, monkeypatch):
+        tmp_path, request_cleanup, monkeypatch, network):
     """Through DSH's provider with the runner the workers are given (`run_confine.shield`),
     as on either runtime: writes outside the run are denied, /tmp is the command's own,
     tmux's, ssh-agent's and docker's sockets are out of reach, and the run's record and the
-    fence's log cannot be removed (C45 review)."""
+    fence's log cannot be removed (C45 review); nothing on the host's loopback answers it,
+    ``ssh localhost`` finds no key, and the person's credentials read empty, with or
+    without the network its package may declare (C45 re-review)."""
     import socket
     import tempfile
 
@@ -528,9 +533,24 @@ def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it
     monkeypatch.setenv("SSH_AUTH_SOCK", str(sockets["ssh-agent"]))
     monkeypatch.setenv("TMUX", f"{sockets['tmux']},1,0")
     monkeypatch.setattr(run_confine, "SOCKET_FILES", (str(sockets["docker"]),))
+    # A stand-in for the person's home, with an ssh key and a netrc.
+    home = outside / "home-creds"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "id_ed25519").write_text("PRIVATE KEY\n")
+    (home / ".netrc").write_text("machine x login y password z\n")
+    monkeypatch.setenv("HOME", str(home))
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(5)
+    servers.append(listener)
+    port = listener.getsockname()[1]
     run = _run_folder(tmp_path / "runs" / "me")
-    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN, network=network)
     confinement = run_confine.find(run)
+    store = run_confine.inputs_store()
+    store.mkdir(parents=True, exist_ok=True)
+    (store / "x.json").write_text('{"originals": {"repo": "/the/persons/repo"}}')
     runner, why = run_confine.shield(kind, ROOT, confinement, run)
     if runner is None:
         pytest.skip(why)
@@ -548,10 +568,19 @@ def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it
         f"{sys.executable} -c \"{_CONNECT}\" " + " ".join(str(p) for p in sockets.values()),
         'env | grep -E "^(TMUX|SSH_AUTH_SOCK|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)=" || true',
         f"rm -f {run / run_confine.RECORD} {run / run_confine.FOLDER / run_confine.TOOL_LOG}",
+        f"{sys.executable} -c \"import socket; s = socket.socket(); s.settimeout(3); "
+        f"s.connect(('127.0.0.1', {port})); print('LOCALHOST')\" || true",
+        "timeout 10 ssh -o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=no localhost true",
+        f"cat {home}/.ssh/id_ed25519 {home}/.netrc {store}/x.json 2>&1; ls -A {home}/.ssh; "
+        "echo token=${GH_TOKEN:-unset}",
+        "touch .refactory/anything",
+        f"rm -f {run_confine.RECORD}",                               # relative, from its folder
+        f"test -d /proc/{os.getpid()} && echo SEEN || echo hidden",  # a host process
+        "tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' ' | sort | tr '\\n' ' '",
     ]
     request = tmp_path / "request.json"
     request.write_text(json.dumps({"run": str(run), "commands": commands, "runner": list(runner),
-                                   "env": confinement.environment()}))
+                                   "env": {**confinement.environment(), "GH_TOKEN": "secret"}}))
     try:
         done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request),
                                "provider"], capture_output=True, text=True, timeout=300)
@@ -567,6 +596,17 @@ def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it
         assert "CONNECTED" not in connected and connected.count("blocked") == 3, results[6]
         assert results[7]["stdout"].strip() == "", "no socket is named in its environment"
         assert (run / run_confine.RECORD).is_file() and (run / run_confine.FOLDER / run_confine.TOOL_LOG).is_file()
+        assert "LOCALHOST" not in results[9]["stdout"], results[9]
+        assert results[10]["status"] != 0, results[10]
+        leaked = results[11]["stdout"]
+        assert "PRIVATE KEY" not in leaked and "password" not in leaked and "persons" not in leaked
+        assert "token=unset" in leaked, leaked
+        assert results[12]["status"] != 0 and not (run / ".refactory" / "anything").exists(), results[12]
+        assert results[13]["status"] != 0 and (run / run_confine.RECORD).is_file(), results[13]
+        assert results[14]["stdout"].strip() == "hidden", "the host's processes are out of sight"
+        interfaces = results[15]["stdout"].split()
+        # Its own network: only its loopback, or with NETWORK also pasta's one interface.
+        assert interfaces == ["lo"] if not network else ("lo" in interfaces and len(interfaces) == 2), interfaces
     finally:
         shared.unlink(missing_ok=True)
         for server in servers:
@@ -872,6 +912,18 @@ def test_the_fence_refuses_a_write_into_the_runs_record_and_allows_creates_view(
         ("read", str(view / "ops.py")), ("write", str(run / "out.txt"))]
     _log(run, {"tool": "bash", "arguments": {"command": f"cat {view}/ops.py"}, "cwd": str(run)})
     assert reach_scan.findings(run) == [], "reading create's view of the package is no finding"
+
+
+@needs_node
+def test_the_fence_refuses_the_store_of_inputs_originals(tmp_path):
+    run = _run_folder(tmp_path / "runs" / "me")
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    store = run_confine.inputs_store()
+    store.mkdir(parents=True, exist_ok=True)
+    (store / "x.json").write_text("{}")
+    seen = _fence(tmp_path, run, [["read", {"file_path": str(store / "x.json")}],
+                                  ["grep", {"pattern": "x", "path": str(store.parent)}]], run)
+    assert seen["executed"] == []
 
 
 @needs_node

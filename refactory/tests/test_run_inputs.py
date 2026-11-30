@@ -120,8 +120,12 @@ def test_d1_the_op_gets_copies_and_the_persons_folder_is_untouched(project, pers
                     "script": str(run / "inputs" / "script" / "check.py")}
     assert (run / "inputs" / "data_dir" / "written.txt").is_file(), "the script wrote into the copy"
     assert _listing(folder) == before and script.read_text() == script_before
-    record = json.loads((run / run_inputs.RECORD).read_text())
-    assert record["data_dir"]["original"] == str(folder.resolve())
+    record = (run / run_inputs.RECORD).read_text()
+    # The run holds no original: they are kept outside it, for delivery only (C45 re-review).
+    assert str(folder.resolve()) not in record and str(script.resolve()) not in record
+    assert not any(str(folder.resolve()) in path.read_text(errors="replace")
+                   for path in run.rglob("*") if path.is_file())
+    assert run_inputs.original(run, "data_dir") == str(folder.resolve())
     assert run_inputs.original(run / "passes" / "x", "script") == str(script.resolve())
 
 
@@ -237,7 +241,8 @@ def test_a_repo_change_target_points_at_the_runs_snapshot_and_delivery_names_the
         snapshot = run / target_snapshot.SNAPSHOTS / "folder"
         assert result.facts["target"] == str(snapshot) and "target_snapshot_of" not in result.facts
         assert json.loads((run / run_inputs.RECORD).read_text())["target"] == {
-            "original": str(folder.resolve()), "copy": str(snapshot), "how": "repo_change"}
+            "copy": str(snapshot), "how": "repo_change"}
+        assert run_inputs.original(run, "target") == str(folder.resolve())
         assert not any(str(folder.resolve()) in prompt for prompt in model.prompts)
         payload = json.loads((run / "result.json").read_text())
         assert str(folder.resolve()) in payload["apply"], "delivery names the person's folder"

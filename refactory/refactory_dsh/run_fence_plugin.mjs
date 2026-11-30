@@ -13,6 +13,7 @@
  *   agent searched the folder above its run and read the other runs' facts.json to find
  *   input paths). A run alone in its project may still search the project; a folder too
  *   big to look through is refused;
+ * - a path in the store of inputs' originals (`run_confine.inputs_store`) is refused;
  * - a `write` or `edit` into the run's own `.refactory` is refused: the run's record and
  *   this fence's log are not the agent's (the shield makes them read only for its commands);
  * - a call asking for wider access (`sandbox_permissions`) is refused: the run's approval
@@ -56,6 +57,7 @@ export function apply(ctx, config) {
   if (!config?.run) throw new Error('refactory-run-fence: no run folder')
   const markers = [...(config.markers ?? [])]
   const allowed = [...(config.allow ?? [])].map(canonical)
+  const denied = [...(config.deny ?? [])].map(canonical)
   const log = config.log
   const own = join(run, '.refactory')
   const isRun = dir => markers.some(name => existsSync(join(dir, '.refactory', name)))
@@ -115,6 +117,10 @@ export function apply(ctx, config) {
       if ((exec.name === 'write' || exec.name === 'edit') && within(target, own)) {
         return `refactory-run-fence: ${raw} is in the run's own record (${own}), which is not the `
           + 'agent\'s to write; write your files elsewhere in the run folder'
+      }
+      if (denied.some(root => within(target, root) || within(root, target))) {
+        return `refactory-run-fence: ${raw} holds what the person keeps from a built mode (the `
+          + 'originals of its inputs); work on the copies in your run folder'
       }
       if (within(target, run) || allows(target)) continue
       for (let dir = target; ; dir = dirname(dir)) {

@@ -98,6 +98,8 @@ class Confinement:
     #: Folders inside other runs this run may read: create's view of the package it checks
     #: lies in create's own run folder (`sandbox.smoke`).
     allow: tuple[str, ...] = ()
+    #: Whether its package declares NETWORK (`declares_network`).
+    network: bool = False
 
     def tmp(self) -> Path:
         return self.run / AGENT / "tmp"
@@ -183,16 +185,18 @@ def _forget(run: Path) -> None:
         os.environ[CONFINED_ENV] = os.pathsep.join(entry for entry in known if entry != str(run))
 
 
-def mark(workdir: Path, *, package: str, by: str, allow: tuple[str, ...] = ()) -> Path:
+def mark(workdir: Path, *, package: str, by: str, allow: tuple[str, ...] = (),
+         network: bool = False) -> Path:
     """Record that ``workdir``'s agents are confined to it; ``allow`` are folders inside other
-    runs they may still read."""
+    runs they may still read; ``network`` that its package declares NETWORK."""
     run = Path(workdir).resolve()
     path = run / RECORD
     path.parent.mkdir(parents=True, exist_ok=True)
     (run / FOLDER).mkdir(parents=True, exist_ok=True)
     (run / FOLDER / TOOL_LOG).touch()
     path.write_text(json.dumps({"schema_version": 1, "package": package, "by": by,
-                                "run": str(run), "allow": [str(Path(a).resolve()) for a in allow]},
+                                "run": str(run), "allow": [str(Path(a).resolve()) for a in allow],
+                                "network": bool(network)},
                                indent=2) + "\n")
     _remember(run)
     return path
@@ -210,7 +214,8 @@ def mark_run(workdir: Path, mode: Any) -> bool:
     path = Path(workdir) / RECORD
     if is_built(root):
         found = _read(path) if path.is_file() else {}
-        mark(workdir, package=package, by=ORIGIN, allow=tuple(found.get("allow") or ()))
+        mark(workdir, package=package, by=ORIGIN, allow=tuple(found.get("allow") or ()),
+             network=declares_network(root))
         if (_origin(root) or {}).get("trust") == IMPORTED:
             from refactory_dsh import target_guard
             target_guard.warn(f"{package} was added from outside (trust: imported), so its agents run "
@@ -245,7 +250,8 @@ def find(workdir: Path | str | None) -> Confinement | None:
             found = _read(path)
             return Confinement(run=folder, package=str(found.get("package") or ""),
                                by=str(found.get("by") or ""),
-                               allow=tuple(str(a) for a in found.get("allow") or ()))
+                               allow=tuple(str(a) for a in found.get("allow") or ()),
+                               network=found.get("network") is True)
         if str(folder) in remembered:
             # The record went missing while the run went on: it stays confined.
             return Confinement(run=folder, package="", by="remembered")
@@ -313,15 +319,79 @@ def _socket_files() -> list[str]:
     return [path for path in dict.fromkeys(found) if ":" not in path]
 
 
+#: The person's credentials under their home, which an agent's command must not read (an
+#: ssh key would take it to ``ssh localhost`` and out of its confinement): an empty
+#: folder over each folder, /dev/null over each file (`run_shield.sh`).
+CREDENTIALS = (".ssh", ".gnupg", ".config/gh", ".config/hub", ".aws", ".azure", ".config/gcloud",
+               ".docker", ".kube", ".netrc", ".git-credentials", ".config/git/credentials",
+               ".huggingface", ".cache/huggingface/token", ".pypirc", ".npmrc", ".yarnrc",
+               ".terraform.d", ".vault-token", ".password-store", ".local/share/keyrings",
+               ".claude/.credentials.json", ".claude.json", ".codex", ".config/anthropic",
+               ".config/openai", ".dsh", ".config/rclone", ".s3cfg", ".boto", ".pgpass",
+               ".my.cnf", ".refactory/confined-inputs")
+
+
+def _credential_paths() -> list[str]:
+    """`CREDENTIALS` under the person's home that exist, the DSH homes, Hugging Face's
+    token wherever its environment puts it, and where originals of inputs are kept."""
+    import pwd
+
+    homes = {Path(pwd.getpwuid(os.getuid()).pw_dir)}
+    if os.environ.get("HOME"):
+        homes.add(Path(os.environ["HOME"]))
+    found = [home / name for home in homes for name in CREDENTIALS]
+    for name in ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME", "HF_HOME"):
+        if os.environ.get(name):
+            found.append(Path(os.environ[name]) / ("token" if name == "HF_HOME" else ""))
+    if os.environ.get("XDG_CACHE_HOME"):
+        found.append(Path(os.environ["XDG_CACHE_HOME"]) / "huggingface" / "token")
+    found.append(inputs_store())
+    seen: list[str] = []
+    for path in found:
+        text = str(path).rstrip("/") or "/"
+        if ":" not in text and text not in seen and (path.exists() or path.is_symlink()):
+            seen.append(text)
+    return seen
+
+
+def inputs_store() -> Path:
+    """Where the originals of confined runs' inputs are kept (`run_inputs`): outside every
+    run, under refactory's own home, and covered from every confined command."""
+    import pwd
+
+    base = os.environ.get("REFACTORY_HOME") or str(Path(pwd.getpwuid(os.getuid()).pw_dir) / ".refactory")
+    return Path(base).expanduser() / "confined-inputs"
+
+
+def declares_network(root: Path | None) -> bool:
+    """Whether the package in ``root`` declares ``NETWORK = True`` beside ``PACKAGE``: its
+    agents' commands get outbound access (never the host's own services). Read, never
+    imported."""
+    import ast
+
+    if root is None:
+        return False
+    try:
+        tree = ast.parse((Path(root) / "__init__.py").read_text())
+    except (OSError, SyntaxError):
+        return False
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "NETWORK"
+                                                for t in node.targets):
+            return isinstance(node.value, ast.Constant) and node.value.value is True
+    return False
+
+
 def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
            root: Path) -> tuple[tuple[str, ...] | None, str]:
     """The command runner for an agent confined to ``root`` under DSH's ``kind`` runner, and
-    "" -- or None and why the sockets outside the run cannot be closed here.
+    "" -- or None and why what lies outside the run cannot be closed here.
 
-    `run_shield.sh` gives each command its own /tmp and /run/user, covers the known socket
-    files, and makes the run's record and the fence's log read only. Under bubblewrap it
-    adds those to bubblewrap's profile; under Landlock, which does not govern connecting to
-    a Unix socket, it needs unprivileged user namespaces to make a mount namespace.
+    `run_shield.sh` gives each command its own /tmp, /run/user, /proc and network (outbound
+    through pasta when the package declares NETWORK, never the host's loopback), covers the
+    known socket files and the person's credentials, drops credential variables, and makes
+    the run's .refactory read only. Under bubblewrap it adds those to bubblewrap's profile;
+    under Landlock, which governs none of them, it needs unprivileged user namespaces.
     """
     import sys
 
@@ -342,12 +412,22 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
         launcher = str(found)
     elif kind != "bwrap":
         return None, f"no socket shield for the {kind} runner"
+    import shutil
+
+    if confinement.network and shutil.which("pasta") is None:
+        return None, ("this mode declares NETWORK, and nothing here can give its commands the "
+                      "network without the host's own services: pasta is not installed")
     root = Path(root).resolve()
-    kept = [str(path) for path in (confinement.run / RECORD, confinement.run / FOLDER)
-            if path.exists() and (path == root or root in path.parents)]
+    # The run's whole .refactory (its record, the fence's log, its state), when the agent
+    # could otherwise write it.
+    own = confinement.run / ".refactory"
+    kept = [str(own)] if own.is_dir() and (own == root or root in own.parents) else []
+    cover = [path for path in (*_socket_files(), *_credential_paths())
+             if not (Path(path) == root or Path(path) in root.parents)]
     script = Path(__file__).with_name("run_shield.sh")
     return ("/bin/bash", str(script), "refactory-shield", kind, launcher, str(os.getuid()),
-            str(os.getgid()), ":".join(_socket_files()), ":".join(kept)), ""
+            str(os.getgid()), ":".join(cover), ":".join(kept),
+            "outbound" if confinement.network else "none"), ""
 
 
 def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path | None,
@@ -438,4 +518,5 @@ def fence_config(run: Path) -> dict[str, Any]:
     found = find(run)
     return {"run": str(Path(run).resolve()), "markers": list(RUN_MARKERS),
             "log": str(Path(run).resolve() / FOLDER / TOOL_LOG),
-            "allow": list(found.allow) if found is not None else []}
+            "allow": list(found.allow) if found is not None else [],
+            "deny": [str(inputs_store())]}

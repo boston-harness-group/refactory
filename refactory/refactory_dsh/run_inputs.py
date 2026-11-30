@@ -16,8 +16,10 @@ run's copy, and used the original. A mode create built now never sees the origin
 - ``target``, the repository a `repo_change` mode changes, is not copied twice: the run
   already snapshots or clones it into ``<run>/target-snapshot/<name>`` (C31, C40), so the
   knob points there, and `repo_change` reads the original from this module (`original`).
-- The originals are kept in ``<run>/.refactory/inputs.json`` and used only for delivery:
-  the patch and files a `repo_change` run hands back name the person's folder.
+- The originals are kept outside the run (`run_confine.inputs_store`, under refactory's
+  own home), which every confined command finds empty and the run fence refuses, and used
+  only for delivery and by `repo_change`'s snapshot. ``<run>/.refactory/inputs.json`` says
+  only what was done with each input and where its copy is.
 
 A person may let a mode use an input where it is: ``REFACTORY_INPUTS_IN_PLACE`` lists the
 knobs (comma-separated), and `repo_change`'s ``branch_in_target`` does so for ``target``.
@@ -134,14 +136,31 @@ def _record(workdir: Path) -> dict[str, Any]:
     return found if isinstance(found, dict) else {}
 
 
+def _store(workdir: Path) -> Path:
+    """Where the run's originals are kept: outside it, named by its path."""
+    import hashlib
+
+    from refactory_dsh.run_confine import inputs_store
+
+    key = hashlib.sha256(str(Path(workdir).resolve()).encode()).hexdigest()[:24]
+    return inputs_store() / f"{key}.json"
+
+
+def _originals(workdir: Path) -> dict[str, str]:
+    try:
+        found = json.loads(_store(workdir).read_text())
+    except (OSError, ValueError):
+        return {}
+    return {str(k): str(v) for k, v in (found.get("originals") or {}).items()} if isinstance(found, dict) else {}
+
+
 def original(workdir: Path | str, name: str) -> str | None:
     """The person's own value of the input ``name`` of the run ``workdir`` (or a folder in
     it), for delivery and for `repo_change`'s snapshot; None when the run copied none."""
     here = Path(workdir).resolve()
     for folder in (here, *here.parents):
         if (folder / RECORD).is_file():
-            entry = _record(folder).get(name)
-            return str(entry["original"]) if isinstance(entry, dict) and entry.get("original") else None
+            return _originals(folder).get(name)
     return None
 
 
@@ -201,6 +220,7 @@ def rewrite(workdir: Path, mode: Any, values: dict[str, Any], *,
     project = Path(project or project_for_nodes()).expanduser().resolve()
     in_place = {name.strip() for name in os.environ.get(IN_PLACE, "").split(",") if name.strip()}
     record = _record(workdir)
+    originals = _originals(workdir)
     values = dict(values)
     for name in names:
         value = values.get(name)
@@ -215,8 +235,9 @@ def rewrite(workdir: Path, mode: Any, values: dict[str, Any], *,
         if not source.exists():
             continue
         if name in in_place or (name == TARGET and _truthy(values.get("branch_in_target"))):
-            record[name] = {"original": str(source), "copy": str(source), "how": "in place",
+            record[name] = {"copy": str(source), "how": "in place",
                             "why": f"{IN_PLACE}" if name in in_place else "branch_in_target"}
+            originals[name] = str(source)
             target_guard.warn(f"the input {name} is used where it is, {source}, as asked: the mode "
                               "may change it")
             continue
@@ -224,15 +245,17 @@ def rewrite(workdir: Path, mode: Any, values: dict[str, Any], *,
             # repo_change's own target: its snapshot or clone is the run's copy (C31, C40).
             from refactory_dsh.target_snapshot import SNAPSHOTS
             copy = workdir / SNAPSHOTS / (source.name or "folder")
-            record[name] = {"original": str(source), "copy": str(copy), "how": "repo_change"}
+            record[name] = {"copy": str(copy), "how": "repo_change"}
+            originals[name] = str(source)
             values[name] = str(copy)
             continue
         started = time.monotonic()
         files, size = _size(source)
         copy = _copy(source, workdir / FOLDER / name, workdir)
         took = time.monotonic() - started
-        record[name] = {"original": str(source), "copy": str(copy), "how": "copied",
+        record[name] = {"copy": str(copy), "how": "copied",
                         "files": files, "bytes": size, "seconds": round(took, 3)}
+        originals[name] = str(source)
         values[name] = str(copy)
         if files > LARGE_FILES or size > LARGE_BYTES:
             target_guard.warn(f"the input {name} ({files} files, {size // (1024 * 1024)} MB) was copied "
@@ -241,6 +264,9 @@ def rewrite(workdir: Path, mode: Any, values: dict[str, Any], *,
     path = workdir / RECORD
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, indent=2) + "\n")
+    store = _store(workdir)
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text(json.dumps({"run": str(workdir), "originals": originals}, indent=2) + "\n")
     return values
 
 

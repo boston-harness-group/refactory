@@ -130,6 +130,10 @@ folders. A run copies each into its run folder and points the knob at the copy, 
 never sees the person's original; a repo_change mode's `target` points at the run's
 snapshot or clone. Never read a path the person named by any other route.
 
+An agent's shell commands have no network: declare NETWORK = True beside PACKAGE when an
+agent must install packages or fetch something (outbound only; the host's own services
+stay out of reach). The model calls themselves never need it.
+
 An operation is a plain function of the run context:
 
     def first(ctx):
