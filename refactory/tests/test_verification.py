@@ -251,7 +251,12 @@ def test_verifier_findings_go_to_the_qa_judge_unparsed_and_the_pr_not_a_round(tm
         render({"tool.py": "print('built')\n"}),
         "health: passed", "code: passed", "qa: passed",
         VERIFICATION_FAIL,
-        qa_judgment("proceed", follow_ups=["tool.py:1: negative values accepted (verifier)"]),
+        # Demoted to a follow-up with the check the judge re-ran: it stands (a demotion
+        # without one would send the finding back, `judges.unproven`).
+        qa_judgment("proceed", follow_ups=["tool.py:1: negative values accepted (verifier)"],
+                    dismissed=[{"source": "verifier", "finding": "tool.py:1: negative values accepted",
+                                "why": "only a warning case", "demoted_to": "follow-up",
+                                "rerun": "python tool.py -5 -> exit 2, 'negative not allowed'"}]),
         overwatch_judgment("pass"),
     ]
     model = FakeModel(answers)

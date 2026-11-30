@@ -66,8 +66,12 @@ BLOCKING_KINDS = ("ask", "check")
 FOLLOW_UP_KINDS = ("test", "docs", "style")
 
 
-#: The fields of a dismissed finding (`Judgment.dismissed`).
-DISMISSED_KEYS = ("source", "finding", "why", "probe", "conflicts_with")
+#: The fields of a dismissed finding (`Judgment.dismissed`). ``rerun`` is the check the
+#: judge re-ran that shows the finding is not real, and what it showed; ``demoted_to`` says
+#: where a finding it kept but lowered went (a follow-up, a lower severity); ``not_a_finding``
+#: marks a line that only quotes a format, an example or a tally (`unproven`).
+DISMISSED_KEYS = ("source", "finding", "why", "probe", "conflicts_with", "rerun", "demoted_to",
+                  "not_a_finding")
 
 
 class Unreadable(ValueError):
@@ -299,6 +303,45 @@ def conflict_for(item: dict[str, str], conflicts: dict[str, dict[str, str]],
         if len(named) == 1:
             return dismissal
     return None
+
+
+def _plain(text: str) -> str:
+    """``text`` lowered, without markdown and marker noise, spaces collapsed."""
+    text = re.sub(r"[`*_]|\*\*BLOCKING:\*\*|BLOCKING:|\[(?:non-)?core\]", " ", str(text or ""))
+    return " ".join(text.lower().split())
+
+
+def _same_finding(quoted: str, finding: str) -> bool:
+    """Whether a judge's quote names a reviewer's finding: one holds the other, or both
+    hold the same first 60 characters of what they say."""
+    left, right = _plain(quoted), _plain(finding)
+    if len(left) < 12 or len(right) < 12:
+        return False
+    return left in right or right in left or left[:60] == right[:60]
+
+
+def unproven(judgment: Judgment, core: list[str]) -> list[str]:
+    """The reviewers' core findings (``core``) this judge dismissed or demoted without
+    re-running a check that shows they are not real (C52 follow-up, 2026-11-30).
+
+    A finding counts as dismissed when a ``dismissed`` entry quotes it, and as demoted when
+    a follow-up names it while no must-fix item does. Either needs that entry's ``rerun``
+    (the command and what it showed); a line the judge marks ``not_a_finding`` (a quoted
+    format, an example, a reviewer's tally) needs none. A finding the judge keeps as
+    must-fix is not in question."""
+    kept = [f"{item.get('where', '')} {item.get('what', '')}" for item in judgment.must_fix]
+    proven = [item for item in judgment.dismissed
+              if str(item.get("rerun") or "").strip() or _met(item.get("not_a_finding"))]
+    left: list[str] = []
+    for finding in core:
+        if any(_same_finding(text, finding) for text in kept):
+            continue
+        dismissed = any(_same_finding(item.get("finding", ""), finding) for item in judgment.dismissed)
+        demoted = any(_same_finding(text, finding) for text in judgment.follow_ups)
+        if (dismissed or demoted) and not any(_same_finding(item.get("finding", ""), finding)
+                                              for item in proven):
+            left.append(finding)
+    return left
 
 
 def must_fix_line(item: dict[str, str]) -> str:

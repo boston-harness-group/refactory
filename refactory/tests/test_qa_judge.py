@@ -119,7 +119,7 @@ def test_prose_quoting_the_marker_does_not_send_the_change_back(tmp_path):
     repo = git_repo(tmp_path / "repo")
     judge = qa_judgment("proceed", dismissed=[
         {"source": "health_checker", "finding": "## 11. BLOCKING: <path>: ...",
-         "why": "a heading naming the format, not a finding"}])
+         "why": "a heading naming the format, not a finding", "not_a_finding": True}])
     model = FakeModel(_answers(_round(_tool("built"),
                                       reviews=(QUOTING_HEALTH, QUOTING_CODE, QUOTING_QA),
                                       verifier=QUOTING_VERIFIER, judge=judge,
@@ -1361,3 +1361,79 @@ def test_a_repository_change_is_not_told_how_to_check_drawings_or_units(tmp_path
         for node, words in checks.items():
             prompt = render(graph.nodes[node].prompt_template, ctx)
             assert (words in prompt) is shown, (kind, node)
+
+
+# ── a judge re-runs before it dismisses (C52 follow-up, 2026-11-30) ─────────────────
+CORE = "BLOCKING: tool.py:2: crashes on an empty list"
+CORE_REVIEW = f"# Code review\n\n{CORE}\n\nThe rest matches the design.\n"
+
+
+def _core_ctx(tmp_path: Path, qa: str, overwatch: str = "") -> nn.RunContext:
+    ctx = _gate_ctx(tmp_path, qa)
+    ctx.write_text("reviews/code-review.md", CORE_REVIEW)
+    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch or overwatch_judgment("pass"))
+    return ctx
+
+
+DISMISSAL = {"source": "code_reviewer", "finding": CORE, "why": "the list is never empty"}
+RERUN = "python -c 'import tool; tool.run([])' -> exit 0, prints built"
+
+
+@pytest.mark.parametrize("judgment, unproven", [
+    # Dismissed on reading alone: not proven.
+    (qa_judgment("proceed", dismissed=[DISMISSAL]), [CORE]),
+    # Demoted to a follow-up with no re-run: not proven either.
+    (qa_judgment("proceed", follow_ups=["tool.py:2: crashes on an empty list (minor)"]), [CORE]),
+    # Re-run and recorded: it stands.
+    (qa_judgment("proceed", dismissed=[{**DISMISSAL, "rerun": RERUN}]), []),
+    (qa_judgment("proceed", follow_ups=["tool.py:2 crashes on an empty list"],
+                 dismissed=[{**DISMISSAL, "rerun": RERUN, "demoted_to": "follow-up"}]), []),
+    # Kept as must-fix: nothing to prove.
+    (qa_judgment("redo", must_fix=[{"where": "tool.py:2", "what": "crashes on an empty list"}]), []),
+    # Never mentioned: not a dismissal this rule can see (the reviews stay in the synthesis).
+    (qa_judgment("proceed"), []),
+    # Only a quoted format, marked so.
+    (qa_judgment("proceed", dismissed=[{**DISMISSAL, "not_a_finding": True}]), []),
+])
+def test_a_core_finding_is_dismissed_only_with_a_re_run(judgment, unproven):
+    parsed = judges.parse(judgment, judges.QA_VERDICTS)
+    assert judges.unproven(parsed, [CORE, "BLOCKING: other.py:1: something else entirely"]) == unproven
+
+
+def test_a_dismissal_without_a_re_run_is_asked_again_then_sent_back(tmp_path, monkeypatch):
+    """The judge's read gate asks it again, judge only, naming the finding; still without
+    a re-run, the finding does not stand: gate_judges sends it to the builder as must-fix."""
+    monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
+    ctx = _core_ctx(tmp_path, qa_judgment("proceed", dismissed=[DISMISSAL]))
+    first = design_ops.read_qa_judge(ctx)
+    assert first == "reread" and "without a re-run" in first.reason
+    assert "tool.py:2: crashes on an empty list" in ctx.facts["qa_judge_reread"]
+    assert design_ops.read_qa_judge(ctx) == "proceed"
+    verdict = design_ops.gate_judges(ctx)
+    assert verdict == "reloop" and "crashes on an empty list" in verdict.reason
+    assert "without re-running a check" in verdict.reason
+
+
+@pytest.mark.parametrize("judge", ["qa", "overwatch"])
+def test_a_dismissal_with_its_re_run_stands_for_either_judge(tmp_path, monkeypatch, judge):
+    monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
+    proven = [{**DISMISSAL, "rerun": RERUN}]
+    qa = qa_judgment("proceed", dismissed=proven if judge == "qa" else [])
+    ow = json.dumps({"verdict": "pass", "corrections": [], "dismissed": proven if judge == "overwatch" else []})
+    ctx = _core_ctx(tmp_path, qa, ow)
+    gate = design_ops.read_qa_judge if judge == "qa" else design_ops.read_overwatch
+    assert gate(ctx) == "proceed"
+    assert design_ops.gate_judges(ctx) == "proceed"
+    # The same dismissal without its re-run, from the overwatch alone, does not stand.
+    if judge == "overwatch":
+        ctx.write_text(judges.OVERWATCH_VERDICT, json.dumps(
+            {"verdict": "pass", "corrections": [], "dismissed": [DISMISSAL]}))
+        ctx.facts["overwatch_rereads"] = 1
+        assert design_ops.gate_judges(ctx) == "reloop"
+
+
+def test_both_judges_are_told_to_re_run_before_they_dismiss():
+    from refactory_dsh import build_loop, design
+    for prompt in (design.QA_JUDGE_PROMPT, design.OVERWATCH_PROMPT):
+        assert build_loop.DISMISS_RULE in prompt
+        assert '"rerun": "<the command you re-ran and what it showed>"' in prompt

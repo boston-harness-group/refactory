@@ -341,8 +341,26 @@ PROBE_CONFLICT_RULE = (
 
 #: The ``dismissed`` list both judges write (`judges.Judgment.dismissed`).
 DISMISSED_SHAPE = (
-    '"dismissed": [{"source": "<the review>", "finding": "<what it said>", '
-    '"why": "<why it does not hold, or is not a finding>", "probe": "", "conflicts_with": ""}]'
+    '"dismissed": [{"source": "<the review>", "finding": "<what it said, quoted as written>", '
+    '"why": "<why it does not hold, or is not a finding>", "rerun": "<the command you re-ran '
+    'and what it showed>", "demoted_to": "", "not_a_finding": false, "probe": "", '
+    '"conflicts_with": ""}]'
+)
+
+#: A judge may not throw away a reviewer's core finding on its say-so (C52 follow-up,
+#: 2026-11-30: across 15 runs the judges raised nothing of their own, and the QA judge
+#: dismissed or demoted at least 7 real defects). The gate holds it to this
+#: (`judges.unproven`, `design_ops.gate_judges`), whether one judge or two.
+DISMISS_RULE = (
+    "You may not dismiss a reviewer's core finding (one it reported as blocking and did "
+    "not mark non-core), or demote it to a follow-up or a lower severity, on reading alone: re-run "
+    "a check that shows it is not real -- the reviewer's own command, a probe, a test -- and "
+    "record it in that finding's `dismissed` entry: the finding quoted as the reviewer wrote "
+    "it, `rerun` with the command and what it showed, and `demoted_to` when you kept it "
+    "lower. A line that only quotes a format, an example or a reviewer's tally is not a "
+    "finding: mark it `not_a_finding`. A core finding you cannot show is not real is "
+    "must_fix. A dismissal or demotion without a re-run does not stand: the gate sends the "
+    "finding back to the builder as must_fix."
 )
 
 #: What each judge is told about the other (C52): both judge the same reviews at once, and
@@ -388,7 +406,7 @@ QA_JUDGE_PROMPT = (
     + JUDGE_RULE
     + "A finding that is wrong (it does not hold against the code) is dismissed, with the "
     "reason. Two reviewers reporting the same defect is one must_fix item. "
-    + PROBE_CONFLICT_RULE + "\n\n"
+    + DISMISS_RULE + " " + PROBE_CONFLICT_RULE + "\n\n"
     "Write `" + judges.QA_JUDGE + "` in the run directory holding one JSON object and "
     "nothing else that is JSON:\n"
     '{"verdict": "proceed" | "redo", "must_fix": [' + MUST_FIX_SHAPE + '], '
@@ -476,7 +494,7 @@ OVERWATCH_PROMPT = (
     "code and the tests whether the correction is met. Decide every correction yourself, "
     "with evidence. A correction you find not met (`\"met\": false`) sends the change back "
     "whatever your verdict.\n\n"
-    + PROBE_CONFLICT_RULE + "\n\n"
+    + DISMISS_RULE + " " + PROBE_CONFLICT_RULE + "\n\n"
     + JUDGE_RULE
     + "Write `" + judges.OVERWATCH_VERDICT + "` in the run directory holding one JSON "
     "object and nothing else that is JSON:\n"

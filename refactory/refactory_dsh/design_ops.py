@@ -4355,6 +4355,25 @@ def _unverified_follow_ups(ctx: Any) -> list[str]:
         f"{req.get('requirement', req.get('text', '?'))}" for req in unverified))
 
 
+def _core_findings(ctx: Any) -> list[str]:
+    """The reviewers' core findings this round: every BLOCKING line not marked non-core in
+    the three reviews and the verifier's report (`create_ops.blocking_findings`)."""
+    from refactory_dsh.create_ops import blocking_findings, split_core
+
+    found: list[str] = []
+    for name in (*(review for review, _ in DESIGN_QA_REVIEWS), VERIFICATION):
+        if ctx.exists(name):
+            core, _ = split_core(blocking_findings(ctx.read_text(name)))
+            found += core
+    return list(dict.fromkeys(found))
+
+
+def _unproven(ctx: Any, judgment: Any) -> list[str]:
+    from refactory_dsh import judges
+
+    return judges.unproven(judgment, _core_findings(ctx)) if judgment is not None else []
+
+
 def _read_gate(ctx: Any, name: str, verdicts: tuple[str, ...], *, who: str, count: str,
                prompt_fact: str, status: str) -> Any:
     """A judge's read gate, inside its branch of ``fork_judges``: ``reread`` when its verdict
@@ -4373,6 +4392,21 @@ def _read_gate(ctx: Any, name: str, verdicts: tuple[str, ...], *, who: str, coun
         stop = judges.unavailable(judgment)
         if stop:
             evidence.stop_unrepairable("unavailable", stop)
+        # A core finding dismissed or demoted without a re-run: asked again once, judge
+        # only, to re-run it or keep it (`judges.unproven`); after that the gate keeps it.
+        left = _unproven(ctx, judgment)
+        used, allowed = int(ctx.facts.get(count) or 0), int(ctx.knob("judge_rereads", 1))
+        if left and used < allowed:
+            ctx.set_fact(count, used + 1)
+            ctx.set_fact(prompt_fact, (
+                f"\n## Your last verdict dismissed findings without a re-run\nYou dismissed or "
+                f"demoted these core findings without re-running a check that shows they are "
+                f"not real. For each, re-run a check and record it in its `dismissed` entry's "
+                f"`rerun`, or list it in must_fix. Write `{name}` again.\n"
+                + "".join(f"- {finding}\n" for finding in left)))
+            reason = f"the {who} dismissed {len(left)} core finding(s) without a re-run"
+            ctx.write_text(status, f"reread: {reason}\n")
+            return Verdict("reread", f"{reason}; it is asked again, with no builder round")
     ctx.write_text(status, f"read: the {who}'s verdict ({judgment.verdict})\n" if judgment
                    else f"unread: {note}\n")
     return "proceed"
@@ -4467,6 +4501,21 @@ def _disputed_probes(failing: list[dict[str, str]], qa: Any, ow: Any,
                         "; the other judge counted it, and no rerun on the run's own copies "
                         "confirmed it"))
     return kept, notes
+
+
+def _kept_findings(ctx: Any, judgment: Any, who: str) -> list[dict[str, str]]:
+    """The core findings ``who`` dismissed or demoted without a re-run, after its reread:
+    they do not stand, and go back to the builder as must-fix items (`judges.unproven`)."""
+    items = []
+    for finding in _unproven(ctx, judgment):
+        text = finding.split("BLOCKING:", 1)[-1].strip(" *")
+        where, _, what = text.partition(": ")
+        items.append({"source": who, "where": where.strip("` ") if what else "",
+                      "what": what or text,
+                      "why": f"a reviewer's core finding the {who} set aside without "
+                             "re-running a check that shows it is not real",
+                      "kind": "defect", "severity": "high", "breaks": "none"})
+    return items
 
 
 def _held_suffix(judgment: Any, who: str, passed: str) -> str:
@@ -4576,8 +4625,10 @@ def gate_judges(ctx: Any) -> Any:
     failing, set_aside = _disputed_probes(failing, qa, ow, confirmed)
     brief_conflicts += set_aside
 
-    qa_blocking = [*(qa.blocking if qa is not None and qa.verdict == "redo" else []), *failing]
-    ow_blocking = list(ow.blocking) if ow is not None and ow.verdict == "redo" else []
+    qa_blocking = [*(qa.blocking if qa is not None and qa.verdict == "redo" else []), *failing,
+                   *_kept_findings(ctx, qa, _QA_WHO)]
+    ow_blocking = [*(ow.blocking if ow is not None and ow.verdict == "redo" else []),
+                   *_kept_findings(ctx, ow, _OVERWATCH_WHO)]
     unmet = list(ow.unmet) if ow is not None else []
     unjudged = list(ow.unjudged) if ow is not None and ow.verdict == "redo" else []
 

@@ -3747,6 +3747,16 @@ and every item it chased ended as an advisory follow-up anyway.
   `probe-results.json`, which builder L's C50 rerun is to set), and is a follow-up
   otherwise (D2 of m6_1130_1422: PermissionError on read-only fixture copies sent the build
   back although the overwatch showed the run's copies are writable).
+- **A judge re-runs before it dismisses** (`build_loop.DISMISS_RULE`, `judges.unproven`).
+  Across 15 runs the judges raised no findings of their own, and the QA judge dismissed or
+  demoted at least 7 real defects. A judge may dismiss a reviewer's core finding (blocking,
+  not marked non-core), or demote it to a follow-up or a lower severity, only with a check
+  it re-ran that shows the finding is not real, recorded in that `dismissed` entry's
+  `rerun`; a line that only quotes a format or a tally is marked `not_a_finding`. One
+  without a re-run is asked again, judge only (its read gate); still without one, the
+  finding does not stand and `gate_judges` sends it to the builder as must-fix. The rule
+  is per verdict, so it holds for one judge or two. A finding a judge neither keeps nor
+  dismisses is not caught by code: the prompt asks the judge to account for each.
 - **A review's form is never a finding.** A PROBED line that names no probe file, a probe
   that checks nothing, a step reported without its transcript: follow-ups, never a send-back
   or another QA round. Only a requirement nothing really verifies, where the ask is in fact
