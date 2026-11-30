@@ -285,3 +285,61 @@ def test_sparse_and_factory_files_are_kept_and_a_nested_repository_is_named(tmp_
     assert git(clone, "show", "HEAD:.factory/c.txt") == "changed", "a tracked file there is the person's"
     assert "vendor" not in git(clone, "ls-tree", "--name-only", "HEAD").splitlines()
     assert f"{repo / 'vendor'} is a repository of its own" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("driver", ["clean", "process"])
+def test_the_guard_never_runs_the_persons_clean_filter(tmp_path, driver):
+    """git-lfs's filter (a `process`, or a `clean`) writes .git/lfs: the guard's `git
+    status`, re-checking a file whose stat changed, would run it in the person's
+    repository."""
+    repo = git_repo(tmp_path / "person")
+    (repo / ".gitattributes").write_text("*.dat filter=fake\n")
+    (repo / "data.dat").write_text("the real content\n")
+    (repo / "app.py").write_text("def answer():\n    return 41\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "data")
+    store = 'mkdir -p "$(git rev-parse --git-dir)/fake-lfs"; '
+    if driver == "clean":
+        git(repo, "config", "filter.fake.clean",
+            store + 'tee "$(git rev-parse --git-dir)/fake-lfs/oid" >/dev/null; echo pointer')
+        git(repo, "config", "filter.fake.required", "true")
+    else:
+        # A long-running filter process: it only has to start to have written.
+        git(repo, "config", "filter.fake.process", store + 'touch "$(git rev-parse --git-dir)/fake-lfs/started"; exit 1')
+    os.utime(repo / "data.dat", (1, 1))  # its stat no longer matches the index
+    linked = tmp_path / "unused"
+    linked.mkdir()
+    before = _state(repo, linked)
+    outcome = _walker(tmp_path / "run", repo)
+    assert outcome["ok"], outcome["error"]
+    assert not (repo / ".git" / "fake-lfs").exists(), "the person's clean filter ran"
+    assert _state(repo, linked) == before
+
+
+def test_a_repository_that_borrows_objects_is_cloned_without_borrowing(tmp_path):
+    """An alternates file in the person's repository is not carried into the clone: its
+    objects are copied, so the clone never reads or writes through someone else's store."""
+    lender = git_repo(tmp_path / "lender")
+    repo = tmp_path / "person"
+    git(tmp_path, "clone", "-q", "--shared", str(lender), str(repo))
+    assert (repo / ".git" / "objects" / "info" / "alternates").exists()
+    clone = _clone(tmp_path, repo)
+    assert not (clone / ".git" / "objects" / "info" / "alternates").exists()
+    shutil.rmtree(lender)
+    git(clone, "cat-file", "-e", "HEAD^{tree}")
+    git(clone, "fsck", "--no-progress", "--connectivity-only")
+
+
+def test_a_filter_configured_after_the_guard_first_looked_is_turned_off_too(tmp_path):
+    from refactory_dsh import target_guard
+
+    repo = git_repo(tmp_path / "person")
+    (repo / ".gitattributes").write_text("*.dat filter=fake\n")
+    (repo / "data.dat").write_text("content\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "data")
+    target_guard.state(repo)
+    git(repo, "config", "filter.fake.process", 'touch "$(git rev-parse --git-dir)/started"; exit 1')
+    os.utime(repo / "data.dat", (1, 1))
+    target_guard.state(repo)
+    assert not (repo / ".git" / "started").exists(), "the filter the guard had not seen yet ran"

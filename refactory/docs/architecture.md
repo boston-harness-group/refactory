@@ -875,7 +875,8 @@ is a declaration rather than a special case in the library:
   mirror (`git clone --mirror --no-hardlinks --dissociate`: it only reads their `.git`,
   copies every branch, tag and remote-tracking ref, and borrows no alternates), makes
   that a work tree with no remote, and reads HEAD's commit into the index without
-  checking it out, so a required smudge filter (git-lfs, git-crypt) never runs there.
+  checking it out, so a required smudge filter (git-lfs's, tested with a stand-in;
+  git-crypt's works the same way but is untested) never runs there.
   The person's working state is then copied from their work tree and committed on top
   as one commit: staged, unstaged and untracked changes and deletions, as `git ls-files
   --cached --others --exclude-standard` lists them. Ignored files stay out; a staged and
@@ -892,7 +893,9 @@ is a declaration rather than a special case in the library:
   `apply`, and a line listing the changed files on the command line. Such a run is not
   listed in `refactory projects`, which lists the repositories runs branched in; its
   result is in its run folder. The guard watches the repository, reading it without
-  optional locks, fsmonitor or untracked cache, so nothing there is refreshed or run.
+  optional locks, fsmonitor, untracked cache or content filters (a `status` re-checking a
+  file would run its clean filter, and git-lfs's writes `.git/lfs`), so nothing there is
+  refreshed or run; a file a filter would clean then shows as changed at every watch alike.
   The `branch_in_target` knob (off by default) puts the run's branch and worktree in the
   repository instead, as before C40; it then also writes the repository's config once,
   `[extensions] worktreeConfig = true` (`git_hooks._isolate_hooks`), to give the run's
