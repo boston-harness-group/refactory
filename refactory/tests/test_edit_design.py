@@ -802,15 +802,17 @@ def test_design_review_gate_marked_site_with_bracket_words_no_problem(tmp_path):
 
 
 def test_design_review_gate_reloop_findings_do_not_claim_pass(tmp_path):
-    """A relooped design's design_review_findings no longer says nothing blocks it."""
-    ctx = nn.RunContext(tmp_path)
-    ctx.facts.update({"source": str(tmp_path), "design_review_attempts_used": 0})
-    ctx.write_text("design.md", _CONTRACT_DESIGN.replace("## Changes\n\n- file.py\n", ""))
-    ctx.write_json("brief.json", {"name": "x", "brief": "do a thing"})
+    """A relooped design's design_review_findings no longer says nothing blocks it; nor
+    does one that goes to the person with the gap (C42's default, no rewrite)."""
     import refactory_dsh.design_ops as ops
-    verdict = ops.gate_design_review(ctx)
-    assert verdict == "reloop"
-    assert "nothing blocks" not in ctx.facts["design_review_findings"]
+    for attempts, expected in ((1, "reloop"), (0, "proceed")):
+        ctx = nn.RunContext(tmp_path / str(attempts), knobs={"design_review_attempts": attempts})
+        ctx.facts.update({"source": str(tmp_path), "design_review_attempts_used": 0})
+        ctx.write_text("design.md", _CONTRACT_DESIGN.replace("## Changes\n\n- file.py\n", ""))
+        ctx.write_json("brief.json", {"name": "x", "brief": "do a thing"})
+        verdict = ops.gate_design_review(ctx)
+        assert verdict == expected
+        assert "nothing blocks" not in ctx.facts["design_review_findings"]
 
 
 def test_a_design_run_produces_a_checked_artifact():
