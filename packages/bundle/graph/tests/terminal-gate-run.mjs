@@ -54,6 +54,8 @@ mkdirSync(graphs, { recursive: true })
 writeFileSync(join(graphs, `${graph.name}.graph.json`), JSON.stringify(graph))
 const workdir = join(scratch, 'run')
 mkdirSync(workdir, { recursive: true })
+// The run's facts, when the test gives them (a card the gate's prompt names).
+try { writeFileSync(join(workdir, 'facts.json'), readFileSync(join(scratch, 'facts.json'))) } catch { /* none */ }
 // The files the gate reviews, as placeholders.
 for (const read of graph.nodes[graph.start_node]?.reads ?? []) {
   if (read.endsWith('/')) { mkdirSync(join(workdir, read), { recursive: true }); continue }

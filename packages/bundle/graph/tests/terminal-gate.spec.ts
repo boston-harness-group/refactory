@@ -80,11 +80,13 @@ const GENERIC: Graph = {
 }
 
 /** Run one terminal in a fresh process: `chat` is `--chat`, and `answer` is typed at the gate. */
-function terminal(graph: Graph, options: { chat: boolean; answer?: string; thenNext?: boolean }): Outcome {
+function terminal(graph: Graph, options: { chat: boolean; answer?: string; thenNext?: boolean;
+  facts?: Record<string, unknown> }): Outcome {
   const scratch = mkdtempSync(join(tmpdir(), 'dsh-terminal-gate-'))
   scratches.push(scratch)
   const graphPath = join(scratch, 'graph.json')
   writeFileSync(graphPath, JSON.stringify(graph))
+  if (options.facts) writeFileSync(join(scratch, 'facts.json'), JSON.stringify(options.facts))
   const ran = spawnSync(process.execPath, [runner, scratch, graphPath, options.chat ? '1' : '0',
     options.answer ?? '', options.thenNext ? '1' : '0'], { encoding: 'utf8', timeout: 90_000 })
   const last = ran.stdout.trim().split('\n').pop() ?? ''
@@ -110,14 +112,21 @@ describe('a user gate at the terminal (dm-255)', () => {
 
   it.each([
     ['default_pack-design', 'gate_strategy', 'Approve the design before the artifact is written?', 'pick_corrections'],
-    ['default_pack-create', 'gate_strategy', 'Approve the strategy before any code is written?', 'design'],
-    ['default_pack-edit', 'gate_strategy', 'Approve the strategy before any code is written?', 'design'],
+    // C36-3: create and edit approve design.md, as design does, then build from pick_corrections.
+    ['default_pack-create', 'gate_strategy', 'Approve the design before any code is written?', 'pick_corrections'],
+    ['default_pack-edit', 'gate_strategy', 'Approve the design before any code is written?', 'pick_corrections'],
     ['review_pack-review', 'approve', 'the person approves the draft', 'publish'],
   ])('puts %s\'s %s to the person and routes their proceed', (snapshot, gate, ask, next) => {
-    const outcome = terminal(fromGate(snapshot, gate), { chat: true, answer: 'proceed' })
+    // The facts the design review leaves for the card (`design_card`) and the prompt's others.
+    const facts = { design_card: 'Design: CARD-SUMMARY\n\nDesign review: PASS, nothing blocks the build',
+      delivery: 'it is delivered', requires_input: '(none)' }
+    const outcome = terminal(fromGate(snapshot, gate), { chat: true, answer: 'proceed', facts })
     expect(outcome.error).toBeUndefined()
     expect(outcome.verdict).toMatchObject({ status: 'routed', gate, verdict: 'proceed', answered_by: 'user' })
     expect(outcome.shown).toContain(`[gate ${gate}] ${ask}`)
+    // The card is filled in from the run's facts; no placeholder reaches the person.
+    if (snapshot.startsWith('default_pack')) expect(outcome.shown).toContain('CARD-SUMMARY')
+    expect(outcome.shown).not.toContain('{{')
     expect(outcome.shown).toMatch(/\n {2}\d+\. proceed\n/)
     expect(outcome.cursor).toContain(next)
   }, 120_000)
