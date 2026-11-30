@@ -306,20 +306,44 @@ def parse_verification_findings(ctx: Any) -> list[str]:
     return findings
 
 
-def gate_verification_generic(ctx: Any) -> str:
-    """Advisory verification gate for modes without dedicated review budgets.
+#: What the generic verification gate leaves for ``repo_change.report`` when the
+#: verifier did not pass the change: the report then says ``verified: false``.
+VERIFICATION_RESULT_FILE = "reviews/verification-result.json"
 
-    Always proceeds: writes unresolved findings when present but never
-    blocks or spends attempt counters.  Used by fix_pack and any future
-    mode that uses repo_change but has no review stage.
+
+def gate_verification_generic(ctx: Any) -> str:
+    """Verification gate for modes without a review stage of their own (created
+    packages, fix_pack).
+
+    Always proceeds and never spends a builder round (#475). When the verifier did
+    not pass the change, the gate does not let that vanish: it writes the findings
+    to ``reviews/verification-unresolved.md`` and ``VERIFICATION_RESULT_FILE``,
+    warns, and ``repo_change.report`` puts ``verified: false`` and the findings in
+    the mode's report, so the run never says a clean "done" over a verifier that
+    named a defect (c1_1129_2130, c2_1129_2352). A clean verification clears both.
     """
+    from refactory_dsh import target_guard
+
     findings = parse_verification_findings(ctx)
     if not findings:
         ctx.write_text("reviews/verification-gate.txt", "proceed: no blocking finding\n")
+        for stale in (VERIFICATION_RESULT_FILE, "reviews/verification-unresolved.md"):
+            if ctx.exists(stale):
+                ctx.path(stale).unlink()  # an earlier pass's, now resolved
         return "proceed"
     feedback = "\n".join(findings)
     ctx.write_text("reviews/verification-gate.txt", feedback + "\n")
-    ctx.write_text("reviews/verification-unresolved.md", feedback + "\n")
+    # The missing-verdict line is a note about the report's form; with real
+    # findings, count and report only those.
+    blocking = [f for f in findings if not f.startswith("the verifier did not state")] or findings
+    ctx.write_text("reviews/verification-unresolved.md", "\n".join(blocking) + "\n")
+    ctx.write_json(VERIFICATION_RESULT_FILE, {"verified": False, "unresolved": blocking})
+    first = blocking[0] if len(blocking[0]) <= 200 else blocking[0][:200] + "…"
+    target_guard.warn(
+        f"the independent verifier did not pass this result ({len(blocking)} finding(s)), "
+        f"so it is not verified; the first: {first} (all of them: "
+        "reviews/verification-unresolved.md)"
+    )
     return "proceed"
 
 
@@ -360,10 +384,12 @@ def wire_verification(graph: Any, *, check_node: str, proceed_target: str,
         evaluator=gate_eval,
         resource_role="final_validation",
         reads=("reviews/verification.md",),
-        writes=("reviews/verification-gate.txt", "reviews/verification-unresolved.md"),
+        writes=("reviews/verification-gate.txt", "reviews/verification-unresolved.md",
+                VERIFICATION_RESULT_FILE),
         produces=("verification_gate",),
         max_iterations=2,
-        notes="advisory verification gate; always proceeds",
+        notes="verification gate: always proceeds; a verifier that did not pass the "
+              "change makes the report say verified: false",
     ))
 
     # Remove the existing edge — raise when it does not exist.
