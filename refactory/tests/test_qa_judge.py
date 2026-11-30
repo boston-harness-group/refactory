@@ -1204,3 +1204,51 @@ def test_reviews_and_judges_hold_the_brief_over_an_approved_design():
         assert "on every runtime the brief names, not a waiver" in text
     for prompt in (design.QA_JUDGE_PROMPT, design.OVERWATCH_PROMPT):
         assert design._JUDGE_BASELINE in prompt
+
+
+def test_each_judge_and_review_rule_is_said_once_and_never_contradicted(tmp_path):
+    """A rule a prompt states twice can drift into two rules: the QA judge was told a
+    weakened test "is a must-fix" and then that the gate never blocks on one (what
+    `judges.blocks` does); the overwatch read the unavailable-tool rule twice; the health
+    checker, that the check runs beside it twice."""
+    from refactory_dsh.create import CreateMode
+
+    for mode in (DesignMode, CreateMode):
+        graph = mode().build()
+        judge = graph.nodes["qa_judge"].prompt_template
+        assert "is a must-fix unless" not in judge and "The gate does NOT block on it" in judge
+        assert judges.blocks({"kind": "test", "severity": "high", "breaks": "correction"}) is False
+        overwatch = graph.nodes["overwatch"].prompt_template
+        assert overwatch.count("starts with `UNAVAILABLE:`") == 1, mode
+        health = graph.nodes["health_checker"].prompt_template
+        assert health.count("runs beside this review") == 1, mode
+        assert "code_reviewer.md category" not in judge
+
+
+def test_a_create_runs_reviewers_are_not_told_how_to_inspect_drawings(tmp_path):
+    """A create run delivers a package of modes: its reviewers get the package's review
+    instructions, not the artifact ones about rendering SVG and exchange-format geometry;
+    design's artifact runs keep those."""
+    from refactory_dsh.authoring_evidence import (ARTIFACT_REVIEW_INSTRUCTIONS,
+                                                  PACKAGE_REVIEW_INSTRUCTIONS)
+
+    assert "SVG/XML" in ARTIFACT_REVIEW_INSTRUCTIONS
+    assert "SVG/XML" not in PACKAGE_REVIEW_INSTRUCTIONS
+    assert len(PACKAGE_REVIEW_INSTRUCTIONS) < len(ARTIFACT_REVIEW_INSTRUCTIONS) // 2
+
+
+def test_a_repository_change_is_not_told_how_to_check_drawings_or_units(tmp_path):
+    """Rendered inspection, exchange formats and sign/unit parsing are an artifact's
+    concerns: design's prompts carry them for an artifact and leave them out of a
+    repository change, whose reviewers get the code-change instructions instead."""
+    from refactory_dsh.nn import RunContext
+    from refactory_dsh.nn.executor import render
+
+    graph = DesignMode().build()
+    checks = {"design_doc": "For visual output", "synthesize_strategy": "For exchange formats",
+              "code_reviewer": "count/role binding", "qa_director": "sign/unit encodings"}
+    for kind, shown in (("artifact", True), ("repository_change", False)):
+        ctx = RunContext(tmp_path, facts={"deliverable_kind": kind})
+        for node, words in checks.items():
+            prompt = render(graph.nodes[node].prompt_template, ctx)
+            assert (words in prompt) is shown, (kind, node)

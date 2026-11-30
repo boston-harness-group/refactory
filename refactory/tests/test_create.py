@@ -6,6 +6,7 @@ Phase 7 gate of ``docs/plans/pythonic-modes.md``.
 from __future__ import annotations
 
 import json
+import re
 import os
 import tempfile
 from pathlib import Path
@@ -4002,6 +4003,56 @@ def test_the_task_block_is_shown_only_when_the_harness_has_a_data_node(tmp_path,
     single = _rendered_emit(cls, tmp_path, [], False)
     assert "## The Task and the `data` node" not in single
     assert "subgraph_entry" not in single and "inline_items" not in single and "{%" not in single
+    assert "Treat the Task input's documented JSON" not in single
+
+
+def _rendered_create_prompts(tmp_path, *, data_node, revision_of=""):
+    """Every agent prompt of create mode, filled as a run's ``prepare`` fills it."""
+    from refactory_dsh.nn import RunContext
+    from refactory_dsh.nn.executor import render
+
+    facts = {"api": create_ops.API_FACT, "revision_of": revision_of,
+             **create_ops._binding_metadata(["pkg.tasks:T"] if data_node else [], data_node)}
+    ctx = RunContext(tmp_path, knobs={"data_node": False}, facts=facts)
+    return {node.id: render(node.prompt_template, ctx)
+            for node in CreateMode().build().nodes.values() if node.kind == "agent"}
+
+
+def test_a_single_shot_creation_is_told_nothing_about_tasks_or_data_nodes(tmp_path):
+    """A `single_shot` harness has no Task and no `data` node, so its design, strategy and
+    builder prompts leave out how a Task-bound harness takes its items; a harness with a
+    data node still gets each rule. A new package's builder is not told how to revise one."""
+    single = _rendered_create_prompts(tmp_path, data_node=False)
+    bound = _rendered_create_prompts(tmp_path, data_node=True, revision_of="pkg/mode")
+    for rule, nodes in (("subgraph_entry", ("synthesize_strategy", "emit")),
+                        ("`data` node is the harness's input port", ("design",)),
+                        ("Treat the Task input's documented JSON", ("emit",)),
+                        ("A revision starts from the package it revises", ("emit",))):
+        for node in nodes:
+            assert rule in bound[node], (rule, node)
+            assert rule not in single[node], (rule, node)
+    assert not [node for node, prompt in single.items() if "{%" in prompt]
+
+
+#: Wording from a math domain (derivations, theorems, mathematical reasoning, numeric
+#: grading) that a create or design prompt must not carry: neither mode builds math unless
+#: its brief does. ("proof" is left out: "not proof of semantic quality" is plain English.)
+_MATH_WORDING = re.compile(r"mathematic|derivation|theorem|numeric grading", re.I)
+
+
+def test_create_and_design_prompts_carry_no_math_wording(tmp_path):
+    """Create and design are not math modes: no agent prompt of either (create's api.md
+    included, as its prompts point every node at it) speaks of mathematical reasoning,
+    derivations or numeric grading. A math package says so in its own brief and modes."""
+    from refactory_dsh.design import DesignMode
+    from refactory_dsh.fast import CreateFastMode, DesignFastMode
+
+    texts = {"api.md": create_ops.API}
+    for mode in (CreateMode, CreateFastMode, DesignMode, DesignFastMode):
+        for node in mode().build().nodes.values():
+            texts[f"{mode.__name__}.{node.id}"] = (node.prompt_template or "") + str(node.notes or "")
+    found = {name: _MATH_WORDING.findall(text) for name, text in texts.items()}
+    assert {name: words for name, words in found.items() if words} == {}
 
 
 def test_the_survey_text_leaves_out_each_nodes_system_prompt_knob(tmp_path, monkeypatch):

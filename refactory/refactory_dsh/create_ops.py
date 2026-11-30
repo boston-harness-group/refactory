@@ -121,8 +121,7 @@ producer in invariants(), e.g. nn.artifact_produced("solution.md", by="explain")
 This refuses removing that producer even when another node can write a fallback
 file with the same name. It is a structural constraint, not proof of semantic
 quality: run checks must still reject absent or placeholder content, and reviews
-must inspect the actual delivered output. A numeric answer or execution log is
-not a mathematical derivation. Invariants are code outside the optimizer's state;
+must inspect the actual delivered output. Invariants are code outside the optimizer's state;
 notes and optimization intent alone are not enforceable constraints.
 
 An operation is a plain function of the run context:
@@ -631,7 +630,7 @@ Rules:
   or agent-answered gate instead declares `gate_kind: "user"` or `"agent"` and no
   evaluator. Gates need at least two outgoing edges with distinct, nonempty
   `condition` verdicts, no unconditional edge, and a bounded `max_iterations`.
-- A `data` node requires `subgraph_entry` and `subgraph_exit`, naming the first
+{% if data_node == 'yes' %}- A `data` node requires `subgraph_entry` and `subgraph_exit`, naming the first
   and last nodes of the per-item subgraph. Bind the requested `task_ref`, or use a
   runtime `source_path` and `source_format`; do not bake instances into the graph.
   It writes `current_item.json` before each pass; declare that write when consumed.
@@ -643,7 +642,7 @@ Rules:
   subgraph_exit=`publish` has per-item edges solve -> execute -> explain -> publish
   and one outer edge items -> finish. Do not add items -> solve or publish -> finish.
   When the requested harness is Task-bound, its start node is the data node.
-- A `fork` declares `targets` naming its branch entries. A `join` declares `sources`
+{% endif %}- A `fork` declares `targets` naming its branch entries. A `join` declares `sources`
   naming the branch exits it waits for. These fields connect the parallel branches;
   do not replace them with extra ordinary edges from the fork or to the join.
 - Omit kind-specific fields that do not apply to that node. All node ids named by
@@ -1975,6 +1974,9 @@ def prepare_create(ctx: Any) -> dict[str, Any]:
                         also=(Path(located["worktree"]),))
     loop = design_ops.build_loop_start(ctx, brief=str(prepared["brief"]),
                                        deliverable_kind="artifact")
+    # The deliverable is a package, not a drawing or a data file (`PACKAGE_REVIEW_INSTRUCTIONS`).
+    from refactory_dsh.authoring_evidence import PACKAGE_REVIEW_INSTRUCTIONS
+    loop["review_instructions"] = PACKAGE_REVIEW_INSTRUCTIONS
     ctx.write_json("brief.json", {**(ctx.read_json("brief.json", {}) or {}),
                                   "check": package_check.COMMAND})
     planned = package_delivery.plan(project, name, revision_of)

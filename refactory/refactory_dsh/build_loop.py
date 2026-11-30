@@ -325,8 +325,9 @@ QA_JUDGE_PROMPT = (
     "reviewer's tally of its own findings. The check has already passed on this attempt "
     "and stays binding; do not run it again.\n\n"
     "A test that was updated to pass after failing \u2014 one whose assertions were "
-    "removed, weakened, or made trivially true \u2014 is a must-fix unless the update "
-    "legitimately follows an ask or correction that retires the pinned behaviour. "
+    "removed, weakened, or made trivially true \u2014 is a weakened existing test (the "
+    "rule below) unless the update legitimately follows an ask or correction that "
+    "retires the pinned behaviour. "
     "The updated-tests section of qa-synthesized.md lists which tests were modified "
     "after failing.\n\n"
     + JUDGE_RULE
@@ -924,8 +925,7 @@ def wire_build_loop(
             "## The design\nRead the approved design from `design.md` in the run directory.\n\n"
             + REVIEWER_BASELINE
             + "You are the health checker. Run the artifact the way a user would: run "
-            "targeted checks for uncovered requirements. The check itself runs beside "
-            "this review, so do not run it again. Record every command and "
+            "targeted checks for uncovered requirements. Record every command and "
             "its exact output in `reviews/health-check.md`. "
             "Anything that fails or is "
             "missing is written as BLOCKING: <path>: <description> " + FINDING_PATH_RULE
@@ -961,11 +961,14 @@ def wire_build_loop(
             + (TEST_REVIEW_RULES if acceptance == "tests" else "")
             + "You are the code reviewer. Read the delivered files against the design "
             "and the brief: is every file the design names present, does it do what "
-            "the design says, and would it run? Trace input values through parsing "
-            "to the delivered artifact: count/role binding, signs, units, and "
+            "the design says, and would it run? "
+            # An artifact's input parsing (f622c6beef); a repository change has its own
+            # review instructions (`authoring_evidence.REPO_CHANGE_REVIEW_INSTRUCTIONS`).
+            "{% if deliverable_kind != 'repository_change' %}Trace input values through "
+            "parsing to the delivered artifact: count/role binding, signs, units, and "
             "unsupported input must preserve the request or explicitly reject it. "
             "A matching number elsewhere in prose is not evidence for the requested "
-            "field. Record findings in "
+            "field. {% endif %}Record findings in "
             "`reviews/code-review.md`. A defect that would stop the artifact working "
             "is written as BLOCKING: <path>: <description> " + FINDING_PATH_RULE + "\n"
             + SEVERITY_RULE + " " + MARKER_RULE + "\n"
@@ -993,8 +996,9 @@ def wire_build_loop(
             + "You are the QA director. Design adversarial checks on the artifact — "
             "the cases a friendly reviewer would not try — and run them. Vary one "
             "semantic property at a time and inspect the actual output, not just "
-            "the exit code. Include conflicting nearby numbers, unsupported counts, "
-            "and alternative sign/unit encodings when the interface parses them. "
+            "the exit code. {% if deliverable_kind != 'repository_change' %}Include "
+            "conflicting nearby numbers, unsupported counts, and alternative sign/unit "
+            "encodings when the interface parses them. {% endif %}"
             "Accepted output must match the request; unsupported input must fail "
             "clearly without silently substituting a valid case.\n\n"
             "Coverage rule: every requirement in the brief, and every runtime when the "

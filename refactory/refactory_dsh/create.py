@@ -133,7 +133,9 @@ TASK_BINDING_RULES = (
     "run time: declare `task_ref`, or `source_path` with a `source_format` "
     "of `directory`, `jsonl` or `csv`, and never `inline_items`. Any item "
     "of the class may arrive, with whatever path or fields it names, so "
-    "assume nothing about a particular one.\n\n"
+    "assume nothing about a particular one. Treat the Task input's documented JSON "
+    "values and strings as data; do not reject ordinary quoted prose just because it "
+    "resembles Python syntax.\n\n"
     "{% endif %}"
 )
 
@@ -141,11 +143,8 @@ TASK_BINDING_RULES = (
 #: Protecting ungraded deliverables with invariants() and refusing missing input are the
 #: API's to say (`create_ops.API`, the ``api`` fact both emit prompts show).
 HARNESS_RULES = TASK_BINDING_RULES + (
-    "Do not let successful numeric grading conceal a missing explanation. "
     "If the required content is absent, fail or retry instead of publishing "
-    "a success-shaped fallback. Treat the Task input's documented JSON "
-    "values and strings as data; do not reject ordinary quoted prose just "
-    "because it resembles Python syntax. Content checks should enforce "
+    "a success-shaped fallback. Content checks should enforce "
     "the promised structure and substantive content. Identify unresolved "
     "fields in their actual template context; punctuation, braces, or "
     "ordinary words alone are not evidence of a placeholder. Keep guards "
@@ -169,10 +168,10 @@ PACKAGE_RULES = (
     "`result.json`'s `apply` says how to apply them) and that the target is only read, "
     "unless `branch_in_target` is on. Use the declared ops "
     "module path in every `call` and `evaluator`.\n"
-    "A revision starts from the package it revises, already in your workspace: change "
-    "only what the brief asks for, with targeted edits, and keep every other file as it "
-    "is, its README, data and other non-Python files included. Remove a file only when "
-    "the brief asks for it to go.\n\n"
+    "{% if revision_of %}A revision starts from the package it revises, already in your "
+    "workspace: change only what the brief asks for, with targeted edits, and keep every "
+    "other file as it is, its README, data and other non-Python files included. Remove a "
+    "file only when the brief asks for it to go.\n{% endif %}\n"
 )
 
 #: What a built tool must guarantee, so it never lies about success (C33): in create's and
@@ -651,13 +650,15 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "For each required deliverable, name its meaningful content, producer, "
                 "run-time check, and whether score() measures it. A placeholder or "
                 "same-named fallback is not the "
-                "requested output. Preserve mathematical reasoning in the delivered "
-                "document, not only in transient programs or execution metadata. "
-                "Design for the whole class of work, not for one sample: when a Task is "
-                "bound, the harness reads its input from that Task's item or accepts it "
-                "as a declared input. The `data` node is the harness's input port, so "
-                "its items come from the Task it binds or from a `source_path` with a "
-                "`source_format` at run time, never from a list baked into the graph.\n\n"
+                "requested output. Design for the whole class of work, not for one "
+                "sample."
+                # How a Task-bound or data-fed harness takes its items: only for a harness
+                # with a `data` node, as in the emit prompt (`TASK_BINDING_RULES`).
+                "{% if data_node == 'yes' %} When a Task is bound, the harness reads its "
+                "input from that Task's item or accepts it as a declared input. The `data` "
+                "node is the harness's input port, so its items come from the Task it binds "
+                "or from a `source_path` with a `source_format` at run time, never from a "
+                "list baked into the graph.{% endif %}\n\n"
                 "## The approach that was chosen\n{{strategy}}\n\n"
                 "## What this mode must take as input\n{{requires_input}}\n"
                 "## API\n{{api}}\n\n"

@@ -190,6 +190,16 @@ def test_a_create_holds_only_what_it_wrote(tmp_path, project, monkeypatch):
         "ops.py"]
 
 
+def test_a_creates_reviewers_get_the_package_review_instructions(tmp_path, project, monkeypatch):
+    """A create run's deliverable is a package of modes, so its reviewers' instructions are
+    the package's, not the artifact ones about rendering drawings and exchange formats."""
+    from refactory_dsh.authoring_evidence import PACKAGE_REVIEW_INSTRUCTIONS
+
+    ctx = _start(tmp_path, monkeypatch, edit=False)
+    assert ctx.facts["review_instructions"] == PACKAGE_REVIEW_INSTRUCTIONS
+    assert ctx.facts["deliverable_kind"] == "artifact"
+
+
 def test_a_deletion_of_a_file_the_package_lacks_goes_back_to_emit(tmp_path, project, monkeypatch):
     _install_source(project)
     ctx = _start(tmp_path, monkeypatch)

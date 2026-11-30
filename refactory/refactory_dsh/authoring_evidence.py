@@ -76,6 +76,19 @@ ARTIFACT_REVIEW_INSTRUCTIONS = (
     "presentation quality.\n"
 )
 
+#: A create run's reviewers' instructions (`create_ops.prepare_create`): its deliverable is a
+#: package of modes, so the artifact instructions' rendering and exchange-format checks
+#: apply only to what the package's mode outputs. A missing tool is `_review_rules`' to say.
+PACKAGE_REVIEW_INSTRUCTIONS = (
+    "\n## Artifact review instructions\n"
+    "This is a package of modes: judge it by running it as a person would, and judge what "
+    "its mode delivers by the actual output. When that output is visual or an exchange "
+    "format (an image, SVG, a spreadsheet, a drawing), open a representative one the way "
+    "its consumer would (render it, or load it in an established reader) rather than "
+    "trusting its text or a parser you write. A requirement you could not check this way "
+    "is unverified, never a pass.\n"
+)
+
 _PATH_LINE_RE = re.compile(r'\b[\w/._-]+\.\w+:\d+\b')
 
 from refactory_dsh.invocations import EVIDENCE  # canonical in invocations
@@ -156,9 +169,7 @@ JUDGE_REVIEW_CONTEXT = (
     "uncovered requirement. A numeric score, source inspection and requirement coverage "
     "are different evidence. Missing required "
     "evidence is failed or unverified, never pending-but-passed. Do not modify the "
-    "implementation. Everything you decide goes in your JSON verdict file, including a "
-    "tool or credential you need and do not have: that is a must_fix item whose `what` "
-    "starts with `UNAVAILABLE:`.\n"
+    "implementation. Everything you decide goes in your JSON verdict file.\n"
 )
 
 # A full graph's repair writes its findings to `validation` (create_ops.repair);
@@ -212,7 +223,7 @@ AUDIT_INSTRUCTIONS = (
     "A site inside a test file is not a code site. "
     "The `sites` value must be a JSON array (even if empty); omitting it or "
     "setting it to a non-array value is a structural failure.\n"
-    "Scope means (from code_reviewer.md category 8, quoted as written):\n"
+    "Scope means:\n"
     "- local: a unit test exists that tests the stated outcome in isolation\n"
     "- connected: a test exists that calls a real entry point crossing a module boundary, mocking only external I/O\n"
     "- assembled: a smoke test or startup check verifies end-to-end behavior\n"
