@@ -886,15 +886,32 @@ design-v2: a brief in, a checked software artifact out.
 | kind | name | signature |
 |---|---|---|
 | class | `DesignMode` | `(state: 'dict[str, Any] \| None' = None) -> 'None'` |
-| function | `builder_timeout` | `(values: 'dict[str, Any]') -> 'int'` |
+| function | `design_delivery_nodes` | `() -> 'tuple[Node, Node]'` |
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
-| function | `prepare_check_iterations` | `(knobs: 'dict[str, Any]') -> 'int'` |
-| function | `wire_judged_qa` | `(graph: 'Graph', *, back_to: 'str', report: 'str', coverage_rerun_target: 'str') -> 'None'` |
 
 - **`DesignMode`** — Design, emit and check a software artifact.
-- **`builder_timeout`** — The builder's session limit, from the knob a person may set.
+- **`design_delivery_nodes`** — Design mode's delivery (`build_loop.wire_build_loop`'s ``deliver`` and
 - **`main`** — ``python -m refactory_dsh.design --name <n> --brief <text> --check <cmd>``.
+
+
+<a id="refactory_dsh-build_loop"></a>
+
+## `refactory_dsh.build_loop`
+
+The build loop: from the builder's emission to delivery, shared by the modes that build.
+
+| kind | name | signature |
+|---|---|---|
+| function | `build_loop_knobs` | `() -> 'dict[str, Knob]'` |
+| function | `builder_timeout` | `(values: 'dict[str, Any]') -> 'int'` |
+| function | `prepare_check_iterations` | `(knobs: 'dict[str, Any]') -> 'int'` |
+| function | `wire_build_loop` | `(graph: 'Graph', *, emit_prompt: 'str', report: 'str', deliver: 'Node', delivery_gate: 'Node', acceptance: 'str', defaults: 'Mapping[str, Any]', values: 'Mapping[str, Any]') -> 'None'` |
+| function | `wire_judged_qa` | `(graph: 'Graph', *, back_to: 'str', report: 'str', coverage_rerun_target: 'str') -> 'None'` |
+
+- **`build_loop_knobs`** — The knobs the build loop's nodes read, as design mode declares them.
+- **`builder_timeout`** — The builder's session limit, from the knob a person may set.
 - **`prepare_check_iterations`** — prepare_check's iteration limit: one more than the most reloops its knobs allow.
+- **`wire_build_loop`** — Add the build loop to *graph*: its nodes, its edges and its review wiring.
 - **`wire_judged_qa`** — Add the QA-judging subgraph to *graph*: seven nodes and their edges.
 
 
