@@ -605,7 +605,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
         ))
         graph.add(Node(
             "gate_design_review", "gate",
-            evaluator="refactory_dsh.design_ops:gate_design_review",
+            evaluator=f"{OPS}:gate_package_design_review",
             reads=("design.md", "brief.json", "research/", "strategy/"),
             writes=("reviews/design-review-feedback.txt",),
             produces=("design_review_feedback", "design_review_attempts_used",

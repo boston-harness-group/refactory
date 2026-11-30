@@ -823,6 +823,15 @@ def _supersede_research(ctx: Any) -> None:
             ctx.path(plan).rename(target / plan)
 
 
+def gate_package_design_review(ctx: Any) -> str:
+    """Design's design review (`design_ops.gate_design_review`) for create and edit, with
+    the owner's rule in code: a design is rewritten at most `STRATEGY_SENDBACKS_CAP`
+    times, whatever ``design_review_attempts`` says (its knob bound says so too)."""
+    from refactory_dsh.design_ops import gate_design_review
+
+    return gate_design_review(ctx, max_rewrites=STRATEGY_SENDBACKS_CAP)
+
+
 def check_package_claims(ctx: Any) -> dict[str, Any]:
     """Design's claims check (`design_claims.check_design_claims`) for an edit, whose
     design cites the package it revises (the run's worktree starts from it). A new

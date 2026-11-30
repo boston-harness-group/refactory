@@ -8102,7 +8102,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "validation"
     },
     {
-      "call": "refactory_dsh.design_ops:gate_design_review",
+      "call": "refactory_dsh.create_ops:gate_package_design_review",
       "gate_kind": "fn",
       "id": "gate_design_review",
       "kind": "gate",
@@ -8906,7 +8906,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names.",
-    "reviewed_schema": "86557082bc2662f5dcf4a78a9e617abe6beafe2e76552e3a39fdc95619a2a040"
+    "reviewed_schema": "b3b254ad9a07c6db4a929353bf9bb529e11d3b15be92ba3b71e3130e354fc765"
   }
 }
 ```
@@ -12010,7 +12010,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "validation"
     },
     {
-      "call": "refactory_dsh.design_ops:gate_design_review",
+      "call": "refactory_dsh.create_ops:gate_package_design_review",
       "gate_kind": "fn",
       "id": "gate_design_review",
       "kind": "gate",
@@ -12814,7 +12814,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory.",
-    "reviewed_schema": "18077d6166ce9ddc6fcbbe1c2cef2e261704645028839efe752ba2b5fee67dcf"
+    "reviewed_schema": "7f04c39d14667ca86c60cbf46f076eae06d1313a42eb2050dcdd82f56b4738a2"
   }
 }
 ```

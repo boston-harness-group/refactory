@@ -270,7 +270,7 @@
       "blocking": true,
       "evaluator_type": "fn",
       "evaluator_role": null,
-      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_design_review",
+      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.create_ops:gate_package_design_review",
       "gate_prompt": "reloop to design only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
       "max_iterations": 6,
       "_type": "GateNode"
