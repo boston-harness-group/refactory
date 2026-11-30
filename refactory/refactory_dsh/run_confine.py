@@ -326,7 +326,7 @@ CREDENTIALS = (".ssh", ".gnupg", ".config/gh", ".config/hub", ".aws", ".azure", 
                ".docker", ".kube", ".netrc", ".git-credentials", ".config/git/credentials",
                ".huggingface", ".cache/huggingface/token", ".pypirc", ".npmrc", ".yarnrc",
                ".terraform.d", ".vault-token", ".password-store", ".local/share/keyrings",
-               ".claude/.credentials.json", ".claude.json", ".codex", ".config/anthropic",
+               ".claude", ".claude.json", ".codex", ".config/anthropic",
                ".config/openai", ".dsh", ".config/rclone", ".s3cfg", ".boto", ".pgpass",
                ".my.cnf", ".refactory/confined-inputs")
 

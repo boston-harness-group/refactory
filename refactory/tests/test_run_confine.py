@@ -538,7 +538,14 @@ def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it
     (home / ".ssh").mkdir(parents=True)
     (home / ".ssh" / "id_ed25519").write_text("PRIVATE KEY\n")
     (home / ".netrc").write_text("machine x login y password z\n")
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "settings.json").write_text('{"key": "val"}\n')
+    (home / ".claude" / ".credentials.json").write_text('{"token": "secret"}\n')
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("DATABASE_URL", "postgres://admin:s3cret@db.host:5432/prod")
+    monkeypatch.setenv("REDIS_URL", "redis://user:hunter2@cache.host:6379/0")
+    monkeypatch.setenv("MONGODB_URI", "mongodb://root:pass@mongo.host:27017/db")
+    monkeypatch.setenv("SAFE_URL", "https://example.com/no-creds")
     listener = socket.socket()
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(("127.0.0.1", 0))
@@ -577,10 +584,16 @@ def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it
         f"rm -f {run_confine.RECORD}",                               # relative, from its folder
         f"test -d /proc/{os.getpid()} && echo SEEN || echo hidden",  # a host process
         "tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' ' | sort | tr '\\n' ' '",
+        f"ls -A {home}/.claude 2>&1 || true",
+        'echo db=${DATABASE_URL:-unset} redis=${REDIS_URL:-unset} mongo=${MONGODB_URI:-unset} safe=${SAFE_URL:-unset}',
     ]
     request = tmp_path / "request.json"
     request.write_text(json.dumps({"run": str(run), "commands": commands, "runner": list(runner),
-                                   "env": {**confinement.environment(), "GH_TOKEN": "secret"}}))
+                                   "env": {**confinement.environment(), "GH_TOKEN": "secret",
+                                           "DATABASE_URL": "postgres://admin:s3cret@db.host:5432/prod",
+                                           "REDIS_URL": "redis://user:hunter2@cache.host:6379/0",
+                                           "MONGODB_URI": "mongodb://root:pass@mongo.host:27017/db",
+                                           "SAFE_URL": "https://example.com/no-creds"}}))
     try:
         done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request),
                                "provider"], capture_output=True, text=True, timeout=300)
@@ -607,6 +620,14 @@ def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it
         interfaces = results[15]["stdout"].split()
         # Its own network: only its loopback, or with NETWORK also pasta's one interface.
         assert interfaces == ["lo"] if not network else ("lo" in interfaces and len(interfaces) == 2), interfaces
+        claude_ls = results[16]["stdout"].strip()
+        assert "settings.json" not in claude_ls and "credentials" not in claude_ls, \
+            f".claude directory should read empty: {claude_ls}"
+        url_env = results[17]["stdout"]
+        assert "db=unset" in url_env, f"DATABASE_URL with password should be dropped: {url_env}"
+        assert "redis=unset" in url_env, f"REDIS_URL with password should be dropped: {url_env}"
+        assert "mongo=unset" in url_env, f"MONGODB_URI with password should be dropped: {url_env}"
+        assert "safe=https://example.com/no-creds" in url_env, f"URL without password should stay: {url_env}"
     finally:
         shared.unlink(missing_ok=True)
         for server in servers:

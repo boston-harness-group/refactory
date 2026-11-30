@@ -30,7 +30,7 @@ fail() { echo "refactory-shield: $1" >&2; exit 97; }
 # The variables a command must not see: credentials, and the sockets and helpers that
 # would reach a program outside the run.
 dropped() {
-    local name
+    local name value
     for name in $(compgen -e); do
         case "$name" in
             SSH_*|*_ASKPASS|*ASKPASS*|GIT_SSH*|GIT_ASKPASS|GIT_CONFIG_PARAMETERS|*TOKEN*|*SECRET*|\
@@ -39,6 +39,11 @@ dropped() {
             DBUS_*|XDG_RUNTIME_DIR|GPG_*|DISPLAY|WAYLAND_*|DSH_HOME|REFACTORY_MODEL_DSH_HOME|\
             GH_*|GITHUB_*|HF_TOKEN|HUGGING_FACE_*|ANTHROPIC_*|OPENAI_*|NETRC|KRB5*)
                 echo "$name" ;;
+            *)
+                value="${!name}"
+                if [[ "$value" =~ ://[^/:@]+:[^/@]+@ ]]; then
+                    echo "$name"
+                fi ;;
         esac
     done
 }
