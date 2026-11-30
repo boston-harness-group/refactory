@@ -797,7 +797,8 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
 
     One design pass, with no reviewer between the design and the person's gate: a
     design goes back to design_doc only when its ``## Changes`` section is missing or
-    empty, at most ``design_review_attempts`` times (default 1). Everything else is
+    empty, at most ``design_review_attempts`` times (default 0 since C42: the reviews
+    before the person's gate advise). Everything else is
     advisory and is shown on the approval gate's card (`design_review_status`): the
     claims check's unverified claims and notes (`design_claims.check_design_claims`), and
     this gate's own checks -- the light template's other required sections, citations,
@@ -1345,11 +1346,11 @@ def design_review_status(facts: dict) -> str:
     unverified = [str(item) for item in claims.get("unverified") or ()]
     if unverified:
         lines.append(f"Unverified claims (high, advisory): {len(unverified)}")
-        lines.extend(f"- unverified claim: {item}" for item in unverified)
+        lines.extend(_first(f"- unverified claim: {item}" for item in unverified))
     notes = [str(note) for note in claims.get("notes") or ()]
     if notes:
         lines.append(f"Claims check (advisory): {len(notes)} note{'s' if len(notes) != 1 else ''}")
-        lines.extend(f"- {note}" for note in notes)
+        lines.extend(_first(f"- {note}" for note in notes))
     advisories: list[str] = []
     files: list[str] = []
     for key, prefix in (("design_review_advisory", ""), ("strategy_review_advisory", ""),
@@ -1361,6 +1362,19 @@ def design_review_status(facts: dict) -> str:
             files.append(ADVISORY_FILES[key])
     lines.extend(advisory_lines(advisories, files))
     return "\n".join(lines)
+
+
+#: The most claims, and claims-check notes, the card lists before pointing at the fact.
+SHOWN_CLAIMS = 3
+
+
+def _first(lines: Any) -> list[str]:
+    """The first `SHOWN_CLAIMS` card lines, and one saying where the rest are (C42)."""
+    lines = list(lines)
+    if len(lines) <= SHOWN_CLAIMS:
+        return lines
+    return [*lines[:SHOWN_CLAIMS],
+            f"- … and {len(lines) - SHOWN_CLAIMS} more in facts.json (claims_check)"]
 
 
 #: Where each source of the card's advisories writes them in full.

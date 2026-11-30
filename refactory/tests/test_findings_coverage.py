@@ -648,6 +648,144 @@ def test_many_problems_and_findings_stay_short_on_the_card(tmp_path):
     assert design_ops.SHOWN_ADVISORIES == 6
 
 
+def _malformed_strategies() -> list:
+    good = {"considered": [{"approach": "a"}, {"approach": "b"}], "chosen": "a",
+            "why": "simpler", "score": "rows", "closest_existing": "none",
+            "knobs": [{"name": "input_dir", "kind": "str", "default": ""}],
+            "nodes": [{"id": "analyse", "kind": "op", "call": "ops:analyse",
+                       "knobs": ["input_dir"], "produces": ["rows"]}],
+            "edges": [], "start": "analyse", "findings": {}}
+    wrong = [3, "text", ["x"], {"k": 1}, None, True, 1.5]
+    cases = ["not json at all", "[1, 2, 3]", "{", "{} trailing {", json.dumps({})]
+    for field in good:
+        for value in wrong:
+            cases.append(json.dumps({**good, field: value}))
+        cases.append(json.dumps({k: v for k, v in good.items() if k != field}))
+    cases += [json.dumps({**good, "knobs": ["input_dir"]}),           # review: AttributeError
+              json.dumps({**good, "considered": 3}),                  # review: TypeError
+              json.dumps({**good, "nodes": [{"kind": "op"}]}),
+              json.dumps({**good, "nodes": ["analyse"]}),
+              json.dumps({**good, "edges": [{"source": 1}], "start": ["x"]}),
+              json.dumps({**good, "inputs": "input_dir", "samples": ["x"]})]
+    return cases
+
+
+def test_no_strategy_shape_crashes_the_review(tmp_path, monkeypatch):
+    """C34 review: any malformed strategy is a structural problem, sent back within the cap
+    and then shown on the card -- never an exception the driver would restart."""
+    from refactory_dsh import create_ops
+
+    # The installed modes, read once: the fuzz is about the strategy's shape.
+    installed = create_ops.ctx_existing()
+    monkeypatch.setattr(create_ops, "ctx_existing", lambda: installed)
+
+    for index, raw in enumerate(_malformed_strategies()):
+        ctx = _create_review_ctx(tmp_path / str(index), {})
+        ctx.write_text("strategy.json", raw)
+        problems = create_ops._review(raw)
+        assert isinstance(problems, list) and all(isinstance(p, str) for p in problems), raw
+        # Sent back, or repaired (C46), at most a few times, then on: never a raise.
+        verdicts = []
+        for _ in range(4):
+            verdict = create_ops.review_design(ctx)
+            assert verdict in ("reloop", "repair", "proceed"), raw
+            verdicts.append(str(verdict))
+            if verdict == "proceed":
+                break
+        assert verdicts[-1] == "proceed" and len(verdicts) <= 3, (raw, verdicts)
+        if problems:
+            assert ctx.facts["strategy_review_status"].startswith("Strategy review: FAIL"), raw
+    named = create_ops._review(json.dumps({"knobs": ["input_dir"], "considered": 3}))
+    assert "`considered` must be a list, not int" in named
+    assert any("`knobs` entry 1 must be an object, not str" in p for p in named)
+
+
+def test_a_research_send_back_moves_the_old_research_and_perspectives_aside(tmp_path):
+    """A send-back for new research supersedes the old round's notes and plans, so a stale
+    finding cannot show as unmapped in the next strategy."""
+    from refactory_dsh import create_ops
+
+    ctx = _create_review_ctx(tmp_path, {})
+    ctx.write_text("research-plan.json", "[]")
+    ctx.write_text("strategy-plan.json", "[]")
+    ctx.write_text("reloop-scope.json", '{"scope": "research", "reason": "r"}')
+    assert create_ops.scope_strategy_reloop(ctx) == "research"
+    old = tmp_path / create_ops.RESEARCH_SUPERSEDED / "1"
+    assert sorted(p.relative_to(old).as_posix() for p in old.rglob("*") if p.is_file()) == [
+        "research-plan.json", "research/api.md", "strategy-plan.json", "strategy/simple.md"]
+    assert not list((tmp_path / "research").glob("*.md"))
+    assert not list((tmp_path / "strategy").glob("*.md"))
+    # The new strategy maps nothing, and no old finding is listed as unmapped.
+    assert create_ops.review_design(ctx) == "proceed"
+    assert ctx.facts["strategy_review_advisory"] == ""
+    ctx.write_text("reloop-scope.json", '{"scope": "approach", "reason": "a"}')
+    assert create_ops.scope_strategy_reloop(ctx) == "approach"
+    assert not (tmp_path / create_ops.RESEARCH_SUPERSEDED / "2").exists()
+
+
+
+
+@pytest.mark.parametrize("change, problem", [
+    (lambda s: s.update(start="nowhere"), "start node 'nowhere' does not exist"),
+    (lambda s: s["nodes"].append({"id": "x", "kind": "banana"}), "unknown kind 'banana'"),
+    (lambda s: s["edges"].append({"source": "nowhere", "target": "analyse"}),
+     "edge references unknown node 'nowhere'"),
+])
+def test_a_graph_that_does_not_build_is_sent_back_not_advised(tmp_path, change, problem):
+    """C42 review: a plan whose graph does not build is a wiring problem, binding (sent
+    back), never advice, though form problems are; nor is it a repair (C46)."""
+    from refactory_dsh import create_ops
+
+    ctx = _create_review_ctx(tmp_path, {})
+    strategy = json.loads(ctx.read_text("strategy.json"))
+    change(strategy)
+    ctx.write_text("strategy.json", json.dumps(strategy))
+    verdict = create_ops.review_design(ctx)
+    assert verdict == "reloop" and "the declared graph does not build" in verdict.reason
+    assert problem in verdict.reason
+
+
+def test_a_review_that_crashes_is_sent_back_not_advised(tmp_path, monkeypatch):
+    """C42 review: a strategy whose review crashed (a shape no check foresaw) is a wiring
+    problem: sent back, never advice."""
+    from refactory_dsh import create_ops
+
+    def crash(raw):
+        raise KeyError("nodes")
+
+    monkeypatch.setattr(create_ops, "_structural_problems", crash)
+    ctx = _create_review_ctx(tmp_path, {})
+    verdict = create_ops.review_design(ctx)
+    assert verdict == "reloop"
+    assert "the strategy could not be reviewed: KeyError" in verdict.reason
+
+
+def test_unmapped_findings_collapse_to_the_first_three_ids():
+    from refactory_dsh import create_ops
+
+    unmapped = ": finding not mapped to a node or knob, nor [set-aside: reason]: "
+    lines = [f"- research{unmapped}FND-a-{n} \"x\" (from research/a.md)" for n in range(1, 6)]
+    lines += ["- research: the findings could not be checked",
+              f"- perspective{unmapped}FND-p-1 \"y\" (from strategy/p.md)"]
+    assert create_ops._collapsed(lines) == [
+        "- research: 5 findings not mapped to a node or knob, nor set aside (FND-a-1, FND-a-2, "
+        "FND-a-3 and 2 more; strategy-review.txt lists each)",
+        "- research: the findings could not be checked",
+        "- perspective: 1 finding not mapped to a node or knob, nor set aside (FND-p-1; "
+        "strategy-review.txt lists each)"]
+
+
+def test_many_claims_stay_short_on_the_card():
+    """C42 review: unverified claims and the claims check's notes collapse past three."""
+    lines = _card({"claims_check": {"unverified": [f"claim {n}" for n in range(1, 6)],
+                                    "notes": [f"note {n}" for n in range(1, 5)]}})
+    assert lines[1:10] == ["Unverified claims (high, advisory): 5", "- unverified claim: claim 1",
+                           "- unverified claim: claim 2", "- unverified claim: claim 3",
+                           "- … and 2 more in facts.json (claims_check)",
+                           "Claims check (advisory): 4 notes", "- note 1", "- note 2", "- note 3"]
+    assert lines[10] == "- … and 1 more in facts.json (claims_check)"
+
+
 def test_create_refuses_more_than_two_strategy_sends_back(tmp_path, monkeypatch):
     """The owner: never more than two sends-back; the person reads the strategy at the gate."""
     project = tmp_path / "project"

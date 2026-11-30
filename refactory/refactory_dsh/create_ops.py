@@ -728,7 +728,7 @@ def survey(ctx: Any) -> dict[str, Any]:
 
 
 #: The most times create's strategy review may send a plan back (``design_attempts``,
-#: default 1 as design's ``design_review_attempts``): the person reads the strategy at
+#: default 0 since C42, the wiring check at least once): the person reads the design at
 #: the gate, so a plan still wrong after that goes to them with its problems shown.
 STRATEGY_SENDBACKS_CAP = 2
 
@@ -746,7 +746,8 @@ def review_design(ctx: Any) -> str:
     resolved, because the package that will define them does not exist yet.
 
     Only those structural problems (`_review`) send the strategy back, at most
-    ``design_attempts`` times (default 1, at most `STRATEGY_SENDBACKS_CAP`); sends-back
+    ``design_attempts`` times (default 0 since C42, at most `STRATEGY_SENDBACKS_CAP`; the
+    wiring check, at least once, `WIRING_SENDBACKS`); sends-back
     are counted, not visits, so a plan the person sends back at ``gate_strategy`` gets
     only the ones it has not had. Out of them, the plan goes on to the design as it is,
     and the person's gate after it shows ``Strategy review: FAIL, N unresolved`` and the
