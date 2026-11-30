@@ -216,7 +216,8 @@ def test_create_mode_is_itself_a_mode():
              "classify_reloop", "scope_reloop",
              # The front end's A/B switches and the merged plan (C49, TEMPORARY).
              "plan", "check_codespec", *plan_step.ROUTERS}
-    loop = (LOOP_NODES - {"deliver", "delivery_gate"}) | {"install", "install_gate"}
+    loop = (LOOP_NODES - {"deliver", "delivery_gate"}) | {"install", "install_gate",
+                                                         "start_success_author"}
     assert set(graph.nodes) == front | loop, "the graph is create's front and design's loop"
     assert {node.kind for node in graph.nodes.values()} == {
         "op", "agent", "gate", "fork", "join",

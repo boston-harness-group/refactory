@@ -134,14 +134,18 @@ def _plan(tmp_path: Path, condition: str) -> None:
 def test_the_success_check_is_the_designs_section_after_corrections_else_the_plans(tmp_path):
     from refactory_dsh import success_check
 
-    assert success_check.read(tmp_path) is None
+    check = success_check.read(tmp_path)
+    assert not check.kind and not check.condition
     _plan(tmp_path, "it fails on today's code")
-    assert success_check.read(tmp_path) == {"kind": "writes_test", "condition": "it fails on today's code",
-                                            "source": "strategy.json"}
-    (tmp_path / "design.md").write_text("# Repro\n\n## Summary\nx\n\n## Success check\nKind: writes_test\n"
-                                        "The test fails on today's code with the off-by-one.\n\n## Changes\ny\n")
-    assert success_check.read(tmp_path) == {"kind": "writes_test", "source": "design.md",
-                                            "condition": "The test fails on today's code with the off-by-one."}
+    check = success_check.read(tmp_path)
+    assert check.kind == "writes_test" and check.condition == "it fails on today's code"
+    assert check.source == "strategy"
+    (tmp_path / "design.md").write_text("# Repro\n\n## Summary\nx\n\n## Success check\n"
+                                        "Condition: The test fails on today's code with the off-by-one.\n"
+                                        "- writes_test: the regression test\n\n## Changes\ny\n")
+    check = success_check.read(tmp_path)
+    assert check.kind == "writes_test" and check.source == "design"
+    assert check.condition == "The test fails on today's code with the off-by-one."
 
 
 def test_the_review_gate_no_longer_copies_the_plans_output(tmp_path):
@@ -197,7 +201,7 @@ def test_a_gate_correction_to_the_success_condition_reaches_the_verifier(tmp_pat
     (run / "brief.json").write_text(json.dumps({"name": "repro", "brief": "a test for the bug"}))
     _plan(run, "the test fails on today's code")
     corrected = "the test fails on today's code, at the off-by-one in answer()"
-    (run / "design.md").write_text(f"# Repro\n\n## Success check\nKind: writes_test\n{corrected}\n")
+    (run / "design.md").write_text(f"# Repro\n\n## Success check\nCondition: {corrected}\n- writes_test: the regression test\n")
     declared = create_ops.adopt_success_check(run)
     assert declared == {"kind": "writes_test", "condition": corrected}
     assert json.loads((run / "brief.json").read_text())["success_condition"] == corrected

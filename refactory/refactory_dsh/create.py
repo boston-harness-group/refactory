@@ -258,7 +258,9 @@ BUILT_TOOL_RULES = (
     "\"expect\": \"fail\" | \"no_success\"}`; a value starting `./` is a small, non-empty "
     "fixture you ship in the package. `fail`: the run must stop with an error; "
     "`no_success`: it errors or finishes scoring 0 or below. The package check runs each "
-    "on copies and sends back a mode that claims success on one.\n"
+    "on copies and sends back a mode that claims success on one. A case that finds a "
+    "defect is locked for the rest of the run: fix the tool, never the case; a locked "
+    "case changed or removed comes back to you. New cases may still be added.\n"
     "The package check also runs cases of the platform's own, on copies of the brief's "
     "sample, which you never see: the input's code made to crash on import (the mode "
     "must not report success on a check that crashed), an unrelated failing test added "
@@ -704,6 +706,14 @@ class CreateMode(build_loop.LoopLimits, Mode):
                             "smoke: the input's code crashing, an unrelated failing test, "
                             "and the mode run again on its own result; off skips them "
                             "(default true)",
+            ),
+            # The success author's cases (C55 v1, advisory, `success_author`).
+            "success_author": Knob(
+                True, "bool",
+                description="have an agent separate from the builder write cases of the "
+                            "brief's success condition from the design's success check, "
+                            "run in the package check as advice for the person; off skips "
+                            "them (default true)",
             ),
             "allow_regression": Knob(
                 False, "bool",

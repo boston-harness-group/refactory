@@ -54,13 +54,14 @@ ACCEPTANCE_KINDS = ("tests", "package")
 #: The knobs a package check reads (`package_check.check`: the smoke's budget, samples,
 #: split and items, and an edit's comparison), on the nodes that may run it.
 PACKAGE_CHECK_KNOBS = ("smoke_timeout_s", "smoke_items", "sample_knobs", "profile", "holdout",
-                       "parts_manifest", "allow_regression", "platform_cases")
+                       "parts_manifest", "allow_regression", "platform_cases", "success_author")
 
 #: The receipts a package check writes in the run directory (`package_check.check`): the
 #: smoke's, an edit's comparison, the empty-input run's, the adversarial cases', the input
 #: probe's (`input_probe`), and the input guard's record of damage to the person's input.
 PACKAGE_CHECK_WRITES = ("smoke.json", "revision.json", "empty-input.json", "adversarial.json",
-                        "probe.json", "input-damage.json", "platform-cases.json")
+                        "probe.json", "input-damage.json", "platform-cases.json",
+                        "authored-cases.json", "authored-cases/", "adversarial-locks.json")
 
 #: What design mode's builder reads (`wire_build_loop`'s ``emit_reads``). A declared input
 #: must exist on the spine, so a mode whose front writes no code map leaves it out.
@@ -1167,8 +1168,25 @@ def wire_build_loop(
     # person gives after the approval is applied to design.md before the builder's next
     # round (dm-226); with nothing new it skips straight to emit.
     graph.connect("pick_corrections", "apply_corrections", condition="proceed")
-    graph.connect("pick_corrections", "emit", condition="skip")
-    graph.connect("apply_corrections", "emit")
+    if acceptance == "package":
+        # The success author (C55, advisory) starts before the builder's first round, from
+        # the success condition as the person approved it, corrections applied, and works
+        # beside the build; a later round starts it again only when that changed.
+        graph.add(Node(
+            "start_success_author", "op", call="refactory_dsh.success_author:start",
+            reads=("brief.json", "design.md"), writes=("brief.json",),
+            produces=("success_author",),
+            knobs=("platform_cases", "success_author", "sample_knobs"),
+            notes="start the success author, detached, outside the run directory: it "
+                  "writes cases of the brief's success condition from the brief and the "
+                  "design's success check, never the package",
+        ))
+        graph.connect("pick_corrections", "start_success_author", condition="skip")
+        graph.connect("apply_corrections", "start_success_author")
+        graph.connect("start_success_author", "emit")
+    else:
+        graph.connect("pick_corrections", "emit", condition="skip")
+        graph.connect("apply_corrections", "emit")
     graph.connect("emit", "materialise")
     graph.connect("materialise", "prepare_check")
     graph.connect("prepare_check", ENTRY, condition="reloop")

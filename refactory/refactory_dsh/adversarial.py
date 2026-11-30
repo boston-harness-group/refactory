@@ -208,3 +208,122 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
                            f"declared not to succeed{tail}")
     return "finding", (f"the mode finished (exit 0) on the case {name!r}, declared to fail: it "
                        f"must stop with an error{tail}")
+
+
+# ── case text matched literally in the package's code (C58, advisory) ─────────────────
+
+#: The shortest string literal of the package's code the scan considers.
+LITERAL_MIN = 8
+
+
+def _code_literals(root: Path) -> list[tuple[str, int, str]]:
+    """Every string literal of at least `LITERAL_MIN` characters in the package's Python
+    (not its fixtures or tests), as ``(file, line, text)``."""
+    import ast
+
+    found: list[tuple[str, int, str]] = []
+    for path in sorted(Path(root).rglob("*.py")):
+        relative = path.relative_to(root)
+        if relative.parts[0] in ("fixtures", "tests") or path.name.startswith("test_"):
+            continue
+        try:
+            tree = ast.parse(path.read_text())
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                    and len(node.value.strip()) >= LITERAL_MIN and "\n" not in node.value.strip()):
+                found.append((relative.as_posix(), node.lineno, node.value.strip()))
+    return found
+
+
+def _texts(paths: list[Path]) -> str:
+    out = []
+    for path in paths:
+        for file in ([path] if path.is_file() else sorted(path.rglob("*")) if path.is_dir() else []):
+            try:
+                if file.is_file() and file.stat().st_size <= 1 << 20:
+                    out.append(file.read_text(errors="replace"))
+            except OSError:
+                continue
+    return "\n".join(out).lower()
+
+
+def literal_matches(root: Path, *, cases: list[Path], allowed: str) -> list[str]:
+    """String literals of the package's code that occur in the text of ``cases`` (the
+    builder's own case fixtures and declarations, or the platform's sealed inputs) but not
+    in ``allowed`` (the brief, the design and the sample, whose words a tool may well
+    name). Advisory: a migrator rightly holds the old name it migrates, so a match is a
+    line for a person to look at, never a finding. Each as ``file:line: "text"``."""
+    haystack = _texts(cases)
+    allowed = (allowed or "").lower()
+    hits = []
+    for file, line, text in _code_literals(Path(root)):
+        lowered = text.lower()
+        if lowered in haystack and lowered not in allowed:
+            hits.append(f'{file}:{line}: "{text}"')
+    return hits
+
+
+# ── a case that found a defect is locked for the rest of the run (C58, m6) ────────────
+
+#: The run's record of the cases that found a defect, by name, with each one's content
+#: hash: in the run directory, which the builder's workspace cannot write.
+LOCKS = "adversarial-locks.json"
+
+#: What the builder is told when it changes or removes a locked case.
+LOCKED = "this case found a defect; fix the tool, not the case"
+
+
+def case_hash(case: dict[str, Any], root: Path) -> str:
+    """The case's content: its declaration, and every package fixture its knobs name."""
+    import hashlib
+
+    digest = hashlib.sha256(json.dumps(case, sort_keys=True).encode())
+    for value in sorted(str(v) for v in dict(case.get("knobs") or {}).values()):
+        if not value.startswith(IN_PACKAGE):
+            continue
+        target = Path(root) / value
+        files = [target] if target.is_file() else sorted(
+            p for p in target.rglob("*") if p.is_file()) if target.is_dir() else []
+        for file in files:
+            digest.update(str(file.relative_to(root)).encode())
+            digest.update(file.read_bytes())
+    return digest.hexdigest()
+
+
+def lock(workdir: Path, cases: list[dict[str, Any]], root: Path) -> None:
+    """Lock ``cases`` (each found a defect) for the rest of the run at ``workdir``. A case
+    already locked keeps the content it was locked with."""
+    path = Path(workdir) / LOCKS
+    try:
+        locks = json.loads(path.read_text())
+    except (OSError, ValueError):
+        locks = {}
+    for case in cases:
+        name = str(case.get("name") or "")
+        if name and name not in locks:
+            locks[name] = case_hash(case, root)
+    path.write_text(json.dumps(locks, indent=2, sort_keys=True) + "\n")
+
+
+def lock_problems(workdir: Path, root: Path) -> list[str]:
+    """The locked cases the package at ``root`` changed or removed, as fix-up reasons."""
+    try:
+        locks = json.loads((Path(workdir) / LOCKS).read_text())
+    except (OSError, ValueError):
+        return []
+    try:
+        cases = {str(case.get("name")): case for case in load(root) or []
+                 if isinstance(case, dict)}
+    except ValueError:
+        cases = {}
+    found = []
+    for name, digest in sorted(locks.items()):
+        if name not in cases:
+            found.append(f"{FILE}: the case {name!r} was removed, but {LOCKED}: put it back "
+                         "as it was")
+        elif case_hash(cases[name], root) != digest:
+            found.append(f"{FILE}: the case {name!r} was changed, but {LOCKED}: put it back "
+                         "as it was, its fixture included")
+    return found

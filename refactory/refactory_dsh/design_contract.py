@@ -569,6 +569,9 @@ PACKAGE_WORDING = {
               "the brief's sample, the run with its input empty, and any run on another "
               "input, each with what it proves."),
     "optional": (
+        "- `## Success check` — `Condition: <the brief's success condition, in its "
+        "words>`, then `- <kind>: <what>` per output, a kind one of changes_code, "
+        "writes_test, writes_check, writes_report, writes_files.\n"
         "- `## Ask mapping` — a table `| Ask (quoted from brief) | Design section | "
         "Test |`, one row per ask, quoting the brief verbatim.\n"
         "- `## Behaviour changes` — for a revision: each behaviour of the package a user "

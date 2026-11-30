@@ -245,6 +245,37 @@ reviewers turn each README or report claim, and each stated constraint, into a p
 rule said only in a prompt, or a test guard that misses `conftest.py` or pytest config, is
 unbacked.
 
+**The success check** (`refactory_dsh.success_check`, C55 with C57) is what the tool is
+held to: the design's `## Success check` section, a line `Condition: <the brief's success
+condition>` and one bullet per output, `- <kind>: <what>`, a kind one of
+`changes_code`, `writes_test`, `writes_check`, `writes_report`, `writes_files`. The
+person approves it on the card, which says how each output is checked (a hidden test for
+a code change; independently written correct and plausibly wrong fixes for a test or a
+check; a method of the checker's own for produced files; a synthetic input with a known
+answer for a report) and says in plain words when an output has no contract and only the
+generic cases above check it. `success_check.read(run)` is its one reader: the section as
+gate corrections left it, else the strategy's `output` as a draft. It keeps
+`brief.json`'s `output_kind` and `success_condition` in line (`adopt`).
+
+**The success author** (`refactory_dsh.success_author`, C55 v1, advisory) is an agent
+the builder never meets. The `start_success_author` op, before the builder's first round
+(and again only when the success check changed), starts it detached in a folder outside
+the run directory, on copies of the brief's sample, reading only the brief and the
+success check. It writes each case in the probe-file form: `case.json`, the case's
+input and an `oracle.py` judging `CASE_SUBJECT` by exit 0 or 1. Code checks every oracle
+before it is trusted (it must tell its own right and wrong references apart, and
+references that must differ do); a broken one gets one repair, then is `oracle-invalid`
+and never a finding. The package check runs the valid cases on the attempt beside its
+other runs once the author is done (or in the check beside the reviews, when it
+finished since), judged once per commit: a case the tool fails is a warning, never a
+fix-up, recorded in `authored-cases.json` by its property alone; it is then retired,
+shown to the builder in full under `authored-cases/<id>`, and the author writes one more
+instance of it in another form. A case whose own text the package's code holds word for
+word is retired unjudged (a leak). The `success_author` knob (default on) turns it off.
+The package check also warns, never fails, when the package's code holds text of its own
+adversarial cases word for word that the brief, the design and the sample do not
+(`adversarial.literal_matches`).
+
 The structural check also holds the README's run commands to the CLI (C33). Every
 `refactory ...` line of a fenced code block, and every inline code span starting with
 `refactory` (after a `$` prompt, `uv run` or `VAR=value` settings), is read as a shell

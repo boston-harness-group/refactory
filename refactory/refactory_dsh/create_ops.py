@@ -977,9 +977,17 @@ def gate_package_design_review(ctx: Any) -> str:
     """Design's design review (`design_ops.gate_design_review`) for create and edit, with
     the owner's rule in code: a design is rewritten at most `STRATEGY_SENDBACKS_CAP`
     times, whatever ``design_review_attempts`` says (its knob bound says so too)."""
-    from refactory_dsh.design_ops import gate_design_review
+    from refactory_dsh import success_check
+    from refactory_dsh.design_ops import card_text, gate_design_review
 
-    return gate_design_review(ctx, max_rewrites=STRATEGY_SENDBACKS_CAP)
+    routed = gate_design_review(ctx, max_rewrites=STRATEGY_SENDBACKS_CAP)
+    card = str(ctx.facts.get("design_card") or "")
+    if card:
+        # The success condition the person approves, and how each output is checked
+        # (C55): read through `success_check.read`, as every other reader reads it.
+        ctx.set_fact("design_card", card.rstrip() + "\n\n" + card_text(
+            success_check.card(success_check.read(ctx.workdir)).splitlines()))
+    return routed
 
 
 def check_package_claims(ctx: Any) -> dict[str, Any]:
@@ -1249,43 +1257,25 @@ def success_check_line(workdir: Path | str) -> str:
     from refactory_dsh import success_check
 
     found = success_check.read(workdir)
-    if not found or not found.get("kind"):
+    if not found.kind:
         return ("\nSuccess check: none declared; the built mode's verifier will judge its output "
                 "against the brief alone")
-    where = "the design" if found["source"] == "design.md" else "the plan"
-    return f"\nSuccess check (from {where}): {found['kind']} -- {found['condition']}"
+    where = "the design" if found.source == "design" else "the plan"
+    return f"\nSuccess check (from {where}): {found.kind} -- {found.condition}"
 
 
 def adopt_success_check(workdir: Path | str) -> dict[str, Any] | None:
     """Record the run's success check (`success_check.read`) in ``brief.json`` as
     ``output_kind`` and ``success_condition``, and return it (C57).
 
-    Called where the builder is about to work -- each dispatch's package-check context
-    (`package_check.install`) and each structural check (`package_requirements`) --
-    so it always holds the approved design's ``## Success check`` as the person's
-    corrections left it, never the plan's copy from before them. Nothing declared, the
-    fields are dropped, and the built package keeps a verifier that judges against the
-    brief, with a warning at each run.
+    Delegates to `success_check.adopt`, which is the single reader for every consumer.
     """
     from refactory_dsh import success_check
 
-    path = Path(workdir) / "brief.json"
-    try:
-        brief = json.loads(path.read_text())
-    except (OSError, ValueError):
-        brief = {}
-    if not isinstance(brief, dict):
-        brief = {}
-    found = success_check.read(workdir)
-    declared = found if found and found.get("kind") else None
-    if declared:
-        brief.update({"output_kind": declared["kind"], "success_condition": declared["condition"]})
-    else:
-        brief.pop("output_kind", None)
-        brief.pop("success_condition", None)
-    if path.exists() or declared:
-        path.write_text(json.dumps(brief, indent=2, default=str))
-    return {"kind": declared["kind"], "condition": declared["condition"]} if declared else None
+    found = success_check.adopt(workdir)
+    if found.kind:
+        return {"kind": found.kind, "condition": found.condition}
+    return None
 
 
 def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
@@ -3125,7 +3115,8 @@ def archive_receipts(ctx: Any) -> None:
     """Move the last smoke's receipts aside (`.refactory/validation-history/prior`), so a
     receipt never outlives the attempt it was for."""
     for name in ("smoke.json", "revision.json", "empty-input.json", "adversarial.json",
-                 "probe.json", "claim-check.json", "platform-cases.json"):
+                 "probe.json", "claim-check.json", "platform-cases.json",
+                 "authored-cases.json"):
         if ctx.exists(name):
             path = ctx.workdir / ".refactory" / "validation-history" / "prior"
             path.mkdir(parents=True, exist_ok=True)
@@ -3462,6 +3453,7 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
                    if str(case["knobs"][knob]).startswith(adversarial.IN_PACKAGE)
                    and knob not in named]
         planned.append({"case": case, "mode": mode, "samples": samples, "inputs": inputs,
+                        "root": str(root),
                         "workdir": runs_root / uuid.uuid4().hex})
     # The person's inputs the smoke guards (a case's run may still reach them), and any
     # other input of a case that is not one of the package's fixtures.
@@ -3587,6 +3579,13 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
         budget.checkpoint()
     receipt["cases"] = results = [*kept, *results]
     if finding:
+        # A case that found a defect is locked for the rest of the run: the builder fixes
+        # the tool, never the case (C58; m6's builder rewrote one four times).
+        found = [plan for plan, entry in zip(planned, results[len(kept):])
+                 if entry.get("status") == "finding"]
+        if found:
+            adversarial.lock(ctx.workdir, [plan["case"] for plan in found],
+                             Path(found[0]["root"]))
         receipt.update(status="finding", reason=finding)
         ctx.write_json(adversarial.RECEIPT, receipt)
         raise adversarial.Finding(receipt)

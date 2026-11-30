@@ -97,7 +97,8 @@ SELF_CHECK = ".self"
 SELF_CHECK_PASS = "self-check-pass.json"
 #: The receipts a reused smoke, empty-input run and adversarial cases stand for.
 REUSED_RECEIPTS = ("smoke.json", "empty-input.json", "revision.json", "adversarial.json",
-                   "probe.json", "claim-check.json", "platform-cases.json")
+                   "probe.json", "claim-check.json", "platform-cases.json",
+                   "authored-cases.json")
 #: What the self-check is, in its record.
 SELF_CHECK_SAYS = ("the package check: its structure, then the mode run on the brief's "
                    "samples, with its input empty, on its adversarial cases and with its input "
@@ -255,8 +256,9 @@ def kept_problems(root: Path, keep: list[str] | tuple[str, ...]) -> list[str]:
 def structural(ctx: Any, view: Path) -> list[str]:
     """`create_ops.check_package` on the view's package, with the run's requirements:
     everything wrong with it that is found without running it, as a list of reasons. An
-    edit is also held to keeping the files it keeps (`kept_problems`)."""
-    from refactory_dsh import create_ops, registry
+    edit is also held to keeping the files it keeps (`kept_problems`), and every package
+    to keeping the adversarial cases that found a defect (`adversarial.lock_problems`)."""
+    from refactory_dsh import adversarial, create_ops, registry
 
     brief = ctx.read_json("brief.json", {}) or {}
     requirements = create_ops.package_requirements(ctx)
@@ -264,7 +266,9 @@ def structural(ctx: Any, view: Path) -> list[str]:
     try:
         inputs = tuple(brief.get("requires_input")
                        or create_ops.declared_inputs(ctx.knob("requires_input", "")))
-        kept = kept_problems(registry.workspace_root(view) / name, edit_keeps(ctx))
+        root = registry.workspace_root(view) / name
+        kept = kept_problems(root, edit_keeps(ctx))
+        kept += adversarial.lock_problems(ctx.workdir, root)
         advice: list[str] = []
         problems = kept + create_ops.check_package(
             name, project_override=view, requires_input=inputs,
@@ -319,6 +323,7 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     problems = structural(ctx, view)
     if problems:
         return result(False, problems_text(problems), stage="structure", problems=problems)
+    literal = literal_advice(ctx, view)
     self_check = attempt.endswith(SELF_CHECK)
     guard = view.parent / f"{attempt}.guard"
     reused = None if self_check else _reusable(ctx, guard)
@@ -336,7 +341,7 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
         only = _declared_cases(ctx, view) - {str(case.get("name")) for case in kept}
     reuse = {"reused_from": reused["attempt"]} if reused is not None else {}
     stage, exc, who = _run_stages(ctx, view, guard, smoke=reused is None, only=only,
-                                  kept=kept)
+                                  kept=kept, authored=_authored_due(ctx, reused))
     if exc is not None:
         if isinstance(exc, BudgetExhausted):
             raise exc
@@ -349,12 +354,15 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     cases = ctx.read_json(adversarial.RECEIPT, {}) or {}
     probe = ctx.read_json("probe.json", {}) or {}
     platform = ctx.read_json("platform-cases.json", {}) or {}
+    authored = ctx.read_json("authored-cases.json", {}) or {}
     detail = (f"the package check passed: the structure is sound; the smoke of "
               f"{smoke.get('mode')} finished (score {smoke.get('score')}); the empty-input "
               f"check: {empty.get('status') or 'not run'}; the adversarial cases: "
               f"{cases.get('status') or 'none declared'}; the input probe: "
               f"{probe.get('status') or 'not run'}; the platform's cases: "
-              f"{platform.get('status') or 'not run'}")
+              f"{platform.get('status') or 'not run'}"
+              + (f"; the success author's cases (advice for the person): "
+                 f"{authored.get('status')}" if authored.get("status") else ""))
     if self_check:
         _keep_pass(ctx, attempt, guard, detail)
     if reused is not None:
@@ -364,17 +372,19 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
                    + (f"; {ran_here} case(s) it had not judged ran here" if ran_here else "")
                    + ")")
     return result(True, detail, stage="pass", smoke=smoke, empty_input=empty,
-                  adversarial=cases, platform_cases=platform, **reuse)
+                  adversarial=cases, platform_cases=platform, authored_cases=authored,
+                  literal_matches=literal, **reuse)
 
 
 #: The package check's runs of the mode, each in its own input-guard window, in the order
 #: their failures are reported.
-STAGES = ("smoke", "empty-input", "adversarial", "probe", "claim", "platform")
+STAGES = ("smoke", "empty-input", "adversarial", "probe", "claim", "platform", "authored")
 
 #: Each stage's receipt, which says when the person's input changed in its window.
 _RECEIPTS = {"smoke": "smoke.json", "empty-input": "empty-input.json",
              "adversarial": "adversarial.json", "probe": "probe.json",
-             "claim": "claim-check.json", "platform": "platform-cases.json"}
+             "claim": "claim-check.json", "platform": "platform-cases.json",
+             "authored": "authored-cases.json"}
 
 #: Each stage's input-guard windows under the guard folder: its own name, except the
 #: platform's cases, which run in two groups (`platform_cases.WINDOWS`).
@@ -402,7 +412,8 @@ def _declared_cases(ctx: Any, view: Path) -> set[str]:
 
 
 def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str] | None,
-                kept: list[dict[str, Any]]) -> tuple[str, BaseException | None, str]:
+                kept: list[dict[str, Any]], authored: bool = False
+                ) -> tuple[str, BaseException | None, str]:
     """Run the smoke, the empty-input run and the adversarial cases at once, each in its
     own window under ``guard`` (`STAGES`): the check takes as long as the slowest, not
     their sum (d2_m3: a case ran 1180 s). The cases are judged against the smoke's score
@@ -425,7 +436,7 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     in `STAGES` order."""
     import threading
 
-    from refactory_dsh import claim_check, create_ops, hygiene, input_guard, platform_cases, sandbox
+    from refactory_dsh import claim_check, create_ops, hygiene, input_guard, platform_cases, sandbox, success_author
     from refactory_dsh import outcomes as claim_outcomes
 
     name = str(ctx.facts["name"])
@@ -482,6 +493,12 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
             jobs["adversarial"] = lambda: create_ops.run_adversarial(
                 ctx, project=view, guard=guard / "adversarial", identifier=mode,
                 described=about, only=only, check_input=False, agent_nodes=agent_nodes)
+        if authored:
+            # The success author's cases (C55, advisory), once its cases are ready: never a
+            # fix-up, a warning and a receipt for the person.
+            jobs["authored"] = lambda: success_author.run_cases(
+                ctx, project=view, guard=guard, identifier=mode, described=about,
+                agent_nodes=agent_nodes)
         if smoke and platform_cases.enabled(ctx):
             # The platform's own cases (C58), beside the smoke: a finding is a self-check
             # fix-up, never a review round's send-back.
@@ -510,7 +527,7 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     elif identifier:
         _pool(ctx, {**({"smoke": smoke_job} if smoke else {}),
                     **mode_jobs(identifier, described)}, ran, outcomes, failures, triggers)
-    elif not smoke and (only is None or only):
+    elif not smoke and (only is None or only or authored):
         failures["adversarial"] = ValueError(
             "the reused smoke did not say which mode it ran, so the adversarial cases could "
             "not run")
@@ -551,6 +568,44 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
         except Exception as exc:  # noqa: BLE001 - a finding, judged as the smoke gate's
             return "platform", exc, ""
     return "", None, ""
+
+
+def literal_advice(ctx: Any, view: Path) -> list[str]:
+    """String literals of the package's code that its own adversarial cases' text holds
+    and the brief, the design and the sample do not (`adversarial.literal_matches`, C58):
+    a warning for the person, never a finding, since a migrator rightly names the old
+    form it migrates."""
+    from refactory_dsh import adversarial, create_ops, registry, target_guard
+
+    root = registry.workspace_root(view) / str(ctx.facts["name"])
+    if not root.is_dir():
+        return []
+    brief = ctx.read_json("brief.json", {}) or {}
+    allowed = [json.dumps(brief), ctx.read_text("design.md") if ctx.exists("design.md") else ""]
+    samples = [Path(str(value)) for value in create_ops._smoke_samples(ctx).values()
+               if str(value).strip()]
+    allowed.append(adversarial._texts([path for path in samples if path.exists()]))
+    hits = adversarial.literal_matches(root, cases=[root / adversarial.FILE, root / "fixtures"],
+                                       allowed="\n".join(allowed))
+    if hits:
+        target_guard.warn("advisory: the package's code holds text of its own adversarial "
+                          "cases word for word, which a tool that answers its cases by "
+                          "their words would: " + "; ".join(hits[:5]))
+    return hits
+
+
+def _authored_due(ctx: Any, reused: dict[str, Any] | None) -> bool:
+    """Whether the success author's cases run in this check: when its author was started
+    (`success_author.start`) and this check has not got their verdicts on this commit, a
+    reused self-check's included (its author may have finished since)."""
+    from refactory_dsh import success_author
+
+    if not success_author.status(success_author.root(ctx.workdir)):
+        return False
+    if reused is None:
+        return True
+    judged = reused["receipts"].get(success_author.RECEIPT) or {}
+    return judged.get("status") not in ("pass", "finding", "none", "partial")
 
 
 def _budget_ran_out(exc: BaseException | None) -> bool:
@@ -730,6 +785,7 @@ WINDOWS = {
     "claim": "the claim-already-satisfied run",
     "platform": "the platform's own cases' run (crash and noisy baseline)",
     "platform-holds": "the platform's own cases' run on the smoke's result",
+    "authored": "the success author's cases' run",
     "reviews": "a review run of the package",
     "judging": ("a run of the package after the reviews (a probe rerun, a QA re-run, the "
                 "QA judge or the overwatch)"),
