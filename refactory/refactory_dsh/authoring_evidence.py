@@ -419,7 +419,7 @@ def summary(payload: dict[str, Any]) -> dict[str, Any]:
                  "field shown here as omitted); read it for anything this leaves out."),
         "id": payload.get("id"),
         "status": validation.get("status") if isinstance(validation, dict) else None,
-        "requirements": payload.get("requirements", []),
+        "requirements": [_requirement_shown(row) for row in payload.get("requirements", [])],
         "process_notes": payload.get("process_notes", []),
         "settings": payload.get("settings", {}),
         "checks_recorded": sorted(payload.get("receipts") or {}),
@@ -431,6 +431,19 @@ def summary(payload: dict[str, Any]) -> dict[str, Any]:
     if outputs:
         result["output_tail"] = _output_tail(outputs, OUTPUT_TAIL_CHARS)
     return result
+
+
+#: How the evidence summary shows the brief: every prompt that pastes the summary
+#: (``{{runtime_evidence}}``) quotes the brief in its own ``Brief:`` line.
+BRIEF_SHOWN = "(the brief, quoted in full above; also in brief.json)"
+
+
+def _requirement_shown(row: Any) -> Any:
+    """A requirement as the summary shows it: the brief's text points at the prompt's copy;
+    every other requirement is kept whole (`authoring-evidence.json` keeps the brief's)."""
+    if isinstance(row, dict) and row.get("id") == "brief" and "text" in row:
+        return {**row, "text": BRIEF_SHOWN}
+    return row
 
 
 #: The focused check's whole record (`fast_ops.focused_check`), which `check_summary`

@@ -2109,7 +2109,7 @@ an existing file whose revert fails its test. Without one it is advisory.
 project's own modules on the tested path. It checks the specific test function
 plus the fixtures it requests (including conftest fixtures), not the whole file.
 
-Scope definitions (from `code_reviewer.md` category 8, quoted as written):
+Scope definitions:
 - **local**: a unit test exists that tests the stated outcome in isolation
 - **connected**: a test exists that calls a real entry point crossing a module
   boundary, mocking only external I/O

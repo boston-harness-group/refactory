@@ -380,9 +380,10 @@ class Ledger:
     def constraints(self) -> list[str]:
         return [entry["text"] for entry in self.entries() if entry["kind"] == "constraint"]
 
-    def render(self, *, entries: list[dict[str, Any]] | None = None) -> str:
-        """The prompt block, from current entries or one atomic dispatch snapshot."""
-        return render_entries(self.entries() if entries is None else entries)
+    def render(self, *, entries: list[dict[str, Any]] | None = None, shown: str = "") -> str:
+        """The prompt block, from current entries or one atomic dispatch snapshot; ``shown``
+        is the prompt it goes into (`render_entries`)."""
+        return render_entries(self.entries() if entries is None else entries, shown=shown)
 
 
 def parse_entries(text: str) -> list[dict[str, Any]]:
@@ -418,8 +419,23 @@ def parse_entries(text: str) -> list[dict[str, Any]]:
     return found
 
 
-def render_entries(entries: list[dict[str, Any]]) -> str:
+#: How the ledger block shows the Initial Idea when the prompt above it already quotes it:
+#: the brief is the request itself, and every prompt that has a ``Brief:`` line carries it
+#: in full, so the block points at that copy rather than pasting a second one.
+INITIAL_IDEA_SHOWN = "(the brief, quoted in full above)"
+
+
+def _words(text: str) -> str:
+    return " ".join(str(text).split())
+
+
+def render_entries(entries: list[dict[str, Any]], *, shown: str = "") -> str:
     """Render supplied entries; empty input leaves an unsteered prompt unchanged.
+
+    ``shown`` is the prompt the block is added to. An Initial Idea whose text that prompt
+    already holds (whitespace aside) is rendered as a pointer to it
+    (`INITIAL_IDEA_SHOWN`), so the brief is not pasted twice; every other entry,
+    corrections and notes included, is rendered as written.
 
     Bookkeeping kinds (gate-visit, verdict, verdict-use) are stored in the
     ledger for routing but filtered out of rendered prompts (E12).
@@ -437,6 +453,15 @@ def render_entries(entries: list[dict[str, Any]]) -> str:
     user_entries = [e for e in renderable if e.get("source", "user-relayed") != "ceo"]
     ceo_entries = [e for e in renderable if e.get("source", "user-relayed") == "ceo"]
     sections: list[str] = []
+    prompt_words = _words(shown) if shown else ""
+
+    def text(entry: dict[str, Any]) -> str:
+        body = str(entry["text"])
+        if (prompt_words and entry.get("kind") == "Initial Idea" and _words(body)
+                and _words(body) in prompt_words):
+            return INITIAL_IDEA_SHOWN
+        return body
+
     if user_entries:
         lines = [
             "## What the user has said", "",
@@ -444,7 +469,7 @@ def render_entries(entries: list[dict[str, Any]]) -> str:
             "since. Entries marked `constraint` must be respected, not merely known.", "",
         ]
         for entry in user_entries:
-            lines.append(f"- **[{entry['at']}] [{entry['kind']}]** {entry['text']}")
+            lines.append(f"- **[{entry['at']}] [{entry['kind']}]** {text(entry)}")
         sections.append("\n".join(lines))
     if ceo_entries:
         lines = [
@@ -578,7 +603,9 @@ def prompt_with_ledger(prompt: str, ledger: Ledger, *, entries: list[dict[str, A
     end = prompt.find(STEERING_END, start)
     if start >= 0 and end >= start:
         prompt = prompt[:start].rstrip() + prompt[end + len(STEERING_END):]
-    block = ledger.render(entries=entries)
+    # Rendered against the prompt as it stands without this layer's block, so a brief the
+    # prompt quotes is pointed at, not repeated (`render_entries`).
+    block = ledger.render(entries=entries, shown=prompt)
     if not block:
         return prompt
     return f"{prompt}\n\n{STEERING_START}\n{block}{_citation_block(ledger, tools=tools)}\n{STEERING_END}"
