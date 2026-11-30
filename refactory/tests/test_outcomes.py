@@ -73,16 +73,18 @@ def test_an_import_error_at_collection_is_a_crash(tmp_path):
     repo = _project(tmp_path, **{"test_i.py": "import no_such_module\n\ndef test_i():\n    pass\n"})
     outcome = run_tests(["test_i.py"], cwd=repo)
     assert not outcome.failed_for_the_right_reason and not outcome.all_passed
-    types = {c["type"] for c in outcome.crashed}
-    assert "PytestExit2" in types and outcome.failed == []
-    assert any(t.outcome == "crashed" for t in outcome.tests)
+    # The collection error is the file's own entry (pytest goes on past it).
+    assert [(t.nodeid, t.outcome, t.error_type) for t in outcome.tests] == [
+        ("test_i.py", "crashed", "ModuleNotFoundError")]
+    assert outcome.failed == [] and outcome.returncode == 1
 
 
 def test_a_syntax_error_is_a_crash(tmp_path):
     repo = _project(tmp_path, **{"test_s.py": "def test_s(:\n    pass\n"})
     outcome = run_tests(["test_s.py"], cwd=repo)
-    assert outcome.crashed and not outcome.failed_for_the_right_reason
-    assert outcome.returncode == 2
+    assert not outcome.failed_for_the_right_reason
+    assert [(t.nodeid, t.outcome, t.error_type) for t in outcome.tests] == [
+        ("test_s.py", "crashed", "SyntaxError")]
 
 
 def test_a_fixture_error_is_a_crash(tmp_path):
@@ -119,7 +121,8 @@ def test_an_xfail_and_a_skip_are_neither_failures_nor_crashes(tmp_path):
 def test_every_test_passing(tmp_path):
     repo = _project(tmp_path, **{"test_p.py": "def test_a():\n    pass\n\ndef test_b():\n    pass\n"})
     outcome = run_tests(["test_p.py"], cwd=repo)
-    assert outcome.all_passed and outcome.summary.startswith("2 passed; every test passed")
+    assert outcome.all_passed and outcome.summary == "2 passed; every judged test passed"
+    assert [t.nodeid for t in outcome.tests] == ["test_p.py::test_a", "test_p.py::test_b"]
 
 
 def test_pytest_missing_is_a_crash(tmp_path):
@@ -250,7 +253,13 @@ def test_every_builder_is_told_to_use_it_and_every_reviewer_to_flag_a_hand_rolle
     mode_class = {"create": CreateMode, "edit": EditMode, "create_fast": fast.CreateFastMode,
                   "edit_fast": fast.EditFastMode}[name]
     nodes = mode_class().build().nodes
-    assert "from refactory_dsh.outcomes import run_tests, run_script" in nodes["emit"].prompt_template
+    emit = nodes["emit"].prompt_template
+    assert "from refactory_dsh.outcomes import run_tests, run_script" in emit
+    # The new test judged by its node id, on the target's Python; others do not count, and
+    # other runners keep their exit code.
+    assert 'python=py, judge=["tests/test_new.py::test_new"]' in emit
+    assert "Only judged tests count. `py` is the target's Python." in emit
+    assert "Other runners: use the exit code" in emit
     example = BUILT_TOOL_RULES.split("```python\n", 1)[1].split("```", 1)[0]
     named = [attribute for line in example.splitlines() if "#" in line
              for attribute in re.findall(r"\.(\w+)", line.split("#", 1)[1])]
@@ -261,4 +270,204 @@ def test_every_builder_is_told_to_use_it_and_every_reviewer_to_flag_a_hand_rolle
     assert "refactory_dsh.outcomes" in BUILT_TOOL_REVIEW
     reviewers = build_loop.REVIEWERS if not name.endswith("_fast") else ("focused_qa",)
     for reviewer in reviewers:
-        assert "not from `refactory_dsh.outcomes`, is a finding" in nodes[reviewer].prompt_template
+        assert ("verdict read from an exit code a crash could also give, not from "
+                "`refactory_dsh.outcomes`, is a finding") in nodes[reviewer].prompt_template
+
+
+# ── C41 review: judged tests, node ids, script crashes, cleanup ─────────────────────
+
+
+def _tests_folder(tmp_path: Path) -> Path:
+    """A test writer's repository: an old failing test, a new passing one, and a file that
+    does not collect."""
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests/test_old.py").write_text(
+        "def test_old():\n    assert 0\n\nclass TestKept:\n    def test_m(self):\n        pass\n")
+    (repo / "tests/test_new.py").write_text("def test_new():\n    pass\n")
+    (repo / "tests/test_broken.py").write_text("import no_such_module\n")
+    return repo
+
+
+def test_only_the_judged_test_counts(tmp_path):
+    """The test-writer case: an old failing test does not make the new passing one a
+    caught bug. Only the judged test counts; the others are reported."""
+    repo = _tests_folder(tmp_path)
+    everything = run_tests(["tests"], cwd=repo)
+    assert not everything.all_passed and not everything.failed_for_the_right_reason
+    outcome = run_tests(["tests"], cwd=repo, judge=["tests/test_new.py::test_new"])
+    assert outcome.all_passed and not outcome.failed_for_the_right_reason
+    assert outcome.crashed == []
+    assert sorted(t.nodeid for t in outcome.not_judged) == [
+        "tests/test_broken.py", "tests/test_old.py::TestKept::test_m",
+        "tests/test_old.py::test_old"]
+    assert outcome.summary.endswith("every judged test passed; 3 other test(s) not judged")
+    old = run_tests(["tests"], cwd=repo, judge=["tests/test_old.py::test_old"])
+    assert old.failed_for_the_right_reason
+
+
+def test_a_judged_file_or_folder_and_an_absolute_path(tmp_path):
+    repo = _tests_folder(tmp_path)
+    by_file = run_tests(["tests"], cwd=repo, judge=["tests/test_old.py"])
+    assert [t.nodeid for t in by_file.failed] == ["tests/test_old.py::test_old"]
+    assert by_file.failed_for_the_right_reason
+    absolute = run_tests(["tests"], cwd=repo, judge=[str(repo / "tests/test_new.py")])
+    assert absolute.all_passed
+    folder = run_tests(["tests"], cwd=repo, judge=["tests"])
+    assert not folder.all_passed and folder.crashed[0]["test"] == "tests/test_broken.py"
+
+
+def test_a_judged_test_that_was_not_collected_is_a_crash(tmp_path):
+    repo = _tests_folder(tmp_path)
+    outcome = run_tests(["tests"], cwd=repo, judge=["tests/test_new.py::test_gone"])
+    assert outcome.crashed == [{"test": "tests/test_new.py::test_gone", "type": "NotCollected",
+                                "message": "no test by this name was collected"}]
+    assert not outcome.all_passed and not outcome.failed_for_the_right_reason
+    broken = run_tests(["tests"], cwd=repo, judge=["tests/test_broken.py"])
+    assert [c["type"] for c in broken.crashed] == ["ModuleNotFoundError"]
+
+
+def test_a_mixed_pass_and_fail_is_not_all_passed(tmp_path):
+    repo = _project(tmp_path, **{"test_m.py": "def test_a():\n    pass\n\ndef test_b():\n    assert 0\n"})
+    outcome = run_tests(["test_m.py"], cwd=repo)
+    assert not outcome.all_passed and outcome.failed_for_the_right_reason
+    assert outcome.summary == ("1 passed, 1 failed; failed for the right reason (an "
+                               "assertion), nothing crashed")
+
+
+def test_a_crash_summary_names_the_test_and_the_exception(tmp_path):
+    repo = _project(tmp_path, **{"test_n.py": "def test_n():\n    undefined_name\n"})
+    outcome = run_tests(["test_n.py"], cwd=repo)
+    assert outcome.summary == ("1 crashed; crashed: test_n.py::test_n: NameError: NameError: "
+                               "name 'undefined_name' is not defined")
+
+
+def test_a_strict_xfail_that_passes_is_an_unexpected_pass_failure(tmp_path):
+    repo = _project(tmp_path, **{"test_x.py": (
+        "import pytest\n\n@pytest.mark.xfail(strict=True)\ndef test_x():\n    pass\n")})
+    test = _only(run_tests(["test_x.py"], cwd=repo))
+    assert (test.outcome, test.error_type) == ("failed", "UnexpectedPass")
+
+
+@pytest.mark.parametrize("args, kind", [(["--no-such-option"], "PytestExit4")])
+def test_pytest_s_own_exits_are_crashes(tmp_path, args, kind):
+    repo = _project(tmp_path, **{"test_p.py": "def test_a():\n    pass\n"})
+    outcome = run_tests(["test_p.py", *args], cwd=repo)
+    assert kind in [c["type"] for c in outcome.crashed] and not outcome.all_passed
+
+
+def test_a_signal_kill_of_pytest_is_a_crash(tmp_path):
+    repo = _project(tmp_path, **{"test_k.py": "import os, signal\n\ndef test_k():\n"
+                                              "    os.kill(os.getpid(), signal.SIGKILL)\n"})
+    outcome = run_tests(["test_k.py"], cwd=repo)
+    assert outcome.returncode == -9
+    assert {c["type"] for c in outcome.crashed} >= {"Signal"}
+
+
+def test_an_exit_1_with_no_test_in_the_report_is_a_crash(tmp_path):
+    """A runner that writes an empty report and exits 1 says nothing about any test."""
+    repo = _project(tmp_path, **{"test_p.py": "def test_a():\n    pass\n"})
+    fake = tmp_path / "fake-python"
+    fake.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in --junitxml=*) '
+                    'printf "<testsuites/>" > "${a#--junitxml=}";; esac; done\nexit 1\n')
+    fake.chmod(0o755)
+    outcome = run_tests(["test_p.py"], cwd=repo, python=str(fake))
+    assert [c["type"] for c in outcome.crashed] == ["Exit1"]
+
+
+@pytest.mark.parametrize("code, kind", [
+    ("raise ValueError('x')", "ValueError"),
+    ("import json\nraise json.JSONDecodeError('bad', '', 0)", "JSONDecodeError"),
+    ("try:\n    1/0\nexcept ZeroDivisionError:\n    raise KeyError('k')", "KeyError"),
+    ("raise ExceptionGroup('boom', [ValueError('inner')])", "ExceptionGroup"),
+    ("def f(:\n    pass", "SyntaxError"),
+    ("if True:\nprint(1)", "IndentationError"),
+])
+def test_every_kind_of_python_crash_is_a_crash(tmp_path, code, kind):
+    script = tmp_path / "s.py"
+    script.write_text(code + "\n")
+    outcome = run_script([sys.executable, str(script)], cwd=tmp_path)
+    assert outcome.crashed and not outcome.failed_on_purpose
+    assert outcome.error_type == kind, outcome.stderr
+
+
+@pytest.mark.parametrize("argv, kind", [
+    ([sys.executable, "missing.py"], "CannotStart"),
+    ([sys.executable, "-m", "no_such_mod"], "CannotStart"),
+    (["sh", "-c", "kill -11 $$"], "Signal"),
+    (["sh", "-c", "kill -9 $$"], "Signal"),
+    (["sh", "-c", "exit 126"], "Exit126"),
+    ("no_such_command_anywhere", "Exit127"),
+])
+def test_a_script_python_cannot_start_or_a_signal_is_a_crash(tmp_path, argv, kind):
+    outcome = run_script(argv, cwd=tmp_path)
+    assert outcome.crashed and not outcome.failed_on_purpose, outcome
+    assert outcome.error_type == kind
+
+
+def test_a_traceback_on_a_clean_exit_is_not_a_crash(tmp_path):
+    outcome = run_script([sys.executable, "-c", (
+        "import traceback\ntry:\n    1/0\nexcept ZeroDivisionError:\n"
+        "    traceback.print_exc()\n")], cwd=tmp_path)
+    assert outcome.returncode == 0 and not outcome.crashed and "ZeroDivisionError" in outcome.stderr
+
+
+def test_a_crash_after_a_flood_of_output_is_still_seen(tmp_path):
+    """The outcome keeps each stream's end, where the traceback is."""
+    outcome = run_script([sys.executable, "-c", (
+        "import sys\nsys.stderr.write('x' * 2_000_000 + '\\n')\nraise ValueError('at the end')")],
+        cwd=tmp_path)
+    assert outcome.crashed and (outcome.error_type, outcome.message) == ("ValueError", "at the end")
+    assert len(outcome.stderr.encode()) <= outcomes.TAIL_BYTES + 4
+    assert outcome.stderr.rstrip().endswith("ValueError: at the end")
+
+
+def test_a_run_that_ignores_sigterm_is_killed(tmp_path):
+    started = time.monotonic()
+    outcome = run_script([sys.executable, "-c", (
+        "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)")],
+        cwd=tmp_path, inactivity_s=2)
+    assert outcome.stopped == "inactivity" and time.monotonic() - started < 20
+
+
+def test_a_background_child_holding_the_output_is_stopped(tmp_path):
+    """The script exits at once but leaves a child holding its output: the run ends soon
+    after, and the child is gone."""
+    pid_file = tmp_path / "child.pid"
+    started = time.monotonic()
+    outcome = run_script(f"sleep 60 & echo $! > {pid_file}; exit 0", cwd=tmp_path)
+    assert outcome.returncode == 0 and time.monotonic() - started < 20
+    child = int(pid_file.read_text())
+    time.sleep(0.5)
+    with pytest.raises(ProcessLookupError):
+        os.kill(child, 0)
+
+
+def test_too_much_output_is_stopped_at_the_platform_s_limit(tmp_path, monkeypatch):
+    from refactory_dsh import sandbox
+
+    monkeypatch.setattr(sandbox, "OUTPUT_LIMIT_BYTES", 200_000)
+    outcome = run_script([sys.executable, "-c", "while True:\n    print('x' * 1000)"],
+                         cwd=tmp_path)
+    assert outcome.stopped == "output_limit" and outcome.crashed
+
+
+def test_an_interrupted_run_stops_what_it_started(tmp_path, monkeypatch):
+    """A run interrupted while it waits (KeyboardInterrupt, a stop) stops its command."""
+    pid_file = tmp_path / "pid"
+    real_sleep = time.sleep
+    calls = {"n": 0}
+
+    def interrupted(seconds):
+        calls["n"] += 1
+        if calls["n"] > 5 and pid_file.exists() and "raised" not in calls:
+            calls["raised"] = True  # once: the stop's own waits run as usual
+            raise KeyboardInterrupt
+        real_sleep(seconds)
+
+    monkeypatch.setattr(outcomes.time, "sleep", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run_script(f"echo $$ > {pid_file}; exec sleep 60", cwd=tmp_path)
+    real_sleep(0.5)
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)

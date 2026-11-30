@@ -1,32 +1,46 @@
 """Telling a test or script that failed from one that crashed, for built packages (C41).
 
 A tool a create run builds often decides something from whether tests or a script fail:
-a reproducer "catches" a bug when its test fails, a checker "passes" a fix when the
+a reproducer "catches" a bug when its new test fails, a checker "passes" a fix when the
 suite passes. Builders wrote that verdict themselves from pytest's exit code or output,
 and got it wrong the same way each time: a test that crashed (a ``NameError`` on fixed
-code, an import that failed, no tests at all) exits 1 just as one that failed its
-assertion, so a crash was counted as a caught defect (c1_m4, d2_m3, d1_m5).
+code, an import that failed) exits 1 just as one that failed its assertion, so a crash
+was counted as a caught defect (c1_m4, d2_m3, d1_m5).
 
 Built packages import these instead::
 
     from refactory_dsh.outcomes import run_tests
-    outcome = run_tests(["tests/test_repro.py"], cwd=repo)
-    caught = outcome.failed_for_the_right_reason  # an assertion failed, nothing crashed
+    outcome = run_tests(["tests"], cwd=repo, python=target_python,
+                        judge=["tests/test_repro.py::test_bug"])
+    caught = outcome.failed_for_the_right_reason  # its assertion failed, nothing crashed
 
-- `run_tests` runs pytest with a JUnit XML report it owns and sorts every test into
-  ``passed``, ``failed`` (an ``AssertionError`` or ``pytest.fail``: failed for the right
-  reason), ``crashed`` (any other exception in the test, a collection, import, syntax or
-  fixture error, no tests collected, pytest's own exit 2-5, a missing or unreadable
-  report, a run stopped for inactivity), ``skipped`` or ``xfailed``.
-- `run_script` runs a command and says whether a non-zero exit came with an uncaught
-  Python traceback (``crashed``), so "exit 1 from a crash" is told from "exit 1 on purpose".
+- `run_tests` runs pytest with a JUnit XML report it owns and sorts every test, by its
+  pytest node id, into ``passed``, ``failed`` (an ``AssertionError``, ``pytest.fail``, or
+  a strict ``xfail`` that passed: failed for the right reason), ``crashed`` (any other
+  exception in the test, a fixture error, a collection, import or syntax error),
+  ``skipped`` or ``xfailed``. ``judge`` names the tests the verdict is about (node ids, or
+  files and folders holding them): the others are reported but do not count, and a
+  judged one that was not collected is a crash. The run itself is a crash when pytest
+  exits 2 to 5 (no tests collected is 5), exits 1 with no test in its report, ends by a
+  signal, writes no report (pytest missing) or an unreadable one, or is stopped. A
+  collection error in another file does not stop the run (``--continue-on-collection-
+  errors``): it is reported, and counts only when judged.
+- `run_script` runs a command and says whether it crashed rather than exiting on
+  purpose: an uncaught Python exception (a traceback, an exception group, a
+  ``SyntaxError``), Python unable to start it ("can't open file", "No module named"), a
+  command that could not run (exit 126 or 127, or not started), or a signal (a negative
+  exit). A signal is never "on purpose".
 
-Neither raises when what it runs crashes. Both stop what they run as the platform stops
-a command (`sandbox.run_command`): after ``inactivity_s`` seconds with no output
-(`sandbox.DEFAULT_TIMEOUT_S` unless given), at the platform's backstop
-(`sandbox.COMMAND_BACKSTOP_S`), or past its output limit; there is no other wall-clock
-limit. While what they run writes output, a watched run around them sees work
-(`activity.mark`).
+`python` is the interpreter that runs pytest: the target's own (its virtual
+environment), so its dependencies are there, or ``sys.executable`` for the package's
+own environment, the default. Neither function raises when what it runs crashes. Both
+stop what they run as the platform stops a command (`sandbox.run_command`): after
+``inactivity_s`` seconds with no output (`sandbox.DEFAULT_TIMEOUT_S` unless given), at
+the platform's backstop (`sandbox.COMMAND_BACKSTOP_S`), or past its output limit, with
+no other wall-clock limit; it is asked to stop (SIGTERM) and then killed (SIGKILL),
+everything it started with it, as is anything it left running in the background that
+still holds its output after it exits. Each output stream keeps its last ``TAIL_BYTES``.
+While it writes output, a watched run around it sees work (`activity.mark`).
 """
 from __future__ import annotations
 
@@ -40,6 +54,7 @@ import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
@@ -52,9 +67,15 @@ RIGHT_REASON = frozenset({"AssertionError", "Failed"})
 #: How much of each output stream an outcome keeps (its end).
 TAIL_BYTES = 64 * 1024
 #: pytest's own exit codes beyond pass (0) and test failures (1).
-PYTEST_EXITS = {2: "pytest was interrupted (a collection error, or stopped)",
-                3: "pytest hit an internal error", 4: "pytest was called wrongly",
-                5: "pytest collected no tests"}
+PYTEST_EXITS = {2: "pytest was interrupted", 3: "pytest hit an internal error",
+                4: "pytest was called wrongly", 5: "pytest collected no tests"}
+#: Exit codes a shell gives a command it could not run (not executable, not found).
+CANNOT_RUN = {126: "the command is not executable", 127: "the command was not found"}
+#: Python failing to start a script or module: no traceback, an exit of 1 or 2.
+_PYTHON_START = re.compile(r"can't open file|No module named |Error while finding module")
+#: A Python syntax error is printed without a "Traceback" line.
+_SYNTAX = re.compile(r"^((?:Syntax|Indentation|Tab)Error): ?(.*)$", re.M)
+_TRACEBACK = "Traceback (most recent call last):"
 
 
 @dataclass
@@ -64,36 +85,40 @@ class _Ran:
     stderr: str
     stopped: str  # "", or what stopped it: inactivity, backstop, output_limit
     elapsed_s: float
+    start_error: str = ""
 
 
 @dataclass
 class TestCase:
-    """One test's result: ``outcome`` is one of passed, failed, crashed, skipped, xfailed;
-    ``error_type`` and ``message`` say what ended a test that did not pass."""
+    """One test's result, by its pytest node id: ``outcome`` is one of passed, failed,
+    crashed, skipped, xfailed; ``error_type`` and ``message`` say what ended a test that
+    did not pass; ``judged`` is whether the verdict counts it."""
 
     __test__ = False  # not a pytest test class
 
-    name: str
+    nodeid: str
     outcome: str
     error_type: str = ""
     message: str = ""
+    judged: bool = True
 
 
 @dataclass
 class TestOutcome:
-    """What a pytest run found (`run_tests`)."""
+    """What a pytest run found (`run_tests`). Every verdict counts only the judged tests."""
 
     __test__ = False
 
     tests: list[TestCase] = field(default_factory=list)
-    #: Crashes that belong to no test: pytest's exit 2-5, a missing report, a stop.
+    #: Crashes that belong to no test: pytest's exit 2-5, a missing report, a stop, a
+    #: judged test that was not collected.
     run_crashes: list[dict[str, str]] = field(default_factory=list)
     returncode: int | None = None
     stopped: str = ""
     tail: str = ""
 
-    def _of(self, outcome: str) -> list[TestCase]:
-        return [test for test in self.tests if test.outcome == outcome]
+    def _of(self, outcome: str, *, judged: bool = True) -> list[TestCase]:
+        return [test for test in self.tests if test.outcome == outcome and test.judged == judged]
 
     @property
     def passed(self) -> list[TestCase]:
@@ -101,23 +126,29 @@ class TestOutcome:
 
     @property
     def failed(self) -> list[TestCase]:
-        """Tests that failed for the right reason: an assertion, or ``pytest.fail``."""
+        """Judged tests that failed for the right reason."""
         return self._of(FAILED)
 
     @property
     def crashed(self) -> list[dict[str, str]]:
-        """Every crash, a test's or the run's: ``{"test", "type", "message"}``."""
-        return ([{"test": t.name, "type": t.error_type, "message": t.message}
+        """Every crash that counts, a judged test's or the run's: ``{"test", "type",
+        "message"}``."""
+        return ([{"test": t.nodeid, "type": t.error_type, "message": t.message}
                  for t in self._of(CRASHED)] + list(self.run_crashes))
 
     @property
+    def not_judged(self) -> list[TestCase]:
+        """The tests that ran but do not count, whatever they did."""
+        return [test for test in self.tests if not test.judged]
+
+    @property
     def failed_for_the_right_reason(self) -> bool:
-        """At least one test failed its assertion, and nothing crashed."""
+        """At least one judged test failed its assertion, and nothing that counts crashed."""
         return bool(self.failed) and not self.crashed
 
     @property
     def all_passed(self) -> bool:
-        """At least one test passed, none failed, nothing crashed."""
+        """At least one judged test passed, none failed, nothing that counts crashed."""
         return bool(self.passed) and not self.failed and not self.crashed
 
     @property
@@ -126,14 +157,20 @@ class TestOutcome:
         counts = ", ".join(f"{len(self._of(kind))} {kind}"
                            for kind in (PASSED, FAILED, CRASHED, SKIPPED, XFAILED)
                            if self._of(kind))
-        verdict = ("every test passed" if self.all_passed else
-                   "failed for the right reason (an assertion), nothing crashed"
-                   if self.failed_for_the_right_reason else
-                   "crashed: " + "; ".join(f"{c['test'] or 'the run'}: {c['type']}: "
-                                           f"{c['message']}".rstrip(": ")
-                                           for c in self.crashed[:3])
-                   if self.crashed else "no test passed or failed")
-        return f"{counts or 'no tests'}; {verdict}"
+        if self.all_passed:
+            verdict = "every judged test passed"
+        elif self.failed_for_the_right_reason:
+            verdict = "failed for the right reason (an assertion), nothing crashed"
+        elif self.crashed:
+            verdict = "crashed: " + "; ".join(
+                f"{c['test'] or 'the run'}: {c['type']}" + (f": {c['message']}" if c["message"]
+                                                           else "")
+                for c in self.crashed[:3])
+        else:
+            verdict = "no judged test passed or failed"
+        other = (f"; {len(self.not_judged)} other test(s) not judged" if self.not_judged
+                 else "")
+        return f"{counts or 'no tests'}; {verdict}{other}"
 
 
 @dataclass
@@ -143,7 +180,8 @@ class ScriptOutcome:
     returncode: int | None
     stdout: str
     stderr: str
-    #: An uncaught Python exception ended it (a traceback on stderr), or it was stopped.
+    #: It ended without exiting on its own terms: an uncaught Python exception, Python
+    #: unable to start it, a command that could not run, a signal, or a stop.
     crashed: bool
     error_type: str = ""
     message: str = ""
@@ -151,7 +189,7 @@ class ScriptOutcome:
 
     @property
     def failed_on_purpose(self) -> bool:
-        """It exited non-zero, and not from a crash."""
+        """It exited non-zero by itself, not from a crash."""
         return self.returncode not in (0, None) and not self.crashed
 
     @property
@@ -164,39 +202,49 @@ class ScriptOutcome:
 
 
 def run_tests(args: Sequence[str], cwd: str | os.PathLike[str], env: dict[str, str] | None = None,
-              *, python: str | None = None, inactivity_s: int | None = None) -> TestOutcome:
+              *, python: str | None = None, judge: Sequence[str] | None = None,
+              inactivity_s: int | None = None) -> TestOutcome:
     """Run ``python -m pytest <args>`` in ``cwd`` and classify every test (module docstring).
 
-    ``python`` is the interpreter that has pytest (this one unless given); ``env`` is added
-    to this process's environment. Never raises on what the tests do."""
+    ``judge`` lists the node ids, files or folders (relative to ``cwd``) the verdict is
+    about; every test counts when it is None. ``python`` is the interpreter that has
+    pytest and the target's dependencies (this one unless given); ``env`` is added to this
+    process's environment. Never raises on what the tests do."""
     report_dir = Path(tempfile.mkdtemp(prefix="refactory-outcomes-"))
     report = report_dir / "report.xml"
     try:
-        ran = _run([python or sys.executable, "-m", "pytest", *args, f"--junitxml={report}"],
-                   cwd, env, inactivity_s)
+        ran = _run([python or sys.executable, "-m", "pytest", *args, f"--junitxml={report}",
+                    "-o", "junit_family=xunit1", f"--rootdir={Path(cwd).resolve()}",
+                    "--continue-on-collection-errors"], cwd, env, inactivity_s)
         outcome = TestOutcome(returncode=ran.returncode, stopped=ran.stopped,
-                              tail=_tail(ran.stdout + ran.stderr))
-        outcome.tests = _read_report(report)
+                              tail=ran.stdout + ran.stderr)
+        tests = _read_report(report)
+        outcome.tests = tests or []
+        crash = outcome.run_crashes.append
         if ran.stopped:
-            outcome.run_crashes.append({"test": "", "type": "Stopped",
-                                        "message": f"stopped for {ran.stopped} before it ended"})
+            crash({"test": "", "type": "Stopped", "message": f"stopped ({ran.stopped}) "
+                                                               "before it ended"})
+        elif ran.returncode is None:
+            crash({"test": "", "type": "NotStarted", "message": ran.start_error})
+        elif ran.returncode < 0:
+            crash({"test": "", "type": "Signal", "message": f"pytest was killed by signal "
+                                                             f"{-ran.returncode}"})
         elif ran.returncode in PYTEST_EXITS:
-            outcome.run_crashes.append({"test": "", "type": f"PytestExit{ran.returncode}",
-                                        "message": PYTEST_EXITS[ran.returncode]})
+            crash({"test": "", "type": f"PytestExit{ran.returncode}",
+                   "message": PYTEST_EXITS[ran.returncode]})
         elif ran.returncode not in (0, 1):
-            outcome.run_crashes.append({"test": "", "type": f"Exit{ran.returncode}",
-                                        "message": "pytest ended abnormally"})
-        if not report.is_file() and not ran.stopped:
-            outcome.run_crashes.append({"test": "", "type": "NoReport",
-                                        "message": "pytest wrote no report: "
-                                                   + _last_line(ran.stderr or ran.stdout)})
-        elif report.is_file() and outcome.tests is None:
-            outcome.run_crashes.append({"test": "", "type": "BadReport",
-                                        "message": "pytest's report could not be read"})
-        outcome.tests = outcome.tests or []
-        if ran.returncode == 1 and not outcome.tests and not outcome.run_crashes:
-            outcome.run_crashes.append({"test": "", "type": "Exit1",
-                                        "message": "pytest exited 1 with no test in its report"})
+            crash({"test": "", "type": f"Exit{ran.returncode}",
+                   "message": "pytest ended abnormally"})
+        if tests is None:
+            crash({"test": "", "type": "BadReport", "message": "pytest's report could not be read"})
+        elif not report.is_file() and not ran.stopped:
+            crash({"test": "", "type": "NoReport",
+                   "message": "pytest wrote no report: " + _last_line(ran.stderr or ran.stdout)})
+        elif ran.returncode == 1 and not outcome.tests:
+            crash({"test": "", "type": "Exit1",
+                   "message": "pytest exited 1 with no test in its report"})
+        if judge is not None:
+            _judge(outcome, cwd, judge)
         return outcome
     finally:
         shutil.rmtree(report_dir, ignore_errors=True)
@@ -208,52 +256,115 @@ def run_script(cmd: str | Sequence[str], cwd: str | os.PathLike[str],
     """Run ``cmd`` (a shell string, or an argument list) in ``cwd`` and say how it ended.
     Never raises on what it does."""
     ran = _run(cmd, cwd, env, inactivity_s)
-    error_type, message = _traceback(ran.stderr)
-    if ran.returncode is None and not ran.stopped:
-        # It never started: `_run` says why on stderr.
-        error_type, _, message = ran.stderr.partition(": ")
-    return ScriptOutcome(returncode=ran.returncode, stdout=_tail(ran.stdout),
-                         stderr=_tail(ran.stderr),
-                         crashed=bool(ran.stopped) or ran.returncode is None
-                         or (ran.returncode != 0 and bool(error_type)),
-                         error_type=error_type, message=message, stopped=ran.stopped)
+    error_type, message = _crash_of(ran)
+    return ScriptOutcome(returncode=ran.returncode, stdout=ran.stdout, stderr=ran.stderr,
+                         crashed=bool(error_type), error_type=error_type, message=message,
+                         stopped=ran.stopped)
+
+
+def _crash_of(ran: _Ran) -> tuple[str, str]:
+    """How a script's run crashed, as ``(type, message)``, or ``("", "")`` when it ended
+    on its own terms (an exit of 0, or a non-zero exit it chose)."""
+    if ran.stopped:
+        return "Stopped", f"stopped ({ran.stopped}) before it ended"
+    if ran.returncode is None:
+        kind, _, message = ran.start_error.partition(": ")
+        return kind or "NotStarted", message
+    if ran.returncode < 0:
+        return "Signal", f"killed by signal {-ran.returncode}"
+    if ran.returncode in CANNOT_RUN:
+        return f"Exit{ran.returncode}", CANNOT_RUN[ran.returncode]
+    if ran.returncode == 0:
+        return "", ""
+    found = _traceback(ran.stderr)
+    if found[0]:
+        return found
+    syntax = list(_SYNTAX.finditer(ran.stderr))
+    if syntax:
+        return syntax[-1].group(1), syntax[-1].group(2).strip()
+    start = _PYTHON_START.search(ran.stderr)
+    if start:
+        return "CannotStart", _line_at(ran.stderr, start.start())
+    return "", ""
 
 
 # ── reading pytest's report ───────────────────────────────────────────────────────────
 
 
 def _read_report(report: Path) -> list[TestCase] | None:
-    """Every test in a JUnit XML report, classified; None when it cannot be read, [] when
-    there is none."""
+    """Every test in a JUnit XML report (xunit1, with file names), classified; None when it
+    cannot be read, [] when there is none."""
     if not report.is_file():
         return []
     try:
         root = ET.parse(report).getroot()
     except (ET.ParseError, OSError):
         return None
-    tests = []
-    for case in root.iter("testcase"):
-        name = "::".join(part for part in (case.get("classname"), case.get("name")) if part)
-        tests.append(_classify(name, list(case)))
-    return tests
+    return [_classify(_nodeid(case), list(case)) for case in root.iter("testcase")]
 
 
-def _classify(name: str, children: list[ET.Element]) -> TestCase:
+def _nodeid(case: ET.Element) -> str:
+    """The pytest node id of a report's test case: ``path::Class::name``, or the path alone
+    for a file that failed to collect."""
+    path, classname, name = (case.get("file") or "", case.get("classname") or "",
+                             case.get("name") or "")
+    if not path:
+        return "::".join(part for part in (classname, name) if part)
+    if not classname:
+        return path  # a collection error: the report names the module, not a test
+    parts = classname.split(".")
+    stem = Path(path).stem
+    classes = parts[len(parts) - parts[::-1].index(stem):] if stem in parts else []
+    return "::".join([path, *classes, name])
+
+
+def _classify(nodeid: str, children: list[ET.Element]) -> TestCase:
     for child in children:
         message = (child.get("message") or "").strip()
         if child.tag == "error":
             # A fixture's setup or teardown, or collection: never the test's assertion.
-            return TestCase(name, CRASHED, _error_type(message, child.text) or "Error",
+            return TestCase(nodeid, CRASHED, _error_type(message, child.text) or "Error",
                             _first_line(message))
         if child.tag == "failure":
+            if message.startswith("[XPASS(strict)]"):
+                return TestCase(nodeid, FAILED, "UnexpectedPass",
+                                "a strict xfail passed unexpectedly")
             kind = _error_type(message, child.text)
             if kind in RIGHT_REASON:
-                return TestCase(name, FAILED, kind, _first_line(message))
-            return TestCase(name, CRASHED, kind or "Unknown", _first_line(message))
+                return TestCase(nodeid, FAILED, kind, _first_line(message))
+            return TestCase(nodeid, CRASHED, kind or "Unknown", _first_line(message))
         if child.tag == "skipped":
             xfail = child.get("type") == "pytest.xfail"
-            return TestCase(name, XFAILED if xfail else SKIPPED, "", _first_line(message))
-    return TestCase(name, PASSED)
+            return TestCase(nodeid, XFAILED if xfail else SKIPPED, "", _first_line(message))
+    return TestCase(nodeid, PASSED)
+
+
+def _judge(outcome: TestOutcome, cwd: str | os.PathLike[str], judge: Sequence[str]) -> None:
+    """Count only the tests ``judge`` names; a name no collected test matches is a crash."""
+    root = Path(cwd).resolve()
+    wanted = [_relative(str(entry), root) for entry in judge]
+    for test in outcome.tests:
+        test.judged = any(_names(entry, test.nodeid) for entry in wanted)
+    for entry in wanted:
+        if not any(_names(entry, test.nodeid) for test in outcome.tests):
+            outcome.run_crashes.append({"test": entry, "type": "NotCollected",
+                                        "message": "no test by this name was collected"})
+
+
+def _relative(entry: str, root: Path) -> str:
+    path, sep, rest = entry.partition("::")
+    candidate = Path(path)
+    if candidate.is_absolute():
+        try:
+            path = candidate.resolve().relative_to(root).as_posix()
+        except ValueError:
+            pass
+    return (path.rstrip("/") or path) + sep + rest
+
+
+def _names(entry: str, nodeid: str) -> bool:
+    """A judged entry names a test: its node id, its file, or a folder above it."""
+    return nodeid == entry or nodeid.startswith(entry + "::") or nodeid.startswith(entry + "/")
 
 
 def _error_type(message: str, text: str | None) -> str:
@@ -276,16 +387,26 @@ def _error_type(message: str, text: str | None) -> str:
 
 def _traceback(stderr: str) -> tuple[str, str]:
     """The type and message of the last uncaught Python exception on ``stderr``, or ``("",
-    "")``. ``sys.exit("message")`` prints no traceback, so it is never one."""
-    if "Traceback (most recent call last):" not in stderr:
+    "")``: the line after the last traceback that names an exception, an exception
+    group's included (its lines are drawn inside ``|`` bars). ``sys.exit("message")``
+    prints no traceback, so it is never one."""
+    if _TRACEBACK not in stderr:
         return "", ""
-    after = stderr.rsplit("Traceback (most recent call last):", 1)[1]
-    for line in after.splitlines():
-        found = re.match(r"([A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt|Warning)?)(?::\s*(.*))?$",
-                         line)
-        if found and not line.startswith((" ", "\t")):
+    after = stderr.rsplit(_TRACEBACK, 1)[1]
+    for raw in after.splitlines():
+        line = re.sub(r"^[ |+\-]*\| ?", "", raw) if "|" in raw[:12] else raw
+        if line.startswith((" ", "\t")):
+            continue
+        found = re.match(r"([A-Za-z_][\w.]*)(?::\s*(.*))?$", line.strip())
+        if found and (found.group(2) is not None or found.group(1)[0].isupper()):
             return found.group(1).rsplit(".", 1)[-1], (found.group(2) or "").strip()
-    return "", ""
+    return "Exception", "an uncaught exception (its type was not printed)"
+
+
+def _line_at(text: str, index: int) -> str:
+    start = text.rfind("\n", 0, index) + 1
+    end = text.find("\n", index)
+    return text[start:end if end >= 0 else None].strip()
 
 
 def _first_line(text: str) -> str:
@@ -297,11 +418,25 @@ def _last_line(text: str) -> str:
     return lines[-1].strip() if lines else "(no output)"
 
 
-def _tail(text: str) -> str:
-    return text[-TAIL_BYTES:]
-
-
 # ── running, as the platform runs a command ──────────────────────────────────────────
+
+
+class _Tail:
+    """The last ``limit`` bytes of a stream, and how many it carried in all."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit, self.size, self.total = limit, 0, 0
+        self.chunks: deque[bytes] = deque()
+
+    def add(self, chunk: bytes) -> None:
+        self.chunks.append(chunk)
+        self.size += len(chunk)
+        self.total += len(chunk)
+        while self.size - len(self.chunks[0]) >= self.limit:
+            self.size -= len(self.chunks.popleft())
+
+    def text(self) -> str:
+        return b"".join(self.chunks)[-self.limit:].decode("utf-8", errors="replace")
 
 
 def _run(cmd: str | Sequence[str], cwd: str | os.PathLike[str], env: dict[str, str] | None,
@@ -312,22 +447,20 @@ def _run(cmd: str | Sequence[str], cwd: str | os.PathLike[str], env: dict[str, s
 
     limit = float(inactivity_s or sandbox.DEFAULT_TIMEOUT_S)
     child_env = {**os.environ, "PYTHONUNBUFFERED": "1", **(env or {})}
-    shell = isinstance(cmd, str)
     started = time.monotonic()
     try:
-        proc = subprocess.Popen(cmd, shell=shell, cwd=str(cwd), env=child_env,
+        proc = subprocess.Popen(cmd, shell=isinstance(cmd, str), cwd=str(cwd), env=child_env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, start_new_session=True)
     except OSError as exc:
-        return _Ran(None, "", f"{type(exc).__name__}: {exc}", "", 0.0)
-    chunks: dict[str, list[bytes]] = {"out": [], "err": []}
-    state = {"last": time.monotonic(), "bytes": 0}
+        return _Ran(None, "", "", "", 0.0, start_error=f"{type(exc).__name__}: {exc}")
+    tails = {"out": _Tail(TAIL_BYTES), "err": _Tail(TAIL_BYTES)}
+    last = [time.monotonic()]
 
     def drain(stream: Any, key: str) -> None:
         for chunk in iter(lambda: stream.read1(65536), b""):
-            chunks[key].append(chunk)
-            state["last"] = time.monotonic()
-            state["bytes"] += len(chunk)
+            tails[key].add(chunk)
+            last[0] = time.monotonic()
             activity.mark()
 
     readers = [threading.Thread(target=drain, args=(proc.stdout, "out"), daemon=True),
@@ -335,40 +468,43 @@ def _run(cmd: str | Sequence[str], cwd: str | os.PathLike[str], env: dict[str, s
     for reader in readers:
         reader.start()
     stopped = ""
-    while proc.poll() is None:
-        now = time.monotonic()
-        if now - state["last"] > limit:
-            stopped = "inactivity"
-        elif now - started > sandbox.COMMAND_BACKSTOP_S:
-            stopped = "backstop"
-        elif state["bytes"] > sandbox.OUTPUT_LIMIT_BYTES:
-            stopped = "output_limit"
-        if stopped:
+    try:
+        while proc.poll() is None:
+            now = time.monotonic()
+            if now - last[0] > limit:
+                stopped = "inactivity"
+            elif now - started > sandbox.COMMAND_BACKSTOP_S:
+                stopped = "backstop"
+            elif tails["out"].total + tails["err"].total > sandbox.OUTPUT_LIMIT_BYTES:
+                stopped = "output_limit"
+            if stopped:
+                _stop(proc)
+                break
+            time.sleep(min(0.2, limit / 10))
+        for reader in readers:
+            reader.join(timeout=sandbox.EXIT_GRACE_S)
+        if any(reader.is_alive() for reader in readers):
+            # What it left running in the background still holds its output.
             _stop(proc)
-            break
-        time.sleep(min(0.2, limit / 10))
-    for reader in readers:
-        reader.join(timeout=sandbox.EXIT_GRACE_S)
-    if any(reader.is_alive() for reader in readers):
-        _stop(proc)  # what it left in the background still holds its output
-    return _Ran(proc.returncode, _decode(chunks["out"]), _decode(chunks["err"]), stopped,
+            for reader in readers:
+                reader.join(timeout=5)
+    except BaseException:
+        _stop(proc)
+        raise
+    return _Ran(proc.returncode, tails["out"].text(), tails["err"].text(), stopped,
                 round(time.monotonic() - started, 3))
 
 
 def _stop(proc: subprocess.Popen[bytes]) -> None:
-    """Stop the command and everything it started (its own session)."""
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+    """Stop the command and everything it started (its own session): ask (SIGTERM), give
+    it a moment, then kill (SIGKILL) whatever of the group is left, as
+    `sandbox.run_command` does."""
+    for sig, wait in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 2.0)):
         try:
             os.killpg(proc.pid, sig)
         except (ProcessLookupError, PermissionError):
-            return
+            pass
         try:
-            proc.wait(timeout=2)
-            return
+            proc.wait(timeout=wait)
         except subprocess.TimeoutExpired:
-            continue
-
-
-def _decode(chunks: list[bytes]) -> str:
-    data = b"".join(chunks)
-    return data[-(4 * TAIL_BYTES):].decode("utf-8", errors="replace")
+            pass

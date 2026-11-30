@@ -227,45 +227,64 @@ adversarial cases are meaningful for the brief.
 ### Verdicts from tests and scripts (`refactory_dsh.outcomes`)
 
 A built tool often decides something from whether tests or a script fail: a reproducer
-"catches" a bug when its test fails, a checker passes a fix when the suite passes.
+"catches" a bug when its new test fails, a checker passes a fix when the suite passes.
 Builders wrote that verdict from pytest's exit code or output, and a crash exits 1 just
 as a real failure does: c1_m4 spent eight fix-ups on a tool that counted a crashing test
 as a reproduced bug, d2_m3's counted a `NameError` on fixed code as "defect caught", and
 d1_m5's could not tell a crashing reproducer from a fixed one (C41). The builder's rules
-tell it to decide with the shared helper instead, and the reviewers flag a verdict taken
-from an exit code or hand-parsed output:
+tell it to decide a Python test or script verdict with the shared helper, and the
+reviewers flag one read from an exit code a crash could also give:
 
 ```python
 from refactory_dsh.outcomes import run_tests, run_script
-t = run_tests(["tests/test_repro.py"], cwd=repo)  # .failed_for_the_right_reason
-s = run_script(["python", "check.py"], cwd=repo)  # .crashed, .failed_on_purpose
+t = run_tests(["tests"], cwd=repo, python=py, judge=["tests/test_new.py::test_new"])  # .failed_for_the_right_reason
+s = run_script([py, "check.py"], cwd=repo)  # .crashed, .failed_on_purpose
 ```
 
-`run_tests` runs pytest with a JUnit XML report it owns and puts each test in one of
-five outcomes:
+`py` is the target's own interpreter (its virtual environment, where its dependencies
+are), or `sys.executable` for the package's own environment, which is the default. For
+another test runner or a script that is not Python, the exit code is the signal; the tool
+still checks the brief's success condition directly.
+
+`run_tests` runs pytest with a JUnit XML report it owns and records each test by its
+pytest node id (`tests/test_new.py::test_new`, a file that did not collect by its path)
+in one of five outcomes:
 
 | outcome | what ended the test |
 |---|---|
 | `passed` | nothing |
-| `failed` | an `AssertionError` or `pytest.fail`: a failure for the right reason |
+| `failed` | an `AssertionError`, `pytest.fail`, or a strict `xfail` that passed: a failure for the right reason |
 | `crashed` | any other exception in the test, a fixture error, a collection, import or syntax error |
 | `skipped` | `pytest.skip` |
 | `xfailed` | an expected failure |
 
-The run itself is a crash, beside its tests, when pytest exits 2 to 5 (interrupted,
-internal error, usage error, no tests collected), writes no report (pytest is missing)
-or an unreadable one, or is stopped. `failed_for_the_right_reason` is at least one
-`failed` and no crash; `all_passed` is at least one `passed`, none `failed`, no crash;
-`crashed` lists each crash's test, type and message; `summary` says it in plain words.
-A subclass of `AssertionError` is not recognised by name and counts as a crash, the
-safe side for a verdict. `run_script` runs a command (an argument list, or a shell
-string) and reports its exit code and whether a non-zero exit came with an uncaught
-Python traceback (`crashed`, with its type and message) or not (`failed_on_purpose`); a
-command that cannot start is a crash. Neither raises on what it runs. Both stop what
-they run as the platform stops a command (`sandbox.run_command`): after
-`sandbox.DEFAULT_TIMEOUT_S` (or the given `inactivity_s`) with no output, at the
-platform's backstop, or past its output limit, with no other wall-clock limit; output
-marks a watched run around them as working (`activity.mark`).
+`judge` names the tests the verdict is about, by node id, file or folder relative to
+`cwd` (or absolute): only those count, the rest are reported (`not_judged`), and a judged
+name no collected test matches is a crash. Without it every test counts. A collection
+error in a file that is not judged does not stop the run (pytest runs with
+`--continue-on-collection-errors`). The run itself is a crash when pytest exits 2 to 5
+(5 is no tests collected), exits 1 with no test in its report, is killed by a signal,
+writes no report (pytest missing from `py`) or an unreadable one, or is stopped.
+`failed_for_the_right_reason` is at least one judged test `failed` and nothing that
+counts crashed; `all_passed` is at least one judged test `passed`, none `failed`, no
+crash; `crashed` lists each crash that counts; `summary` says it in plain words. A
+subclass of `AssertionError` is not recognised by name and counts as a crash, the safe
+side for a verdict.
+
+`run_script` runs a command (an argument list, or a shell string) and says whether it
+crashed: an uncaught Python exception (a traceback, an exception group, a `SyntaxError`
+or `IndentationError`), Python unable to start it ("can't open file", "No module
+named"), a command that could not run (exit 126 or 127, or not started at all), or a
+signal (a negative exit), which is never on purpose. Any other non-zero exit is
+`failed_on_purpose`; an exit of 0 is never a crash, whatever it printed. Neither raises
+on what it runs. Both stop what they run as the platform stops a command
+(`sandbox.run_command`): after `sandbox.DEFAULT_TIMEOUT_S` (or the given `inactivity_s`)
+with no output, at the platform's backstop, or past its output limit, with no other
+wall-clock limit. A stop asks (SIGTERM) and then kills (SIGKILL) the command's whole
+process group; what it leaves running in the background that still holds its output
+after it exits is stopped the same way, as is everything when the caller is interrupted.
+Each stream keeps its last 64 KiB, and output marks a watched run around them as
+working (`activity.mark`).
 
 An edit starts from the package it revises: its scratch repository's base commit
 holds the package's files, so the builder changes only what the brief asks for and
