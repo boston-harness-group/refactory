@@ -53,15 +53,14 @@ CODE_GRAPH_WAIT_MAX_S = 540
 #: What design mode's builder checks before it answers (approved 2026-10-26): every extra
 #: build round the QA judge caused was a gate correction with no test that exercises it,
 #: or a fix whose test still passes with the fix reverted. Design mode only. The builder
-#: works in a clone of the attempt (`BUILDER_WORKSPACE`), so it reverts and reruns there.
+#: no longer reverts and reruns to prove a test (owner, 2026-11-30): the check runs its new
+#: tests against the base (`base_check.compute_test_guardedness`, blocking) and the
+#: correction audit reverts each correction's code and runs its test
+#: (`base_check.compute_site_reverts`, blocking).
 EMIT_CHECKLIST = (
     "\n## Before you stop\n"
-    "- For each correction made at the design gate and each ask in the brief, find the test "
-    "that proves it and run it in your workspace.\n"
-    "- Then revert that change in the workspace and run the same test again: it must fail. "
-    "If it still passes, the test does not prove the change: fix the test, then restore "
-    "the change and run the test once more.\n"
-    "- A correction counts as met only if a test fails without it. The reviewers check this.\n"
+    "- Each correction made at the design gate and each ask in the brief needs a test that "
+    "fails without it; run that test once. The checks revert your change and rerun it.\n"
     "- Avoid a test that calls the helper under test instead of driving the real path the "
     "brief names, test inputs nothing uses (such as a verdict list nothing consumes), and "
     "assertions on results the test built by hand.\n"

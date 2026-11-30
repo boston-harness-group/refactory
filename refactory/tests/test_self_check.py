@@ -853,13 +853,13 @@ def test_a_slow_file_at_the_cut_does_not_hide_cheap_failures_after_it(tmp_path, 
     assert record["selection"][-1] == "tests/test_a_slow.py" and record["cut"] == ["tests/test_a_slow.py"]
 
 
-def test_the_builder_is_told_to_run_the_self_checks_tests_and_how_long_they_took(tmp_path):
-    """In design runs A1 and A2 the builder ran the whole suite under its own 5-minute
-    `timeout`, which killed it with no output, up to nine times a session; and a builder that
-    stopped without running the tests its change broke was sent back to a cold session by the
-    self-check. Its briefing, the first dispatch's too, names ``refactory-targeted-tests``,
-    which runs the self-check's selection with the check's options kept (so `-n 4` stays);
-    a fix-up's adds the seconds the self-check measured, and the first has no time to name."""
+def test_the_self_check_runs_its_selection_and_the_builder_runs_only_its_own_tests(tmp_path):
+    """The self-check runs its selection with the check's options kept (so `-n 4` stays).
+    The builder is not told to run that selection itself (``refactory-targeted-tests``) nor
+    how long it took: it runs only the tests of the code it touched, and the self-check
+    sends back what fails (owner, 2026-11-30; measure11's builder swept for 60 minutes)."""
+    from refactory_dsh.build_loop import TEST_SCOPE
+
     repo = _target(tmp_path / "repo", PINNED)
     check = "python -m pytest -q -n 4 tests"
     breaks = render({"tool.py": "VERSION = 2\n"})
@@ -873,13 +873,10 @@ def test_the_builder_is_told_to_run_the_self_checks_tests_and_how_long_they_took
     [ran] = first["commands"]
     assert "-n 4" in ran and "tests/test_pin.py" in ran
     first_emit, second_emit = [prompt for prompt in model.prompts if EMIT in prompt]
-    told = ("Before you stop, run `refactory-targeted-tests` and fix what fails. It runs exactly "
-            "what the self-check will run for your change. ")
-    assert f"{told}{design_ops.NO_BUILDER_TESTS}\n" in first_emit
-    assert "none yet" not in first_emit and "tests took about" not in first_emit
-    seconds = max(1, round(first["duration_s"]))
-    assert f"{told}The last self-check's tests took about {seconds} s.\n" in second_emit
-    assert "{{builder_tests}}" not in first_emit + second_emit
+    for prompt in (first_emit, second_emit):
+        assert TEST_SCOPE in prompt
+        assert "refactory-targeted-tests" not in prompt and "tests took about" not in prompt
+        assert design_ops.NO_BUILDER_TESTS not in prompt and "{{builder_tests}}" not in prompt
 
 
 def test_the_builder_is_told_a_time_only_when_the_run_measured_one(tmp_path):

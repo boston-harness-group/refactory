@@ -45,7 +45,13 @@ SKIP_PERMISSIONS = {'codex': 'dangerously-bypass-approvals-and-sandbox',
                     'claude_code': 'bypassPermissions'}
 PACKAGES = {'codex': '@deepseek-ai/dsh-subagent-codex',
             'claude_code': '@deepseek-ai/dsh-subagent-claude-code'}
+#: A workspace command's wall in a session with no quiet-command limit (`QUIET_PLUGIN`).
 WORKSPACE_COMMAND_TIMEOUT_MS = 600_000
+#: The plugin that stops a shell command which prints nothing for the session's inactivity
+#: limit (`quiet_guard`). Where it runs, that is a workspace command's only limit; DSH still
+#: takes a positive wall, so it gets the session's harness backstop (4 h).
+QUIET_PLUGIN = Path(__file__).with_name('quiet_commands_plugin.mjs')
+QUIET_GUARD = Path(__file__).with_name('quiet_guard.py')
 
 OPENCODE_PROVIDER = 'opencode-go'
 OPENCODE_API_KEY_ENV = 'OPENCODE_API_KEY'
@@ -612,7 +618,7 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
                 workspace_root: Path | None = None, tool_home: Path | None = None,
                 system_prompt: str = "", tool_policy: str = "",
                 seal: dict[str, Any] | None = None,
-                session_store: Path | None = None) -> None:
+                session_store: Path | None = None, quiet_command_s: int = 0) -> None:
     """Compose installed DSH services, never a parallel agent wire protocol.
 
     ``workspace_root`` confines the node's tools to its workspace (`permission_patch`).
@@ -622,6 +628,8 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
     is inserted that injects it as a system-prompt section.
     ``session_store`` is where this process keeps its DSH sessions (`session_store_rows`);
     None keeps DSH's shared store.
+    ``quiet_command_s`` (the session's inactivity limit; 0 is none) stops a shell command
+    that prints nothing for that long (`QUIET_PLUGIN`), on the dsh backend outside a seal.
     ``seal`` (``tools``, ``runner``) seals the agent (`refactory_dsh.seal`): DSH's local
     sandbox provider runs each command under ``runner``, and the agent has ``tools`` only.
     On the claude_code backend (``seal["backend"]``, Claude Code's own tools) the adapter
@@ -635,6 +643,12 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
         # An external worker's adapter takes the text from its own config instead.
         plugin = Path(__file__).with_name('system_prompt_plugin.mjs')
         rows.append({'insert': [{'id': 'refactory-system-prompt', 'name': str(plugin)}]})
+    quiet = (quiet_command_s > 0 and route['worker_backend'] == 'dsh' and seal is None
+             and tool_policy != 'none')
+    if quiet:
+        rows.append({'insert': [{'id': 'refactory-quiet-commands', 'name': str(QUIET_PLUGIN),
+                                 'config': {'python': sys.executable, 'guard': str(QUIET_GUARD),
+                                            'windowS': int(quiet_command_s)}}]})
     rows.extend(permission_patch(route, workspace_root=workspace_root))
     rows.extend(session_store_rows(session_store))
     if tool_home is not None:
@@ -642,10 +656,10 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
         if route['worker_backend'] in ('dsh', 'openshell'):
             # DSH otherwise promotes expired commands to unbounded background jobs.
             # Apply to workspace tools only, not the spine's whole-node executor.
+            from refactory_dsh.model import DEFAULT_BACKSTOP_S
+            wall_ms = DEFAULT_BACKSTOP_S * 1000 if quiet else WORKSPACE_COMMAND_TIMEOUT_MS
             rows.extend([
-                {'id': 'bash-sandbox', 'config': {
-                    'timeoutMs': WORKSPACE_COMMAND_TIMEOUT_MS,
-                    'maxTimeoutMs': WORKSPACE_COMMAND_TIMEOUT_MS}},
+                {'id': 'bash-sandbox', 'config': {'timeoutMs': wall_ms, 'maxTimeoutMs': wall_ms}},
                 {'id': 'tool-bash', 'config': {
                     'enableRunInBackground': False, 'promoteOnTimeout': False}},
             ])

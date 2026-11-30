@@ -352,20 +352,22 @@ def test_create_uses_designs_research_gate(tmp_path):
 def test_only_design_modes_builder_checks_each_correction_fails_without_its_change():
     """Every extra build round the QA judge caused was a gate correction no test exercised,
     or a fix whose test still passed with the fix reverted (approved 2026-10-26). Design
-    mode's builder is told to run each test with its change reverted in its workspace (it
-    works in a clone of the attempt, so it reverts there, not in a draft emit.txt); no other
-    mode is."""
+    mode's builder is told each correction and ask needs a test that fails without it, and
+    to run it once; it no longer reverts and reruns to prove it (owner, 2026-11-30): test
+    guardedness and the correction audit's site reverts do. No other mode is told this."""
     from refactory_dsh.design import EMIT_CHECKLIST, WORKSPACE_BRIEFING
     from test_lowering_smoke import _mode_classes
 
     emit = DesignMode().build().nodes["emit"].prompt_template
     assert EMIT_CHECKLIST in emit and emit.index(WORKSPACE_BRIEFING) < emit.index(EMIT_CHECKLIST)
-    for line in ("each correction made at the design gate and each ask in the brief",
-                 "revert that change in the workspace and run the same test again: it must fail",
-                 "A correction counts as met only if a test fails without it",
+    for line in ("Each correction made at the design gate and each ask in the brief needs a "
+                 "test that fails without it; run that test once.",
+                 "The checks revert your change and rerun it.",
                  "calls the helper under test", "a verdict list nothing consumes",
                  "results the test built by hand"):
         assert line in EMIT_CHECKLIST, line
+    assert "revert that change in the workspace" not in emit
+    assert "restore the change" not in emit
     others = {key: cls().build().nodes.get("emit") for key, cls in _mode_classes() if cls is not DesignMode}
     assert "default_pack-design_fast" in others
     assert [key for key, node in others.items()
@@ -387,16 +389,17 @@ def test_both_design_modes_builders_and_reviewers_get_the_test_writing_rules():
     assert TEST_REVIEW_RULES in fast["focused_qa"].prompt_template
 
 
-def test_the_workspace_builder_runs_the_tests_its_change_touches_not_the_full_suite():
-    """In the live trial (dm-149) the workspace builder ran the full suites several times:
-    11.6 of its 27 minutes, before the self-check and the check ran them again. Design's and
-    design_fast's builders are told to run the tests their change touches and the brief's
-    own example, and that the check runs the full suite after they answer (approved
-    2026-10-27); design's still reverts each change and reruns its test. No other mode's
-    builder is told this. design_fast's builder has the briefing with the fast modes' rule
-    on subagents (it works alone)."""
-    from refactory_dsh.build_loop import WORKSPACE_BRIEFING_FAST
-    from refactory_dsh.design import EMIT_CHECKLIST, WORKSPACE_BRIEFING
+def test_the_workspace_builder_runs_only_the_tests_of_the_code_it_touched():
+    """In the live trial (dm-149) the workspace builder's full-suite runs took 11.6 of its 27
+    minutes; in measure11-structural it edited for 14 minutes and tested for 60, sweeping
+    some 20 files with `refactory-targeted-tests` and reverting to prove its tests. Design's,
+    design_fast's and create's builders are told to run only the test files of the modules
+    they changed and their new tests: no sweeps, no revert-and-rerun proofs (owner,
+    2026-11-30). A silent command is stopped instead of bounded by a wall. design_fast's
+    builder has the briefing with the fast modes' rule on subagents (it works alone)."""
+    from refactory_dsh.build_loop import TEST_SCOPE, WORKSPACE_BRIEFING_FAST
+    from refactory_dsh.design import WORKSPACE_BRIEFING
+    from refactory_dsh.model import DEFAULT_INACTIVITY_S
     from test_lowering_smoke import _mode_classes
 
     modes = dict(_mode_classes())
@@ -406,34 +409,21 @@ def test_the_workspace_builder_runs_the_tests_its_change_touches_not_the_full_su
                if node is not None and briefing in node.prompt_template}
     assert briefed == {"default_pack-design": WORKSPACE_BRIEFING,
                        "default_pack-design_fast": WORKSPACE_BRIEFING_FAST}
+    scoped = {key for key, node in told.items() if node is not None and TEST_SCOPE in node.prompt_template}
+    assert {"default_pack-design", "default_pack-design_fast", "default_pack-create"} <= scoped
+    for line in ("Run only the tests of the code you touched (its modules' test files) and your "
+                 "new tests", "no wider sweeps, no revert-and-rerun proofs"):
+        assert line in TEST_SCOPE, line
+    for key in scoped:
+        emit = told[key].prompt_template
+        assert emit.count(TEST_SCOPE) == 1, key
+        for gone in ("refactory-targeted-tests", "{{builder_tests}}", "whole test suite",
+                     "full suite", "`timeout`", "per-command cap", "revert that change"):
+            assert gone not in emit, (key, gone)
     for key in ("default_pack-design", "default_pack-design_fast"):
         emit = told[key].prompt_template
-        for line in ("Run there, as often as you need, the tests your change touches",
-                     "the test files you changed or added",
-                     "the tests that import the modules you changed",
-                     "Run the brief's own example or CLI path there too",
-                     ("Before you stop, run `refactory-targeted-tests` and fix what fails. It "
-                      "runs exactly what the self-check will run for your change. "
-                      "{{builder_tests}}"),
-                     ("Do not run the whole test suite: the full check runs after you finish, "
-                      "beside the reviews."),
-                     "Do not wrap `refactory-targeted-tests` in `timeout`. Each command is "
-                     "already bounded by the workspace's 10-minute per-command cap",
-                     "If you wrap another command that might hang in `timeout`, give it about "
-                     "twice the time it needs",
-                     "read that file instead of rerunning"):
-            assert line in emit, (key, line)
+        assert "Run the brief's own example or CLI path there too" in emit, key
+        assert (f"A command that prints nothing for {DEFAULT_INACTIVITY_S // 60} minutes is "
+                "stopped.") in emit, key
         assert "targeted edits" in emit, (key, "targeted edits")
         assert ("subagents only for short" in emit) == (key == "default_pack-design"), key
-        # The only mention of the whole suite is the one telling the builder not to run it,
-        # and no timeout is suggested for the targeted command.
-        assert emit.count("whole test suite") == 1, key
-        assert "full suite" not in emit and "5m" not in emit and "timeout -k" not in emit, key
-        # `timeout` is named only to forbid it on the targeted command and to bound other
-        # commands by what they need: the builder is never told to choose one for this command.
-        assert "twice the time stated" not in emit, key
-        assert emit.count("`timeout`") == 2, key
-        assert "check command runs there" not in emit, key
-    assert "revert that change in the workspace and run the same test again: it must fail" in (
-        EMIT_CHECKLIST)
-    assert EMIT_CHECKLIST in told["default_pack-design"].prompt_template

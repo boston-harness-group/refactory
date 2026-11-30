@@ -753,24 +753,19 @@ def test_each_run_went_through_the_whole_scenario(runs, runtime):
 
 
 @pytest.mark.parametrize("runtime", ["walker", "card", "resumed"])
-def test_the_builder_is_told_to_run_the_self_checks_tests_on_each_runtime(runs, runtime):
-    """The builder runs the tests its change breaks in its own session, so the self-check does
-    not send it back to a cold one. Its very first briefing names ``refactory-targeted-tests``,
-    which runs the self-check's own selection; the fix-up's adds the time the self-check
-    measured. Neither runtime's builder is told to run the whole suite or given a fixed
-    timeout."""
+def test_the_builder_is_told_to_run_only_its_own_tests_on_each_runtime(runs, runtime):
+    """Each runtime's builder, first dispatch and self-check fix-up alike, is told to run only
+    the tests of the code it touched: no sweep (``refactory-targeted-tests``), no whole suite,
+    no revert-and-rerun proof and no fixed timeout (owner, 2026-11-30)."""
+    from refactory_dsh.build_loop import TEST_SCOPE
+
     world = runs["worlds"][runtime]
     calls = [json.loads(line) for line in (world.dsh / "calls.jsonl").read_text().splitlines()]
     first, fixup = [call["prompt"] for call in calls if call["node"] == "emit"]
-    told = ("Before you stop, run `refactory-targeted-tests` and fix what fails. It runs "
-            "exactly what the self-check will run for your change. ")
-    assert f"{told}No self-check has timed these tests yet.\n" in first
-    assert f"{told}The last self-check's tests took about " in fixup
     for prompt in (first, fixup):
-        assert "none yet" not in prompt and "Your targeted test command" not in prompt
-        assert "Do not run the whole test suite: the full check runs after you finish" in prompt
-        assert "Do not wrap `refactory-targeted-tests` in `timeout`." in prompt
-        assert "twice the time stated" not in prompt
+        assert TEST_SCOPE in prompt
+        assert "refactory-targeted-tests" not in prompt and "whole test suite" not in prompt
+        assert "`timeout`" not in prompt and "revert that change" not in prompt
         assert "5m" not in prompt and "{{builder_tests}}" not in prompt
 
 

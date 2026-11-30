@@ -37,7 +37,7 @@ from refactory_dsh.create_ops import (API_FILE, CREATE_RESEARCH_SCHEMA, CREATION
                                       SURVEY_FILE)
 from refactory_dsh.design import (COVER_EVERY_ASK, RESEARCH_DIRECTOR_ROLE, RESEARCH_DIRECTOR_SPAWN,
                                   RESEARCH_DIRECTOR_WRITE, STRATEGY_DIRECTOR_ROLE)
-from refactory_dsh.build_loop import (ACCEPTANCE_BASELINE, WORKSPACE_INTRO, WORKSPACE_STOP,
+from refactory_dsh.build_loop import (ACCEPTANCE_BASELINE, TEST_SCOPE, WORKSPACE_INTRO, WORKSPACE_STOP,
                                       build_loop_knobs, wire_build_loop)
 from refactory_dsh.model import DEFAULT_TIMEOUT_S
 from refactory_dsh.design_ops import DESIGN_RELOOP_SCOPES, reloop_classifier_prompt
@@ -262,9 +262,8 @@ BUILT_TOOL_REVIEW = (
 
 #: What every package builder runs before it stops (`package_check.COMMAND`).
 _PACKAGE_STRUCTURE_CHECK = (
-    "Before you stop, run `refactory-package-check` in your workspace and fix what it "
-    "reports. It checks the package the way the build's check does, without running it "
-    "or calling a model: its files, README, graph and contracts. "
+    "Before you stop, run `refactory-package-check` and fix what it reports: it checks "
+    "the package's files, README, graph and contracts without running it. "
 )
 _SAMPLES_AS_GIVEN = (
     "So write it to take the brief's samples as they are, in the form the brief gives "
@@ -273,13 +272,13 @@ _SAMPLES_AS_GIVEN = (
 
 #: How create's builder checks its package before it stops, and what the run checks next:
 #: the whole package check as its self-check, before any review
-#: (`design_ops._package_self_check`).
+#: (`design_ops._package_self_check`). That check, not the builder, proves the mode
+#: catches what it should: it runs the adversarial cases and the empty input.
 PACKAGE_SELF_CHECK = (
-    _PACKAGE_STRUCTURE_CHECK
-    + "As soon as you stop, the run itself runs the mode on the brief's samples (on "
-    "copies, with a model), with its input empty and on its adversarial cases, all at "
-    "once, before any review: a mode that fails there, or reports success on one of its "
-    "cases, comes back to you to fix. " + _SAMPLES_AS_GIVEN
+    TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
+    + "When you stop, the run runs the mode on copies of the brief's samples, on empty "
+    "input and on its adversarial cases; a mode that fails or claims success on a case "
+    "comes back to you. " + _SAMPLES_AS_GIVEN
     + "Never run the mode on the person's input itself.\n"
 )
 

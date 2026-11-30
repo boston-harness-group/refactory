@@ -35,6 +35,7 @@ from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE
 from refactory_dsh.design_ops import (CORRECTIONS_PICKED, EARLY_ASKS_JUDGE_MARK,
                                       EARLY_ASKS_VERDICT, UPDATED_TESTS)
 from refactory_dsh.invocations import CHECK_PREP, CHECK_VERDICT, SELF_CHECK_RECORD
+from refactory_dsh.model import DEFAULT_INACTIVITY_S
 from refactory_dsh.nn import Graph, Knob, Node
 
 OPS = "refactory_dsh.design_ops"
@@ -82,7 +83,8 @@ TIMEOUT_RETRY = {"on": ["timeout"], "times": 1, "timeout_factor": 2}
 #: `builder_timeout_s` knob overrides it for a run). A session that reaches it is the
 #: graph's own limit (`model.DeclaredTimeout`), retried once under `TIMEOUT_RETRY`; what normally stops a
 #: stuck builder is the model client's inactivity limit (`model.DEFAULT_INACTIVITY_S`, 600 s
-#: without model output or a running tool command). It was a plain 1800 s wall, which killed
+#: without model output or a running tool command; a command silent that long is itself
+#: stopped, `quiet_guard`). It was a plain 1800 s wall, which killed
 #: a builder that was busy on 5-7 minute test runs (trialR-fix-B, 2026-10-31). 4 h is more
 #: than any build the shipped modes have needed, so it is only reached by a builder that is
 #: endlessly busy; the run's own wall and budget still apply.
@@ -132,12 +134,13 @@ TEST_REVIEW_RULES = (
 BUILDER_WORKSPACE = {"kind": "clone", "of": "attempt", "collect": "diff"}
 
 #: How design mode's builder is told to work in its workspace, which tests to run there,
-#: and when to stop. It runs the tests its change touches and the brief's own example, not
-#: the full suite (approved 2026-10-27): in the live trial (dm-149) the builder's full-suite
-#: runs took 11.6 of its 27 minutes, and the check runs the full suite after it anyway (in
-#: design, the full check runs beside the reviews in ``fork_qa``). The workspace has the
-#: command ``refactory-targeted-tests`` (``targeted_tests``), which runs the self-check's own
-#: selection for the builder's change; ``{{builder_tests}}`` is the time a self-check measured.
+#: and when to stop. It runs only the test files of the code it changed and its new tests
+#: (owner, 2026-11-30): in measure11-structural the builder finished its edits in minutes
+#: and then tested for 60 more, sweeping some 20 files with ``refactory-targeted-tests``
+#: and reverting to prove its tests; remote-factory's builder runs one test file. The
+#: self-check, the full check (beside the reviews in ``fork_qa``), test guardedness and the
+#: correction audit's site reverts all run after it. The workspace still has
+#: ``refactory-targeted-tests`` (``targeted_tests``); the briefing no longer asks for it.
 #: The briefing's opening, every builder's: where it works and how it edits.
 _WORKSPACE_OPENING = (
     "## Your workspace\n"
@@ -164,22 +167,15 @@ WORKSPACE_STOP = (
     "completion message.\n"
 )
 
-WORKSPACE_BRIEFING = WORKSPACE_INTRO + (
-    "Run there, as often as you need, the tests your change touches: the test files you "
-    "changed or added, and the tests that import the modules you changed. Run the brief's "
-    "own example or CLI path there too. They run there as they run in the check.\n"
-    "Before you stop, run `refactory-targeted-tests` and fix what fails. It runs exactly "
-    "what the self-check will run for your change. {{builder_tests}}\n"
-    "Iterate with `refactory-targeted-tests --failed`; run plain `refactory-targeted-tests` "
-    "once before you stop.\n"
-    "Each run saves its output to `.refactory/targeted-tests-output.log` in your workspace; "
-    "read that file instead of rerunning to review results.\n"
-    "Do not run the whole test suite: the full check runs after you finish, beside the "
-    "reviews.\n"
-    "Do not wrap `refactory-targeted-tests` in `timeout`. Each command is already bounded by "
-    "the workspace's 10-minute per-command cap, and a run killed early is a run wasted. If "
-    "you wrap another command that might hang in `timeout`, give it about twice the time it "
-    "needs.\n"
+#: Which tests a builder runs (design's and create's): narrow, as remote-factory's.
+TEST_SCOPE = (
+    "Run only the tests of the code you touched (its modules' test files) and your new "
+    "tests: no wider sweeps, no revert-and-rerun proofs. Later checks run those.\n"
+)
+
+WORKSPACE_BRIEFING = WORKSPACE_INTRO + TEST_SCOPE + (
+    "Run the brief's own example or CLI path there too.\n"
+    f"A command that prints nothing for {DEFAULT_INACTIVITY_S // 60} minutes is stopped.\n"
 ) + WORKSPACE_STOP
 WORKSPACE_BRIEFING_FAST = WORKSPACE_BRIEFING.replace(WORKSPACE_INTRO, WORKSPACE_INTRO_FAST)
 assert WORKSPACE_BRIEFING_FAST != WORKSPACE_BRIEFING

@@ -50,24 +50,25 @@ there could give the node a workspace or collect from it. The spine only passes 
 declaration through.
 
 Design mode's builder (`emit`, in design and design_fast) works in a clone of the
-last attempt and collects its diff: it edits the repository there, runs the tests its
-change touches (the test files it changed or added, and the tests importing the modules
-it changed) and the brief's own example or CLI path as often as it needs, and stops. Its
-prompt tells it to run `refactory-targeted-tests` before it stops and fix what fails, and
-says the full check runs after it answers, so it does not run the whole suite itself: in the
-live trial (dm-149) its full-suite runs took 11.6 of its 27 minutes, and in design runs A1 and
-A2 its whole-suite runs under its own `timeout` were killed with no output, up to nine times
-a session. That command (`targeted_tests.py`, put on the clone's PATH by `clones.prepare`, so
-both runtimes have it) reads the workspace's current diff as materialise will commit it,
-selects with the self-check's own function (`design_ops.self_check_selection`), runs that
-selection with the check's options kept, and prints what it selected and the result; so the
-failures the self-check would send the builder back for, to a new cold session, are found in
-the session it is in. It sets no limit of its own, and the briefing tells the builder not to
-wrap it in `timeout`. It records each failing test as it fails (a pytest plugin it puts on
-the run, plus the output's own `FAILED`/`ERROR` lines), in the workspace's own `.refactory/`,
-so a killed run still leaves a record: `--failed` reruns what failed so far and says the last
-run did not finish, and runs the full selection only when nothing was recorded. Before it runs
-it prints the size of the selection and how long the last finished run took. A builder's
+last attempt and collects its diff: it edits the repository there, runs only the tests of
+the code it touched (the test files of the modules it changed) and its new tests, and the
+brief's own example or CLI path, and stops (`build_loop.TEST_SCOPE`, create's builder too).
+No wider sweeps and no revert-and-rerun proofs: the self-check, the full check, test
+guardedness (new tests run against the base) and the correction audit's site reverts run
+those after it. In measure11-structural (2026-11-28) the builder finished its edits in 14
+minutes and then spent 60 more running 48 test commands, four of them
+`refactory-targeted-tests` sweeps of 5 to 10 minutes, and reverting to prove its tests.
+`refactory-targeted-tests` (`targeted_tests.py`, on the clone's PATH) is still there; the
+briefing no longer asks for it.
+
+A shell command that prints nothing for the session's inactivity limit
+(`model.DEFAULT_INACTIVITY_S`, 10 minutes) is stopped, and the agent reads why in its
+output: DSH's bash tool runs each command of a node session under `quiet_guard.py` (the
+`refactory-quiet-commands` plugin, `workers.write_patch`, on the dsh backend outside a
+seal), on both runtimes. A command that keeps printing runs on: where the guard runs, a
+workspace command's wall is the session's harness backstop, not 10 minutes. Before, a
+running command counted as the session's activity, so a hung test never tripped the limit.
+A builder's
 timeout retry keeps its workspace (`keep_workspace`); before it does, any process running inside
 the node's workspace is ended (`attempt_processes`). Materialise,
 the check, the reviews and the target guard read the derived `emit.txt` as they read

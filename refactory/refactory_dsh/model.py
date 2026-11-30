@@ -296,7 +296,8 @@ DEFAULT_TIMEOUT_S = 1800
 #: a tool command it started that is still running (a process started after the last
 #: frame, beneath the session) also counts, so a builder busy on a 6-minute test run is
 #: alive; a session with no tools (``tool_policy`` none) has only its stream. A silent
-#: session is stopped after this long. Overridable via ``REFACTORY_MODEL_INACTIVITY_S``,
+#: session is stopped after this long, and so is a tool command that prints nothing for
+#: this long (`quiet_guard`, on the dsh backend). Overridable via ``REFACTORY_MODEL_INACTIVITY_S``,
 #: or per client with ``inactivity_s``; 0 turns it off. Applies to node sessions on the
 #: backends that report activity (`ACTIVITY_BACKENDS`).
 #:
@@ -1507,7 +1508,8 @@ class DshModelClient:
                         tool_policy=getattr(self, '_tool_policy', ''),
                         seal=getattr(self, "_seal", None),
                         session_store=session_store(self._worker_receipt,
-                                                    getattr(self, "_dsh_sessions", None)))
+                                                    getattr(self, "_dsh_sessions", None)),
+                        quiet_command_s=int(self._inactivity_limit()))
             cmd += ["--patch", str(patch)]
         if self._worker_backend == "dsh":
             if self._provider:
