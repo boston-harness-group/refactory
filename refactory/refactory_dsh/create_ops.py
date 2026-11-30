@@ -32,10 +32,6 @@ BLOCK_MARKER = re.compile(
     rf"^===(FILE|DELETE):\s*({EMISSION_PATH})\s*===\s*$", re.MULTILINE
 )
 
-#: The untouched copy of the package an edit starts from, beside a staged package's
-#: root (`_baseline_root`); `change_view` reverts a site to it. A create has an empty one.
-SOURCE_BASELINE = "source-baseline"
-
 REQUIRED_FILES = ("__init__.py",)
 
 #: Sections a package README must cover for admission (C13).  Each entry is a
@@ -927,11 +923,6 @@ def ctx_existing() -> list[str]:
             continue
         ids.extend(package.ids())
     return ids
-
-
-def _baseline_root(staging_root: Path) -> Path:
-    """The untouched copy of the source package for a staged package root."""
-    return Path(staging_root).parent.parent.parent / SOURCE_BASELINE
 
 
 def _dropped_link_warning(package: str, link: str) -> str:

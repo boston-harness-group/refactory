@@ -923,16 +923,14 @@ The build loop: from the builder's emission to delivery, shared by the modes tha
 
 ## `refactory_dsh.change_view`
 
-A protocol for what a run changed, and two implementations.
+A protocol for what a run changed, and its implementation.
 
 | kind | name | signature |
 |---|---|---|
 | class | `ChangeView` | `(*args, **kwargs)` |
-| class | `StagedChangeView` | `(run_dir: 'Path', package_root: 'Path') -> 'None'` |
 | class | `WorktreeChangeView` | `()` |
 
 - **`ChangeView`** — What a run changed, as the QA ops see it.
-- **`StagedChangeView`** — Wraps the staging directory for create/edit mode.
 - **`WorktreeChangeView`** — Wraps the git worktree that design mode works in.
 
 
