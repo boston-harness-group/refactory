@@ -22,6 +22,7 @@ from tests_support import (
     RESEARCH_ANSWER,
     REVIEW_ANSWERS,
     VERIFICATION_ANSWER,
+    prompts_of,
     render,
     strategy_answer,
 )
@@ -410,7 +411,7 @@ def test_scripted_create_run_finding_coverage(tmp_path, monkeypatch):
     project = tmp_path / "project"  # a create run refuses refactory's checkout (C1)
     project.mkdir()
     monkeypatch.setenv("REFACTORY_PROJECT", str(project))
-    from refactory_dsh.create import CreateConfig, create
+    from refactory_dsh.create import CreateConfig, CreateMode, create
 
     def bad_strategy(name: str) -> str:
         ops = f"refactory_packages.{name}.ops"
@@ -477,14 +478,12 @@ def test_scripted_create_run_finding_coverage(tmp_path, monkeypatch):
 
     # No verdict was given, so the run stops at the person's gate, not at the review.
     assert result.gate_stop == "gate_strategy", result.error
-    strategy_prompts = [p for p in model.prompts
-                        if "Compile the perspectives into one strategy" in p]
+    strategy_prompts = prompts_of(model.prompts, CreateMode().build(), "synthesize_strategy")
     assert len(strategy_prompts) == 1, "an unmapped finding cost a strategy pass"
 
     review_text = (tmp_path / "create" / "strategy-review.txt").read_text()
     assert review_text.startswith("ok\n") and 'FND-api-surface-1' in review_text
 
-    from refactory_dsh.create import CreateMode
     from refactory_dsh.nn.executor import RunContext, render
     workdir = tmp_path / "create"
     ctx = RunContext(workdir)
@@ -745,8 +744,7 @@ def test_an_exhausted_create_review_reaches_the_gate_instead_of_stopping_the_run
     result = create(CreateConfig(name="test_pkg", brief="count", single_shot=True,
                                  workdir=tmp_path / "create"), client=model)
     assert result.gate_stop == "gate_strategy", result.error
-    assert len([p for p in model.prompts
-                if "Compile the perspectives into one strategy" in p]) == 2
+    assert len(prompts_of(model.prompts, CreateMode().build(), "synthesize_strategy")) == 2
     workdir = tmp_path / "create"
     ctx = RunContext(workdir)
     ctx.facts = json.loads((workdir / "facts.json").read_text())

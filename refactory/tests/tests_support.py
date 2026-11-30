@@ -738,6 +738,34 @@ def _judge_answer(prompt: str, answers: list[str]) -> str | None:
     return None
 
 
+def node_marker(graph: Any, node_id: str) -> str:
+    """Text that marks ``node_id``'s prompts among a run's: the longest literal line of its
+    prompt template, outside any ``{{slot}}`` and any ``{% if %}`` block, that no other
+    node's template carries. Taken from the graph, so a test that counts a step's prompts
+    counts them by node and keeps working when the step's wording changes."""
+    import re
+
+    templates = {nid: node.prompt_template or "" for nid, node in graph.nodes.items()}
+    depth = 0
+    lines: list[str] = []
+    for piece in re.split(r"(\{\{.*?\}\}|\{%.*?%\})", templates[node_id], flags=re.S):
+        tag = re.match(r"\{%[-\s]*(\w+)", piece)
+        if tag:
+            depth += {"if": 1, "endif": -1}.get(tag.group(1), 0)
+        elif not piece.startswith("{{") and not depth:
+            lines.extend(line.strip() for line in piece.splitlines() if line.strip())
+    own = [line for line in lines
+           if not any(line in text for other, text in templates.items() if other != node_id)]
+    assert own, f"{node_id}'s prompt has no line of its own to recognise it by"
+    return max(own, key=len)
+
+
+def prompts_of(prompts: list[str], graph: Any, node_id: str) -> list[str]:
+    """The prompts ``node_id`` sent, recognised by `node_marker`."""
+    marker = node_marker(graph, node_id)
+    return [prompt for prompt in prompts if marker in prompt]
+
+
 class FakeModel:
     """Answers with the given texts, in order.
 

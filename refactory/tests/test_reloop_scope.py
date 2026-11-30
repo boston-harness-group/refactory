@@ -306,30 +306,39 @@ def test_on_the_walker_design_feedback_before_the_reloop_reaches_design_doc(tmp_
     assert redesigns and "## Strategy gate feedback\nPROBE split the module\n" in redesigns[-1]
 
 
-def test_on_create_feedback_before_the_reloop_reaches_the_strategy_director(tmp_path, monkeypatch):
-    """create's reloop goes straight back to strategy_director, with no feedback fact: the
-    person's words reach it through the run's steering block, which carries every note,
-    said before the verdict or after it."""
+def test_on_create_feedback_before_the_reloop_reaches_the_replanned_strategy(tmp_path, monkeypatch):
+    """create sorts a send-back as design does (C36-8): an approach send-back plans again
+    at synthesize_strategy. What the person said while the gate asked, before the reloop
+    verdict, reaches the classifier and the new plan's gate feedback section (C26), not
+    only the run's steering block."""
     from refactory_dsh import console, create
+    from refactory_dsh.create import CreateMode
     from test_walker_gate_core import _patch_model
-    from tests_support import (FakeModel, PERSPECTIVES_ANSWER, RESEARCH_ANSWER,
-                               strategy_answer)
+    from tests_support import (DESIGN_ANSWER, FakeModel, PERSPECTIVES_ANSWER, RESEARCH_ANSWER,
+                               prompts_of, strategy_answer)
 
     project = tmp_path / "project"
     project.mkdir()
     monkeypatch.setenv("REFACTORY_PROJECT", str(project))
     monkeypatch.chdir(project)
     run = tmp_path / "run"
-    fake = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer("probe_pkg")])
+    fake = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer("probe_pkg"),
+                      DESIGN_ANSWER])
     _patch_model(monkeypatch, fake)
     assert create.main(["--name", "probe_pkg", "--brief", "count to a target", "--single",
                         "--workdir", str(run)]) == 2
     assert console.main(["steer", "--run", str(run), "--kind", "correction",
                          "--note", "PROBE count in steps of two"]) == 0
     assert console.main(["steer", "--run", str(run), "--verdict", "gate_strategy=reloop"]) == 0
-    fake.answers = [PERSPECTIVES_ANSWER, strategy_answer("probe_pkg")]
+    fake.answers = [json.dumps({"scope": "approach", "reason": "the plan"}),
+                    strategy_answer("probe_pkg"), DESIGN_ANSWER]
     assert create.main(["--resume", str(run)]) == 2  # back at the gate with a new strategy
-    directors = [p for p in fake.prompts if "You are the strategy director." in p]
-    assert len(directors) == 2
-    assert "PROBE count in steps of two" not in directors[0]
-    assert "PROBE count in steps of two" in directors[1]
+    graph = CreateMode().build()
+    [classify] = prompts_of(fake.prompts, graph, "classify_reloop")
+    assert "PROBE count in steps of two" in classify
+    plans = prompts_of(fake.prompts, graph, "synthesize_strategy")
+    assert len(plans) == 2
+    assert "PROBE count in steps of two" not in plans[0]
+    assert "## Approval gate feedback\nPROBE count in steps of two" in plans[1]
+    # The perspectives were not fanned out again: the approach is planned from them.
+    assert len(prompts_of(fake.prompts, graph, "strategy_director")) == 1

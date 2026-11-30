@@ -35,6 +35,7 @@ from tests_support import (
     create_script,
     good_data_files,
     good_files,
+    prompts_of,
     render,
     strategy_answer,
     unfed_data_files,
@@ -1085,17 +1086,20 @@ def test_creates_research_shape_has_no_scoped_rule():
     assert "scoped" not in prompt and "Usually three to five directions" in prompt
 
 
-#: What marks each front agent's prompt, to count how often each was asked.
-FRONT_STEPS = {"research": "You are the research director",
-               "perspectives": "You are the strategy director",
-               "synthesize": "Compile the perspectives into one strategy",
-               "design": "write the design for the package",
-               "classify": "Classify whether they want"}
+#: Create's front agents, by the node each step is, to count how often each was asked.
+FRONT_STEPS = {"research": "research_director",
+               "perspectives": "strategy_director",
+               "synthesize": "synthesize_strategy",
+               "design": "design",
+               "classify": "classify_reloop"}
+
+
+def _step_prompts(prompts: list[str], step: str) -> list[str]:
+    return prompts_of(prompts, CreateMode().build(), FRONT_STEPS[step])
 
 
 def _front_steps(prompts: list[str]) -> dict[str, int]:
-    return {step: sum(marker in prompt for prompt in prompts)
-            for step, marker in FRONT_STEPS.items()}
+    return {step: len(_step_prompts(prompts, step)) for step in FRONT_STEPS}
 
 
 def _reloop_at_the_gate(tmp_path, scope: str, note: str, answers: list[str]):
@@ -1126,7 +1130,7 @@ def test_an_approach_send_back_plans_again_without_the_perspectives(tmp_path):
         [strategy_answer(NAME), DESIGN_ANSWER])
     assert _front_steps(second.prompts) == {"research": 0, "perspectives": 0,
                                             "synthesize": 1, "design": 1, "classify": 1}
-    [synthesize] = [p for p in second.prompts if FRONT_STEPS["synthesize"] in p]
+    [synthesize] = _step_prompts(second.prompts, "synthesize")
     # The person's words, from the ledger, in the prompt's own section, as design's.
     assert "## Approval gate feedback\nRELOOP-NOTE: use a single counting node" in synthesize
 
@@ -1215,7 +1219,7 @@ def test_a_design_without_changes_goes_back_once_then_to_the_gate_with_fail(tmp_
         CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run"),
         client=model)
     assert result.gate_stop == "gate_strategy", result.error
-    designs = [p for p in model.prompts if FRONT_STEPS["design"] in p]
+    designs = _step_prompts(model.prompts, "design")
     assert len(designs) == 2
     assert "missing the section the build needs" in designs[1]
     ctx = RunContext(tmp_path / "run")
@@ -1261,7 +1265,7 @@ def test_a_document_send_back_revises_only_the_design(tmp_path):
         tmp_path, "document", "RELOOP-NOTE: name the score in the summary", [DESIGN_ANSWER])
     assert _front_steps(second.prompts) == {"research": 0, "perspectives": 0,
                                             "synthesize": 0, "design": 1, "classify": 1}
-    [design] = [p for p in second.prompts if FRONT_STEPS["design"] in p]
+    [design] = _step_prompts(second.prompts, "design")
     assert "RELOOP-NOTE" in design and DOCUMENT_REVISION in design
     # The design review clears the send-back's instruction for the next pass.
     assert again.facts["gate_revision_instruction"] == ""
@@ -4741,4 +4745,6 @@ def test_a_walked_run_recorded_before_the_reference_files_is_refused_not_stopped
     assert "graph or instructions changed" in resume(before)
     assert not (tmp_path / "design.md").exists()
     assert not any((tmp_path / name).exists() for name in files)
-    assert "required worker input is missing: api.md" in resume(graph)
+    # Today's graph would die at `design` on a missing declared read: the first it finds
+    # (api.md, or a later front file such as C36-3's design-review feedback).
+    assert "design: ValueError: required worker input is missing" in resume(graph)
