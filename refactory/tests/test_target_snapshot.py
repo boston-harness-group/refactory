@@ -401,3 +401,42 @@ def test_an_input_inside_the_run_folder_is_copied_whole_and_one_holding_it_leave
     (holder / "runs" / "r" / "own.txt").write_text("run's\n")
     input_guard.copy_folder(holder, tmp_path / "copy2", run_dir=holder / "runs" / "r")
     assert (tmp_path / "copy2" / "x.txt").is_file() and not (tmp_path / "copy2" / "runs" / "r").exists()
+
+
+@pytest.mark.parametrize("input_holds_the_run", [False, True])
+def test_a_link_into_the_run_folder_is_never_followed(tmp_path, input_holds_the_run):
+    """A `latest-run` link in the person's folder points at the run, which holds the copy
+    being written: followed, the copy would contain itself."""
+    from refactory_dsh import input_guard
+
+    project = tmp_path / "project"
+    run = project / "run"
+    run.mkdir(parents=True)
+    (run / "own.txt").write_text("the run's\n")
+    person = project if input_holds_the_run else tmp_path / "person"
+    person.mkdir(exist_ok=True)
+    (person / "app.py").write_text("x = 1\n")
+    (person / "latest-run").symlink_to(run)
+
+    knobs, _ = input_guard.copy([input_guard.DeclaredInput("knob", "target", person)],
+                                run / "input-copies", run_dir=run)
+    copied = Path(knobs["target"])
+    assert (copied / "app.py").is_file() and not (copied / "latest-run").exists()
+    assert not any(path.name == "own.txt" for path in copied.rglob("*"))
+    assert not any("own.txt" in name for name in input_guard._hash_path(person, run_dir=run))
+
+    snapshot = target_snapshot.snapshot(person, run)
+    assert git(snapshot, "ls-files").splitlines() == ["app.py"]
+    assert "latest-run" in target_snapshot.left_out_links(snapshot)
+
+
+def test_a_repository_between_the_folder_and_the_run_or_at_the_run_is_not_plain(tmp_path):
+    run = tmp_path / "run"
+    (run / "x" / "inner").mkdir(parents=True)
+    assert target_snapshot.is_plain_folder(run / "x" / "inner", run=run)
+    git_repo(run / "x" / "nested")
+    (run / "x" / "nested" / "sub").mkdir()
+    assert not target_snapshot.is_plain_folder(run / "x" / "nested" / "sub", run=run)
+    git_repo(tmp_path / "repo")
+    (tmp_path / "repo" / "sub").mkdir()
+    assert not target_snapshot.is_plain_folder(tmp_path / "repo" / "sub", run=tmp_path / "repo")

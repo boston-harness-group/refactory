@@ -852,7 +852,8 @@ is a declaration rather than a special case in the library:
   run branches from that (`target_snapshot`). A target inside the run folder (the
   protected copy create's smoke makes there) is copied whole, and counts as plain even
   when the run folder sits in a git repository, unless a `.git` lies between it and the
-  run folder. Every file is committed, even one a
+  run folder or in the run folder itself. A link into the run folder from outside such a
+  copy is never followed, so a copy never contains itself. Every file is committed, even one a
   `.gitignore` there names; a link into the folder stays a link, and one out of it is
   left out and named to emit and in the report. Snapshot git calls run without
   `GIT_DIR` and the other variables that point git elsewhere. The facts name it as

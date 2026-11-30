@@ -230,7 +230,7 @@ def _hash_path(
             hashes[str(path)] = record
         return hashes
     root_resolved = path.resolve()
-    run_resolved = _run_inside(run_dir, root_resolved)
+    run_resolved = run_dir.resolve() if run_dir is not None else None
 
     def _skip_dir(dirpath: str, entry: str) -> bool:
         if entry in skip_names:
@@ -241,11 +241,7 @@ def _hash_path(
             # `copy()` skips the same links, so the baseline never holds files the
             # copies leave out.
             return True
-        if run_resolved is not None:
-            full = (Path(dirpath) / entry).resolve()
-            if full == run_resolved or full.is_relative_to(run_resolved):
-                return True
-        return False
+        return _in_run((Path(dirpath) / entry).resolve(), root_resolved, run_resolved)
 
     seen: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(path, followlinks=True):
@@ -265,15 +261,15 @@ def _hash_path(
     return hashes
 
 
-def _run_inside(run_dir: Path | None, root: Path) -> Path | None:
-    """The run folder, resolved, when it is inside the input ``root`` (or is it): the one
-    case it must be left out, so a run never copies or hashes itself. An input that is
-    itself inside the run folder -- a protected copy the smoke made there, which a mode
-    then snapshots -- is all input, and is copied whole."""
-    if run_dir is None:
-        return None
-    run = Path(run_dir).resolve()
-    return run if run.is_relative_to(root) else None
+def _in_run(full: Path, root: Path, run: Path | None) -> bool:
+    """Whether ``full`` (resolved) is the run's own, so a copy or hash of the input ``root``
+    leaves it out: it lies in the run folder ``run``, reached from inside the input (the
+    run folder in its input) or through a link from it (a ``latest-run`` link, which would
+    copy the copy into itself). An input that is itself inside the run folder -- a
+    protected copy the smoke made there, which a mode then snapshots -- is all input."""
+    if run is None or not full.is_relative_to(run):
+        return False
+    return not (root != run and root.is_relative_to(run) and full.is_relative_to(root))
 
 
 def _redundant_link(link: Path, here: Path, root: Path, run_resolved: Path | None = None,
@@ -291,7 +287,7 @@ def _redundant_link(link: Path, here: Path, root: Path, run_resolved: Path | Non
         return False
     if any(part in skip_names for part in target.relative_to(root).parts):
         return False
-    return not (run_resolved is not None and target.is_relative_to(run_resolved))
+    return not _in_run(target, root, run_resolved)
 
 
 def _record(path: Path) -> str | None:
@@ -468,14 +464,14 @@ def copy_folder(source: Path, dest: Path, *, run_dir: Path,
     followed out of the folder, and a change to a link stays a change to a link.
     """
     root_resolved = Path(source).resolve()
-    run_resolved = _run_inside(run_dir, root_resolved)
+    run_resolved = Path(run_dir).resolve()
     skipped = _COPY_SKIP_NAMES | leave_out
     left_out: list[str] = []
     kept: list[tuple[Path, Path]] = []
 
     def _inside(target: Path) -> bool:
         return (target.is_relative_to(root_resolved)
-                and not (run_resolved is not None and target.is_relative_to(run_resolved))
+                and not _in_run(target, root_resolved, run_resolved)
                 and not target.is_relative_to(root_resolved / ".factory"))
 
     def _ignore(directory: str, entries: list[str]) -> set[str]:
@@ -503,7 +499,7 @@ def copy_folder(source: Path, dest: Path, *, run_dir: Path,
                 else:
                     ignored.add(entry)
                     left_out.append(relative.as_posix())
-            elif run_resolved is not None and full.is_relative_to(run_resolved):
+            elif _in_run(full, root_resolved, run_resolved):
                 ignored.add(entry)
             elif (d / entry).is_symlink() and not (d / entry).exists():
                 # A dangling link has nothing to copy (the hash records its target).
