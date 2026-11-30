@@ -78,10 +78,11 @@ def is_plain_folder(path: Path, run: Path | None = None) -> bool:
             raise PermissionError(13, "permission denied")
         owner = Path(run).resolve() if run is not None else None
         inside_run = owner is not None and path != owner and path.is_relative_to(owner)
-        # Inside the run, only the run's own folders are asked: the run folder may sit in
-        # a project that is a repository, which does not make the run's copy part of it.
+        # Inside the run, only the folders up to the run folder are asked, the run folder
+        # included: it may sit in a project that is a repository, which does not make the
+        # run's copy part of it, but a repository at or below it does.
         above = [place for place in (path, *path.parents)
-                 if not inside_run or (place != owner and place.is_relative_to(owner))]
+                 if not inside_run or place.is_relative_to(owner)]
         if any((place / ".git").exists() for place in above):
             return False
         if inside_run:
