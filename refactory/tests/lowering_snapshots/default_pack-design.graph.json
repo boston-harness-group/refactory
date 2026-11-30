@@ -1609,7 +1609,7 @@
       "enum": [],
       "values": [],
       "frozen": true,
-      "description": "the git repository to change; empty starts a new project in the projects folder",
+      "description": "the git repository to change, or a plain folder, which the run snapshots and only reads; empty starts a new project in the projects folder",
       "required": false
     },
     "base": {

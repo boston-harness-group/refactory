@@ -64,7 +64,13 @@ gate, so it opens no pull request: its work stays on the run's branch, which
 pushes only a base GitHub already has, so it cannot deliver that branch for you.
 `--no-worktree` writes `.factory/artifacts/<name>` instead.
 
-To change a directory that is not a git repository, pass
+`--target` may also name a plain folder, one in no git repository: the run snapshots
+it into `<run>/target-snapshot/`, works on a branch there, and gives the change back as
+`<run>/result/changes.patch` plus the changed files under `<run>/result/files/`; the
+folder itself is only read, and Design opens no pull request for it. A folder inside a
+repository is refused: pass the repository's root.
+
+To change a directory that is not a git repository, you can also pass
 `--source-project /absolute/project` (the `source_project` knob) instead of
 `--target`. Refactory copies the source to the artifact directory and applies
 emitted whole files there. It does not replace the source project. Dependency

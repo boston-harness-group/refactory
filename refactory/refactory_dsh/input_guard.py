@@ -410,16 +410,56 @@ def copy(
             f"could not clear the previous protected copies at {dest}: {exc}"
         ) from exc
 
-    run_resolved = run_dir.resolve()
     knob_overrides: dict[str, str] = {}
     source_overrides: dict[str, dict[str, str]] = {}
+    for inp in inputs:
+        prefix = "knob" if inp.kind == "knob" else "data"
+        copy_dest = dest / f"{prefix}-{inp.name}"
+        try:
+            if inp.path.is_dir():
+                copy_folder(inp.path, copy_dest, run_dir=run_dir)
+            else:
+                copy_dest.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(inp.path, copy_dest / inp.path.name)
+                copy_dest = copy_dest / inp.path.name
+                _make_writable(copy_dest)
+        except (shutil.Error, OSError) as exc:
+            raise InputCopyFailed(
+                f"could not copy your input {inp.path} for a protected run: {exc}"
+            ) from exc
+
+        if inp.kind == "knob":
+            knob_overrides[inp.name] = str(copy_dest)
+        else:
+            override: dict[str, str] = {"source_path": str(copy_dest)}
+            if inp.source_format:
+                override["source_format"] = inp.source_format
+            source_overrides[inp.name] = override
+
+    return knob_overrides, source_overrides
+
+
+def copy_folder(source: Path, dest: Path, *, run_dir: Path,
+                leave_out: frozenset[str] = frozenset()) -> None:
+    """Copy the folder *source* to *dest*, writable, reading *source* only.
+
+    What `copy` does for one folder input: ``.factory`` and the run folder are left
+    out (so a run inside its input does not copy itself), as are dangling links, links
+    that would copy a folder forever or twice, and FIFOs, sockets and devices. Links
+    are copied as what they point to. A ``.git`` is copied unless *leave_out* names it,
+    with what would let git in the copy write into the person's repository left out
+    (`copy`). Raises ``OSError`` or ``shutil.Error`` when it cannot.
+    """
+    run_resolved = Path(run_dir).resolve()
+    root_resolved = Path(source).resolve()
+    skipped = _COPY_SKIP_NAMES | leave_out
 
     def _ignore(directory: str, entries: list[str]) -> set[str]:
         ignored: set[str] = set()
         d = Path(directory).resolve()
         for entry in entries:
             full = (d / entry).resolve()
-            if entry in _COPY_SKIP_NAMES:
+            if entry in skipped:
                 ignored.add(entry)
             elif ".git" in d.parts and (
                     entry.endswith(".lock") or (entry == "worktrees" and (d / "HEAD").is_file())):
@@ -445,41 +485,14 @@ def copy(
                 ignored.add(entry)
         return ignored
 
-    root_resolved = run_resolved
-    for inp in inputs:
-        root_resolved = inp.path.resolve()
-        prefix = "knob" if inp.kind == "knob" else "data"
-        copy_dest = dest / f"{prefix}-{inp.name}"
-        try:
-            if inp.path.is_dir():
-                shutil.copytree(
-                    inp.path, copy_dest, symlinks=False, dirs_exist_ok=True,
-                    ignore=_ignore,
-                )
-                # Writable first: the git steps below write into the copy.
-                _make_writable(copy_dest)
-                if (inp.path / ".git").is_file() and not (copy_dest / ".git").exists():
-                    _standalone_repo(inp.path, copy_dest)
-                _detach_worktree_setting(copy_dest)
-            else:
-                copy_dest.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(inp.path, copy_dest / inp.path.name)
-                copy_dest = copy_dest / inp.path.name
-                _make_writable(copy_dest)
-        except (shutil.Error, OSError) as exc:
-            raise InputCopyFailed(
-                f"could not copy your input {inp.path} for a protected run: {exc}"
-            ) from exc
-
-        if inp.kind == "knob":
-            knob_overrides[inp.name] = str(copy_dest)
-        else:
-            override: dict[str, str] = {"source_path": str(copy_dest)}
-            if inp.source_format:
-                override["source_format"] = inp.source_format
-            source_overrides[inp.name] = override
-
-    return knob_overrides, source_overrides
+    shutil.copytree(source, dest, symlinks=False, dirs_exist_ok=True, ignore=_ignore)
+    # Writable first: the git steps below write into the copy.
+    _make_writable(dest)
+    if ".git" in leave_out:
+        return
+    if (Path(source) / ".git").is_file() and not (dest / ".git").exists():
+        _standalone_repo(Path(source), dest)
+    _detach_worktree_setting(dest)
 
 
 def _pointer_stays_inside(dot_git: Path, root: Path) -> bool:

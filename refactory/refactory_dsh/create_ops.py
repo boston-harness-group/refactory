@@ -199,7 +199,11 @@ which writes the report file `name`, from the report operation; add
 the check and report edges are connected, to add the design-blind verifier between
 the check gate and the proceed target.  Full-mode and fast-mode graphs add the
 verifier directly to the review fork; only this custom form is used by packages.
-`refactory_packages.fix_pack` is a complete example.
+`refactory_packages.fix_pack` is a complete example. `target` may be a git repository or a
+plain folder: `repo_change.locate` snapshots a plain folder into the run, never writes to
+it, and `repo_change.report` returns the change as `result/changes.patch` and the changed
+files under `result/files/`. A built mode never runs `git init`, `chmod` or `git commit`
+in a target or input folder itself, nor makes one writable.
 
 Generated packages live under `.factory/packages/<name>/` and are imported as
 `refactory_packages.<name>`. Use that qualified namespace for `call`, `evaluator`

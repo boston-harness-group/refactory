@@ -41,7 +41,7 @@ from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from refactory_dsh import projects, sandbox, target_guard, worktree
+from refactory_dsh import projects, sandbox, target_guard, target_snapshot, worktree
 from refactory_dsh.nn import Knob, Node
 from refactory_dsh.paths import project_for_nodes
 from refactory_dsh.worktree import AttemptRefused, _alive, _json
@@ -131,8 +131,9 @@ def knobs() -> dict[str, Knob]:
     """
     return {
         "target": Knob("", "str", frozen=True,
-                       description="the git repository to change; empty starts a new project "
-                                   "in the projects folder"),
+                       description="the git repository to change, or a plain folder, which the run "
+                                   "snapshots and only reads; empty starts a new project in the "
+                                   "projects folder"),
         "base": Knob("", "str", frozen=True,
                      description="the commit, branch or tag the run starts from (default: the "
                                  "target's HEAD, or a new project's main)"),
@@ -163,7 +164,7 @@ def knob_names() -> tuple[str, ...]:
 def produces() -> tuple[str, ...]:
     """The facts `locate` returns, for the prepare node's ``produces``."""
     return ("target", "worktree", "branch", "base", "source", "check_root", "emit_scope", "setup", "generate", "probe_instruction",
-            "design_probe_instruction")
+            "design_probe_instruction", "target_snapshot_of")
 
 
 def materialise_node(**fields: Any) -> Node:
@@ -324,6 +325,11 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
     projects folder when it names none. The run branches from ``base`` -- the target's
     HEAD, or a new project's ``main`` -- pinned to a commit here, and never works in the
     target itself: what the person has there, committed or not, stays theirs.
+
+    A target that is a plain folder, in no git repository, is snapshotted into the run
+    (`target_snapshot.snapshot`) and the run branches from the snapshot's one commit; the
+    folder is only read, and the target guard watches it, so a step that writes there is
+    refused. The facts name it as ``target_snapshot_of``.
     """
     launcher = project_for_nodes().expanduser().resolve()
     named = str(task.get("target") or ctx.knob("target", "") or "").strip()
@@ -331,7 +337,18 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
     if not named and given and not (projects.projects_dir() / name).exists():
         raise ValueError(f"base {given!r} names a commit, but this run starts a new project, which has only "
                          "its empty main; pass target=<repository> with it, or leave base empty")
-    target = worktree.repository_root(launcher / Path(named).expanduser()) if named else projects.new_project(name)
+    original: Path | None = None
+    if named and target_snapshot.is_plain_folder(launcher / Path(named).expanduser()):
+        original = (launcher / Path(named).expanduser()).resolve()
+        if given:
+            raise ValueError(f"base {given!r} names a commit, but the target {original} is a plain folder with "
+                             "no commits; leave base empty, and the run starts from the folder as it is")
+        target = target_snapshot.snapshot(original, Path(ctx.workdir))
+    else:
+        target = (worktree.repository_root(launcher / Path(named).expanduser()) if named
+                  else projects.new_project(name))
+    # A snapshot is the run's own scratch, no project of the person's (`locate`'s ``record``).
+    record = record and original is None
     rev = given or ("HEAD" if named else "main")
     # Pinned before anything else is touched, so a base that names nothing is refused
     # before an earlier run's worktree is pruned or this one's is made. A redo keeps
@@ -387,11 +404,16 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
     warn_dirs: tuple[Path, ...] = ()
     if launcher != target and (launcher / ".git").exists():
         warn_dirs = (launcher,)
-    baseline = target_guard.record(ctx.workdir, target,
+    # A snapshot's guard watches the person's folder, the one place the run must not write.
+    baseline = target_guard.record(ctx.workdir, original or target,
                                    output_only=(*OUTPUT_ONLY, *output_only),
                                    also=(Path(found.path),),
                                    warn_also=warn_dirs)
-    if baseline["changes"] and not uncommitted_entries:
+    if original is not None:
+        if baseline["changes"] is None:
+            target_guard.warn(f"the folder {original} has more than {target_guard.LIMIT} files, so this run "
+                              "cannot tell whether a step writes to it directly")
+    elif baseline["changes"] and not uncommitted_entries:
         target_guard.warn(f"{len(baseline['changes'])} uncommitted change(s) in {target} are not part of "
                           f"this run, which starts from commit {found.base[:12]}: "
                           f"{target_guard._named(sorted(baseline['changes']))}")
@@ -408,7 +430,9 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
                               "base=<branch> to build on one of them instead.")
     if record:
         projects.record_run(target, run=ctx.workdir, branch=found.branch, base=found.base, status="running")
-    return {"target": str(target), "worktree": found.path, "branch": found.branch, "base": found.base,
+    snapshot_facts = {} if original is None else {"target_snapshot_of": str(original)}
+    snapshot_scope = "" if original is None else " " + target_snapshot.describe(original, target)
+    return {"target": str(target), **snapshot_facts, "worktree": found.path, "branch": found.branch, "base": found.base,
             "source": found.path, "check_root": f"the root of the run's worktree, {found.path}",
             "emit_scope": (
                 f"Paths are relative to the root of this run's worktree, {found.path}: a git worktree of "
@@ -428,6 +452,7 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
                 "Prefer ===EDIT: for a file that exists: retyping a long file risks changing lines you "
                 "did not mean to. Never copy the read tool's line numbers, or a note such as "
                 "'(line truncated to 2000 chars)', into a block."
+                + snapshot_scope
             )}
 
 
@@ -1589,6 +1614,11 @@ def report(ctx: Any, name: str, payload: dict[str, Any], *, record: bool = True)
         payload["verification_notes"] = verification
     payload = {**payload, "target": found.target, "branch": found.branch, "base": found.base, "head": found.head,
                "diff_stat": worktree.git(Path(found.path), "diff", "--stat", found.base, "HEAD").strip()}
+    original = target_snapshot.snapshot_of(found.target)
+    if original is not None:
+        # The person's folder was only read: the change comes back as a patch and files.
+        payload = {**payload, **target_snapshot.write_result(found, ctx.workdir, original)}
+        record = False
     ctx.write_json(name, payload)
     # Record outcome only for runs that will NOT deliver (design_fast).
     # For runs with a delivery plan, delivery._delivered records "succeeded"

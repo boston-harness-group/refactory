@@ -845,6 +845,17 @@ is a declaration rather than a special case in the library:
   and how its change lands and is checked, is `repo_change`'s, which any mode that
   changes a repository attaches (`fix_pack` is one); design and design_fast are two
   such modes, not special cases of the engine.
+- **A plain folder is a target too, and only read (C31).** A `target` that no git
+  repository holds is copied into the run as `<run>/target-snapshot/<name>` (writable,
+  without `.factory`, the run folder or nested `.git` directories, through
+  `input_guard.copy_folder`), made a repository with one commit by a fixed author, and the
+  run branches from that (`target_snapshot`). The facts name it as `target_snapshot_of`,
+  and the target guard watches the person's folder, so a step that writes there is
+  refused. `repo_change.report` gives the change back as `<run>/result/changes.patch` and
+  the changed files under `<run>/result/files/`, with a sentence on applying them
+  (`git apply`, or copy the files). Delivery opens no pull request for one, saying why.
+  A folder *inside* a repository is still refused ("pass its root"), since which one was
+  meant is the person's to say, and a repository with no commits is still refused too.
 - **They need a model.** No knob makes them run without one, so a run with no client
   fails at the first agent node rather than producing nothing.
 

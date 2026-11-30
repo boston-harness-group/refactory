@@ -117,7 +117,9 @@ that points outside the input. When the input itself is a linked worktree, its c
 gets a repository of its own at the same branch and commit, with no remote (staged
 changes show as unstaged); a nested outside-pointing `.git` file leaves that subfolder
 without one. Copies are made writable, so a read-only input still gives the mode a
-copy it can write. The baseline is written once per run (at
+copy it can write (`input_guard.copy_folder`, which `repo_change` also uses to snapshot
+a plain-folder target). A built mode itself never runs `git init`, `chmod` or a commit in
+a target or input folder: `repo_change` accepts a plain folder as it is. The baseline is written once per run (at
 `<ctx.workdir>/input-baseline.json`), not per attempt, and each check compares content
 with it: a file restored or re-saved unchanged is not a change, while a new write over
 damage already found is (records carry the write time). The baseline stores both the
@@ -242,7 +244,9 @@ design back. Uncited-claim checking is prompt-only.
 ### Deliverable-kind conditioning
 
 The `deliverable_kind` fact is computed at prepare time: `"repository_change"` when the
-run names a `target`, `refine`, or `source_project`; `"artifact"` otherwise. It uses
+run names a `target`, `refine`, or `source_project`; `"artifact"` otherwise. A `target`
+that is a plain folder counts: the run changes its snapshot, never the folder
+([architecture](architecture.md), "A plain folder is a target too"). It uses
 `task.get(k) or ctx.knob(k, "")` for each key, so it works on both runtimes.
 
 Repository-change runs get `REPO_CHANGE_REVIEW_INSTRUCTIONS` (code-change review content
