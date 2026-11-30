@@ -22,6 +22,7 @@ from refactory_dsh import create_ops, sandbox
 from refactory_dsh.create_ops import parse_files
 from refactory_dsh.paths import REPO_ROOT, project_for_nodes
 from test_fast_modes import PLAN, QA_PASS
+import c46_cases
 from tests_support import (
     smoke_state,
     OVERWATCH_PASS,
@@ -210,7 +211,7 @@ def test_create_mode_is_itself_a_mode():
     mode = CreateMode()
     graph = mode.graph()
     front = {"prepare", "survey", "research_director", "record_findings", "gate_research",
-             "strategy_director", "synthesize_strategy", "review", "design",
+             "strategy_director", "synthesize_strategy", "review", "repair_strategy", "design",
              "check_design_claims", "gate_design_review", "gate_strategy",
              "classify_reloop", "scope_reloop"}
     loop = (LOOP_NODES - {"deliver", "delivery_gate"}) | {"install", "install_gate"}
@@ -527,21 +528,31 @@ def test_the_gate_reloops_once_then_the_person_decides_with_its_reasons(tmp_path
                                                       "- only 0 approach was considered")
 
 
-def test_a_bad_design_is_retried_with_its_reasons(tmp_path):
-    bad = _coherent()
-    bad["considered"] = [{"approach": "one", "why_not": ""}]
-    model = FakeModel([
-        *create_script(NAME, [render(good_files(NAME))])[:2],
-        json.dumps(bad), strategy_answer(NAME), DESIGN_ANSWER, render(good_files(NAME)),
-        *REVIEW_ANSWERS,
-    ])
+@pytest.mark.parametrize("attempts, writes", [(None, 1), (1, 2)])
+def test_a_design_without_changes_goes_to_the_gate_with_fail(tmp_path, attempts, writes):
+    """Design's design review, which advises (C42): a design missing ## Changes goes to the
+    person with the gap on the card; raising ``design_review_attempts`` restores a rewrite."""
+    from refactory_dsh.nn.executor import RunContext, render as render_notes
+
+    no_changes = DESIGN_ANSWER.split("## Changes")[0] + "## Tests\n\n- run it\n"
+    model = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME),
+                       *[no_changes] * writes])
+    knobs = [] if attempts is None else [f"design_review_attempts={attempts}"]
     result = create_module.create(
-        _config(name=NAME, brief="count", workdir=tmp_path / "run"), client=model
-    )
-    assert result.smoke_score and result.smoke_score > 0
-    assert "at least two" in model.prompts[3], (
-        "the strategy retry must be told what was wrong with the design"
-    )
+        CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run",
+                     knobs=knobs), client=model)
+    assert result.gate_stop == "gate_strategy", result.error
+    designs = _step_prompts(model.prompts, "design")
+    assert len(designs) == writes
+    if writes == 2:
+        assert "missing the section the build needs" in designs[1]
+    ctx = RunContext(tmp_path / "run")
+    ctx.facts = json.loads((tmp_path / "run" / "facts.json").read_text())
+    question = render_notes(CreateMode().build().nodes["gate_strategy"].notes, ctx)
+    assert "Design review: FAIL, 1 unresolved\n- the design is missing the section the " \
+           "build needs, or it is empty: ## Changes" in question, question
+    knob = CreateMode.declare()["design_review_attempts"]
+    assert (knob.default, knob.hi) == (0, 2)
 
 
 # ── a generated package is never loaded in this process ────────────────────
@@ -1162,30 +1173,6 @@ def test_the_card_shows_the_designs_summary_both_reviews_and_the_advisories(tmp_
     assert "Pitfalls" not in question and "pitfalls check skipped" in ctx.facts["pitfall_coverage"]
 
 
-def test_a_design_without_changes_goes_back_once_then_to_the_gate_with_fail(tmp_path):
-    """Design's design review: a design missing ## Changes is rewritten once (default
-    ``design_review_attempts``), then the person decides with the gap on the card."""
-    from refactory_dsh.nn.executor import RunContext, render as render_notes
-
-    no_changes = DESIGN_ANSWER.split("## Changes")[0] + "## Tests\n\n- run it\n"
-    model = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME),
-                       no_changes, no_changes])
-    result = create_module.create(
-        CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run"),
-        client=model)
-    assert result.gate_stop == "gate_strategy", result.error
-    designs = _step_prompts(model.prompts, "design")
-    assert len(designs) == 2
-    assert "missing the section the build needs" in designs[1]
-    ctx = RunContext(tmp_path / "run")
-    ctx.facts = json.loads((tmp_path / "run" / "facts.json").read_text())
-    question = render_notes(CreateMode().build().nodes["gate_strategy"].notes, ctx)
-    assert "Design review: FAIL, 1 unresolved\n- the design is missing the section the " \
-           "build needs, or it is empty: ## Changes" in question, question
-    knob = CreateMode.declare()["design_review_attempts"]
-    assert (knob.default, knob.hi) == (1, 2)
-
-
 def test_the_design_rewrite_cap_holds_when_the_knob_bound_is_bypassed(tmp_path):
     """The owner's rule in code: create's design is rewritten at most twice, even for a
     ``design_review_attempts`` its knob bound would refuse."""
@@ -1238,6 +1225,224 @@ def test_a_document_send_back_revises_only_the_design(tmp_path):
     assert "RELOOP-NOTE" in design and DOCUMENT_REVISION in design
     # The design review clears the send-back's instruction for the next pass.
     assert again.facts["gate_revision_instruction"] == ""
+
+
+# ── C46: a wiring-only strategy problem is repaired, not re-synthesized ─────────
+
+def _review_ctx(tmp_path, raw: str):
+    from refactory_dsh.nn import RunContext
+
+    ctx = RunContext(tmp_path, knobs={}, facts={"name": NAME, "requires_input": ""}, task={})
+    ctx.write_json("brief.json", {"name": NAME, "brief": "fix the bug", "requires_input": []})
+    ctx.write_text("strategy.json", raw)
+    return ctx
+
+
+@pytest.mark.parametrize("run", sorted(c46_cases.FEEDBACK))
+def test_the_benchs_wiring_gaps_need_no_redo(tmp_path, run):
+    """The four strategies V15 sent back for a whole 5-8 minute synthesis (create bench,
+    2026-11-30). No node of them provably produces the fact (`brief`, the worktree's
+    `emit_scope`, `source_context`, `repo_manifest`: the package's own prepare would have
+    to), so each goes to one small repair, given the run's own V15 message and create's
+    hint, and its wiring-only answer passes with the change on the card."""
+    ctx = _review_ctx(tmp_path, c46_cases.strategy(run))
+    assert create_ops.review_design(ctx) == "repair"
+    brief = ctx.facts["strategy_repair"]
+    assert c46_cases.FEEDBACK[run] in brief
+    for fact in c46_cases.FIX[run]:
+        assert (f"{{{{{fact}}}}} for `{'verifier' if run in ('c1_m3', 'c1_m4') else 'emit'}`: "
+                f"nothing produces it; the start node `prepare` should produce it") in brief
+    assert "design_attempts_used" not in ctx.facts
+    # What the repair answers: the same strategy, prepare producing the facts.
+    ctx.write_text("strategy.json", c46_cases.strategy(run, fixed=True))
+    assert create_ops.review_design(ctx) == "proceed"
+    assert ctx.facts["strategy_review_status"].startswith("Strategy review: PASS")
+    assert ctx.facts["strategy_review_advisory"].splitlines()[0] == (
+        f"- wiring: repaired: {', '.join(c46_cases.FIX[run])} added to `prepare`'s produces")
+    assert "design_attempts_used" not in ctx.facts
+
+
+def test_a_repair_that_changes_more_than_the_wiring_is_set_aside(tmp_path):
+    """C46 review: a "repair" that also changed the approach, added a knob and rewrote a
+    prompt is refused in code; the strategy it was given is sent back instead."""
+    given = c46_cases.strategy("d2_m3")
+    ctx = _review_ctx(tmp_path, given)
+    assert create_ops.review_design(ctx) == "repair"
+    answer = json.loads(c46_cases.strategy("d2_m3", fixed=True))
+    answer["chosen"], answer["why"] = "two", "it is better"
+    answer["knobs"].append({"name": "extra", "kind": "int", "default": 1})
+    answer["nodes"][1]["prompt_template"] = "Do something else. {{defect_report}}"
+    ctx.write_text("strategy.json", json.dumps(answer))
+    verdict = create_ops.review_design(ctx)
+    assert verdict == "reloop" and "V15 [emit]: needs {{repo_manifest}}" in verdict.reason
+    assert ctx.read_text("strategy.json") == given
+    assert "a repair that changed more than the wiring was set aside" in \
+        ctx.facts["strategy_review_advisory"] + ctx.facts["design_review"]
+
+
+@pytest.mark.parametrize("before, after, verdict", [
+    ({"nodes": [{"id": "a", "produces": []}], "chosen": "x"},
+     {"nodes": [{"id": "a", "produces": ["f"]}], "chosen": "x"}, (True, "f added to `a`'s produces")),
+    ({"nodes": [{"id": "a", "reads": []}]}, {"nodes": [{"id": "a", "reads": ["r.txt"]}]},
+     (True, "r.txt added to `a`'s reads")),
+    ({"nodes": [{"id": "a"}], "chosen": "x"}, {"nodes": [{"id": "a"}], "chosen": "y"}, (False, "")),
+    ({"nodes": [{"id": "a", "writes": []}]}, {"nodes": [{"id": "a", "writes": ["w"]}]},
+     (False, "")),
+    ({"nodes": [{"id": "a"}]}, {"nodes": [{"id": "a"}, {"id": "b"}]}, (False, "")),
+    ({"nodes": [{"id": "a"}], "edges": []}, {"nodes": [{"id": "a"}], "edges": [{"source": "a"}]},
+     (False, "")),
+])
+def test_a_repair_may_change_only_the_wiring(before, after, verdict):
+    assert create_ops.repair_changes(json.dumps(before), json.dumps(after)) == verdict
+    assert create_ops.repair_changes("not json", json.dumps(after)) == (False, "")
+
+
+def test_a_platform_ops_output_is_declared_on_the_node_that_calls_it(tmp_path):
+    """The verifier names `{{change}}`; the strategy's materialise node calls repo_change's
+    materialise, whose own declaration produces it (read from the platform's graphs), but
+    the strategy left it out: declared there in code, with no model call."""
+    payload = json.loads(c46_cases.strategy("c1_m3", fixed=True))
+    materialise = next(n for n in payload["nodes"] if n["id"] == "materialise")
+    materialise["produces"].remove("change")
+    assert "change" in create_ops.platform_producers()["refactory_dsh.repo_change:materialise"]
+    ctx = _review_ctx(tmp_path, json.dumps(payload))
+    assert create_ops.review_design(ctx) == "proceed"
+    assert ctx.facts["strategy_review_advisory"].splitlines()[0] == (
+        "- wiring: {{change}} declared on `materialise`, which calls "
+        "refactory_dsh.repo_change:materialise, whose declaration produces it")
+
+
+def test_what_code_declares_holds_across_the_repair(tmp_path):
+    """A strategy with a platform op's output left out (declared in code) and a real gap
+    (repaired): the card names both once the repaired strategy passes."""
+    payload = json.loads(c46_cases.strategy("c1_m3"))
+    next(n for n in payload["nodes"] if n["id"] == "materialise")["produces"].remove("change")
+    ctx = _review_ctx(tmp_path, json.dumps(payload))
+    assert create_ops.review_design(ctx) == "repair"
+    given = json.loads(ctx.read_text(create_ops.REPAIR_INPUT))
+    given["nodes"][0]["produces"].append("brief")
+    ctx.write_text("strategy.json", json.dumps(given))
+    assert create_ops.review_design(ctx) == "proceed"
+    assert ctx.facts["strategy_review_advisory"].splitlines()[0] == (
+        "- wiring: {{change}} declared on `materialise`, which calls "
+        "refactory_dsh.repo_change:materialise, whose declaration produces it; "
+        "repaired: brief added to `prepare`'s produces")
+
+
+def test_the_declared_fact_is_there_when_the_agent_renders_on_both_runtimes(tmp_path,
+                                                                           monkeypatch):
+    """The fact code declares on a platform op's node is the op's real output: the walker
+    renders it into the agent's prompt, and the spine's node runner writes it to the
+    facts its prompts are filled from."""
+    from refactory_dsh import nn
+    from refactory_dsh.lowering import DECLARATIONS
+    from refactory_dsh.run import run_node
+
+    from refactory_dsh.create_ops import SURVEY_FILE
+
+    strategy = {"nodes": [
+        {"id": "survey", "kind": "op", "call": "refactory_dsh.create_ops:survey",
+         "writes": ["survey.json", SURVEY_FILE], "produces": ["existing"]},
+        {"id": "explain", "kind": "agent", "prompt_template": "Pick one. {{survey}}",
+         "writes": ["choice.md"], "produces": ["choice"]}],
+        "edges": [{"source": "survey", "target": "explain"}], "start": "survey", "knobs": []}
+    raw, notes = create_ops.auto_declare(json.dumps(strategy))
+    assert notes and "survey" in json.loads(raw)["nodes"][0]["produces"]
+    state = json.loads(raw)
+    graph = nn.Graph.from_state({"start": "survey", "nodes": {n["id"]: n for n in state["nodes"]},
+                                 "edges": state["edges"]})
+
+    class Declared(nn.Mode):
+        name = "declared"
+
+        def build(self):
+            return graph
+
+    model = FakeModel(["the first"])
+    run = Declared().run(tmp_path / "walker", model=model)
+    assert run.exit_ok, run.error
+    [prompt] = [p for p in model.prompts if "Pick one." in p]
+    assert "Existing packages" in prompt and "{{survey}}" not in prompt
+    spine = tmp_path / "spine"
+    (spine / DECLARATIONS).parent.mkdir(parents=True, exist_ok=True)
+    (spine / DECLARATIONS).write_text(json.dumps({"survey": {
+        "reads": [], "writes": ["survey.json", SURVEY_FILE], "produces": state["nodes"][0]["produces"]}}))
+    facts = run_node("refactory_dsh.create_ops:survey", workdir=spine, node_id="survey")
+    assert facts["survey"].startswith("Existing packages")
+
+
+def test_a_mixed_wiring_list_is_not_repaired():
+    assert create_ops._repairable(["V15 [a]: needs {{x}}", "V3 [b]: y"])
+    assert not create_ops._repairable(["V15 [a]: needs {{x}}",
+                                       "the declared graph does not build: z"])
+    assert not create_ops._repairable(["the strategy could not be reviewed: KeyError"])
+    assert not create_ops._repairable([])
+
+
+def test_a_raised_form_send_back_is_not_preempted_by_a_repair(tmp_path):
+    """With ``design_attempts`` raised, a strategy with a form problem and a V15 gap goes
+    back for a whole synthesis, as the owner asked; the repair is for wiring alone."""
+    payload = json.loads(c46_cases.strategy("d2_m3"))
+    payload["considered"] = [{"approach": "one"}]
+    ctx = _review_ctx(tmp_path, json.dumps(payload))
+    ctx.knobs["design_attempts"] = 1
+    assert create_ops.review_design(ctx) == "reloop"
+
+
+def test_no_declaration_is_tried_without_a_v15_gap(tmp_path, monkeypatch):
+    def unexpected(raw):
+        raise AssertionError("auto_declare ran without a V15 gap")
+
+    monkeypatch.setattr(create_ops, "auto_declare", unexpected)
+    payload = json.loads(c46_cases.strategy("d2_m3", fixed=True))
+    payload["considered"] = [{"approach": "one"}]
+    ctx = _review_ctx(tmp_path, json.dumps(payload))
+    assert create_ops.review_design(ctx) == "proceed"
+
+
+def test_a_repair_that_fails_falls_back_to_the_send_back_within_the_cap(tmp_path):
+    ctx = _review_ctx(tmp_path, c46_cases.strategy("d2_m3"))
+    assert create_ops.review_design(ctx) == "repair"
+    # The repair answered the strategy unchanged: the send-back, counted.
+    assert create_ops.review_design(ctx) == "reloop"
+    assert ctx.facts["design_attempts_used"] == 1
+    # Out of send-backs (one binding by default), the synthesis's next strategy, still
+    # broken, goes on with FAIL on the card: no repair either, so never a third loop.
+    assert create_ops.review_design(ctx) == "proceed"
+    assert ctx.facts["strategy_review_status"].startswith("Strategy review: FAIL, 1 unresolved")
+    assert ctx.facts["strategy_repairs_used"] == 1
+
+
+def test_a_strategy_that_is_not_json_is_sent_back_not_repaired(tmp_path):
+    ctx = _review_ctx(tmp_path, "a plan in prose")
+    assert create_ops.review_design(ctx) == "reloop"
+
+
+@pytest.mark.parametrize("run", ["c1_m3", "d2_m3"])
+def test_a_wiring_gap_costs_no_second_synthesis(tmp_path, run):
+    """On the walker: the synthesis runs once, one small repair, then the design."""
+    model = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, c46_cases.strategy(run),
+                       c46_cases.strategy(run, fixed=True), DESIGN_ANSWER])
+    result = create_module.create(
+        CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run"),
+        client=model)
+    assert result.gate_stop == "gate_strategy", result.error
+    asked = [p for p in model.prompts if "fails the graph validator's wiring checks" in p]
+    assert len(asked) == 1
+    assert _front_steps(model.prompts)["synthesize"] == 1
+    facts = json.loads((tmp_path / "run" / "facts.json").read_text())
+    assert facts["strategy_review_status"].startswith("Strategy review: PASS")
+    assert c46_cases.FIX[run][0] in json.loads(facts["strategy"])["nodes"][0]["produces"]
+
+
+def test_the_strategy_prompt_states_the_wiring_rule_in_one_line():
+    prompt = CreateMode().build().nodes["synthesize_strategy"].prompt_template
+    assert "- Every fact an agent's prompt fills in must be in an earlier node's " \
+           "`produces`.\n" in prompt
+    # Said without a `{{…}}` slot, which the prompt would itself have to be given (V15).
+    from refactory_dsh.nn.validate import validate_state
+    mode = CreateMode()
+    assert validate_state(mode.state_dict(), invariants=mode.invariants()) == []
 
 
 def test_the_research_prompt_states_the_shape_and_the_retry(tmp_path):

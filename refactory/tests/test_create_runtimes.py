@@ -1,7 +1,8 @@
 """A create run on design's build loop, through each runtime's real entry point.
 
-The scenario: a brief for a small counter package, the person's approval of the
-strategy, one build that passes the package check (its structure, its smoke and its
+The scenario: a brief for a small counter package whose strategy has a form problem and
+whose design lacks ## Changes (C42: both go to the person, not back), the person's
+approval, one build that passes the package check (its structure, its smoke and its
 empty-input run), passing reviews and judges, and the install. The walker runs it through
 ``python -m refactory_dsh.create``; the spine through ``refactory ceo --mode create``, each
 node its own process. Both runtimes drive the same scripted agents (`parity_dsh.py`), and
@@ -41,6 +42,21 @@ pytestmark = [
 
 NAME = "looped_counter"
 BRIEF = "Count to a target."
+#: C42: the reviews before the person's gate advise. A strategy with a form problem (one
+#: approach considered) and a design without ## Changes each go to the gate, not back.
+_ONE = {**json.loads(strategy_answer(NAME)), "considered": [{"approach": "count up", "why_not": ""}]}
+#: C46: its first strategy also has two wiring gaps (V15): an agent reads {{brief}} and
+#: {{count_plan}}, which no node of it produces; one small repair adds them to the start
+#: node's produces (a wiring-only change), with no second synthesis.
+UNWIRED = json.dumps({**_ONE, "nodes": [*_ONE["nodes"], {
+    "id": "explain", "kind": "agent", "prompt_template": "Explain {{brief}} with {{count_plan}}",
+    "writes": ["explain.md"], "produces": ["explanation"]}],
+    "edges": [*_ONE["edges"], {"source": "finish", "target": "explain"}]})
+ONE_APPROACH = json.dumps({**json.loads(UNWIRED), "nodes": [
+    {**node, "produces": [*node.get("produces", []), "brief", "count_plan"]}
+    if node["id"] == _ONE["start"]
+    else node for node in json.loads(UNWIRED)["nodes"]]})
+NO_CHANGES = DESIGN_ANSWER.split("## Changes")[0] + "## Tests\n\n- the package check\n"
 
 
 def _with_outcomes(files: dict[str, str]) -> dict[str, str]:
@@ -99,8 +115,9 @@ SCRIPT: dict[str, list[Any]] = {
     "strategy_director": [{"text": PERSPECTIVES_ANSWER, "files": {
         "strategy/simplest.md": "### FND-simplest-1 — the simplest thing\n\n# simplest\n\nDetails.\n",
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],
-    "synthesize_strategy": [strategy_answer(NAME)],
-    "design": [DESIGN_ANSWER],
+    "synthesize_strategy": [UNWIRED],
+    "repair_strategy": [ONE_APPROACH],
+    "design": [NO_CHANGES],
     "emit": [render(FILES)],
     "early_asks_check": [{"judge": "early_asks"}],
     "health_checker": [REVIEW_ANSWERS[0]],
@@ -311,3 +328,22 @@ def test_a_headless_create_run_narrates_each_phase_once_and_ends_with_how_to_run
     from refactory_dsh import trust
     record = world.base / "refactory-home" / trust.TRUSTED
     assert str(world.project.resolve()) in json.loads(record.read_text())
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_the_reviews_before_the_gate_advise_and_send_nothing_back(worlds, runtime):
+    """C42 on both runtimes: one strategy pass and one design pass, though the strategy
+    has a form problem and the design no ## Changes; both are on the person's card."""
+    world = worlds[runtime]
+    nodes = [call["node"] for call in world.calls()]
+    assert nodes.count("synthesize_strategy") == 1 and nodes.count("design") == 1, nodes
+    facts = json.loads((world.run / "facts.json").read_text())
+    # C46: the real gap was repaired by one small call, not a second synthesis.
+    assert nodes.count("repair_strategy") == 1, nodes
+    repair = next(call for call in world.calls() if call["node"] == "repair_strategy")
+    assert "V15 [explain]: needs {{brief}}, {{count_plan}}," in repair["prompt"]
+    assert "repaired: brief, count_plan added to `start`'s produces" in \
+        facts["strategy_review_advisory"]
+    facts = json.loads((world.run / "facts.json").read_text())
+    assert facts["strategy_review_status"].startswith("Strategy review: FAIL, 1 unresolved")
+    assert facts["design_review_status"].startswith("Design review: FAIL, 1 unresolved")

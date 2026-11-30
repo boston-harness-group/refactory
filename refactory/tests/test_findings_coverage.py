@@ -494,14 +494,15 @@ def test_scripted_create_run_finding_coverage(tmp_path, monkeypatch):
         "Design: A package with one mode that counts up to a target and scores how close "
         "it lands.\n\nDesign review: PASS, nothing blocks the build\n\n"
         "Strategy review: PASS\n\nSuccess check: none declared; the built mode's verifier will judge its output against the brief alone\n\nOther advisories: 1\n"
-        "- research: finding not mapped to a node or knob, nor [set-aside: reason]: "
-        "FND-api-surface-1 "), question
+        "- research: 1 finding not mapped to a node or knob, nor set aside "
+        "(FND-api-surface-1; strategy-review.txt lists each)"), question
     assert "Approve the design before any code is written?" in question
 
 
-def _create_review_ctx(tmp_path, findings: dict, *, considered: int = 2):
+def _create_review_ctx(tmp_path, findings: dict, *, considered: int = 2, unwired: bool = False):
     """A create review gate's context: one research finding and one perspective finding
-    on disk, and a strategy whose ``findings`` field maps them as *findings* says."""
+    on disk, and a strategy whose ``findings`` field maps them as *findings* says. With
+    *unwired*, an agent node needs a fact no earlier step produces (V15, a wiring problem)."""
     ctx = nn.RunContext(tmp_path, facts={"name": "x", "requires_input": ""})
     ctx._declared_reads = ("strategy.json", "brief.json", "research/", "strategy/")
     (tmp_path / "research").mkdir()
@@ -515,11 +516,19 @@ def _create_review_ctx(tmp_path, findings: dict, *, considered: int = 2):
         "knobs": [{"name": "input_dir", "kind": "str", "default": "",
                    "description": "folder of CSVs"}],
         "nodes": [{"id": "analyse", "kind": "op", "call": "ops:analyse",
-                   "knobs": ["input_dir"], "writes": ["report.json"], "produces": ["rows"]}],
-        "edges": [], "start": "analyse", "score": "rows",
+                   "knobs": ["input_dir"], "writes": ["report.json"], "produces": ["rows"]},
+                  *([{"id": "explain", "kind": "agent", "prompt_template": "Explain {{plan_notes}}",
+                      "writes": ["explain.md"], "produces": ["explanation"]}] if unwired else [])],
+        "edges": [{"source": "analyse", "target": "explain"}] if unwired else [],
+        "start": "analyse", "score": "rows",
         "findings": findings,
     }))
     return ctx
+
+
+#: The wiring problem `_create_review_ctx(unwired=True)` has (V15): a real gap, which
+#: no node of the strategy produces (C46: only a platform op's own output is declared in code).
+UNWIRED = "- V15 [explain]: needs {{plan_notes}}"
 
 
 def _card(facts: dict) -> list[str]:
@@ -551,11 +560,13 @@ def test_create_review_lists_unmapped_findings_on_the_card_instead_of_relooping(
     lines = _card(ctx.facts)
     assert lines[:4] == ["Design review: PASS", "Strategy review: PASS",
                          "Success check: none declared; the built mode's verifier will judge its output against the brief alone", "Other advisories: 2"]
-    assert lines[4].startswith("- research: finding not mapped to a node or knob, nor "
-                               "[set-aside: reason]: FND-api-1 ")
+    # One line per source, short (C42); strategy-review.txt lists each finding.
+    assert lines[4] == ("- research: 1 finding not mapped to a node or knob, nor set aside "
+                        "(FND-api-1; strategy-review.txt lists each)")
     # Labelled by source: FND-simple-1 is a perspective's (strategy/simple.md).
-    assert lines[5].startswith("- perspective: finding not mapped to a node or knob, nor "
-                               "[set-aside: reason]: FND-simple-1 ")
+    assert lines[5] == ("- perspective: 1 finding not mapped to a node or knob, nor set aside "
+                        "(FND-simple-1; strategy-review.txt lists each)")
+    assert "FND-api-1" in ctx.read_text("strategy-review.txt")
 
 
 def test_create_review_card_has_no_advisories_when_every_finding_is_mapped(tmp_path):
@@ -567,41 +578,48 @@ def test_create_review_card_has_no_advisories_when_every_finding_is_mapped(tmp_p
     assert _card(ctx.facts) == ["Design review: PASS", "Strategy review: PASS", "Success check: none declared; the built mode's verifier will judge its output against the brief alone"]
 
 
-def test_create_review_still_reloops_a_structural_problem(tmp_path):
-    """C34: a structural problem from the graph validator still sends the strategy back,
-    and only it is the reason; the unmapped findings ride along as advisory for the rewrite."""
+def test_create_review_still_reloops_a_wiring_problem(tmp_path):
+    """C42: the graph validator is a code check and stays binding: a V-rule problem sends
+    the strategy back (once by default), and only the problems are the reason; the
+    unmapped findings ride along as advisory for the rewrite."""
     from refactory_dsh import create_ops
 
-    ctx = _create_review_ctx(tmp_path, {}, considered=1)
+    ctx = _create_review_ctx(tmp_path, {}, unwired=True)
+    # C46: first one small repair; it answered the strategy unchanged, so the send-back.
+    assert create_ops.review_design(ctx) == "repair"
     verdict = create_ops.review_design(ctx)
     assert verdict == "reloop"
-    assert verdict.reason == "- only 1 approach was considered; a choice needs at least two"
+    assert verdict.reason.startswith(UNWIRED)
     assert ctx.facts["design_attempts_used"] == 1
     assert ctx.facts["strategy_review_status"] == ""
     feedback = ctx.facts["design_review"]
     assert feedback.startswith(verdict.reason + "\n\n## Advisory")
     assert "FND-api-1" in feedback and "FND-api-1" in ctx.read_text("strategy-review.txt")
+    # Out of its one send-back, it goes on, FAIL on the card.
+    assert create_ops.review_design(ctx) == "proceed"
+    assert _card(ctx.facts)[1:3] == ["Strategy review: FAIL, 1 unresolved",
+                                     _card(ctx.facts)[2]]
+    assert _card(ctx.facts)[2].startswith(UNWIRED)
 
 
-def test_create_review_sends_back_once_then_the_person_decides_with_the_problems_shown(tmp_path):
-    """C34 follow-up: by default a structural problem sends the strategy back once; the
-    second failure goes on, and the person's card shows FAIL and the problem, worded as
-    design's card words an exhausted review. Nothing is raised."""
+def test_a_form_problem_goes_on_the_card_and_is_not_sent_back_by_default(tmp_path):
+    """C42, the owner: reviews before the gate advise. A form problem (one approach
+    considered) goes on at once, FAIL on the card; the knob raised sends it back again."""
     from refactory_dsh import create_ops
 
-    ctx = _create_review_ctx(tmp_path, {}, considered=1)
-    assert create_ops.review_design(ctx) == "reloop"
-    assert create_ops.review_design(ctx) == "proceed"
-    assert ctx.facts["design_attempts_used"] == 1
     problem = "- only 1 approach was considered; a choice needs at least two"
-    assert ctx.facts["strategy_review_status"] == ("Strategy review: FAIL, 1 unresolved\n" + problem
-                                                   + "\nSuccess check: none declared; the built mode's verifier will judge its output against the brief alone")
+    ctx = _create_review_ctx(tmp_path, {}, considered=1)
+    assert create_ops.review_design(ctx) == "proceed"
+    assert "design_attempts_used" not in ctx.facts
     lines = _card(ctx.facts)
     assert lines[:5] == ["Design review: PASS", "Strategy review: FAIL, 1 unresolved", problem,
-                         "Success check: none declared; the built mode's verifier will judge its output against the brief alone", "Other advisories: 2"]
-    assert lines[5].startswith("- research: ")
-    # A plan the person sends back at the gate gets no further send-back of its own.
-    assert create_ops.review_design(ctx) == "proceed"
+                         "Success check: none declared; the built mode's verifier will judge its output against the brief alone",
+                         "Other advisories: 2"]
+    raised = _create_review_ctx(tmp_path / "raised", {}, considered=1)
+    raised.knobs["design_attempts"] = 1
+    assert [create_ops.review_design(raised) for _ in range(2)] == ["reloop", "proceed"]
+    assert raised.facts["strategy_review_status"] == ("Strategy review: FAIL, 1 unresolved\n" + problem
+                                                      + "\nSuccess check: none declared; the built mode's verifier will judge its output against the brief alone")
 
 
 def test_create_review_allows_two_sends_back_when_asked(tmp_path):
@@ -626,17 +644,14 @@ def test_the_hard_cap_holds_when_the_knob_bound_is_bypassed(tmp_path):
 
 
 def test_a_strategy_that_failed_review_still_has_its_inputs_adopted(tmp_path):
-    """Deliberate: out of sends-back, the strategy goes on and its declared inputs are
-    adopted, so the design and the person's gate read them; the person approves or
-    corrects them there, with the review's FAIL on the card."""
+    """Deliberate: a strategy that goes on with problems (C42: at once, by default) has its
+    declared inputs adopted, so the design and the person's gate read them; the person
+    approves or corrects them there, with the review's FAIL on the card."""
     from refactory_dsh import create_ops
 
     ctx = _create_review_ctx(tmp_path, {}, considered=1)
     strategy = json.loads(ctx.read_text("strategy.json"))
     ctx.write_text("strategy.json", json.dumps({**strategy, "inputs": ["input_dir"]}))
-    assert create_ops.review_design(ctx) == "reloop"
-    assert "requires_input" not in ctx.read_json("brief.json", {}) or \
-        ctx.read_json("brief.json", {})["requires_input"] == []
     assert create_ops.review_design(ctx) == "proceed"
     assert ctx.facts["strategy_review_status"].startswith("Strategy review: FAIL")
     assert ctx.read_json("brief.json", {})["requires_input"] == ["input_dir"]
@@ -678,10 +693,16 @@ def test_no_strategy_shape_crashes_the_review(tmp_path, monkeypatch):
         ctx.write_text("strategy.json", raw)
         problems = create_ops._review(raw)
         assert isinstance(problems, list) and all(isinstance(p, str) for p in problems), raw
-        verdict = create_ops.review_design(ctx)
-        assert verdict in ("reloop", "proceed"), raw
-        if verdict == "reloop":
-            assert verdict.reason and create_ops.review_design(ctx) == "proceed", raw
+        # Sent back, or repaired (C46), at most a few times, then on: never a raise.
+        verdicts = []
+        for _ in range(4):
+            verdict = create_ops.review_design(ctx)
+            assert verdict in ("reloop", "repair", "proceed"), raw
+            verdicts.append(str(verdict))
+            if verdict == "proceed":
+                break
+        assert verdicts[-1] == "proceed" and len(verdicts) <= 3, (raw, verdicts)
+        if problems:
             assert ctx.facts["strategy_review_status"].startswith("Strategy review: FAIL"), raw
     named = create_ops._review(json.dumps({"knobs": ["input_dir"], "considered": 3}))
     assert "`considered` must be a list, not int" in named
@@ -711,6 +732,92 @@ def test_a_research_send_back_moves_the_old_research_and_perspectives_aside(tmp_
     assert not (tmp_path / create_ops.RESEARCH_SUPERSEDED / "2").exists()
 
 
+def test_many_problems_and_findings_stay_short_on_the_card(tmp_path):
+    """C42: the card stays short. Past three, the strategy's problems point at
+    strategy-review.txt; past six, the advisories point at the files that hold them."""
+    from refactory_dsh import create_ops, design_ops
+
+    status = create_ops.strategy_review_status([f"problem {n}" for n in range(1, 6)])
+    assert status.splitlines() == ["Strategy review: FAIL, 5 unresolved", "- problem 1",
+                                   "- problem 2", "- problem 3",
+                                   "- … and 2 more in strategy-review.txt"]
+    many = "\n".join(f"- research thing {n}" for n in range(1, 9))
+    lines = _card({"research_advisory": many, "strategy_review_advisory": "- one\n- two"})
+    assert lines[1] == "Other advisories: 10"
+    assert lines[2:] == ["- one", "- two", "- research: research thing 1",
+                         "- research: research thing 2", "- research: research thing 3",
+                         "- … and 5 more in strategy-review.txt, research-review.txt"]
+    assert design_ops.SHOWN_ADVISORIES == 6
+
+
+@pytest.mark.parametrize("change, problem", [
+    (lambda s: s.update(start="nowhere"), "start node 'nowhere' does not exist"),
+    (lambda s: s["nodes"].append({"id": "x", "kind": "banana"}), "unknown kind 'banana'"),
+    (lambda s: s["edges"].append({"source": "nowhere", "target": "analyse"}),
+     "edge references unknown node 'nowhere'"),
+])
+def test_a_graph_that_does_not_build_is_sent_back_not_advised(tmp_path, change, problem):
+    """C42 review: a plan whose graph does not build is a wiring problem, binding (sent
+    back), never advice, though form problems are; nor is it a repair (C46)."""
+    from refactory_dsh import create_ops
+
+    ctx = _create_review_ctx(tmp_path, {})
+    strategy = json.loads(ctx.read_text("strategy.json"))
+    change(strategy)
+    ctx.write_text("strategy.json", json.dumps(strategy))
+    verdict = create_ops.review_design(ctx)
+    assert verdict == "reloop" and "the declared graph does not build" in verdict.reason
+    assert problem in verdict.reason
+
+
+def test_a_review_that_crashes_is_sent_back_not_advised(tmp_path, monkeypatch):
+    """C42 review: a strategy whose review crashed (a shape no check foresaw) is a wiring
+    problem: sent back, never advice."""
+    from refactory_dsh import create_ops
+
+    def crash(raw):
+        raise KeyError("nodes")
+
+    monkeypatch.setattr(create_ops, "_structural_problems", crash)
+    ctx = _create_review_ctx(tmp_path, {})
+    verdict = create_ops.review_design(ctx)
+    assert verdict == "reloop"
+    assert "the strategy could not be reviewed: KeyError" in verdict.reason
+
+
+def test_unmapped_findings_collapse_to_the_first_three_ids():
+    from refactory_dsh import create_ops
+
+    unmapped = ": finding not mapped to a node or knob, nor [set-aside: reason]: "
+    lines = [f"- research{unmapped}FND-a-{n} \"x\" (from research/a.md)" for n in range(1, 6)]
+    lines += ["- research: the findings could not be checked",
+              f"- perspective{unmapped}FND-p-1 \"y\" (from strategy/p.md)"]
+    assert create_ops._collapsed(lines) == [
+        "- research: 5 findings not mapped to a node or knob, nor set aside (FND-a-1, FND-a-2, "
+        "FND-a-3 and 2 more; strategy-review.txt lists each)",
+        "- research: the findings could not be checked",
+        "- perspective: 1 finding not mapped to a node or knob, nor set aside (FND-p-1; "
+        "strategy-review.txt lists each)"]
+
+
+def test_exactly_three_claims_are_listed_whole():
+    lines = _card({"claims_check": {"unverified": ["c1", "c2", "c3"], "notes": []}})
+    assert lines[1:5] == ["Unverified claims (high, advisory): 3", "- unverified claim: c1",
+                          "- unverified claim: c2", "- unverified claim: c3"]
+    assert not any("more in facts.json" in line for line in lines)
+
+
+def test_many_claims_stay_short_on_the_card():
+    """C42 review: unverified claims and the claims check's notes collapse past three."""
+    lines = _card({"claims_check": {"unverified": [f"claim {n}" for n in range(1, 6)],
+                                    "notes": [f"note {n}" for n in range(1, 5)]}})
+    assert lines[1:10] == ["Unverified claims (high, advisory): 5", "- unverified claim: claim 1",
+                           "- unverified claim: claim 2", "- unverified claim: claim 3",
+                           "- … and 2 more in facts.json (claims_check)",
+                           "Claims check (advisory): 4 notes", "- note 1", "- note 2", "- note 3"]
+    assert lines[10] == "- … and 1 more in facts.json (claims_check)"
+
+
 def test_create_refuses_more_than_two_strategy_sends_back(tmp_path, monkeypatch):
     """The owner: never more than two sends-back; the person reads the strategy at the gate."""
     project = tmp_path / "project"
@@ -719,7 +826,7 @@ def test_create_refuses_more_than_two_strategy_sends_back(tmp_path, monkeypatch)
     from refactory_dsh.create import CreateConfig, CreateError, CreateMode, create
 
     knob = CreateMode.declare()["design_attempts"]
-    assert (knob.default, knob.coerce(2)) == (1, 2)
+    assert (knob.default, knob.coerce(2)) == (0, 2)
     model = FakeModel([])
     with pytest.raises(CreateError, match="above the upper bound 2"):
         create(CreateConfig(name="test_pkg", brief="count", single_shot=True,
@@ -739,10 +846,14 @@ def test_an_exhausted_create_review_reaches_the_gate_instead_of_stopping_the_run
     from refactory_dsh.create import CreateConfig, CreateMode, create
     from refactory_dsh.nn.executor import RunContext, render
 
-    one_approach = json.dumps({**json.loads(strategy_answer("test_pkg")),
-                               "considered": [{"approach": "only", "why_not": ""}]})
-    model = FakeModel([RESEARCH_ANSWER, "perspectives", one_approach, one_approach,
-                       DESIGN_ANSWER])
+    # A wiring problem (V15), which stays binding (C42): sent back once, then it goes on.
+    good = json.loads(strategy_answer("test_pkg"))
+    unwired = json.dumps({**good, "nodes": [*good["nodes"], {
+        "id": "explain", "kind": "agent", "prompt_template": "Explain {{plan_notes}}",
+        "writes": ["explain.md"], "produces": ["explanation"]}],
+        "edges": [*good["edges"], {"source": "finish", "target": "explain"}]})
+    # The repair (C46) answers it unchanged, so it is sent back once; then it goes on.
+    model = FakeModel([RESEARCH_ANSWER, "perspectives", unwired, unwired, unwired, DESIGN_ANSWER])
     result = create(CreateConfig(name="test_pkg", brief="count", single_shot=True,
                                  workdir=tmp_path / "create"), client=model)
     assert result.gate_stop == "gate_strategy", result.error
@@ -752,7 +863,7 @@ def test_an_exhausted_create_review_reaches_the_gate_instead_of_stopping_the_run
     ctx.facts = json.loads((workdir / "facts.json").read_text())
     question = render(CreateMode().build().nodes["gate_strategy"].notes, ctx)
     assert ("\n\nStrategy review: FAIL, 1 unresolved\n"
-            "- only 1 approach was considered") in question, question
+            "- V15 [explain]: needs {{plan_notes}}") in question, question
 
 
 def test_status_shows_the_create_strategy_review_at_the_gate(tmp_path):

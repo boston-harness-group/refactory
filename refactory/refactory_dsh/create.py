@@ -395,16 +395,16 @@ class CreateMode(build_loop.LoopLimits, Mode):
             # The build loop's knobs (`build_loop.build_loop_knobs`), as design declares them.
             **loop,
             "design_attempts": Knob(
-                1, "int", lo=0, hi=STRATEGY_SENDBACKS_CAP,
-                description="how many times a strategy whose intended graph does not "
-                            "hold together is sent back before it goes to the approval "
-                            "gate as it is, its problems on the card; research coverage "
-                            "is advisory and never sends it back",
+                0, "int", lo=0, hi=STRATEGY_SENDBACKS_CAP,
+                description="how many times a strategy with form problems is sent back "
+                            "before it goes on, its problems on the approval card (default "
+                            "0: advice only); a graph that does not wire up is sent back at "
+                            "least once; research coverage never sends it back",
             ),
             # Design's design review (`design_ops.gate_design_review`), bounded by the
             # owner's rule: never more than two automatic sends-back (C36-3).
             "design_review_attempts": Knob(
-                1, "int", lo=0, hi=STRATEGY_SENDBACKS_CAP,
+                0, "int", lo=0, hi=STRATEGY_SENDBACKS_CAP,
                 description="how many times a design whose ## Changes section is missing "
                             "or empty is sent back for a rewrite before it goes to the "
                             "approval gate as it is; every other finding is advisory and "
@@ -648,13 +648,29 @@ class CreateMode(build_loop.LoopLimits, Mode):
         graph.add(Node(
             "review", "gate", evaluator=f"{OPS}:review_design",
             reads=("strategy.json", "brief.json", "research/", "strategy/"),
-            writes=("strategy-review.txt", "brief.json"),
-            produces=("design_review", "design_attempts_used",
+            # strategy.json and the strategy fact, when it declares a platform fact in code.
+            writes=("strategy-review.txt", "brief.json", "strategy.json",
+                    "strategy-repair-input.json"),
+            produces=("strategy", "design_review", "design_attempts_used",
                       "finding_coverage", "strategy_review_status", "strategy_review_advisory",
-                      "requires_input"),
+                      "requires_input", "strategy_repair", "strategy_repair_pending",
+                      "strategy_repairs_used", "strategy_declared"),
             knobs=("design_attempts",),
-            max_iterations=8,
+            # Each strategy is reviewed again after its one repair (C46).
+            max_iterations=16,
             notes="check the intended graph before any code exists",
+        ))
+        # C46: a strategy whose only binding problems are wiring (the validator's V-rules,
+        # e.g. V15 "needs {{brief}}") is repaired by one small call, not a whole synthesis;
+        # review checks the result again, and a repair that fails falls back to the
+        # send-back. The problems name the node to fix where it can be inferred.
+        graph.add(Node(
+            "repair_strategy", "agent",
+            tool_policy="none",
+            prompt_template="{{strategy_repair}}",
+            writes=("strategy.json",),
+            produces=("strategy",),
+            notes="make the smallest edit to strategy.json that fixes its wiring problems",
         ))
         # ── sort the person's send-back at gate_strategy, as design does (C36-8) ──
         # classify_reloop reads the person's feedback and says whether it is about the
@@ -807,6 +823,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
         graph.connect("strategy_director", "synthesize_strategy")
         graph.connect("synthesize_strategy", "review")
         graph.connect("review", "synthesize_strategy", condition="reloop")
+        graph.connect("review", "repair_strategy", condition="repair")
+        graph.connect("repair_strategy", "review")
         graph.connect("review", "design", condition="proceed")
         graph.connect("design", "check_design_claims")
         graph.connect("check_design_claims", "gate_design_review")

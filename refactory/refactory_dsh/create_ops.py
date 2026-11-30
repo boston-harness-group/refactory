@@ -7,6 +7,7 @@ is only what it produces — a directory of Python that becomes a new package.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -665,6 +666,7 @@ Rules:
 - Omit kind-specific fields that do not apply to that node. All node ids named by
   edges, subgraph boundaries, targets and sources must exist in `nodes`.
 - Every read must be written by some node, and every declared knob consumed.
+- Every fact an agent's prompt fills in must be in an earlier node's `produces`.
 - `closest_existing` must name a mode from the survey, or be 'none' if none is close.
 - `inputs` names every knob that receives *data to process* (a file, a folder, text),
   as opposed to a *setting* (a threshold, a model name, a timeout). Each must be a
@@ -793,9 +795,13 @@ def _authored_knobs(mode: dict[str, Any]) -> list[str]:
 
 
 #: The most times create's strategy review may send a plan back (``design_attempts``,
-#: default 1 as design's ``design_review_attempts``): the person reads the strategy at
+#: default 0 since C42, the wiring check at least once): the person reads the design at
 #: the gate, so a plan still wrong after that goes to them with its problems shown.
 STRATEGY_SENDBACKS_CAP = 2
+
+#: How many times the strategy's wiring problems (`_review_parts`) send it back even when
+#: ``design_attempts`` is 0: the graph validator is a code check, not a model's opinion.
+WIRING_SENDBACKS = 1
 
 
 def review_design(ctx: Any) -> str:
@@ -807,7 +813,8 @@ def review_design(ctx: Any) -> str:
     resolved, because the package that will define them does not exist yet.
 
     Only those structural problems (`_review`) send the strategy back, at most
-    ``design_attempts`` times (default 1, at most `STRATEGY_SENDBACKS_CAP`); sends-back
+    ``design_attempts`` times (default 0 since C42, at most `STRATEGY_SENDBACKS_CAP`; the
+    wiring check, at least once, `WIRING_SENDBACKS`); sends-back
     are counted, not visits, so a plan the person sends back at ``gate_strategy`` gets
     only the ones it has not had. Out of them, the plan goes on to the design as it is,
     and the person's gate after it shows ``Strategy review: FAIL, N unresolved`` and the
@@ -822,8 +829,39 @@ def review_design(ctx: Any) -> str:
     from refactory_dsh.design_ops import _advisory_block
 
     raw = ctx.read_text("strategy.json")
-    allowed = int(ctx.knob("design_attempts", 1))
-    problems = _review(raw)
+    # The owner (C42): reviews before the person's gate advise. Form problems send the
+    # plan back only when ``design_attempts`` is raised (default 0); the wiring check
+    # (`_review_parts`) is mechanical and stays binding: at least one send-back. Never
+    # more than `STRATEGY_SENDBACKS_CAP`.
+    allowed = min(int(ctx.knob("design_attempts", 0)), STRATEGY_SENDBACKS_CAP)
+    binding = min(max(allowed, WIRING_SENDBACKS), STRATEGY_SENDBACKS_CAP)
+    # C46: the strategy a repair answered is held to the strategy it was given: only its
+    # wiring may change (`repair_changes`), or it is set aside and the send-back follows.
+    repaired = bool(ctx.facts.get("strategy_repair_pending"))
+    ctx.set_fact("strategy_repair_pending", False)
+    notes: list[str] = [note for note in str(ctx.facts.get("strategy_declared") or "")
+                        .split("; ") if note] if repaired else []
+    if repaired and ctx.exists(REPAIR_INPUT):
+        given = ctx.read_text(REPAIR_INPUT)
+        accepted, added = repair_changes(given, raw)
+        if accepted:
+            notes += [f"repaired: {added}"] if added else []
+        else:
+            raw = given
+            ctx.write_text("strategy.json", raw)
+            ctx.set_fact("strategy", raw)
+            notes.append("a repair that changed more than the wiring was set aside")
+    form, wiring = _review_parts(raw)
+    # C46: a fact an agent names that a node of the strategy provably produces (it calls a
+    # platform op that declares it) is declared in code, with no model call.
+    if any(problem.startswith("V15") for problem in wiring):
+        raw, now = auto_declare(raw)
+        notes += now
+        if now:
+            ctx.write_text("strategy.json", raw)
+            ctx.set_fact("strategy", raw)
+            form, wiring = _review_parts(raw)
+    problems = wiring + form
     try:
         coverage = findings_coverage.gate_problems(ctx, document='strategy.json')
     except Exception as exc:  # a strategy whose nodes or knobs are not lists (`_review`)
@@ -831,12 +869,27 @@ def review_design(ctx: Any) -> str:
                     f"{type(exc).__name__}: {exc}"]
     advisories = [f"- {_finding_source(problem)}: {_finding_advisory(problem)}"
                   for problem in coverage]
+    if notes:
+        advisories.insert(0, "- wiring: " + "; ".join(notes))
     sent = int(ctx.facts.get("design_attempts_used", 0) or 0)
     report = "\n".join(f"- {problem}" for problem in problems)
     # A rewrite also shows what is advisory, to fix while it is there, as design's does.
     advisory_block = _advisory_block([line[2:] for line in advisories])
     ctx.write_text("strategy-review.txt", (report or "ok") + advisory_block + "\n")
-    if problems and sent < min(allowed, STRATEGY_SENDBACKS_CAP):
+    sends = (wiring and sent < binding) or (form and sent < allowed)
+    # C46: a send-back for wiring alone (the graph validator's V-rules) is first a small
+    # repair (`repair_strategy`), not a whole synthesis: the problems name the node to fix.
+    # One repair per strategy the synthesis writes; review checks the repaired one again,
+    # and a repair that does not fix it falls back to the send-back below.
+    if sends and not repaired and _repairable(wiring) and not (form and sent < allowed):
+        ctx.set_fact("strategy_repair_pending", True)
+        ctx.set_fact("strategy_repairs_used", int(ctx.facts.get("strategy_repairs_used", 0) or 0) + 1)
+        ctx.set_fact("strategy_repair", _repair_brief(wiring, raw))
+        ctx.set_fact("strategy_declared", "; ".join(notes))
+        ctx.write_text(REPAIR_INPUT, raw)
+        return Verdict("repair", "\n".join(f"- {problem}" for problem in wiring))
+    ctx.set_fact("strategy_declared", "" if sends else "; ".join(notes))
+    if sends:
         ctx.set_fact("design_attempts_used", sent + 1)
         ctx.set_fact("design_review", report + advisory_block)
         ctx.set_fact("strategy_review_status", "")
@@ -846,7 +899,7 @@ def review_design(ctx: Any) -> str:
     # card (`design_ops.design_review_status`) showing what is unresolved and advisory.
     ctx.set_fact("design_review", report or "(the intended design is coherent)")
     ctx.set_fact("strategy_review_status", strategy_review_status(problems) + success_check_line(ctx.workdir))
-    ctx.set_fact("strategy_review_advisory", "\n".join(advisories))
+    ctx.set_fact("strategy_review_advisory", "\n".join(_collapsed(advisories)))
     _adopt_strategy_inputs(ctx, raw)
     return "proceed"
 
@@ -943,6 +996,203 @@ def _finding_advisory(problem: str) -> str:
     return problem
 
 
+#: How many finding ids an advisory line names before it points at the file (C42).
+SHOWN_FINDINGS = 3
+
+
+def _collapsed(advisories: list[str]) -> list[str]:
+    """The strategy's advisories for the card, short (C42): the unmapped findings of one
+    source in one line, naming the first few ids and pointing at strategy-review.txt,
+    which lists each; any other line as it is."""
+    unmapped: dict[str, list[str]] = {}
+    lines: list[str] = []
+    marker = ": finding not mapped to a node or knob, nor [set-aside: reason]: "
+    for line in advisories:
+        label, sep, rest = line[2:].partition(marker)
+        if not sep:
+            lines.append(line)
+            continue
+        if label not in unmapped:
+            unmapped[label] = []
+            lines.append(label)  # placeholder, replaced below in order
+        unmapped[label].append(rest.split(" ", 1)[0])
+    out: list[str] = []
+    for line in lines:
+        if line in unmapped:
+            ids = unmapped[line]
+            named = ", ".join(ids[:SHOWN_FINDINGS]) + (
+                f" and {len(ids) - SHOWN_FINDINGS} more" if len(ids) > SHOWN_FINDINGS else "")
+            out.append(f"- {line}: {len(ids)} finding{'s' if len(ids) != 1 else ''} not mapped "
+                       f"to a node or knob, nor set aside ({named}; strategy-review.txt lists each)")
+        else:
+            out.append(line)
+    return out
+
+
+@functools.lru_cache(maxsize=1)
+def platform_producers() -> dict[str, frozenset[str]]:
+    """Each platform op (``refactory_dsh.…`` call or evaluator) and the facts it declares,
+    read from the installed modes' own graphs, so the list follows the ops' declarations."""
+    found: dict[str, set[str]] = {}
+    for name in registry.discover_names(project_for_nodes()):
+        try:
+            package = registry.load(name, project_for_nodes())
+        except PackageError:
+            continue
+        for mode_class in package.modes:
+            try:
+                graph = mode_class().graph()
+            except Exception:  # a mode that cannot build declares nothing here
+                continue
+            for node in graph.nodes.values():
+                ref = node.call or node.evaluator
+                if ref and ref.startswith("refactory_dsh."):
+                    found.setdefault(ref, set()).update(node.produces)
+    return {ref: frozenset(facts) for ref, facts in found.items()}
+
+
+def _strategy_graph(raw: str) -> tuple[dict[str, Any], dict[str, dict[str, Any]], Any,
+                                       list[tuple[str, str]]] | None:
+    """A strategy's payload, its nodes by id, its graph, and each (agent, fact) where an
+    agent's prompt names a fact no earlier node declares on every path (V15); None for a
+    shape `_review` names instead."""
+    from refactory_dsh.nn import Graph
+    from refactory_dsh.nn.validate import available_inputs, template_facts
+
+    try:
+        payload = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+        nodes = {str(n["id"]): n for n in payload["nodes"] if isinstance(n, dict) and "id" in n}
+        graph = Graph.from_state({"start": str(payload.get("start") or ""), "nodes": nodes,
+                                  "edges": list(payload.get("edges") or ())})
+        knob_values = {str(k["name"]): k.get("default") for k in payload.get("knobs") or ()
+                       if isinstance(k, dict) and "name" in k}
+        available = available_inputs(graph)
+    except Exception:
+        return None
+    missing = []
+    for node_id in sorted(graph.reachable()):
+        node = graph.nodes.get(node_id)
+        if node is None or node.kind != "agent":
+            continue
+        have = available.get(node_id, set())
+        missing += [(node_id, fact) for fact in sorted(template_facts(node, knob_values))
+                    if ("fact", fact) not in have]
+    return payload, nodes, graph, missing
+
+
+def auto_declare(raw: str) -> tuple[str, list[str]]:
+    """Declare in code a fact a strategy's agent names that a node of it really produces
+    (C46): the node calls a platform op whose own declaration produces it
+    (`platform_producers`, read from the platform's graphs), as repo_change's materialise
+    produces ``change``. A fact no node of the strategy provably produces is a real gap,
+    left to the repair, so the builder produces it. Returns the strategy (as JSON) and one
+    note per declaration; the validator checks the result again."""
+    found = _strategy_graph(raw)
+    if found is None:
+        return raw, []
+    payload, nodes, _graph, missing = found
+    producers = platform_producers()
+    refs = {node_id: str(node.get("call") or node.get("evaluator") or "")
+            for node_id, node in nodes.items()}
+    notes: list[str] = []
+    for agent, fact in missing:
+        makers = [other for other, ref in refs.items()
+                  if other != agent and fact in producers.get(ref, ())]
+        if not makers:
+            continue
+        produces = nodes[makers[0]].setdefault("produces", [])
+        if fact not in produces:
+            produces.append(fact)
+            notes.append(f"{{{{{fact}}}}} declared on `{makers[0]}`, which calls "
+                         f"{refs[makers[0]]}, whose declaration produces it")
+    if not notes:
+        return raw, []
+    return json.dumps(payload, indent=2) + "\n", notes
+
+
+#: A problem from the graph validator (`nn.validate`): "V15 [node]: …".
+_V_RULE = re.compile(r"V\d+\b")
+
+
+def _repairable(wiring: list[str]) -> bool:
+    """Whether a small repair may fix the wiring: only the validator's V-rules, none of
+    them a graph that does not build or a review that crashed."""
+    return bool(wiring) and all(_V_RULE.match(problem) for problem in wiring)
+
+
+def _producer_hints(raw: str) -> list[str]:
+    """Create's own hint for each V15 gap (the shared validator's message is left alone):
+    the nodes that produce the fact but not before the agent on every path, or else the
+    start node, which must then produce it."""
+    found = _strategy_graph(raw)
+    if found is None:
+        return []
+    _payload, nodes, graph, missing = found
+    hints = []
+    for agent, fact in missing:
+        makers = sorted(other for other, node in nodes.items()
+                        if other != agent and fact in (node.get("produces") or ()))
+        if makers:
+            hints.append(f"{{{{{fact}}}}} for `{agent}`: {', '.join(f'`{m}`' for m in makers)} "
+                         f"produce{'s' if len(makers) == 1 else ''} it, but not before "
+                         f"`{agent}` on every path")
+        elif graph.start in nodes and graph.start != agent:
+            hints.append(f"{{{{{fact}}}}} for `{agent}`: nothing produces it; the start node "
+                         f"`{graph.start}` should produce it (and declare it in `produces`)")
+    return hints
+
+
+#: Where review keeps the strategy it sent to the repair, to compare the answer with.
+REPAIR_INPUT = "strategy-repair-input.json"
+#: The node fields a repair may change: the wiring.
+WIRING_FIELDS = ("produces", "reads")
+
+
+def repair_changes(before: str, after: str) -> tuple[bool, str]:
+    """Whether a repair changed only the wiring (`WIRING_FIELDS` of nodes that were there),
+    compared field by field in code, and what it added; ``(False, "")`` for anything else
+    (another field, a node, an edge, a knob, the approach)."""
+    try:
+        old = json.loads(before[before.index("{"): before.rindex("}") + 1])
+        new = json.loads(after[after.index("{"): after.rindex("}") + 1])
+        old_nodes, new_nodes = old.get("nodes"), new.get("nodes")
+        if not (isinstance(old_nodes, list) and isinstance(new_nodes, list)
+                and len(old_nodes) == len(new_nodes)):
+            return False, ""
+
+        def strip(payload: dict[str, Any]) -> dict[str, Any]:
+            return {**payload, "nodes": [
+                {k: v for k, v in node.items() if k not in WIRING_FIELDS}
+                if isinstance(node, dict) else node for node in payload["nodes"]]}
+
+        if strip(old) != strip(new):
+            return False, ""
+        added = []
+        for was, now in zip(old_nodes, new_nodes):
+            for field in WIRING_FIELDS:
+                extra = [str(item) for item in now.get(field) or ()
+                         if item not in (was.get(field) or ())]
+                if extra:
+                    added.append(f"{', '.join(extra)} added to `{now.get('id')}`'s {field}")
+        return True, "; ".join(added)
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return False, ""
+
+
+def _repair_brief(wiring: list[str], raw: str) -> str:
+    """What `repair_strategy` is given: the validator's problems, create's hint for each
+    gap (`_producer_hints`), and the strategy to edit as little as fixes them. Only a
+    change to the nodes' `WIRING_FIELDS` is accepted (`repair_changes`)."""
+    hints = _producer_hints(raw)
+    return ("The strategy below fails the graph validator's wiring checks:\n"
+            + "\n".join(f"- {problem}" for problem in wiring)
+            + ("\n\nWhere each fact should come from:\n" + "\n".join(f"- {h}" for h in hints)
+               if hints else "")
+            + "\n\nFix them by changing only the nodes' `produces` and `reads` lists; any "
+            "other change is refused. Answer with the whole strategy JSON object and nothing "
+            "else.\n\n## The strategy\n" + raw.strip() + "\n")
+
+
 def strategy_review_status(problems: list[str]) -> str:
     """What create's strategy review left unresolved, as design's
     `design_ops.design_review_status` words a review: ``Strategy review: PASS``, or
@@ -951,7 +1201,15 @@ def strategy_review_status(problems: list[str]) -> str:
     headline, at the gate after the design (C36-3)."""
     head = (f"Strategy review: FAIL, {len(problems)} unresolved" if problems
             else "Strategy review: PASS")
-    return "\n".join([head, *(f"- {problem}" for problem in problems)])
+    shown = [f"- {problem}" for problem in problems[:SHOWN_PROBLEMS]]
+    if len(problems) > SHOWN_PROBLEMS:
+        # The card stays short (C42); strategy-review.txt lists every problem.
+        shown.append(f"- … and {len(problems) - SHOWN_PROBLEMS} more in strategy-review.txt")
+    return "\n".join([head, *shown])
+
+
+#: How many unresolved strategy problems the card names before it points at the file.
+SHOWN_PROBLEMS = 3
 
 
 def success_check_line(workdir: Path | str) -> str:
@@ -1112,10 +1370,20 @@ def _review(raw: str) -> list[str]:
     review's cap, and then shown on the card. A crash here stopped the run, and the
     driver restarted the step: the unbounded loop the owner ruled out.
     """
+    form, wiring = _review_parts(raw)
+    return form + wiring
+
+
+def _review_parts(raw: str) -> tuple[list[str], list[str]]:
+    """`_review`'s problems in two kinds (C42): the strategy's *form* (two approaches
+    considered, the chosen/why/score fields, closest_existing, valid knobs, a field's
+    type), advice unless ``design_attempts`` is raised; and its *wiring* (no JSON object,
+    a graph that does not build, the graph validator's V-rules), the mechanical check that
+    stays binding."""
     try:
         return _structural_problems(raw)
     except Exception as exc:  # a shape no check above foresaw: still the strategy's problem
-        return [f"the strategy could not be reviewed: {type(exc).__name__}: {exc}"]
+        return [], [f"the strategy could not be reviewed: {type(exc).__name__}: {exc}"]
 
 
 def _list_field(payload: dict[str, Any], field: str, problems: list[str], *,
@@ -1140,16 +1408,16 @@ def _list_field(payload: dict[str, Any], field: str, problems: list[str], *,
     return kept
 
 
-def _structural_problems(raw: str) -> list[str]:
+def _structural_problems(raw: str) -> tuple[list[str], list[str]]:
     from refactory_dsh.nn import Graph, Knob, validate
 
     raw = str(raw or "")
     try:
         payload = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
     except (ValueError, json.JSONDecodeError) as exc:
-        return [f"the strategy answer is not a JSON object: {exc}"]
+        return [], [f"the strategy answer is not a JSON object: {exc}"]
     if not isinstance(payload, dict):
-        return ["the strategy answer is not a JSON object"]
+        return [], ["the strategy answer is not a JSON object"]
 
     problems: list[str] = []
     considered = _list_field(payload, "considered", problems, of_objects=False)
@@ -1200,15 +1468,14 @@ def _structural_problems(raw: str) -> list[str]:
             "edges": edges,
         })
     except Exception as exc:
-        return problems + [f"the declared graph does not build: {exc}"]
+        return problems, [f"the declared graph does not build: {exc}"]
 
     try:
         issues = validate(graph, {name: knob.default for name, knob in knobs.items()},
                           declared_knobs=knobs, resolve_calls=False)
     except Exception as exc:
-        return problems + [f"the declared graph cannot be checked: {exc}"]
-    problems.extend(str(issue) for issue in issues)
-    return problems
+        return problems, [f"the declared graph cannot be checked: {exc}"]
+    return problems, [str(issue) for issue in issues]
 
 
 def ctx_existing() -> list[str]:
