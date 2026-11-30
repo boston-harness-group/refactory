@@ -775,6 +775,13 @@ def test_unmapped_findings_collapse_to_the_first_three_ids():
         "strategy-review.txt lists each)"]
 
 
+def test_exactly_three_claims_are_listed_whole():
+    lines = _card({"claims_check": {"unverified": ["c1", "c2", "c3"], "notes": []}})
+    assert lines[1:5] == ["Unverified claims (high, advisory): 3", "- unverified claim: c1",
+                          "- unverified claim: c2", "- unverified claim: c3"]
+    assert not any("more in facts.json" in line for line in lines)
+
+
 def test_many_claims_stay_short_on_the_card():
     """C42 review: unverified claims and the claims check's notes collapse past three."""
     lines = _card({"claims_check": {"unverified": [f"claim {n}" for n in range(1, 6)],
