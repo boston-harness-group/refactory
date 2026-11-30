@@ -279,7 +279,7 @@ def test_a_case_the_tool_fails_is_advice_retired_and_followed_by_another_form(
         return real(*args, **kwargs)
 
     monkeypatch.setattr(create_ops, "run_adversarial", counted)
-    result = package_check.check(ctx, attempt="a1.self")
+    result = package_check.check(ctx, attempt="a1")
     # Advice, not a fix-up: the check passes.
     assert result.ok, result.stdout
     assert "the success author's cases (advice for the person): finding" in result.stdout
@@ -300,29 +300,28 @@ def test_a_case_the_tool_fails_is_advice_retired_and_followed_by_another_form(
     manifest = {e["id"]: e for e in json.loads((folder / "manifest.json").read_text())}
     assert manifest["aliased"].get("retired") and manifest["aliased-b"]["status"] == "valid"
     # The same commit is judged once: the check beside the reviews reuses it.
+    # Another check of the same commit stands on the kept results, though the author has
+    # a new case by now; the builder's self-check never runs them.
     ran = calls.count(success_author.RECEIPT)
-    package_check.check(ctx, attempt="a1")
+    package_check.check(ctx, attempt="a2")
     assert calls.count(success_author.RECEIPT) == ran
     assert ctx.read_json(success_author.RECEIPT)["status"] == "finding"
-    # Another self-check of the same commit stands on the kept results too, though the
-    # author has a new case by now.
-    package_check.check(ctx, attempt="a2.self")
+    package_check.check(ctx, attempt="a3.self")
     assert calls.count(success_author.RECEIPT) == ran
-    assert ctx.read_json(success_author.RECEIPT)["status"] == "finding"
 
 
-def test_an_author_still_working_is_waited_for_by_a_later_check(tmp_path, monkeypatch):
+def test_an_author_still_working_has_its_cases_run_by_a_later_check(tmp_path, monkeypatch):
     sample = _folder(tmp_path / "person-repo", CALLS)
     ctx = _run(tmp_path, monkeypatch, tool_files(MIGRATOR, case_repo=NOTHING), sample,
                declared=("repo",))
     ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(sample)}})
     folder = _authored(ctx, case_files("module", MODULE, MODULE_DONE))
     success_author._write_status(folder, state="running", pid=os.getpid())
-    assert package_check.check(ctx, attempt="a1.self").ok
-    assert ctx.read_json(success_author.RECEIPT)["status"] == "running"
-    # It finished during the reviews: the check beside them runs its cases.
-    success_author._write_status(folder, state="done")
     assert package_check.check(ctx, attempt="a1").ok
+    assert ctx.read_json(success_author.RECEIPT)["status"] == "running"
+    # It has finished by the next check: its cases run there.
+    success_author._write_status(folder, state="done")
+    assert package_check.check(ctx, attempt="a2").ok
     assert ctx.read_json(success_author.RECEIPT)["status"] == "pass"
 
 
@@ -337,7 +336,7 @@ def test_a_case_the_packages_code_names_word_for_word_is_retired_unjudged(
                declared=("repo",))
     ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(sample)}})
     _authored(ctx, case_files("aliased", ALIASED, ALIASED_DONE))
-    assert package_check.check(ctx, attempt="a1.self").ok
+    assert package_check.check(ctx, attempt="a1").ok
     rows = ctx.read_json(success_author.RECEIPT)["cases"]
     assert [(r["id"], r["status"]) for r in rows] == [("aliased", "leaked")]
     assert (ctx.workdir / success_author.RETIRED / "aliased").is_dir()

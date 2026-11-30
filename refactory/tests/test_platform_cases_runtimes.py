@@ -1,10 +1,13 @@
-"""The platform's own cases on each runtime's real entry point (C58 v1).
+"""The platform's own cases and the success author on each runtime's real entry point
+(C58 v1, C55 v1).
 
-A create run whose first build reads pytest's exit code as its verdict: the platform's
-crash case, beside the smoke in the self-check, finds the crash it counts as a caught
-defect, and the builder fixes it before any review. The walker runs it through
-``python -m refactory_dsh.create``; the spine through ``refactory ceo --mode create``, each
-node its own process, with the same scripted agents (`parity_dsh.py`).
+A create run whose build reads pytest's exit code as its verdict: the platform's crash
+case, beside the reviews, finds the crash it counts as a caught defect, as advice for the
+judges, never a send-back; the success author, started before the first build, writes a
+sealed case whose run is advice too; and a builder that rewrites its own failing case is
+refused. The walker runs it through ``python -m refactory_dsh.create``; the spine through
+``refactory ceo --mode create``, each node its own process, with the same scripted agents
+(`parity_dsh.py`).
 """
 from __future__ import annotations
 
@@ -15,8 +18,7 @@ import pytest
 
 import test_create_runtimes as runtimes
 from test_create_runtimes import BRIEF, RUNTIMES, World
-from test_platform_cases import (BUGGY, FIXED, NAIVE_DETECTOR, OUTCOMES_DETECTOR, _folder,
-                                 tool_files)
+from test_platform_cases import BUGGY, FIXED, NAIVE_DETECTOR, _folder, tool_files
 from tests_support import render
 
 pytestmark = runtimes.pytestmark
@@ -47,7 +49,7 @@ SCRIPT = {**runtimes.SCRIPT,
           "synthesize_strategy": [runtimes.strategy_answer(NAME)],
           "design": [DESIGN],
           "success_author": [{"text": "cases written", "files": CASE}],
-          "emit": [render(FIRST), render({"ops.py": OUTCOMES_DETECTOR})]}
+          "emit": [render(FIRST)]}
 
 
 def _knobs(world: World) -> list[str]:
@@ -85,27 +87,26 @@ def worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, World]:
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
-def test_a_crash_counted_as_caught_is_a_self_check_fix_up_on_each_runtime(worlds, runtime):
+def test_a_crash_counted_as_caught_is_advice_for_the_judges_on_each_runtime(worlds, runtime):
+    """The platform's cases ran beside the reviews, never in the self-check: the builder
+    was not sent back, and the judges were shown the finding with the reviews."""
     world = worlds[runtime]
     nodes = [call["node"] for call in world.calls()]
-    assert nodes.count("emit") == 2, nodes
-    # The fix-up came before any review: one review round, of the fixed build.
-    for reviewer in ("health_checker", "code_reviewer", "qa_director"):
-        assert nodes.count(reviewer) == 1, (reviewer, nodes)
-    assert nodes.index("health_checker") > max(i for i, n in enumerate(nodes) if n == "emit")
+    assert nodes.count("emit") == 1, nodes
     records = [json.loads(line) for line in
                (world.run / "self-check-record.jsonl").read_text().splitlines()]
-    assert [(r["outcome"], r.get("stage")) for r in records] == [("fixup", "platform"),
-                                                                 ("pass", "pass")]
-    second = [call for call in world.calls() if call["node"] == "emit"][1]["prompt"]
-    assert "platform case check: crash:" in second
+    assert [(r["outcome"], r.get("stage")) for r in records] == [("pass", "pass")]
     receipt = json.loads((world.run / "platform-cases.json").read_text())
     statuses = {case["family"]: case["status"] for case in receipt["cases"]}
-    assert statuses["crash"] == "pass" and receipt["status"] == "pass", receipt
-    # The cases ran outside the run directory.
+    assert statuses["crash"] == "finding" and receipt["advisory"] is True, receipt
+    judge = next(call for call in world.calls() if call["node"] == "qa_judge")
+    assert "## Advisory cases (never a send-back on their own)" in judge["prompt"] or \
+        "- crash: finding" in (world.run / "reviews" / "qa-synthesized.md").read_text()
+    # The cases ran outside the run directory, and their folders are gone.
     for case in receipt["cases"]:
         if case.get("workdir"):
             assert not Path(case["workdir"]).is_relative_to(world.run)
+            assert not Path(case["workdir"]).exists()
     created = json.loads((world.run / "create.json").read_text())
     assert created["installed"] is True
 
@@ -114,7 +115,7 @@ def test_a_crash_counted_as_caught_is_a_self_check_fix_up_on_each_runtime(worlds
 def test_the_success_author_writes_sealed_cases_that_run_as_advice(worlds, runtime):
     """Started before the first build on each runtime, the author worked outside the run
     directory from the brief and the approved condition, never the package; its case ran
-    on the fixed tool in a package check, as advice."""
+    on the tool beside the reviews, as advice."""
     world = worlds[runtime]
     calls = [call for call in world.calls() if call["node"] == "success_author"]
     assert len(calls) == 1, [call["node"] for call in world.calls()]

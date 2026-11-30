@@ -35,8 +35,8 @@ pass from one fail. A case that fails this is given back to the author once with
 failed (`repair`, as C50's probe gate gives a broken probe one repair); still broken, it
 is ``oracle-invalid`` and never a finding.
 
-**Advisory.** The package check runs the valid cases on the attempt (`run_cases`) beside
-its other runs, once the author is done, and records them (`RECEIPT`): a case the tool
+**Advisory.** The package check beside the reviews runs the valid cases on the attempt
+(`run_cases`), once the author is done, and records them (`RECEIPT`): a case the tool
 fails is a warning for the person, never a send-back, until the cases are measured on
 packages outside the benchmark. A case found once is retired: shown to the builder in
 full (`RETIRED`), and the author writes a second instance of its family in another form
@@ -519,6 +519,9 @@ def run_cases(ctx: Any, *, project: Path | None, guard: Path, identifier: str,
     if commit:
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(receipt, indent=2) + "\n")
+    # Recorded: the attempt's runs and subjects go (the cases and their results stay).
+    shutil.rmtree(folder / "runs" / (commit or "none"), ignore_errors=True)
+    shutil.rmtree(folder / "subjects", ignore_errors=True)
     return receipt
 
 

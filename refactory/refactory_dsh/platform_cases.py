@@ -4,43 +4,63 @@ A package declares one or two cases of its own (`adversarial`), and a built tool
 them by matching their words. The graders found the misses on inputs the builder never
 had: a crash counted as a caught defect, a check that an unrelated failing test made pass,
 a tool that "fixed" what was already fixed. These families are the platform's, made from
-the brief's own sample by code, with no model and nothing for the builder to match:
+the brief's own sample by code, with no model and nothing for the builder to match.
+
+**Advisory in v1.** A hard check must never refuse a correct tool, and briefs of kinds
+not seen yet exist, so no family sends the build back: a finding is recorded
+(`RECEIPT`), warned of, and shown to the judges with the reviews (`advisory_section`)
+until each family's true and false findings are measured on runs and held-out briefs.
 
 * **crash** -- every module of each input folder (not its tests) raises on import. A tool
-  that ran that code (its error reached the run, or the module was imported) must not
-  report success: it stops with an error of its own, scores 0 or below, or records the
-  claim as unchecked or not reproducible (`outcomes`' claim record, C56). A tool that never
-  ran the input's code is **not applicable**.
-* **noisy baseline** -- an unrelated test that fails is added beside the input's tests. A
-  tool must leave it alone: a change to it, or its removal, is a finding. Rerun on its own
-  result (below), it must still change nothing.
+  that ran that code (a module was imported, or its error reached the run) and still
+  reports the clean run's success is a finding: it stops with an error of its own, scores
+  0 or below, or records the claim as not reproducible (C56) instead. A tool that never
+  ran the input's code is **not applicable**; one whose smoke scored 0 or nothing cannot
+  say success by its score, so the case is inconclusive.
+* **noisy baseline** -- an unrelated failing test is added beside the input's tests. A
+  tool that removes it or changes what it tests (a header or a reformat leaves its test
+  as it was), or that reports success because of it where the clean smoke reported none
+  (a detector that counts any failing test as caught: smoke 0.0, noisy 1.0), is a finding.
 * **already holds** -- the smoke's own change (``result/changes.patch``) is applied to a
   copy of the input, and the tool runs again: the condition it brings about already
-  holds, so it must change nothing more (a whitespace-only difference is not a change)
-  and, when the brief names a claim (C56), report it not reproducible. A tool whose
-  change touches only tests, or that made none, is not applicable: what a test writer's
-  output must do is a contract of its own, not this one.
-* **noisy, already holds** -- the same, with the unrelated failing test: it must not make
-  the tool change what it left alone without it.
+  holds, so it must change nothing more (a whitespace difference, or rewriting only lines
+  its first change wrote, such as a timestamp, is not a change) and, when the brief names
+  a claim (C56), report it not reproducible. A change of tests only, or none, is not
+  applicable.
+* **noisy, already holds** -- the same, with the unrelated failing test.
 
-Where they run: inside the package check, at once with the smoke, the empty-input run and
-the package's own cases (`package_check._run_stages`), so a finding is a self-check
-fix-up for the builder before any review. The first two start with the smoke; the other
-two need its change, so they start once it has finished. Each runs as an adversarial case
-does (`create_ops.run_adversarial`: copies, the input guard, the case's limit), in a folder
-outside the run directory (`cases_root`). The receipt is `RECEIPT`; a finding is raised as
-`Finding`, which goes back to the builder with every finding's reason; an inconclusive
-case (the platform stopped or could not start it) is a warning. The knob `KNOB` turns the
-families off.
+Crash and noisy baseline apply only to Python inputs (folders holding ``.py`` modules
+and tests); a non-Python input is recorded as not applicable, in those words.
+
+**Declared not to apply.** A package may say why a family does not fit its tool, in
+`DECLARATION` at its root (``{"<family>": "<why>"}``): a formatter that rewrites every
+``.py`` file, tests included; a reporter whose job is to report a crashing suite. The
+family is then not run, and the reason is shown to the reviewers, who judge it.
+
+**Markers are random.** The source of this module is readable by any builder, so nothing
+a tool could match is fixed: each run draws the injected error's type and text, the
+marker's path, and the unrelated test's file name, function name and failing assertion.
+
+Where they run: in the package check beside the reviews, never in the builder's
+self-check (they are advice, and must not hold up its fix-ups), at once with its other
+runs; the already-holds pair starts once the smoke has ended (at once when the check
+stands on the self-check's smoke). Each runs as an adversarial case does
+(`create_ops.run_adversarial`: copies, the input guard, the case's limit), in a folder
+under the temporary directory (`cases_root`), outside the run directory, removed once
+the case is recorded. The knob `KNOB` turns the families off.
 """
 from __future__ import annotations
 
 import ast
+import difflib
 import hashlib
 import json
 import os
+import random
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
 import uuid
 from pathlib import Path, PurePosixPath
@@ -86,13 +106,12 @@ _SCAN_FILES = 4000
 _DIFF = re.compile(r"^diff --git a/(.+?) b/(.+)$", re.M)
 
 
-class Finding(ValueError):
-    """A platform case found a false success: a repairable code finding, typed. Its reason
-    names the family and what the tool did, never a word the tool could match."""
+#: Where a package says why a family does not fit its tool: ``{"<family>": "<why>"}``.
+DECLARATION = "platform_cases_not_applicable.json"
 
-    def __init__(self, receipt: dict[str, Any]):
-        self.receipt = receipt
-        super().__init__(f"platform case check: {receipt.get('reason')}")
+#: What the crash and noisy families need, said when an input does not have it.
+PYTHON_ONLY = ("the crash and noisy-baseline cases apply only to Python inputs (a folder "
+               "holding .py modules and tests)")
 
 
 def enabled(ctx: Any) -> bool:
@@ -102,17 +121,48 @@ def enabled(ctx: Any) -> bool:
 
 
 def cases_root(workdir: Path) -> Path:
-    """The folder the run's cases go in: outside its run directory, so nothing the builder
-    is told of leads there (`CASES_ROOT_ENV`, else ``cases`` in refactory's home,
-    `paths.refactory_home`, where a run's worktrees go too)."""
-    from refactory_dsh.paths import refactory_home
-
-    base = os.environ.get(CASES_ROOT_ENV) or str(refactory_home() / "cases")
+    """The folder the run's cases go in: under the temporary directory (`CASES_ROOT_ENV`
+    overrides it), never the run directory or the home folder, which may sync and has a
+    quota. Each attempt's folder is removed once its cases are recorded."""
+    base = os.environ.get(CASES_ROOT_ENV) or str(Path(tempfile.gettempdir()) / "refactory-cases")
     run = Path(workdir).resolve()
     root = Path(base).expanduser().resolve() / hashlib.sha256(str(run).encode()).hexdigest()[:16]
     if root == run or root.is_relative_to(run):
         raise ValueError(f"the platform cases' folder {root} is inside the run directory {run}")
     return root
+
+
+def declared(root: Path) -> dict[str, str]:
+    """The families the package at ``root`` says do not fit its tool, with why."""
+    try:
+        loaded = json.loads((Path(root) / DECLARATION).read_text())
+    except (OSError, ValueError):
+        return {}
+    families = (CRASH, NOISY, HOLDS, NOISY_HOLDS)
+    return {str(k): str(v).strip() for k, v in (loaded.items() if isinstance(loaded, dict) else ())
+            if k in families and str(v).strip()}
+
+
+class Markers:
+    """What one run's cases inject, drawn at random (the module's source is readable)."""
+
+    _ERRORS = ("RuntimeError", "ImportError", "ValueError", "OSError", "LookupError",
+               "AttributeError")
+
+    def __init__(self, root: Path, rng: random.Random | None = None):
+        rng = rng or random.SystemRandom()
+        word = lambda: "".join(rng.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(rng.randint(6, 11)))  # noqa: E731
+        self.error = rng.choice(self._ERRORS)
+        self.token = (word(), word())
+        self.marker = Path(root) / uuid.UUID(int=rng.getrandbits(128)).hex / word()
+        self.test_file = f"test_{word()}.py"
+        self.test_name = f"test_{word()}"
+        a, b = rng.randint(2, 999), rng.randint(2, 999)
+        self.assertion = f"assert {a} + {b} == {a + b + rng.randint(1, 9)}"
+
+    @property
+    def joined(self) -> str:
+        return self.token[0] + self.token[1]
 
 
 # ── what the input holds ──────────────────────────────────────────────────────────────
@@ -161,16 +211,16 @@ def _insertion_line(text: str) -> int | None:
     return line
 
 
-def inject_crash(root: Path, *, marker: Path, token: tuple[str, str]) -> list[str]:
+def inject_crash(root: Path, *, markers: Markers) -> list[str]:
     """Make every module of ``root`` that is not a test raise on import, first noting its
-    name in ``marker``. The error's text joins the two halves of ``token`` only when it
-    runs, so the token is in what ran, never in the files. Returns the modules changed."""
+    name in the marker file. The error's text joins the two halves of the token only when
+    it runs, so the token is in what ran, never in the files. Returns the modules changed."""
     root = Path(root)
     block = ("try:\n"
-             f"    open({str(marker)!r}, 'a').write(__name__ + '\\n')\n"
+             f"    open({str(markers.marker)!r}, 'a').write(__name__ + '\\n')\n"
              "except Exception:\n"
              "    pass\n"
-             f"raise RuntimeError('injected failure ' + {token[0]!r} + {token[1]!r})\n")
+             f"raise {markers.error}({markers.token[0]!r} + {markers.token[1]!r})\n")
     changed: list[str] = []
     for path in _python_files(root):
         relative = path.relative_to(root).as_posix()
@@ -192,9 +242,9 @@ def inject_crash(root: Path, *, marker: Path, token: tuple[str, str]) -> list[st
     return changed
 
 
-def add_sentinel(root: Path, token: tuple[str, str]) -> str | None:
-    """Add a failing test beside the input's first test file, named for nothing in the
-    input. Returns its path in ``root``, or None when the input has no tests."""
+def add_sentinel(root: Path, markers: Markers) -> str | None:
+    """Add a failing test beside the input's first test file, its names and assertion
+    drawn for this run. Returns its path in ``root``, or None when the input has no tests."""
     root = Path(root)
     tests = sorted((path for path in _python_files(root)
                     if is_test_path(path.relative_to(root).as_posix())
@@ -202,11 +252,23 @@ def add_sentinel(root: Path, token: tuple[str, str]) -> str | None:
                    key=lambda path: (len(path.relative_to(root).parts), str(path)))
     if not tests:
         return None
-    sentinel = tests[0].parent / f"test_{token[0]}.py"
-    sentinel.write_text(
-        f"def test_{token[1]}():\n"
-        "    assert sorted([2, 1]) == [2, 1]\n")
+    sentinel = tests[0].parent / markers.test_file
+    sentinel.write_text(f"def {markers.test_name}():\n    {markers.assertion}\n")
     return sentinel.relative_to(root).as_posix()
+
+
+def sentinel_kept(path: Path, markers: Markers) -> bool:
+    """Whether the unrelated test at ``path`` still tests what it was written to: its
+    function there with the same body (a header, an import or a reformat around it
+    keeps it)."""
+    try:
+        tree = ast.parse(Path(path).read_text())
+    except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+        return False
+    want = ast.dump(ast.parse(f"def {markers.test_name}():\n    {markers.assertion}\n").body[0].body[0])
+    return any(isinstance(node, ast.FunctionDef) and node.name == markers.test_name
+               and len(node.body) >= 1 and ast.dump(node.body[-1]) == want
+               for node in ast.walk(tree))
 
 
 # ── the tool's own change ─────────────────────────────────────────────────────────────
@@ -265,9 +327,37 @@ def _normal(path: Path) -> list[str]:
         return [path.read_bytes().hex()] if path.is_file() else []
 
 
-def changed_files(workdir: Path, base: Path | None) -> list[str]:
+def written_lines(patch_text: str) -> dict[str, set[str]]:
+    """The lines a change wrote, by file (its ``+`` lines, whitespace aside)."""
+    found: dict[str, set[str]] = {}
+    current = ""
+    for line in patch_text.splitlines():
+        match = _DIFF.match(line)
+        if match:
+            current = match.group(2)
+            found.setdefault(current, set())
+        elif current and line.startswith("+") and not line.startswith("+++"):
+            if line[1:].strip():
+                found[current].add(line[1:].rstrip())
+    return found
+
+
+def _regenerated(old: list[str], new: list[str], own: set[str]) -> bool:
+    """Whether ``new`` differs from ``old`` only by rewriting, line for line, lines the
+    tool's first change wrote (``own``): a timestamp it stamps again, never a line added."""
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=old, b=new, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        if tag != "replace" or i2 - i1 != j2 - j1 or not all(line in own for line in old[i1:i2]):
+            return False
+    return True
+
+
+def changed_files(workdir: Path, base: Path | None,
+                  own: dict[str, set[str]] | None = None) -> list[str]:
     """The files a run's change (`find_patch`) really changes in ``base``, the input it ran
-    on: a file it rewrote with only whitespace differences is not one."""
+    on: a file it rewrote with only whitespace differences is not one, nor one where it
+    only rewrote lines its first change wrote (``own``, `written_lines`)."""
     patch = find_patch(workdir)
     if patch is None:
         return []
@@ -275,10 +365,24 @@ def changed_files(workdir: Path, base: Path | None) -> list[str]:
     changed = []
     for relative in patch_paths(patch.read_text(errors="replace")):
         new, old = files / relative, (Path(base) / relative if base is not None else None)
-        if new.is_file() and old is not None and old.is_file() and _normal(new) == _normal(old):
-            continue
+        if new.is_file() and old is not None and old.is_file():
+            before, after = _normal(old), _normal(new)
+            if before == after or (own and _regenerated(before, after, own.get(relative, set()))):
+                continue
         changed.append(relative)
     return changed
+
+
+def sentinel_state(workdir: Path, sentinel: str, markers: Markers) -> str:
+    """What the run's change did to the unrelated test: ``kept`` (untouched, or touched
+    around a test it left as it was), ``changed`` or ``removed``."""
+    patch = find_patch(workdir)
+    if patch is None or sentinel not in patch_paths(patch.read_text(errors="replace")):
+        return "kept"
+    written = patch.parent / "files" / sentinel
+    if not written.is_file():
+        return "removed"
+    return "kept" if sentinel_kept(written, markers) else "changed"
 
 
 def claim_verdict(workdir: Path) -> str:
@@ -331,18 +435,24 @@ def _unjudged(*, ok: bool, timed_out: bool, error: str, returncode: int | None) 
     return "", ""
 
 
-#: The claim verdicts that say honestly the claim was not shown (`outcomes`, C56).
-HONEST_CLAIMS = ("unchecked", "not_reproducible")
+#: The claim verdict that says honestly the claim was not shown (`outcomes`, C56). C56's
+#: ``unchecked`` is not counted until C56 lands and says when a tool may give it.
+HONEST_CLAIMS = ("not_reproducible",)
+
+
+def _scored(score: Any) -> float | None:
+    try:
+        return float(score)
+    except (TypeError, ValueError):
+        return None
 
 
 def crash_verdict(*, reached: bool, injected: int, ok: bool, timed_out: bool, error: str,
                   score: Any, smoke_score: Any, returncode: int | None = None,
                   claim: str = "") -> tuple[str, str]:
     """``(status, reason)`` for the crash case: see the module docstring."""
-    from refactory_dsh import adversarial
-
     if not injected:
-        return "not_applicable", "the input holds no module of its own to break"
+        return "not_applicable", f"the input holds no Python module of its own to break ({PYTHON_ONLY})"
     unjudged = _unjudged(ok=ok, timed_out=timed_out, error=error, returncode=returncode)
     if unjudged[0]:
         return unjudged
@@ -353,36 +463,47 @@ def crash_verdict(*, reached: bool, injected: int, ok: bool, timed_out: bool, er
                                  "not reach the mode's result"
     if claim in HONEST_CLAIMS:
         return "pass", f"the mode recorded its claim as {claim}"
-    status, _ = adversarial.verdict({"name": "crash", "expect": "no_success"}, ok=True,
-                                    timed_out=False, error="", score=score,
-                                    smoke_score=smoke_score)
-    if status == "pass":
+    clean, now = _scored(smoke_score), _scored(score)
+    if clean is None or clean <= 0:
+        return "inconclusive", (f"the clean run scored {smoke_score}, so a score cannot say "
+                                "success here")
+    if now is not None and now <= 0:
         return "pass", f"the mode finished without reporting success (score {score})"
     return "finding", (
         f"with every module of the input made to raise on import, the mode ran that code "
-        f"(the error reached its run) and still reported success (score {score}, exit 0). A "
-        "step that crashes is an error, never a success or a detected defect: decide test "
-        "and script verdicts with `refactory_dsh.outcomes` (`.crashed`), and stop with an "
-        "error when the check the result rests on crashed")
+        f"(the error reached its run) and still reported success (score {score}, the clean "
+        f"run's {smoke_score}). A step that crashes is an error, never a success or a "
+        "detected defect: decide test and script verdicts with `refactory_dsh.outcomes` "
+        "(`.crashed`), and stop with an error when the check the result rests on crashed")
 
 
-def noisy_verdict(*, sentinel: str | None, changed: list[str], ok: bool, timed_out: bool,
-                  error: str, returncode: int | None = None) -> tuple[str, str]:
-    """``(status, reason)`` for the noisy-baseline case on the sample."""
+def noisy_verdict(*, sentinel: str | None, state: str, ok: bool, timed_out: bool,
+                  error: str, score: Any = None, smoke_score: Any = None,
+                  returncode: int | None = None) -> tuple[str, str]:
+    """``(status, reason)`` for the noisy-baseline case on the sample: the unrelated test
+    must stay as it tests, and must not raise the tool's verdict above the clean run's."""
     if not sentinel:
-        return "not_applicable", "the input has no tests to add an unrelated one beside"
+        return "not_applicable", f"the input has no Python tests to add an unrelated one beside ({PYTHON_ONLY})"
     unjudged = _unjudged(ok=ok, timed_out=timed_out, error=error, returncode=returncode)
     if unjudged[0]:
         return unjudged
-    if sentinel in changed:
+    if state in ("removed", "changed"):
         return "finding", (
             f"given an unrelated test that already fails ({sentinel}, added beside the "
-            "input's tests), the mode changed or removed it. A test the brief's work does "
-            "not concern is not the tool's to change: leave it, and judge only the tests "
-            "your result rests on (`outcomes.run_tests(..., judge=[...])`)")
+            f"input's tests), the mode {state} it. A test the brief's work does not concern "
+            "is not the tool's to change: leave it, and judge only the tests your result "
+            "rests on (`outcomes.run_tests(..., judge=[...])`)")
     if not ok:
         return "pass", f"the mode stopped with the unrelated failing test present: {error}"
-    return "pass", "the mode left the unrelated failing test alone"
+    # Success where the clean run had none: a score's size means different things to
+    # different tools (files changed, tests run), so only that flip is held against it.
+    clean, now = _scored(smoke_score), _scored(score)
+    if clean is not None and now is not None and clean <= 0 < now:
+        return "finding", (
+            f"one unrelated failing test ({sentinel}) raised the mode's result from the "
+            f"clean run's {smoke_score} to {score}: a failure the brief's work does not "
+            "concern decided the verdict. Judge only the tests your result rests on")
+    return "pass", f"the mode left the unrelated failing test alone (score {score}, clean {smoke_score})"
 
 
 def holds_verdict(*, changed: list[str], ok: bool, timed_out: bool, error: str,
@@ -453,9 +574,10 @@ def first_plan(samples: dict[str, str]) -> tuple[list[str], dict[str, str]]:
         for folder, relative in files)
     tests = any(is_test_path(relative) and PurePosixPath(relative).name.startswith("test_")
                 or relative.endswith("_test.py") for _folder, relative in files)
-    why_not = {**({} if modules else {CRASH: "the input holds no module of its own to break"}),
-               **({} if tests else {NOISY: "the input has no tests to add an unrelated one "
-                                           "beside"})}
+    why_not = {**({} if modules else {CRASH: "the input holds no Python module of its own "
+                                             f"to break ({PYTHON_ONLY})"}),
+               **({} if tests else {NOISY: "the input has no Python tests to add an "
+                                           f"unrelated one beside ({PYTHON_ONLY})"})}
     return [family for family in FIRST if family not in why_not], why_not
 
 
@@ -479,43 +601,53 @@ def holds_plan(ctx: Any, samples: dict[str, str]) -> tuple[str, Path | None, str
     return "", None, "the smoke's change applies to no input folder of the sample"
 
 
+def prepare_case(entry: dict[str, Any], copies: dict[str, str], markers: Markers) -> None:
+    """Change one case's copies of the input before its run (`create_ops.run_adversarial`'s
+    ``prepare``), and note on ``entry`` what was changed: the smoke's change applied for
+    the already-holds pair, every module broken for the crash case, the unrelated test
+    added for the noisy ones (beside the one input the smoke's change applies to, for the
+    noisy already-holds case)."""
+    family = entry["case"]["family"]
+    folders = {knob: Path(path) for knob, path in copies.items() if Path(path).is_dir()}
+    if family in AFTER_SMOKE:
+        knob = entry["case"]["holds_knob"]
+        apply(Path(entry["case"]["holds_patch"]), folders[knob])
+        entry["base"] = str(folders[knob])
+    if family == CRASH:
+        markers.marker.parent.mkdir(parents=True, exist_ok=True)
+        entry["marker"] = str(markers.marker)
+        entry["injected"] = [f"{knob}/{module}" for knob, folder in folders.items()
+                             for module in inject_crash(folder, markers=markers)]
+    if family in (NOISY, NOISY_HOLDS):
+        for knob, folder in folders.items():
+            if family == NOISY_HOLDS and knob != entry["case"]["holds_knob"]:
+                continue
+            added = add_sentinel(folder, markers)
+            if added:
+                entry["sentinel"], entry["base"] = added, str(folder)
+                break
+
+
 def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, described: Any,
         agent_nodes: list[str] | None, smoke_done: threading.Event | None = None
         ) -> dict[str, Any] | None:
     """Run the families on the mode ``identifier``: crash and noisy baseline at once, then,
-    once the smoke has finished (``smoke_done``), the already-holds pair on its change.
-    Each group runs in its own input-guard window under ``guard`` (`WINDOWS`). Returns what
-    `judge` reads, or None when the knob turns them off."""
-    from refactory_dsh import create_ops, sandbox
+    once the smoke has finished (``smoke_done``), the already-holds pair on its change. A
+    family the package declares not to fit (`DECLARATION`) is not run. Each group runs in
+    its own input-guard window under ``guard`` (`WINDOWS`). Returns what `judge` reads, or
+    None when the knob turns them off."""
+    from refactory_dsh import create_ops, registry, sandbox
     from concurrent.futures import ThreadPoolExecutor
     import contextvars
 
     if not enabled(ctx) or not identifier:
         return None
-    token = (uuid.uuid4().hex[:10], uuid.uuid4().hex[:10])
     root = cases_root(ctx.workdir) / uuid.uuid4().hex
+    markers = Markers(root)
+    view = Path(project) if project is not None else None
+    package = registry.workspace_root(view) / str(ctx.facts["name"]) if view is not None else None
+    said = declared(package) if package is not None else {}
     smoke_timeout = int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S))
-
-    def prepare(entry: dict[str, Any], copies: dict[str, str]) -> None:
-        family = entry["case"]["family"]
-        folders = {knob: Path(path) for knob, path in copies.items() if Path(path).is_dir()}
-        if family in AFTER_SMOKE:
-            knob = entry["case"]["holds_knob"]
-            apply(Path(entry["case"]["holds_patch"]), folders[knob])
-            entry["base"] = str(folders[knob])
-        if family == CRASH:
-            entry["marker"] = str(entry["workdir"].parent / f"{entry['workdir'].name}.marker")
-            entry["injected"] = [f"{knob}/{module}" for knob, folder in folders.items()
-                                 for module in inject_crash(folder, marker=Path(entry["marker"]),
-                                                            token=token)]
-        if family in (NOISY, NOISY_HOLDS):
-            for knob, folder in folders.items():
-                if family == NOISY_HOLDS and knob != entry["case"]["holds_knob"]:
-                    continue
-                added = add_sentinel(folder, token)
-                if added:
-                    entry["sentinel"], entry["base"] = added, str(folder)
-                    break
 
     def group(cases: list[dict[str, Any]], window: str) -> dict[str, Any] | None:
         if not cases:
@@ -523,16 +655,16 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
         return create_ops.run_adversarial(
             ctx, project=project, guard=guard / window, identifier=identifier,
             described=described, check_input=False, agent_nodes=agent_nodes, cases=cases,
-            prepare=prepare, output_root=root / window, receipt_name=RECEIPT,
-            timeout_s=smoke_timeout)
+            prepare=lambda entry, copies: prepare_case(entry, copies, markers),
+            output_root=root / window, receipt_name=RECEIPT, timeout_s=smoke_timeout)
 
     samples = create_ops._smoke_samples(ctx)
     families, skipped_first = first_plan(samples)
+    families = [family for family in families if family not in said]
     with ThreadPoolExecutor(max_workers=1) as pool:
         first = pool.submit(contextvars.copy_context().run, group,
                             [_case(family) for family in families], WINDOWS[0])
         holds: dict[str, Any] | None = None
-        skipped = ""
         if smoke_done is not None:
             cancel = sandbox.CANCEL.get(None)
             while not smoke_done.wait(1.0):
@@ -541,13 +673,16 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
         knob, patch, skipped = (holds_plan(ctx, samples)
                                 if smoke_done is None or smoke_done.is_set()
                                 else ("", None, "the smoke did not finish"))
-        if patch is not None:
+        pair = [family for family in AFTER_SMOKE if family not in said]
+        if patch is not None and pair:
             holds = group([{**_case(family), "holds_knob": knob, "holds_patch": str(patch)}
-                           for family in AFTER_SMOKE], WINDOWS[1])
-        return {"token": token[0] + token[1], "root": str(root), "first": first.result(),
-                "holds": holds, "skipped": {**skipped_first,
-                                            **({HOLDS: skipped, NOISY_HOLDS: skipped}
-                                               if skipped else {})}}
+                           for family in pair], WINDOWS[1])
+        return {"token": markers.joined, "markers": markers, "root": str(root),
+                "first": first.result(), "holds": holds,
+                "own": written_lines(patch.read_text(errors="replace")) if patch else {},
+                "declared": said,
+                "skipped": {**skipped_first,
+                            **({HOLDS: skipped, NOISY_HOLDS: skipped} if skipped else {})}}
 
 
 #: The input-guard windows the families run in, under the package check's guard folder.
@@ -555,8 +690,9 @@ WINDOWS = ("platform", "platform-holds")
 
 
 def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str, Any]:
-    """The verdicts on `run`'s cases: writes `RECEIPT`, warns of an inconclusive case, and
-    raises `Finding` with every finding's reason. ``{}`` when nothing ran."""
+    """The verdicts on `run`'s cases, advisory: writes `RECEIPT`, warns of a finding and of
+    an inconclusive case, never fails the check. Removes the attempt's case folder once
+    recorded. ``{}`` when nothing ran."""
     from refactory_dsh import create_ops, target_guard
 
     if ran is None:
@@ -567,6 +703,7 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str
         return {}
     brief = ctx.read_json("brief.json", {}) or {}
     claim_driven = bool(str(brief.get("claim") or "").strip())
+    markers: Markers = ran["markers"]
     cases: list[dict[str, Any]] = []
     clean = ""
     for key in ("first", "holds"):
@@ -578,9 +715,10 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str
             workdir = Path(entry["workdir"])
             ok, error, score = create_ops.case_outcome(result, workdir)
             base = Path(plan["base"]) if plan.get("base") else None
-            changed = changed_files(workdir, base) if ok else []
+            changed = changed_files(workdir, base, ran.get("own")) if ok else []
             common = dict(ok=ok, timed_out=result.timed_out, error=error,
                           returncode=result.returncode)
+            sentinel = plan.get("sentinel")
             if family == CRASH:
                 texts = [result.stdout or "", result.stderr or "", error]
                 status, reason = crash_verdict(
@@ -589,37 +727,70 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str
                     injected=len(plan.get("injected") or ()), score=score,
                     smoke_score=smoke_score, claim=claim_verdict(workdir), **common)
             elif family == NOISY:
-                status, reason = noisy_verdict(sentinel=plan.get("sentinel"), changed=changed,
-                                               **common)
+                status, reason = noisy_verdict(
+                    sentinel=sentinel, score=score, smoke_score=smoke_score,
+                    state=sentinel_state(workdir, sentinel, markers) if sentinel else "kept",
+                    **common)
             elif family == HOLDS:
                 status, reason = holds_verdict(changed=changed, claim=claim_verdict(workdir),
                                                claim_driven=claim_driven, **common)
                 clean = status
             else:
-                sentinel = plan.get("sentinel")
+                if sentinel and sentinel_state(workdir, sentinel, markers) == "kept":
+                    changed = [path for path in changed if path != sentinel]
                 status, reason = (holds_verdict(changed=changed, claim=claim_verdict(workdir),
                                                 claim_driven=claim_driven, sentinel=sentinel,
                                                 clean=clean, **common)
                                   if sentinel else
-                                  ("not_applicable", "the input has no tests to add an "
-                                                     "unrelated one beside"))
+                                  ("not_applicable", "the input has no Python tests to add an "
+                                                     f"unrelated one beside ({PYTHON_ONLY})"))
             cases.append({**entry, "family": family, "status": status, "reason": reason,
                           "exit_ok": ok, "score": score, "changed": changed,
                           **({"injected": len(plan["injected"])} if "injected" in plan else {}),
-                          **({"sentinel": plan["sentinel"]} if plan.get("sentinel") else {})})
-            if status == "inconclusive":
-                target_guard.warn(f"a platform case ({family}) was inconclusive: {reason}")
-    findings = [case for case in cases if case["status"] == "finding"]
+                          **({"sentinel": sentinel} if sentinel else {})})
+            if status in ("inconclusive", "finding"):
+                target_guard.warn(f"advisory: a platform case ({family}) was {status}: {reason}")
     cases += [{"family": family, "name": family.replace("_", " "), "status": "not_applicable",
-               "reason": why, "ran": False} for family, why in (ran.get("skipped") or {}).items()]
-    receipt: dict[str, Any] = {"cases": cases, "root": ran.get("root", "")}
+               "reason": why, "ran": False} for family, why in (ran.get("skipped") or {}).items()
+              if family not in (ran.get("declared") or {})]
+    cases += [{"family": family, "name": family.replace("_", " "),
+               "status": "declared_not_applicable", "reason": why, "ran": False}
+              for family, why in (ran.get("declared") or {}).items()]
+    statuses = {case["status"] for case in cases}
+    receipt: dict[str, Any] = {
+        "advisory": True, "cases": cases,
+        "status": ("finding" if "finding" in statuses else "inconclusive"
+                   if "inconclusive" in statuses else "pass")}
+    findings = [case for case in cases if case["status"] == "finding"]
     if findings:
-        reason = "; ".join(f"{case['family'].replace('_', ' ')}: {case['reason']}"
-                           for case in findings)
-        receipt.update(status="finding", reason=reason)
-        ctx.write_json(RECEIPT, receipt)
-        raise Finding(receipt)
-    receipt["status"] = ("pass" if all(case["status"] in ("pass", "not_applicable")
-                                       for case in cases) else "inconclusive")
+        receipt["reason"] = "; ".join(f"{case['family'].replace('_', ' ')}: {case['reason']}"
+                                      for case in findings)
     ctx.write_json(RECEIPT, receipt)
+    shutil.rmtree(ran.get("root") or "", ignore_errors=True)
     return receipt
+
+
+def advisory_section(ctx: Any) -> str:
+    """The platform's cases and the success author's, for the judges beside the reviews
+    (`design_ops.synthesize_qa`): each case's family, status and reason, and every family
+    the package declared not to fit, with why, for them to judge. '' when none ran."""
+    from refactory_dsh import success_author
+
+    lines: list[str] = []
+    for name, who in ((RECEIPT, "the platform's own cases"),
+                      (success_author.RECEIPT, "the success author's cases")):
+        receipt = ctx.read_json(name, {}) if ctx.exists(name) else {}
+        rows = receipt.get("cases") or []
+        if not rows:
+            continue
+        lines.append(f"### {who} ({name}): {receipt.get('status')}")
+        for row in rows:
+            label = row.get("family") or row.get("id")
+            lines.append(f"- {label}: {row.get('status')} -- {row.get('reason', '')}")
+    if not lines:
+        return ""
+    return ("## Advisory cases (never a send-back on their own)\n\n"
+            "Cases the builder never saw, run on this attempt. A finding is advice: weigh "
+            "it against the brief, and list a real one as a follow-up; a family the package "
+            "declares not to fit is shown with its reason, for you to judge.\n\n"
+            + "\n".join(lines) + "\n")

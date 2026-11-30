@@ -261,12 +261,17 @@ BUILT_TOOL_RULES = (
     "on copies and sends back a mode that claims success on one. A case that finds a "
     "defect is locked for the rest of the run: fix the tool, never the case; a locked "
     "case changed or removed comes back to you. New cases may still be added.\n"
-    "The package check also runs cases of the platform's own, on copies of the brief's "
-    "sample, which you never see: the input's code made to crash on import (the mode "
-    "must not report success on a check that crashed), an unrelated failing test added "
-    "beside the input's tests (the mode must leave it alone, and it must not decide the "
-    "result), and the mode run again on its own result (where the condition already holds "
-    "it changes nothing and reports nothing to do).\n\n"
+    "Beside the reviews the package check also runs cases of the platform's own, on "
+    "copies of the brief's sample, which you never see: the input's code made to crash "
+    "on import (the mode must not report success on a check that crashed), an unrelated "
+    "failing test added beside the input's tests (the mode must leave it alone, and it "
+    "must not raise the result), and the mode run again on its own result (where the "
+    "condition already holds it changes nothing and reports nothing to do). They are "
+    "advice for the reviewers and the person. A family that does not fit your tool (a "
+    "formatter that rewrites every test too, a reporter of crashing suites) is declared "
+    "in `platform_cases_not_applicable.json` at the package root, "
+    "`{\"<crash|noisy_baseline|already_holds|noisy_already_holds>\": \"<why>\"}`; the "
+    "reviewers judge the reason.\n\n"
     + README_OUTLINE
 )
 
@@ -294,7 +299,9 @@ BUILT_TOOL_REVIEW = (
     "README's run command is `refactory ceo {{name}}/<mode> --knob <name>=<value>`, run "
     "from the project folder; a README that does not say so, or does not say where a run's "
     "results land (its run folder, `.factory/interactive/{{name}}-<mode>/`, and the files "
-    "there), is a finding.\n"
+    "there), is a finding. A "
+    "family declared in `platform_cases_not_applicable.json` with a reason that does not "
+    "hold for this tool is a finding.\n"
 )
 
 
@@ -323,8 +330,6 @@ DESIGN_TASK = (
     "same-named fallback is not the "
     "requested output. Design for the whole class of work, not for one "
     "sample."
-    # How a Task-bound or data-fed harness takes its items: only for a harness
-    # with a `data` node, as in the emit prompt (`TASK_BINDING_RULES`).
     "{% if data_node == 'yes' %} When a Task is bound, the harness reads its "
     "input from that Task's item or accepts it as a declared input. The `data` "
     "node is the harness's input port, so its items come from the Task it binds "

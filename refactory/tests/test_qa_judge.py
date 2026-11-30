@@ -789,6 +789,9 @@ def test_the_overwatch_is_told_a_judged_brief_conflict_is_the_persons_to_settle(
     ("reviews/success/R1-1.py", ["reviews/success/R1-1.py"]),
     ("R2-1.py", ["reviews/probes/R2-1.py"]),
     ("other/R2-1.py", []),
+    # An absolute path the judge wrote ends in the case's own path.
+    ("/home/someone/run/reviews/probes/R2-1.py", ["reviews/probes/R2-1.py"]),
+    ("/home/someone/run/reviews/success/R1-1.py", ["reviews/success/R1-1.py"]),
 ])
 def test_a_dismissal_clears_the_case_it_names_never_a_namesake(probe, cleared):
     """Dismissals are keyed by the case's path, not its file name (C55 v1): a verifier's

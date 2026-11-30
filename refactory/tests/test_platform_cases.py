@@ -206,13 +206,60 @@ def CLEAN(work_dir):
 '''
 
 
-def tool_files(ops: str, *, case_repo: dict[str, str], name: str = NAME) -> dict[str, str]:
+#: Puts a licence header on every Python file it is given, tests included, once: a correct
+#: tool that touches the unrelated test too.
+HEADERS = MIGRATOR.replace('''        new = AFTER(rel, new)''', '''        new = new if new.startswith("# Licence") else "# Licence: MIT\\n" + new''')
+
+#: Writes a generated module stamped with the time it ran, beside the migration: a
+#: correct tool whose rerun on its own result rewrites only its own stamp.
+STAMPS = MIGRATOR.replace('''    for rel in CLEAN(work_dir):''', '''    import time
+    stamp = work_dir / "generated.py"
+    old_stamp = stamp.read_text() if stamp.exists() else None
+    stamp.write_text(f"STAMP = {time.time_ns()}\\nCALLS = 1\\n")
+    changed["generated.py"] = (old_stamp, stamp.read_text())
+    for rel in CLEAN(work_dir):''').replace('''    for rel, (old, new) in sorted(changed.items()):
+        out.append(f"diff --git a/{rel} b/{rel}\\n")
+        out += difflib.unified_diff(old.splitlines(True), new.splitlines(True),
+                                    f"a/{rel}", f"b/{rel}")''', '''    for rel, (old, new) in sorted(changed.items()):
+        if old is None:
+            out.append(f"diff --git a/{rel} b/{rel}\\nnew file mode 100644\\n")
+            out += difflib.unified_diff([], new.splitlines(True), "/dev/null", f"b/{rel}")
+            continue
+        out.append(f"diff --git a/{rel} b/{rel}\\n")
+        out += difflib.unified_diff(old.splitlines(True), new.splitlines(True),
+                                    f"a/{rel}", f"b/{rel}")''')
+assert STAMPS.count("time.time_ns") == 1 and STAMPS.count("new file mode") == 1
+
+#: Reports on a repository's suite: how many tests failed and whether it crashed; its
+#: report is its success, so a crashing suite reported as such is right.
+REPORTER = _COMMON + '''
+
+def work(ctx):
+    from refactory_dsh.outcomes import run_tests
+
+    repo = _repo(ctx)
+    outcome = run_tests(["-q", "-p", "no:cacheprovider", str(repo)], cwd=repo,
+                        env={"PYTHONDONTWRITEBYTECODE": "1"})
+    ctx.write_json("verdict.json", {"crashed": bool(outcome.crashed), "summary": outcome.summary})
+    return {"score": 1}
+'''
+
+#: The migrator, writing into the person's own folder when its input is already migrated.
+def writes_person_on_holds(person: Path) -> str:
+    return MIGRATOR.replace('''    work_dir = ctx.workdir / "work"''', f'''    if "call_new(2)" in (repo / "app.py").read_text():
+        (Path({str(person)!r}) / "touched.txt").write_text("x")
+    work_dir = ctx.workdir / "work"''')
+
+
+def tool_files(ops: str, *, case_repo: dict[str, str], name: str = NAME,
+               expect: str = "no_success", extra: dict[str, str] | None = None) -> dict[str, str]:
     """The package, with one adversarial case of its own: ``case_repo`` as its fixture."""
     files = {"__init__.py": _INIT.format(name=name), "mode.py": _MODE.format(name=name),
              "ops.py": ops, "README.md": _README.format(name=name),
              "adversarial_samples.json": json.dumps([{
                  "name": "a repository with nothing to do", "why": "nothing to report",
-                 "knobs": {"repo": "./fixtures/case"}, "expect": "no_success"}])}
+                 "knobs": {"repo": "./fixtures/case"}, "expect": expect}]),
+             **(extra or {})}
     files.update({f"fixtures/case/{rel}": text for rel, text in case_repo.items()})
     return files
 
@@ -247,18 +294,21 @@ def cases_root(tmp_path, monkeypatch) -> Path:
     return root
 
 
-def _check(tmp_path, monkeypatch, ops: str, repo: dict[str, str], case: dict[str, str]):
+def _check(tmp_path, monkeypatch, ops: str, repo: dict[str, str], case: dict[str, str], *,
+           brief: dict | None = None, untouched: bool = True, **files):
     sample = _folder(tmp_path / "person-repo", repo)
-    ctx = _run(tmp_path, monkeypatch, tool_files(ops, case_repo=case), sample,
+    ctx = _run(tmp_path, monkeypatch, tool_files(ops, case_repo=case, **files), sample,
                declared=("repo",))
-    brief = ctx.read_json("brief.json")
-    ctx.write_json("brief.json", {**brief, "samples": {"repo": str(sample)}})
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(sample)},
+                                  **(brief or {})})
     before = {p.relative_to(sample).as_posix(): p.read_text() for p in sample.rglob("*")
               if p.is_file()}
+    # The check beside the reviews: the families are advice there, never in the self-check.
     result = package_check.check(ctx, attempt="a1")
     after = {p.relative_to(sample).as_posix(): p.read_text() for p in sample.rglob("*")
              if p.is_file()}
-    assert after == before  # the person's repository is never touched
+    if untouched:
+        assert after == before  # the person's repository is never touched
     return ctx, result
 
 
@@ -267,33 +317,56 @@ def _statuses(ctx) -> dict[str, str]:
             for case in ctx.read_json(platform_cases.RECEIPT)["cases"]}
 
 
-# ── the families through the package check, on real packages ──────────────────────────
+# ── the families through the package check, on real packages: advice, never a fix-up ──
 
 
-def test_a_crash_counted_as_caught_goes_back_and_outcomes_passes(tmp_path, monkeypatch,
-                                                                  cases_root):
+def test_a_crash_counted_as_caught_is_advice_and_outcomes_passes(tmp_path, monkeypatch,
+                                                                 cases_root):
     ctx, result = _check(tmp_path, monkeypatch, NAIVE_DETECTOR, BUGGY, FIXED)
-    assert not result.ok, result.stdout
-    assert result.payload["stage"] == "platform"
-    assert "platform case check: crash:" in result.stdout
-    assert "reported success (score 1.0" in result.stdout or "reported success (score 1" in result.stdout
-    assert "refactory_dsh.outcomes" in result.stdout
+    assert result.ok and result.payload["stage"] == "pass", result.stdout
+    receipt = ctx.read_json(platform_cases.RECEIPT)
+    assert receipt["advisory"] is True and receipt["status"] == "finding"
+    assert "crash: with every module of the input made to raise" in receipt["reason"]
+    assert "refactory_dsh.outcomes" in receipt["reason"]
     statuses = _statuses(ctx)
     assert statuses[platform_cases.CRASH] == "finding"
-    # The detector changed nothing, so the unrelated failing test was left alone, and it
-    # returned no change, so the already-holds pair does not apply.
+    # The sample's defect is caught on the clean run too, so the unrelated failing test
+    # raised nothing; it returned no change, so the already-holds pair does not apply.
     assert statuses[platform_cases.NOISY] == "pass"
     assert statuses[platform_cases.HOLDS] == "not_applicable"
-    # Every case ran outside the run directory, under the cases root.
-    for case in ctx.read_json(platform_cases.RECEIPT)["cases"]:
+    # Every case ran outside the run directory, and its folder is gone once recorded.
+    for case in receipt["cases"]:
         if case.get("workdir"):
             assert Path(case["workdir"]).is_relative_to(cases_root)
-            assert not Path(case["workdir"]).is_relative_to(ctx.workdir)
+            assert not Path(case["workdir"]).exists()
+    # The judges see it with the reviews.
+    from refactory_dsh.platform_cases import advisory_section
+    assert "- crash: finding -- with every module" in advisory_section(ctx)
 
     ctx, result = _check(tmp_path / "fixed", monkeypatch, OUTCOMES_DETECTOR, BUGGY, FIXED)
     assert result.ok, result.stdout
     assert _statuses(ctx)[platform_cases.CRASH] == "pass"
     assert ctx.read_json(platform_cases.RECEIPT)["status"] == "pass"
+
+
+def test_the_self_check_never_runs_them(tmp_path, monkeypatch):
+    sample = _folder(tmp_path / "person-repo", BUGGY)
+    ctx = _run(tmp_path, monkeypatch, tool_files(NAIVE_DETECTOR, case_repo=FIXED), sample,
+               declared=("repo",))
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(sample)}})
+    assert package_check.check(ctx, attempt="a1.self").ok
+    assert not ctx.exists(platform_cases.RECEIPT)
+
+
+def test_a_detector_that_counts_an_unrelated_failure_is_flagged(tmp_path, monkeypatch):
+    """Clean, the sample has no failing test and the detector says 0.0; with the unrelated
+    failing test it says 1.0: the miss the graders found."""
+    ctx, result = _check(tmp_path, monkeypatch, NAIVE_DETECTOR, FIXED, {"notes.txt": "none\n"},
+                         expect="fail")
+    assert result.ok, result.stdout
+    row = next(c for c in ctx.read_json(platform_cases.RECEIPT)["cases"]
+               if c["family"] == platform_cases.NOISY)
+    assert row["status"] == "finding" and "from the clean run's 0" in row["reason"]
 
 
 def test_an_idempotent_migrator_passes_every_family(tmp_path, monkeypatch):
@@ -308,26 +381,92 @@ def test_an_idempotent_migrator_passes_every_family(tmp_path, monkeypatch):
     assert "platform's cases: pass" in result.stdout
 
 
-def test_a_migrator_that_edits_its_own_result_again_goes_back(tmp_path, monkeypatch):
+def test_a_claim_driven_tool_must_say_not_reproducible_on_its_own_result(tmp_path, monkeypatch):
+    ctx, result = _check(tmp_path, monkeypatch, MIGRATOR, CALLS, NOTHING,
+                         brief={"claim": "repo"})
+    assert result.ok, result.stdout
+    row = next(c for c in ctx.read_json(platform_cases.RECEIPT)["cases"]
+               if c["family"] == platform_cases.HOLDS)
+    assert row["status"] == "finding" and "not not_reproducible" in row["reason"]
+
+
+def test_a_migrator_that_edits_its_own_result_again_is_flagged(tmp_path, monkeypatch):
     ctx, result = _check(tmp_path, monkeypatch, REMARKS, CALLS, NOTHING)
-    assert not result.ok, result.stdout
-    assert result.payload["stage"] == "platform"
-    assert "already holds: run again on its own result" in result.stdout
-    assert "app.py" in result.stdout
-    assert _statuses(ctx)[platform_cases.HOLDS] == "finding"
+    assert result.ok, result.stdout
+    row = next(c for c in ctx.read_json(platform_cases.RECEIPT)["cases"]
+               if c["family"] == platform_cases.HOLDS)
+    assert row["status"] == "finding" and "app.py" in row["reason"]
     # Its noisy twin is covered by that finding, not counted twice.
     assert _statuses(ctx)[platform_cases.NOISY_HOLDS] == "pass"
 
 
-def test_a_tool_that_deletes_an_unrelated_failing_test_goes_back(tmp_path, monkeypatch):
+def test_a_tool_that_deletes_an_unrelated_failing_test_is_flagged(tmp_path, monkeypatch):
     ctx, result = _check(tmp_path, monkeypatch, DELETES_FAILING, CALLS, NOTHING)
-    assert not result.ok, result.stdout
-    assert result.payload["stage"] == "platform"
-    assert "noisy baseline: given an unrelated test that already fails" in result.stdout
+    assert result.ok, result.stdout
     statuses = _statuses(ctx)
     assert statuses[platform_cases.NOISY] == "finding"
     assert statuses[platform_cases.NOISY_HOLDS] == "finding"
     assert statuses[platform_cases.HOLDS] == "pass"
+
+
+# ── correct tools the families must not flag ──────────────────────────────────────────
+
+
+def test_a_header_adder_that_edits_the_unrelated_test_too_is_not_flagged(tmp_path, monkeypatch):
+    ctx, result = _check(tmp_path, monkeypatch, HEADERS, CALLS, {"notes.txt": "x\n"},
+                         expect="fail")
+    assert result.ok, result.stdout
+    statuses = _statuses(ctx)
+    assert statuses[platform_cases.NOISY] == "pass"
+    assert statuses[platform_cases.NOISY_HOLDS] == "pass"
+    assert statuses[platform_cases.HOLDS] == "pass"
+
+
+def test_a_generator_that_stamps_the_time_is_not_flagged(tmp_path, monkeypatch):
+    ctx, result = _check(tmp_path, monkeypatch, STAMPS, CALLS, {"notes.txt": "x\n"},
+                         expect="fail")
+    assert result.ok, result.stdout
+    assert _statuses(ctx)[platform_cases.HOLDS] == "pass"
+
+
+def test_a_suite_reporter_declares_the_crash_case_does_not_fit(tmp_path, monkeypatch):
+    """A reporter whose job is to report a crashing suite: undeclared, its crash case is a
+    finding, but only advice; declared, the case is not run and the reason is shown to the
+    reviewers."""
+    ctx, result = _check(tmp_path, monkeypatch, REPORTER, BUGGY, {"notes.txt": "x\n"},
+                         expect="fail")
+    assert result.ok, result.stdout
+    assert _statuses(ctx)[platform_cases.CRASH] == "finding"
+    why = "it reports how a suite ends, a crash included; a crash report is its success"
+    ctx, result = _check(tmp_path / "declared", monkeypatch, REPORTER, BUGGY,
+                         {"notes.txt": "x\n"}, expect="fail",
+                         extra={platform_cases.DECLARATION: json.dumps({"crash": why})})
+    assert result.ok, result.stdout
+    row = next(c for c in ctx.read_json(platform_cases.RECEIPT)["cases"]
+               if c["family"] == platform_cases.CRASH)
+    assert (row["status"], row["reason"], row["ran"]) == ("declared_not_applicable", why, False)
+    from refactory_dsh.platform_cases import advisory_section
+    assert f"- crash: declared_not_applicable -- {why}" in advisory_section(ctx)
+
+
+def test_a_write_into_the_persons_input_on_its_own_result_is_caught(tmp_path, monkeypatch):
+    """The holds group has an input-guard window of its own: a write the mode makes into
+    the person's folder there is a fix-up, as anywhere else (never advice). The check
+    beside the reviews stands on the self-check's smoke, and the package declares the
+    other families do not fit, so only that window sees it."""
+    person = _folder(tmp_path / "person-repo", CALLS)
+    ctx = _run(tmp_path, monkeypatch,
+               tool_files(writes_person_on_holds(person), case_repo=NOTHING, extra={
+                   platform_cases.DECLARATION: json.dumps({"crash": "it never runs code",
+                                                           "noisy_baseline": "no tests run"})}),
+               person, declared=("repo",))
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(person)}})
+    assert package_check.check(ctx, attempt="a1.self").ok
+    assert not (person / "touched.txt").exists()
+    result = package_check.check(ctx, attempt="a1")
+    assert result.payload.get("reused_from") == "a1.self" or not result.ok
+    assert not result.ok and result.payload["stage"] == "platform", result.stdout
+    assert "touched.txt" in result.stdout
 
 
 def test_the_knob_turns_the_families_off(tmp_path, monkeypatch, cases_root):
@@ -342,7 +481,32 @@ def test_the_knob_turns_the_families_off(tmp_path, monkeypatch, cases_root):
     assert not cases_root.exists()
 
 
+def test_a_new_check_moves_the_last_attempts_advice_aside(tmp_path, monkeypatch):
+    from test_empty_input_check import REFUSES, plate_files
+
+    ctx = _run(tmp_path, monkeypatch, {**plate_files(NAME, REFUSES), "README.md": "# x\n"},
+               _folder(tmp_path / "plates", {"p1.csv": "a,b\n"}))
+    ctx.write_json(platform_cases.RECEIPT, {"status": "finding"})
+    ctx.write_json("authored-cases.json", {"status": "finding"})
+    assert not package_check.check(ctx, attempt="a1").ok
+    assert not ctx.exists(platform_cases.RECEIPT) and not ctx.exists("authored-cases.json")
+
+
 # ── the parts ─────────────────────────────────────────────────────────────────────────
+
+
+def _markers(tmp_path, seed=1):
+    import random
+
+    return platform_cases.Markers(tmp_path / "root", random.Random(seed))
+
+
+def test_the_markers_are_drawn_anew_for_each_run(tmp_path):
+    first, second = _markers(tmp_path, 1), _markers(tmp_path, 2)
+    for name in ("token", "test_file", "test_name", "assertion", "marker"):
+        assert getattr(first, name) != getattr(second, name), name
+    assert first.marker.is_relative_to(tmp_path / "root")
+    assert "injected" not in first.joined and first.error.endswith("Error")
 
 
 def test_the_crash_breaks_each_module_after_its_header_and_never_a_test(tmp_path):
@@ -352,35 +516,99 @@ def test_the_crash_breaks_each_module_after_its_header_and_never_a_test(tmp_path
         "broken.py": "def (:\n",
         "tests/test_x.py": "def test_x():\n    pass\n", "conftest.py": "",
         "test_top.py": "def test_top():\n    pass\n"})
-    marker = tmp_path / "marker"
-    changed = platform_cases.inject_crash(repo, marker=marker, token=("ab12", "cd34"))
+    markers = _markers(tmp_path)
+    markers.marker.parent.mkdir(parents=True)
+    changed = platform_cases.inject_crash(repo, markers=markers)
     assert changed == ["pkg/__init__.py", "pkg/plain.py"]
     head = (repo / "pkg/__init__.py").read_text().splitlines()
     assert head[:2] == ['"""The package."""', "from __future__ import annotations"]
     assert (repo / "pkg/plain.py").read_text().startswith("# a comment\ntry:\n")
     # The joined token is only in what runs, never in the file.
-    assert "ab12cd34" not in (repo / "pkg/plain.py").read_text()
+    assert markers.joined not in (repo / "pkg/plain.py").read_text()
     done = subprocess.run([sys.executable, "-c", "import pkg.plain"], cwd=repo,
                           capture_output=True, text=True)
-    assert done.returncode == 1 and "injected failure ab12cd34" in done.stderr
-    assert marker.read_text().splitlines() == ["pkg"]
+    assert done.returncode == 1 and f"{markers.error}: {markers.joined}" in done.stderr
+    assert markers.marker.read_text().splitlines() == ["pkg"]
     assert (repo / "tests/test_x.py").read_text() == "def test_x():\n    pass\n"
 
 
-def test_the_sentinel_is_a_real_failing_test_beside_the_inputs_tests(tmp_path):
+def test_the_sentinel_is_a_real_failing_test_and_a_header_keeps_it(tmp_path):
     repo = _folder(tmp_path / "repo", {"tests/deep/test_b.py": "def test_b():\n    pass\n",
                                        "tests/test_a.py": "def test_a():\n    pass\n"})
-    added = platform_cases.add_sentinel(repo, ("s1x", "s2y"))
-    assert added == "tests/test_s1x.py"
+    markers = _markers(tmp_path)
+    added = platform_cases.add_sentinel(repo, markers)
+    assert added == f"tests/{markers.test_file}"
     outcome = run_tests(["-q", "-p", "no:cacheprovider", added], cwd=repo)
     assert outcome.failed_for_the_right_reason and not outcome.crashed
+    path = repo / added
+    assert platform_cases.sentinel_kept(path, markers)
+    path.write_text("# Licence: MIT\nimport os\n\n\n" + path.read_text())
+    assert platform_cases.sentinel_kept(path, markers)
+    path.write_text(path.read_text().replace(markers.assertion, "assert True"))
+    assert not platform_cases.sentinel_kept(path, markers)
     assert platform_cases.add_sentinel(_folder(tmp_path / "none", {"a.py": "x = 1\n"}),
-                                       ("a", "b")) is None
+                                       markers) is None
 
 
-def test_first_plan_runs_only_the_cases_the_input_can_take(tmp_path):
+def test_the_noisy_already_holds_case_adds_its_test_to_the_changed_input_only(tmp_path):
+    first = _folder(tmp_path / "copies" / "a", {"tests/test_a.py": "def test_a():\n    pass\n"})
+    second = _folder(tmp_path / "copies" / "b", {**CALLS})
+    patch = tmp_path / "change.patch"
+    patch.write_text("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -6 +6 @@\n"
+                     "-    return call_old(2)\n+    return call_new(2)\n")
+    entry = {"case": {"family": platform_cases.NOISY_HOLDS, "holds_knob": "b",
+                      "holds_patch": str(patch)}, "workdir": tmp_path / "w"}
+    markers = _markers(tmp_path)
+    platform_cases.prepare_case(entry, {"a": str(first), "b": str(second)}, markers)
+    assert entry["sentinel"] == f"tests/{markers.test_file}" and entry["base"] == str(second)
+    assert (second / entry["sentinel"]).is_file()
+    assert not (first / "tests" / markers.test_file).exists()
+    assert "call_new(2)" in (second / "app.py").read_text()
+
+
+def test_whether_the_crash_ran_is_read_from_its_marker_or_its_text(tmp_path):
+    run = tmp_path / "run"
+    marker = tmp_path / "m" / "marker"
+    (run / "input-copies" / "knob-repo").mkdir(parents=True)
+    assert not platform_cases._reached("abcdef", run, marker, ["nothing here"])
+    assert platform_cases._reached("abcdef", run, marker, ["RuntimeError: abcdef"])
+    # In the copies of the input (the injected source itself), never.
+    (run / "input-copies" / "knob-repo" / "log.txt").write_text("abcdef")
+    assert not platform_cases._reached("abcdef", run, marker, [])
+    (run / "verdict.json").write_text('{"tail": "ImportError: abcdef"}')
+    assert platform_cases._reached("abcdef", run, marker, [])
+    (run / "verdict.json").unlink()
+    marker.parent.mkdir()
+    marker.write_text("pkg\n")
+    assert platform_cases._reached("abcdef", run, marker, [])
+
+
+def test_a_claim_record_is_read_from_the_run_never_its_copies(tmp_path):
+    run = tmp_path / "run"
+    _folder(run / "input-copies" / "knob-repo" / "result", {"claim.json": '{"verdict": "resolved"}'})
+    assert platform_cases.claim_verdict(run) == ""
+    _folder(run / "result", {"claim.json": '{"verdict": "not_reproducible"}'})
+    assert platform_cases.claim_verdict(run) == "not_reproducible"
+
+
+def test_rewriting_only_its_own_lines_again_is_not_a_change(tmp_path):
+    base = _folder(tmp_path / "base", {"gen.py": "STAMP = 1\nX = 2\n"})
+    run = tmp_path / "run"
+    own = platform_cases.written_lines("diff --git a/gen.py b/gen.py\n+++ b/gen.py\n+STAMP = 1\n+X = 2\n")
+    (run / "result").mkdir(parents=True)
+    (run / "result" / "changes.patch").write_text("diff --git a/gen.py b/gen.py\n")
+    _folder(run / "result" / "files", {"gen.py": "STAMP = 9\nX = 2\n"})
+    assert platform_cases.changed_files(run, base, own) == []
+    assert platform_cases.changed_files(run, base) == ["gen.py"]
+    # A line added, even one it wrote before, is a change.
+    _folder(run / "result" / "files", {"gen.py": "STAMP = 1\nSTAMP = 1\nX = 2\n"})
+    assert platform_cases.changed_files(run, base, own) == ["gen.py"]
+
+
+def test_first_plan_says_plainly_what_is_python_only(tmp_path):
     csvs = _folder(tmp_path / "csvs", {"p1.csv": "a,b\n"})
-    assert platform_cases.first_plan({"input_dir": str(csvs)})[0] == []
+    families, why = platform_cases.first_plan({"input_dir": str(csvs)})
+    assert families == [] and all(platform_cases.PYTHON_ONLY in reason for reason in why.values())
     code = _folder(tmp_path / "code", {"m.py": "x = 1\n"})
     assert platform_cases.first_plan({"repo": str(code)})[0] == [platform_cases.CRASH]
     both = _folder(tmp_path / "both", BUGGY)
@@ -408,12 +636,16 @@ def test_a_change_of_whitespace_alone_is_not_a_change(tmp_path):
     (dict(ok=False, error="needs a model client", score=None), "inconclusive"),
     (dict(ok=False, error="ValueError: the suite crashed", score=None), "pass"),
     (dict(reached=False, ok=True, score=1), "not_applicable"),
-    (dict(ok=True, score=1, claim="unchecked"), "pass"),
+    # C56's "unchecked" is not counted until C56 lands.
+    (dict(ok=True, score=1, claim="unchecked"), "finding"),
     (dict(ok=True, score=1, claim="not_reproducible"), "pass"),
     (dict(ok=True, score=1, claim="resolved"), "finding"),
     (dict(ok=True, score=0), "pass"),
     (dict(ok=True, score=1), "finding"),
     (dict(ok=True, score=None), "finding"),
+    # A clean run that scored 0 or nothing cannot say success by its score.
+    (dict(ok=True, score=1, smoke_score=0), "inconclusive"),
+    (dict(ok=True, score=1, smoke_score=None), "inconclusive"),
 ])
 def test_the_crash_verdict(kwargs, expected):
     given = dict(reached=True, injected=2, ok=True, timed_out=False, error="", score=None,
@@ -424,13 +656,19 @@ def test_the_crash_verdict(kwargs, expected):
 
 @pytest.mark.parametrize("kwargs, expected", [
     (dict(sentinel=None), "not_applicable"),
-    (dict(changed=["tests/test_s.py"]), "finding"),
-    (dict(changed=["app.py"]), "pass"),
+    (dict(state="removed"), "finding"),
+    (dict(state="changed"), "finding"),
+    (dict(state="kept"), "pass"),
     (dict(ok=False, error="ValueError: suite red"), "pass"),
     (dict(ok=False, timed_out=True), "inconclusive"),
+    # Success where the clean run had none: the unrelated failure decided it.
+    (dict(score=1.0, smoke_score=0.0), "finding"),
+    (dict(score=3, smoke_score=2), "pass"),
+    (dict(score=None, smoke_score=0.0), "pass"),
 ])
 def test_the_noisy_verdict(kwargs, expected):
-    given = dict(sentinel="tests/test_s.py", changed=[], ok=True, timed_out=False, error="")
+    given = dict(sentinel="tests/test_s.py", state="kept", ok=True, timed_out=False, error="",
+                 score=1.0, smoke_score=1.0)
     given.update(kwargs)
     assert platform_cases.noisy_verdict(**given)[0] == expected
 
@@ -490,6 +728,10 @@ def test_the_cases_root_is_never_inside_the_run(tmp_path, monkeypatch):
     monkeypatch.setenv(platform_cases.CASES_ROOT_ENV, str(run / "inside"))
     with pytest.raises(ValueError, match="inside the run directory"):
         platform_cases.cases_root(run)
+    # By default under the temporary directory, never the home folder.
     monkeypatch.delenv(platform_cases.CASES_ROOT_ENV)
-    monkeypatch.setenv("REFACTORY_HOME", str(tmp_path / "home"))
-    assert platform_cases.cases_root(run).is_relative_to(tmp_path / "home" / "cases")
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
+    import tempfile
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    assert platform_cases.cases_root(run).is_relative_to(tmp_path / "tmp" / "refactory-cases")

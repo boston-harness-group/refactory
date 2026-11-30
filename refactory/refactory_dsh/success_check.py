@@ -62,8 +62,9 @@ CONTRACTS: dict[str, str] = {
 }
 
 #: What an output with no contract is checked by, in the card's words.
-GENERIC = ("only the platform's generic cases (the input's code crashing, an unrelated "
-           "failing test, and the tool run again on its own result)")
+GENERIC = ("only the platform's generic cases, which are advice: the input's code crashing "
+           "and an unrelated failing test (for Python inputs only), and the tool run again "
+           "on its own result")
 
 _SECTION = re.compile(r"^##[ \t]+" + re.escape(HEADING) + r"[ \t]*\n(.*?)(?=^##[ \t]|\Z)",
                       re.M | re.S | re.I)

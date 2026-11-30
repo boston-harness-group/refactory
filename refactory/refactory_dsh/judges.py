@@ -273,21 +273,28 @@ def brief_conflicts(judgment: Judgment) -> dict[str, dict[str, str]]:
 def conflict_for(item: dict[str, str], conflicts: dict[str, dict[str, str]],
                  failing: list[dict[str, str]]) -> dict[str, str] | None:
     """The dismissal (`brief_conflicts`) that clears the failing ``item``, keyed by its case
-    id (its ``case``, else its ``where``), or None. A dismissal names the item's whole path,
-    or its trailing part (``R1-1.py``, ``probes/R1-1.py``) when that names one failing item
-    alone: two cases of the same file name in different folders (a verifier's probe and a
-    platform case) are never cleared by one dismissal."""
-    case = _case_path(item.get("case") or item.get("where") or "")
+    id (its ``case``, else its ``where``), or None. A dismissal names the item's path, or
+    one of the two is a trailing part of the other (``R1-1.py``, ``probes/R1-1.py``, or an
+    absolute path ending in the item's), when that names one failing item alone: two cases
+    of the same file name in different folders (a verifier's probe and a platform case)
+    are never cleared by one dismissal."""
+    def path(entry: dict[str, str]) -> str:
+        return _case_path(entry.get("case") or entry.get("where") or "")
+
+    def tail(longer: str, shorter: str) -> bool:
+        return longer == shorter or longer.endswith("/" + shorter)
+
+    case = path(item)
     if not case:
         return None
     if case in conflicts:
         return conflicts[case]
     for key, dismissal in conflicts.items():
-        if not case.endswith("/" + key):
+        if not (tail(case, key) or tail(key, case)):
             continue
-        named = [other for other in failing if _case_path(
-            other.get("case") or other.get("where") or "").split("/")[-len(key.split("/")):]
-            == key.split("/")]
+        named = [other for other in failing
+                 if (lambda other_case: other_case and (tail(other_case, key)
+                                                        or tail(key, other_case)))(path(other))]
         if len(named) == 1:
             return dismissal
     return None

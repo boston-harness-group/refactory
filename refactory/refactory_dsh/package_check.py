@@ -97,8 +97,7 @@ SELF_CHECK = ".self"
 SELF_CHECK_PASS = "self-check-pass.json"
 #: The receipts a reused smoke, empty-input run and adversarial cases stand for.
 REUSED_RECEIPTS = ("smoke.json", "empty-input.json", "revision.json", "adversarial.json",
-                   "probe.json", "claim-check.json", "platform-cases.json",
-                   "authored-cases.json")
+                   "probe.json", "claim-check.json")
 #: What the self-check is, in its record.
 SELF_CHECK_SAYS = ("the package check: its structure, then the mode run on the brief's "
                    "samples, with its input empty, on its adversarial cases and with its input "
@@ -341,7 +340,7 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
         only = _declared_cases(ctx, view) - {str(case.get("name")) for case in kept}
     reuse = {"reused_from": reused["attempt"]} if reused is not None else {}
     stage, exc, who = _run_stages(ctx, view, guard, smoke=reused is None, only=only,
-                                  kept=kept, authored=_authored_due(ctx, reused))
+                                  kept=kept, advice=not self_check)
     if exc is not None:
         if isinstance(exc, BudgetExhausted):
             raise exc
@@ -412,7 +411,7 @@ def _declared_cases(ctx: Any, view: Path) -> set[str]:
 
 
 def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str] | None,
-                kept: list[dict[str, Any]], authored: bool = False
+                kept: list[dict[str, Any]], advice: bool = False
                 ) -> tuple[str, BaseException | None, str]:
     """Run the smoke, the empty-input run and the adversarial cases at once, each in its
     own window under ``guard`` (`STAGES`): the check takes as long as the slowest, not
@@ -443,6 +442,10 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     # Set when the smoke has ended, whatever its end: the platform's already-holds cases
     # run on its change, so they wait for it (`platform_cases.run`).
     smoke_done = threading.Event()
+    if not smoke:
+        smoke_done.set()  # the self-check's smoke, restored: its change is there already
+    # The success author's cases run where the advice does, once it was started.
+    authored = advice and bool(success_author.status(success_author.root(ctx.workdir)))
     try:
         agent_nodes = create_ops._agent_nodes(name, view, strict=True)
     except ValueError as exc:
@@ -493,13 +496,13 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
             jobs["adversarial"] = lambda: create_ops.run_adversarial(
                 ctx, project=view, guard=guard / "adversarial", identifier=mode,
                 described=about, only=only, check_input=False, agent_nodes=agent_nodes)
-        if authored:
+        if advice and authored:
             # The success author's cases (C55, advisory), once its cases are ready: never a
             # fix-up, a warning and a receipt for the person.
             jobs["authored"] = lambda: success_author.run_cases(
                 ctx, project=view, guard=guard, identifier=mode, described=about,
                 agent_nodes=agent_nodes)
-        if smoke and platform_cases.enabled(ctx):
+        if advice and platform_cases.enabled(ctx):
             # The platform's own cases (C58), beside the smoke: a finding is a self-check
             # fix-up, never a review round's send-back.
             jobs["platform"] = lambda: platform_cases.run(
@@ -527,7 +530,7 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     elif identifier:
         _pool(ctx, {**({"smoke": smoke_job} if smoke else {}),
                     **mode_jobs(identifier, described)}, ran, outcomes, failures, triggers)
-    elif not smoke and (only is None or only or authored):
+    elif not smoke and (only is None or only or advice):
         failures["adversarial"] = ValueError(
             "the reused smoke did not say which mode it ran, so the adversarial cases could "
             "not run")
@@ -561,12 +564,10 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
                                          smoke_score=smoke_score, kept=kept)
         except Exception as exc:  # noqa: BLE001 - a finding, judged as the smoke gate's
             return "adversarial", exc, ""
-    if smoke:
+    if advice:
+        # Advice, never a send-back (`platform_cases`): recorded and shown to the judges.
         smoke_score = (ctx.read_json("smoke.json", {}) or {}).get("score")
-        try:
-            platform_cases.judge(ctx, outcomes.get("platform"), smoke_score=smoke_score)
-        except Exception as exc:  # noqa: BLE001 - a finding, judged as the smoke gate's
-            return "platform", exc, ""
+        platform_cases.judge(ctx, outcomes.get("platform"), smoke_score=smoke_score)
     return "", None, ""
 
 
@@ -592,20 +593,6 @@ def literal_advice(ctx: Any, view: Path) -> list[str]:
                           "cases word for word, which a tool that answers its cases by "
                           "their words would: " + "; ".join(hits[:5]))
     return hits
-
-
-def _authored_due(ctx: Any, reused: dict[str, Any] | None) -> bool:
-    """Whether the success author's cases run in this check: when its author was started
-    (`success_author.start`) and this check has not got their verdicts on this commit, a
-    reused self-check's included (its author may have finished since)."""
-    from refactory_dsh import success_author
-
-    if not success_author.status(success_author.root(ctx.workdir)):
-        return False
-    if reused is None:
-        return True
-    judged = reused["receipts"].get(success_author.RECEIPT) or {}
-    return judged.get("status") not in ("pass", "finding", "none", "partial")
 
 
 def _budget_ran_out(exc: BaseException | None) -> bool:

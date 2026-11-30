@@ -257,7 +257,10 @@
     "refactory_dsh.data.examples.repro_test.fixtures.broken_import.calc",
     "refactory_dsh.data.examples.repro_test.fixtures.sample.calc",
     "refactory_dsh.data.examples.repro_test.mode",
-    "refactory_dsh.data.examples.repro_test.ops"
+    "refactory_dsh.data.examples.repro_test.ops",
+    "refactory_dsh.platform_cases",
+    "refactory_dsh.success_author",
+    "refactory_dsh.success_check"
   ],
   "allowed_leaks": {
     "refactory_dsh.steering": [

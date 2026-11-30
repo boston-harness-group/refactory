@@ -3992,6 +3992,13 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
                  "listed for the person (advisory).\n\n" + probe_text + "\n")
     body += _not_built_section(ctx)
     body += _updated_tests_section(ctx)
+    # The platform's and the success author's cases, run beside the reviews: advice for
+    # the judges, never a send-back on their own (`platform_cases.advisory_section`).
+    from refactory_dsh.platform_cases import advisory_section
+
+    advice = advisory_section(ctx)
+    if advice:
+        body += "\n\n" + advice
     ctx.write_text(QA_SYNTHESIS, body)
     return {"qa": body, "qa_missing": len(missing),
             "qa_judge_rereads": 0, "qa_judge_reread": "",

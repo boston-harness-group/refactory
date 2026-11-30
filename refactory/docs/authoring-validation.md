@@ -200,50 +200,45 @@ values the mode declares, a known `expect`, and `./` paths that exist inside the
 and are not empty, since the empty-input run covers empty input) and requires it of a
 new package; an edit's package is held to it only when it has one.
 
-A tool driven by a **claim** (a bug report, a defect, a feature request; C56) keeps
-evidence for it. The strategy names the input that carries the claim (`"claim"`), which
-the strategy review adopts into `brief.json`. The tool checks the claim on the original
-before it changes anything or calls an agent, and again on its result, with
-`refactory_dsh.outcomes`' before/after protocol: `record_claim(workdir, BEFORE, run)` and
-`record_claim(workdir, AFTER, run)` keep `result/claim-before.json` and
-`result/claim-after.json` in the run's folder, and the second writes the verdict
-(`result/claim.json`: `resolved`, `still_holds`, `unchecked`, or `not_reproducible`).
-`claim_from_tests` and `claim_from_script` read a `run_tests` or `run_script` outcome as
-the claim holding, not holding or crashed (a crash never holds), mark the check
-deterministic, and keep how to run it again. When the claim does not hold on the
-original, the tool returns `not_reproducible(workdir, before)` (which refuses a
-before-check that held, crashed or is missing) and changes nothing. A repo_change run's
-report replaces only `result/changes.patch` and `result/files/`, so this evidence stays.
+Beside the reviews run the **platform's own cases** (`refactory_dsh.platform_cases`, C58
+v1), which no builder writes or sees: code makes them from the brief's sample, with no
+model. They are **advice** in v1, never a fix-up or a send-back: a hard check must never
+refuse a correct tool, so each family stays advisory until its true and false findings
+are measured. A finding is recorded, warned of, and shown to the judges in
+`reviews/qa-synthesized.md`. **crash**: every module of each input folder (not its
+tests) raises on import; a mode that ran that code (a module was imported, or the error
+reached the run) and still reports the clean run's success is a finding; stopping with
+an error, scoring 0 or below, or recording its claim `not_reproducible` is not (C56's
+`unchecked` is not counted until C56 lands), and a clean run that scored 0 or nothing
+makes the case inconclusive. **noisy baseline**: an unrelated failing test is added
+beside the input's tests; removing it or changing what it tests (a header or a reformat
+around it is fine) is a finding, and so is reporting success where the clean run
+reported none (a detector
+that counts any failing test as caught: clean 0.0, noisy 1.0). **already holds**: the
+smoke's own change (`result/changes.patch`) is applied to a copy of the input and the
+mode runs again; it must change nothing more (whitespace aside, and rewriting only lines
+its first change wrote, such as a timestamp, is no change) and, for a claim-driven tool
+(C56), report `not_reproducible`. **noisy, already holds**: the same with the unrelated
+failing test. **Crash and noisy baseline apply only to Python inputs**: a folder with no
+`.py` module or test is recorded as not applicable, in those words (a non-Python version
+is a follow-up). A change of tests only, or none, leaves the already-holds pair not
+applicable. A package may declare that a family does not fit its tool, in
+`platform_cases_not_applicable.json` at its root (`{"<family>": "<why>"}`); the family
+is not run and the reason is shown to the reviewers, who judge it. Because this
+module's source is readable by any builder, nothing a tool could match is fixed: each
+run draws the injected error's type and text, the marker's path, and the unrelated
+test's file name, function name and failing assertion. The first two start at once;
+the already-holds pair starts once the smoke has ended, each group in its own
+input-guard window (`platform`, `platform-holds`). Their runs go to a folder under the
+temporary directory (`platform_cases.cases_root`, or `REFACTORY_CASES_ROOT`), outside
+the run directory and the home folder, removed once the attempt's cases are recorded.
+The receipt is `platform-cases.json`; the `platform_cases` knob (default on) turns them
+off.
 
-The package check (`claim_check`) holds such a mode to it. Under the check, `outcomes`
-signs the claim files (`outcomes.KEY_ENV`), so one written by hand is refused. The smoke
-on the brief's sample must keep a before-run showing the claim held (only the run's own
-`result/` folders count, never its input copies); a deterministic before-run, and its
-after-run while that folder is there, are run again in a sandbox and must agree. Beside
-the smoke, on copies, the mode runs once more with the platform telling the before-check
-the claim is already satisfied (`outcomes.PROBE_ENV`): it must report `not_reproducible`,
-keep no after-run, end ok and write nothing into its copies, and, when its reproduction is
-a test or a script, make no model call (a claim only a model can judge, such as a feature
-request, may). Only agent nodes' model calls are counted; a call an op makes to a model
-API itself is not seen. What the check cannot be sure of (a before-run that cannot be run
-again) is advice, not a refusal. The receipt is `claim-check.json`.
-
-The package check's **hygiene** (`refactory_dsh.hygiene`, C59) refuses only what it is
-sure of: a worktree run's change (its branch's diff) outside the globs the mode declares in
-`Mode.output_scope`. Everything else is advice: a `score()` that gives the same number on
-the smoke's output and on an empty run (it may measure nothing, or the sample's honest
-result may be zero), a change with no declared scope or a scope of `*`, a directory run's
-files outside the scope (it lists every file it copied), a declared knob no code was found
-reading (an op's `ctx.knob`, a field binding, a prompt slot, a dynamic `f"{step}_task"`
-read, or a platform helper the package calls, such as `repo_change.locate`), and a gate
-comparing a retry counter with a number of 2 or more written in its code or a module
-constant, while reading no knob. Advice goes to `package-advice.md` in the run directory,
-which the reviewers are pointed at, and to the run's warnings. Each op and function gate
-gets its visit in the run, counted from 1, as `ctx.attempt` on both runtimes, kept in
-`.refactory/attempts.json` (under a lock, replaced whole) in every run folder. The
-reviewers turn each README or report claim, and each stated constraint, into a probe; a
-rule said only in a prompt, or a test guard that misses `conftest.py` or pytest config, is
-unbacked.
+A builder-declared adversarial case that found a defect is **locked** for the rest of
+the run (C58): the package check keeps its content hash in the run directory
+(`adversarial-locks.json`), and a later attempt that changes or removes it is a fix-up,
+"this case found a defect; fix the tool, not the case". New cases may still be added.
 
 **The success check** (`refactory_dsh.success_check`, C55 with C57) is what the tool is
 held to: the design's `## Success check` section, a line `Condition: <the brief's success
@@ -265,9 +260,8 @@ success check. It writes each case in the probe-file form: `case.json`, the case
 input and an `oracle.py` judging `CASE_SUBJECT` by exit 0 or 1. Code checks every oracle
 before it is trusted (it must tell its own right and wrong references apart, and
 references that must differ do); a broken one gets one repair, then is `oracle-invalid`
-and never a finding. The package check runs the valid cases on the attempt beside its
-other runs once the author is done (or in the check beside the reviews, when it
-finished since), judged once per commit: a case the tool fails is a warning, never a
+and never a finding. The package check beside the reviews runs the valid cases on the attempt once the author
+is done, judged once per commit: a case the tool fails is a warning, never a
 fix-up, recorded in `authored-cases.json` by its property alone; it is then retired,
 shown to the builder in full under `authored-cases/<id>`, and the author writes one more
 instance of it in another form. A case whose own text the package's code holds word for
@@ -299,52 +293,6 @@ own repository and CI, with normal imports and pytest's `tmp_path`, never a hard
 sibling path; it never writes into its inputs, working on a copy or a scratch repository
 and handing back files, a patch or a branch. The reviewers also judge whether the
 adversarial cases are meaningful for the brief.
-
-The builder writes the README to an outline (`create.README_OUTLINE`): what the mode does;
-how to run it, as `refactory ceo <package>/<mode> --knob <name>=<value>` from the project
-folder or any folder inside it (refactory finds the package in the project's
-`.factory/packages/`, see [Use a mode](cli.md#use-a-mode)); its outputs, starting with the
-run folder each run writes to, `.factory/interactive/<package>-<mode>/` in the project
-unless `--workdir` names another, and the files there; and its limits. A README that does
-not say to run it from the project folder, or where a run's results land, is a review
-finding. The create run's own ending names the same command and folder
-([What a headless run prints](cli.md#what-a-headless-run-prints)).
-
-### Worked examples
-
-A new package that names no reference (`--extends`) is shown a worked example of its
-output kind, from `refactory_dsh/data/examples` (package data, so an installed refactory
-has them). `refactory_dsh.examples` picks it with no model call: at prepare by the brief's
-words, and again at the strategy review by the output kind the plan declares (C57's
-`output.kind`), which wins; only a plan that declares none is read for its words, beside
-its approach (`chosen`, `why`). `create_ops.write_reference` puts the pick in
-`reference.md` with the reason and "adapt this pattern; don't search other checkouts":
-one example whole (code, README, adversarial cases and fixtures), and, when the brief
-also names a second kind, that kind's `ops.py` only. When nothing fits, the file holds the
-safe parts every example shares (`examples.SKELETON`), not a pattern of another kind. The
-builder's prompt has one line pointing at the file.
-
-| output kind | example | its verdict |
-|---|---|---|
-| `changes_code` | `fix_repro/fix` | the person's test fails by assertion before any model call; the change touches source files only (no test, `conftest.py` or pytest configuration); the test and the suite pass after |
-| `writes_test` | `repro_test/write_test` | one new test file; every assertion in a judged test is about a value the code produced, no float compared with `==`; it fails by assertion on today's code, and passes once a given fix is applied |
-| `writes_check` | `check_writer/write_check` | the fix patch applies before any model call; the new script is the only change, fails on purpose on the defect and exits 0 with the fix applied |
-| `writes_report` | `input_report/report` | a scan for the pattern finds the lines before any model call; `report.json` is the only change, covers every line found, each quote a whole line (12 characters or more) of a file in the folder |
-
-Each checks its claim before any model call and keeps that run
-(`outcomes.record_claim`); a claim that does not hold ends the run with the honest
-result, "not reproducible" (`outcomes.not_reproducible`), no change and score 0, which
-the package check's "claim already satisfied" run and the `no_success` adversarial cases
-require (C56). Each works on the run's own copy of its input (`repo_change.locate`),
-hands its result back under `result/` (`repo_change.report`), declares its
-`output_scope`, refuses an empty input, counts its gate's visits with `ctx.attempt`
-against an `attempts` knob, and declares two adversarial cases, one of them a crash.
-`tests/test_worked_examples.py` runs each through create's own package check (the
-structure, the smoke on its sample on the spine, the empty-input run, the claim checks
-and its cases), on the walker, and against the replies that fooled their earlier versions.
-They borrow structure from remote-factory's contributed workflows (a deterministic study
-of the input before the model works, a bounded reloop with the last run's output), and
-not their gates, which grep the builder's own account. Design mode never reads them.
 
 ### Verdicts from tests and scripts (`refactory_dsh.outcomes`)
 
@@ -455,14 +403,6 @@ resource exhaustion stop with their actual outcome. The artifact and evidence
 remain for explicit unblock/recovery; repeating code generation cannot install an
 unavailable validation dependency.
 
-In a create run, a `ModuleNotFoundError` in the built mode's run is judged by who owes
-the module (`create_ops.smoke_failure_kind`). If the package itself provides the module,
-or the inputs the run was given do (a target repository's copy), it is the product's
-defect and goes back to the builder. The same holds for a module the package imports
-without declaring it. Only a module the package declares in its `tools.py` and that
-this machine lacks is an unavailable dependency. A failure the check cannot classify
-also goes back to the builder, with its evidence; it never stops the check.
-
 The shared resource ledger accounts for work, validation and repair, including
 nested model smoke. Review and completion use the validation allocation; a repair
 returns to work admission. Token and elapsed caps remain optional and unset by
@@ -538,8 +478,6 @@ Repository-change runs get `REPO_CHANGE_REVIEW_INSTRUCTIONS` (code-change review
 composed from verification methods M2, M3, M11, M12, plus repository questions and
 claim-checking instructions). Artifact runs get `ARTIFACT_REVIEW_INSTRUCTIONS` (the
 rendering and exchange-format text previously inline in health_checker and qa_director).
-Create and edit runs, whose deliverable is a package of modes, get the shorter
-`PACKAGE_REVIEW_INSTRUCTIONS` (`create_ops.prepare_create`).
 
 ### Unanswered repository questions
 

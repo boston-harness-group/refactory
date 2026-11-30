@@ -3153,10 +3153,10 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
     (`package_check`), whose ``guard`` folder holds the smoke's own input baseline.
     """
     from refactory_dsh import adversarial, authoring_evidence as evidence, claim_check, empty_input, input_guard
-    from refactory_dsh import hygiene, input_probe, platform_cases, reach_scan
+    from refactory_dsh import hygiene, input_probe, reach_scan
 
     if isinstance(exc, (empty_input.Finding, adversarial.Finding, claim_check.Finding,
-                        platform_cases.Finding, hygiene.Finding, input_guard.InputCopyChanged,
+                        hygiene.Finding, input_guard.InputCopyChanged,
                         reach_scan.ReachedOutside, input_probe.ProbeFinding)):
         # A typed, repairable code finding: its reason quotes file names the mode chose,
         # so it is never classified by its words (`evidence.failure_kind`). The empty-input
@@ -3166,9 +3166,7 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
         detail = str(exc)
         receipt = ({"empty_input": exc.receipt} if isinstance(exc, empty_input.Finding) else
                    {"adversarial": exc.receipt} if isinstance(exc, adversarial.Finding) else
-                   {"claim": exc.receipt} if isinstance(exc, claim_check.Finding) else
-                   {"platform_cases": exc.receipt} if isinstance(exc, platform_cases.Finding)
-                   else {})
+                   {"claim": exc.receipt} if isinstance(exc, claim_check.Finding) else {})
         evidence.record(ctx, {"status": "code_failure", "detail": detail,
                               "smoke": ctx.read_json("smoke.json", {}), **receipt,
                               "revision": ctx.read_json("revision.json", None)})
