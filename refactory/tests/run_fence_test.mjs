@@ -27,13 +27,15 @@ if (mode === 'provider') {
   const { Context } = createRequire(lib)('@deepseek-ai/cordis')
   const { LocalSandboxProvider } = await import(pathToFileURL(lib).href)
   const provider = new LocalSandboxProvider(new Context(), {
-    runnerCommand: [], runnerFailureSignatures: [], probeTimeoutMs: 5000 })
+    runnerCommand: request.runner ?? [],
+    runnerFailureSignatures: request.runner ? ['refactory-shield:'] : [], probeTimeoutMs: 5000 })
   const results = []
   for (const command of request.commands) {
     const wrapped = await provider.confine(['bash', '-c', command],
       { mode: 'workspace-write', workspaceRoot: request.run })
     const done = spawnSync(wrapped.argv[0], wrapped.argv.slice(1),
-      { cwd: request.run, encoding: 'utf8', env: { ...process.env, ...request.env } })
+      { cwd: request.run, encoding: 'utf8', env: Object.fromEntries(Object.entries(
+        { ...process.env, ...request.env }).filter(([, value]) => value !== null && value !== undefined)) })
     results.push({ command, status: done.status, stdout: done.stdout, stderr: done.stderr })
   }
   console.log(JSON.stringify({ results }))

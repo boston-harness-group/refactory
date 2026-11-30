@@ -962,6 +962,7 @@ class DshModelClient:
         #: run itself rather than a workspace (`run_confine`).
         self._run_fence: Path | None = None
         self._in_run = False
+        self._run_shield: tuple[str, ...] | None = None
         ledger = budget_ledger or os.environ.get("REFACTORY_BUDGET_LEDGER")
         self._budget = None
         if ledger:
@@ -1420,11 +1421,16 @@ class DshModelClient:
         if confined is not None:
             call = run_confine.apply(confined, route=self.route(), runtime_root=self._runtime_root,
                                      workdir=run_dir, cwd=cwd,
-                                     confine=bool(confine or seal is not None), env=env)
+                                     confine=bool(confine or seal is not None), env=env,
+                                     sealed=seal is not None)
             cwd, confine, env, fence, in_run = call.cwd, call.confine, call.env, call.fence, call.in_run
+            shield = call.runner
+        else:
+            shield = None
         client = copy.copy(self)
         client._run_fence = fence
         client._in_run = in_run
+        client._run_shield = shield
         client._cwd = Path(cwd).expanduser().resolve() if cwd is not None else None
         client._env_overrides = dict(env or {})
         client._confine = bool(confine and cwd is not None)
@@ -1528,7 +1534,8 @@ class DshModelClient:
                         session_store=session_store(self._worker_receipt,
                                                     getattr(self, "_dsh_sessions", None)),
                         quiet_command_s=int(self._inactivity_limit()),
-                        run_fence=getattr(self, "_run_fence", None))
+                        run_fence=getattr(self, "_run_fence", None),
+                        run_shield=getattr(self, "_run_shield", None))
             cmd += ["--patch", str(patch)]
         if self._worker_backend == "dsh":
             if self._provider:

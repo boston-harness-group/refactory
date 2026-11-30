@@ -607,7 +607,7 @@ Discover, list and resolve packages of modes.
 | kind | name | signature |
 |---|---|---|
 | class | `PackageClash` | `` |
-| function | `add` | `(project: 'Path', source: 'Path', *, as_name: 'str' = '', trust: 'str' = 'generated') -> 'str'` |
+| function | `add` | `(project: 'Path', source: 'Path', *, as_name: 'str' = '', trust: 'str' = 'imported') -> 'str'` |
 | function | `catalogue` | `(project: 'Path') -> 'dict[str, list[dict[str, Any]]]'` |
 | function | `contributed` | `(attribute: 'str', project: 'Path \| None' = None) -> 'dict[str, type]'` |
 | function | `contributions` | `(attribute: 'str', project: 'Path \| None' = None) -> 'dict[str, tuple[type, Package]]'` |
@@ -615,7 +615,7 @@ Discover, list and resolve packages of modes.
 | function | `discover` | `(project: 'Path \| None' = None) -> 'dict[str, Package]'` |
 | function | `discover_names` | `(project: 'Path \| None' = None) -> 'list[str]'` |
 | function | `enabled_packages` | `(project: 'Path') -> 'dict[str, Package]'` |
-| function | `import_package` | `(project: 'Path', source: 'str', *, ref: 'str' = '', as_name: 'str' = '', trust: 'str' = 'generated') -> 'str'` |
+| function | `import_package` | `(project: 'Path', source: 'str', *, ref: 'str' = '', as_name: 'str' = '', trust: 'str' = 'imported') -> 'str'` |
 | function | `install_workspace` | `(project: 'Path', *, project_override: 'Path \| None' = None) -> 'Path \| None'` |
 | function | `installed_names` | `(project: 'Path \| None' = None) -> 'list[str]'` |
 | function | `is_enabled` | `(project: 'Path', name: 'str') -> 'bool'` |
@@ -1156,7 +1156,7 @@ Worker routes and durable receipts over DSH's named-provider registry.
 | function | `session_store_choice` | `(value: 'str \| None' = None) -> 'str'` |
 | function | `session_store_rows` | `(store: 'Path \| None') -> 'list[dict[str, Any]]'` |
 | function | `validate_route` | `(route: 'dict[str, Any]') -> 'dict[str, Any]'` |
-| function | `write_patch` | `(path: 'Path', runtime_root: 'Path', route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None' = None, *, workspace_root: 'Path \| None' = None, tool_home: 'Path \| None' = None, system_prompt: 'str' = '', tool_policy: 'str' = '', seal: 'dict[str, Any] \| None' = None, session_store: 'Path \| None' = None, quiet_command_s: 'int' = 0, run_fence: 'Path \| None' = None) -> 'None'` |
+| function | `write_patch` | `(path: 'Path', runtime_root: 'Path', route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None' = None, *, workspace_root: 'Path \| None' = None, tool_home: 'Path \| None' = None, system_prompt: 'str' = '', tool_policy: 'str' = '', seal: 'dict[str, Any] \| None' = None, session_store: 'Path \| None' = None, quiet_command_s: 'int' = 0, run_fence: 'Path \| None' = None, run_shield: 'tuple[str, ...] \| list[str] \| None' = None) -> 'None'` |
 
 - **`GraphTelemetry`** — One coordinator receipt; node subprocesses own distinct worker receipts.
 - **`StepRoutes`** — The routes a run names -- its own, and each role's and node's in its route maps --

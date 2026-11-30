@@ -11,9 +11,12 @@ test into another folder and wrote ``/tmp/fixed_maintenance.py``):
   that holds the run, a request for wider access);
 - a call the sandbox denied (a write outside the agent's folder);
 - a ``write`` or ``edit`` of a path outside the run (a run whose confinement was turned off);
-- an absolute path in a call's arguments, a shell command's included, that lies inside
-  another run's folder, or, in a call that can write (not ``read``, ``glob`` or ``grep``),
-  in ``/tmp`` or ``/var/tmp`` outside the run. Under Landlock
+- a path in a call's arguments, a shell command's included, absolute or climbing out with
+  ``..``, that lies inside another run's folder (not one the run's record allows: create's
+  view of the package);
+- a write into ``/tmp`` or ``/var/tmp`` outside the run: a write tool's file, or what a
+  shell command's words write (a redirection, ``tee``, ``touch``, ``cp``'s destination,
+  ``-o``); listing or reading ``/tmp`` is not one. Under Landlock
   and Seatbelt the host's ``/tmp`` stays writable (`run_confine`), so this is what finds a
   write there.
 
@@ -32,12 +35,16 @@ from refactory_dsh.run_confine import FOLDER, RUN_MARKERS, TOOL_LOG
 
 #: The temporary folders an agent must not use for its own files: its run has one.
 SHARED_TMP = ("/tmp", "/var/tmp")
-#: The tools that only read: a shared temporary folder they name is not a finding.
-READ_ONLY = ("read", "glob", "grep")
 #: How many findings the builder is told; the receipt keeps them all.
 SHOWN = 6
 
 _ABSOLUTE = re.compile(r"""(?<![\w.~$}/-])(/[^\s'"`;|&<>(){}\\,]+)""")
+#: A path that climbs out of where the call ran (``../..``): resolved against its folder.
+_CLIMBS = re.compile(r"""(?<![\w.~$}/-])((?:\.\./)+[^\s'"`;|&<>(){}\\,]*|\.\.(?=$|[\s'"`;|&<>)]))""")
+#: The shell commands whose every operand is something they write.
+_WRITERS = ("tee", "touch", "mkdir", "truncate", "dd")
+#: The shell commands that write their last operand.
+_COPIERS = ("cp", "mv", "install", "rsync", "ln")
 
 
 class ReachedOutside(ValueError):
@@ -95,9 +102,42 @@ def _describe(entry: dict[str, Any]) -> str:
     return f"{entry.get('tool')} {str(shown)[:200]}".strip()
 
 
+def _shell_writes(command: str) -> list[str]:
+    """The paths a shell command writes, as far as its words say: a redirection's target,
+    every operand of `_WRITERS`, the last operand of `_COPIERS`, and ``-o``/``--output``."""
+    import shlex
+
+    written: list[str] = []
+    for segment in re.split(r"&&|\|\||[;|\n]", command):
+        try:
+            words = shlex.split(segment, comments=False, posix=True)
+        except ValueError:
+            words = segment.split()
+        for index, word in enumerate(words):
+            if word in (">", ">>", "1>", "2>", "&>") and index + 1 < len(words):
+                written.append(words[index + 1])
+            elif re.match(r"^(?:\d|&)?>>?(?=\S)", word):
+                written.append(re.sub(r"^(?:\d|&)?>>?", "", word))
+            elif word in ("-o", "--output") and index + 1 < len(words):
+                written.append(words[index + 1])
+            elif word.startswith("--output="):
+                written.append(word.split("=", 1)[1])
+        operands = [word for word in words[1:] if not word.startswith("-")]
+        name = Path(words[0]).name if words else ""
+        if name in _WRITERS:
+            written.extend(operands)
+        elif name in _COPIERS and len(operands) >= 2:
+            written.append(operands[-1])
+    return written
+
+
 def findings(run: Path) -> list[str]:
     """What the run's agents reached outside ``run``, one line each, in the order they did."""
+    from refactory_dsh.run_confine import find
+
     run = Path(run).resolve()
+    confined = find(run)
+    allowed = [Path(root) for root in (confined.allow if confined is not None else ())]
     log = run / FOLDER / TOOL_LOG
     if not log.is_file():
         return []
@@ -127,20 +167,25 @@ def findings(run: Path) -> list[str]:
             if not _inside(target, run):
                 add(f"{entry['tool']} {args['file_path']} writes outside the run folder")
                 continue
-        # A read-only tool reads what it was given wherever it is; a temporary folder is
-        # only a finding where something could write into it.
-        writes = entry.get("tool") not in READ_ONLY
         for text in _strings(args):
-            for raw in _ABSOLUTE.findall(text):
-                path = _resolved(raw)
-                if _inside(path, run):
+            raws = [*_ABSOLUTE.findall(text), *_CLIMBS.findall(text)]
+            for raw in raws:
+                path = _resolved(raw if raw.startswith("/") else str(cwd / raw))
+                if _inside(path, run) or any(_inside(path, root) for root in allowed):
                     continue
                 if (other := _another_run(path, run)) is not None:
                     add(f"{_describe(entry)} reaches {raw}, inside another run's folder {other}")
-                elif writes and any(raw == shared or raw.startswith(shared + "/")
-                                    for shared in SHARED_TMP):
-                    add(f"{_describe(entry)} uses {raw}, a shared temporary folder outside the "
-                        "run (use $TMPDIR)")
+        # A temporary folder outside the run is a finding only where something writes into
+        # it: a write tool's file, or what a shell command writes (`_shell_writes`); listing
+        # or reading /tmp is not.
+        written = ([args["file_path"]] if entry.get("tool") in ("write", "edit")
+                   and isinstance(args.get("file_path"), str) else
+                   _shell_writes(str(args.get("command") or "")) if entry.get("tool") == "bash" else [])
+        for raw in written:
+            if any(raw == shared or raw.startswith(shared + "/") for shared in SHARED_TMP) \
+                    and not _inside(_resolved(raw), run):
+                add(f"{_describe(entry)} writes {raw}, in a shared temporary folder outside the "
+                    "run (use $TMPDIR)")
     return found
 
 

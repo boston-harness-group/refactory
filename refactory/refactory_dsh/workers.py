@@ -619,7 +619,8 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
                 system_prompt: str = "", tool_policy: str = "",
                 seal: dict[str, Any] | None = None,
                 session_store: Path | None = None, quiet_command_s: int = 0,
-                run_fence: Path | None = None) -> None:
+                run_fence: Path | None = None,
+                run_shield: tuple[str, ...] | list[str] | None = None) -> None:
     """Compose installed DSH services, never a parallel agent wire protocol.
 
     ``workspace_root`` confines the node's tools to its workspace (`permission_patch`).
@@ -638,6 +639,8 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
     Bash command under ``runner`` and refuses a Read outside the workspace.
     ``run_fence`` is the run folder of a confined run (`run_confine`): its agent's file
     tools read no other run's folder and ask for no wider access (``run_fence_plugin.mjs``).
+    ``run_shield`` is the runner DSH's local sandbox puts in front of each of that agent's
+    commands (`run_confine.shield`): its own /tmp, no socket outside the run.
     """
     observer = Path(__file__).with_name('worker_observer.mjs')
     rows: list[dict[str, Any]] = [{'insert': [
@@ -686,6 +689,10 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
         plugin = Path(__file__).with_name('tools_plugin.mjs')
         rows.append({'insert': [{'id': 'refactory-tools', 'name': str(plugin),
                                  'config': {'allow': list(seal['tools'])}}]})
+    if run_shield and seal is None and route.get('worker_backend', 'dsh') in ('dsh', 'openshell'):
+        from refactory_dsh.run_confine import SHIELD_FAILURE
+        rows.append({'id': 'sandbox', 'config': {'runnerCommand': list(run_shield),
+                                                 'runnerFailureSignatures': [SHIELD_FAILURE]}})
     if run_fence is not None and route.get('worker_backend', 'dsh') in ('dsh', 'openshell'):
         from refactory_dsh.run_confine import fence_config
         plugin = Path(__file__).with_name('run_fence_plugin.mjs')

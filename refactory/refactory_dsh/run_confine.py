@@ -46,15 +46,37 @@ from typing import Any
 
 #: The run's record: present only in a run whose agents are confined.
 RECORD = Path(".refactory") / "confine.json"
-#: The run's own temporary folder and package caches, and the run fence's log.
+#: The run fence's log, beside the record: neither is the agent's to write (the run fence
+#: refuses its file tools there, and the shield makes them read only for its commands).
 FOLDER = Path(".refactory") / "confine"
 TOOL_LOG = "tool-calls.jsonl"
+#: The agent's own temporary folder and package caches, in the run, outside ``.refactory``.
+AGENT = Path(".agent")
+#: The runs this process started confined, for the whole process and every process it
+#: starts (a spine run's node commands): the record's copy the agent cannot reach, so a
+#: run whose record went missing stays confined (C45 review).
+CONFINED_ENV = "REFACTORY_CONFINED_RUNS"
+#: The environment that names a socket an agent's command could reach a program outside
+#: the run through (tmux, ssh-agent, the session bus, docker): never handed on.
+SOCKET_ENV = ("TMUX", "TMUX_PANE", "TMUX_TMPDIR", "SSH_AUTH_SOCK", "SSH_AGENT_PID",
+              "DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "DOCKER_HOST",
+              "CONTAINER_HOST", "XDG_RUNTIME_DIR", "GPG_AGENT_INFO", "WAYLAND_DISPLAY",
+              "DISPLAY", "PULSE_SERVER", "KRB5CCNAME", "SYSTEMD_EXEC_PID", "INVOCATION_ID")
+#: Socket files the shield covers wherever they are (`run_shield.sh`); /tmp and /run/user
+#: are given empty ones whole.
+SOCKET_FILES = ("/var/run/docker.sock", "/run/docker.sock", "/run/podman/podman.sock",
+                "/var/run/podman/podman.sock", "/run/containerd/containerd.sock",
+                "/run/dbus/system_bus_socket", "/var/run/dbus/system_bus_socket",
+                "/run/systemd/private", "/run/systemd/notify")
 
 #: ``by`` for a run create's smoke started: its package has no ``.origin.json`` yet, so a
 #: run start that finds none keeps this record rather than clearing it.
 SMOKE = "create-smoke"
 #: ``by`` for a run of an installed package create or edit built.
 ORIGIN = "origin"
+#: The trust `registry.add` and `registry.import_package` record: a package brought in by
+#: hand, not built by create, and not trusted until someone says so; confined.
+IMPORTED = "imported"  # registry.IMPORTED
 
 #: The files a run keeps in its ``.refactory`` folder, on either runtime: a folder holding
 #: one is a run's (the fence and `reach_scan` use the same list).
@@ -73,24 +95,29 @@ class Confinement:
     run: Path
     package: str
     by: str
+    #: Folders inside other runs this run may read: create's view of the package it checks
+    #: lies in create's own run folder (`sandbox.smoke`).
+    allow: tuple[str, ...] = ()
 
     def tmp(self) -> Path:
-        return self.run / FOLDER / "tmp"
+        return self.run / AGENT / "tmp"
 
-    def environment(self) -> dict[str, str]:
+    def environment(self) -> dict[str, str | None]:
         """The agent's environment: a temporary folder and package caches in the run.
 
         ``HOME`` stays the person's, read only, so their git and pip settings still apply;
         what a tool would write there fails instead. A ``pip install --user`` therefore
-        fails: install into a virtual environment in the run.
+        fails: install into a virtual environment in the run. Every variable naming a socket
+        outside the run (`SOCKET_ENV`) is removed (None).
         """
-        tmp, cache = self.tmp(), self.run / FOLDER / "cache"
+        tmp, cache = self.tmp(), self.run / AGENT / "cache"
         for folder in (tmp, cache):
             folder.mkdir(parents=True, exist_ok=True)
         return {"TMPDIR": str(tmp), "TMP": str(tmp), "TEMP": str(tmp),
                 "XDG_CACHE_HOME": str(cache), "UV_CACHE_DIR": str(cache / "uv"),
                 "PIP_CACHE_DIR": str(cache / "pip"), "npm_config_cache": str(cache / "npm"),
-                "npm_config_store_dir": str(cache / "pnpm-store")}
+                "npm_config_store_dir": str(cache / "pnpm-store"),
+                **dict.fromkeys(SOCKET_ENV)}
 
 
 # ── which runs ────────────────────────────────────────────────────────────────
@@ -133,12 +160,41 @@ def is_built(root: Path | None) -> bool:
     return recorded is not None and recorded.get("trust") != "trusted"
 
 
-def mark(workdir: Path, *, package: str, by: str) -> Path:
-    """Record that ``workdir``'s agents are confined to it."""
-    path = Path(workdir) / RECORD
+def _remember(run: Path) -> None:
+    """Add ``run`` to `CONFINED_ENV`, never removed: the copy of the record the run's agents
+    cannot reach, inherited by every process this one starts."""
+    known = [entry for entry in os.environ.get(CONFINED_ENV, "").split(os.pathsep) if entry]
+    if str(run) not in known:
+        os.environ[CONFINED_ENV] = os.pathsep.join([*known, str(run)])
+
+
+def in_a_run(path: Path) -> bool:
+    """Whether ``path`` lies in a run's folder (one whose ``.refactory`` holds a run marker)."""
+    here = Path(path).resolve()
+    return any((folder / ".refactory" / name).is_file()
+               for folder in (here, *here.parents) for name in RUN_MARKERS)
+
+
+def _forget(run: Path) -> None:
+    """Drop ``run`` from `CONFINED_ENV`: only a run start that finds a hand-written mode
+    there does, never anything an agent reaches."""
+    known = [entry for entry in os.environ.get(CONFINED_ENV, "").split(os.pathsep) if entry]
+    if str(run) in known:
+        os.environ[CONFINED_ENV] = os.pathsep.join(entry for entry in known if entry != str(run))
+
+
+def mark(workdir: Path, *, package: str, by: str, allow: tuple[str, ...] = ()) -> Path:
+    """Record that ``workdir``'s agents are confined to it; ``allow`` are folders inside other
+    runs they may still read."""
+    run = Path(workdir).resolve()
+    path = run / RECORD
     path.parent.mkdir(parents=True, exist_ok=True)
+    (run / FOLDER).mkdir(parents=True, exist_ok=True)
+    (run / FOLDER / TOOL_LOG).touch()
     path.write_text(json.dumps({"schema_version": 1, "package": package, "by": by,
-                                "run": str(Path(workdir).resolve())}, indent=2) + "\n")
+                                "run": str(run), "allow": [str(Path(a).resolve()) for a in allow]},
+                               indent=2) + "\n")
+    _remember(run)
     return path
 
 
@@ -153,11 +209,19 @@ def mark_run(workdir: Path, mode: Any) -> bool:
     package, root = package_root(mode)
     path = Path(workdir) / RECORD
     if is_built(root):
-        mark(workdir, package=package, by=ORIGIN)
+        found = _read(path) if path.is_file() else {}
+        mark(workdir, package=package, by=ORIGIN, allow=tuple(found.get("allow") or ()))
+        if (_origin(root) or {}).get("trust") == IMPORTED:
+            from refactory_dsh import target_guard
+            target_guard.warn(f"{package} was added from outside (trust: imported), so its agents run "
+                              f"confined to their run folder; to trust it, set \"trust\": \"trusted\" in "
+                              f"{root / '.origin.json'} (what sandbox.promote does)")
         return True
     if path.is_file() and _read(path).get("by") == SMOKE:
+        _remember(Path(workdir).resolve())
         return True
     path.unlink(missing_ok=True)
+    _forget(Path(workdir).resolve())
     return False
 
 
@@ -174,12 +238,17 @@ def find(workdir: Path | str | None) -> Confinement | None:
     if workdir is None:
         return None
     here = Path(workdir).expanduser().resolve()
+    remembered = {entry for entry in os.environ.get(CONFINED_ENV, "").split(os.pathsep) if entry}
     for folder in (here, *here.parents):
         path = folder / RECORD
         if path.is_file():
             found = _read(path)
             return Confinement(run=folder, package=str(found.get("package") or ""),
-                               by=str(found.get("by") or ""))
+                               by=str(found.get("by") or ""),
+                               allow=tuple(str(a) for a in found.get("allow") or ()))
+        if str(folder) in remembered:
+            # The record went missing while the run went on: it stays confined.
+            return Confinement(run=folder, package="", by="remembered")
     return None
 
 
@@ -212,16 +281,85 @@ class Call:
     #: Set when the call works in the run itself, not a workspace: the workspace's own
     #: shell settings (its DSH home, its command timeout) are not the run's.
     in_run: bool
+    #: The runner DSH puts in front of each of the agent's commands (`shield`), or None.
+    runner: tuple[str, ...] | None = None
+
+
+#: What `run_shield.sh` prints before it stops a command it could not shield.
+SHIELD_FAILURE = "refactory-shield:"
+
+
+def _user_namespaces() -> bool:
+    import shutil
+    import subprocess
+
+    unshare = shutil.which("unshare")
+    if unshare is None:
+        return False
+    try:
+        return subprocess.run([unshare, "--user", "--map-root-user", "--mount", "true"],
+                              capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _socket_files() -> list[str]:
+    """`SOCKET_FILES`, and the sockets this process's environment names (`SOCKET_ENV`)."""
+    found = list(SOCKET_FILES)
+    for name in ("SSH_AUTH_SOCK", "TMUX"):
+        value = os.environ.get(name, "").split(",", 1)[0]
+        if value.startswith("/"):
+            found.append(value)
+    return [path for path in dict.fromkeys(found) if ":" not in path]
+
+
+def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
+           root: Path) -> tuple[tuple[str, ...] | None, str]:
+    """The command runner for an agent confined to ``root`` under DSH's ``kind`` runner, and
+    "" -- or None and why the sockets outside the run cannot be closed here.
+
+    `run_shield.sh` gives each command its own /tmp and /run/user, covers the known socket
+    files, and makes the run's record and the fence's log read only. Under bubblewrap it
+    adds those to bubblewrap's profile; under Landlock, which does not govern connecting to
+    a Unix socket, it needs unprivileged user namespaces to make a mount namespace.
+    """
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        return None, f"no socket shield on {sys.platform}"
+    launcher = "-"
+    if kind == "landlock":
+        if not _user_namespaces():
+            return None, ("Landlock cannot stop a command reaching sockets outside the run (tmux's, "
+                          "ssh-agent's, docker's), and this machine allows no unprivileged user "
+                          "namespace to hide them")
+        from refactory_dsh.paths import dsh_root
+        from refactory_dsh.workspace import _landlock_launcher
+
+        found = _landlock_launcher(Path(runtime_root or dsh_root()).expanduser().resolve())
+        if found is None:
+            return None, "DSH's Landlock launcher is not installed"
+        launcher = str(found)
+    elif kind != "bwrap":
+        return None, f"no socket shield for the {kind} runner"
+    root = Path(root).resolve()
+    kept = [str(path) for path in (confinement.run / RECORD, confinement.run / FOLDER)
+            if path.exists() and (path == root or root in path.parents)]
+    script = Path(__file__).with_name("run_shield.sh")
+    return ("/bin/bash", str(script), "refactory-shield", kind, launcher, str(os.getuid()),
+            str(os.getgid()), ":".join(_socket_files()), ":".join(kept)), ""
 
 
 def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path | None,
           workdir: Path, cwd: Path | None, confine: bool,
-          env: dict[str, str | None] | None) -> Call:
+          env: dict[str, str | None] | None, sealed: bool = False) -> Call:
     """How one model call of a confined run works: in ``workdir`` (the run or a pass of it)
     unless a workspace gives ``cwd``, confined there, with the run's temporary folder and
     caches, behind the run fence.
 
-    Raises `ConfinementRefused` when nothing can confine it, unless the person opted out
+    Each command it runs goes through the shield (`shield`), unless it is a sealed step,
+    whose seal does more. Raises `ConfinementRefused` when nothing can confine it, or nothing
+    can keep its commands from the sockets outside the run, unless the person opted out
     (`workspace.UNCONFINED_OPT_IN`): then it runs with full access, said in a warning.
     """
     from refactory_dsh import target_guard
@@ -230,11 +368,15 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     merged: dict[str, str | None] = {**confinement.environment(), **(env or {})}
     in_run = cwd is None
     where = Path(workdir) if cwd is None else Path(cwd)
+    kind, why = runner_for(route, runtime_root)
     if in_run:
-        runner, why = runner_for(route, runtime_root)
-        confine = bool(runner)
-    else:
+        confine = bool(kind)
+    elif not confine:
         why = "its workspace could not be confined"
+    shielded: tuple[str, ...] | None = None
+    if confine and not sealed:
+        shielded, why = shield(kind, runtime_root, confinement, where)
+        confine = shielded is not None
     if not confine:
         if not _opted_out():
             raise ConfinementRefused(refusal(confinement, why))
@@ -243,7 +385,8 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
         # The run keeps the person's choice beside its record.
         path = confinement.run / RECORD
         path.write_text(json.dumps({**_read(path), "unconfined": why}, indent=2) + "\n")
-    return Call(cwd=where, confine=confine, env=merged, fence=confinement.run, in_run=in_run)
+    return Call(cwd=where, confine=confine, env=merged, fence=confinement.run, in_run=in_run,
+                runner=shielded)
 
 
 # ── the run's inputs (the product's `run_inputs`, through its entry point) ─────
@@ -290,6 +433,9 @@ def copy_inputs_state(workdir: Path, mode: Any, state: dict[str, Any], *,
 
 
 def fence_config(run: Path) -> dict[str, Any]:
-    """The run fence's settings (`run_fence_plugin.mjs`): the run, and where it logs."""
+    """The run fence's settings (`run_fence_plugin.mjs`): the run, where it logs, and the
+    folders inside other runs it may read (`Confinement.allow`)."""
+    found = find(run)
     return {"run": str(Path(run).resolve()), "markers": list(RUN_MARKERS),
-            "log": str(Path(run).resolve() / FOLDER / TOOL_LOG)}
+            "log": str(Path(run).resolve() / FOLDER / TOOL_LOG),
+            "allow": list(found.allow) if found is not None else []}

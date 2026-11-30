@@ -6,12 +6,15 @@
  *
  * - a path (`file_path`, `path`) inside another run's folder is refused: a folder is a run's
  *   when its `.refactory` holds one of the run markers, and this run's own is allowed,
- *   wherever it sits;
- * - a `glob` or `grep` from a folder that holds this run is refused when it would sweep
- *   other runs: the folder is a run's, or a folder between it and this run holds another
- *   run beside it (d2_m3_1130_0941's agent searched the folder above its run and read the
- *   other runs' facts.json to find input paths). A run alone in its project may still
- *   search the project;
+ *   wherever it sits, as are the folders the run's record allows (create's view of the
+ *   package its smoke checks, which lies in create's own run folder);
+ * - a `glob` or `grep` from a folder outside this run is refused when it would sweep
+ *   another run: one at or below the folder, looked for a few levels down (d2_m3_1130_0941's
+ *   agent searched the folder above its run and read the other runs' facts.json to find
+ *   input paths). A run alone in its project may still search the project; a folder too
+ *   big to look through is refused;
+ * - a `write` or `edit` into the run's own `.refactory` is refused: the run's record and
+ *   this fence's log are not the agent's (the shield makes them read only for its commands);
  * - a call asking for wider access (`sandbox_permissions`) is refused: the run's approval
  *   policy is `never` already, and this says why.
  *
@@ -22,6 +25,13 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, realpathSync } from
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 export const inject = ['tools']
+
+/** How far below a searched folder the fence looks for another run, and how many folders. */
+const DEPTH = 5
+const FOLDERS = 20000
+/** Folders the look below a searched folder skips: no run lives in them. */
+const SKIPPED = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', '.cache', '.mypy_cache',
+  '.pytest_cache', '.ruff_cache', '.tox'])
 
 /** The real path of `path`, or of its deepest existing ancestor with the rest appended. */
 function canonical(path) {
@@ -45,25 +55,37 @@ export function apply(ctx, config) {
   const run = canonical(config?.run ?? '')
   if (!config?.run) throw new Error('refactory-run-fence: no run folder')
   const markers = [...(config.markers ?? [])]
+  const allowed = [...(config.allow ?? [])].map(canonical)
   const log = config.log
+  const own = join(run, '.refactory')
   const isRun = dir => markers.some(name => existsSync(join(dir, '.refactory', name)))
+  const allows = path => allowed.some(root => within(path, root))
 
-  /** Another run a search from `root`, a folder holding this run, would sweep, if any. */
-  const otherRun = (root) => {
-    if (root !== run && isRun(root)) return root
-    for (let dir = run; dir !== root; dir = dirname(dir)) {
-      const parent = dirname(dir)
-      if (parent === dir) break
-      let entries = []
-      try {
-        entries = readdirSync(parent, { withFileTypes: true })
-      } catch {
-        continue
+  /** Another run at or below `root` (a folder outside this run) a search from it would
+   * sweep; `true` when the folder is too big to look through. */
+  const runBelow = (root) => {
+    let looked = 0
+    let level = [root]
+    for (let depth = 0; depth <= DEPTH && level.length; depth += 1) {
+      const next = []
+      for (const dir of level) {
+        if (dir === run || allows(dir)) continue
+        if (isRun(dir) && !within(run, dir)) return dir
+        if (depth === DEPTH) continue
+        let entries = []
+        try {
+          entries = readdirSync(dir, { withFileTypes: true })
+        } catch {
+          continue
+        }
+        for (const entry of entries) {
+          if (!entry.isDirectory() || SKIPPED.has(entry.name)) continue
+          looked += 1
+          if (looked > FOLDERS) return true
+          next.push(join(dir, entry.name))
+        }
       }
-      for (const entry of entries) {
-        const path = join(parent, entry.name)
-        if (entry.isDirectory() && path !== dir && isRun(path)) return path
-      }
+      level = next
     }
     return undefined
   }
@@ -85,25 +107,33 @@ export function apply(ctx, config) {
         + `(sandbox_permissions) is not granted to a mode create built. Work inside ${run}`
     }
     const cwd = exec.agent?.session?.header?.cwd ?? run
+    const searches = exec.name === 'glob' || exec.name === 'grep'
     for (const key of ['file_path', 'path']) {
       const raw = args[key]
       if (typeof raw !== 'string' || raw.trim() === '') continue
       const target = canonical(isAbsolute(raw) ? raw : resolve(cwd, raw))
-      if (within(target, run)) continue
-      if (within(run, target)) {
-        const other = (exec.name === 'glob' || exec.name === 'grep') ? otherRun(target) : undefined
-        if (other !== undefined) {
-          return `refactory-run-fence: a search from ${target} reaches the folders of other runs `
-            + `(${other}); search inside your run folder ${run}`
-        }
-        continue
+      if ((exec.name === 'write' || exec.name === 'edit') && within(target, own)) {
+        return `refactory-run-fence: ${raw} is in the run's own record (${own}), which is not the `
+          + 'agent\'s to write; write your files elsewhere in the run folder'
       }
+      if (within(target, run) || allows(target)) continue
       for (let dir = target; ; dir = dirname(dir)) {
         if (isRun(dir)) {
           return `refactory-run-fence: ${raw} is inside another run's folder (${dir}); a mode `
             + `reads only its own run folder ${run} and the inputs it was given`
         }
         if (dirname(dir) === dir) break
+      }
+      if (searches) {
+        const other = runBelow(target)
+        if (other === true) {
+          return `refactory-run-fence: ${target} is too big to search from (it may hold other runs' `
+            + `folders); search inside your run folder ${run}, or a smaller folder`
+        }
+        if (other !== undefined) {
+          return `refactory-run-fence: a search from ${target} reaches the folders of other runs `
+            + `(${other}); search inside your run folder ${run}`
+        }
       }
     }
     return undefined

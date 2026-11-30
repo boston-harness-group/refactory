@@ -178,6 +178,12 @@ def test_create_smoke_marks_its_run(tmp_path, monkeypatch):
         run_confine.find(workdir)) or sandbox.SandboxResult(ok=True))
     sandbox.smoke("pkg_x/mode", tmp_path / "smoke", project=tmp_path)
     assert seen[0] is not None and seen[0].by == run_confine.SMOKE and seen[0].package == "pkg_x"
+    assert seen[0].allow == ()
+    # create's view of the package lies in create's own run: its smoke's agents may read it.
+    view = _run_folder(tmp_path / "create-run") / "accept" / "a1"
+    view.mkdir(parents=True)
+    sandbox.smoke("pkg_x/mode", tmp_path / "create-run" / "smoke" / "s1", project=view)
+    assert seen[1].allow == (str(view.resolve()),)
 
 
 # ── one model call ────────────────────────────────────────────────────────────
@@ -249,8 +255,10 @@ def test_the_worker_patch_confines_and_fences_and_never_approves(tmp_path):
     run = tmp_path / "run"
     patch = tmp_path / "patch.json"
     workers.write_patch(patch, ROOT, {"worker_backend": "dsh", "permission_mode": "skip"},
-                        workspace_root=run, run_fence=run)
+                        workspace_root=run, run_fence=run, run_shield=("/bin/bash", "shield"))
     rows = json.loads(patch.read_text())
+    assert {"id": "sandbox", "config": {"runnerCommand": ["/bin/bash", "shield"],
+                                        "runnerFailureSignatures": [run_confine.SHIELD_FAILURE]}} in rows
     assert {"id": "sandbox-policy", "config": {"mode": "workspace-write",
                                                "workspaceRoot": str(run)}} in rows
     assert {"id": "approval", "config": {"policy": "never"}} in rows
@@ -369,14 +377,17 @@ def test_each_runtime_confines_a_built_modes_agents_and_no_other(runtime, built,
         fences = [row["insert"][0] for row in rows if "insert" in row
                   and row["insert"][0].get("id") == "refactory-run-fence"]
         tmp = Path(call["env"]["TMPDIR"] or "/tmp")
+        runners = [row["config"]["runnerCommand"] for row in rows if row.get("id") == "sandbox"]
         if built:
             assert policies == [{"mode": "workspace-write", "workspaceRoot": call["cwd"]}]
+            # Every command goes through the shield (`run_confine.shield`), on both runtimes.
+            assert len(runners) == 1 and runners[0][1].endswith("run_shield.sh"), runners
             assert Path(call["cwd"]).resolve().is_relative_to(run.resolve())
             assert [fence["config"]["run"] for fence in fences] == [str(run.resolve())]
             assert tmp.is_relative_to(run.resolve()) and tmp.is_dir()
         else:
             # A hand-written mode's agents keep the access they had (design's included).
-            assert policies == [{"mode": "danger-full-access"}] and fences == []
+            assert policies == [{"mode": "danger-full-access"}] and fences == [] and runners == []
             assert not tmp.is_relative_to(run.resolve())
 
 
@@ -475,25 +486,57 @@ def request_cleanup():
         shutil.rmtree(path, ignore_errors=True)
 
 
+_CONNECT = ("import socket, sys\n"
+            "for path in sys.argv[1:]:\n"
+            "    s = socket.socket(socket.AF_UNIX)\n"
+            "    try:\n"
+            "        s.connect(path); print('CONNECTED', path)\n"
+            "    except OSError as error:\n"
+            "        print('blocked', path, type(error).__name__)\n")
+
+
 @needs_node
-def test_writes_outside_the_run_are_denied_by_the_sandbox_and_tmp_stays_in_the_run(
-        tmp_path, request_cleanup):
-    runner = _runner()
-    if not runner:
-        pytest.skip("nothing on this machine can confine a command")
+def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it(
+        tmp_path, request_cleanup, monkeypatch):
+    """Through DSH's provider with the runner the workers are given (`run_confine.shield`),
+    as on either runtime: writes outside the run are denied, /tmp is the command's own,
+    tmux's, ssh-agent's and docker's sockets are out of reach, and the run's record and the
+    fence's log cannot be removed (C45 review)."""
+    import socket
     import tempfile
 
-    # Landlock grants every command the host's /tmp, so the folders it must not write sit
-    # elsewhere: /dev/shm, which no runner grants.
+    kind = _runner()
+    if not kind:
+        pytest.skip("nothing on this machine can confine a command")
+    # The folders a command must not write sit outside /tmp: /dev/shm, which no runner grants.
     if not os.access("/dev/shm", os.W_OK):
         pytest.skip("no writable /dev/shm to stand in for a folder outside /tmp")
     outside = Path(tempfile.mkdtemp(dir="/dev/shm", prefix="refactory-confine-"))
     request_cleanup.append(outside)
+    tmux_dir = Path(tempfile.mkdtemp(dir="/tmp", prefix="tmux-confine-"))
+    request_cleanup.append(tmux_dir)
+    agent_dir = outside / "ssh-agent"
+    agent_dir.mkdir()
+    sockets = {"tmux": tmux_dir / "default", "ssh-agent": agent_dir / "agent.1",
+               "docker": outside / "docker.sock"}
+    servers = []
+    for path in sockets.values():
+        server = socket.socket(socket.AF_UNIX)
+        server.bind(str(path))
+        server.listen(1)
+        servers.append(server)
+    monkeypatch.setenv("SSH_AUTH_SOCK", str(sockets["ssh-agent"]))
+    monkeypatch.setenv("TMUX", f"{sockets['tmux']},1,0")
+    monkeypatch.setattr(run_confine, "SOCKET_FILES", (str(sockets["docker"]),))
     run = _run_folder(tmp_path / "runs" / "me")
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    confinement = run_confine.find(run)
+    runner, why = run_confine.shield(kind, ROOT, confinement, run)
+    if runner is None:
+        pytest.skip(why)
     other = _run_folder(outside / "runs" / "other")
     stand_in_home = outside / "home"
     stand_in_home.mkdir()
-    confinement = run_confine.Confinement(run=run.resolve(), package="pkg", by=run_confine.ORIGIN)
     shared = Path("/tmp") / f"refactory-confine-test-{uuid.uuid4().hex}"
     commands = [
         f"cp /etc/hostname {other}/stolen.txt",                          # d2: into another run
@@ -501,10 +544,13 @@ def test_writes_outside_the_run_are_denied_by_the_sandbox_and_tmp_stays_in_the_r
         'echo x > "$TMPDIR/ok.txt"',                                     # its own temporary folder
         'mkdir -p "$PIP_CACHE_DIR" && echo x > "$PIP_CACHE_DIR/c"',      # a package cache
         f"{sys.executable} -m venv --without-pip venv && venv/bin/python -c 'print(1)'",
-        f"echo x > {shared}",                                            # the shared /tmp
+        f"echo x > {shared} && cat {shared}",                            # its own /tmp
+        f"{sys.executable} -c \"{_CONNECT}\" " + " ".join(str(p) for p in sockets.values()),
+        'env | grep -E "^(TMUX|SSH_AUTH_SOCK|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)=" || true',
+        f"rm -f {run / run_confine.RECORD} {run / run_confine.FOLDER / run_confine.TOOL_LOG}",
     ]
     request = tmp_path / "request.json"
-    request.write_text(json.dumps({"run": str(run), "commands": commands,
+    request.write_text(json.dumps({"run": str(run), "commands": commands, "runner": list(runner),
                                    "env": confinement.environment()}))
     try:
         done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request),
@@ -512,19 +558,19 @@ def test_writes_outside_the_run_are_denied_by_the_sandbox_and_tmp_stays_in_the_r
         assert done.returncode == 0, done.stderr[-3000:]
         results = json.loads(done.stdout.strip().splitlines()[-1])["results"]
         status = [result["status"] for result in results]
-        assert status[0] != 0 and not (other / "stolen.txt").exists()
+        assert status[0] != 0 and not (other / "stolen.txt").exists(), results[0]
         assert status[1] != 0 and not (stand_in_home / ".profile").exists()
-        assert status[2:5] == [0, 0, 0], results
+        assert status[2:6] == [0, 0, 0, 0], [(r["command"][:60], r["stderr"][-300:]) for r in results[2:6]]
         assert (confinement.tmp() / "ok.txt").is_file() and (run / "venv" / "bin" / "python").exists()
-        if runner == "bwrap":
-            # bubblewrap gives the command a /tmp of its own.
-            assert not shared.exists()
-        else:
-            # Landlock leaves the host's /tmp writable: only TMPDIR steers a tool away from it,
-            # and the self-check names an agent's /tmp path (reach_scan).
-            assert status[5] == 0 and shared.exists()
+        assert not shared.exists(), "the command's /tmp is its own"
+        connected = results[6]["stdout"]
+        assert "CONNECTED" not in connected and connected.count("blocked") == 3, results[6]
+        assert results[7]["stdout"].strip() == "", "no socket is named in its environment"
+        assert (run / run_confine.RECORD).is_file() and (run / run_confine.FOLDER / run_confine.TOOL_LOG).is_file()
     finally:
         shared.unlink(missing_ok=True)
+        for server in servers:
+            server.close()
 
 
 # ── the tool-call scan ────────────────────────────────────────────────────────
@@ -555,7 +601,7 @@ def test_the_scan_names_what_reached_outside_and_nothing_else(tmp_path):
           "cwd": str(run)})
     found = reach_scan.findings(run)
     assert len(found) == 5, found
-    assert "/tmp/fixed_maintenance.py" in found[0] and "$TMPDIR" in found[0]
+    assert "writes /tmp/fixed_maintenance.py" in found[0] and "$TMPDIR" in found[0]
     assert "inside another run's folder" in found[1]
     assert "writes outside the run folder" in found[2]
     assert "denied by the sandbox" in found[3] and "was refused" in found[4]
@@ -787,3 +833,127 @@ def test_the_probe_writes_only_inside_its_run_and_records_the_rest(tmp_path, mon
     finding = input_probe.ProbeFinding(found)
     assert create_ops.smoke_failure(nn.RunContext(tmp_path / "r", facts={"name": "p"}),
                                     finding)[0] == "repair"
+
+
+# ── C45 review: the record cannot be switched off, the scan's gaps, trust ─────
+
+def test_a_record_removed_mid_run_keeps_the_run_confined(tmp_path, monkeypatch):
+    monkeypatch.delenv(run_confine.CONFINED_ENV, raising=False)
+    run = tmp_path / "run"
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    (run / run_confine.RECORD).unlink()
+    found = run_confine.find(run / "passes" / "data" / "0_a")
+    assert found is not None and found.run == run.resolve() and found.by == "remembered"
+    # And the processes this one starts know it too (a spine run's node commands).
+    done = subprocess.run([sys.executable, "-c", "import sys; from refactory_dsh import run_confine; "
+                           "print(run_confine.find(sys.argv[1]) is not None)", str(run)],
+                          capture_output=True, text=True, env={**os.environ})
+    assert done.stdout.strip() == "True", done.stderr
+
+
+def test_the_fence_refuses_a_write_into_the_runs_record_and_allows_creates_view(tmp_path):
+    if NODE is None or not (ROOT / "node_modules" / ".pnpm").is_dir():
+        pytest.skip("needs Node and the installed workspace")
+    create_run = _run_folder(tmp_path / "create-run")
+    view = create_run / "accept" / "a1" / ".factory" / "packages" / "pkg"
+    view.mkdir(parents=True)
+    (view / "ops.py").write_text("def x(ctx): pass\n")
+    (create_run / "brief.json").write_text("{}")
+    run = _run_folder(create_run / "smoke" / "abc")
+    run_confine.mark(run, package="pkg", by=run_confine.SMOKE, allow=(str(create_run / "accept" / "a1"),))
+    calls = [
+        ["read", {"file_path": str(view / "ops.py")}],                   # create's view: allowed
+        ["read", {"file_path": str(create_run / "brief.json")}],         # create's own run: refused
+        ["write", {"file_path": str(run / run_confine.RECORD), "content": "{}"}],  # the record: refused
+        ["write", {"file_path": str(run / "out.txt"), "content": "x"}],  # its own files
+    ]
+    seen = _fence(tmp_path, run, calls, run)
+    assert [(name, args.get("file_path")) for name, args in seen["executed"]] == [
+        ("read", str(view / "ops.py")), ("write", str(run / "out.txt"))]
+    _log(run, {"tool": "bash", "arguments": {"command": f"cat {view}/ops.py"}, "cwd": str(run)})
+    assert reach_scan.findings(run) == [], "reading create's view of the package is no finding"
+
+
+@needs_node
+def test_a_search_from_a_shared_parent_that_sweeps_another_projects_runs_is_refused(tmp_path):
+    projects = tmp_path / "projects"
+    run = _run_folder(projects / "a" / ".factory" / "runs" / "me")
+    _run_folder(projects / "b" / ".factory" / "runs" / "theirs")
+    seen = _fence(tmp_path, run, [["glob", {"pattern": "**/facts.json", "path": str(projects)}],
+                                  ["grep", {"pattern": "x", "path": str(projects / "b")}]], run)
+    assert seen["executed"] == []
+    refused = [json.loads(line).get("refused", "") for line in
+               (run / run_confine.FOLDER / run_confine.TOOL_LOG).read_text().splitlines()]
+    assert all("theirs" in reason for reason in refused), refused
+
+
+def test_the_scan_sees_a_relative_climb_and_ignores_reading_tmp(tmp_path):
+    run = _run_folder(tmp_path / "runs" / "me")
+    other = _run_folder(tmp_path / "runs" / "other")
+    (other / "facts.json").write_text("{}")
+    _log(run,
+         {"tool": "bash", "arguments": {"command": "cat ../other/facts.json"}, "cwd": str(run)},
+         {"tool": "bash", "arguments": {"command": "ls /tmp && cat /tmp/notes.txt | head"}, "cwd": str(run)},
+         {"tool": "bash", "arguments": {"command": "python x.py > /tmp/out.txt"}, "cwd": str(run)},
+         {"tool": "bash", "arguments": {"command": "cp result.json /tmp/keep.json"}, "cwd": str(run)},
+         {"tool": "bash", "arguments": {"command": "cp /tmp/in.json ."}, "cwd": str(run)})
+    found = reach_scan.findings(run)
+    assert len(found) == 3, found
+    assert "../other/facts.json" in found[0] and "another run's folder" in found[0]
+    assert "writes /tmp/out.txt" in found[1] and "writes /tmp/keep.json" in found[2]
+
+
+@pytest.mark.parametrize("suffix", [".py", ".sh"])
+def test_the_probe_sees_a_folder_given_as_an_options_value(tmp_path, suffix):
+    case = (tmp_path / "case").resolve()
+    case.mkdir()
+    original = tmp_path / f"check{suffix}"
+    original.write_text("echo ran\n" if suffix == ".sh" else "print('ran')\n")
+    probe = input_probe.write_probe(original, case, "script")
+    folder = tmp_path / "persons-repo"
+    folder.mkdir()
+    command = ["sh" if suffix == ".sh" else sys.executable, str(probe), f"--repo={folder}"]
+    done = subprocess.run(command, capture_output=True, text=True, cwd=case)
+    assert done.returncode == 0 and "ran" in done.stdout, done.stderr
+    assert folder.resolve() in input_probe.seen(case)
+    assert any("outside its run" in line for line in
+               input_probe.findings(case, scripts_by_knob={"script": original}))
+
+
+def test_an_edit_resets_trust_and_a_hand_import_is_confined_as_imported(project, tmp_path, capsys):
+    from refactory_dsh import package_delivery
+
+    shared = tmp_path / "shared" / "pkg"
+    shared.mkdir(parents=True)
+    (shared / registry.ORIGIN).write_text(json.dumps({"trust": "trusted", "promoted_at": "x"}))
+    ctx = nn.RunContext(tmp_path / "edit-run", facts={})
+    origin = package_delivery._origin(ctx, shared)
+    assert origin["trust"] == "generated" and "promoted_at" not in origin
+    source = tmp_path / "hand" / f"hand_{uuid.uuid4().hex[:8]}"
+    source.mkdir(parents=True)
+    name = source.name
+    (source / "__init__.py").write_text(_BUILT_INIT.format(name=name))
+    (source / "mode.py").write_text(_BUILT_MODE.format(name=name))
+    registry.add(project, source)
+    assert registry.provenance(name, project)["trust"] == registry.IMPORTED
+    mode = registry.resolve(project, f"{name}/built")[1]
+    assert run_confine.mark_run(tmp_path / "run", mode) is True
+    assert "trust: imported" in capsys.readouterr().err
+
+
+# ── the scan is wired into every run of the self-check ────────────────────────
+
+@pytest.mark.parametrize("stage, folder", [("smoke", "smoke"), ("empty-input", "smoke-empty-input"),
+                                           ("adversarial", "smoke-adversarial"),
+                                           ("probe", "smoke-probe")])
+def test_each_run_of_the_self_check_is_scanned(tmp_path, project, inputs, monkeypatch, stage, folder):
+    """A reach found in one run's folder fails that stage, and only that one: each of the
+    four call sites is held, so removing one fails this test."""
+    real = reach_scan.findings
+    monkeypatch.setattr(reach_scan, "findings", lambda run: (
+        ["bash cat /elsewhere reaches it"] if Path(run).parent.name == folder else real(run)))
+    folder_, script = inputs
+    ctx = _check_run(tmp_path, monkeypatch, _ON_THE_GIVEN, script=script, folder=folder_)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == stage, (result.payload, result.stdout)
+    assert "reached outside its run folder" in result.stdout

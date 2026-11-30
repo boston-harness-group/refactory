@@ -190,7 +190,8 @@ def _project(ctx: Any) -> Path:
 def _origin(ctx: Any, shared: Path) -> dict[str, Any]:
     """The installed package's ``.origin.json``: what the package there had (an edit
     replacing it keeps its history), the run that installed it, its smoke passed, and an
-    edit's comparison as ``revision.json`` recorded it (`create_ops._revision`)."""
+    edit's comparison as ``revision.json`` recorded it (`create_ops._revision`). Its trust is
+    ``generated``, whatever the package an edit revises had: a model wrote it."""
     from refactory_dsh.create_ops import _invocation_run_id
 
     revision_of = str(ctx.facts.get("revision_of") or "")
@@ -206,6 +207,10 @@ def _origin(ctx: Any, shared: Path) -> dict[str, Any]:
         origin.update({key: value for key, value in recorded.items() if key != "note"})
     origin["run_id"] = _invocation_run_id(ctx.workdir)
     origin[registry.SMOKE] = registry.SMOKE_PASSED
+    # What this run installs is code a model wrote: never trusted until someone promotes
+    # it again, whatever the package it revises was (C45 review).
+    origin["trust"] = "generated"
+    origin.pop("promoted_at", None)
     return origin
 
 

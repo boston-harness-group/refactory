@@ -1025,17 +1025,27 @@ model call both runtimes make (`DshModelClient.complete`) reads it and confines 
 | Wider access | approval `never`, and the run fence refuses `sandbox_permissions` | Enforced |
 | Reads of other runs, file tools | the run fence refuses a path in another run's folder, and a `glob`/`grep` from a folder that would sweep another run | Enforced |
 | Reads of other runs, shell | none yet | Not enforced (read confinement is later work) |
-| Temporary files and caches | `TMPDIR`, pip, uv, npm and pnpm caches, `XDG_CACHE_HOME` inside the run; bubblewrap gives `/tmp` its own | Enforced under bubblewrap; advised (`TMPDIR`) elsewhere, and reported |
-| No runner, or a backend with its own sandbox | refused in one sentence naming `REFACTORY_WORKSPACE_SANDBOX=unconfined` | Enforced (fails closed) |
+| Temporary files and caches | `TMPDIR`, pip, uv, npm and pnpm caches, `XDG_CACHE_HOME` in `<run>/.agent/`; each command gets a `/tmp` of its own (`run_shield.sh`) | Enforced (Linux) |
+| Sockets outside the run (tmux, ssh-agent, the session bus, docker) | their environment (`TMUX`, `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS`, `DOCKER_HOST`, `XDG_RUNTIME_DIR`, ...) is removed; the shield gives each command its own `/tmp` and `/run/user` and puts `/dev/null` over the known socket files. Landlock does not govern connecting to a socket, so without bubblewrap the shield makes user and mount namespaces itself; where it cannot, the run is refused | Enforced (Linux); an abstract socket, or one in a folder of its own choosing (`~/...`), is not covered |
+| The run's record and the fence's log | read only for every command (the shield); the fence refuses a `write`/`edit` into `<run>/.refactory`; and the run is remembered in the environment of the process that started it (`REFACTORY_CONFINED_RUNS`), so a record that goes missing never opens it up | Enforced |
+| No runner, no shield, or a backend with its own sandbox | refused in one sentence naming `REFACTORY_WORKSPACE_SANDBOX=unconfined` | Enforced (fails closed) |
 
 `HOME` stays the person's, read only: their git and pip settings apply, `pip install
 --user` fails (install into a virtual environment in the run). The network is not cut.
 
 create's self-check adds two fix-ups the builder gets before any review: the run fence's
 log is scanned after each run (`reach_scan`: refusals, sandbox denials, writes outside, a
-`/tmp` path in a call that can write, a path in another run), and a fourth concurrent run
-swaps each input script for a probe that records the folders it is run on (`input_probe`):
-one in the protected input copies or outside the run is the d1 defect.
+write into `/tmp`, a path in another run, absolute or climbing out with `..`), and a fourth
+concurrent run swaps each input script for a probe that records the folders it is run on,
+option values (`--repo=/path`) included (`input_probe`): one in the protected input copies
+or outside the run is the d1 defect. create's view of the package (`accept/<attempt>`, in
+create's own run folder) is allowed to the smoke's agents, so reading the package is no
+finding.
+
+**Trust.** A run of a package whose `.origin.json` is not `trusted` is confined: create's
+and edit's installs record `generated` (an edit no longer inherits its source's `trusted`),
+and `refactory packages add`/`import` record `imported`, listed as such and confined until
+someone sets `"trust": "trusted"` (what `sandbox.promote` does); the run says how.
 
 **Inputs: the run's copies, never the original** (`run_inputs`). A built package declares
 its input knobs in `INPUTS`, beside `PACKAGE` (the structure check requires it of a new
@@ -1050,10 +1060,12 @@ may keep an input in place with `REFACTORY_INPUTS_IN_PLACE=<knob>` (`branch_in_t
 a repository); a copy above 5000 files or 200 MB is made and its cost said in a warning.
 A package built before `INPUTS` runs as before, with a warning.
 
-**What it does not cover.** The shell's reads; ops (model-written too) still run with full
-access, though now on copies; a task item that carries its own `target` (a data pass) is
-used as given; Landlock and Seatbelt leave `/tmp` writable, so two runs under `/tmp` can
-write each other's folders; hand-written modes are unchanged.
+**What it does not cover.** The shell's reads of other runs (read confinement is later
+work); ops (model-written too) still run with full access, though now on copies; a task item
+that carries its own `target` (a data pass) is used as given; on macOS (Seatbelt) no socket
+shield, and `/tmp` stays writable; package caches start empty in each run, so a download is
+repeated (a read-only shared cache layer is a possible follow-up); hand-written modes are
+unchanged.
 
 **Held by.** `tests/test_run_confine.py` and `tests/test_run_inputs.py` (both runtimes with
 `--run-slow`).

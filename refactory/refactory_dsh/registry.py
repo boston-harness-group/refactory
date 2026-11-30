@@ -42,6 +42,11 @@ SMOKE = "smoke"
 SMOKE_PENDING = "pending"
 SMOKE_PASSED = "passed"
 
+#: The trust `add` and `import_package` record by default: a package brought in by hand,
+#: not built by create. Not trusted until someone marks it so (`sandbox.promote`): its
+#: agents run confined (`run_confine`), as a built package's do.
+IMPORTED = "imported"
+
 #: How the listing marks a package whose smoke has not passed (dm-264).
 UNVERIFIED = "unverified (smoke not passed)"
 
@@ -240,6 +245,9 @@ def _with_provenance(package: Package, project: Path | None = None) -> Package:
     changes = {}
     if recorded.get("trust") in ("trusted", "generated"):
         changes["trust"] = recorded["trust"]
+    elif recorded.get("trust") == IMPORTED:
+        # Brought in by hand: not create's, and not trusted until someone says so.
+        changes["trust"] = "generated"
     if recorded.get("origin"):
         changes["origin"] = str(recorded["origin"])
     return _replace(package, **changes) if changes else package
@@ -476,7 +484,9 @@ def render_catalogue(project: Path) -> str:
             lines.append(f"{name}/  (unavailable: {exc})")
             continue
         state = "" if is_enabled(Path(project), name) else "  (disabled)"
-        marks = [] if package.trust == "trusted" else [package.trust]
+        recorded_trust = str(provenance(name, Path(project)).get("trust") or package.trust)
+        marks = [] if package.trust == "trusted" else [
+            IMPORTED if recorded_trust == IMPORTED else package.trust]
         if not is_enabled(Path(project), name):
             marks.append("disabled")
         # A package a create or edit run registered is listed from that moment, because
@@ -561,7 +571,7 @@ def _write_origin(
     return path
 
 
-def add(project: Path, source: Path, *, as_name: str = "", trust: str = "generated") -> str:
+def add(project: Path, source: Path, *, as_name: str = "", trust: str = "imported") -> str:
     """Copy a package into the workspace, refusing a clash.
 
     A copy rather than a link, so the added package keeps working if the source is
@@ -627,7 +637,7 @@ def add(project: Path, source: Path, *, as_name: str = "", trust: str = "generat
 
 
 def import_package(
-    project: Path, source: str, *, ref: str = "", as_name: str = "", trust: str = "generated"
+    project: Path, source: str, *, ref: str = "", as_name: str = "", trust: str = "imported"
 ) -> str:
     """Bring a package in from a path or a git URL."""
     candidate = Path(source).expanduser()

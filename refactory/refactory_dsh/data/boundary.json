@@ -366,6 +366,11 @@
       "reason": "runs each bash call of a node session under quiet_guard, used by workers"
     },
     {
+      "path": "refactory_dsh/run_shield.sh",
+      "classification": "core",
+      "reason": "a built mode's command runner: its own /tmp and /run/user, sockets covered, the run's record read only; used by run_confine"
+    },
+    {
       "path": "refactory_dsh/run_fence_plugin.mjs",
       "classification": "core",
       "reason": "a built mode's run fence: no reads of other runs, no wider access, a log of its calls; used by workers"

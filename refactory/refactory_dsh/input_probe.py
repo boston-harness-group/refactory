@@ -16,6 +16,8 @@ A folder the probe was run on is a finding when it stands for the person's own:
   that is the person's folder itself;
 - outside the case's run folder altogether.
 
+An option's value counts as an argument too (``--repo=/path``, ``repo=/path``).
+
 The probe writes nothing outside the case's run: it only records such a folder. A run on
 the mode's own copy (a snapshot, a clone, a worktree inside the run) is what it should do.
 The case runs beside the smoke, the empty-input run and the adversarial cases
@@ -43,7 +45,10 @@ SEEN = "seen.txt"
 _PYTHON = '''# refactory input probe (create's self-check): stands in for {name}.
 import os, sys
 _case = {case!r}
-for _arg in [*sys.argv[1:], os.getcwd()]:
+_given = [*sys.argv[1:], os.getcwd()]
+# An option's value is a folder it may be run on too: --repo=/path, repo=/path.
+_given += [_arg.split("=", 1)[1] for _arg in sys.argv[1:] if "=" in _arg]
+for _arg in _given:
     try:
         _dir = os.path.realpath(_arg)
     except (OSError, ValueError):
@@ -69,13 +74,18 @@ runpy.run_path({original!r}, run_name="__main__")
 _SHELL = '''#!/bin/sh
 # refactory input probe (create's self-check): stands in for {name}.
 _case={case}
-for _arg in "$@" "$(pwd)"; do
-  [ -d "$_arg" ] || continue
-  _dir=$(cd "$_arg" 2>/dev/null && pwd -P) || continue
+_seen() {{
+  [ -d "$1" ] || return 0
+  _dir=$(cd "$1" 2>/dev/null && pwd -P) || return 0
   printf '%s\\n' "$_dir" >> "$_case"/{folder}/{seen} 2>/dev/null
   case "$_dir/" in
     "$_case"/*) printf 'written by refactory input probe\\n' > "$_dir"/{marker} 2>/dev/null ;;
   esac
+}}
+for _arg in "$@" "$(pwd)"; do
+  _seen "$_arg"
+  # An option's value is a folder it may be run on too: --repo=/path, repo=/path.
+  case "$_arg" in *=*) _seen "${{_arg#*=}}" ;; esac
 done
 if command -v bash >/dev/null 2>&1; then exec bash {original} "$@"; fi
 exec sh {original} "$@"
