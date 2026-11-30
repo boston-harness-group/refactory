@@ -86,16 +86,25 @@ INPUTS = ("brief.json", "strategy.json", "design.md", "implementation-plan.txt")
 INLINE_LIMIT = 2048
 SETTINGS = ("sample_knobs", "allow_regression", "check", "task_ref", "single_shot", "requires_input")
 
-_REVIEW_RULES = (
-    "A numeric "
-    "score, source inspection and requirement coverage are different evidence. "
+#: Who may change the asks. The build loop's reviewers and judges read it in their
+#: acceptance baseline (`build_loop.REVIEWER_BASELINE`, `build_loop.JUDGE_BASELINE`), so
+#: only a review context used without that baseline states it (`REVIEW_CONTEXT`).
+_ASKS_RULE = (
     "The brief, accepted criteria/design and current user intent ledger are binding. "
     "Only explicit user changes or exclusions can alter them; an author, coordinator, "
-    "reviewer or README cannot waive an ask. Missing required evidence is failed or "
-    "unverified, never pending-but-passed. Do not modify the implementation. "
-    "If a required tool/credential is unavailable, write `UNAVAILABLE:` with the "
-    "dependency and exact unblock action; do not request recoding or unchanged retries.\n"
+    "reviewer or README cannot waive an ask. "
 )
+
+
+def _review_rules(asks: str = "") -> str:
+    return (
+        "A numeric "
+        "score, source inspection and requirement coverage are different evidence. "
+        + asks + "Missing required evidence is failed or "
+        "unverified, never pending-but-passed. Do not modify the implementation. "
+        "If a required tool/credential is unavailable, write `UNAVAILABLE:` with the "
+        "dependency and exact unblock action; do not request recoding or unchanged retries.\n"
+    )
 
 REVIEW_CONTEXT = (
     "\n## Authoritative validation and intent baseline\n{{runtime_evidence}}\n"
@@ -106,12 +115,13 @@ REVIEW_CONTEXT = (
     "{{repair_feedback}}\n{{qa_gate}}\n{{overwatch_review}}\n"
     "The runtime has already executed canonical smoke/acceptance on this revision. "
     "Read its receipt and actual output files; do not repeat a full model/Task feed. "
-    "Use targeted spot checks only for a concrete uncovered requirement. " + _REVIEW_RULES
+    "Use targeted spot checks only for a concrete uncovered requirement. " + _review_rules(_ASKS_RULE)
 )
 
 #: The review context of a reviewer that runs beside the check (`wire_reviews` with
 #: ``check_beside``): the check's receipt does not exist yet when it starts, so it gets
-#: the requirements and what sent the build back from `design_ops.prepare_check`.
+#: the requirements and what sent the build back from `design_ops.prepare_check`. Who may
+#: change the asks is in its baseline (`build_loop.REVIEWER_BASELINE`).
 BESIDE_CHECK_REVIEW_CONTEXT = (
     "\n## The check runs beside this review\n"
     "The check `{{check}}` runs at the same time as this review, on the same commit, and "
@@ -126,14 +136,15 @@ BESIDE_CHECK_REVIEW_CONTEXT = (
     "A test that also fails on the unchanged base is not this change's defect: the check "
     "compares its failures with the base. Report a failing test as BLOCKING only when the "
     "change causes it. Leave the run's worktree as you found it: write scratch files "
-    "outside it.\n" + _REVIEW_RULES
+    "outside it.\n" + _review_rules()
 )
 
 #: The review context of a judge (`wire_reviews` with ``judge_nodes``): the receipt and
 #: the rules of evidence, as a reviewer gets them, but everything it decides goes in its
 #: JSON verdict, so it is told nothing about writing markers or reports. What sent the
 #: attempt back is `review_feedback`, as the reviewers beside the check get it: by the
-#: time a judge runs, `validation` holds only this round's check and QA results.
+#: time a judge runs, `validation` holds only this round's check and QA results. Who may
+#: change the asks is in the judge's baseline (`build_loop.JUDGE_BASELINE`).
 JUDGE_REVIEW_CONTEXT = (
     "\n## Authoritative validation and intent baseline\n{{runtime_evidence}}\n"
     "Large requirement inputs (design, strategy, plan) are referenced by path and "
@@ -143,9 +154,7 @@ JUDGE_REVIEW_CONTEXT = (
     "The runtime has already run the check on this revision. Read its receipt and actual "
     "output files; do not run it again. Use targeted spot checks only for a concrete "
     "uncovered requirement. A numeric score, source inspection and requirement coverage "
-    "are different evidence. The brief, accepted criteria/design and current user intent "
-    "ledger are binding. Only explicit user changes or exclusions can alter them; an "
-    "author, coordinator, reviewer or README cannot waive an ask. Missing required "
+    "are different evidence. Missing required "
     "evidence is failed or unverified, never pending-but-passed. Do not modify the "
     "implementation. Everything you decide goes in your JSON verdict file, including a "
     "tool or credential you need and do not have: that is a must_fix item whose `what` "
@@ -365,8 +374,120 @@ def record(ctx: Any, outcome: dict[str, Any]) -> dict[str, Any]:
         path = ctx.workdir / name
         if path.is_file():
             (history / name).write_bytes(path.read_bytes())
-    ctx.set_fact("runtime_evidence", json.dumps(payload))
+    # The fact is what a reviewer's prompt pastes (`{{runtime_evidence}}`), so it is the
+    # summary; the whole receipt stays in the file above, which reviewers read.
+    ctx.set_fact("runtime_evidence", json.dumps(summary(payload)))
     return payload
+
+
+#: How much of the check's output the evidence summary keeps: its tail.
+OUTPUT_TAIL_CHARS = 4000
+#: The validation fields that hold the check's output, gathered into the summary's tail.
+_OUTPUT_FIELDS = ("stdout", "stderr", "detail", "digest")
+#: Past this many characters (as JSON) a validation field is named in the summary, not shown.
+_FIELD_CHARS = 600
+
+
+def summary(payload: dict[str, Any]) -> dict[str, Any]:
+    """The evidence receipt as reviewers' prompts show it (the ``runtime_evidence`` fact).
+
+    The receipt hashes every file of the artifact and keeps the check's whole output, so
+    pasted whole it ran to over 200k characters on a large repository. The summary keeps
+    what a reviewer judges from (the requirements, process notes, settings, the check's
+    status and which receipts it recorded), the tail of the check's output, and file
+    counts instead of hashes; everything else is in ``authoring-evidence.json``.
+    """
+    outputs: list[tuple[str, str]] = []
+    validation = _brief(payload.get("validation") or {}, "validation", outputs)
+    identity = payload.get("identity") or {}
+    runtime = payload.get("outputs") or {}
+    result: dict[str, Any] = {
+        "summary_of": EVIDENCE,
+        "note": (f"A summary of the validation receipt. {EVIDENCE} in the run directory "
+                 "holds all of it (every file's hash, the check's whole output and each "
+                 "field shown here as omitted); read it for anything this leaves out."),
+        "id": payload.get("id"),
+        "status": validation.get("status") if isinstance(validation, dict) else None,
+        "requirements": payload.get("requirements", []),
+        "process_notes": payload.get("process_notes", []),
+        "settings": payload.get("settings", {}),
+        "checks_recorded": sorted(payload.get("receipts") or {}),
+        "validation": validation,
+        "artifact": {"root": identity.get("root"), "files": len(identity.get("files") or {})},
+    }
+    if runtime:
+        result["outputs"] = {"root": runtime.get("root"), "files": len(runtime.get("files") or {})}
+    if outputs:
+        result["output_tail"] = _output_tail(outputs, OUTPUT_TAIL_CHARS)
+    return result
+
+
+#: The focused check's whole record (`fast_ops.focused_check`), which `check_summary`
+#: points at.
+CHECK_RECORD = "focused-check.json"
+
+
+def check_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    """The focused check's result as fast QA's prompt shows it (the ``focused_check`` fact),
+    cut down as `summary` cuts down the receipt for reviewers: its status, which checks
+    ran, the tail of their output and the other small fields. `CHECK_RECORD` keeps all of
+    it, the whole output included."""
+    outputs: list[tuple[str, str]] = []
+    kept = _brief(payload, "", outputs, source=CHECK_RECORD)
+    requested = payload.get("requested_check")
+    ran = [payload.get("command"), payload.get("targeted_command"),
+           requested.get("command") if isinstance(requested, dict) else None]
+    result: dict[str, Any] = {
+        "summary_of": CHECK_RECORD,
+        "note": (f"A summary of the check's result. {CHECK_RECORD} in the run directory "
+                 "holds all of it (the whole output and each field shown here as omitted); "
+                 "read it for anything this leaves out."),
+        "status": payload.get("status"),
+        "checks_ran": list(dict.fromkeys(str(command) for command in ran if command)),
+        **kept,
+    }
+    if outputs:
+        result["output_tail"] = _output_tail(outputs, OUTPUT_TAIL_CHARS)
+    return result
+
+
+def _brief(value: Any, path: str, outputs: list[tuple[str, str]], *,
+           source: str = EVIDENCE) -> Any:
+    """*value* with its output fields moved to *outputs* and its large fields named, as
+    fields of *source*."""
+    if isinstance(value, dict):
+        kept: dict[str, Any] = {}
+        for key, item in value.items():
+            where = f"{path}.{key}" if path else str(key)
+            if key in _OUTPUT_FIELDS and isinstance(item, str):
+                if item.strip():
+                    outputs.append((where, item))
+                continue
+            kept[key] = _brief(item, where, outputs, source=source)
+        return kept
+    size = len(json.dumps(value, default=str))
+    if size > _FIELD_CHARS:
+        return f"(omitted: {size} characters; see {path} in {source})"
+    return value
+
+
+def _output_tail(outputs: list[tuple[str, str]], limit: int) -> str:
+    """The end of each output, labelled, sharing *limit* characters: a short output keeps
+    all of itself and leaves the rest to the longer ones."""
+    texts = {where: text.rstrip() for where, text in outputs}
+    shown: dict[str, str] = {}
+    left = limit
+    by_length = sorted(texts, key=lambda where: len(texts[where]))
+    for index, where in enumerate(by_length):
+        share = left // (len(by_length) - index)
+        shown[where] = texts[where][-share:] if share else ""
+        left -= len(shown[where])
+    sections = []
+    for where, text in texts.items():
+        cut = len(text) - len(shown[where])
+        label = f"[{where}: its last {len(shown[where])} of {len(text)} characters]" if cut else f"[{where}]"
+        sections.append(label + "\n" + shown[where])
+    return "\n".join(sections)
 
 
 def runtime_outputs(ctx: Any) -> dict[str, Any]:

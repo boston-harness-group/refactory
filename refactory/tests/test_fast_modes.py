@@ -209,6 +209,36 @@ def test_qa_cannot_silently_repair_or_invalidate_checked_source(tmp_path, monkey
     assert not (tmp_path / "run/design.json").exists()
 
 
+def test_fast_qa_reads_a_summary_of_the_check_and_the_whole_record_stays_in_its_file(tmp_path, monkeypatch):
+    """The focused QA's prompt shows the check's status, which checks ran and the tail of
+    its output, pointing at focused-check.json, which keeps the whole output; a long check
+    output is not pasted whole."""
+    from refactory_dsh import authoring_evidence as evidence
+
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    mode = DesignFastMode()
+    state = mode.state_dict()
+    state["knobs"]["worktree"]["value"] = False
+    mode.load_state_dict(state)
+    answer = ("for i in range(3000):\n    print(f'test_case_{i} PASSED')\n"
+              "print('the last line of the check')\n")
+    model = FakeModel([PLAN, render({"answer.py": answer}), QA_PASS, VERIFICATION_ANSWER])
+    check = f"{sys.executable} answer.py"
+    run = mode.run(tmp_path / "run", model=model,
+                   task={"name": "long_output", "brief": "print the cases", "check": check})
+    assert run.exit_ok, run.error
+    record = json.loads((tmp_path / "run/focused-check.json").read_text())
+    assert "test_case_0 PASSED" in record["stdout"] and len(record["stdout"]) > 50000
+    summary = json.loads(run.facts["focused_check"])
+    assert summary["status"] == "pass" and summary["checks_ran"] == [check]
+    assert summary["summary_of"] == evidence.CHECK_RECORD and "stdout" not in summary
+    assert "the last line of the check" in summary["output_tail"]
+    assert len(summary["output_tail"]) < evidence.OUTPUT_TAIL_CHARS + 200
+    qa_prompt = model.prompts[2]
+    assert "the last line of the check" in qa_prompt and "test_case_0 PASSED" not in qa_prompt
+    assert evidence.CHECK_RECORD in qa_prompt
+
+
 def test_qa_cannot_rewrite_even_a_provenance_record_of_an_output_directory_unnoticed(tmp_path, monkeypatch):
     """Outside a worktree the checked files are every file of the output, provenance included."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
@@ -412,3 +442,15 @@ def test_create_fast_catches_a_focused_qa_write_into_the_persons_input(tmp_path,
     builds = [p for p in model.prompts if "Current stage: write the package" in p]
     assert len(builds) == 2, run.error
     assert "modified the person's input" in builds[1]
+
+
+def test_fast_package_survey_declares_only_what_it_writes():
+    """The fast graphs' survey records the selected reference only, so it declares no
+    `survey.md` (the full graph's survey writes its whole text there)."""
+    from refactory_dsh.create_ops import SURVEY_FILE
+    from refactory_dsh.fast import CreateFastMode, EditFastMode
+
+    for cls in (CreateFastMode, EditFastMode):
+        assert cls().build().nodes["survey"].writes == ("survey.json",), cls.__name__
+    from refactory_dsh.create import CreateMode
+    assert SURVEY_FILE in CreateMode().build().nodes["survey"].writes

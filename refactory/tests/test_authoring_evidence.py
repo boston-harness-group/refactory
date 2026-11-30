@@ -125,6 +125,85 @@ def audit_context(tmp_path):
     return ctx
 
 
+def test_the_overwatch_gets_a_summary_of_a_big_repositorys_evidence(tmp_path):
+    """The receipt hashes every file and keeps the check's whole output; pasted whole into
+    the overwatch's prompt it ran to 236k characters on a 1,810-file repository. Its fact is
+    a summary: the requirements, the status, which receipts were recorded and the output's
+    tail, pointing at the file, which keeps everything."""
+    from refactory_dsh.design import DesignMode
+    from refactory_dsh.nn.executor import render
+
+    root = tmp_path / "artifact"
+    for index in range(1810):
+        path = root / f"pkg{index % 40}" / f"mod_{index}.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"x = {index}\n")
+    run = tmp_path / "run"
+    run.mkdir()
+    ctx = nn.RunContext(run, facts={"brief": "Count the lines", "artifact": str(root)})
+    ctx.write_json("brief.json", {"brief": "Count the lines"})
+    ctx.write_json("strategy.json", {"acceptance_criteria": ["counts lines", "handles empty"]})
+    ctx.write_text("check.txt", "1 failed\n")
+    Ledger.seed(run, "Count the lines")
+    stdout = "".join(f"tests/test_mod.py::test_case_{n} PASSED\n" for n in range(1500))
+    stdout += "FAILED tests/test_mod.py::test_last - assert 1 == 2\n"
+    evidence.record(ctx, {"command": "pytest -q", "status": "code_failure", "stdout": stdout,
+                          "stderr": "a warning\n", "returncode": 1})
+
+    fact = ctx.facts["runtime_evidence"]
+    prompt = render(DesignMode().build().nodes["overwatch"].prompt_template, ctx)
+    assert len(prompt) < 20000, len(prompt)
+    summary = json.loads(fact)
+    assert [row["id"] for row in summary["requirements"]] == ["brief", "strategy", "criterion-1",
+                                                              "criterion-2"]
+    assert summary["status"] == "code_failure" and summary["validation"]["returncode"] == 1
+    assert summary["checks_recorded"] == ["check.txt"]
+    assert summary["artifact"]["files"] == 1810
+    assert len(summary["output_tail"]) < evidence.OUTPUT_TAIL_CHARS + 200
+    assert "FAILED tests/test_mod.py::test_last" in summary["output_tail"]
+    assert "a warning" in summary["output_tail"] and "test_case_0 PASSED" not in fact
+    assert evidence.EVIDENCE in summary["note"] and fact in prompt
+    # The file keeps everything: every file's hash and the whole output.
+    full = ctx.read_json(evidence.EVIDENCE)
+    assert len(full["identity"]["files"]) == 1810 and full["validation"]["stdout"] == stdout
+
+
+def test_the_summary_names_a_large_field_instead_of_showing_it():
+    """A validation field too large to paste (a package check's smoke receipt) is named, with
+    where to read it; small fields and nested output are kept or gathered into the tail."""
+    payload = {"id": "x", "requirements": [], "identity": {"root": "/r", "files": {"a": "1"}},
+               "validation": {"status": "pass", "smoke": {"rows": "z" * 2000, "ok": True},
+                              "focused_check": {"stdout": "out\n", "digest": "d" * 9000}}}
+    summary = evidence.summary(payload)
+    assert summary["validation"]["smoke"]["ok"] is True
+    assert summary["validation"]["smoke"]["rows"].startswith("(omitted: 2002 characters; see "
+                                                             "validation.smoke.rows in")
+    assert summary["validation"]["focused_check"] == {}
+    tail = summary["output_tail"]
+    assert "[validation.focused_check.stdout]\nout" in tail
+    assert "[validation.focused_check.digest: its last" in tail and len(tail) < 4200
+
+
+def test_the_check_summary_keeps_status_checks_and_tail_and_names_the_record():
+    """Fast QA's view of the focused check (`check_summary`): status, every check that ran,
+    the small fields, a large one named with where to read it, and the output's tail."""
+    payload = {"command": "pytest -q", "status": "fail", "returncode": 1, "check_mode": "targeted",
+               "targeted_command": "pytest -q tests/test_a.py",
+               "requested_check": {"command": "make lint", "status": "fail", "returncode": 2},
+               "stdout": "ok\n" * 5000 + "FAILED tests/test_a.py::test_last\n", "stderr": "",
+               "digest": "d" * 9000, "robustness_notes": "n" * 700, "timed_out": False}
+    summary = evidence.check_summary(payload)
+    assert summary["checks_ran"] == ["pytest -q", "pytest -q tests/test_a.py", "make lint"]
+    assert summary["status"] == "fail" and summary["returncode"] == 1
+    assert summary["requested_check"] == {"command": "make lint", "status": "fail", "returncode": 2}
+    assert summary["robustness_notes"] == ("(omitted: 702 characters; see robustness_notes in "
+                                           f"{evidence.CHECK_RECORD})")
+    assert "stdout" not in summary and "digest" not in summary
+    tail = summary["output_tail"]
+    assert "FAILED tests/test_a.py::test_last" in tail and len(tail) < evidence.OUTPUT_TAIL_CHARS + 200
+    assert evidence.CHECK_RECORD in summary["note"]
+
+
 def deliver_audit(ctx, *, omitted=(), exclusion=None):
     begin(ctx.workdir, "overwatch", "Audit each ask", ["reviews/overwatch.md", evidence.AUDIT])
     rows = []

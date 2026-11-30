@@ -384,8 +384,9 @@ def test_extends_hands_the_model_the_reference_source(tmp_path):
         client=model,
     )
     combined = "\n".join(model.prompts)
-    assert "circle_packing" in combined
-    assert "greedy_pack" in combined, "the reference source should be included"
+    assert "The reference package `circle_packing`" in combined and "`reference.md`" in combined
+    assert "greedy_pack" not in combined, "the reference source is a file, not prompt text"
+    assert "greedy_pack" in (tmp_path / "run" / "reference.md").read_text()
 
 
 # ── the phases create-v2 had and this did not ──────────────────────────────
@@ -4574,3 +4575,170 @@ def test_fast_gate_qa_input_change_path_words_not_classified(tmp_path, monkeypat
     joined = " ".join(str(f) for f in repaired[0])
     assert "modified the person's input" in joined
     assert subpath.split("/")[0] in joined
+
+
+# ── create's emit prompt says each rule once ────────────────────────────────
+
+def _rendered_emit(mode_class, tmp_path, task_refs, data_node):
+    from refactory_dsh.nn import RunContext
+    from refactory_dsh.nn.executor import render
+
+    facts = {"api": create_ops.API_FACT, **create_ops._binding_metadata(task_refs, data_node)}
+    ctx = RunContext(tmp_path, knobs={"data_node": False}, facts=facts)
+    return render(mode_class().build().nodes["emit"].prompt_template, ctx)
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_the_emit_prompt_states_each_harness_rule_once(tmp_path, fast):
+    """Refusing missing input and protecting ungraded deliverables with invariants() are the
+    API's to say (`api.md`, which the prompt points at); the harness rules and the API said
+    each again. What the builder reads is the prompt and that file."""
+    from refactory_dsh.fast import CreateFastMode
+
+    prompt = _rendered_emit(CreateFastMode if fast else CreateMode, tmp_path, ["pkg.tasks:T"], True)
+    read = prompt + create_ops.API
+    assert read.count("naming what is missing") == 1
+    assert read.count("producer in invariants()") == 1
+    assert prompt.count("subgraph_entry") == 1 and prompt.count("never `inline_items`") == 1
+    # The design prompt reads the same API, and no longer says it again either.
+    assert "Protect required ungraded producers" not in CreateMode().build().nodes["design"].prompt_template
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_the_task_block_is_shown_only_when_the_harness_has_a_data_node(tmp_path, fast):
+    """How a harness takes a Task's items is for a harness with a `data` node: a Task-bound
+    or data-fed one (`prepare`'s ``data_node`` fact, which outranks the knob), not a
+    single-shot one."""
+    from refactory_dsh.fast import CreateFastMode
+
+    cls = CreateFastMode if fast else CreateMode
+    for refs, data_node in ((["pkg.tasks:T"], True), ([], True)):
+        prompt = _rendered_emit(cls, tmp_path, refs, data_node)
+        assert prompt.count("## The Task and the `data` node") == 1
+        assert "per-item prompt" in prompt and "{%" not in prompt
+    single = _rendered_emit(cls, tmp_path, [], False)
+    assert "## The Task and the `data` node" not in single
+    assert "subgraph_entry" not in single and "inline_items" not in single and "{%" not in single
+
+
+def test_the_survey_text_leaves_out_each_nodes_system_prompt_knob(tmp_path, monkeypatch):
+    """Every agent node has a `<node>__system_prompt` knob; listed for each mode, they were
+    most of the survey create's strategy prompts read. survey.json keeps every knob."""
+    from refactory_dsh.nn import RunContext
+
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    ctx = RunContext(tmp_path)
+    create_ops.survey(ctx)
+    text = (tmp_path / create_ops.SURVEY_FILE).read_text()
+    line = next(row for row in text.splitlines() if row.strip().startswith("default_pack/create:"))
+    assert "__system_prompt" not in text
+    assert "'builder_timeout_s'" in line and "'emit'" in line
+    recorded = json.loads((tmp_path / "survey.json").read_text())
+    create = next(mode for package in recorded["packages"] if package["package"] == "default_pack"
+                  for mode in package["modes"] if mode["id"] == "default_pack/create")
+    assert "emit__system_prompt" in create["knobs"]
+
+
+# ── the front's prompts: files, not inlined text, and design's shared wording ─
+
+FRONT = ("research_director", "strategy_director", "synthesize_strategy", "design", "emit")
+
+
+def _front_prompts(tmp_path, cls, revision):
+    """The front's prompts and the builder's, rendered as `prepare` and `survey` leave the
+    facts, for a creation or an edit of a mid-size package (sympy_pack, ~19k of source)."""
+    from refactory_dsh.nn import RunContext
+    from refactory_dsh.nn.executor import render
+
+    ctx = RunContext(tmp_path, knobs={"data_node": False}, facts={})
+    facts = {**create_ops._binding_metadata(["pkg.tasks:T"], True), "api": create_ops.API_FACT,
+             "reference": create_ops.write_reference(ctx, revision, ""),
+             "survey": create_ops.survey(ctx)["survey"]}
+    graph = cls().build()
+    return {node: render(graph.nodes[node].prompt_template, RunContext(tmp_path, facts=facts))
+            for node in FRONT}
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
+    """Inlined, the API (9k), the survey (10k) and an edit's source (19k here) put the edit's
+    research prompt at 39k and its builder's at 33k (C36-4)."""
+    from refactory_dsh.edit import EditMode
+
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    prompts = _front_prompts(tmp_path, EditMode if edit else CreateMode,
+                             "sympy_pack/exact" if edit else "")
+    # The design prompt carries design's layout contract, which the build loop's steps read
+    # (`design_contract.prompt_contract`), about 1.2k of its size.
+    bounds = {"research_director": 6000, "strategy_director": 4500,
+              "synthesize_strategy": 9500, "design": 4000, "emit": 7000}
+    for node, prompt in prompts.items():
+        assert len(prompt) < bounds[node], (node, len(prompt))
+        assert "def check_identity" not in prompt, node
+    if edit:
+        assert "def check_identity" in (tmp_path / create_ops.REFERENCE_FILE).read_text()
+
+
+def test_create_uses_designs_front_wording_with_its_own_addendum():
+    """The research and strategy directors and the cover-every-ask line are design's text,
+    shared; create adds a short addendum, and its synthesis reads the acceptance baseline
+    instead of restating it (C36-6)."""
+    from refactory_dsh import design
+    from refactory_dsh.build_loop import ACCEPTANCE_BASELINE
+
+    created, designed = CreateMode().build(), design.DesignMode().build()
+    for graph in (created, designed):
+        assert design.RESEARCH_DIRECTOR_ROLE in graph.nodes["research_director"].prompt_template
+        assert design.RESEARCH_DIRECTOR_WRITE in graph.nodes["research_director"].prompt_template
+        assert design.STRATEGY_DIRECTOR_ROLE in graph.nodes["strategy_director"].prompt_template
+        assert design.COVER_EVERY_ASK in graph.nodes["synthesize_strategy"].prompt_template
+    synth = created.nodes["synthesize_strategy"].prompt_template
+    assert synth.count(ACCEPTANCE_BASELINE) == 1
+    assert "unless the user explicitly agreed to exclude it" not in synth
+    assert "Preserve user-approved non-goals" not in synth
+    assert "strategy perspectives on how this package could work" not in (
+        created.nodes["strategy_director"].prompt_template)
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_a_walked_run_recorded_before_the_reference_files_is_refused_not_stopped_half_way(
+        tmp_path, monkeypatch, edit):
+    """A walked create or edit run recorded before `api.md`, `reference.md` and `survey.md`
+    were declared reads (C36-4), its facts holding their whole text and the files absent,
+    is refused by the walker's resume before any step runs (`Mode.resume`: the graph
+    changed), not stopped at `design` with "required worker input is missing". (The spine
+    resumes a prepared run on its own lowered graph, under the pin of the code it was
+    prepared with.) The same record carrying today's graph is the one that would stop."""
+    from refactory_dsh.edit import EditMode
+    from refactory_dsh.steering import for_run
+
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    mode_class = EditMode if edit else CreateMode
+    files = (create_ops.API_FILE, create_ops.REFERENCE_FILE, create_ops.SURVEY_FILE)
+    graph = for_run(mode_class().graph(), tmp_path).to_state()
+    before = json.loads(json.dumps(graph))
+    for node in before["nodes"].values():
+        node["reads"] = [name for name in node["reads"] if name not in files]
+        node["writes"] = [name for name in node["writes"] if name not in files]
+    assert before != graph
+    facts = {"name": "counter", "brief": "Count.", "api": create_ops.API,
+             "reference": "# --- ops.py\nthe whole source\n", "survey": "Existing packages: ..."}
+    # What the old run had written by its design step, but for the three files.
+    (tmp_path / "brief.json").write_text(json.dumps({"name": "counter", "brief": "Count."}))
+    (tmp_path / "strategy.json").write_text("{}")
+
+    def resume(recorded: dict) -> str:
+        (tmp_path / ".refactory").mkdir(exist_ok=True)
+        (tmp_path / ".refactory/progress.json").write_text(json.dumps({
+            "node": "design", "error": None, "facts": facts, "knobs": {}, "task": {},
+            "outcome": "pending", "graph": recorded}))
+        try:
+            run = mode_class.resume(tmp_path, model=FakeModel([]))
+        except ValueError as error:
+            return str(error)
+        return str(run.error)
+
+    assert "graph or instructions changed" in resume(before)
+    assert not (tmp_path / "design.md").exists()
+    assert not any((tmp_path / name).exists() for name in files)
+    assert "required worker input is missing: api.md" in resume(graph)

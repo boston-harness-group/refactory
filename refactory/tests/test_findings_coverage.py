@@ -307,6 +307,31 @@ def test_slug_mismatch_is_blocking(tmp_path):
     assert any('slug' in p and 'bar' in p for p in blocking)
 
 
+def test_slug_mismatches_are_grouped_per_file(tmp_path):
+    """A file whose ids carry another slug is one problem with the count and an example id,
+    in collecting the findings and in create's research check, not one line per id (a real
+    run got 100 identical lines)."""
+    from refactory_dsh import create_ops
+    from refactory_dsh.findings_coverage import collect_findings
+    (tmp_path / 'research').mkdir()
+    (tmp_path / 'research' / 'foo.md').write_text(
+        ''.join(f'### FND-bar-{n} — finding {n}\n' for n in range(1, 101))
+        + '### FND-foo-101 — a right one\n')
+    _findings, blocking = collect_findings(tmp_path, ['research/'])
+    slug_lines = [p for p in blocking if 'slug' in p]
+    assert slug_lines == ["research/foo.md has 100 id(s) whose slug is not the file's slug "
+                          "'foo' (slug 'bar'; for example FND-bar-1)"]
+
+    ctx = nn.RunContext(tmp_path)
+    plan = json.dumps([{'focus': f'q{n}', 'slug': slug, 'finding': 'an answer'}
+                       for n, slug in enumerate(('foo', 'baz', 'qux'))])
+    for slug in ('baz', 'qux'):
+        (tmp_path / 'research' / f'{slug}.md').write_text(f'### FND-{slug}-1 — fine\n')
+    problems = [p for p in create_ops.research_problems(ctx, plan, 'full') if 'slug' in p]
+    assert problems == ["foo: research/foo.md has 100 id(s) whose slug is not the file's "
+                        "slug 'foo' (slug 'bar'; for example FND-bar-1)"]
+
+
 def test_duplicate_id_is_blocking(tmp_path):
     """15: Duplicate ids are blocking."""
     from refactory_dsh.findings_coverage import collect_findings

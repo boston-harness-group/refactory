@@ -31,8 +31,11 @@ from typing import Any
 
 from refactory_dsh import build_loop, design_contract, registry, repo_change
 from refactory_dsh.paths import project_root, project_for_nodes
-from refactory_dsh.create_ops import (CREATE_RESEARCH_SCHEMA, CREATION_DIRECTIVE, STRATEGY_SCHEMA,
-                                     STRATEGY_SENDBACKS_CAP)
+from refactory_dsh.create_ops import (API_FILE, CREATE_RESEARCH_SCHEMA, CREATION_DIRECTIVE,
+                                      REFERENCE_FILE, STRATEGY_SCHEMA, STRATEGY_SENDBACKS_CAP,
+                                      SURVEY_FILE)
+from refactory_dsh.design import (COVER_EVERY_ASK, RESEARCH_DIRECTOR_ROLE, RESEARCH_DIRECTOR_SPAWN,
+                                  RESEARCH_DIRECTOR_WRITE, STRATEGY_DIRECTOR_ROLE)
 from refactory_dsh.build_loop import (ACCEPTANCE_BASELINE, WORKSPACE_INTRO, WORKSPACE_STOP,
                                       build_loop_knobs, wire_build_loop)
 from refactory_dsh.model import DEFAULT_TIMEOUT_S
@@ -112,19 +115,34 @@ QA_DIRECTOR_PACKAGE_NOTE = (
     + QA_CODING_TOOL_RULE
 )
 
-#: A harness is for a class of work (create's emit prompt, kept for the build loop's).
-HARNESS_RULES = (
+#: How a Task-bound or data-fed harness takes its items, stated once (create's and
+#: create_fast's emit prompts). Rendered only when the run's harness has a `data` node:
+#: `prepare` publishes ``data_node`` as "yes" when a Task is named or a data node asked
+#: for (`create_ops._binding_metadata`).
+TASK_BINDING_RULES = (
+    "{% if data_node == 'yes' %}"
+    "## The Task and the `data` node\n"
     "A harness is for a class of work, not for one instance of it. When a "
     "Task is bound, the harness reads its input from that Task's item — the "
     "`data` node writes `current_item.json` before each pass — or accepts "
     "it as one of the declared inputs below, and it must not hardcode a "
-    "single sample. The `data` node is the input port and stays feedable at "
+    "single sample. Bound to a Task, the mode accepts that Task's per-item prompt as its "
+    "input and produces what its `verify()` scores, and the graph's start node is the "
+    "`data` node, whose `subgraph_entry` and `subgraph_exit` delimit the per-item "
+    "subgraph. The "
+    "`data` node is the input port and stays feedable at "
     "run time: declare `task_ref`, or `source_path` with a `source_format` "
     "of `directory`, `jsonl` or `csv`, and never `inline_items`. Any item "
     "of the class may arrive, with whatever path or fields it names, so "
     "assume nothing about a particular one.\n\n"
-    "Keep each required ungraded deliverable's producer in invariants(); "
-    "do not let successful numeric grading conceal a missing explanation. "
+    "{% endif %}"
+)
+
+#: What a harness's code must hold to (create's emit prompt, kept for the build loop's).
+#: Protecting ungraded deliverables with invariants() and refusing missing input are the
+#: API's to say (`create_ops.API`, the ``api`` fact both emit prompts show).
+HARNESS_RULES = TASK_BINDING_RULES + (
+    "Do not let successful numeric grading conceal a missing explanation. "
     "If the required content is absent, fail or retry instead of publishing "
     "a success-shaped fallback. Treat the Task input's documented JSON "
     "values and strings as data; do not reject ordinary quoted prose just "
@@ -132,10 +150,7 @@ HARNESS_RULES = (
     "the promised structure and substantive content. Identify unresolved "
     "fields in their actual template context; punctuation, braces, or "
     "ordinary words alone are not evidence of a placeholder. Keep guards "
-    "small and specific to a stated contract violation. When the run's "
-    "input is missing or empty, raise an error naming what is missing (a "
-    "non-zero exit) and write no results file, not even a report that there "
-    "was no input; never fabricate, simulate or sample stand-in input data.\n\n"
+    "small and specific to a stated contract violation.\n\n"
 )
 
 #: Where a package's files go and what it must hold (create's emit prompt, for a builder
@@ -151,10 +166,7 @@ PACKAGE_RULES = (
     "any module the ops or the mode need. The README must have sections covering: what "
     "the mode does, how to run it, its outputs and its limits. Never write into the "
     "person's input folders: a mode reads them, never modifies them. Use the declared ops "
-    "module path in every `call` and `evaluator`. When a Task is bound, the mode must "
-    "accept that Task's per-item prompt as its input and produce what its `verify()` "
-    "scores, and the graph's start node is a `data` node whose `subgraph_entry` and "
-    "`subgraph_exit` delimit the per-item subgraph.\n"
+    "module path in every `call` and `evaluator`.\n"
     "A revision starts from the package it revises, already in your workspace: change "
     "only what the brief asks for, with targeted edits, and keep every other file as it "
     "is, its README, data and other non-Python files included. Remove a file only when "
@@ -195,7 +207,8 @@ CREATE_EMIT_PROMPT = (
 
 #: What create's builder reads: design's, without the code map create's front never writes
 #: (a declared input must exist on the spine).
-CREATE_EMIT_READS = ("brief.json", "design.md", "check.txt", "check-record.json")
+CREATE_EMIT_READS = ("brief.json", "design.md", "check.txt", "check-record.json", API_FILE,
+                     REFERENCE_FILE)
 
 
 def create_delivery_nodes() -> tuple[Node, Node]:
@@ -383,7 +396,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
                    "revision_of", "requires_input", "smoke_timeout_s", "holdout"),
             writes=("brief.json", "research-review.txt", "strategy-review.txt", "validation.txt",
                     "check-record.json", "check.txt", "feedback-initial.json", "delivery.md",
-                    "reviews/design-review-feedback.txt"),
+                    "reviews/design-review-feedback.txt", API_FILE, REFERENCE_FILE),
             produces=("name", "brief", "extends", "revision_of", "intent", "validation",
                       "design_review", "api", "reference", "task_ref", "class_of_work",
                       "data_node", "requires_input", "research_review", "qa_gate",
@@ -399,7 +412,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
         ))
         graph.add(Node(
             "survey", "op", call=f"{OPS}:survey",
-            writes=("survey.json",),
+            writes=("survey.json", SURVEY_FILE),
             produces=("survey", "existing"),
             notes="enumerate what already exists, before anything is invented",
         ))
@@ -415,17 +428,16 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "{{intent}}\n\n"
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"
                 "## What already exists\n{{survey}}\n\n"
-                "You are the research director. Decide what has to be learned before "
-                "this package can be designed: between three and five questions, each "
-                "one answerable from this checkout, from the reference package, or from "
-                "the API below. Spawn one subagent per question and have each write its "
-                "findings to `research/<slug>.md` under the run directory, then write "
-                "`research-plan.json` yourself.\n\n"
-                "## What was wrong with the last plan\n{{research_review}}\n\n"
+                + RESEARCH_DIRECTOR_ROLE
+                + "between three and five questions, each one answerable from this "
+                "checkout, from the reference package or from the API. "
+                + RESEARCH_DIRECTOR_SPAWN + RESEARCH_DIRECTOR_WRITE
+                + "## What was wrong with the last plan\n{{research_review}}\n\n"
                 "## The plan's shape\n" + CREATE_RESEARCH_SCHEMA + "\n"
                 "## API\n{{api}}\n\n## Reference package\n{{reference}}\n"
             ),
-            reads=("brief.json", "survey.json", "research-review.txt"),
+            reads=("brief.json", "survey.json", "research-review.txt", SURVEY_FILE, API_FILE,
+                   REFERENCE_FILE),
             writes=("research-plan.json",),
             produces=("research",),
             notes="choose the research directions and have a subagent answer each one",
@@ -460,22 +472,13 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"
                 "## What already exists\n{{survey}}\n\n"
                 "## What the research found\n{{research}}\n\n"
-                "You are the strategy director. From the research, choose between two "
-                "and five strategy perspectives on how this package could work — "
-                "including one that argues for the simplest thing that satisfies the "
-                "brief, and one that says what the acceptance criteria must be. Spawn "
-                "one subagent per perspective and have each write `strategy/<slug>.md` "
-                "under the run directory, with each finding as a heading "
-                "`### FND-<slug>-<n> \u2014 <the finding>`, numbered from 1 within the "
-                "file. Then write `strategy-plan.json` as an array of "
-                "`{\"perspective\", \"slug\", \"intent_items\", \"ids\"}` objects, "
-                "where `intent_items` lists the asks from the brief that perspective "
-                "covers and `ids` lists the `FND-<slug>-<n>` ids from that "
-                "perspective's file. Every ask must be covered by at least one "
-                "perspective; name the uncovered ones rather than leaving them out.\n\n"
+                + STRATEGY_DIRECTOR_ROLE
+                + " For a package, one perspective says what its acceptance criteria must "
+                "be, and an ask no perspective covers is named rather than left out.\n\n"
                 "## Reference package\n{{reference}}\n"
             ),
-            reads=("brief.json", "survey.json", "research-plan.json"),
+            reads=("brief.json", "survey.json", "research-plan.json", SURVEY_FILE,
+                   REFERENCE_FILE),
             writes=("strategy-plan.json", "strategy/"),
             produces=("strategy_plan",),
             notes="choose the strategy perspectives and their intent coverage",
@@ -491,12 +494,9 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "## What went wrong last time\n{{design_review}}\n\n"
                 "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
                 "## What this mode must take as input\n{{requires_input}}\n\n"
-                "Compile the perspectives into one strategy. Every ask in the brief must "
-                "appear in it unless the user explicitly agreed to exclude it; naming "
-                "an ask out of scope does not supply that agreement. Preserve user-approved "
-                "non-goals and later explicit user steering. An unmet ask remains "
-                "unresolved. Then decide "
-                "the approach: consider at least two, say why the one you chose wins, "
+                + ACCEPTANCE_BASELINE
+                + "Compile the perspectives into one plan, the strategy. " + COVER_EVERY_ASK
+                + "Then decide the approach: consider at least two, say why the one you chose wins, "
                 "say what it will not do, name the existing mode it is closest to, and "
                 "describe the graph you intend to write.\n\n"
                 "The research detail files (`research/*.md`) and strategy detail "
@@ -507,7 +507,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
             ),
             reads=("brief.json", "survey.json", "research-plan.json",
                    "strategy-plan.json", "strategy-review.txt",
-                   "research/", "strategy/"),
+                   "research/", "strategy/", SURVEY_FILE),
             writes=("strategy.json",),
             produces=("strategy",),
             notes="compile the perspectives into one intent-faithful strategy",
@@ -556,13 +556,12 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "{{intent}}\n\n"
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"
                 "## The class of work this harness is for\n{{class_of_work}}\n\n"
-                "Read the API below and write the design for the package: every "
+                "Read the API and write the design for the package: every "
                 "operation, every node, every knob, and what score() reads. Be concrete "
                 "and complete — the next step writes the code from your design alone. "
                 "For each required deliverable, name its meaningful content, producer, "
-                "run-time check, and whether score() measures it. Protect required "
-                "ungraded producers with Mode.invariants(), using artifact_produced "
-                "where appropriate. A placeholder or same-named fallback is not the "
+                "run-time check, and whether score() measures it. A placeholder or "
+                "same-named fallback is not the "
                 "requested output. Preserve mathematical reasoning in the delivered "
                 "document, not only in transient programs or execution metadata. "
                 "Design for the whole class of work, not for one sample: when a Task is "
@@ -586,7 +585,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "built: keep it short.\n"
                 "\n## Claims check feedback\n{{claims_check_feedback}}"
             ),
-            reads=("brief.json", "strategy.json", "reviews/design-review-feedback.txt"),
+            reads=("brief.json", "strategy.json", "reviews/design-review-feedback.txt",
+                   API_FILE, REFERENCE_FILE),
             writes=("design.md",),
             produces=("design",),
             notes="plan the package before any code is written",

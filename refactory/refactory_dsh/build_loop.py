@@ -108,8 +108,7 @@ TEST_RULES = (
     "- Test logic in-process, with one full spine or walker run per feature for runtime "
     "parity, not one per case.\n"
     "- No real sleeps in tests: use an injected clock.\n"
-    "- Extend the module's existing test file, retire tests the change supersedes, and state "
-    "the net test count in the PR.\n"
+    "- Extend the module's existing test file, and retire tests the change supersedes.\n"
     "- No dependence on machine state: use temp paths, and skip with a reason when a resource "
     "is unavailable.\n"
     f"- A test over the CI time budget ({CI_TIME_BUDGET_S} s) needs an explicit `slow` mark and "
@@ -121,8 +120,8 @@ TEST_REVIEW_RULES = (
     "A test that breaks a test-writing rule is a finding, tagged as any other: it runs a full "
     "spine or walker per parametrized case instead of testing the logic in-process (one "
     "runtime run per feature for parity); it sleeps for real instead of using an injected "
-    "clock; it adds a test file where the module's existing one could be extended, or the "
-    "net test count is not stated; it depends on machine state (absolute paths, host "
+    "clock; it adds a test file where the module's existing one could be extended; it "
+    "depends on machine state (absolute paths, host "
     "resources) instead of temp paths and a skip with a reason; it runs over the CI time "
     f"budget ({CI_TIME_BUDGET_S} s) without a `slow` mark and its reason.\n"
 )
@@ -139,14 +138,22 @@ BUILDER_WORKSPACE = {"kind": "clone", "of": "attempt", "collect": "diff"}
 #: command ``refactory-targeted-tests`` (``targeted_tests``), which runs the self-check's own
 #: selection for the builder's change; ``{{builder_tests}}`` is the time a self-check measured.
 #: The briefing's opening, every builder's: where it works and how it edits.
-WORKSPACE_INTRO = (
+_WORKSPACE_OPENING = (
     "## Your workspace\n"
     "Your workspace is a prepared clone of the last attempt, with its dependencies "
     "installed and its setup and generate commands run; its path is in the execution "
     "block above. Make the change there. `git diff HEAD` there shows what you changed "
     "since the last attempt; the run's base commit is {{base}}.\n"
     "Change existing files with targeted edits (`edit`), not by rewriting the whole file.\n"
-    "Make the edits in this session; use subagents only for short, read-only analysis in parallel.\n"
+)
+#: A full mode's builder (design, create, edit) may ask subagents for short analysis.
+WORKSPACE_INTRO = _WORKSPACE_OPENING + (
+    "Make the edits in this session; use subagents only for short, read-only analysis in "
+    "parallel.\n"
+)
+#: A fast mode's builder (`fast.py`) works alone: one coder, then one focused QA.
+WORKSPACE_INTRO_FAST = _WORKSPACE_OPENING + (
+    "Make the edits in this session yourself; do not delegate to or launch subagents.\n"
 )
 
 #: The briefing's close, every builder's: when to stop, and what its answer is.
@@ -173,6 +180,8 @@ WORKSPACE_BRIEFING = WORKSPACE_INTRO + (
     "you wrap another command that might hang in `timeout`, give it about twice the time it "
     "needs.\n"
 ) + WORKSPACE_STOP
+WORKSPACE_BRIEFING_FAST = WORKSPACE_BRIEFING.replace(WORKSPACE_INTRO, WORKSPACE_INTRO_FAST)
+assert WORKSPACE_BRIEFING_FAST != WORKSPACE_BRIEFING
 
 ACCEPTANCE_BASELINE = (
     "Acceptance baseline: the original brief and explicit user steering, then any "
@@ -184,18 +193,31 @@ ACCEPTANCE_BASELINE = (
     "non-goals the brief or the person's steering set. A README limitation, proposed "
     "exclusion, coordinator summary or reviewer note cannot waive a requested "
     "behavior without explicit user agreement to that change. Report conflicts "
-    "instead of silently narrowing scope. Reviews must mark observed noncompliance "
-    "as BLOCKING even when the limitation is documented.\n\n"
+    "instead of silently narrowing scope.\n\n"
+)
+
+#: The acceptance baseline as a reviewer reads it: what it holds the change to, and how
+#: it marks a shortfall. Builders and authors get `ACCEPTANCE_BASELINE` without that line.
+REVIEWER_BASELINE = ACCEPTANCE_BASELINE + (
+    "Reviews must mark observed noncompliance as BLOCKING even when the limitation is "
+    "documented.\n\n"
 )
 
 #: The acceptance baseline as a judge reads it: a judge writes no markers, so
 #: noncompliance is a defect to judge rather than a line to mark.
-JUDGE_BASELINE = ACCEPTANCE_BASELINE.replace(
-    "Reviews must mark observed noncompliance as BLOCKING even when the limitation is "
-    "documented.",
-    "Observed noncompliance is a defect even when the limitation is documented.",
+JUDGE_BASELINE = ACCEPTANCE_BASELINE + (
+    "Observed noncompliance is a defect even when the limitation is documented.\n\n"
 )
-assert JUDGE_BASELINE != ACCEPTANCE_BASELINE
+
+#: Where a reviewer reports a finding (the build loop's health checker, code reviewer and
+#: QA director): one rule, so a finding about the design lands where it can be fixed.
+FINDING_PATH_RULE = (
+    "where <path> is the file the builder must change to fix the problem. A defect in the "
+    "code is reported against the code file, even when the requirement it misses, or a "
+    "false claim it relies on, comes from design.md or the brief. A problem only in a run "
+    "document (design.md, strategy.json, or another file an earlier step wrote) is reported "
+    "with that document's path."
+)
 
 #: What holds a change back, for both judges: remote-factory design-v2's rule. The
 #: reviews report; a judge decides on substance, so a review's wording or markers decide
@@ -899,14 +921,14 @@ def wire_build_loop(
             "from your working directory. {{change}}\n\n"
             "Brief: {{brief}}\nThe check it must pass: {{check}}\n\n"
             "## The design\nRead the approved design from `design.md` in the run directory.\n\n"
-            + ACCEPTANCE_BASELINE
+            + REVIEWER_BASELINE
             + "You are the health checker. Run the artifact the way a user would: run "
             "targeted checks for uncovered requirements. The check itself runs beside "
             "this review, so do not run it again. Record every command and "
             "its exact output in `reviews/health-check.md`. "
             "Anything that fails or is "
-            "missing is written as BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem. A defect in the code is reported against the code file, even when the requirement it misses comes from design.md or the brief. A problem in a run document (design.md, strategy.json, or another file an earlier step wrote) is reported with that document's path. A "
-            "check you did not run is not a check that passed.\n"
+            "missing is written as BLOCKING: <path>: <description> " + FINDING_PATH_RULE
+            + " A check you did not run is not a check that passed.\n"
             + SEVERITY_RULE + " " + MARKER_RULE + "\n"
             "{{review_instructions}}\n"
             "Changed functions:\n{{changed_functions}}\n\n"
@@ -931,7 +953,7 @@ def wire_build_loop(
             "## The emitted source\nRead what was emitted from `emit.txt` in the run directory. "
             "In a worktree it may edit or delete files rather than write them whole, so judge "
             "the result: the files at the artifact path, and the diff named above.\n\n"
-            + ACCEPTANCE_BASELINE
+            + REVIEWER_BASELINE
             + UPDATED_TESTS_NOTE
             # refactory's own test-writing rules (its runtimes and its CI's time budget):
             # design's, whose target is refactory or a repository like it, not a package's.
@@ -944,13 +966,10 @@ def wire_build_loop(
             "A matching number elsewhere in prose is not evidence for the requested "
             "field. Record findings in "
             "`reviews/code-review.md`. A defect that would stop the artifact working "
-            "is written as BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem. A defect in the code is reported against the code file, even when the requirement it misses comes from design.md or the brief. A problem in a run document (design.md, strategy.json, or another file an earlier step wrote) is reported with that document's path.\n"
+            "is written as BLOCKING: <path>: <description> " + FINDING_PATH_RULE + "\n"
             + SEVERITY_RULE + " " + MARKER_RULE + "\n"
             "{{review_instructions}}\n"
             "Changed functions:\n{{changed_functions}}\n\n"
-            "When a false claim about design.md is found, report it against the code file "
-            "that relies on the claim, not against design.md, because a blocking finding against design.md "
-            "is downgraded by scope_filter_findings.\n"
             + extra.get("code_reviewer", "")
         ),
         reads=("brief.json", "design.md", "emit.txt", *(("pitfalls.json",) if pitfalls else ()),
@@ -968,7 +987,7 @@ def wire_build_loop(
             "Brief: {{brief}}\nThe check it must pass: {{check}}\n\n"
             "## The approved design\nRead the approved design from `design.md` in the run directory.\n\n"
             "## The plan\nRead the synthesis strategy from `strategy.json` in the run directory.\n\n"
-            + ACCEPTANCE_BASELINE
+            + REVIEWER_BASELINE
             + UPDATED_TESTS_NOTE
             + "You are the QA director. Design adversarial checks on the artifact — "
             "the cases a friendly reviewer would not try — and run them. Vary one "
@@ -983,7 +1002,8 @@ def wire_build_loop(
             "probe is NOT_VERIFIED.\n\n"
             "Write "
             "`reviews/qa.md` with each check and its exact result. Anything that "
-            "breaks an ask in the brief is written as BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem. A defect in the code is reported against the code file, even when the requirement it misses comes from design.md or the brief. A problem in a run document (design.md, strategy.json, or another file an earlier step wrote) is reported with that document's path.\n"
+            "breaks an ask in the brief is written as BLOCKING: <path>: <description> "
+            + FINDING_PATH_RULE + "\n"
             + SEVERITY_RULE + " " + MARKER_RULE + "\n"
             "{{review_instructions}}\n"
             "Changed functions:\n{{changed_functions}}\n\n"
@@ -1003,7 +1023,7 @@ def wire_build_loop(
             "from your working directory. {{change}}\n\n"
             "Brief: {{brief}}\nThe check it must pass: {{check}}\n\n"
             "## The approved design\nRead the approved design from `design.md` in the run directory.\n\n"
-            + ACCEPTANCE_BASELINE
+            + REVIEWER_BASELINE
             + "You are the QA director, running a coverage re-run. The previous QA "
             "round left some requirements with no run probe. Probe ONLY the "
             "unverified requirements listed below — do not repeat probes for "

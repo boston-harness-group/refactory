@@ -46,7 +46,8 @@ def _strategy_node(graph: Graph, *, artifact: bool) -> None:
     graph.add(Node(
         "strategy", "agent", role="strategist", resource_role="work",
         prompt_template=STRATEGY_PROMPT + context,
-        reads=("brief.json", "source-manifest.json" if artifact else "survey.json"),
+        reads=("brief.json", *(("source-manifest.json",) if artifact
+                               else ("survey.json", "api.md", "reference.md"))),
         writes=("implementation-plan.txt",), produces=("implementation_plan",),
         notes="one concise strategy, followed by one coder and one QA agent; no parallel workers",
     ))
@@ -55,7 +56,8 @@ QA_PROMPT = (
     "Perform one focused QA review of the requested change. Brief: {{brief}}\n"
     "Artifact/package path: {{output_path}}\n"
     "Emitted or changed files to review: {{review_files}}\n"
-    "Required check command and its runtime result: {{focused_check}}\n"
+    "Required check command and a summary of its runtime result (focused-check.json in "
+    "the run directory holds all of it): {{focused_check}}\n"
     "Read those files and relevant existing checks; inspect other project source only "
     "when needed to understand a dependency or finding. Use the supplied runtime result "
     "as evidence for the check already executed. Run any additional checks the brief "
@@ -267,11 +269,14 @@ class CreateFastMode(CreateMode):
                           resource_role="work",
                           writes=(*full.nodes["prepare"].writes, "repair.txt"),
                           produces=(*full.nodes["prepare"].produces, "repair_feedback", "repairs_used")))
+        # The selected reference only: no survey text, so no `survey.md` (`create_ops.survey`).
         graph.add(replace(full.nodes["survey"], call=f"{OPS}:survey_package", resource_role="work",
+                          writes=("survey.json",),
                           notes="record only the explicitly requested reference; fast mode does not research other packages"))
         if self.plan_first:
             _strategy_node(graph, artifact=False)
-        from refactory_dsh.build_loop import BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_INTRO, WORKSPACE_STOP
+        from refactory_dsh.build_loop import (BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_INTRO_FAST,
+                                              WORKSPACE_STOP)
         graph.add(Node(
             "emit", "agent", role="builder", resource_role="work",
             prompt_template=(
@@ -287,14 +292,15 @@ class CreateFastMode(CreateMode):
                 "only to resolve a concrete missing dependency or detail; do not search for "
                 "other packages, read framework internals, delivery receipts or prior "
                 "acceptance histories. Preserve Task bindings, feedable inputs and required "
-                "artifact invariants. Do not delegate or launch research or review subagents. "
+                "artifact invariants. "
                 "The package check and one focused QA stage follow.\n\n"
                 + HARNESS_RULES
                 + PACKAGE_RULES
-                + WORKSPACE_INTRO
+                + WORKSPACE_INTRO_FAST
                 + PACKAGE_SELF_CHECK
                 + WORKSPACE_STOP
-            ), reads=("brief.json", "survey.json", "repair.txt", "check-record.json")
+            ), reads=("brief.json", "survey.json", "repair.txt", "check-record.json", "api.md",
+                      "reference.md")
                      + (("implementation-plan.txt",) if self.plan_first else ()),
             writes=(repo_change.EMIT_FILE,), produces=("emit",),
             feedback_keys=("repair_feedback",),
@@ -409,7 +415,7 @@ class DesignFastMode(DesignMode):
             notes="read the artifact brief, and say where the run works",
         ))
         _strategy_node(graph, artifact=True)
-        from refactory_dsh.design import BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_BRIEFING
+        from refactory_dsh.build_loop import BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_BRIEFING_FAST
         from refactory_dsh.create_ops import VERIFIER_RESPONSE_FILE
         graph.add(Node(
             "emit", "agent", role="builder", resource_role="work",
@@ -421,9 +427,8 @@ class DesignFastMode(DesignMode):
                 "Repair feedback: {{repair_feedback}}\n"
                 "Implement the smallest complete change. Read the relevant project files to make "
                 "the change. Do not read framework internals, worker receipts, graph configuration "
-                "or prior acceptance histories. Do not delegate or launch research, reviewer agents "
-                "or an optimizer.\n"
-                + WORKSPACE_BRIEFING
+                "or prior acceptance histories. Do not launch an optimizer.\n"
+                + WORKSPACE_BRIEFING_FAST
                 + "\n## Writing tests\n" + TEST_RULES
                 + "The runtime runs the requested check and one focused QA review next. Preserve all "
                 "requested behavior. Do not invoke downstream graph operations yourself. When the "
