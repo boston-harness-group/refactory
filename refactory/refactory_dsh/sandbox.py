@@ -1311,9 +1311,13 @@ def smoke(
     smoke_items: int = 0,
     holdout: float | None = None,
     parts_manifest: Path | str | None = None,
+    env: dict[str, str] | None = None,
     **kwargs: Any,
 ) -> SandboxResult:
     """Run one mode once, in a sandbox, and report what it scored.
+
+    ``env`` adds variables the run's processes see (the package check's "claim already
+    satisfied" run sets `outcomes.PROBE_ENV`, C56). The payload reports ``model_calls``.
 
     Model-backed smoke runs use the production DSH graph executor, including its
     worker input checks. Deterministic smoke runs keep the model-free walker.
@@ -1436,12 +1440,14 @@ def smoke(
         "    knobs = None\n"
         "print(json.dumps({'exit_ok': result.exit_ok, 'error': result.error,"
         " 'score': result.score, 'iterations': result.iterations, 'knobs': knobs,"
+        " 'model_calls': getattr(result, 'model_calls', None),"
         " 'timeout_kind': getattr(result, 'timeout_kind', None),"
         " 'item_limit': sample.get('item_limit'), 'sample': sample}, default=str))\n"
     )
     from refactory_dsh import toolchain
 
     forwarded = toolchain.tool_env(identifier.split("/", 1)[0], project)
+    forwarded.update(env or {})
     kwargs.setdefault("timeout_s", DEFAULT_MODEL_SMOKE_TIMEOUT_S if model else DEFAULT_TIMEOUT_S)
     if model:
         # A model call starts a DSH worker, which is Node, and Node's WebAssembly

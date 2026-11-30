@@ -97,7 +97,7 @@ SELF_CHECK = ".self"
 SELF_CHECK_PASS = "self-check-pass.json"
 #: The receipts a reused smoke, empty-input run and adversarial cases stand for.
 REUSED_RECEIPTS = ("smoke.json", "empty-input.json", "revision.json", "adversarial.json",
-                   "probe.json")
+                   "probe.json", "claim-check.json")
 #: What the self-check is, in its record.
 SELF_CHECK_SAYS = ("the package check: its structure, then the mode run on the brief's "
                    "samples, with its input empty, on its adversarial cases and with its input "
@@ -110,6 +110,8 @@ STAGE_SAYS = {
     "adversarial": ("the mode reported success on one of its adversarial cases, or its "
                     "score there could not tell success from failure"),
     "probe": "the mode ran an input script on the person's own folder, not on its own copy",
+    "claim": ("the mode's evidence for its claim was missing or wrong, or it did not stop "
+              "honestly on a claim already satisfied"),
 }
 
 
@@ -358,11 +360,12 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
 
 #: The package check's runs of the mode, each in its own input-guard window, in the order
 #: their failures are reported.
-STAGES = ("smoke", "empty-input", "adversarial", "probe")
+STAGES = ("smoke", "empty-input", "adversarial", "probe", "claim")
 
 #: Each stage's receipt, which says when the person's input changed in its window.
 _RECEIPTS = {"smoke": "smoke.json", "empty-input": "empty-input.json",
-             "adversarial": "adversarial.json", "probe": "probe.json"}
+             "adversarial": "adversarial.json", "probe": "probe.json",
+             "claim": "claim-check.json"}
 
 
 def _mark_input_changed(ctx: Any, stage: str, exc: Any) -> None:
@@ -407,7 +410,7 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     the stage's own window), or ``("", None, "")``: a budget run out first, then a write
     into the person's input (one found again after a fix first), then the first failure
     in `STAGES` order."""
-    from refactory_dsh import create_ops, input_guard, sandbox
+    from refactory_dsh import claim_check, create_ops, input_guard, sandbox
 
     name = str(ctx.facts["name"])
     try:
@@ -426,8 +429,11 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
         identifier, described = str(record.get("mode") or ""), record.get("described")
 
     def smoke_job() -> Any:
-        return create_ops.smoke(ctx, project=view, guard=guard / "smoke", described=described,
-                                check_input=False, agent_nodes=agent_nodes)
+        ran = create_ops.smoke(ctx, project=view, guard=guard / "smoke", described=described,
+                               check_input=False, agent_nodes=agent_nodes)
+        # A claim-driven tool kept a before-run showing its claim held (C56).
+        claim_check.check_before(ctx)
+        return ran
 
     def mode_jobs(mode: str, about: Any) -> dict[str, Any]:
         from refactory_dsh import input_probe
@@ -442,6 +448,10 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
             jobs["probe"] = lambda: input_probe.run_probe(
                 ctx, project=view, guard=guard / "probe", identifier=mode, described=about,
                 agent_nodes=agent_nodes)
+        if smoke and claim_check.claim_knob(ctx):
+            jobs["claim"] = lambda: claim_check.run_satisfied(
+                ctx, project=view, guard=guard / "claim", identifier=mode,
+                check_input=False, agent_nodes=agent_nodes)
         if only is None or only:
             jobs["adversarial"] = lambda: create_ops.run_adversarial(
                 ctx, project=view, guard=guard / "adversarial", identifier=mode,
@@ -679,6 +689,7 @@ WINDOWS = {
     "empty-input": "the empty-input run",
     "adversarial": "the adversarial cases' run",
     "probe": "the input-probe run",
+    "claim": "the claim-already-satisfied run",
     "reviews": "a review run of the package",
     "judging": ("a run of the package after the reviews (a probe rerun, a QA re-run, the "
                 "QA judge or the overwatch)"),

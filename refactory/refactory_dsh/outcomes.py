@@ -534,3 +534,135 @@ def _stop(proc: subprocess.Popen[bytes]) -> None:
             proc.wait(timeout=wait)
         except subprocess.TimeoutExpired:
             pass
+
+
+# ── before and after: the evidence a claim-driven tool keeps (C56) ─────────────────────
+#
+# A tool driven by a claim (a bug report, a defect, a feature request) checks the claim
+# on the original before it changes anything, and again on its result. Both checks are
+# kept in the run's ``result/`` folder; a claim that does not hold on the original is a
+# result of its own ("not reproducible", "already satisfied"), with no change made and no
+# paid agent call spent on it::
+#
+#     from refactory_dsh import outcomes
+#     before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE,
+#                                    outcomes.claim_from_tests(run_tests(..., cwd=original)))
+#     if not before.holds:   # checked before any agent runs; the platform tries this branch
+#         return outcomes.not_reproducible(ctx.workdir, before)
+#     ...make the change...
+#     outcomes.record_claim(ctx.workdir, outcomes.AFTER,
+#                           outcomes.claim_from_tests(run_tests(..., cwd=result)))
+#
+# The package check refuses a claim-driven mode whose smoke keeps no before-run, and runs
+# it once more with the claim already satisfied (`PROBE_ENV`), which must end
+# "not reproducible", change nothing and call no model.
+
+#: The folder, in a run's directory, that keeps the evidence.
+RESULT_DIR = "result"
+#: The two checks of the claim, and the verdict they give.
+BEFORE, AFTER = "before", "after"
+VERDICT_FILE = "claim.json"
+#: The verdicts (`claim_verdict`).
+RESOLVED, NOT_REPRODUCIBLE, STILL_HOLDS, UNCHECKED = (
+    "resolved", "not_reproducible", "still_holds", "unchecked")
+#: Set by the package check for its "claim already satisfied" run: the before-check then
+#: finds the claim not holding, whatever the tool's own check found, so the tool's
+#: not-reproducible path is the one that runs (`record_claim`).
+PROBE_ENV = "REFACTORY_CLAIM_PROBE"
+PROBE_SATISFIED = "satisfied"
+
+
+@dataclass
+class ClaimRun:
+    """One check of the claim. ``holds``: the claim was seen (the bug shows, the requested
+    behaviour is missing). ``crashed``: the check itself crashed, so it tells nothing.
+    ``detail`` and ``output`` are what it found, kept as evidence."""
+
+    holds: bool
+    crashed: bool = False
+    detail: str = ""
+    output: str = ""
+
+    def to_json(self) -> dict[str, Any]:
+        return {"holds": self.holds, "crashed": self.crashed, "detail": self.detail,
+                "output": self.output[-TAIL_BYTES:]}
+
+
+def claim_from_tests(outcome: TestOutcome) -> ClaimRun:
+    """The claim holds when its tests fail for the right reason (an assertion), and the
+    check crashed when anything judged crashed."""
+    crashed = bool(outcome.crashed)
+    return ClaimRun(holds=outcome.failed_for_the_right_reason, crashed=crashed,
+                    detail=outcome.summary, output=outcome.tail)
+
+
+def claim_from_script(outcome: ScriptOutcome, *, holds_when_exit: str = "nonzero") -> ClaimRun:
+    """A script's verdict on the claim: by default it holds when the script exits non-zero
+    on purpose (a reproducer that fails while the bug is there); ``holds_when_exit="zero"``
+    for a script that succeeds while the claim holds."""
+    holds = (outcome.returncode == 0 if holds_when_exit == "zero"
+             else outcome.failed_on_purpose)
+    return ClaimRun(holds=holds and not outcome.crashed, crashed=outcome.crashed,
+                    detail=outcome.summary, output=outcome.stdout + outcome.stderr)
+
+
+def record_claim(workdir: str | os.PathLike[str], stage: str, run: ClaimRun) -> ClaimRun:
+    """Keep one check of the claim as ``result/claim-<stage>.json`` and return it; after
+    the second, write the verdict (`claim_verdict`) to ``result/claim.json``. In the
+    platform's "already satisfied" run (`PROBE_ENV`), the before-check is recorded, and
+    returned, as not holding."""
+    if stage not in (BEFORE, AFTER):
+        raise ValueError(f"a claim check is {BEFORE!r} or {AFTER!r}, not {stage!r}")
+    if stage == BEFORE and os.environ.get(PROBE_ENV) == PROBE_SATISFIED:
+        run = ClaimRun(holds=False, detail="the platform's case: the claim is already "
+                       "satisfied on this input", output=run.output)
+    folder = Path(workdir) / RESULT_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    import json
+
+    payload = {"stage": stage, **run.to_json(),
+               **({"probe": PROBE_SATISFIED} if os.environ.get(PROBE_ENV) else {})}
+    (folder / f"claim-{stage}.json").write_text(json.dumps(payload, indent=2) + "\n")
+    if stage == AFTER:
+        before = read_claim(workdir, BEFORE)
+        (folder / VERDICT_FILE).write_text(json.dumps(
+            {"verdict": claim_verdict(before, run)}, indent=2) + "\n")
+    return run
+
+
+def not_reproducible(workdir: str | os.PathLike[str], before: ClaimRun) -> dict[str, Any]:
+    """The tool's honest result when the claim does not hold on the original: written to
+    ``result/claim.json``, and returned for the op to report. No change is made."""
+    import json
+
+    verdict = {"verdict": NOT_REPRODUCIBLE, "detail": before.detail}
+    folder = Path(workdir) / RESULT_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / VERDICT_FILE).write_text(json.dumps(verdict, indent=2) + "\n")
+    return verdict
+
+
+def read_claim(workdir: str | os.PathLike[str], stage: str) -> ClaimRun | None:
+    """The kept check of the claim at ``stage``, or None."""
+    import json
+
+    path = Path(workdir) / RESULT_DIR / f"claim-{stage}.json"
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return ClaimRun(holds=bool(data.get("holds")), crashed=bool(data.get("crashed")),
+                    detail=str(data.get("detail") or ""), output=str(data.get("output") or ""))
+
+
+def claim_verdict(before: ClaimRun | None, after: ClaimRun | None) -> str:
+    """What the two checks say: `UNCHECKED` without a before-check, or when a check crashed;
+    `NOT_REPRODUCIBLE` when the claim did not hold on the original; `STILL_HOLDS` when it
+    holds on the result too (or the result was not checked); else `RESOLVED`."""
+    if before is None or before.crashed:
+        return UNCHECKED
+    if not before.holds:
+        return NOT_REPRODUCIBLE
+    if after is None or after.crashed:
+        return UNCHECKED if after is not None else STILL_HOLDS
+    return STILL_HOLDS if after.holds else RESOLVED

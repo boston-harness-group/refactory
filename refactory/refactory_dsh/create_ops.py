@@ -624,6 +624,7 @@ Write one JSON object and nothing else:
  "start": "<node id>",
  "score": "<which produced fact score() reads, and why that is the right number>",
  "inputs": ["<knob names the mode must accept as input data, empty when the mode generates without input>"],
+ "claim": "<the input carrying a claim the tool acts on (a bug report, defect, feature request), or null>",
  "samples": {"<input knob>": "<the sample the brief gives for it, copied exactly: a path or a short text>"},
  "output": {"kind": "changes_code|writes_test|writes_check|writes_report",
             "success": "<when the mode's output counts as correct, in the brief's terms>"},
@@ -673,6 +674,8 @@ Rules:
   declared knob with `required: true`. A mode that generates output without input data
   has an empty `inputs` list. A folder or repository the mode reads or changes is an
   input too, not only the item it processes (a repo *and* a bug report: two inputs).
+- A tool with a `claim` checks it on the original before any change or agent call, keeps
+  both checks, and stops with "not reproducible" when it does not hold (`outcomes`).
 - `samples` gives, for each input the brief names a sample for, that sample copied
   exactly from the brief. The smoke runs the mode on them, on protected copies. Leave
   out an input the brief gives no sample for; never invent one. Sample paths are not
@@ -1276,6 +1279,7 @@ def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
     if not isinstance(payload, dict):
         return
     if brief.get("requires_input_source") == "--input":
+        _adopt_claim(brief, payload, brief.get("requires_input") or [])
         _adopt_strategy_samples(ctx, brief, payload, brief.get("requires_input") or [])
         return
     raw_inputs = payload.get("inputs")
@@ -1287,6 +1291,7 @@ def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
         return
     strategy_inputs = [str(name).strip() for name in (raw_inputs or [])
                        if isinstance(name, str) and str(name).strip()]
+    _adopt_claim(brief, payload, strategy_inputs)
     if not strategy_inputs:
         if brief.get("requires_input_source") == "plan":
             # A reloop's new plan declares no inputs: drop the earlier plan's.
@@ -1299,6 +1304,18 @@ def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
     brief["requires_input"] = strategy_inputs
     brief["requires_input_source"] = "plan"
     _adopt_strategy_samples(ctx, brief, payload, strategy_inputs, source="the plan")
+
+
+def _adopt_claim(brief: dict[str, Any], payload: dict[str, Any], inputs: list[str]) -> None:
+    """Record the strategy's ``claim`` (the input carrying a bug report, a defect or a feature
+    request the tool acts on) in ``brief.json`` when it names one of the inputs; the package
+    check then asks for the claim's evidence (`claim_check`, C56)."""
+    claim = payload.get("claim")
+    claim = claim.strip() if isinstance(claim, str) else ""
+    if claim and claim in inputs:
+        brief["claim"] = claim
+    else:
+        brief.pop("claim", None)
 
 
 def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, Any],
@@ -3070,7 +3087,7 @@ def archive_receipts(ctx: Any) -> None:
     """Move the last smoke's receipts aside (`.refactory/validation-history/prior`), so a
     receipt never outlives the attempt it was for."""
     for name in ("smoke.json", "revision.json", "empty-input.json", "adversarial.json",
-                 "probe.json"):
+                 "probe.json", "claim-check.json"):
         if ctx.exists(name):
             path = ctx.workdir / ".refactory" / "validation-history" / "prior"
             path.mkdir(parents=True, exist_ok=True)
@@ -3106,11 +3123,12 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
     The smoke gate's judgement, shared with the build loop's package check
     (`package_check`), whose ``guard`` folder holds the smoke's own input baseline.
     """
-    from refactory_dsh import adversarial, authoring_evidence as evidence, empty_input, input_guard
+    from refactory_dsh import adversarial, authoring_evidence as evidence, claim_check, empty_input, input_guard
     from refactory_dsh import input_probe, reach_scan
 
-    if isinstance(exc, (empty_input.Finding, adversarial.Finding, input_guard.InputCopyChanged,
-                        reach_scan.ReachedOutside, input_probe.ProbeFinding)):
+    if isinstance(exc, (empty_input.Finding, adversarial.Finding, claim_check.Finding,
+                        input_guard.InputCopyChanged, reach_scan.ReachedOutside,
+                        input_probe.ProbeFinding)):
         # A typed, repairable code finding: its reason quotes file names the mode chose,
         # so it is never classified by its words (`evidence.failure_kind`). The empty-input
         # run reported on no input; an adversarial case was reported as a success; the
@@ -3118,7 +3136,8 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
         # or it ran the person's script on what stands for their own folder (the probe).
         detail = str(exc)
         receipt = ({"empty_input": exc.receipt} if isinstance(exc, empty_input.Finding) else
-                   {"adversarial": exc.receipt} if isinstance(exc, adversarial.Finding) else {})
+                   {"adversarial": exc.receipt} if isinstance(exc, adversarial.Finding) else
+                   {"claim": exc.receipt} if isinstance(exc, claim_check.Finding) else {})
         evidence.record(ctx, {"status": "code_failure", "detail": detail,
                               "smoke": ctx.read_json("smoke.json", {}), **receipt,
                               "revision": ctx.read_json("revision.json", None)})

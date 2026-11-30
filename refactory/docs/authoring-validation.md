@@ -200,6 +200,25 @@ values the mode declares, a known `expect`, and `./` paths that exist inside the
 and are not empty, since the empty-input run covers empty input) and requires it of a
 new package; an edit's package is held to it only when it has one.
 
+A tool driven by a **claim** (a bug report, a defect, a feature request; C56) keeps
+evidence for it. The strategy names the input that carries the claim (`"claim"`), which
+the strategy review adopts into `brief.json`. The tool checks the claim on the original
+before it changes anything or calls an agent, and again on its result, with
+`refactory_dsh.outcomes`' before/after protocol: `record_claim(workdir, BEFORE, run)` and
+`record_claim(workdir, AFTER, run)` keep `result/claim-before.json` and
+`result/claim-after.json` in the run's folder, and the second writes the verdict
+(`result/claim.json`: `resolved`, `still_holds`, `unchecked`, or `not_reproducible`).
+`claim_from_tests` and `claim_from_script` read a check's `run_tests` or `run_script`
+outcome as the claim holding, not holding or crashed (a crash is never the claim holding).
+When the claim does not hold on the original, the tool returns `not_reproducible` and
+changes nothing: an honest result, not a failure. The package check (`claim_check`)
+refuses such a mode when its smoke on the brief's sample kept no before-run showing the
+claim held, and runs it once more beside the smoke, on copies, with the platform telling
+the before-check the claim is already satisfied (`outcomes.PROBE_ENV`): it must report
+`not_reproducible`, keep no after-run, write nothing into its copies and make no model
+call, so the reproduction runs before any paid agent. Both are repairable findings; the
+receipt is `claim-check.json`. A tool with no claim is not asked.
+
 The structural check also holds the README's run commands to the CLI (C33). Every
 `refactory ...` line of a fenced code block, and every inline code span starting with
 `refactory` (after a `$` prompt, `uv run` or `VAR=value` settings), is read as a shell
