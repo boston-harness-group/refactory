@@ -1716,6 +1716,15 @@ says so, with the reason (`VERIFIER MISSING (timed out twice)`).
 fix_pack's verifier is inline on the main path, where running out of time would fail
 the run, so it keeps the route's envelope.
 
+**The generic form (`wire_verification`: created packages, fix_pack) has no judge**, and
+its gate, `gate_verification_generic`, still never spends a builder round. But a
+verifier that did not pass the change no longer vanishes: the gate writes its findings
+to `reviews/verification-unresolved.md` and `reviews/verification-result.json`, warns
+that the result is not verified, and `repo_change.report` adds `verified: false` and
+`verification_unresolved` to the mode's report. A clean verification clears both
+files. Before, a created mode reported done over a verifier that had named the defect
+(c1_1129_2130, c2_1129_2352).
+
 **It never gets a builder round of its own.** When a review finds a core defect, the
 verifier's findings ride along in the same feedback, with the instruction to answer
 each under `## Verifier findings` in emit.txt (fixed, or rebutted with a cited

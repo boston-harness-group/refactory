@@ -1535,6 +1535,16 @@ def _check_roots(ctx: Any, beside_reviews: bool) -> list[tuple[str, str]]:
     return base_check._roots(*places, (ctx.workdir, "<run>"))
 
 
+def _verification_result(ctx: Any) -> dict[str, Any]:
+    """What the generic verification gate recorded when the verifier did not pass."""
+    from refactory_dsh.verification import VERIFICATION_RESULT_FILE
+
+    if not ctx.exists(VERIFICATION_RESULT_FILE):
+        return {}
+    found = ctx.read_json(VERIFICATION_RESULT_FILE, {})
+    return found if isinstance(found, dict) and found.get("verified") is False else {}
+
+
 def report(ctx: Any, name: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Settle the run's place, write the mode's report ``name`` from ``payload``, and return it.
 
@@ -1544,6 +1554,12 @@ def report(ctx: Any, name: str, payload: dict[str, Any]) -> dict[str, Any]:
     recorded as succeeded, which keeps its worktree and branch. A run without one is refused
     if another run claimed its artifact directory.
     """
+    verification = _verification_result(ctx)
+    if verification:
+        # The verifier did not pass the change (`verification.gate_verification_generic`):
+        # say so in the report, never a clean result.
+        payload = {**payload, "verified": False,
+                   "verification_unresolved": verification.get("unresolved") or []}
     found = worktree.recorded(ctx.workdir)
     if found is None:
         _require_owner(str(ctx.facts["name"]), ctx.workdir)

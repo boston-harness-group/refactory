@@ -44,6 +44,7 @@
       ],
       "writes": [
         "reviews/verification-gate.txt",
+        "reviews/verification-result.json",
         "reviews/verification-unresolved.md"
       ],
       "blocking": true,
@@ -51,7 +52,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.verification:gate_verification_generic",
-      "gate_prompt": "advisory verification gate; always proceeds",
+      "gate_prompt": "verification gate: always proceeds; a verifier that did not pass the change makes the report say verified: false",
       "max_iterations": 2,
       "_type": "GateNode"
     },
