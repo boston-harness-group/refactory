@@ -4432,8 +4432,10 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     prompts = _front_prompts(tmp_path, EditMode if edit else CreateMode,
                              "sympy_pack/exact" if edit else "")
+    # The design prompt carries design's layout contract, which the build loop's steps read
+    # (`design_contract.prompt_contract`), about 1.2k of its size.
     bounds = {"research_director": 6000, "strategy_director": 4500,
-              "synthesize_strategy": 9500, "design": 3000, "emit": 7000}
+              "synthesize_strategy": 9500, "design": 4000, "emit": 7000}
     for node, prompt in prompts.items():
         assert len(prompt) < bounds[node], (node, len(prompt))
         assert "def check_identity" not in prompt, node
