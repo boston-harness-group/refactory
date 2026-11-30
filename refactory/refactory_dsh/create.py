@@ -518,10 +518,24 @@ class CreateMode(build_loop.LoopLimits, Mode):
             writes=("strategy-review.txt", "brief.json"),
             produces=("design_review", "design_attempts_used",
                       "finding_coverage", "strategy_review_status", "strategy_review_advisory",
-                      "requires_input"),
+                      "requires_input", "strategy_repair", "strategy_repair_pending",
+                      "strategy_repairs_used"),
             knobs=("design_attempts",),
-            max_iterations=8,
+            # Each strategy is reviewed again after its one repair (C46).
+            max_iterations=16,
             notes="check the intended graph before any code exists",
+        ))
+        # C46: a strategy whose only binding problems are wiring (the validator's V-rules,
+        # e.g. V15 "needs {{brief}}") is repaired by one small call, not a whole synthesis;
+        # review checks the result again, and a repair that fails falls back to the
+        # send-back. The problems name the node to fix where it can be inferred.
+        graph.add(Node(
+            "repair_strategy", "agent",
+            tool_policy="none",
+            prompt_template="{{strategy_repair}}",
+            writes=("strategy.json",),
+            produces=("strategy",),
+            notes="make the smallest edit to strategy.json that fixes its wiring problems",
         ))
         # ── sort the person's send-back at gate_strategy, as design does (C36-8) ──
         # classify_reloop reads the person's feedback and says whether it is about the
@@ -672,6 +686,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
         graph.connect("strategy_director", "synthesize_strategy")
         graph.connect("synthesize_strategy", "review")
         graph.connect("review", "synthesize_strategy", condition="reloop")
+        graph.connect("review", "repair_strategy", condition="repair")
+        graph.connect("repair_strategy", "review")
         graph.connect("review", "design", condition="proceed")
         graph.connect("design", "check_design_claims")
         graph.connect("check_design_claims", "gate_design_review")

@@ -1440,16 +1440,34 @@ def agent_input_issues(graph: Graph, knob_values: Mapping[str, Any], *,
                 node=node_id))
         have = available.get(node_id, set())
         missing = sorted(f"file {name!r}" for name in node.reads if ("file", name) not in have)
-        missing += sorted(f"{{{{{name}}}}}" for name in template_facts(node, knob_values)
-                          if ("fact", name) not in have)
+        unmade = sorted(name for name in template_facts(node, knob_values)
+                        if ("fact", name) not in have)
+        missing += [f"{{{{{name}}}}}" for name in unmade]
         if missing:
+            where = "".join(_producer_hint(graph, node_id, name) for name in unmade)
             issues.append(Issue(
                 "V15", f"needs {', '.join(missing)}, which some path to it does not produce "
                 "first; an agent's inputs are required (a data pass's own files and facts "
                 "stay inside its pass). A fact the runtime re-derives before each dispatch "
                 "belongs in the node's feedback_keys, and an optional one goes inside "
-                "{% if name %}...{% endif %}", node=node_id))
+                "{% if name %}...{% endif %}" + where, node=node_id))
     return issues
+
+
+def _producer_hint(graph: Graph, node_id: str, fact: str) -> str:
+    """Which node should produce *fact* for *node_id*, when that can be inferred (C46):
+    the nodes that already produce it (not on every path before it), or else the start
+    node, which reads the task and calls the platform's helpers (`brief`, the worktree's
+    facts), so a one-line fix to its ``produces`` is named rather than a whole redo."""
+    makers = sorted(other for other, node in graph.nodes.items()
+                    if other != node_id and fact in node.produces)
+    if makers:
+        return (f". {{{{{fact}}}}}: {', '.join(f'`{m}`' for m in makers)} produce"
+                f"{'s' if len(makers) == 1 else ''} it, but not before `{node_id}` on every path")
+    if graph.start and graph.start in graph.nodes and graph.start != node_id:
+        return (f". {{{{{fact}}}}}: nothing produces it; declare it in the start node "
+                f"`{graph.start}`'s produces")
+    return f". {{{{{fact}}}}}: nothing produces it"
 
 
 # ── V17: grader-derived data stays on the grader side ─────────────────────

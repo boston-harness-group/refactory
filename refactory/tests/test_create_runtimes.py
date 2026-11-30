@@ -44,8 +44,16 @@ NAME = "looped_counter"
 BRIEF = "Count to a target."
 #: C42: the reviews before the person's gate advise. A strategy with a form problem (one
 #: approach considered) and a design without ## Changes each go to the gate, not back.
-ONE_APPROACH = json.dumps({**json.loads(strategy_answer(NAME)),
-                           "considered": [{"approach": "count up", "why_not": ""}]})
+_ONE = {**json.loads(strategy_answer(NAME)), "considered": [{"approach": "count up", "why_not": ""}]}
+#: C46: its first strategy also has a wiring gap (V15: an agent reads {{brief}}, which
+#: nothing declares); one small repair fixes it, with no second synthesis.
+UNWIRED = json.dumps({**_ONE, "nodes": [*_ONE["nodes"], {
+    "id": "explain", "kind": "agent", "prompt_template": "Explain {{brief}}",
+    "writes": ["explain.md"], "produces": ["explanation"]}],
+    "edges": [*_ONE["edges"], {"source": "finish", "target": "explain"}]})
+ONE_APPROACH = json.dumps({**json.loads(UNWIRED), "nodes": [
+    {**node, "produces": [*node.get("produces", []), "brief"]} if node["id"] == _ONE["start"]
+    else node for node in json.loads(UNWIRED)["nodes"]]})
 NO_CHANGES = DESIGN_ANSWER.split("## Changes")[0] + "## Tests\n\n- the package check\n"
 QA_PROCEED = json.dumps({"verdict": "proceed", "must_fix": [], "follow_ups": [], "dismissed": []})
 
@@ -54,7 +62,8 @@ SCRIPT: dict[str, list[Any]] = {
     "strategy_director": [{"text": PERSPECTIVES_ANSWER, "files": {
         "strategy/simplest.md": "### FND-simplest-1 — the simplest thing\n\n# simplest\n\nDetails.\n",
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],
-    "synthesize_strategy": [ONE_APPROACH],
+    "synthesize_strategy": [UNWIRED],
+    "repair_strategy": [ONE_APPROACH],
     "design": [NO_CHANGES],
     "emit": [render(good_files(NAME))],
     "early_asks_check": [{"judge": "early_asks"}],
@@ -181,6 +190,10 @@ def test_the_reviews_before_the_gate_advise_and_send_nothing_back(worlds, runtim
     world = worlds[runtime]
     nodes = [call["node"] for call in world.calls()]
     assert nodes.count("synthesize_strategy") == 1 and nodes.count("design") == 1, nodes
+    # C46: the wiring gap was repaired by one small call, not a second synthesis.
+    assert nodes.count("repair_strategy") == 1, nodes
+    repair = next(call for call in world.calls() if call["node"] == "repair_strategy")
+    assert "V15 [explain]: needs {{brief}}" in repair["prompt"]
     facts = json.loads((world.run / "facts.json").read_text())
     assert facts["strategy_review_status"].startswith("Strategy review: FAIL, 1 unresolved")
     assert facts["design_review_status"].startswith("Design review: FAIL, 1 unresolved")

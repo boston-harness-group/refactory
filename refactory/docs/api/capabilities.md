@@ -7860,6 +7860,11 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "condition": null,
+      "source": "repair_strategy",
+      "target": "review"
+    },
+    {
+      "condition": null,
       "source": "report",
       "target": "install"
     },
@@ -7877,6 +7882,11 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "condition": "proceed",
       "source": "review",
       "target": "design"
+    },
+    {
+      "condition": "repair",
+      "source": "review",
+      "target": "repair_strategy"
     },
     {
       "condition": "reloop",
@@ -8300,6 +8310,16 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "ceo"
     },
     {
+      "call": "",
+      "id": "repair_strategy",
+      "kind": "agent",
+      "knobs": [
+        "repair_strategy__system_prompt"
+      ],
+      "notes": "make the smallest edit to strategy.json that fixes its wiring problems",
+      "role": "ceo"
+    },
+    {
       "call": "refactory_dsh.package_delivery:report_created",
       "id": "report",
       "kind": "op",
@@ -8717,6 +8737,18 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "value": 3,
       "values": []
     },
+    "repair_strategy__system_prompt": {
+      "default": "",
+      "description": "system prompt for repair_strategy",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
     "requires_input": {
       "default": "",
       "description": "the inputs the produced mode must accept, comma-separated (e.g. `package` or `source_tree`); each must be received as a knob named after it or read from the run directory",
@@ -8906,7 +8938,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names.",
-    "reviewed_schema": "2d259e933eed83b192fa77a4e762a1e8d28d23f4a3c004a7aebc93d1f77714ac"
+    "reviewed_schema": "c9ebaf548192572196ec374a27a5ed7a76ec206095ceba9aa006e47adbe2dc11"
   }
 }
 ```
@@ -11768,6 +11800,11 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "condition": null,
+      "source": "repair_strategy",
+      "target": "review"
+    },
+    {
+      "condition": null,
       "source": "report",
       "target": "install"
     },
@@ -11785,6 +11822,11 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "condition": "proceed",
       "source": "review",
       "target": "design"
+    },
+    {
+      "condition": "repair",
+      "source": "review",
+      "target": "repair_strategy"
     },
     {
       "condition": "reloop",
@@ -12208,6 +12250,16 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "ceo"
     },
     {
+      "call": "",
+      "id": "repair_strategy",
+      "kind": "agent",
+      "knobs": [
+        "repair_strategy__system_prompt"
+      ],
+      "notes": "make the smallest edit to strategy.json that fixes its wiring problems",
+      "role": "ceo"
+    },
+    {
       "call": "refactory_dsh.package_delivery:report_created",
       "id": "report",
       "kind": "op",
@@ -12625,6 +12677,18 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "value": 3,
       "values": []
     },
+    "repair_strategy__system_prompt": {
+      "default": "",
+      "description": "system prompt for repair_strategy",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
     "requires_input": {
       "default": "",
       "description": "the inputs the produced mode must accept, comma-separated (e.g. `package` or `source_tree`); each must be received as a knob named after it or read from the run directory",
@@ -12814,7 +12878,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory.",
-    "reviewed_schema": "d7a5090a01d2c1afcdae44b8ad7f53d295ec9b1cc39ad8fa3c613416bc564fe1"
+    "reviewed_schema": "72b887b8a2f615431e51c9b6b8f3f7dc9592f749f543b38fea7c5e2e488417b7"
   }
 }
 ```

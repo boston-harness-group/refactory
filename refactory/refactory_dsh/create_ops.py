@@ -623,6 +623,10 @@ Rules:
 - Omit kind-specific fields that do not apply to that node. All node ids named by
   edges, subgraph boundaries, targets and sources must exist in `nodes`.
 - Every read must be written by some node, and every declared knob consumed.
+- Every `{{fact}}` an agent's prompt names must be in an earlier node's `produces` on
+  every path. Nothing is supplied undeclared: `brief`, `name` and the worktree facts
+  (`repo_change.produces()`: `target`, `worktree`, `source`, `check_root`, `emit_scope`, …)
+  come from prepare, so list them there: `{"id": "prepare", ..., "produces": ["brief"]}`.
 - `closest_existing` must name a mode from the survey, or be 'none' if none is close.
 - `inputs` names every knob that receives *data to process* (a file, a folder, text),
   as opposed to a *setting* (a threshold, a model name, a timeout). Each must be a
@@ -779,7 +783,20 @@ def review_design(ctx: Any) -> str:
     # A rewrite also shows what is advisory, to fix while it is there, as design's does.
     advisory_block = _advisory_block([line[2:] for line in advisories])
     ctx.write_text("strategy-review.txt", (report or "ok") + advisory_block + "\n")
-    if (wiring and sent < binding) or (form and sent < allowed):
+    sends = (wiring and sent < binding) or (form and sent < allowed)
+    # C46: a send-back for wiring alone (the graph validator's V-rules) is first a small
+    # repair (`repair_strategy`), not a whole synthesis: the problems name the node to fix.
+    # One repair per strategy the synthesis writes; review checks the repaired one again,
+    # and a repair that does not fix it falls back to the send-back below.
+    repaired = bool(ctx.facts.get("strategy_repair_pending"))
+    ctx.set_fact("strategy_repair_pending", False)
+    if (sends and not repaired and wiring and all(_V_RULE.match(p) for p in wiring)
+            and not (form and sent < allowed)):
+        ctx.set_fact("strategy_repair_pending", True)
+        ctx.set_fact("strategy_repairs_used", int(ctx.facts.get("strategy_repairs_used", 0) or 0) + 1)
+        ctx.set_fact("strategy_repair", _repair_brief(wiring, raw))
+        return Verdict("repair", "\n".join(f"- {problem}" for problem in wiring))
+    if sends:
         ctx.set_fact("design_attempts_used", sent + 1)
         ctx.set_fact("design_review", report + advisory_block)
         ctx.set_fact("strategy_review_status", "")
@@ -917,6 +934,21 @@ def _finding_advisory(problem: str) -> str:
         return ("finding not mapped to a node or knob, nor [set-aside: reason]: "
                 + problem.removeprefix(_UNMAPPED_FINDING))
     return problem
+
+
+#: A problem from the graph validator (`nn.validate`): "V15 [node]: …".
+_V_RULE = re.compile(r"V\d+\b")
+
+
+def _repair_brief(wiring: list[str], raw: str) -> str:
+    """What `repair_strategy` is given: the validator's problems, each naming the node to
+    fix where it can be inferred, and the strategy to edit as little as fixes them."""
+    return ("The strategy below fails the graph validator's wiring checks:\n"
+            + "\n".join(f"- {problem}" for problem in wiring)
+            + "\n\nMake the smallest edit to the strategy that fixes them, usually adding the "
+            "named fact to the named node's `produces`, and change nothing else. Answer with "
+            "the whole strategy JSON object and nothing else.\n\n## The strategy\n"
+            + raw.strip() + "\n")
 
 
 def strategy_review_status(problems: list[str]) -> str:

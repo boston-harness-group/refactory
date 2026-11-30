@@ -21,6 +21,7 @@ from refactory_dsh import create_ops, sandbox
 from refactory_dsh.create_ops import parse_files
 from refactory_dsh.paths import REPO_ROOT, project_for_nodes
 from test_fast_modes import PLAN, QA_PASS
+import c46_cases
 from tests_support import (
     smoke_state,
     OVERWATCH_PASS,
@@ -208,7 +209,7 @@ def test_create_mode_is_itself_a_mode():
     mode = CreateMode()
     graph = mode.graph()
     front = {"prepare", "survey", "research_director", "record_findings", "gate_research",
-             "strategy_director", "synthesize_strategy", "review", "design",
+             "strategy_director", "synthesize_strategy", "review", "repair_strategy", "design",
              "check_design_claims", "gate_design_review", "gate_strategy",
              "classify_reloop", "scope_reloop"}
     loop = (LOOP_NODES - {"deliver", "delivery_gate"}) | {"install", "install_gate"}
@@ -1283,6 +1284,81 @@ def test_a_document_send_back_revises_only_the_design(tmp_path):
     assert "RELOOP-NOTE" in design and DOCUMENT_REVISION in design
     # The design review clears the send-back's instruction for the next pass.
     assert again.facts["gate_revision_instruction"] == ""
+
+
+# ── C46: a wiring-only strategy problem is repaired, not re-synthesized ─────────
+
+def _review_ctx(tmp_path, raw: str):
+    from refactory_dsh.nn import RunContext
+
+    ctx = RunContext(tmp_path, knobs={}, facts={"name": NAME, "requires_input": ""}, task={})
+    ctx.write_json("brief.json", {"name": NAME, "brief": "fix the bug", "requires_input": []})
+    ctx.write_text("strategy.json", raw)
+    return ctx
+
+
+@pytest.mark.parametrize("run", sorted(c46_cases.FEEDBACK))
+def test_the_benchs_wiring_gaps_are_repaired_without_a_redo(tmp_path, run):
+    """The four strategies V15 sent back for a whole 5-8 minute synthesis (create bench,
+    2026-11-30) each go to one small repair, told the run's own V15 message and which
+    node should produce the fact; the repaired strategy passes on its next review."""
+    ctx = _review_ctx(tmp_path, c46_cases.strategy(run))
+    verdict = create_ops.review_design(ctx)
+    assert verdict == "repair"
+    brief = ctx.facts["strategy_repair"]
+    assert c46_cases.FEEDBACK[run] in brief, brief
+    for fact in c46_cases.FIX[run]:
+        assert f"{{{{{fact}}}}}: nothing produces it; declare it in the start node " \
+               "`prepare`'s produces" in brief
+    assert "design_attempts_used" not in ctx.facts
+    # What the repair answers: the same strategy, prepare declaring the facts.
+    ctx.write_text("strategy.json", c46_cases.strategy(run, fixed=True))
+    assert create_ops.review_design(ctx) == "proceed"
+    assert ctx.facts["strategy_review_status"] == "Strategy review: PASS"
+    assert "design_attempts_used" not in ctx.facts
+
+
+def test_a_repair_that_fails_falls_back_to_the_send_back_within_the_cap(tmp_path):
+    ctx = _review_ctx(tmp_path, c46_cases.strategy("d2_m3"))
+    assert create_ops.review_design(ctx) == "repair"
+    # The repair answered the strategy unchanged: the send-back, counted.
+    assert create_ops.review_design(ctx) == "reloop"
+    assert ctx.facts["design_attempts_used"] == 1
+    # Out of send-backs (one binding by default), the synthesis's next strategy, still
+    # broken, goes on with FAIL on the card: no repair either, so never a third loop.
+    assert create_ops.review_design(ctx) == "proceed"
+    assert ctx.facts["strategy_review_status"].startswith("Strategy review: FAIL, 1 unresolved")
+    assert ctx.facts["strategy_repairs_used"] == 1
+
+
+def test_a_strategy_that_is_not_json_is_sent_back_not_repaired(tmp_path):
+    ctx = _review_ctx(tmp_path, "a plan in prose")
+    assert create_ops.review_design(ctx) == "reloop"
+
+
+def test_a_repair_runs_instead_of_a_second_synthesis(tmp_path):
+    """On the walker: the synthesis runs once, the repair once, then the design."""
+    from refactory_dsh.nn.executor import RunContext, render as render_notes
+
+    model = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, c46_cases.strategy("c1_m3"),
+                       c46_cases.strategy("c1_m3", fixed=True), DESIGN_ANSWER])
+    result = create_module.create(
+        CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run"),
+        client=model)
+    assert result.gate_stop == "gate_strategy", result.error
+    repairs = [p for p in model.prompts if "fails the graph validator's wiring checks" in p]
+    assert len(repairs) == 1 and c46_cases.FEEDBACK["c1_m3"] in repairs[0]
+    assert _front_steps(model.prompts)["synthesize"] == 1
+    facts = json.loads((tmp_path / "run" / "facts.json").read_text())
+    assert facts["strategy_review_status"] == "Strategy review: PASS"
+    assert '"brief"' in (tmp_path / "run" / "strategy.json").read_text()
+    assert "brief" in json.loads(facts["strategy"])["nodes"][0]["produces"]
+
+
+def test_the_strategy_prompt_states_the_wiring_rule():
+    prompt = CreateMode().build().nodes["synthesize_strategy"].prompt_template
+    assert "must be in an earlier node's `produces`" in prompt
+    assert '"produces": ["brief"]' in prompt and "`emit_scope`" in prompt
 
 
 def test_the_research_prompt_states_the_shape_and_the_retry(tmp_path):
