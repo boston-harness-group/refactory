@@ -355,11 +355,16 @@ def run(
     declared: tuple[str, ...] | list[str], model: bool, timeout_s: int,
     model_context: dict[str, str] | None = None, run_root: Path | None = None,
     smoke_items: int = 0, split: dict[str, Any] | None = None,
+    modes_from: Path | None = None,
 ) -> dict[str, Any]:
     """Run the mode once with its inputs empty and return the receipt.
 
     ``run_root`` is the run's folder, a scratch location for `plan` (default: the
     empty-input run's own ``workdir``).
+
+    ``project`` is the person's project, which input paths are judged against;
+    ``modes_from``, when given, is the project the mode is loaded from instead (a view
+    holding a commit's package, `package_check`).
 
     ``smoke_items`` and ``split`` (``holdout``, ``parts_manifest``) are the canonical
     smoke's sample, passed on as they are: a Task-bound node keeps its items, and they
@@ -381,7 +386,7 @@ def run(
     backstop = sandbox.smoke_backstop_s(int(timeout_s))
     started = time.monotonic()
     try:
-        described = describe(identifier, project,
+        described = describe(identifier, modes_from or project,
                              timeout_s=max(1, min(DESCRIBE_TIMEOUT_S, int(backstop))))
     except Exception as exc:  # noqa: BLE001 - any failure to describe leaves it unjudged
         return {**receipt, "status": "inconclusive",
@@ -421,7 +426,7 @@ def run(
     for node_id, source in planned["sources"].items():
         write_source(workdir, node_id=node_id, **source)
     result = sandbox.smoke(
-        identifier, workdir, project=project, model=model,
+        identifier, workdir, project=modes_from or project, model=model,
         knobs={**samples, **planned["knobs"]}, model_context=model_context,
         timeout_s=int(timeout_s), backstop_s=remaining, smoke_items=int(smoke_items),
         **(split or {}),

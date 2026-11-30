@@ -63,6 +63,28 @@ PLANNING_STEPS = ('size_change', 'research_director', 'pitfalls_researcher', 'st
 materialise_artifact = repo_change.materialise
 
 
+#: How a build loop accepts an attempt (the ``acceptance`` fact): ``tests``, design's own,
+#: runs the brief's check command on the commit, with its targeted self-check, the base
+#: comparison and test guardedness; ``package`` checks a package of modes the way create
+#: mode does (`package_check`): structure, smoke and empty input, on a view of the commit.
+TESTS = "tests"
+ACCEPTANCES = (TESTS, "package")
+
+
+def acceptance(ctx: Any) -> str:
+    """The run's ``acceptance`` (`ACCEPTANCES`): `TESTS` when the run does not set it."""
+    value = str(ctx.facts.get("acceptance") or TESTS)
+    if value not in ACCEPTANCES:
+        raise ValueError(f"acceptance {value!r} is not one of {', '.join(ACCEPTANCES)}")
+    return value
+
+
+def _package(ctx: Any) -> bool:
+    from refactory_dsh import package_check
+
+    return acceptance(ctx) == package_check.PACKAGE
+
+
 def noop(ctx: Any) -> dict[str, Any]:
     """Terminal node: does nothing, returns an empty dict."""
     return {}
@@ -278,7 +300,8 @@ def pick_gate_corrections(ctx: Any) -> str:
     return "proceed"
 
 
-def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None = None) -> dict[str, Any]:
+def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None = None,
+                   acceptance: str = TESTS) -> dict[str, Any]:
     """Read the brief, and what the brief says counts as done.
 
     Where the run works -- a worktree of its target unless its ``worktree`` knob is off,
@@ -286,13 +309,24 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
     its work is delivered is planned here (`delivery.plan_run`), for the approval gate to
     show. design_fast passes ``deliver=False``: it has no approval gate to show one at,
     so it delivers nothing and refuses ``refine``.
+
+    ``acceptance`` is how the run's attempts are accepted (`ACCEPTANCES`), published as the
+    ``acceptance`` fact when it is not `TESTS`. A package run's check is the package check
+    (`package_check`), so it needs no check command and is not probed.
     """
+    if acceptance not in ACCEPTANCES:
+        raise ValueError(f"acceptance {acceptance!r} is not one of {', '.join(ACCEPTANCES)}")
+    from refactory_dsh import package_check
+
+    package = acceptance == package_check.PACKAGE
     task = dict(getattr(ctx, "task", {}) or {})
     # Both runtimes' mains pass these as knobs (`run_flags`); a caller of the walker's
     # API may still give them in the run's task.
     name = str(task.get("name") or ctx.knob("name", "") or "").strip()
     brief = str(task.get("brief") or ctx.knob("brief", "") or "").strip()
     check = str(task.get("check") or ctx.knob("check", "") or "").strip()
+    if package and not check:
+        check = package_check.COMMAND
     from refactory_dsh.brief_guard import require_brief
     require_brief(brief, source="brief")
     if not name and brief:
@@ -325,7 +359,7 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
     # the run before research. Without one it is advisory (the approval card shows it).
     from refactory_dsh.check_probe import probe_check
 
-    check_probe_warning = probe_check(ctx, check)
+    check_probe_warning = "" if package else probe_check(ctx, check)
     if in_worktree and check_probe_warning:
         raise ValueError(
             check_probe_warning
@@ -435,6 +469,7 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
             "requirements_and_corrections": requirements_and_corrections,
             **pitfalls_facts,
             **claims_facts,
+            **({"acceptance": acceptance} if package else {}),
             **UNREFUSED, **located, **planned, **finishing}
 
 
@@ -1753,6 +1788,10 @@ def check_artifact(ctx: Any, *, check_attempt: str | None = None) -> str:
     from refactory_dsh.failfast import targeted_prepass
 
     prev_record = ctx.read_json("check-record.json", {})
+    if _package(ctx):
+        # A package check has no tests to target: it is the whole check.
+        return _full_check(ctx, command, check_timeout, prev_record, None,
+                           beside_reviews=False, check_attempt=check_attempt)
     # Read base_unavailable before it is cleared below.
     _saved_base_unavailable = ctx.facts.get("base_unavailable") or ""
 
@@ -1828,12 +1867,19 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
 
     ``beside_reviews`` only says whether the check records itself as running beside the
     reviews; it does not change the command.
+
+    A package run (``acceptance`` ``package``) runs the package check on the attempt's
+    commit instead (`package_check.check`), and its result is judged as a command's is,
+    without what only a test suite has: no self-check passes to merge, no test
+    guardedness, no comparison with the base and no unbuilt-package scan.
     """
     from refactory_dsh import authoring_evidence as evidence
     from refactory_dsh.create_ops import repair
     from refactory_dsh.failfast import detect_stuck, record_check_history
 
     from refactory_dsh import base_check
+
+    package = _package(ctx)
 
     # The tests the self-check passed on this very commit are not run again: they are
     # deselected here and their passes merged in (`self_check_passed`), only beside the
@@ -1842,14 +1888,20 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
     # file the copy lacks could be what made a test pass. The check runs once, step by
     # step when it is a chain (`base_check.run_chain`), so the comparison with the base
     # reads each step's result from this run.
-    merged = _mergeable_passes(ctx, command, check_timeout) if beside_reviews else []
-    run_command, merged = base_check.with_deselected(command, merged)
-    if beside_reviews:
-        result = repo_change.check_steps(ctx, run_command, lambda script: repo_change.run_check(
-            ctx, script, check_timeout, beside_reviews=True), beside_reviews=True)
+    if package:
+        from refactory_dsh import package_check
+
+        merged = []
+        result = package_check.check(ctx, attempt=check_attempt or "")
     else:
-        result = repo_change.check_steps(ctx, run_command, lambda script: repo_change.run_check(
-            ctx, script, check_timeout), beside_reviews=False)
+        merged = _mergeable_passes(ctx, command, check_timeout) if beside_reviews else []
+        run_command, merged = base_check.with_deselected(command, merged)
+        if beside_reviews:
+            result = repo_change.check_steps(ctx, run_command, lambda script: repo_change.run_check(
+                ctx, script, check_timeout, beside_reviews=True), beside_reviews=True)
+        else:
+            result = repo_change.check_steps(ctx, run_command, lambda script: repo_change.run_check(
+                ctx, script, check_timeout), beside_reviews=False)
     if merged:
         # A step whose every test was deselected ran none: pytest's exit 5 is then a pass.
         base_check.settle_deselected(result, run_command)
@@ -1857,7 +1909,10 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         from refactory_dsh import delivery
 
         delivery.record_deselected_check(ctx, str(ctx.facts.get("commit") or ""))
-    detail = "\n".join((result.problem(), result.stdout or "", result.stderr or "")).strip()
+    # The package check's findings are its whole output; a command's failure leads with
+    # how it ended.
+    detail = (result.stdout.strip() if package else
+              "\n".join((result.problem(), result.stdout or "", result.stderr or "")).strip())
     outcome = {"command": command, "status": "pass" if result.ok else evidence.check_failure_kind(
         result, budget=getattr(ctx, "budget", None)),
         "stdout": result.stdout, "stderr": result.stderr, "returncode": result.returncode,
@@ -1886,7 +1941,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
     # Whether the new tests fail without the change is evidence for the reviewers, passing
     # or not; recorded before the receipt, which hashes it.
     guardedness = None
-    if worktree.recorded(ctx.workdir) is not None:
+    if worktree.recorded(ctx.workdir) is not None and not package:
         ctx.set_fact("inherited_failures", [])
         try:
             guardedness = base_check.compute_test_guardedness(
@@ -1903,7 +1958,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
 
     if result.ok:
         # ── enforce test guardedness (R3, #384 item 1) ──
-        unexempted = enforce_guardedness(ctx)
+        unexempted = [] if package else enforce_guardedness(ctx)
         if unexempted:
             detail = (
                 "BLOCKING: these new tests pass without the change: "
@@ -1923,7 +1978,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
             return repair(ctx, [detail])
         ctx.set_fact("validation", "(the check passed)")
         _checked = worktree.recorded(ctx.workdir)
-        if _checked is not None and not merged:
+        if _checked is not None and not merged and not package:
             # Only a run of the whole suite may stand for delivery's merged-result check:
             # one that deselected the self-check's passes never does, so delivery then
             # runs the whole suite once (order-dependent failures, residue).
@@ -2022,8 +2077,8 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         return repair(ctx, [_prep_detail])
 
     # A failure the unchanged base has too is not the attempt's: design mode's one rule, the
-    # self-check's too (`base_check.design_comparison`).
-    found = worktree.recorded(ctx.workdir)
+    # self-check's too (`base_check.design_comparison`). A package has no base to compare.
+    found = None if package else worktree.recorded(ctx.workdir)
     if found is not None:
         filtered = base_check.filter_check(
             ctx, result, command, int(ctx.knob("check_timeout_s", 180)),
@@ -2352,6 +2407,8 @@ def _fixup_self_check(ctx: Any, command: str, check_timeout: int, prev_record: d
     """
     from refactory_dsh.failfast import targeted_prepass, without_failures
 
+    if _package(ctx):
+        return _package_self_check(ctx, command, prev_record, saved_base_unavailable, attempt)
     found = worktree.recorded(ctx.workdir)
     root = Path(found.path) if found is not None else Path(str(ctx.facts.get("artifact")
                                                                 or ctx.workdir))
@@ -2396,6 +2453,38 @@ def _fixup_self_check(ctx: Any, command: str, check_timeout: int, prev_record: d
                  broken_command=prepass.broken_command)
     return _settle_self_check(ctx, prepass, entry, base=base, inherited=inherited, not_built=[],
                               unparsed="", prev_record=prev_record,
+                              saved_base_unavailable=saved_base_unavailable, attempt=attempt,
+                              command=command)
+
+
+def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
+                        saved_base_unavailable: str, attempt: str) -> Any:
+    """A package attempt's self-check: the package check's model-free part on its commit
+    (`package_check.self_check`), settled as a test self-check is: problems go back to
+    emit as a fix-up within the same bounds (`_settle_self_check`), a pass goes on to the
+    reviews and the whole package check."""
+    import time
+
+    from refactory_dsh import package_check
+    from refactory_dsh.failfast import PrepassResult
+
+    started = time.monotonic()
+    problems = package_check.self_check(ctx, attempt)
+    elapsed = round(time.monotonic() - started, 3)
+    name = package_check.COMMAND
+    prepass = PrepassResult(
+        ran=True, early_stop=False, targeted_command=None, check_mode="targeted", result=None,
+        digest_text=package_check.problems_text(problems) if problems else "",
+        selection=[name], ran_ids=[name], commands=[name], elapsed_s=elapsed)
+    entry: dict[str, Any] = {
+        "attempt": int(ctx.facts.get("attempts_used", 0)) + 1,
+        "commit": str(ctx.facts.get("commit") or ""), "fixups_before": _fixups_used(ctx),
+        "selection": [name], "how_selected": {"package": "the structural package check"},
+        "ran": [name], "cut": [], "commands": [name], "notes": [], "limit_s": 0,
+        "duration_s": elapsed, "timings": []}
+    unparsed = f"the package check found {len(problems)} problem(s)" if problems else ""
+    return _settle_self_check(ctx, prepass, entry, base="", inherited=[], not_built=[],
+                              unparsed=unparsed, prev_record=prev_record,
                               saved_base_unavailable=saved_base_unavailable, attempt=attempt,
                               command=command)
 

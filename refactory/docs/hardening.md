@@ -73,6 +73,16 @@ the node's workspace is ended (`attempt_processes`). Materialise,
 the check, the reviews and the target guard read the derived `emit.txt` as they read
 an emitted one. create, edit and fast-create keep the emission-only builder.
 
+A build loop whose deliverable is a package of modes (its `acceptance` fact is `package`)
+is checked by create's checks instead of a test command (`package_check.py`): the attempt's
+commit is archived into a project view under the run (`accept/<attempt>/`, the person's
+project linked in around it, so siblings, Tasks and relative inputs resolve as once
+installed), and `check_package`, the smoke and the empty-input run are run against it. There
+is no targeted pass, test guardedness or base comparison; the self-check is the structural
+`check_package` alone, and the builder has it as `refactory-package-check` on its clone's
+PATH. Each guarded run takes its own input baseline (`input_guard.window_baseline`), so a
+reviewer's earlier write into the person's input is not blamed on the smoke.
+
 - **Prepared once per run.** The clone (`clones.prepare`, the product's half,
   reached through the `refactory.workspace_clone` entry point) shares the target's
   objects (`git clone --shared`), keeps its own refs and index, and has no remote and
