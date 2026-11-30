@@ -94,8 +94,7 @@ class ProbeFinding(ValueError):
             + "; ".join(self.findings[:4])
             + (f" (and {len(self.findings) - 4} more)" if len(self.findings) > 4 else "")
             + ". A script the person gives may write: run it only on the run's own copy (the "
-            "snapshot, clone or worktree inside the run), never on the path the person named "
-            "or a fact that names it (target_snapshot_of)")
+            "snapshot, clone or worktree inside the run), never on a path the person named")
 
 
 def scripts(samples: dict[str, str], declared: tuple[str, ...], project: Path) -> dict[str, Path]:
@@ -226,7 +225,9 @@ def run_probe(ctx: Any, *, project: Path | None = None, guard: Path | None = Non
         "seen": [str(folder) for folder in seen(case)],
         "exit_ok": result.ok and result.payload.get("exit_ok") is not False,
         "elapsed_s": result.elapsed_s}
-    written = _without_markers(input_guard.copy_changes(before, input_guard.snapshot_copies(copies)))
+    from refactory_dsh import run_inputs
+    written = _without_markers([*input_guard.copy_changes(before, input_guard.snapshot_copies(copies)),
+                                *run_inputs.copy_changes(case, before)])
     probe_findings = findings(case, scripts_by_knob=given)
     if probe_findings:
         receipt.update(status="finding", findings=probe_findings)

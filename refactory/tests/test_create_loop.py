@@ -539,10 +539,12 @@ def test_a_mode_that_fails_on_the_sample_is_fixed_before_any_review(tmp_path, pr
     from refactory_dsh.run import _read_facts
     assert json.loads((run / "create.json").read_text())["installed"] is True
     assert int(_read_facts(run).get("attempts_used") or 0) == 0
-    # The person's sample is as it was; the broken mode wrote into its own copy.
+    # The person's sample is as it was; the broken mode wrote into the run's own copy of
+    # it, made at the run's start from the protected copy it was handed (`run_inputs`).
     assert sorted(p.name for p in plates.iterdir()) == ["p1.csv"]
     assert hashlib.sha256((plates / "p1.csv").read_bytes()).hexdigest() == before
-    assert list((run / "smoke").glob("*/input-copies/**/touched.txt"))
+    assert list((run / "smoke").glob("*/inputs/**/touched.txt"))
+    assert not list((run / "smoke").glob("*/input-copies/**/touched.txt"))
 
 
 # ── C33: the rules for built tools reach the builder and the reviewers ──────────────

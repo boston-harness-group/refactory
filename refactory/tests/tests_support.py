@@ -173,6 +173,7 @@ PACKAGE = Package(
     modes=(Counter,),
     ops=("refactory_packages.{name}.ops",),
 )
+INPUTS = ()
 '''
 
 _OP_HEAD = '''\
@@ -295,6 +296,7 @@ PACKAGE = Package(
     modes=(Chore,),
     ops=("refactory_packages.{name}.ops",),
 )
+INPUTS = ()
 '''
 
 _DATA_OPS = '''\

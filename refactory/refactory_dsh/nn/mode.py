@@ -403,9 +403,14 @@ class Mode:
         # on the spine (`refactory_dsh.run_confine`).
         from refactory_dsh.run_confine import mark_run
 
-        mark_run(Path(workdir), self)
+        knobs = self.values()
+        if mark_run(Path(workdir), self):
+            # Its inputs are copied into the run first, and its knobs name the copies.
+            from refactory_dsh.run_confine import copy_inputs
+
+            knobs = copy_inputs(Path(workdir), self, knobs)
         return execute(
-            self.graph(), Path(workdir), knobs=self.values(),
+            self.graph(), Path(workdir), knobs=knobs,
             model=model, task=task, memory=memory, **kwargs,
         )
 

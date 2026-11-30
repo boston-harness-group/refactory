@@ -201,6 +201,7 @@
     "refactory_dsh.replay_harness",
     "refactory_dsh.repo_change",
     "refactory_dsh.run_flags",
+    "refactory_dsh.run_inputs",
     "refactory_dsh.success_check",
     "refactory_dsh.target_snapshot",
     "refactory_dsh.tools.check_recipes",

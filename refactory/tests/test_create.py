@@ -560,6 +560,7 @@ def _valid_package(name: str) -> dict[str, str]:
             "from refactory_dsh.nn import Package\n"
             "from .mode import Counter\n\n"
             f"PACKAGE = Package(name={name!r}, modes=(Counter,), ops=({ops!r},))\n"
+            "INPUTS = ()\n"
         ),
         "ops.py": (
             "def start(ctx):\n"

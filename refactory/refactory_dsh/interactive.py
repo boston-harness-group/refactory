@@ -202,6 +202,12 @@ def prepare(
             model_context['budget_ledger'] = str(workdir / LEDGER)
 
         name = f"{package}-{mode_name}"
+        # A mode create built runs its agents confined to the run folder (`run_confine`),
+        # on copies of its inputs made here, before anything is lowered (`run_inputs`).
+        from refactory_dsh.run_confine import mark_run
+        if mark_run(workdir, mode):
+            from refactory_dsh.run_confine import copy_inputs_state
+            state = copy_inputs_state(workdir, mode, state, project=project)
         from refactory_dsh.run_preparation import prepare_run
         graphs = prepare_run(
             state, workdir,
@@ -223,9 +229,6 @@ def prepare(
             owner_argv=['-m', 'refactory_dsh.interactive', identifier],
             omit_steering=omit_steering,
         )
-        # A mode create built runs its agents confined to the run folder (`run_confine`).
-        from refactory_dsh.run_confine import mark_run
-        mark_run(workdir, mode)
         return name, graphs
 
 

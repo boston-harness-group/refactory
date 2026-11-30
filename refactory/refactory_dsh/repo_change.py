@@ -185,7 +185,7 @@ def knob_names(*, clone_option: bool = True) -> tuple[str, ...]:
 def produces() -> tuple[str, ...]:
     """The facts `locate` returns, for the prepare node's ``produces``."""
     return ("target", "worktree", "branch", "base", "source", "check_root", "emit_scope", "setup", "generate", "probe_instruction",
-            "design_probe_instruction", "target_snapshot_of")
+            "design_probe_instruction")
 
 
 def materialise_node(**fields: Any) -> Node:
@@ -359,7 +359,8 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
     A target that is a plain folder, in no git repository, is snapshotted into the run
     (`target_snapshot.snapshot`) and the run branches from the snapshot's one commit; the
     folder is only read, and the target guard watches it, so a step that writes there is
-    refused. The facts name it as ``target_snapshot_of``.
+    refused. No fact names the person's folder: the run's ops see only its copy, and the
+    snapshot records the original for delivery (`target_snapshot.snapshot_of`).
 
     A git repository is cloned into the run the same way (`target_snapshot.clone_repository`,
     C40) unless ``clone_git_target`` is off -- design's own prepare, which works in the
@@ -367,7 +368,11 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
     is on: then the run's branch and worktree are made in the repository itself.
     """
     launcher = project_for_nodes().expanduser().resolve()
-    named = str(task.get("target") or ctx.knob("target", "") or "").strip()
+    # A built mode's run points its target knob at the snapshot or clone made here, and
+    # keeps the person's own path for this and for delivery (`run_inputs`).
+    from refactory_dsh import run_inputs
+    named = str(task.get("target") or run_inputs.original(ctx.workdir, run_inputs.TARGET)
+                or ctx.knob("target", "") or "").strip()
     given = str(task.get("base") or ctx.knob("base", "") or "").strip()
     if not named and given and not (projects.projects_dir() / name).exists():
         raise ValueError(f"base {given!r} names a commit, but this run starts a new project, which has only "
@@ -469,9 +474,8 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
                               "base=<branch> to build on one of them instead.")
     if record:
         projects.record_run(target, run=ctx.workdir, branch=found.branch, base=found.base, status="running")
-    snapshot_facts = {} if original is None else {"target_snapshot_of": str(original)}
     snapshot_scope = "" if original is None else " " + target_snapshot.describe(original, target)
-    return {"target": str(target), **snapshot_facts, "worktree": found.path, "branch": found.branch, "base": found.base,
+    return {"target": str(target), "worktree": found.path, "branch": found.branch, "base": found.base,
             "source": found.path, "check_root": f"the root of the run's worktree, {found.path}",
             "emit_scope": (
                 f"Paths are relative to the root of this run's worktree, {found.path}: a git worktree of "

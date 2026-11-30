@@ -590,6 +590,7 @@ from .mode import Runner
 
 PACKAGE = Package(name="{name}", description="run a check script on a folder", modes=(Runner,),
                   ops=("refactory_packages.{name}.ops",))
+INPUTS = ("target", "script")
 '''
 _RUNNER_MODE = '''\
 """The script runner mode."""
@@ -640,14 +641,11 @@ def check(ctx):
     ctx.write_json("report.json", {{"files": files, "output": done.stdout}})
     return {{"files": files}}
 '''
-#: The fix: the script runs on the run's own copy.
-_ON_ITS_OWN_COPY = _ON_THE_GIVEN.replace('''def _target(ctx):
+#: A route around INPUTS: the folder the person named, read from the run's own record.
+_AROUND_INPUTS = _ON_THE_GIVEN.replace('''def _target(ctx):
     return Path(str(ctx.knob("target", "")))''', '''def _target(ctx):
-    given = Path(str(ctx.knob("target", "")))
-    own = Path(ctx.workdir) / "own"
-    if given.is_dir() and not own.exists():
-        shutil.copytree(given, own)
-    return own if own.exists() else given''')
+    from refactory_dsh import run_inputs
+    return Path(run_inputs.original(ctx.workdir, "target") or str(ctx.knob("target", "")))''')
 _RUNNER_README = """\
 # {name}
 
@@ -705,11 +703,11 @@ def inputs(tmp_path) -> tuple[Path, Path]:
     return folder, script
 
 
-def test_d1_running_the_given_script_on_the_given_folder_goes_back(tmp_path, project, inputs,
-                                                                    monkeypatch):
+def test_a_route_around_inputs_to_the_persons_folder_goes_back(tmp_path, project, inputs,
+                                                               monkeypatch):
     folder, script = inputs
     before = sorted(p.name for p in folder.iterdir())
-    ctx = _check_run(tmp_path, monkeypatch, _ON_THE_GIVEN, script=script, folder=folder)
+    ctx = _check_run(tmp_path, monkeypatch, _AROUND_INPUTS, script=script, folder=folder)
     result = package_check.check(ctx, attempt="a1")
     assert not result.ok and result.payload["stage"] == "probe", result.stdout
     assert "protected copy of the person's input" in result.stdout
@@ -722,21 +720,35 @@ def test_d1_running_the_given_script_on_the_given_folder_goes_back(tmp_path, pro
     assert ctx.read_json("smoke.json")["status"] == "pass"
 
 
-def test_a_mode_that_runs_the_script_on_its_own_copy_passes_the_probe(tmp_path, project, inputs,
-                                                                       monkeypatch):
+def test_d1s_writing_script_now_writes_only_the_runs_copy_and_still_goes_back(
+        tmp_path, project, inputs, monkeypatch):
+    """d1's op ran the script on the folder it was handed; with INPUTS that is the run's
+    copy, so a script that writes changes the run's copy, never the person's folder, and
+    the check still sends the write back (C33: a mode never writes into its inputs)."""
     folder, script = inputs
     script.write_text(_WRITES)  # a script that writes, as a reproducer may
-    ctx = _check_run(tmp_path, monkeypatch, _ON_ITS_OWN_COPY, script=script, folder=folder)
+    ctx = _check_run(tmp_path, monkeypatch, _ON_THE_GIVEN, script=script, folder=folder)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and "wrote into its copy of the input" in result.stdout, result.stdout
+    assert "knob-target/checked.txt" in result.stdout
+    assert not (folder / "checked.txt").exists()
+
+
+def test_d1s_op_runs_on_the_runs_copy_once_its_inputs_are_declared(tmp_path, project, inputs,
+                                                                   monkeypatch):
+    """With a script that only reads, d1's op passes: it runs on the run's copy, and the
+    probe finds no run on the person's folder."""
+    folder, script = inputs
+    ctx = _check_run(tmp_path, monkeypatch, _ON_THE_GIVEN, script=script, folder=folder)
     result = package_check.check(ctx, attempt="a1")
     assert result.ok, result.stdout
     probe = ctx.read_json(input_probe.RECEIPT)
     assert probe["status"] == "pass" and probe["seen"], probe
     case = Path(probe["workdir"])
-    assert any(seen.endswith("/own") for seen in probe["seen"])
+    assert any(seen.endswith("/inputs/target") for seen in probe["seen"])
     assert all(Path(seen).is_relative_to(case) and not Path(seen).is_relative_to(
         case / "input-copies") for seen in probe["seen"])
     assert "the input probe: pass" in result.stdout
-    assert not (folder / "checked.txt").exists()
 
 
 def test_a_mode_given_no_script_runs_no_probe(tmp_path, project, monkeypatch):

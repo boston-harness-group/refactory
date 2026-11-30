@@ -246,6 +246,49 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     return Call(cwd=where, confine=confine, env=merged, fence=confinement.run, in_run=in_run)
 
 
+# ── the run's inputs (the product's `run_inputs`, through its entry point) ─────
+
+_UNSET: Any = object()
+_inputs: Any = _UNSET
+
+
+def _input_copier() -> Any:
+    """The product's input copying (its `run_inputs` module), found once through
+    the ``refactory.run_inputs`` entry point; None when nothing provides it."""
+    global _inputs
+    if _inputs is _UNSET:
+        import importlib.metadata
+
+        found = importlib.metadata.entry_points(group="refactory.run_inputs")
+        if len(found) > 1:
+            raise RuntimeError(f"expected at most one 'refactory.run_inputs' entry point, got "
+                               f"{[entry.name for entry in found]}")
+        _inputs = next(iter(found)).load() if found else None
+    return _inputs
+
+
+def copy_inputs(workdir: Path, mode: Any, values: dict[str, Any], *,
+                project: Path | None = None) -> dict[str, Any]:
+    """A confined run's knob values with its inputs copied into the run and the knobs
+    pointed at the copies (`run_inputs`); ``values`` as they are when nothing copies them."""
+    copier = _input_copier()
+    return values if copier is None else copier(Path(workdir), mode, values, project=project)
+
+
+def copy_inputs_state(workdir: Path, mode: Any, state: dict[str, Any], *,
+                      project: Path | None = None) -> dict[str, Any]:
+    """`copy_inputs` on a mode state's knob values: the spine lowers a state, not values."""
+    knobs = dict(state.get("knobs") or {})
+    values = {name: entry.get("value") for name, entry in knobs.items() if isinstance(entry, dict)}
+    copied = copy_inputs(workdir, mode, values, project=project)
+    changed = {name: value for name, value in copied.items()
+               if name in knobs and value != values.get(name)}
+    if not changed:
+        return state
+    return {**state, "knobs": {**knobs, **{name: {**knobs[name], "value": value}
+                                           for name, value in changed.items()}}}
+
+
 def fence_config(run: Path) -> dict[str, Any]:
     """The run fence's settings (`run_fence_plugin.mjs`): the run, and where it logs."""
     return {"run": str(Path(run).resolve()), "markers": list(RUN_MARKERS),

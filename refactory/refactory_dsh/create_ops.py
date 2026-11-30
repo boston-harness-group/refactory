@@ -115,6 +115,7 @@ You are writing a package for the refactory mode library. The API is:
 
     PACKAGE = nn.Package(name="my_pkg", description="...", modes=(MyMode,),
                          ops=("refactory_packages.my_pkg.ops",))
+    INPUTS = ()        # the knobs that name the person's input files or folders, e.g. ("data_dir",)
 
 For required deliverables that score() does not measure, protect their actual
 producer in invariants(), e.g. nn.artifact_produced("solution.md", by="explain").
@@ -123,6 +124,11 @@ file with the same name. It is a structural constraint, not proof of semantic
 quality: run checks must still reject absent or placeholder content, and reviews
 must inspect the actual delivered output. Invariants are code outside the optimizer's state;
 notes and optimization intent alone are not enforceable constraints.
+
+Declare INPUTS beside PACKAGE: the knobs whose values are the person's own files or
+folders. A run copies each into its run folder and points the knob at the copy, so an op
+never sees the person's original; a repo_change mode's `target` points at the run's
+snapshot or clone. Never read a path the person named by any other route.
 
 An operation is a plain function of the run context:
 
@@ -1800,6 +1806,9 @@ def check_package(
     problems.extend(readme_command_problems(root, name, modes, required=is_new))
     problems.extend(adversarial.problems(root, required=requires_adversarial, modes=modes,
                                          package=name))
+    from refactory_dsh import run_inputs
+    problems.extend(run_inputs.problems(root, modes=modes, requires_input=requires_input,
+                                        required=is_new))
     for cap_warning in checked.payload.get("warnings") or []:
         from refactory_dsh import target_guard
         target_guard.warn(f"cap (non-blocking): {cap_warning}")
@@ -2586,7 +2595,9 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
                 input_guard.check(ctx.workdir, at=guard)
         had_incidents = bool(excluded_ids) or any(
             r.get("incident_reruns") for r in item_records)
-    copy_writes = input_guard.copy_changes(copies_before, input_guard.snapshot_copies(copies_dir))
+    from refactory_dsh import run_inputs
+    copy_writes = [*input_guard.copy_changes(copies_before, input_guard.snapshot_copies(copies_dir)),
+                   *run_inputs.copy_changes(workdir, copies_before)]
     if copy_writes:
         # The run's own failure, when it also failed, goes back with the write.
         failed = error if (error or not result.ok or exit_ok is False) else ""
@@ -3128,8 +3139,10 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
             entry["mode"], workdir, project=project, model=model,
             knobs={**entry["samples"], **knob_overrides}, model_context=context,
             timeout_s=timeout_s, smoke_items=1, **split)
+        from refactory_dsh import run_inputs
         return {"result": result,
-                "written": input_guard.copy_changes(before, input_guard.snapshot_copies(copies))}
+                "written": [*input_guard.copy_changes(before, input_guard.snapshot_copies(copies)),
+                            *run_inputs.copy_changes(workdir, before)]}
 
     # Each case's run in a copy of this context, so a cancel the package check set for its
     # runs reaches it (`sandbox.CANCEL`).

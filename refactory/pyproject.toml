@@ -55,6 +55,9 @@ workspaces = "refactory_dsh.workspace:sweep"
 [project.entry-points.'refactory.workspace_clone']
 clones = "refactory_dsh.clones:prepare"
 
+[project.entry-points.'refactory.run_inputs']
+copies = "refactory_dsh.run_inputs:rewrite"
+
 [tool.setuptools.package-data]
 refactory_dsh = ["*.mjs", "*.cjs", "patches/*.yml", "data/*.json"]
 refactory_packages = ["*/skillopt_prompts/*.md", "skillopt/generic_prompts/*.md", "spreadsheetbench/skills/*.md", "spreadsheetbench/*.json"]

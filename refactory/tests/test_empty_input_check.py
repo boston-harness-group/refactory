@@ -33,6 +33,7 @@ from .mode import Plate
 
 PACKAGE = Package(name="{name}", description="summarise plate CSVs", modes=(Plate,),
                   ops=("refactory_packages.{name}.ops",))
+INPUTS = ("input_dir",)
 '''
 
 _MODE = '''\

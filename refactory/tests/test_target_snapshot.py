@@ -75,7 +75,9 @@ def test_a_plain_read_only_folder_is_changed_through_a_snapshot_and_left_as_it_w
     payload = json.loads((tmp_path / "run" / "result.json").read_text())
     snapshot = (tmp_path / "run" / target_snapshot.SNAPSHOTS / "folder").resolve()
     assert (payload["target"], payload["snapshot_of"]) == (str(snapshot), str(folder.resolve()))
-    assert result.facts["target_snapshot_of"] == str(folder.resolve())
+    # The run's ops see only the snapshot: no fact names the person's folder.
+    assert "target_snapshot_of" not in result.facts and result.facts["target"] == str(snapshot)
+    assert str(folder.resolve()) not in model.prompts[0]
     assert git(snapshot, "show", f"{payload['branch']}:app.py") == "def answer():\n    return 42"
     assert payload["base"] == git(snapshot, "rev-parse", "main")
     assert git(snapshot, "log", "-1", "--format=%an <%ae>", "main") == "Refactory <refactory@localhost>"

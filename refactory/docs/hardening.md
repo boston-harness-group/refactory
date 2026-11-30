@@ -1037,11 +1037,26 @@ log is scanned after each run (`reach_scan`: refusals, sandbox denials, writes o
 swaps each input script for a probe that records the folders it is run on (`input_probe`):
 one in the protected input copies or outside the run is the d1 defect.
 
-**What it does not cover.** The shell's reads; ops (model-written too) still run with full
-access; Landlock and Seatbelt leave `/tmp` writable, so two runs under `/tmp` can write
-each other's folders; hand-written modes are unchanged.
+**Inputs: the run's copies, never the original** (`run_inputs`). A built package declares
+its input knobs in `INPUTS`, beside `PACKAGE` (the structure check requires it of a new
+package, and every input the brief declares in it). At the run's start, on both runtimes
+(`Mode.run`, `evaluate_on_dsh`, `interactive.prepare`), each is copied into
+`<run>/inputs/<knob>` and its knob points at the copy for the whole run; a repo_change
+`target` points at the run's own snapshot or clone (C31, C40) and is not copied twice. The
+originals stay in `.refactory/inputs.json`, read only by repo_change's snapshot and by
+delivery (the patch and files name the person's folder). No fact names the original any
+more (`target_snapshot_of` is gone), and emit's scope no longer prints its path. The person
+may keep an input in place with `REFACTORY_INPUTS_IN_PLACE=<knob>` (`branch_in_target` for
+a repository); a copy above 5000 files or 200 MB is made and its cost said in a warning.
+A package built before `INPUTS` runs as before, with a warning.
 
-**Held by.** `tests/test_run_confine.py` (both runtimes with `--run-slow`).
+**What it does not cover.** The shell's reads; ops (model-written too) still run with full
+access, though now on copies; a task item that carries its own `target` (a data pass) is
+used as given; Landlock and Seatbelt leave `/tmp` writable, so two runs under `/tmp` can
+write each other's folders; hand-written modes are unchanged.
+
+**Held by.** `tests/test_run_confine.py` and `tests/test_run_inputs.py` (both runtimes with
+`--run-slow`).
 
 ---
 

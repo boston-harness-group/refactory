@@ -500,14 +500,15 @@ def no_pull_request(original: Path | str) -> str:
 
 
 def describe(original: Path | str, snapshot_path: Path | str) -> str:
-    """The sentence emit's scope adds for a snapshot target."""
+    """The sentence emit's scope adds for a snapshot target. It never names ``original``: an
+    agent works on the run's copy, and is not handed the path of the person's own."""
     outside = left_out_links(snapshot_path)
     if _kind(snapshot_path) == "clone":
-        return (f"{snapshot_path} is this run's clone of the git repository {original}, with its "
-                "uncommitted and untracked changes committed on top; that repository is only read: "
-                "never write to it, or run git, chmod or anything else in it.")
-    return (f"{snapshot_path} is this run's snapshot of the plain folder {original}, which is only read: "
-            "never write to that folder, or run git, chmod or anything else in it."
+        return (f"{snapshot_path} is this run's own clone of the person's git repository, with its "
+                "uncommitted and untracked changes committed on top: work only here; the person's "
+                "repository is not this run's to read or write.")
+    return (f"{snapshot_path} is this run's own snapshot of the person's folder: work only here; the "
+            "person's folder is not this run's to read or write."
             + (f" These links point outside the folder and are not in the snapshot: {', '.join(outside)}."
                if outside else ""))
 

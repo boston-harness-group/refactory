@@ -1,0 +1,297 @@
+"""A built mode's inputs are copied into its run before anything runs (`run_inputs`).
+
+d1_m3_1130_0941 ran the person's reproducer on the person's own folder: its op had the
+original path as well as the run's copy. Now a confined run copies each input its package
+declares in ``INPUTS`` into ``<run>/inputs/`` and points the knob at the copy; a
+repo_change ``target`` points at the run's snapshot or clone; the original is kept only for
+delivery; and no fact names it (``target_snapshot_of`` is gone).
+"""
+
+from __future__ import annotations
+
+import json
+import stat
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from refactory_dsh import registry, repo_change, run_confine, run_inputs, target_snapshot
+from refactory_dsh.nn.edits import configure
+
+ROOT = Path(__file__).resolve().parents[2]
+
+_INIT = '''\
+from refactory_dsh import nn
+from .mode import Runner
+
+PACKAGE = nn.Package(name="{name}", description="run a script on a folder", modes=(Runner,))
+{inputs}
+'''
+#: d1's op: it runs the given script on the given folder, the knob's value.
+_MODE = '''\
+import subprocess, sys
+from pathlib import Path
+from refactory_dsh import nn
+
+
+def check(ctx):
+    folder = Path(str(ctx.knob("data_dir", "")))
+    done = subprocess.run([sys.executable, str(ctx.knob("script", "")), str(folder)],
+                          capture_output=True, text=True)
+    if done.returncode:
+        raise ValueError(done.stderr)
+    ctx.write_json("seen.json", {{"data_dir": str(folder), "script": str(ctx.knob("script", ""))}})
+    return {{}}
+
+
+class Runner(nn.Mode):
+    name = "runner"
+    description = "run a script on a folder"
+
+    @classmethod
+    def declare(cls):
+        return {{"data_dir": nn.Knob("", "str", description="folder"),
+                "script": nn.Knob("", "str", description="script to run on it")}}
+
+    def build(self):
+        graph = nn.Graph()
+        graph.add(nn.Node("check", "op", call="refactory_packages.{name}.mode:check",
+                          knobs=("data_dir", "script"), writes=("seen.json",)))
+        return graph
+'''
+_WRITES = ('import pathlib, sys\n'
+           '(pathlib.Path(sys.argv[1]) / "written.txt").write_text("the script wrote here\\n")\n')
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch) -> Path:
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    monkeypatch.chdir(project)
+    monkeypatch.delenv(run_inputs.IN_PLACE, raising=False)
+    return project
+
+
+@pytest.fixture
+def person(tmp_path) -> tuple[Path, Path]:
+    folder = tmp_path / "persons" / "data"
+    folder.mkdir(parents=True)
+    (folder / "a.txt").write_text("a\n")
+    script = tmp_path / "persons" / "check.py"
+    script.write_text(_WRITES)
+    return folder, script
+
+
+def _built(project: Path, *, inputs: str = 'INPUTS = ("data_dir", "script")',
+           origin: dict[str, Any] | None = None) -> Any:
+    name = f"built_{uuid.uuid4().hex[:8]}"
+    root = registry.workspace_root(project) / name
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text(_INIT.format(name=name, inputs=inputs))
+    (root / "mode.py").write_text(_MODE.format(name=name))
+    (root / registry.ORIGIN).write_text(json.dumps(origin or {"run_id": "r", "smoke": "passed"}))
+    return registry.resolve(project, f"{name}/runner")[1]()
+
+
+def _with(mode: Any, **knobs: str) -> Any:
+    state = mode.state_dict()
+    for name, value in knobs.items():
+        state = configure(state, name, value)
+    mode.load_state_dict(state)
+    return mode
+
+
+def _listing(folder: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(folder)): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def test_d1_the_op_gets_copies_and_the_persons_folder_is_untouched(project, person, tmp_path):
+    folder, script = person
+    before, script_before = _listing(folder), script.read_text()
+    mode = _with(_built(project), data_dir=str(folder), script=str(script))
+    run = tmp_path / "run"
+    result = mode.run(run)
+    assert result.exit_ok, result.error
+    seen = json.loads((run / "seen.json").read_text())
+    assert seen == {"data_dir": str(run / "inputs" / "data_dir"),
+                    "script": str(run / "inputs" / "script" / "check.py")}
+    assert (run / "inputs" / "data_dir" / "written.txt").is_file(), "the script wrote into the copy"
+    assert _listing(folder) == before and script.read_text() == script_before
+    record = json.loads((run / run_inputs.RECORD).read_text())
+    assert record["data_dir"]["original"] == str(folder.resolve())
+    assert run_inputs.original(run / "passes" / "x", "script") == str(script.resolve())
+
+
+def test_the_spine_lowers_the_copies(project, person, tmp_path, monkeypatch):
+    from refactory_dsh import dsh_runtime
+
+    folder, script = person
+    mode = _with(_built(project), data_dir=str(folder), script=str(script))
+    seen: list[dict[str, Any]] = []
+
+    def stop(state, workdir, **kwargs):
+        seen.append({name: entry["value"] for name, entry in state["knobs"].items()})
+        raise RuntimeError("stopped before DSH")
+
+    monkeypatch.setattr(dsh_runtime, "run_on_dsh", stop)
+    run = tmp_path / "run"
+    with pytest.raises(RuntimeError, match="stopped before DSH"):
+        dsh_runtime.evaluate_on_dsh(mode, mode.state_dict(), run)
+    assert seen[0]["data_dir"] == str(run.resolve() / "inputs" / "data_dir")
+    assert seen[0]["script"] == str(run.resolve() / "inputs" / "script" / "check.py")
+
+
+def test_a_redo_keeps_the_copies_it_made(project, person, tmp_path):
+    folder, script = person
+    mode = _with(_built(project), data_dir=str(folder), script=str(script))
+    run = (tmp_path / "run").resolve()
+    run_confine.mark_run(run, mode)
+    first = run_inputs.rewrite(run, mode, mode.values())
+    (Path(first["data_dir"]) / "work.txt").write_text("the run's own work\n")
+    again = run_inputs.rewrite(run, mode, mode.values())
+    assert again == first and (Path(again["data_dir"]) / "work.txt").is_file()
+
+
+def test_a_hand_written_run_and_an_input_the_person_keeps_in_place_are_not_copied(
+        project, person, tmp_path, monkeypatch, capsys):
+    folder, script = person
+    mode = _with(_built(project), data_dir=str(folder), script=str(script))
+    values = mode.values()
+    assert run_inputs.rewrite(tmp_path / "unconfined", mode, values) == values
+    monkeypatch.setenv(run_inputs.IN_PLACE, "data_dir")
+    run = (tmp_path / "run").resolve()
+    run_confine.mark_run(run, mode)
+    rewritten = run_inputs.rewrite(run, mode, values)
+    assert rewritten["data_dir"] == str(folder) and rewritten["script"] != str(script)
+    assert json.loads((run / run_inputs.RECORD).read_text())["data_dir"]["how"] == "in place"
+    assert "used where it is" in capsys.readouterr().err
+
+
+def test_a_package_built_before_inputs_runs_as_before_with_a_warning(project, person, tmp_path, capsys):
+    folder, script = person
+    mode = _with(_built(project, inputs=""), data_dir=str(folder), script=str(script))
+    run = (tmp_path / "run").resolve()
+    run_confine.mark_run(run, mode)
+    assert run_inputs.rewrite(run, mode, mode.values()) == mode.values()
+    assert f"declares no {run_inputs.NAME}" in capsys.readouterr().err
+
+
+def test_a_large_input_is_copied_and_its_cost_said(project, person, tmp_path, monkeypatch, capsys):
+    folder, script = person
+    monkeypatch.setattr(run_inputs, "LARGE_FILES", 0)
+    mode = _with(_built(project), data_dir=str(folder), script=str(script))
+    run = (tmp_path / "run").resolve()
+    run_confine.mark_run(run, mode)
+    run_inputs.rewrite(run, mode, mode.values())
+    err = capsys.readouterr().err
+    assert "was copied into the run in" in err and f"{run_inputs.IN_PLACE}=data_dir" in err
+
+
+# ── a repo_change target ──────────────────────────────────────────────────────
+
+_FIX_INIT = '''\
+from refactory_dsh.nn import Package
+from .mode import Built
+
+PACKAGE = Package(name="{name}", description="a built fix", modes=(Built,),
+                  ops=("refactory_packages.fix_pack.ops", "refactory_dsh.repo_change"))
+INPUTS = ("target",)
+'''
+_FIX_MODE = '''\
+from refactory_packages.fix_pack.mode import MakePass
+
+
+class Built(MakePass):
+    pass
+'''
+
+
+def test_a_repo_change_target_points_at_the_runs_snapshot_and_delivery_names_the_original(
+        project, tmp_path):
+    from tests_support import VERIFICATION_ANSWER, FakeModel
+    from test_target_snapshot import CHECK
+
+    fix = (f"===EDIT: app.py===\n{repo_change.SEARCH}\n    return 41\n{repo_change.DIVIDER}\n"
+           f"    return 42\n{repo_change.REPLACE}\n")
+
+    folder = tmp_path / "persons" / "folder"
+    folder.mkdir(parents=True)
+    (folder / "app.py").write_text("def answer():\n    return 41\n")
+    for path in (folder / "app.py", folder):
+        path.chmod(path.stat().st_mode & ~0o222)
+    name = f"fixbuilt_{uuid.uuid4().hex[:8]}"
+    root = registry.workspace_root(project) / name
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text(_FIX_INIT.format(name=name))
+    (root / "mode.py").write_text(_FIX_MODE)
+    (root / registry.ORIGIN).write_text('{"run_id": "r"}')
+    mode = _with(registry.resolve(project, f"{name}/make_pass")[1](), target=str(folder))
+    model = FakeModel([fix, VERIFICATION_ANSWER])
+    run = (tmp_path / "run").resolve()
+    try:
+        result = mode.run(run, model=model, task={"check": CHECK})
+        assert result.exit_ok, result.error
+        snapshot = run / target_snapshot.SNAPSHOTS / "folder"
+        assert result.facts["target"] == str(snapshot) and "target_snapshot_of" not in result.facts
+        assert json.loads((run / run_inputs.RECORD).read_text())["target"] == {
+            "original": str(folder.resolve()), "copy": str(snapshot), "how": "repo_change"}
+        assert not any(str(folder.resolve()) in prompt for prompt in model.prompts)
+        payload = json.loads((run / "result.json").read_text())
+        assert str(folder.resolve()) in payload["apply"], "delivery names the person's folder"
+        assert (folder / "app.py").read_text() == "def answer():\n    return 41\n"
+        assert not (run / run_inputs.FOLDER).exists(), "the target is not copied twice"
+    finally:
+        for path in (folder, folder / "app.py"):
+            path.chmod(path.stat().st_mode | stat.S_IWUSR)
+
+
+# ── what a package declares ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text, required, expected", [
+    ('INPUTS = ("data_dir",)', True, []),
+    ("INPUTS = ()", True, ["leaves out data_dir"]),
+    ("", True, ["declares no INPUTS"]),
+    ("", False, []),
+    ('INPUTS = ("data_dir", "nope")', True, ["names nope, which no mode declares"]),
+    ('INPUTS = ("script",)', True, ["leaves out data_dir"]),
+    ("INPUTS = [1]", True, ["must be a tuple of knob names"]),
+    ("INPUTS = make()", True, ["must be a literal tuple"]),
+])
+def test_the_structure_check_holds_a_new_package_to_its_inputs(tmp_path, text, required, expected):
+    (tmp_path / "__init__.py").write_text(f"PACKAGE = None\n{text}\n")
+    found = run_inputs.problems(tmp_path, modes={"p/runner": ["data_dir", "script"]},
+                                requires_input=("data_dir",), required=required)
+    assert len(found) == len(expected) and all(e in f for e, f in zip(expected, found)), found
+
+
+def test_check_package_refuses_a_new_package_without_inputs(tmp_path, monkeypatch):
+    from refactory_dsh import create_ops
+
+    project = tmp_path / "project"
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    name = f"chk_{uuid.uuid4().hex[:8]}"
+    root = registry.workspace_root(project) / name
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text(_INIT.format(name=name, inputs=""))
+    (root / "mode.py").write_text(_MODE.format(name=name))
+    (root / "README.md").write_text("# x\n")
+    found = create_ops.check_package(name, project_override=project, is_new=True)
+    assert any("declares no INPUTS" in problem for problem in found), found
+
+
+def test_a_persons_run_on_the_spine_lowers_the_copies(project, person, tmp_path):
+    from refactory_dsh import interactive
+
+    folder, script = person
+    mode = _built(project)
+    identifier = f"{mode.__module__.split('.')[1]}/runner"
+    run = (tmp_path / "run").resolve()
+    name, graphs = interactive.prepare(identifier, workdir=run, project=project,
+                                       knobs=[f"data_dir={folder}", f"script={script}"])
+    record = json.loads((run / run_inputs.RECORD).read_text())
+    assert record["data_dir"]["copy"] == str(run / "inputs" / "data_dir")
+    lowered = (graphs / f"{name}.graph.json").read_text()
+    assert str(run / "inputs" / "data_dir") in lowered and str(folder) not in lowered
