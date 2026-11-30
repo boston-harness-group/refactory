@@ -7,7 +7,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, renameSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Context } from '@deepseek-ai/cordis'
@@ -25,6 +25,9 @@ import type { GraphStartupValues } from './startup.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'graph-runner'
+
+/** The file under the run's `.refactory/` that keeps the CEO's whole final report. */
+export const FINAL_REPORT = 'final-report.md'
 
 /** Core services required before the CEO turn can start. */
 export const inject = ['agents', 'sessions', GRAPH_STARTUP_SERVICE, CONFIGURED_RUN_SERVICE]
@@ -176,6 +179,24 @@ function finalText(session: Session, firstSeq: SessionLogOffset): string {
     }
   }
   return text
+}
+
+/**
+ * Keep the CEO's whole final report beside the run, at the path the run's ending names
+ * when the run is over, and return its path; `undefined` when there is
+ * no report or it cannot be written (the run's result stands either way).
+ */
+export function keepFinalReport(workdir: string, final: string): string | undefined {
+  if (final === '') return undefined
+  try {
+    const dir = join(workdir, '.refactory')
+    mkdirSync(dir, { recursive: true })
+    const path = join(dir, FINAL_REPORT)
+    writeFileSync(path, final.endsWith('\n') ? final : `${final}\n`)
+    return path
+  } catch {
+    return undefined
+  }
 }
 
 /** The latest turn's actual failure; a later successful retry clears an earlier one. */
@@ -365,6 +386,8 @@ async function run(ctx: Context, io: Io): Promise<void> {
       ? undefined
       : `the graph did not finish (${status.status}${due})${status.error === undefined ? '' : ` — ${status.error}`}`
   const failure = caughtError ?? turnError(agent.session, firstSeq) ?? graphError
+  const final = finalText(agent.session, firstSeq)
+  const finalFile = keepFinalReport(startup.workdir, final)
   const result = {
     ok: failure === undefined,
     status: status?.status ?? 'not-started',
@@ -375,7 +398,10 @@ async function run(ctx: Context, io: Io): Promise<void> {
     best_score: bestScore(startup.workdir, startup.mode),
     session_id: agent.session.id,
     workdir: startup.workdir,
-    final: finalText(agent.session, firstSeq).slice(0, 400),
+    // The whole report: a person reads the run's ending, and a script that wants the
+    // file reads `final_file`.
+    final,
+    ...(finalFile === undefined ? {} : { final_file: finalFile }),
   }
   io.stdout.write(JSON.stringify(result, null, 2) + '\n')
 

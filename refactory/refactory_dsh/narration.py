@@ -1,0 +1,329 @@
+"""What a headless run says while it runs: one short line each time its phase changes.
+
+A create or design run takes forty minutes to two hours, and a headless one used to print
+nothing until it ended. Both runtimes already record where the run stands: each status
+write is a ``graph_state`` record in the run's journal (`live.EVENTS`; the spine's
+`recordStatus`, the walker's `_write_status`), with the nodes running or due and the
+run's status. This module reads those records, never anything the run would not keep
+anyway, and turns them into lines a person can follow:
+
+    refactory: started: research
+    refactory: research done (4 min) · now: design
+    refactory: design done (9 min) · waiting for you at the gate gate_strategy: approve with `refactory steer ...`
+    refactory: approval done (2 min) · now: building, attempt 1
+    refactory: building, attempt 2: the self-check found 2 failing tests, fixing
+    refactory: building done (8 min) · now: reviews, 3 running
+
+A *phase* is a group of nodes (`PHASES`; a node of a graph the table does not name is a
+phase of its own, so a built mode's steps narrate as themselves). A line is printed only
+when the phase changes, when the builder starts another attempt, or when the run starts
+waiting for a person: never more than one per change, and never while a phase goes on.
+
+`follow` runs a `Narrator` beside a run in the process that waits for it (the headless
+owner of a spine run, `interactive.run`; the walker's mains), so both runtimes narrate
+from the same records with the same words.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import sys
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Iterator, TextIO
+
+#: The prefix every narrated line carries, as every other line refactory prints.
+PREFIX = "refactory: "
+
+#: How often `follow` reads the journal, in seconds.
+INTERVAL_S = 2.0
+
+#: The authoring graphs' nodes, by the phase a person knows them as (create, edit, design
+#: and their fast variants). A node not named here is a phase of its own.
+PHASES: dict[str, str] = {
+    **dict.fromkeys(("prepare",), "setup"),
+    **dict.fromkeys((
+        "survey", "research_director", "record_findings", "gate_research", "widen_research",
+        "fork_explore", "explore_code", "join_explore", "build_code_graph", "await_code_graph",
+        "record_graph_context", "fork_size", "size_change", "join_size", "classify_scale",
+        "presize_scale", "clear_sizing", "pitfalls_researcher", "gate_pitfalls",
+    ), "research"),
+    **dict.fromkeys((
+        "strategy_director", "synthesize_strategy", "review", "route_strategy",
+        "route_refine_design", "design", "design_doc", "check_design_claims",
+        "gate_design_review", "classify_reloop", "scope_reloop", "strategy",
+    ), "design"),
+    "gate_strategy": "approval",
+    **dict.fromkeys((
+        "pick_corrections", "apply_corrections", "emit", "materialise", "prepare_check",
+        "gate_emit",
+    ), BUILDING := "building"),
+    **dict.fromkeys((
+        "fork_qa", "check", "health_checker", "code_reviewer", "qa_director",
+        "early_asks_check", "verifier", "join_qa", "synthesize_qa", "gate_qa", "overwatch",
+        "gate_overwatch", "qa_judge", "rerun_probes", "qa_director_rerun", "gate_check",
+        "audit_corrections", "focused_check", "focused_qa",
+    ), REVIEWS := "reviews"),
+    **dict.fromkeys((
+        "report", "install", "install_gate", "deliver", "delivery_gate", "done",
+    ), "delivery"),
+}
+
+#: The node whose every new start is another building attempt.
+BUILDER = "emit"
+
+#: The node that runs the self-check and sends a failing attempt back to the builder.
+SELF_CHECK = "prepare_check"
+
+#: Nodes that only open or close a fork: they are not reviews running.
+_STRUCTURAL = frozenset({"fork_qa", "join_qa"})
+
+#: The phase a run waiting for a person is in.
+APPROVAL = "approval"
+
+#: Statuses after which nothing more happens in this owner; the run's ending speaks then.
+_ENDED = frozenset({"done", "failed", "cancelled", "halted", "refused"})
+
+
+def phase_of(node: str) -> str:
+    """The phase a node belongs to: `PHASES`', or the node's own id."""
+    return PHASES.get(node, node)
+
+
+def elapsed(seconds: float) -> str:
+    """A duration as a person reads it in a progress line: ``under a minute``,
+    ``4 min``, ``1 h 5 min``."""
+    minutes = int(round(max(seconds, 0.0) / 60))
+    if minutes < 1:
+        return "under a minute"
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, rest = divmod(minutes, 60)
+    return f"{hours} h" + (f" {rest} min" if rest else "")
+
+
+def _at(record: dict[str, Any]) -> datetime | None:
+    value = record.get("at")
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _ids(entries: Any) -> list[str]:
+    """Node ids from a status record's list: the walker's ids or the spine's ``{id, kind}``."""
+    found: list[str] = []
+    for entry in entries or []:
+        node = entry.get("id") if isinstance(entry, dict) else entry
+        if isinstance(node, str) and node and node not in found:
+            found.append(node)
+    return found
+
+
+def _waiting_gate(record: dict[str, Any]) -> str | None:
+    """The user gate a status record says the run waits at, or None: the spine's
+    ``waiting_user``, or the walker's refusal at a gate with no answer."""
+    status = str(record.get("status") or "")
+    error = str(record.get("error") or "")
+    if status == "waiting_user" or (status == "refused" and "waiting for a person" in error):
+        nodes = _ids(record.get("running_nodes")) or _ids(record.get("nodes"))
+        return nodes[0] if nodes else "the gate"
+    return None
+
+
+def _main_phase(nodes: list[str]) -> str:
+    """The phase most of the active nodes are in; the first one's on a tie."""
+    phases = [phase_of(node) for node in nodes]
+    return max(dict.fromkeys(phases), key=phases.count)
+
+
+def self_check_finding(workdir: Path) -> str:
+    """What the latest self-check that sent the attempt back found, as a clause, from its
+    record (`invocations.SELF_CHECK_RECORD`); '' when there is none."""
+    from refactory_dsh.invocations import SELF_CHECK_RECORD
+
+    try:
+        lines = (Path(workdir) / SELF_CHECK_RECORD).read_text().splitlines()
+    except OSError:
+        return ""
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        failing = entry.get("failing_ids") or []
+        if failing:
+            return f"the self-check found {len(failing)} failing test{'s' if len(failing) != 1 else ''}"
+        if entry.get("not_built"):
+            asks = len(entry["not_built"])
+            return f"the self-check found {asks} ask{'s' if asks != 1 else ''} not built"
+        stage = str(entry.get("stage") or "")
+        if stage and stage != "pass":
+            from refactory_dsh.package_check import STAGE_SAYS
+
+            return STAGE_SAYS.get(stage, f"the self-check failed at {stage}")
+        if entry.get("outcome") == "empty_diff_fixup":
+            return "the self-check found no change"
+        return "the self-check found problems"
+    return ""
+
+
+def steer_command(workdir: Path, gate: str) -> str:
+    """The command that approves a gate and continues the run, as the run's own gate
+    message spells it (`interactive.run`)."""
+    return f"refactory steer --run {workdir} --verdict {gate}=proceed --resume"
+
+
+class Narrator:
+    """Reads a run's ``graph_state`` records as they come and says what changed.
+
+    ``after`` is the journal record to start from: `follow` starts at the end of what is
+    already there, so a resumed run narrates from where it is now, not its history.
+    """
+
+    def __init__(self, workdir: Path, *, after: int = 0) -> None:
+        self.workdir = Path(workdir)
+        self.cursor = after
+        self.phase: str | None = None
+        self.since: datetime | None = None
+        self.attempt = 0
+        self.active: list[str] = []
+        self.waiting: str | None = None
+        #: A reviews line that waits for the reviews to be running, to say how many.
+        self._pending: str | None = None
+        #: Whether the self-check ran since the builder last started.
+        self._checked = False
+
+    def poll(self) -> list[str]:
+        """The lines the records written since the last poll call for."""
+        from refactory_dsh import live
+
+        records, self.cursor = live.events(self.workdir, after=self.cursor)
+        lines: list[str] = []
+        for record in records:
+            if record.get("kind") == "graph_state":
+                lines.extend(self.feed(record))
+        return lines
+
+    def feed(self, record: dict[str, Any]) -> list[str]:
+        """The line one status record calls for, if any (a list of at most one)."""
+        at = _at(record)
+        status = str(record.get("status") or "")
+        gate = _waiting_gate(record)
+        if gate is not None:
+            if gate == self.waiting:
+                return []
+            self.waiting = gate
+            waiting = (f"waiting for you at the gate {gate}: approve it and continue with "
+                       f"`{steer_command(self.workdir, gate)}` (add --note \"...\" to correct it)")
+            if self.phase == APPROVAL:
+                # The gate was due already: this is the same change, said now that it waits.
+                return [f"{PREFIX}{waiting}"]
+            return [self._change(APPROVAL, at, waiting)]
+        if status in _ENDED:
+            return self._flush()
+        nodes = _ids(record.get("running_nodes")) or _ids(record.get("nodes"))
+        if not nodes:
+            return []
+        self.waiting = None
+        started = [node for node in nodes if node not in self.active]
+        self.active = nodes
+        phase = _main_phase(nodes)
+        if phase == BUILDING and phase == self.phase:
+            if SELF_CHECK in nodes:
+                self._checked = True
+            elif BUILDER in started and self._checked:
+                # The self-check sent the attempt back: the builder starts again.
+                self._checked = False
+                self.attempt += 1
+                found = self_check_finding(self.workdir)
+                said = f"{found}, fixing" if found else "fixing what the self-check found"
+                return [f"{PREFIX}building, attempt {self.attempt}: {said}"]
+            return []
+        if phase == BUILDING:
+            self.attempt += 1
+            self._checked = SELF_CHECK in nodes
+            why = " (the reviews sent it back)" if self.phase == REVIEWS else ""
+            return self._flush() + [self._change(phase, at, f"now: building, attempt {self.attempt}{why}")]
+        if phase == self.phase:
+            if phase == REVIEWS and self._pending is not None:
+                running = self._running_reviews(nodes)
+                return self._flush(running=running) if running else []
+            return []
+        if phase == REVIEWS:
+            flushed = self._flush()
+            line = self._change(phase, at, "now: reviews")
+            running = self._running_reviews(nodes)
+            if running:
+                return [*flushed, f"{line}, {running} running"]
+            self._pending = line
+            return flushed
+        return self._flush() + [self._change(phase, at, f"now: {phase}")]
+
+    def _running_reviews(self, nodes: list[str]) -> int:
+        return len([node for node in nodes if phase_of(node) == REVIEWS and node not in _STRUCTURAL])
+
+    def _flush(self, *, running: int = 0) -> list[str]:
+        """The reviews line held back for its count, once there is one or the phase moves on."""
+        pending, self._pending = self._pending, None
+        if pending is None:
+            return []
+        return [f"{pending}, {running} running" if running else pending]
+
+    def _change(self, phase: str, at: datetime | None, now: str) -> str:
+        """The line for a move into ``phase``: how long the last one took, and what now."""
+        previous, since = self.phase, self.since
+        self.phase, self.since = phase, at
+        if previous is None:
+            return f"{PREFIX}started · {now}" if not now.startswith("now: ") else f"{PREFIX}started: {now[5:]}"
+        took = f" ({elapsed((at - since).total_seconds())})" if at is not None and since is not None else ""
+        return f"{PREFIX}{previous} done{took} · {now}"
+
+
+def _journal_end(workdir: Path) -> int:
+    from refactory_dsh import live
+
+    try:
+        return live.events(Path(workdir))[1]
+    except Exception:  # noqa: BLE001 -- narration never stops a run
+        return 0
+
+
+@contextlib.contextmanager
+def follow(workdir: Path, *, stream: TextIO | None = None,
+           interval: float = INTERVAL_S) -> Iterator[Narrator]:
+    """Narrate the run in ``workdir`` on ``stream`` (stderr) while the block runs.
+
+    A daemon thread polls the journal every ``interval`` seconds; on leaving, it reads it
+    once more, so the last change is said before the run's ending. A failure to read is
+    never the run's failure: narration is skipped, the run goes on.
+    """
+    out = stream if stream is not None else sys.stderr
+    narrator = Narrator(workdir, after=_journal_end(workdir))
+    stop = threading.Event()
+
+    def say() -> None:
+        try:
+            for line in narrator.poll():
+                print(line, file=out, flush=True)
+        except Exception:  # noqa: BLE001 -- narration never stops a run
+            pass
+
+    def loop() -> None:
+        while not stop.wait(interval):
+            say()
+
+    thread = threading.Thread(target=loop, name="refactory-narration", daemon=True)
+    thread.start()
+    try:
+        yield narrator
+    finally:
+        stop.set()
+        thread.join(timeout=interval + 5)
+        say()

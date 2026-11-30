@@ -6,7 +6,7 @@
  * budget, the work directory, the best score and the CEO's last words — is the run
  * as far as the Python side is concerned.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -343,11 +343,29 @@ describe('graph runner', () => {
     expect((JSON.parse(harness.out()) as { best_score: number | null }).best_score).toBeNull()
   })
 
+  it('reports the whole final report and keeps it in the run folder', async () => {
+    // The report used to be cut at 400 characters, so a create run's ending lost its
+    // run command and where the results land. It is whole now, and kept as a file the
+    // run's ending names.
+    const long = `${'what was built and how to run it. '.repeat(30)}the last line`
+    const dir = workdir()
+    const harness = await bench({
+      workdir: dir,
+      events: [{ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: long }] } } }],
+    })
+    const report = JSON.parse(harness.out()) as { final: string; final_file: string }
+    expect(report.final).toBe(long)
+    expect(report.final_file).toBe(join(dir, '.refactory', 'final-report.md'))
+    expect(readFileSync(report.final_file, 'utf8')).toBe(`${long}\n`)
+  })
+
   it('reports empty final text when the turn produced none', async () => {
     const harness = await bench({
       events: [{ type: 'user/message' }, { type: 'assistant/message', data: { message: { content: [{ type: 'tool_use' }] } } }],
     })
-    expect((JSON.parse(harness.out()) as { final: string }).final).toBe('')
+    const report = JSON.parse(harness.out()) as { final: string; final_file?: string }
+    expect(report.final).toBe('')
+    expect(report.final_file).toBeUndefined()
   })
 
   it('routes the agent at the provider and model the run named', async () => {

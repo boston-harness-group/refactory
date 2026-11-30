@@ -256,10 +256,13 @@ def main(argv: list[str] | None = None) -> int:
         from refactory_dsh.fast import EditFastMode
         from refactory_dsh.run_preparation import resume_walked
 
+        from refactory_dsh import ending, narration
+
         try:
-            mode_class, run = resume_walked(workdir, "edit", (EditMode, EditFastMode), model=client,
-                                            acknowledge_failure=args.acknowledge_failure,
-                                            resource_limits=run_flags.resource_limits(args))
+            with narration.follow(workdir):
+                mode_class, run = resume_walked(workdir, "edit", (EditMode, EditFastMode), model=client,
+                                                acknowledge_failure=args.acknowledge_failure,
+                                                resource_limits=run_flags.resource_limits(args))
         except Exception as exc:
             print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}), file=sys.stderr)
             return 2
@@ -269,38 +272,44 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if run.halted:
             print(json.dumps({"halted": True, "error": run.error}), file=sys.stderr)
+            ending.say(workdir)
             return 2
         print(json.dumps({
             "resumed": str(workdir), "exit_ok": run.exit_ok, "error": run.error,
             "facts": {key: value for key, value in run.facts.items() if key in
                       ("name", "files", "package_path", "smoke_score", "before_score", "after_score")},
         }, indent=2, default=str))
+        ending.say(workdir)
         return 0 if run.exit_ok else 2
+
+    from refactory_dsh import ending, narration
 
     workdir = Path(args.workdir or f".factory/edit/{args.name}")
     try:
-        result = edit(
-            EditConfig(
-                name=args.name,
-                brief=args.brief,
-                mode=args.mode,
-                allow_regression=args.allow_regression,
-                workdir=workdir,
-                samples=list(args.samples),
-                model_timeout_s=int(args.model_timeout_s or DEFAULT_TIMEOUT_S),
-                smoke_timeout_s=int(args.smoke_timeout_s),
-                verdicts=parse_verdicts(args.verdict),
-                fast=args.fast,
-                resource_limits=run_flags.resource_limits(args),
-                # The attempts, the check and every other knob the flags set travel as
-                # the knobs `refactory ceo` gives the spine, the mode to revise included.
-                knobs=run_flags.knobs(args, mode_id, brief=args.brief, name=args.name, revision=args.mode),
-            ),
-            client=client,
-            enable_recovery=True,
-        )
+        with narration.follow(workdir):
+            result = edit(
+                EditConfig(
+                    name=args.name,
+                    brief=args.brief,
+                    mode=args.mode,
+                    allow_regression=args.allow_regression,
+                    workdir=workdir,
+                    samples=list(args.samples),
+                    model_timeout_s=int(args.model_timeout_s or DEFAULT_TIMEOUT_S),
+                    smoke_timeout_s=int(args.smoke_timeout_s),
+                    verdicts=parse_verdicts(args.verdict),
+                    fast=args.fast,
+                    resource_limits=run_flags.resource_limits(args),
+                    # The attempts, the check and every other knob the flags set travel as
+                    # the knobs `refactory ceo` gives the spine, the mode to revise included.
+                    knobs=run_flags.knobs(args, mode_id, brief=args.brief, name=args.name, revision=args.mode),
+                ),
+                client=client,
+                enable_recovery=True,
+            )
     except (CreateError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        ending.say(workdir)
         return 2
     if result.get("gate_stop"):
         from refactory_dsh.run_preparation import print_gate_stop
@@ -309,8 +318,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if result.get("halted"):
         print(json.dumps({"halted": True, "error": result.get("error")}), file=sys.stderr)
+        ending.say(workdir)
         return 2
     print(json.dumps(result, indent=2, default=str))
+    ending.say(workdir)
     return 0
 
 

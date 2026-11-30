@@ -190,7 +190,7 @@ def worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, World]:
     failures = []
     for runtime, world in made.items():
         try:
-            done = (_walker if runtime == "walker" else _spine)(world)
+            done = world.done = (_walker if runtime == "walker" else _spine)(world)
             assert done.returncode == 0, done.stderr[-5000:]
         except BaseException as error:  # noqa: BLE001
             log = world.base / "commands.log"
@@ -272,3 +272,37 @@ def test_a_probe_broken_by_its_own_stub_goes_back_to_the_verifier_not_the_builde
     [probe] = json.loads((world.run / "reviews/probe-results.json").read_text())["probes"]
     assert (probe["file"], probe["status"]) == ("R1-1.py", "pass"), probe
     assert "probe rerun" not in (world.run / "reviews/qa-gate.txt").read_text()
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_headless_create_run_narrates_each_phase_once_and_ends_with_how_to_run_it(worlds, runtime):
+    """While it runs, one line per phase change from the run's own journal
+    (`narration`); at its end what it built, the command to run it from the project, where
+    the results land and how its checks went (`ending`). The walker's main writes its JSON
+    on stdout, so both go to stderr there; the spine's ending follows its report on stdout."""
+    import re
+
+    world = worlds[runtime]
+    narrated = [line for line in world.done.stderr.splitlines()
+                if re.match(r"refactory: (started: |\S+ done \()", line)]
+    assert narrated, world.done.stderr[-4000:]
+    joined = "\n".join(narrated)
+    for said in (r"research done \([^)]+\) · now: design",
+                 r"done \([^)]+\) · now: building, attempt 1$",
+                 r"building done \([^)]+\) · now: reviews(, \d+ running)?$",
+                 r"reviews done \([^)]+\) · now: delivery$"):
+        assert re.search(said, joined, flags=re.MULTILINE), (said, joined)
+    # Never more than one line per change: no phase is announced twice in a row.
+    nows = [line.rsplit("now: ", 1)[-1].split(",")[0] for line in narrated if "now: " in line]
+    assert all(one != two for one, two in zip(nows, nows[1:])), narrated
+    assert not any("attempt 2" in line for line in narrated), narrated  # one build
+
+    said = (world.done.stderr if runtime == "walker" else world.done.stdout).splitlines()
+    start = next(i for i, line in enumerate(said) if line.startswith("refactory: finished -- "))
+    ending = said[start:start + 4]
+    installed = world.project / ".factory" / "packages" / NAME
+    assert ending[0] == f"refactory: finished -- built the package {NAME} ({NAME}/counter), installed at {installed}"
+    assert ending[1].startswith(f"  Run it: cd {world.project} && ")
+    assert f" ceo {NAME}/counter" in ending[1]
+    assert ending[2].startswith(f"  Results: each run writes to {world.project}/.factory/interactive/{NAME}-counter/")
+    assert ending[3].startswith("  Checks: self-check passed on attempt 1 · the check passed"), ending

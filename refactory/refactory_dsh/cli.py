@@ -234,7 +234,10 @@ def cmd_list(args: argparse.Namespace) -> int:
         if args.what == "packages":
             return _forward("refactory_dsh.registry", ["list", "--json"])
         return _forward("refactory_dsh.console", ["modes"])
-    print(registry.render_catalogue(REPO_ROOT), end="")
+    from refactory_dsh.paths import project_root
+
+    # The project the working directory is in, as `ceo` resolves a mode against it.
+    print(registry.render_catalogue(project_root()), end="")
     return 0
 
 

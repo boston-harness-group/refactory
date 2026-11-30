@@ -1,0 +1,368 @@
+"""What a run says when it ends: what it made, how to use it, where things are, how it went.
+
+A headless run's last words used to be a JSON line of facts and the CEO's report cut at
+400 characters: no command to run what was built, nothing about where its results land.
+`ending` reads what the run recorded (``facts.json``, the status file both runtimes write,
+``.refactory/run-config.json``, the reports in the run directory) and writes a short block
+a person can act on:
+
+- a **finished create or edit run**: what was built and where it is installed, the exact
+  command to run it from the project (its README's, with the project folder), where each
+  run of it writes its results, and the self-check, check, verifier and smoke in one line;
+- a **halted or draft run**: why, where the work is kept, and the one command that
+  continues the run or takes the draft;
+- **any other finished run** (a built mode, design): where its results are -- the patch
+  and files under ``result/`` with the command that applies them, the branch, the pull
+  request, or the files in the run folder.
+
+A run waiting at a user gate is not ended: the gate's own message says how to answer it.
+Every block ends by naming the CEO's full report when the run kept one (`FINAL_REPORT`),
+so nothing a person reads here stands in for it truncated.
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+import shutil
+from pathlib import Path
+from typing import Any
+
+#: Where the graph runner keeps the CEO's whole final report (`packages/bundle/graph`).
+FINAL_REPORT = Path(".refactory") / "final-report.md"
+
+#: The authoring modes whose product is a package of modes.
+PACKAGE_MODES = frozenset({
+    "default_pack/create", "default_pack/create_fast", "default_pack/edit", "default_pack/edit_fast",
+})
+
+#: Files the runtime keeps in every run folder: not what a mode produced.
+_RUN_FILES = frozenset({
+    "facts.json", "brief.json", "graphs", "ledger.jsonl", "intent.md", "task.md",
+})
+
+#: How many of a run folder's own files the ending names before it says how many more.
+_SHOWN_FILES = 8
+
+#: The statuses a run that stopped before its end has.
+_STOPPED = frozenset({"halted", "failed", "cancelled", "refused"})
+
+
+def _json(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _fact(facts: dict[str, Any], key: str) -> Any:
+    """A fact, with a JSON-encoded mapping decoded (the ``created`` fact is one)."""
+    value = facts.get(key)
+    if isinstance(value, str) and value.startswith("{"):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def launcher() -> str:
+    """How a person types refactory: ``refactory`` when it is on PATH, else this
+    checkout's own launcher by its full path, so the printed command runs as it is."""
+    if shutil.which("refactory"):
+        return "refactory"
+    from refactory_dsh.paths import venv_bin
+
+    return str(venv_bin() / "refactory")
+
+
+def _report_line(workdir: Path) -> list[str]:
+    report = Path(workdir) / FINAL_REPORT
+    return [f"  The run's full report: {report}"] if report.is_file() else []
+
+
+def ending(workdir: Path) -> str:
+    """The block a run prints when it ends, or '' while it waits for a person or when it
+    recorded nothing to say."""
+    workdir = Path(workdir).resolve()
+    status_record = _json(workdir / ".refactory" / "spine-status.json")
+    status = str(status_record.get("status") or "")
+    if status in ("waiting_user", "paused") or (
+            status == "refused" and "waiting for a person" in str(status_record.get("error") or "")):
+        return ""
+    facts = _json(workdir / "facts.json")
+    config = _json(workdir / ".refactory" / "run-config.json")
+    mode = str(config.get("mode") or "")
+    if not status and not facts:
+        return ""
+    if mode in PACKAGE_MODES or (not mode and (workdir / "create.json").is_file()):
+        lines = package_ending(workdir, status, status_record, facts, config)
+    else:
+        lines = run_ending(workdir, status, status_record, facts, config)
+    return "\n".join([*lines, *_report_line(workdir)]) if lines else ""
+
+
+# ── a create or edit run ───────────────────────────────────────────────────────────────
+
+
+def package_ending(workdir: Path, status: str, status_record: dict[str, Any],
+                   facts: dict[str, Any], config: dict[str, Any]) -> list[str]:
+    """The ending of a run whose product is a package (create, edit, their fast variants)."""
+    created = _json(workdir / "create.json") or (_fact(facts, "created") if isinstance(
+        _fact(facts, "created"), dict) else {})
+    name = str(facts.get("name") or created.get("package") or "")
+    result = str(facts.get("install_result") or created.get("install_result") or "")
+    project = _project(config, facts, created, name)
+    if status == "done" and result in ("", "installed"):
+        return _built(workdir, name, project, facts, created)
+    why = (str(facts.get("install_note") or created.get("install_note") or "")
+           or _stop_reason(status_record) or f"the run ended {status or 'early'}")
+    lines = [f"refactory: {'draft' if result == 'draft' else 'halted'} -- {why}"]
+    repo = workdir / "package-repo"
+    commit = str(created.get("commit") or facts.get("commit") or "")
+    if result in ("draft", "conflict") and (repo / ".git").exists() and commit and name and project:
+        branch = str(created.get("branch") or "")
+        where = f"{repo} (" + (f"branch {branch}, " if branch else "") + f"commit {commit[:12]})"
+        destination = project / ".factory" / "packages" / name
+        take = (f"mkdir -p {shlex.quote(str(destination))} && git -C {shlex.quote(str(repo))} "
+                f"archive {commit} | tar -x -C {shlex.quote(str(destination))}")
+        lines.append(f"  Work kept: {where}")
+        lines.append("  Take the draft (installs it as it is, unreviewed"
+                     + (", over the package another run installed" if result == "conflict" else "")
+                     + f"): {take}")
+        return lines
+    lines.append(f"  Work kept: the run folder {workdir}"
+                 + (f"; the attempts are commits in {repo}" if (repo / ".git").exists() else ""))
+    lines.append(f"  Continue: {continue_command(workdir, status, config)}")
+    return lines
+
+
+def _project(config: dict[str, Any], facts: dict[str, Any], created: dict[str, Any],
+             name: str) -> Path | None:
+    """The project the package is installed in: the run's, else the one its path names."""
+    if config.get("project"):
+        return Path(str(config["project"]))
+    installed = str(facts.get("package_path") or created.get("package_path") or "")
+    if installed and name and Path(installed).name == name:
+        return Path(installed).parent.parent.parent
+    return None
+
+
+def _built(workdir: Path, name: str, project: Path | None, facts: dict[str, Any],
+           created: dict[str, Any]) -> list[str]:
+    installed = Path(str(facts.get("package_path") or created.get("package_path") or ""))
+    modes = _modes(facts, created, name)
+    revised = str(facts.get("revision_of") or created.get("revision_of") or "")
+    made = f"revised {revised} as the package {name}" if revised else f"built the package {name}"
+    lines = [f"refactory: finished -- {made}" + (f" ({', '.join(modes)})" if modes else "")
+             + (f", installed at {installed}" if str(installed) not in ("", ".") else "")]
+    command = run_command(installed, name, modes)
+    if command and project is not None:
+        lines.append(f"  Run it: cd {shlex.quote(str(project))} && {command}")
+    elif command:
+        lines.append(f"  Run it from the project folder: {command}")
+    if modes and project is not None:
+        lines.append(f"  Results: {results_line(installed, project, modes[0])}")
+    lines.append(f"  Checks: {checks_line(workdir, facts, created)}")
+    return lines
+
+
+def _modes(facts: dict[str, Any], created: dict[str, Any], name: str) -> list[str]:
+    registered = str(facts.get("registered") or created.get("registered") or "")
+    found = [mode.strip() for mode in registered.split(",") if mode.strip()]
+    if not found and isinstance(created.get("mode_contracts"), dict):
+        found = sorted(created["mode_contracts"])
+    return [mode if "/" in mode else f"{name}/{mode}" for mode in found]
+
+
+def run_command(installed: Path, name: str, modes: list[str]) -> str:
+    """The command that runs the package's mode: the first one its README documents for
+    this package (`create_ops.readme_commands`), with refactory as a person types it
+    (`launcher`); else the bare form for its first mode."""
+    from refactory_dsh.create_ops import readme_argv, readme_commands
+
+    readme = installed / "README.md"
+    documented: list[str] = []
+    try:
+        documented = readme_commands(readme.read_text(errors="replace"))
+    except OSError:
+        pass
+    for command in documented:
+        argv = readme_argv(command) or []
+        if len(argv) >= 2 and argv[0] == "ceo" and argv[1].split("/", 1)[0] == name:
+            return launcher() + command[len("refactory"):]
+    return f"{launcher()} ceo {modes[0]}" if modes else ""
+
+
+def results_line(installed: Path, project: Path, mode: str) -> str:
+    """Where a run of the built mode puts what it makes (`interactive.default_workdir`)."""
+    folder = project / ".factory" / "interactive" / mode.replace("/", "-")
+    line = f"each run writes to {folder}/ (--workdir picks another folder)"
+    if _changes_a_repository(installed):
+        line += ("; a change to a repository comes back there as result/changes.patch and "
+                 "the changed files under result/files/, with the command that applies them "
+                 "printed when the run ends")
+    readme = installed / "README.md"
+    if readme.is_file():
+        line += f"; its README ({readme}) lists the outputs"
+    return line
+
+
+def _changes_a_repository(installed: Path) -> bool:
+    """Whether the package's code works through `repo_change`, whose runs deliver a patch."""
+    try:
+        return any("repo_change" in path.read_text(errors="replace")
+                   for path in installed.rglob("*.py"))
+    except OSError:
+        return False
+
+
+def checks_line(workdir: Path, facts: dict[str, Any], created: dict[str, Any]) -> str:
+    """The self-check, the check, the verifier and the smoke, in one line."""
+    from refactory_dsh.invocations import SELF_CHECK_RECORD
+    from refactory_dsh.verification import VERIFICATION_RESULT_FILE
+
+    parts: list[str] = []
+    entries = []
+    try:
+        for line in (workdir / SELF_CHECK_RECORD).read_text().splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                entries.append(entry)
+    except OSError:
+        pass
+    if entries:
+        last = entries[-1]
+        fixups = sum(1 for entry in entries if entry.get("outcome") == "fixup")
+        attempt = last.get("attempt")
+        parts.append(f"self-check {'passed' if last.get('outcome') == 'pass' else last.get('outcome')}"
+                     + (f" on attempt {attempt}" if attempt else "")
+                     + (f" after {fixups} fix-up{'s' if fixups != 1 else ''}" if fixups else ""))
+    check = _json(workdir / "check-record.json")
+    if check.get("status"):
+        parts.append("the check passed" if check["status"] == "pass" else f"the check: {check['status']}")
+    verification = _json(workdir / VERIFICATION_RESULT_FILE)
+    if verification.get("verified") is False:
+        unresolved = verification.get("unresolved") or []
+        parts.append(f"the verifier did not pass it ({len(unresolved)} finding"
+                     f"{'s' if len(unresolved) != 1 else ''}: {workdir / 'reviews' / 'verification-unresolved.md'})")
+    elif (workdir / "reviews").is_dir() and any((workdir / "reviews").glob("verif*")):
+        parts.append("the verifier passed it")
+    smoke = facts.get("smoke_score", created.get("smoke_score"))
+    if smoke is not None:
+        parts.append(f"smoke score {smoke}" + ("" if facts.get("smoke_ok", True) else " (failed)"))
+    return " · ".join(parts) if parts else "no check recorded"
+
+
+# ── any other run ───────────────────────────────────────────────────────────────────────
+
+
+def run_ending(workdir: Path, status: str, status_record: dict[str, Any],
+               facts: dict[str, Any], config: dict[str, Any]) -> list[str]:
+    """The ending of a run of any other mode: where its results are, or why it stopped."""
+    if status in _STOPPED:
+        lines = [f"refactory: halted -- {_stop_reason(status_record) or f'the run ended {status}'}",
+                 f"  Work kept: the run folder {workdir}",
+                 f"  Continue: {continue_command(workdir, status, config)}"]
+        return lines
+    if status and status != "done":
+        return []
+    mode = str(config.get("mode") or "the mode")
+    return [f"refactory: finished -- {mode}", *[f"  {line}" for line in results(workdir, facts)]]
+
+
+def results(workdir: Path, facts: dict[str, Any]) -> list[str]:
+    """Where a finished run's results are, most specific first: the patch and files a run
+    on a copy hands back (`target_snapshot.write_result`), a pull request, a branch, or the
+    files in the run folder."""
+    from refactory_dsh import target_snapshot
+
+    lines: list[str] = []
+    report = _change_report(workdir)
+    patch = workdir / target_snapshot.RESULT / target_snapshot.PATCH
+    if patch.is_file():
+        files = workdir / target_snapshot.RESULT / target_snapshot.FILES
+        lines.append(f"Results: the change is {patch}; the changed files are under {files}/")
+        apply = str(report.get("apply") or "")
+        if apply:
+            lines.append(f"Apply it: {apply}")
+        elif report.get("snapshot_of"):
+            lines.append(f"Apply it: cd {shlex.quote(str(report['snapshot_of']))} && git apply "
+                         f"{shlex.quote(str(patch))}")
+        return lines
+    pull = facts.get("pull_request") or report.get("pull_request")
+    if pull:
+        lines.append(f"Results: the pull request {pull}")
+    if report.get("branch") and report.get("target"):
+        lines.append(f"Results: the branch {report['branch']} in {report['target']}"
+                     + (f" (head {str(report.get('head'))[:12]})" if report.get("head") else ""))
+    if lines:
+        return lines
+    made = produced_files(workdir)
+    if made:
+        more = len(made) - _SHOWN_FILES
+        lines.append(f"Results: in {workdir}/: {', '.join(made[:_SHOWN_FILES])}"
+                     + (f" and {more} more" if more > 0 else ""))
+    else:
+        lines.append(f"Results: the run folder {workdir}/")
+    return lines
+
+
+def _change_report(workdir: Path) -> dict[str, Any]:
+    """The report a repository-changing mode wrote (`repo_change.report`): the run folder's
+    JSON file that names a patch or a branch."""
+    for path in sorted(Path(workdir).glob("*.json")):
+        found = _json(path)
+        if found.get("apply") or found.get("patch") or (found.get("branch") and found.get("target")):
+            return found
+    return {}
+
+
+def produced_files(workdir: Path) -> list[str]:
+    """The run folder's own files, without the runtime's bookkeeping."""
+    names = []
+    for path in sorted(Path(workdir).iterdir()):
+        if path.name.startswith(".") or path.name in _RUN_FILES:
+            continue
+        names.append(f"{path.name}/" if path.is_dir() else path.name)
+    return names
+
+
+# ── how to go on ────────────────────────────────────────────────────────────────────────
+
+
+def _stop_reason(status_record: dict[str, Any]) -> str:
+    error = str(status_record.get("error") or "")
+    failure = status_record.get("last_failure")
+    if not error and isinstance(failure, dict):
+        error = f"{failure.get('node')}: {failure.get('error')}"
+    return " ".join(error.split())
+
+
+def continue_command(workdir: Path, status: str, config: dict[str, Any]) -> str:
+    """The one command that continues a stopped run: its own resume command
+    (``run-config.json``), acknowledging a failure when the run failed."""
+    command = str(config.get("resume_command") or f"refactory graph-control resume --run {workdir}")
+    if status == "failed" and "graph-control resume" in command:
+        command += " --acknowledge-failure"
+    return command
+
+
+def say(workdir: Path, *, stream: Any = None) -> bool:
+    """Print the run's ending on ``stream`` (stderr: a walker main's stdout is its JSON),
+    never failing the run that ended: an ending that cannot be read names the folder.
+    Whether anything was printed."""
+    import sys
+
+    out = stream if stream is not None else sys.stderr
+    try:
+        said = ending(workdir)
+    except Exception as exc:  # noqa: BLE001 -- the ending is a report, not the run
+        said = f"refactory: could not write the run's ending ({type(exc).__name__}: {exc}); see {workdir}"
+    if said:
+        print(said, file=out, flush=True)
+    return bool(said)

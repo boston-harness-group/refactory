@@ -891,10 +891,13 @@ def main(argv: list[str] | None = None) -> int:
         from refactory_dsh.fast import DesignFastMode
         from refactory_dsh.run_preparation import resume_walked
 
+        from refactory_dsh import ending, narration
+
         try:
-            mode_class, run = resume_walked(workdir, "design", (DesignMode, DesignFastMode), model=client,
-                                            acknowledge_failure=args.acknowledge_failure,
-                                            resource_limits=run_flags.resource_limits(args))
+            with narration.follow(workdir):
+                mode_class, run = resume_walked(workdir, "design", (DesignMode, DesignFastMode), model=client,
+                                                acknowledge_failure=args.acknowledge_failure,
+                                                resource_limits=run_flags.resource_limits(args))
         except Exception as exc:
             print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}), file=sys.stderr)
             return 2
@@ -917,6 +920,7 @@ def main(argv: list[str] | None = None) -> int:
                         print(drs, file=sys.stderr)
             except Exception:
                 pass
+        ending.say(workdir)
         return 0 if run.exit_ok else 2
 
     if not args.name:
@@ -998,7 +1002,11 @@ def main(argv: list[str] | None = None) -> int:
                                                                "pr", "repo_owner", "repo_visibility")}
                 (delivery.announce if "gate_strategy" in verdicts else delivery.forget)(knob_values, workdir)
 
-            result = mode.run(workdir, model=client, task={}, resource_limits=resource_limits, enable_recovery=True)
+            from refactory_dsh import narration
+
+            with narration.follow(workdir):
+                result = mode.run(workdir, model=client, task={}, resource_limits=resource_limits,
+                                  enable_recovery=True)
     except Exception as exc:
         print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}), file=sys.stderr)
         return 2
@@ -1006,8 +1014,11 @@ def main(argv: list[str] | None = None) -> int:
         from refactory_dsh.run_preparation import print_gate_stop
         print_gate_stop(result.gate_stop, workdir, graph=mode.build())
         return 2
+    from refactory_dsh import ending
+
     if result.halted:
         print(json.dumps({"halted": True, "error": result.error}), file=sys.stderr)
+        ending.say(workdir)
         return 2
     if not result.exit_ok:
         print(json.dumps({"error": result.error}), file=sys.stderr)
@@ -1021,6 +1032,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(drs, file=sys.stderr)
         except Exception:
             pass
+        ending.say(workdir)
         return 2
     print(json.dumps({
         "artifact": str(result.facts.get("artifact")),
@@ -1031,6 +1043,7 @@ def main(argv: list[str] | None = None) -> int:
         "check": result.facts.get("check"),
         "iterations": result.iterations,
     }, indent=2, default=str))
+    ending.say(workdir)
     return 0
 
 

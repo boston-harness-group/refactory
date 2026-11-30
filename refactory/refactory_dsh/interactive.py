@@ -16,6 +16,7 @@ the mode: the graph is the author's, plus what the person said.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import time
@@ -283,13 +284,18 @@ def command(
 
 
 def default_workdir(identifier: str) -> Path:
-    """The run directory a mode gets when the caller names none.
+    """The run directory a mode gets when the caller names none: under the project the
+    working directory is in (`paths.find_project`), or under the working directory.
 
     One owner for the default, because a reader that has to find the run afterwards —
-    the console attaching the run to its JSON, a person looking for the evidence —
-    must compute the same directory this run used.
+    the console attaching the run to its JSON, a person looking for the evidence, a
+    created package's ending saying where its results land — must compute the same
+    directory this run used.
     """
-    return (DEFAULT_ROOT / identifier.replace("/", "-")).expanduser().resolve()
+    from refactory_dsh.paths import find_project
+
+    base = find_project() or Path.cwd()
+    return (base / DEFAULT_ROOT / identifier.replace("/", "-")).expanduser().resolve()
 
 
 def run(
@@ -374,7 +380,10 @@ def run(
     # nodes needs none; if its graph still needs the CEO, the graph runner refuses.
     interactive = not headless and sys.stdin.isatty()
     if not resume:
-        route_project = Path(project or project_root())
+        # The project is settled once, here: the lowering, the knobs the DSH argv carries
+        # and the run's `REFACTORY_PROJECT` all resolve the mode against the same one, so a
+        # run started from a folder inside a project finds the packages installed there.
+        project = route_project = Path(project or project_root())
         if model_context is None:
             from refactory_dsh.model import DshModelClient
             timeout_kwargs = {"timeout_s": model_timeout_s} if model_timeout_s is not None else {}
@@ -518,19 +527,24 @@ def run(
             def _terminal_stop() -> bool:
                 return _rs.spine_status(workdir) in _rs.TERMINAL
             stop_condition = _terminal_stop
+        # A headless run prints nothing of its own for an hour; a line per phase change
+        # says where it is (`narration`). A live session prints each step already.
+        from refactory_dsh import narration
+        narrating = narration.follow(workdir) if headless else contextlib.nullcontext()
         try:
-            if model_context is not None or resource_limits:
-                from refactory_dsh.model import DshModelClient
-                from refactory_dsh.workers import run_graph_command
-                # Older unrouted checkpoints did not record a worker policy.
-                # Keep their native policy instead of upgrading them to skip.
-                context = model_context or DshModelClient(permission_mode='default').context()
-                code = run_graph_command(argv, workdir=workdir, context=context, cwd=str(REPO_ROOT),
-                                         timeout=timeout_s, env=env,
-                                         stop_condition=stop_condition, **inherited).returncode
-            else:
-                code = run_owned(argv, cwd=str(REPO_ROOT), timeout=timeout_s, env=env,
-                                 stop_condition=stop_condition, **inherited).returncode
+            with narrating:
+                if model_context is not None or resource_limits:
+                    from refactory_dsh.model import DshModelClient
+                    from refactory_dsh.workers import run_graph_command
+                    # Older unrouted checkpoints did not record a worker policy.
+                    # Keep their native policy instead of upgrading them to skip.
+                    context = model_context or DshModelClient(permission_mode='default').context()
+                    code = run_graph_command(argv, workdir=workdir, context=context, cwd=str(REPO_ROOT),
+                                             timeout=timeout_s, env=env,
+                                             stop_condition=stop_condition, **inherited).returncode
+                else:
+                    code = run_owned(argv, cwd=str(REPO_ROOT), timeout=timeout_s, env=env,
+                                     stop_condition=stop_condition, **inherited).returncode
         finally:
             if budget is not None:
                 budget.pause()
@@ -627,7 +641,11 @@ def run(
                 code = result
         except Exception:
             pass  # supervision is best-effort; don't mask the run's exit code
-    if code == 0:
+    # What was made, how to run it and where it is; or why the run stopped, where its
+    # work is kept and the one command that goes on (`ending`). A run waiting at a gate
+    # says nothing more here: the gate's message above is its ending.
+    from refactory_dsh import ending
+    if not ending.say(workdir, stream=sys.stdout) and code == 0:
         summary = run_summary(workdir)
         if summary:
             print(summary)

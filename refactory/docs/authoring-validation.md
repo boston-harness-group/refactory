@@ -224,6 +224,16 @@ sibling path; it never writes into its inputs, working on a copy or a scratch re
 and handing back files, a patch or a branch. The reviewers also judge whether the
 adversarial cases are meaningful for the brief.
 
+The builder writes the README to an outline (`create.README_OUTLINE`): what the mode does;
+how to run it, as `refactory ceo <package>/<mode> --knob <name>=<value>` from the project
+folder or any folder inside it (refactory finds the package in the project's
+`.factory/packages/`, see [Use a mode](cli.md#use-a-mode)); its outputs, starting with the
+run folder each run writes to, `.factory/interactive/<package>-<mode>/` in the project
+unless `--workdir` names another, and the files there; and its limits. A README that does
+not say to run it from the project folder, or where a run's results land, is a review
+finding. The create run's own ending names the same command and folder
+([What a headless run prints](cli.md#what-a-headless-run-prints)).
+
 ### Verdicts from tests and scripts (`refactory_dsh.outcomes`)
 
 A built tool often decides something from whether tests or a script fail: a reproducer

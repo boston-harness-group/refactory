@@ -30,6 +30,22 @@ def dsh_root() -> Path:
     return Path(os.environ.get("DSH_ROOT") or REPO_ROOT)
 
 
+#: What makes a directory a project: the folder its packages are installed in
+#: (`registry.WORKSPACE`, spelled here so this module imports nothing of refactory's).
+PROJECT_MARKER = Path(".factory") / "packages"
+
+
+def find_project(start: Path | None = None) -> Path | None:
+    """The nearest directory at or above ``start`` (the working directory) holding
+    ``.factory/packages``, as git finds the repository it is in; None when there is none.
+    """
+    here = Path(start if start is not None else Path.cwd()).expanduser().resolve()
+    for folder in (here, *here.parents):
+        if (folder / PROJECT_MARKER).is_dir():
+            return folder
+    return None
+
+
 def project_root() -> Path:
     """The project a command resolves packages against.
 
@@ -39,10 +55,11 @@ def project_root() -> Path:
     took ``Path.cwd()``. A package created through one of them was therefore
     invisible to the next, and which one you got depended on where you stood.
 
-    ``REFACTORY_PROJECT`` overrides it for a checkout that keeps its packages
-    somewhere else.
+    In order: ``REFACTORY_PROJECT``, when set; else the project the working directory
+    is in (`find_project`), so `refactory ceo <package>/<mode>` run anywhere inside a
+    project finds the packages installed there; else this checkout.
     """
-    return Path(os.environ.get("REFACTORY_PROJECT") or REPO_ROOT)
+    return Path(os.environ.get("REFACTORY_PROJECT") or find_project() or REPO_ROOT)
 
 
 def project_for_nodes() -> Path:

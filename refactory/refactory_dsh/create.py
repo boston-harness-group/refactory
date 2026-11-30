@@ -174,6 +174,33 @@ PACKAGE_RULES = (
     "file only when the brief asks for it to go.\n{% endif %}\n"
 )
 
+#: The README every built package carries (create's and edit's builder prompts, through
+#: `BUILT_TOOL_RULES`): run from the project folder, and where the results land, because
+#: a person who reads only the README must be able to run the mode and find what it made.
+#: `ending.results_line` says the same about the run folder when a create run ends.
+README_OUTLINE = (
+    "## The README\n"
+    "Write `README.md` to this outline (the headings may be worded differently, the "
+    "content not):\n"
+    "```markdown\n"
+    "# {{name}}\n"
+    "<what the mode does, in a paragraph>\n\n"
+    "## How to run it\n"
+    "From the project folder, or any folder inside it (refactory finds the package in the "
+    "project's `.factory/packages/`):\n"
+    "`refactory ceo {{name}}/<mode> --knob <name>=<value>`\n"
+    "<each knob it needs, and what it means>\n\n"
+    "## Outputs\n"
+    "Each run writes to its run folder, `.factory/interactive/{{name}}-<mode>/` in the "
+    "project unless `--workdir` names another: <the files it writes there, and what each "
+    "holds>.\n\n"
+    "## Limits\n"
+    "<what it does not do>\n"
+    "```\n"
+    "Document the run command exactly as `refactory ceo {{name}}/<mode> --knob "
+    "<name>=<value>`, with knobs the mode declares; there is no `refactory run`.\n\n"
+)
+
 #: What a built tool must guarantee, so it never lies about success (C33): in create's and
 #: edit's builder prompts (and their fast variants'), beside `BUILT_TOOL_REVIEW` for the
 #: reviewers. The package check enforces (d), the cases and the run command.
@@ -210,9 +237,7 @@ BUILT_TOOL_RULES = (
     "fixture you ship in the package. `fail`: the run must stop with an error; "
     "`no_success`: it errors or finishes scoring 0 or below. The package check runs each "
     "on copies and sends back a mode that claims success on one.\n\n"
-    "## The README's run command\n"
-    "Document it exactly as `refactory ceo {{name}}/<mode> --knob <name>=<value>`, with "
-    "knobs the mode declares; there is no `refactory run`.\n\n"
+    + README_OUTLINE
 )
 
 #: The reviewers' half of `BUILT_TOOL_RULES` (`wire_build_loop`'s ``review_notes``).
@@ -230,7 +255,10 @@ BUILT_TOOL_REVIEW = (
     "unusual import or call form, a report that does not reproduce); a missing, trivial or "
     "off-brief case is a finding. A Python test or script verdict read from an exit code "
     "a crash could also give, not from `refactory_dsh.outcomes`, is a finding. The "
-    "README's run command is `refactory ceo {{name}}/<mode> --knob <name>=<value>`.\n"
+    "README's run command is `refactory ceo {{name}}/<mode> --knob <name>=<value>`, run "
+    "from the project folder; a README that does not say so, or does not say where a run's "
+    "results land (its run folder, `.factory/interactive/{{name}}-<mode>/`, and the files "
+    "there), is a finding.\n"
 )
 
 
@@ -1087,10 +1115,13 @@ def main(argv: list[str] | None = None) -> int:
         from refactory_dsh.fast import CreateFastMode
         from refactory_dsh.run_preparation import resume_walked
 
+        from refactory_dsh import ending, narration
+
         try:
-            mode_class, run = resume_walked(workdir, "create", (CreateMode, CreateFastMode), model=client,
-                                            max_steps=200, acknowledge_failure=args.acknowledge_failure,
-                                            resource_limits=run_flags.resource_limits(args))
+            with narration.follow(workdir):
+                mode_class, run = resume_walked(workdir, "create", (CreateMode, CreateFastMode), model=client,
+                                                max_steps=200, acknowledge_failure=args.acknowledge_failure,
+                                                resource_limits=run_flags.resource_limits(args))
         except Exception as exc:
             print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}), file=sys.stderr)
             return 2
@@ -1100,6 +1131,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if run.halted:
             print(json.dumps({"halted": True, "error": run.error}), file=sys.stderr)
+            ending.say(workdir)
             return 2
         name = str(run.facts.get("name") or args.name)
         print(json.dumps({
@@ -1110,35 +1142,40 @@ def main(argv: list[str] | None = None) -> int:
             "facts": {key: value for key, value in run.facts.items() if key in
                       ("name", "files", "package_path", "smoke_score", "validation")},
         }, indent=2, default=str))
+        ending.say(workdir)
         return 0 if run.exit_ok else 2
+
+    from refactory_dsh import ending, narration
 
     workdir = Path(args.workdir or f".factory/create/{args.name}")
     try:
-        result = create(
-            CreateConfig(
-                name=args.name,
-                brief=args.brief,
-                extends=args.extends,
-                workdir=workdir,
-                data_node=bool(args.data_node),
-                task_ref=str(args.task_ref or ""),
-                single_shot=bool(args.single_shot),
-                requires_input=", ".join(args.inputs),
-                samples=list(args.samples),
-                model_timeout_s=int(args.model_timeout_s or DEFAULT_TIMEOUT_S),
-                smoke_timeout_s=int(args.smoke_timeout_s),
-                verdicts=parse_verdicts(args.verdict),
-                fast=args.fast,
-                resource_limits=run_flags.resource_limits(args),
-                # The attempts, the check and every other knob the flags set travel as
-                # the knobs `refactory ceo` gives the spine.
-                knobs=run_flags.knobs(args, mode_id, brief=args.brief, name=args.name),
-            ),
-            client=client,
-            enable_recovery=True,
-        )
+        with narration.follow(workdir):
+            result = create(
+                CreateConfig(
+                    name=args.name,
+                    brief=args.brief,
+                    extends=args.extends,
+                    workdir=workdir,
+                    data_node=bool(args.data_node),
+                    task_ref=str(args.task_ref or ""),
+                    single_shot=bool(args.single_shot),
+                    requires_input=", ".join(args.inputs),
+                    samples=list(args.samples),
+                    model_timeout_s=int(args.model_timeout_s or DEFAULT_TIMEOUT_S),
+                    smoke_timeout_s=int(args.smoke_timeout_s),
+                    verdicts=parse_verdicts(args.verdict),
+                    fast=args.fast,
+                    resource_limits=run_flags.resource_limits(args),
+                    # The attempts, the check and every other knob the flags set travel as
+                    # the knobs `refactory ceo` gives the spine.
+                    knobs=run_flags.knobs(args, mode_id, brief=args.brief, name=args.name),
+                ),
+                client=client,
+                enable_recovery=True,
+            )
     except (CreateError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        ending.say(workdir)
         return 2
     from refactory_dsh.nn.mode import RunResult
     if isinstance(result, RunResult):
@@ -1149,8 +1186,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if result.halted:
             print(json.dumps({"halted": True, "error": result.error}), file=sys.stderr)
+            ending.say(workdir)
             return 2
     print(json.dumps(result.describe(), indent=2, default=str))
+    ending.say(workdir)
     return 0
 
 
