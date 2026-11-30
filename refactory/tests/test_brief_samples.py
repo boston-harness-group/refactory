@@ -213,12 +213,12 @@ def _smoke_with_brief_sample(tmp_path, monkeypatch, data_dir: Path, project: Pat
     from refactory_dsh.run import run_node
     from refactory_dsh.sandbox import SandboxResult
     from test_sandbox import NAME, _stage
-    from tests_support import good_files
+    from tests_support import good_files, smoke_state
 
     _stage(project, good_files(NAME))
     workdir = tmp_path / "run"
     (workdir / ".refactory").mkdir(parents=True)
-    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    lowering.write_declarations(smoke_state(), workdir)
     package = registry.workspace_root(project) / NAME
     (workdir / "facts.json").write_text(json.dumps(
         {"name": NAME, "revision_of": "", "package_path": str(package)}))

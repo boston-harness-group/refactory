@@ -705,29 +705,32 @@ def test_an_applied_package_resets_the_create_refusal_count(tmp_path, monkeypatc
 @pytest.mark.parametrize("mode_name", ["create", "edit"])
 def test_create_and_edit_still_stop_at_their_review_limit_with_an_applied_commit(mode_name, tmp_path,
                                                                                  monkeypatch):
-    """Correction 1: the draft route is design mode's own. create's and edit's gate_qa
-    (`create_ops.gate_qa`, `create_ops.repair`) still end the run at the review limit, an
-    applied commit or not: exit 3 with the marker, and no draft."""
-    from refactory_dsh import lowering
+    """Correction 1, since create moved onto design's loop: create's and edit's review limit
+    is design's own (`design_ops.gate_qa`, the draft route), and a draft is never installed:
+    the install leaves the person's project alone and its gate halts the run, naming where
+    the work is kept."""
+    from refactory_dsh import nn, package_delivery
     from refactory_dsh.create import CreateMode
     from refactory_dsh.edit import EditMode
 
-    run = tmp_path / "run"
-    run.mkdir()
-    mode = {"create": CreateMode, "edit": EditMode}[mode_name]()
-    lowering.write_declarations(mode.state_dict(), run)
-    (run / "facts.json").write_text(json.dumps({"name": "pkg", "brief": "a mode", "commit": "a" * 40}))
-    (run / "reviews").mkdir()
-    (run / "reviews/qa-synthesized.md").write_text("# QA synthesis\n")
-    # Check evidence, as an applied and checked attempt leaves: create's gate spends a
-    # review attempt only then.
-    (run / "authoring-evidence.json").write_text(json.dumps(
-        {"identity": {"root": str(run)}, "validation": {"status": "pass"}}))
-    monkeypatch.setenv("REFACTORY_KNOBS", json.dumps({"review_attempts": 1, "check_attempts": 3}))
-    code, err = _run_node_main(run, "refactory_dsh.create_ops:gate_qa", "gate_qa", "gate", monkeypatch)
-    assert code == 3, err
-    assert FAILURE_MARKER in err and "review reloop limit reached after 1 review cycle(s)" in err
-    assert "draft_delivery" not in json.loads((run / "facts.json").read_text())
+    graph = {"create": CreateMode, "edit": EditMode}[mode_name]().build()
+    assert graph.nodes["gate_qa"].evaluator == "refactory_dsh.design_ops:gate_qa"
+    assert ("gate_check", "report", "draft") in {edge.key() for edge in graph.edges}
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    monkeypatch.setattr(package_delivery, "_kept", lambda ctx: (None, "a" * 40, "<the branch>"))
+    ctx = nn.RunContext(tmp_path / "run", facts={
+        "name": "pkg", "draft_delivery": {"reason": "review reloop limit reached",
+                                          "unresolved": []}})
+    produced = package_delivery.install_package(ctx)
+    assert produced["install_result"] == "draft"
+    assert "review reloop limit reached" in produced["install_note"]
+    assert "<the branch>" in produced["install_note"]
+    assert not (project / ".factory" / "packages" / "pkg").exists()
+    ctx.facts.update(produced)
+    verdict = package_delivery.gate_install(ctx)
+    assert verdict == "halt" and "nothing was installed" in verdict.reason
 
 
 def test_a_gate_check_that_runs_the_check_itself_drafts_at_its_limit_on_the_spine(tmp_path, monkeypatch):

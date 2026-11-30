@@ -1,20 +1,23 @@
 """create-mode: a mode whose output is a whole package.
 
-Creating a mode is the same shape as optimizing one, one level up — design,
-emit, validate, and regenerate with the reasons when validation refuses. The
-identical validate/reject/regenerate loop is what makes the outer loop safe, so
-it is the same loop here, run by the same executor over the same kind of graph.
+Creating a mode is the same shape as building any artifact: research, an approved
+strategy and design, then design mode's build loop (`build_loop.wire_build_loop`), the
+same nodes and ops design runs, with a package's acceptance check:
 
-    prepare -> research -> accepted strategy/design -> emit -> materialise
-    -> validate -> register -> canonical smoke -> health/code/adversarial QA
-    -> Overwatch intent audit -> report
+    prepare -> survey -> research -> strategy -> review -> gate_strategy (the person)
+    -> design -> the build loop: pick_corrections -> emit (a workspace builder) ->
+    materialise -> prepare_check (the structural package check) -> the reviews beside
+    the package check (structure, smoke, empty input) -> gate_check -> the QA judge ->
+    the overwatch -> report -> install -> done
 
-Admission, smoke and review failures return to emit within one attempt bound.
-Missing validation dependencies and uncertain execution stop with diagnostics.
+The package is built in the run's own scratch repository (`package_delivery`), each
+attempt a commit, checked on a view of that commit (`package_check`), and installed in
+the person's project only once its reviews and judges pass. Every send-back goes to the
+builder within the loop's bounds; what no builder can fix stops the run with its reason.
 
-The gate is deterministic. A model's package is imported, its graph is built,
-every call it names is resolved, and its score is checked to be real before the
-package is registered at all.
+The check is deterministic. A model's package is parsed, its graph is built in a
+subprocess, every call it names is resolved, and its score is checked to be real; then
+it runs on the brief's samples, on copies, and with its input empty.
 """
 
 from __future__ import annotations
@@ -24,12 +27,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh import registry
+from refactory_dsh import build_loop, registry, repo_change
 from refactory_dsh.paths import project_root, project_for_nodes
-from refactory_dsh.create_ops import (
-    CREATION_DIRECTIVE, MARKER_RULE, OVERWATCH_VERDICT_RULE, RESEARCH_SCHEMA, SEVERITY_RULE, STRATEGY_SCHEMA,
-)
-from refactory_dsh.design import _ACCEPTANCE_BASELINE
+from refactory_dsh.create_ops import CREATION_DIRECTIVE, RESEARCH_SCHEMA, STRATEGY_SCHEMA
+from refactory_dsh.build_loop import (ACCEPTANCE_BASELINE, WORKSPACE_INTRO, WORKSPACE_STOP,
+                                      build_loop_knobs, wire_build_loop)
 from refactory_dsh.model import DEFAULT_TIMEOUT_S
 from refactory_dsh.sandbox import DEFAULT_MODEL_SMOKE_TIMEOUT_S
 from refactory_dsh.nn import Graph, Knob, Mode, Node, RunResult
@@ -61,12 +63,146 @@ QA_CODING_TOOL_RULE = (
     "it must receive a copy. Any real path in a model-written command is BLOCKING.\n"
 )
 
+#: How a reviewer runs the package: it is installed nowhere until the reviews pass, so
+#: each review round has a project view of the attempt (`package_check.open_review_window`).
+PACKAGE_VIEW_NOTE = (
+    "\n## Running the package\n"
+    "The artifact directory is the package's root. It is not installed in the person's "
+    "project until the reviews pass: run it as a person would from the project view "
+    "{{package_view}}, where it is `.factory/packages/{{name}}` and the person's project "
+    "is linked in around it (set `REFACTORY_PROJECT={{package_view}}`, and run from "
+    "there). The package check runs beside you: its smoke runs the mode on the brief's "
+    "samples and with its input empty, and its receipts (`smoke.json`, "
+    "`empty-input.json`) are in the run directory once it is done.\n"
+)
 
-class CreateMode(Mode):
+#: What create's QA director adds to the build loop's: run the built mode beyond the smoke.
+QA_DIRECTOR_PACKAGE_NOTE = (
+    PACKAGE_VIEW_NOTE + "\n" + QA_RUN_RULE + "\n"
+    "Use the smallest input that exercises the mode (one item, one short sentence, one "
+    "tiny file). The run time is part of the cost; large inputs waste it without better "
+    "coverage.\n\n"
+    + QA_CODING_TOOL_RULE
+)
+
+#: A harness is for a class of work (create's emit prompt, kept for the build loop's).
+HARNESS_RULES = (
+    "A harness is for a class of work, not for one instance of it. When a "
+    "Task is bound, the harness reads its input from that Task's item — the "
+    "`data` node writes `current_item.json` before each pass — or accepts "
+    "it as one of the declared inputs below, and it must not hardcode a "
+    "single sample. The `data` node is the input port and stays feedable at "
+    "run time: declare `task_ref`, or `source_path` with a `source_format` "
+    "of `directory`, `jsonl` or `csv`, and never `inline_items`. Any item "
+    "of the class may arrive, with whatever path or fields it names, so "
+    "assume nothing about a particular one.\n\n"
+    "Keep each required ungraded deliverable's producer in invariants(); "
+    "do not let successful numeric grading conceal a missing explanation. "
+    "If the required content is absent, fail or retry instead of publishing "
+    "a success-shaped fallback. Treat the Task input's documented JSON "
+    "values and strings as data; do not reject ordinary quoted prose just "
+    "because it resembles Python syntax. Content checks should enforce "
+    "the promised structure and substantive content. Identify unresolved "
+    "fields in their actual template context; punctuation, braces, or "
+    "ordinary words alone are not evidence of a placeholder. Keep guards "
+    "small and specific to a stated contract violation. When the run's "
+    "input is missing or empty, raise an error naming what is missing (a "
+    "non-zero exit) and write no results file, not even a report that there "
+    "was no input; never fabricate, simulate or sample stand-in input data.\n\n"
+)
+
+#: Where a package's files go and what it must hold (create's emit prompt, for a builder
+#: that writes files in its workspace instead of emit.txt blocks).
+PACKAGE_RULES = (
+    "## The package\n"
+    "Your workspace's root is the **package's own root**: the manifest is exactly "
+    "`__init__.py` there, not `{{name}}/__init__.py`, not "
+    "`refactory/refactory_packages/{{name}}/__init__.py`, and not "
+    "`.factory/packages/{{name}}/__init__.py`. The package is installed where it belongs; "
+    "a path that repeats its directory buries the package inside itself. Write "
+    "`__init__.py` (with `PACKAGE = nn.Package(...)`), a `README.md`, the ops module, and "
+    "any module the ops or the mode need. The README must have sections covering: what "
+    "the mode does, how to run it, its outputs and its limits. Never write into the "
+    "person's input folders: a mode reads them, never modifies them. Use the declared ops "
+    "module path in every `call` and `evaluator`. When a Task is bound, the mode must "
+    "accept that Task's per-item prompt as its input and produce what its `verify()` "
+    "scores, and the graph's start node is a `data` node whose `subgraph_entry` and "
+    "`subgraph_exit` delimit the per-item subgraph.\n"
+    "A revision starts from the package it revises, already in your workspace: change "
+    "only what the brief asks for, with targeted edits, and keep every other file as it "
+    "is, its README, data and other non-Python files included. Remove a file only when "
+    "the brief asks for it to go.\n\n"
+)
+
+#: How create's builder checks its package before it stops (`package_check.COMMAND`).
+PACKAGE_SELF_CHECK = (
+    "Before you stop, run `refactory-package-check` in your workspace and fix what it "
+    "reports. It checks the package the way the build's check does, without running it "
+    "or calling a model: its files, README, graph and contracts. The build's check then "
+    "also runs the mode on the brief's samples, on copies, and with its input empty, "
+    "beside the reviews. Never run the mode on the person's input itself.\n"
+)
+
+#: create's builder prompt (`build_loop.wire_build_loop`'s ``emit_prompt``): the build
+#: loop's workspace builder, with create's package rules.
+CREATE_EMIT_PROMPT = (
+    "Write the package `{{name}}` as complete, runnable Python.\n\n"
+    "{{intent}}\n\n"
+    "Brief: {{brief}}\n\n"
+    "## The class of work this harness is for\n{{class_of_work}}\n\n"
+    + HARNESS_RULES
+    + "## The design\nRead the approved design from `design.md` in the run directory. It "
+    "contains the package design with all operations, nodes, knobs, and score "
+    "definitions.\n\n"
+    "## What this mode must take as input\n{{requires_input}}\n\n"
+    "## API\n{{api}}\n\n"
+    "## Reference package\n{{reference}}\n\n"
+    "## What went wrong last time\n{{validation}}\n\n"
+    "## What the reviews refused\n{{qa_gate}}\n{{overwatch_review}}\n\n"
+    + ACCEPTANCE_BASELINE
+    + PACKAGE_RULES
+    + WORKSPACE_INTRO
+    + PACKAGE_SELF_CHECK
+    + WORKSPACE_STOP
+)
+
+#: What create's builder reads: design's, without the code map create's front never writes
+#: (a declared input must exist on the spine).
+CREATE_EMIT_READS = ("brief.json", "design.md", "check.txt", "check-record.json")
+
+
+def create_delivery_nodes() -> tuple[Node, Node]:
+    """create's delivery (`build_loop.wire_build_loop`'s ``deliver`` and
+    ``delivery_gate``): install the reviewed package in the person's project, then end the
+    run; a conflict or a draft halts it with the work kept (`package_delivery`)."""
+    return (
+        Node(
+            "install", "op", call="refactory_dsh.package_delivery:install_package",
+            resource_role="final_validation",
+            reads=("create.json",),
+            writes=("create.json", "registered.json"),
+            produces=("install_result", "install_note", "package_path", "registered",
+                      "created", "smoke_score", "smoke_ok", "smoke_model", "before_score",
+                      "after_score", "regressed", "revision_note"),
+            notes="install the reviewed commit's package in the person's project, unless "
+                  "another run changed it since this run's prepare",
+        ),
+        Node(
+            "install_gate", "gate", evaluator="refactory_dsh.package_delivery:gate_install",
+            max_iterations=2,
+            notes="done once installed; a conflict or a draft halts the run, the work kept "
+                  "on its branch",
+        ),
+    )
+
+
+class CreateMode(build_loop.LoopLimits, Mode):
     """Emit a package of modes from a brief.
 
     Unscored on purpose: its run is judged by whether the package it produced
-    imports, validates and smoke-scores, which the graph itself checks.
+    imports, validates and smoke-scores, which the graph itself checks. Its build loop
+    is design's (`build_loop.wire_build_loop`), and so are its limits
+    (`build_loop.LoopLimits`).
 
     ``intent`` is what the run is *for*, and it is a class attribute because a
     revision is this same graph with a different brief: survey, choose, review,
@@ -81,21 +217,10 @@ class CreateMode(Mode):
 
     @classmethod
     def declare(cls) -> dict[str, Knob]:
+        loop = build_loop_knobs()
         return {
-            "attempts": Knob(
-                3, "int", lo=1, hi=8,
-                description="how many times the emit step may be retried with the "
-                            "validator's reasons",
-            ),
-            "review_attempts": Knob(
-                3, "int", lo=1, hi=5,
-                description="how many times the review gates may reloop before "
-                            "stopping; defaults to the same as check_attempts",
-            ),
-            "refusal_attempts": Knob(
-                3, "int", lo=1, hi=10, frozen=True,
-                description="consecutive refused emissions before the run stops",
-            ),
+            # The build loop's knobs (`build_loop.build_loop_knobs`), as design declares them.
+            **loop,
             "research_attempts": Knob(
                 3, "int", lo=1, hi=8,
                 description="how many times the research step may be retried when its "
@@ -161,11 +286,6 @@ class CreateMode(Mode):
                             "(`refactory optimize` reads one against its working directory) "
                             "(empty: the profile's, else the holdout fraction's split)",
             ),
-            "check_attempt_cap": Knob(
-                8, "int", lo=0,
-                description="hard cap on total check attempts including convergence grants; "
-                            "0 or a value at or below the regular attempts disables the extension",
-            ),
             "sample_knobs": Knob(
                 "", "str",
                 description="knob values a validation run should use, as a JSON array "
@@ -229,13 +349,16 @@ class CreateMode(Mode):
             knobs=("name", "brief", "task_ref", "single_shot", "data_node",
                    "revision_of", "requires_input", "smoke_timeout_s", "holdout"),
             writes=("brief.json", "research-review.txt", "strategy-review.txt", "validation.txt",
-                    "staging/source-snapshot.json"),
+                    "check-record.json", "check.txt", "feedback-initial.json", "delivery.md"),
             produces=("name", "brief", "extends", "revision_of", "intent", "validation",
                       "design_review", "api", "reference", "task_ref", "class_of_work",
                       "data_node", "requires_input", "research_review", "qa_gate",
-                      "overwatch_review", "package_root", "source_hash",
-                      "source_existed", "dest_hash", "dest_existed"),
-            notes="read the brief, set up per-run staging, and publish to the prompts",
+                      "overwatch_review", "source_hash", "source_existed", "dest_hash",
+                      "dest_existed", "check", "acceptance", "delivery", "builder_tests",
+                      "deliverable_kind", "review_instructions", "verification_methods",
+                      "requirements_and_corrections", *repo_change.produces()),
+            notes="read the brief, open the run's worktree on its own package repository, "
+                  "and publish to the prompts",
         ))
         graph.add(Node(
             "survey", "op", call=f"{OPS}:survey",
@@ -362,14 +485,17 @@ class CreateMode(Mode):
         # this port keeps as-is: the strategy is a decision the person owns, and a
         # run that can approve its own strategy is not reviewed at all. A walker run
         # stops at it; a headless DSH run stops and prints the steer and resume commands.
+        # The approval covers delivery too, as design's does (#350): delivery.md says
+        # where the package is installed once its reviews pass.
         graph.add(Node(
             "gate_strategy", "gate", gate_kind="user",
-            reads=("strategy.json", "brief.json"),
+            reads=("strategy.json", "brief.json", "delivery.md"),
             max_iterations=4,
             notes=(
                 "Approve the strategy before any code is written? The chosen approach "
                 "is in strategy.json in the run directory, and the package is written "
-                "from it. Answer proceed to build it, or reloop to have the strategy "
+                "from it. Then, {{delivery}}; delivery.md there says more. Answer proceed "
+                "to build it and install it that way, or reloop to have the strategy "
                 "director choose another approach. "
                 "Declared inputs: {{requires_input}}"
             ),
@@ -404,301 +530,28 @@ class CreateMode(Mode):
             produces=("design",),
             notes="plan the package before any code is written",
         ))
-        graph.add(Node(
-            "emit", "agent",
-            prompt_template=(
-                "Write the package `{{name}}` as complete, runnable Python.\n\n"
-                "Brief: {{brief}}\n\n"
-                "## The class of work this harness is for\n{{class_of_work}}\n\n"
-                "A harness is for a class of work, not for one instance of it. When a "
-                "Task is bound, the harness reads its input from that Task's item — the "
-                "`data` node writes `current_item.json` before each pass — or accepts "
-                "it as one of the declared inputs below, and it must not hardcode a "
-                "single sample. The `data` node is the input port and stays feedable at "
-                "run time: declare `task_ref`, or `source_path` with a `source_format` "
-                "of `directory`, `jsonl` or `csv`, and never `inline_items`. Any item "
-                "of the class may arrive, with whatever path or fields it names, so "
-                "assume nothing about a particular one.\n\n"
-                "Keep each required ungraded deliverable's producer in invariants(); "
-                "do not let successful numeric grading conceal a missing explanation. "
-                "If the required content is absent, fail or retry instead of publishing "
-                "a success-shaped fallback. Treat the Task input's documented JSON "
-                "values and strings as data; do not reject ordinary quoted prose just "
-                "because it resembles Python syntax. Content checks should enforce "
-                "the promised structure and substantive content. Identify unresolved "
-                "fields in their actual template context; punctuation, braces, or "
-                "ordinary words alone are not evidence of a placeholder. Keep guards "
-                "small and specific to a stated contract violation. When the run's "
-                "input is missing or empty, raise an error naming what is missing (a "
-                "non-zero exit) and write no results file, not even a report that there "
-                "was no input; never fabricate, simulate or sample stand-in input data.\n\n"
-                "Design: Read the file `design.md` in the run directory. It contains the package design with all operations, nodes, knobs, and score definitions.\n\n"
-                "## What this mode must take as input\n{{requires_input}}\n\n"
-                "## API\n{{api}}\n\n"
-                "## Reference package\n{{reference}}\n\n"
-                "## What went wrong last time\n{{validation}}\n\n"
-                "## What the reviews refused\n{{qa_gate}}\n{{overwatch_review}}\n\n"
-                "Write every file into emit.txt as a block introduced by a line of exactly:\n"
-                "===FILE: <relative path>===\n"
-                "followed by the file's full contents. A revision starts from the "
-                "package it revises: a file you do not write is kept as it is, its "
-                "README, data and other non-Python files included, and a line of "
-                "exactly ===DELETE: <relative path>=== with nothing after it removes "
-                "one. Every path is relative to the "
-                "**package's own root**: the manifest is exactly `__init__.py`, not "
-                "`{{name}}/__init__.py`, not `refactory/refactory_packages/{{name}}/"
-                "__init__.py`, and not `.factory/packages/{{name}}/__init__.py`. The "
-                "package is written where it belongs; a path that repeats its "
-                "directory buries the package inside itself. Emit `__init__.py` (with "
-                "`PACKAGE = nn.Package(...)`), a `README.md`, the ops module, and any "
-                "module the ops or the mode need. The README must have sections "
-                "covering: what the mode does, how to run it, its outputs and its "
-                "limits. Never write into the person's input folders: a mode reads "
-                "them, never modifies them. "
-                "Use the declared ops module path in every "
-                "`call` and `evaluator`. When a Task is bound, the mode must accept "
-                "that Task's per-item prompt as its input and produce what its "
-                "`verify()` scores, and the graph's start node is a `data` node whose "
-                "`subgraph_entry` and `subgraph_exit` delimit the per-item subgraph. "
-                "No prose outside the blocks. Do not create the files themselves: the "
-                "materialise step writes them from emit.txt. Then return a short "
-                "completion message.\n"
-            ),
-            reads=("brief.json", "design.md", "validation.txt"),
-            writes=("emit.txt",),
-            produces=("emit",),
-            notes="write the package's source files",
-        ))
-        graph.add(Node(
-            "materialise", "op", call=f"{OPS}:materialise",
-            reads=("emit.txt",),
-            writes=("staging/manifest.json",),
-            produces=("package_path", "files", "emission_refused", "consecutive_refusals"),
-            knobs=("refusal_attempts",),
-            notes="write the staged package to disk",
-        ))
-        # create-v2's `gate_build`: the built thing is checked before it is reviewed.
-        graph.add(Node(
-            "validate", "gate", evaluator=f"{OPS}:validate",
-            reads=("emit.txt", "brief.json"),
-            writes=("validation.txt",),
-            produces=("validation", "attempts_used"),
-            knobs=("attempts",),
-            max_iterations=12,
-            notes="import the package and check it is a usable mode",
-        ))
-
-        # ── create-v2: the three reviews, in parallel ──────────────────────
-        # v2 fans out to a health check, a code review and an adversarial QA
-        # director, and waits for all three before synthesising. The fork reaches
-        # its branches through `targets` and the join waits on `sources`, so one
-        # review finishing early cannot let the run past the barrier.
-        graph.add(Node("fork_qa", "fork",
-                       targets=("health_checker", "code_reviewer", "qa_director"),
-                       notes="start the three reviews"))
-        graph.add(Node(
-            "health_checker", "agent",
-            prompt_template=(
-                "Brief: {{brief}}\n\n## The design\nRead the file `design.md` in the run directory. It contains the package design to check the implementation against.\n\n"
-                + _ACCEPTANCE_BASELINE
-                + "You are the health checker. Run the created package the way a user "
-                "would: import it, list its modes, check its declared tools, and run "
-                "bounded interface and artifact checks. Canonical smoke has already run. "
-                "Use its authoritative receipt and outputs. A targeted extra model check must "
-                "name a concrete unmet criterion and its bounded scope. Record every "
-                "command and its exact output in `reviews/health-check.md`. If anything "
-                "fails or is missing, write BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem. A defect in the code is reported against the code file, even when the requirement it misses comes from design.md or the brief. A problem in a run document (design.md, strategy.json, or another file an earlier step wrote) is reported with that document's path. "
-                "If `staging/package-diff.json` exists, use it to focus checks on what changed from the source package. "
-                "A check you did not run is not a check that passed — say which ones you "
-                "skipped."
-                + " " + SEVERITY_RULE + " " + MARKER_RULE
-            ),
-            reads=("brief.json", "design.md", "staging/package-diff.json"),
-            writes=("reviews/health-check.md",),
-            produces=("health_check",),
-            notes="run the package and record what happened, command by command",
-        ))
-        graph.add(Node(
-            "code_reviewer", "agent",
-            prompt_template=(
-                "Brief: {{brief}}\n\n"
-                "## The design\nRead the file `design.md` in the run directory. It contains the package design.\n\n## The emitted source\nRead the file `emit.txt` in the run directory. It contains the emitted package source files. Review these against the design.\n\n"
-                + _ACCEPTANCE_BASELINE
-                + "You are the code reviewer. Read the emitted source against the design "
-                "and the API: are every op, node, knob and fact declared and consumed, "
-                "does `score()` read a fact the graph produces, and would the package "
-                "import? Check that required outputs not measured by score() have "
-                "explicit invariants and real content checks. Attempt the typed removal "
-                "or bypass of their producers with normal validation; it must refuse. "
-                "Check that admission and content guards also accept legitimate data "
-                "and notation supported by the contract, not only reject bad cases. "
-                "If `staging/package-diff.json` exists, review the diff between the source and the staged package. "
-                "Record findings in `reviews/code-review.md`. A defect that "
-                "would stop the package working is written as BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem. A defect in the code is reported against the code file, even when the requirement it misses comes from design.md or the brief. A problem in a run document (design.md, strategy.json, or another file an earlier step wrote) is reported with that document's path. Style is not blocking."
-                + " " + SEVERITY_RULE + " " + MARKER_RULE
-            ),
-            reads=("brief.json", "design.md", "emit.txt", "staging/package-diff.json"),
-            writes=("reviews/code-review.md",),
-            produces=("code_review",),
-            notes="review the emitted source against the design and the brief",
-        ))
-        graph.add(Node(
-            "qa_director", "agent",
-            prompt_template=(
-                "Brief: {{brief}}\n\n## The strategy (the acceptance criteria are in "
-                "it)\nRead the file `strategy.json` in the run directory. It contains the strategy with acceptance criteria to test the package against.\n\n"
-                + _ACCEPTANCE_BASELINE
-                + "You are the QA director. Design adversarial checks against this "
-                "package — the cases a friendly reviewer would not try — and run them. "
-                "Canonical smoke has already run. Inspect its receipt and delivered "
-                "outputs, then run the built mode yourself:\n\n"
-                + QA_RUN_RULE + "\n"
-                "Use the smallest input that exercises the mode (one item, one "
-                "short sentence, one tiny file). The run time is part of the "
-                "cost; large inputs waste it without better coverage.\n\n"
-                + QA_CODING_TOOL_RULE + "\n"
-                "Write `reviews/qa-runs.json` with one entry per run you executed: "
-                '`[{"kind":"fresh"|"literal", "command":"<the command>", '
-                '"input_copy":"<path to the copy you ran on>", "exit_code":<int>, '
-                '"output_excerpt":"<first 500 chars of stdout/stderr>"}]`. '
-                "Both `fresh` and `literal` kinds must appear.\n\n"
-                "Missing semantic checks, required output "
-                "contracts, or other prerequisites remain blocking. "
-                "Read the actual delivered files against the brief: mathematical "
-                "explanations need the formula or state/transition, why it counts the "
-                "requested objects, and verification. Method names, hashes, paths and "
-                "successful execution alone do not establish that. Through the public "
-                "package interface, check acceptance of ordinary quoted prose, Unicode "
-                "and mathematical notation, including nested LaTeX braces, where the "
-                "contract supports them. Check malformed inputs and unresolved template "
-                "fields too, recording each acceptance or rejection and its reason. "
-                "Inspect what score() "
-                "does not grade, and mark any untested requirement as unverified. "
-                "If `staging/package-diff.json` exists, use the diff to identify what changed from the source. "
-                "Write `reviews/qa.md` with each check and its exact result. Every "
-                "acceptance criterion in the strategy must have a check. Anything that "
-                "breaks an acceptance criterion is written as BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem. A defect in the code is reported against the code file, even when the requirement it misses comes from design.md or the brief. A problem in a run document (design.md, strategy.json, or another file an earlier step wrote) is reported with that document's path."
-                + " " + SEVERITY_RULE + " " + MARKER_RULE
-            ),
-            reads=("brief.json", "strategy.json", "staging/package-diff.json"),
-            writes=("reviews/qa.md",),
-            produces=("qa_review",),
-            notes="attack the package against its acceptance criteria",
-        ))
-        graph.add(Node(
-            "qa_director_rerun", "agent",
-            prompt_template=(
-                "Brief: {{brief}}\n\n## The strategy\nRead the file `strategy.json` "
-                "in the run directory.\n\n"
-                + _ACCEPTANCE_BASELINE
-                + "You are the QA director, re-running because the previous round "
-                "did not produce valid run evidence. The gate said:\n{{qa_gate}}\n\n"
-                "Run the built mode as required:\n\n"
-                + QA_RUN_RULE + "\n"
-                "Use the smallest input that exercises the mode.\n\n"
-                + QA_CODING_TOOL_RULE + "\n"
-                "Write `reviews/qa-runs.json` with one entry per run: "
-                '`[{"kind":"fresh"|"literal", "command":"<cmd>", '
-                '"input_copy":"<path>", "exit_code":<int>, '
-                '"output_excerpt":"<first 500 chars>"}]`. '
-                "Both `fresh` and `literal` kinds must appear.\n\n"
-                "Write your full review to `reviews/qa-rerun.md`. Report any "
-                "defect you find as a BLOCKING finding on its own line."
-                + " " + SEVERITY_RULE + " " + MARKER_RULE
-            ),
-            reads=("brief.json", "strategy.json", "reviews/qa.md"),
-            writes=("reviews/qa-runs.json", "reviews/qa-rerun.md"),
-            produces=("qa_review",),
-            notes="re-run the built mode to produce missing qa-runs.json evidence",
-        ))
-        graph.add(Node("join_qa", "join",
-                       sources=("health_checker", "code_reviewer", "qa_director"),
-                       notes="wait for all three reviews"))
-        graph.add(Node(
-            "synthesize_qa", "op", call=f"{OPS}:synthesize_qa",
-            reads=("reviews/health-check.md", "reviews/code-review.md", "reviews/qa.md"),
-            writes=("reviews/qa-synthesized.md",),
-            produces=("qa", "qa_blocking", "qa_missing"),
-            notes="merge the three reviews; an absent review is not a passed one",
-        ))
-        graph.add(Node(
-            "gate_qa", "gate", evaluator=f"{OPS}:gate_qa",
-            reads=("reviews/qa-synthesized.md", "reviews/health-check.md",
-                   "reviews/code-review.md", "reviews/qa.md"),
-            writes=("reviews/qa-gate.txt", "reviews/finding-sources.json",
-                    "reviews/follow-ups.json", "reviews/follow-ups.md"),
-            produces=("qa_gate", "qa_reasks"),
-            max_iterations=4,
-            notes="proceed when every review ran and none found a core defect; "
-                  "non-core findings become follow-ups",
-        ))
-
-        # ── create-v2: the overwatch pass ──────────────────────────────────
-        graph.add(Node(
-            "overwatch", "agent",
-            prompt_template=(
-                "Brief: {{brief}}\n\n## The strategy\nRead the file `strategy.json` in the run directory. It contains the strategy and acceptance criteria.\n\n"
-                "## The merged reviews\nRead the file `reviews/qa-synthesized.md` in the run directory. It contains the merged reviews from all three reviewers.\n\n"
-                "## What the last audit was refused for\n{{overwatch_review}}\n\n"
-                + _ACCEPTANCE_BASELINE
-                + "You are the overwatch. This is not another review: audit the reviews "
-                "themselves. Take each ask in the brief and each acceptance criterion, "
-                "and say what evidence proves it — a command and its output — or that "
-                "nothing does. Reproduce bounded spot checks on what the reviews claim "
-                "passed: import the package, read back its knobs, and inspect actual "
-                "artifacts. Audit actual final validation receipts and the accepted design "
-                "against the brief and latest intent ledger. Required behavior without "
-                "adequate evidence is failed or unverified with a precise reason. "
-                "Any blocking finding is written as BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem. A defect in the code is reported against the code file, even when the requirement it misses comes from design.md or the brief. A problem in a run document (design.md, strategy.json, or another file an earlier step wrote) is reported with that document's path. "
-                + SEVERITY_RULE + " " + MARKER_RULE + " " + OVERWATCH_VERDICT_RULE + " "
-                "Write `reviews/overwatch.md` ending with exactly `VERDICT: PASS` or "
-                "`VERDICT: FAIL`. A missing required check cannot pass."
-            ),
-            reads=("brief.json", "strategy.json", "reviews/qa-synthesized.md", "design.md"),
-            writes=("reviews/overwatch.md",),
-            produces=("overwatch",),
-            notes="audit the evidence behind the reviews, not the work again",
-        ))
-        graph.add(Node(
-            "gate_overwatch", "gate", evaluator=f"{OPS}:gate_overwatch",
-            reads=("reviews/overwatch.md",),
-            writes=("reviews/overwatch-gate.txt", "reviews/follow-ups.json",
-                    "reviews/follow-ups.md"),
-            produces=("overwatch_review",),
-            max_iterations=4,
-            notes="proceed on a stated PASS verdict with no core finding; "
-                  "non-core findings become follow-ups",
-        ))
-
-        graph.add(Node(
-            "register", "op", call=f"{OPS}:register",
-            writes=("registered.json", "staging/package-diff.json"),
-            produces=("registered", "package_path"),
-            notes="confirm the registry lists the new package",
-        ))
-        graph.add(Node(
-            "smoke", "gate", evaluator=f"{OPS}:gate_smoke", role="validation",
-            resource_role="final_validation", max_iterations=12,
-            knobs=("allow_regression", "sample_knobs", "smoke_timeout_s", "smoke_items", "profile",
-                   "holdout", "parts_manifest", "attempts", "check_attempt_cap"),
-            writes=("smoke.json", "revision.json", "authoring-evidence.json", "validation.txt",
-                    "empty-input.json"),
-            produces=("smoke_score", "smoke_ok", "smoke_model", "smoke_reason",
-                      "before_score", "after_score", "regressed", "revision_note",
-                      "runtime_evidence", "validation", "attempts_used",
-                      "check_attempts_used",
-                      "convergence_extras_used",
-                      "convergence_granted",
-                      "qa_reasks"),
-            notes="run the new mode once, and compare a revision with the mode it "
-                  "revises; a mode that cannot score is not finished",
-        ))
-        graph.add(Node(
-            "report", "op", call=f"{OPS}:write_result",
-            writes=("create.json",),
-            produces=("created",),
-            notes="summarise what was created",
-        ))
+        # ── the build loop, emit through done: design's (`build_loop`), with create's
+        # builder prompt, report and delivery, and a package's acceptance check ──
+        install, install_gate = create_delivery_nodes()
+        wire_build_loop(
+            graph,
+            emit_prompt=CREATE_EMIT_PROMPT,
+            report="refactory_dsh.package_delivery:report_created",
+            deliver=install,
+            delivery_gate=install_gate,
+            acceptance="package",
+            defaults={name: knob.default for name, knob in self.declare().items()},
+            values=self.values(),
+            emit_reads=CREATE_EMIT_READS,
+            # Create's front has no pitfalls step.
+            pitfalls=False,
+            review_notes={"health_checker": PACKAGE_VIEW_NOTE,
+                          "code_reviewer": PACKAGE_VIEW_NOTE,
+                          "qa_director": QA_DIRECTOR_PACKAGE_NOTE,
+                          "qa_director_rerun": QA_DIRECTOR_PACKAGE_NOTE},
+            report_writes=("create.json",),
+            report_produces=("created",),
+        )
 
         graph.connect("prepare", "survey")
         graph.connect("survey", "research_director")
@@ -712,34 +565,10 @@ class CreateMode(Mode):
         graph.connect("review", "gate_strategy", condition="proceed")
         graph.connect("gate_strategy", "strategy_director", condition="reloop")
         graph.connect("gate_strategy", "design", condition="proceed")
-        graph.connect("design", "emit")
-        graph.connect("emit", "materialise")
-        graph.connect("materialise", "validate")
-        graph.connect("validate", "emit", condition="reloop")
-        graph.connect("validate", "register", condition="proceed")
-        graph.connect("fork_qa", "join_qa")
-        graph.connect("join_qa", "synthesize_qa")
-        graph.connect("synthesize_qa", "gate_qa")
-        graph.connect("gate_qa", "emit", condition="reloop")
-        graph.connect("gate_qa", "qa_director_rerun", condition="reask_qa")
-        graph.connect("qa_director_rerun", "synthesize_qa")
-        graph.connect("gate_qa", "overwatch", condition="proceed")
-        graph.connect("overwatch", "gate_overwatch")
-        graph.connect("gate_overwatch", "emit", condition="reloop")
-        graph.connect("gate_overwatch", "overwatch", condition="audit")
-        graph.connect("gate_overwatch", "report", condition="proceed")
-        graph.connect("register", "smoke")
-        graph.connect("smoke", "fork_qa", condition="proceed")
-        graph.connect("smoke", "emit", condition="reloop")
-        from refactory_dsh.authoring_evidence import wire_reviews, EVIDENCE
-        wire_reviews(graph)
-        from dataclasses import replace as _replace
-        rerun = graph.nodes["qa_director_rerun"]
-        graph.nodes["qa_director_rerun"] = _replace(
-            rerun,
-            reads=(*rerun.reads, EVIDENCE),
-            resource_role="final_validation",
-        )
+        # The design joins the build loop where every send-back to the builder does
+        # (`build_loop.ENTRY`, pick_corrections): a correction given at the approval is
+        # applied to design.md before the builder's first round.
+        graph.connect("design", build_loop.ENTRY)
         return graph
 
 
@@ -849,7 +678,7 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
         state["knobs"]["check"]["value"] = config.check
         state["knobs"]["check_timeout_s"]["value"] = int(config.check_timeout_s)
     else:
-        state["knobs"]["attempts"]["value"] = int(config.attempts)
+        state["knobs"]["check_attempts"]["value"] = int(config.attempts)
     state["knobs"]["smoke_timeout_s"]["value"] = int(config.smoke_timeout_s)
     state["knobs"]["task_ref"]["value"] = config.task_ref
     state["knobs"]["single_shot"]["value"] = bool(config.single_shot)

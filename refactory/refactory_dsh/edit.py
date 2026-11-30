@@ -92,7 +92,7 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
         state["knobs"]["check"]["value"] = config.check
         state["knobs"]["check_timeout_s"]["value"] = int(config.check_timeout_s)
     else:
-        state["knobs"]["attempts"]["value"] = int(config.attempts)
+        state["knobs"]["check_attempts"]["value"] = int(config.attempts)
     state["knobs"]["smoke_timeout_s"]["value"] = int(config.smoke_timeout_s)
     state["knobs"]["task_ref"]["value"] = config.task_ref
     state["knobs"]["data_node"]["value"] = bool(config.data_node)

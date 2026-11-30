@@ -1014,3 +1014,35 @@ VALID_QA_RUNS_JSON = json.dumps([
     {"kind": "literal", "command": "refactory run --literal", "input_copy": "/tmp/copy2",
      "exit_code": 0, "output_excerpt": "ok"},
 ])
+
+
+#: What a node that runs create's smoke declares: the receipts and facts of
+#: `create_ops.smoke`, `check_empty_input` and the gate around them (`gate_smoke`). Create's
+#: graph runs them inside the build loop's package check (`package_check`) since it moved
+#: onto design's loop; tests of the smoke itself drive them through the node runner as a
+#: node of this shape (`smoke_state`).
+SMOKE_NODE = dict(
+    knobs=("allow_regression", "sample_knobs", "smoke_timeout_s", "smoke_items", "profile",
+           "holdout", "parts_manifest", "attempts", "check_attempt_cap"),
+    writes=("smoke.json", "revision.json", "authoring-evidence.json", "validation.txt",
+            "empty-input.json", "input-damage.json"),
+    produces=("smoke_score", "smoke_ok", "smoke_model", "smoke_reason", "before_score",
+              "after_score", "regressed", "revision_note", "runtime_evidence", "validation",
+              "attempts_used", "check_attempts_used", "convergence_extras_used",
+              "convergence_granted", "qa_reasks"),
+)
+
+
+def smoke_state() -> dict:
+    """A state whose one node, ``smoke``, runs create's smoke gate (`SMOKE_NODE`), for
+    `lowering.write_declarations` in a test that runs the smoke as the spine invokes a node."""
+    from refactory_dsh import nn
+
+    graph = nn.Graph()
+    graph.add(nn.Node("smoke", "gate", evaluator="refactory_dsh.create_ops:gate_smoke",
+                      max_iterations=12, **SMOKE_NODE))
+    graph.add(nn.Node("report", "op", call="refactory_dsh.create_ops:write_result",
+                      writes=("create.json",), produces=("created",)))
+    graph.connect("smoke", "report", condition="proceed")
+    graph.connect("smoke", "smoke", condition="reloop")
+    return {"version": 1, "graph": graph.to_state(), "knobs": {}, "ports": [], "memory": []}

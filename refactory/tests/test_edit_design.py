@@ -280,13 +280,17 @@ def test_a_revision_of_a_mode_that_does_not_run_is_refused(monkeypatch, tmp_path
 
 # ── designing software ─────────────────────────────────────────────────────
 def test_emit_writes_its_file_blocks_into_emit_txt():
-    """The worker contract says not to repeat a file artifact in the final reply, so a
-    prompt that asked to *answer* with file blocks got the files written to disk and a
-    summary in emit.txt, which materialise cannot parse. The blocks belong in emit.txt."""
-    prompt = CreateMode().build().nodes["emit"].prompt_template
-    assert "Write every file into emit.txt" in prompt
-    assert "Do not create the files themselves" in prompt
-    assert "Answer with file blocks" not in prompt
+    """create's builder no longer writes blocks into emit.txt: like design's, it writes the
+    package in a prepared clone of the last attempt and checks it there; the runtime derives
+    emit.txt from the clone's diff. So the block grammar is gone from its prompt."""
+    node = CreateMode().build().nodes["emit"]
+    prompt = node.prompt_template
+    assert node.workspace == {"kind": "clone", "of": "attempt", "collect": "diff"}
+    assert "Your workspace is a prepared clone of the last attempt" in prompt
+    assert "run `refactory-package-check`" in prompt
+    for gone in ("Write every file into emit.txt", "Do not create the files themselves",
+                 "Answer with file blocks"):
+        assert gone not in prompt
 
 
 def test_design_emit_works_in_a_clone_whose_diff_is_its_answer():

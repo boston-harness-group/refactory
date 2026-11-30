@@ -101,13 +101,21 @@ def _checked_files(root: Path) -> dict[str, str]:
 
 
 def _report(ctx: Any, status: str, findings: list[str]) -> dict[str, Any]:
+    check = ctx.read_json("focused-check.json", None)
+    # A package run's structure and smoke are its focused check's (`_package_focused_check`).
+    packaged = design_ops._package(ctx) and isinstance(check, dict)
+    admitted = (check.get("stage") == "pass" if packaged else
+                bool(ctx.facts.get("package_path"))
+                and ctx.facts.get("validation") == "(structural admission passed)")
+    smoked = (bool((ctx.read_json("smoke.json", {}) or {}).get("ok")) if packaged
+              else bool(ctx.facts.get("smoke_ok")))
     return {
         "schema": 1, "status": status, "repair_limit": int(ctx.knob("repair_attempts", 1)),
         "repairs_used": int(ctx.facts.get("repairs_used", 0)), "research": "not requested/run",
-        "structural_admission": "passed" if ctx.facts.get("package_path") and ctx.facts.get("validation") == "(structural admission passed)" else "not applicable or pending",
+        "structural_admission": "passed" if admitted else "not applicable or pending",
         "focused_qa": ctx.read_json("focused-qa.json", None),
-        "runtime_check": ctx.read_json("focused-check.json", None),
-        "canonical_smoke": "passed" if ctx.facts.get("smoke_ok") else "not run",
+        "runtime_check": check,
+        "canonical_smoke": "passed" if smoked else "not run",
         "findings": findings,
         "resources": ctx.budget.snapshot() if getattr(ctx, "budget", None) is not None else None,
     }
@@ -327,6 +335,8 @@ def focused_check(ctx: Any) -> dict[str, Any]:
     output = str(ctx.facts.get("artifact") or ctx.facts.get("package_path") or "")
     if not output:
         raise ValueError("focused QA needs the materialised output path")
+    if design_ops._package(ctx):
+        return _package_focused_check(ctx, output)
     command = str(ctx.facts.get("check") or ctx.knob("check", "") or "").strip()
     payload: dict[str, Any] = {"command": command or None, "status": "not_requested", "stdout": None, "stderr": None}
     if command:
@@ -718,6 +728,53 @@ def focused_check(ctx: Any) -> dict[str, Any]:
             "review_files": json.dumps(review_files)}
 
 
+def _package_focused_check(ctx: Any, output: str) -> dict[str, Any]:
+    """`focused_check` on a package run (``acceptance`` ``package``): the package check on
+    the attempt's commit (`package_check.check`: its structure, its smoke and its
+    empty-input run) instead of a command, with no targeted pass, test guardedness or base
+    comparison, which only a test suite has. An explicit ``check`` knob still runs, in the
+    run's worktree, once the package check passed. Then the focused QA's round is opened
+    (`package_check.open_review_window`): its project view, and the baseline of the
+    person's input that `gate_qa` judges it against."""
+    from refactory_dsh import package_check
+
+    attempt = str(ctx.facts.get("commit") or "")[:12] or "attempt"
+    result = package_check.check(ctx, attempt=attempt)
+    payload: dict[str, Any] = {
+        "command": package_check.COMMAND, "status": "pass" if result.ok else "fail",
+        "returncode": result.returncode, "stdout": result.stdout, "stderr": "",
+        "timed_out": False, "elapsed_s": result.elapsed_s,
+        "stage": result.payload.get("stage")}
+    extra = str(ctx.knob("check", "") or "").strip()
+    if result.ok and extra:
+        ran = repo_change.run_check(ctx, extra, float(ctx.knob("check_timeout_s", 60)))
+        payload["requested_check"] = {"command": extra, "status": "pass" if ran.ok else "fail",
+                                      "returncode": ran.returncode}
+        if not ran.ok:
+            payload.update(status="fail", returncode=ran.returncode,
+                           stdout=ran.stdout, stderr=ran.stderr, timed_out=ran.timed_out)
+    if payload["status"] == "fail":
+        payload["digest"] = (payload["stdout"] or payload["stderr"] or "").strip()
+    review_files = sorted(ctx.facts.get("files") or [])
+    ctx.write_json("focused-source.json", {"root": output, "files": _checked_files(Path(output)),
+                                          "review_files": review_files})
+    ctx.write_json("focused-check.json", payload)
+    record: dict[str, Any] = {"status": payload["status"], "command": payload["command"],
+                              "check_mode": "full", "commit": str(ctx.facts.get("commit", ""))}
+    if payload.get("digest"):
+        record.update(digest=payload["digest"], validation=payload["digest"][:4000])
+    else:
+        record["validation"] = "(the check passed)"
+    ctx.write_json("check-record.json", record)
+    ctx.write_text("check.txt", (payload.get("digest") or "(the check passed)") + "\n")
+    evidence.record(ctx, {"status": "pass" if payload["status"] == "pass" else "code_failure",
+                          "focused_check": payload, "smoke": ctx.read_json("smoke.json", {}),
+                          "revision": ctx.read_json("revision.json", None)})
+    view = package_check.open_review_window(ctx, attempt) if result.ok else ""
+    return {"focused_check": json.dumps(payload), "output_path": output,
+            "review_files": json.dumps(review_files), "package_view": view}
+
+
 def gate_qa(ctx: Any) -> str:
     qa = ctx.read_json("focused-qa.json", None)
     check = ctx.read_json("focused-check.json", {})
@@ -827,6 +884,15 @@ def gate_qa(ctx: Any) -> str:
             "A created mode must never write into its input folders"
         )
         findings.append(input_changed_finding)
+    if design_ops._package(ctx) and input_changed_finding is None:
+        # A package run's focused QA is judged against its own window
+        # (`_package_focused_check`); a repeated write stops the run there.
+        from refactory_dsh import package_check
+
+        input_changed_finding = package_check.review_window_damage(
+            ctx, str(ctx.facts.get("commit") or "")[:12] or "attempt") or None
+        if input_changed_finding:
+            findings.append(input_changed_finding)
     advisory: list[str] = []
     rq_findings = [f for f in findings if f.startswith("[repo-questions]")]
     non_rq_findings = [f for f in findings if not f.startswith("[repo-questions]")]
@@ -975,7 +1041,12 @@ def smoke(ctx: Any) -> dict[str, Any]:
 
 
 def report_package(ctx: Any) -> dict[str, Any]:
-    result = create_ops.write_result(ctx)
+    """create_fast's report: create's (`package_delivery.report_created`), with the fast
+    completion rule (`authoring_evidence.require_completion`) and the fast report."""
+    from refactory_dsh import package_delivery
+    from refactory_dsh.authoring_evidence import require_completion
+
+    result = package_delivery.report_created(ctx, require=require_completion)
     report = _report(ctx, "completed", _advisories(ctx))
     ctx.write_json("fast-report.json", report)
     payload = json.loads(result["created"])

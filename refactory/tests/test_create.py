@@ -22,6 +22,9 @@ from refactory_dsh.create_ops import parse_files
 from refactory_dsh.paths import REPO_ROOT, project_for_nodes
 from test_fast_modes import PLAN, QA_PASS
 from tests_support import (
+    smoke_state,
+    OVERWATCH_PASS,
+    VERIFICATION_ANSWER,
     DESIGN_ANSWER,
     FakeModel,
     PERSPECTIVES_ANSWER,
@@ -38,6 +41,10 @@ from tests_support import (
 )
 
 NAME = "created_pkg"
+
+#: A passing review round on the build loop: the three reviews and the verifier, then
+#: the overwatch's verdict (the QA judge proceeds by default, `tests_support.FakeModel`).
+LOOP_REVIEWS = [*REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, OVERWATCH_PASS]
 
 #: The Task the per-item fixture binds to: the one `dataset_probe` ships, so the
 #: binding is to a real class of work rather than to a string in a prompt.
@@ -93,13 +100,13 @@ def test_parse_files_refuses_malformed_header(answer, fragment):
 
 # ── T7: create-mode loop-back on malformed header (full graph) ────────────
 def test_create_mode_loops_back_on_malformed_header(tmp_path):
-    """A malformed header loops back to emit through the full create graph.
-
-    First emission has a space in the path (malformed); second is valid.
-    The run succeeds, emit runs twice, and the retry prompt quotes the bad line.
-    """
+    """A builder that leaves its workspace unchanged goes back to it, with the reason,
+    through the full create graph (the build loop's refused-emission rule): here its first
+    answer's only block has a malformed header, so it changes no file. The run succeeds,
+    the builder runs twice, and the retry prompt says why."""
     bad_emission = "===FILE: has space.txt===\ncontent\n"
-    model = FakeModel(create_script(NAME, [bad_emission, render(good_files(NAME))]))
+    model = FakeModel([*create_script(NAME, [])[:4], bad_emission, render(good_files(NAME)),
+                       *LOOP_REVIEWS])
     result = create_module.create(
         _config(name=NAME, brief="count to a target", workdir=tmp_path / "run"),
         client=model,
@@ -107,15 +114,12 @@ def test_create_mode_loops_back_on_malformed_header(tmp_path):
     assert result.package == NAME
     emit_prompts = [p for p in model.prompts if "Write the package" in p]
     assert len(emit_prompts) == 2, "emit must run twice"
-    assert "has space.txt" in emit_prompts[-1], "retry prompt must quote the bad line"
+    assert "no change from the last attempt" in emit_prompts[-1], "the retry must say why"
 
 
 def test_create_fast_mode_loops_back_on_malformed_header(tmp_path, monkeypatch):
-    """A malformed header loops back to emit through the full create_fast graph.
-
-    First emission has a space in the path (malformed); second is valid.
-    The run succeeds, emit runs twice, and the retry prompt quotes the bad line.
-    """
+    """The same through the full create_fast graph: a builder whose answer changed nothing
+    goes back, with the reason, within the repair bound, and the next build passes."""
     from refactory_dsh.fast import CreateFastMode
 
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
@@ -130,9 +134,9 @@ def test_create_fast_mode_loops_back_on_malformed_header(tmp_path, monkeypatch):
     run = mode.run(tmp_path / "run", model=client,
                    task={"name": name, "brief": "a reusable counter"})
     assert run.exit_ok, run.error
-    emit_prompts = [p for p in client.prompts if "emit the package" in p]
+    emit_prompts = [p for p in client.prompts if "write the package in your workspace" in p]
     assert len(emit_prompts) == 2, "emit must run twice"
-    assert "has space.txt" in emit_prompts[-1], "retry prompt must quote the bad line"
+    assert "no change from the last attempt" in emit_prompts[-1], "the retry must say why"
 
 
 # ── T8: EDIT headers refused by parse_files (whole files only) ──────────
@@ -197,23 +201,22 @@ def test_parse_files_returns_nothing_for_a_bare_answer():
 
 
 def test_create_mode_is_itself_a_mode():
+    """create is its front (research, strategy, the person's gate, the design) and then
+    design's build loop (`build_loop.wire_build_loop`), with create's install."""
+    from test_build_loop import LOOP_NODES
+
     mode = CreateMode()
     graph = mode.graph()
-    assert sorted(graph.nodes) == [
-        "code_reviewer", "design", "emit", "fork_qa", "gate_overwatch", "gate_qa",
-        "gate_research", "gate_strategy", "health_checker", "join_qa", "materialise",
-        "overwatch", "prepare", "qa_director", "qa_director_rerun", "record_findings",
-        "register", "report", "research_director", "review", "smoke",
-        "strategy_director", "survey", "synthesize_qa", "synthesize_strategy",
-        "validate",
-    ], "the graph is create-v2's phases, not v1's"
+    front = {"prepare", "survey", "research_director", "record_findings", "gate_research",
+             "strategy_director", "synthesize_strategy", "review", "gate_strategy", "design"}
+    loop = (LOOP_NODES - {"deliver", "delivery_gate"}) | {"install", "install_gate"}
+    assert set(graph.nodes) == front | loop, "the graph is create's front and design's loop"
     assert {node.kind for node in graph.nodes.values()} == {
         "op", "agent", "gate", "fork", "join",
     }
     assert mode.is_scored() is False, "creating is judged by the package, not by a number"
 
 
-# prepare() checks the model credential, here a placeholder in the test's own home (dm-257).
 @pytest.mark.usefixtures("configured_model_home")
 def test_a_brief_alone_names_the_package(tmp_path):
     """"Make me a thing that counts teapots" is a complete request.
@@ -328,16 +331,20 @@ def test_a_broken_package_is_refused_and_then_regenerated(tmp_path):
 
 
 def test_a_package_that_never_works_fails_loudly(tmp_path):
+    """A package that never passes the package check is never installed: the build loop
+    sends it back within its bounds, then stops, and the run says why and where the work
+    is kept."""
     broken = {"__init__.py": "PACKAGE = object()\n"}
-    model = FakeModel([
-        *create_script(NAME, [render(broken)] * 3)[:4],
-        *[render(broken)] * 3,
-    ])
-    with pytest.raises(CreateError, match="does not work after"):
-        create_module.create(
-            _config(name=NAME, brief="count", attempts=2, workdir=tmp_path / "run"),
-            client=model,
-        )
+    retouched = [render({"__init__.py": f"PACKAGE = object()  # try {n}\n"}) for n in range(12)]
+    model = FakeModel([*create_script(NAME, [])[:4], render(broken), *retouched])
+    result = create_module.create(
+        _config(name=NAME, brief="count", attempts=2, workdir=tmp_path / "run"),
+        client=model,
+    )
+    assert not result.exit_ok and "nothing was installed" in (result.error or "")
+    assert not (registry.workspace_root(project_for_nodes()) / NAME).exists()
+    prompts = [p for p in model.prompts if "Write the package" in p]
+    assert len(prompts) > 1 and "PACKAGE" in prompts[1]
 
 
 def test_the_gate_refuses_a_mode_with_no_signal(tmp_path):
@@ -885,12 +892,13 @@ def test_an_emit_path_holding_a_control_or_format_character_is_refused_by_name(c
 
 @pytest.mark.parametrize("bad_path, said", [
     ("mode\u202e.py", "U+202E RIGHT-TO-LEFT OVERRIDE"),
-    ("../outside.py", "does not resolve to a file inside the package root"),
-    ("/etc/outside.py", "which is not a path inside the package"),
+    ("../outside.py", ""),
+    ("/etc/outside.py", ""),
 ], ids=["bidi", "dotdot", "absolute"])
 def test_create_fast_sends_a_path_it_cannot_place_back_to_emit(tmp_path, monkeypatch, bad_path, said):
-    """Review of #519: a path `_package_relative` refuses goes back to emit with the reason,
-    as a malformed header does, instead of ending the run; nothing of it is written."""
+    """Review of #519, on the workspace builder: a file whose name materialise refuses goes
+    back to the builder with the reason instead of ending the run, and nothing of it is
+    committed; a path outside the package cannot be written from the workspace at all."""
     from refactory_dsh.fast import CreateFastMode
 
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
@@ -900,13 +908,17 @@ def test_create_fast_sends_a_path_it_cannot_place_back_to_emit(tmp_path, monkeyp
     state["knobs"]["single_shot"]["value"] = True
     mode.load_state_dict(state)
     bad_emission = render(good_files(name)) + f"===FILE: {bad_path}===\ncontent\n"
-    client = FakeModel([PLAN, bad_emission, render(good_files(name)), QA_PASS])
+    fix = [f"===DELETE: {bad_path}===\n"] if said else []
+    client = FakeModel([PLAN, bad_emission, *fix, QA_PASS])
     run = mode.run(tmp_path / "run", model=client, task={"name": name, "brief": "a reusable counter"})
     assert run.exit_ok, run.error
-    emit_prompts = [p for p in client.prompts if "emit the package" in p]
-    assert len(emit_prompts) == 2, "emit must run twice"
-    assert said in emit_prompts[-1], "the retry prompt must say why the path was refused"
-    assert not list(tmp_path.rglob("outside.py")) and not list(tmp_path.rglob("mode\u202e.py"))
+    emit_prompts = [p for p in client.prompts if "write the package in your workspace" in p]
+    assert len(emit_prompts) == (2 if said else 1)
+    if said:
+        assert said in emit_prompts[-1], "the retry prompt must say why the path was refused"
+    installed = registry.workspace_root(tmp_path) / name
+    assert (installed / "mode.py").exists()
+    assert not list(tmp_path.rglob("outside.py")) and not list(installed.rglob("mode\u202e.py"))
 
 
 def test_the_missing_manifest_reason_names_the_root_and_what_is_there(tmp_path):
@@ -1622,7 +1634,7 @@ def _livemath_smoke(tmp_path, monkeypatch, knobs, *, node="smoke", extra=None, p
     (workdir / "facts.json").write_text(json.dumps(
         {"name": NAME, "revision_of": "", "package_path": str(package)}))
     # The nodes' own declarations, as the runtime leaves them.
-    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    lowering.write_declarations(smoke_state(), workdir)
     monkeypatch.setattr(sandbox, "smoke", real_smoke)
     monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
     monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
@@ -2858,7 +2870,7 @@ def _c18_smoke_run(tmp_path, monkeypatch, *, project, input_name, input_value,
     package = _stage(project, files)
     workdir = tmp_path / "run"
     (workdir / ".refactory").mkdir(parents=True)
-    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    lowering.write_declarations(smoke_state(), workdir)
     facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
     (workdir / "facts.json").write_text(json.dumps(facts))
 
@@ -2966,7 +2978,7 @@ def test_c18_smoke_reloop(tmp_path, monkeypatch):
     for i in range(2):
         workdir = tmp_path / f"run-{i}"
         (workdir / ".refactory").mkdir(parents=True)
-        lowering.write_declarations(CreateMode().state_dict(), workdir)
+        lowering.write_declarations(smoke_state(), workdir)
         (workdir / "facts.json").write_text(json.dumps(
             {"name": NAME, "revision_of": "", "package_path": str(package)}))
         (workdir / "brief.json").write_text(json.dumps({"requires_input": ["input_path"]}))
@@ -3060,7 +3072,7 @@ def test_c18_smoke_input_dot_with_run_dir(tmp_path, monkeypatch):
     package = _stage(project, files)
     workdir = project / ".factory" / "create" / "run"
     (workdir / ".refactory").mkdir(parents=True)
-    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    lowering.write_declarations(smoke_state(), workdir)
     facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
     (workdir / "facts.json").write_text(json.dumps(facts))
     (workdir / "brief.json").write_text(json.dumps({"requires_input": ["src"]}))
@@ -3122,7 +3134,7 @@ def test_c18_smoke_source_format_reaches_write_source(tmp_path, monkeypatch):
     package = _stage(project, files)
     workdir = tmp_path / "fmt-run"
     (workdir / ".refactory").mkdir(parents=True)
-    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    lowering.write_declarations(smoke_state(), workdir)
     facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
     (workdir / "facts.json").write_text(json.dumps(facts))
     (workdir / "brief.json").write_text(json.dumps({"requires_input": []}))
@@ -3172,7 +3184,7 @@ def test_gate_smoke_routes_input_changed_to_repair(tmp_path, monkeypatch):
     _stage(project, files)
     workdir = tmp_path / "run"
     (workdir / ".refactory").mkdir(parents=True)
-    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    lowering.write_declarations(smoke_state(), workdir)
     package = registry.workspace_root(project) / NAME
     facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
     (workdir / "facts.json").write_text(json.dumps(facts))
@@ -3226,7 +3238,7 @@ def test_gate_smoke_repeated_input_changed_stops(tmp_path, monkeypatch):
     _stage(project, files)
     workdir = tmp_path / "repeat-run"
     (workdir / ".refactory").mkdir(parents=True)
-    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    lowering.write_declarations(smoke_state(), workdir)
     package = registry.workspace_root(project) / NAME
     facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
     (workdir / "facts.json").write_text(json.dumps(facts))
@@ -3309,16 +3321,18 @@ def test_qa_director_no_longer_says_do_not_repeat():
 # ── Brief-first baseline in every reviewer ────────────────────────────────
 
 def test_every_reviewer_carries_the_acceptance_baseline():
-    """All four reviewers (health_checker, code_reviewer, qa_director, overwatch)
-    embed design._ACCEPTANCE_BASELINE so a brief violation is never downgraded."""
+    """The three reviewers embed the build loop's acceptance baseline, and the overwatch,
+    a judge, its judged form, so a brief violation is never downgraded."""
+    from refactory_dsh.build_loop import JUDGE_BASELINE
     from refactory_dsh.design import _ACCEPTANCE_BASELINE
 
     graph = CreateMode().build()
-    for node_id in ("health_checker", "code_reviewer", "qa_director", "overwatch"):
+    for node_id in ("health_checker", "code_reviewer", "qa_director"):
         prompt = graph.nodes[node_id].prompt_template
         assert _ACCEPTANCE_BASELINE in prompt, (
             f"{node_id} must carry the acceptance baseline from design.py"
         )
+    assert JUDGE_BASELINE in graph.nodes["overwatch"].prompt_template
 
 
 def test_code_reviewer_reads_the_brief():
@@ -3532,11 +3546,14 @@ def test_gate_qa_skips_qa_runs_check_in_fast_mode():
 # ── QA director prompt does not carry "do not repeat" after lowering ──────
 
 def test_lowered_qa_director_lacks_do_not_repeat():
-    """After wire_reviews, qa_director must not say 'do not repeat a full model/Task feed'."""
+    """After wire_reviews, create's qa_director must not say 'do not repeat a full
+    model/Task feed': it is told to run the built mode beyond the smoke, from its view."""
+    from refactory_dsh.create import QA_RUN_RULE
+
     graph = CreateMode().build()
     prompt = graph.nodes["qa_director"].prompt_template
     assert "do not repeat a full model/Task feed" not in prompt
-    assert "Run the built mode as your QA instructions require" in prompt
+    assert QA_RUN_RULE in prompt and "{{package_view}}" in prompt
 
 
 def test_lowered_focused_qa_lacks_do_not_repeat():
@@ -3551,12 +3568,14 @@ def test_lowered_focused_qa_lacks_do_not_repeat():
 # ── qa evidence gaps route back to qa_director ────────────────────────────
 
 def test_gate_qa_has_reask_qa_edge():
-    """gate_qa has a reask_qa edge to qa_director_rerun for qa evidence gaps."""
+    """On design's loop the QA judge decides on the reviews' substance: there is no
+    qa-runs.json receipt to enforce, so gate_qa has no reask_qa edge; the coverage re-run
+    is the loop's own route to qa_director_rerun."""
     graph = CreateMode().build()
-    edges = graph.out_edges("gate_qa")
-    reask = [e for e in edges if e.condition == "reask_qa"]
-    assert len(reask) == 1
-    assert reask[0].target == "qa_director_rerun"
+    edges = {e.condition: e.target for e in graph.out_edges("gate_qa")}
+    assert "reask_qa" not in edges
+    assert edges["coverage_rerun"] == "qa_director_rerun"
+    assert graph.nodes["gate_qa"].evaluator == "refactory_dsh.design_ops:gate_qa"
 
 
 def test_qa_runs_not_in_declared_writes():
@@ -3586,37 +3605,16 @@ def test_gate_qa_returns_reask_qa_when_qa_runs_missing():
 
 
 def test_reask_qa_walker_routes_through_rerun_node(tmp_path):
-    """Full walker: gate_qa → qa_director_rerun → synthesize_qa → gate_qa → overwatch → report.
-
-    The first qa_director run does not write qa-runs.json, so gate_qa returns
-    reask_qa.  qa_director_rerun writes it, the second gate_qa pass proceeds,
-    and the pipeline completes through overwatch and report.
-    """
-    class SkipFirstQaRunsModel(FakeModel):
-        """Suppresses qa-runs.json side-effect on the first QA call only."""
-        _qa_runs_calls = 0
-        def _answer(self, prompt, workdir=None, **kw):
-            answer = super()._answer(prompt, workdir=workdir, **kw)
-            if workdir and "reviews/qa-runs.json" in (prompt or ""):
-                self._qa_runs_calls += 1
-                if self._qa_runs_calls == 1:
-                    qa_path = Path(workdir) / "reviews" / "qa-runs.json"
-                    if qa_path.exists():
-                        qa_path.unlink()
-            return answer
-
-    base = create_script(NAME, [render(good_files(NAME))])
-    # Insert qa_director_rerun answer before the overwatch answer (last in REVIEW_ANSWERS).
-    answers = base[:-1] + ["qa rerun: ran fresh and literal, both pass"] + base[-1:]
-    model = SkipFirstQaRunsModel(answers)
+    """Full walker: a QA director that writes no qa-runs.json no longer costs a re-run:
+    the reviews go to the QA judge, which proceeds, and the run installs the package."""
+    model = FakeModel([*create_script(NAME, [])[:4], render(good_files(NAME)), *LOOP_REVIEWS])
     result = create_module.create(
         _config(name=NAME, brief="count to a target", workdir=tmp_path / "run"),
         client=model,
     )
     assert result.package == NAME
-    assert model._qa_runs_calls >= 2, "qa_director_rerun must have run"
-    visited = [p for p in model.prompts if "re-running because" in p]
-    assert len(visited) == 1, "qa_director_rerun must run exactly once"
+    assert not [p for p in model.prompts if "re-running because" in p]
+    assert not (tmp_path / "run" / "reviews" / "qa-runs.json").exists()
 
 
 def test_reask_qa_second_pass_still_catches_missing_kind():
@@ -3644,30 +3642,27 @@ def test_reask_qa_second_pass_still_catches_missing_kind():
 
 
 def test_reask_qa_capped_by_qa_reasks_counter(tmp_path):
-    """Repeated reask_qa hits the qa_reasks=1 cap and halts cleanly."""
-    class NeverFixQaRunsModel(FakeModel):
-        """Always deletes qa-runs.json so gate_qa always returns reask_qa."""
-        def _answer(self, prompt, workdir=None, **kw):
-            answer = super()._answer(prompt, workdir=workdir, **kw)
-            if workdir and "reviews/qa-runs.json" in (prompt or ""):
-                qa_path = Path(workdir) / "reviews" / "qa-runs.json"
-                if qa_path.exists():
-                    qa_path.unlink()
-            return answer
+    """What ends a run whose reviews keep failing is the build loop's own bound: a QA judge
+    that always says redo sends the build back within ``fix_rounds``, then the run stops
+    as a draft, and nothing is installed."""
+    from tests_support import qa_judgment
 
-    base = create_script(NAME, [render(good_files(NAME))])
-    rerun_answers = ["qa rerun: failed to produce runs"] * 2
-    answers = base[:-1] + rerun_answers
-    model = NeverFixQaRunsModel(answers)
-
+    redo = qa_judgment("redo", must_fix=[{"source": "qa_director", "where": "mode.py:1",
+                                          "what": "it never counts", "why": "the brief",
+                                          "kind": "ask", "severity": "high", "breaks": "ask"}])
+    rounds = []
+    for n in range(4):
+        rounds += [render({"ops.py": good_files(NAME)["ops.py"] + f"\n# try {n}\n"}),
+                   *LOOP_REVIEWS[:-1], redo]
+    model = FakeModel([*create_script(NAME, [])[:4], render(good_files(NAME)), *LOOP_REVIEWS[:-1],
+                       redo, *rounds])
     result = create_module.create(
         _config(name=NAME, brief="count to a target", workdir=tmp_path / "run"),
         client=model,
     )
-    assert not result.exit_ok, "run must fail when reask cap is exhausted"
-    assert result.halted, "run must halt, not crash"
-    assert "could not produce run evidence" in (result.error or ""), \
-        "halt reason must reach the run result"
+    assert not result.exit_ok and result.halted, "the run must halt, not crash"
+    assert "nothing was installed" in (result.error or "")
+    assert not (registry.workspace_root(project_for_nodes()) / NAME).exists()
 
 
 def test_rerun_blocking_finding_blocks_gate_qa():
@@ -3706,17 +3701,24 @@ def test_rerun_blocking_finding_blocks_gate_qa():
 # ── Fast mode: gate_smoke applies, no "do not repeat" ─────────────────────
 
 def test_fast_create_uses_gate_smoke():
-    """CreateFastMode smoke node uses gate_smoke as evaluator."""
+    """create_fast's focused check is the package check: it runs the smoke, so it reads
+    the smoke's knobs and writes its receipts."""
+    from refactory_dsh.build_loop import PACKAGE_CHECK_KNOBS, PACKAGE_CHECK_WRITES
     from refactory_dsh.fast import CreateFastMode
     graph = CreateFastMode().build()
-    assert graph.nodes["smoke"].evaluator == "refactory_dsh.create_ops:gate_smoke"
+    check = graph.nodes["focused_check"]
+    assert set(PACKAGE_CHECK_KNOBS) <= set(check.knobs)
+    assert set(PACKAGE_CHECK_WRITES) <= set(check.writes)
+    assert "smoke" not in graph.nodes
 
 
 def test_fast_edit_uses_gate_smoke():
-    """EditFastMode smoke node uses gate_smoke as evaluator."""
+    """And edit_fast's: its package check compares the revision with its source."""
+    from refactory_dsh.build_loop import PACKAGE_CHECK_KNOBS
     from refactory_dsh.fast import EditFastMode
     graph = EditFastMode().build()
-    assert graph.nodes["smoke"].evaluator == "refactory_dsh.create_ops:gate_smoke"
+    assert set(PACKAGE_CHECK_KNOBS) <= set(graph.nodes["focused_check"].knobs)
+    assert "allow_regression" in graph.nodes["focused_check"].knobs
 
 
 def test_gate_qa_deletes_stale_qa_runs_on_reask():
@@ -3946,7 +3948,7 @@ def test_c18_incident_rerun_receives_copy_knobs(tmp_path, monkeypatch):
     _stage(project, files)
     workdir = tmp_path / "run"
     (workdir / ".refactory").mkdir(parents=True)
-    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    lowering.write_declarations(smoke_state(), workdir)
     package = registry.workspace_root(project) / NAME
     facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
     (workdir / "facts.json").write_text(json.dumps(facts))
@@ -4012,7 +4014,7 @@ def test_c18_incident_rerun_catches_write_to_original(tmp_path, monkeypatch):
     _stage(project, files)
     workdir = tmp_path / "run"
     (workdir / ".refactory").mkdir(parents=True)
-    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    lowering.write_declarations(smoke_state(), workdir)
     package = registry.workspace_root(project) / NAME
     facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
     (workdir / "facts.json").write_text(json.dumps(facts))
@@ -4072,7 +4074,7 @@ def test_c18_revision_source_gets_fresh_copies(tmp_path, monkeypatch):
     _stage(project, files)
     workdir = tmp_path / "run"
     (workdir / ".refactory").mkdir(parents=True)
-    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    lowering.write_declarations(smoke_state(), workdir)
     package = registry.workspace_root(project) / NAME
     revision_name = "counting_pack/fixed_step"
     facts = {"name": NAME, "revision_of": revision_name,
@@ -4150,7 +4152,7 @@ def _gate_qa_setup(tmp_path, monkeypatch, *, tamper=True, reason_set=False):
     _stage(project, files)
     workdir = tmp_path / "gqa-run"
     (workdir / ".refactory").mkdir(parents=True)
-    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    lowering.write_declarations(smoke_state(), workdir)
     package = registry.workspace_root(project) / NAME
     facts = {"name": NAME, "revision_of": "", "package_path": str(package)}
     (workdir / "facts.json").write_text(json.dumps(facts))

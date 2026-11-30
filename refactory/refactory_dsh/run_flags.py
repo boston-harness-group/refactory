@@ -37,7 +37,7 @@ GRAPH_MODE = "default_pack/design"
 DELIVERY_FLAGS: tuple[str, ...] = ("--no-pr", "--refine", "--review-comments", "--finish", "--items")
 #: The knob ``--attempts N`` sets on each authoring mode.
 ATTEMPTS = {
-    "default_pack/design": "check_attempts", "default_pack/create": "attempts", "default_pack/edit": "attempts",
+    "default_pack/design": "check_attempts", "default_pack/create": "check_attempts", "default_pack/edit": "check_attempts",
     "default_pack/design_fast": "repair_attempts", "default_pack/create_fast": "repair_attempts",
     "default_pack/edit_fast": "repair_attempts",
 }
@@ -74,7 +74,7 @@ def add_authoring_arguments(parser: argparse.ArgumentParser) -> None:
                         help="required for design; optional focused check for create_fast/edit_fast")
     parser.add_argument(
         "--attempts", type=int, default=None, metavar="N",
-        help="an alias: --knob check_attempts=N for design, attempts=N for create and edit, "
+        help="an alias: --knob check_attempts=N for design, create and edit, "
              "repair_attempts=N for their _fast variants",
     )
     parser.add_argument("--repair-attempts", type=int, default=None,

@@ -27,12 +27,12 @@ def test_gate_overwatch_has_no_audit_edge_in_design_graph():
 
 
 def test_gate_overwatch_audit_edge_exists_in_create_graph():
-    """gate_overwatch has an 'audit' edge back to overwatch in the create graph."""
+    """On design's loop create's overwatch is design's judge: its gate rereads an
+    unreadable verdict (``reread``) instead of the old free ``audit`` round, as design's
+    does, and sends a redo to the builder through the loop's entry."""
     graph = CreateModeForGraph().build()
-    edges = graph.out_edges("gate_overwatch")
-    audit_edges = [e for e in edges if e.condition == "audit"]
-    assert len(audit_edges) == 1
-    assert audit_edges[0].target == "overwatch"
+    edges = {e.condition: e.target for e in graph.out_edges("gate_overwatch")}
+    assert edges == {"reread": "overwatch", "reloop": "pick_corrections", "proceed": "report"}
 
 
 def test_refused_emission_does_not_spend_attempt_design(tmp_path, monkeypatch):

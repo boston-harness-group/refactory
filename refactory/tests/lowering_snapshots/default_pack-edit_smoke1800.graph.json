@@ -1,14 +1,76 @@
 {
   "name": "default_pack-edit",
   "nodes": {
+    "apply_corrections": {
+      "id": "apply_corrections",
+      "reads": [
+        "design.md"
+      ],
+      "writes": [
+        "design.md"
+      ],
+      "blocking": true,
+      "role": "ceo",
+      "model": "",
+      "prompt_template": "Read `design.md` from the run directory.\n\nThe person gave the following corrections when approving the design, or since:\n\n{{gate_corrections}}\n\nUpdate `design.md` so that every part of it the corrections touch says what they say: the heading (H1), ## Summary, ## Changes and ## Tests, and any optional section the design has (such as ## Rule and sites or ## Docs) whose wording, example text or file list a correction replaces or adds to. Leave no part stating what a correction overrides, because the builder reads the whole document. Keep the sections the corrections do not touch as they are, and keep the document's section headings and structure. Then add a `## Corrections at approval` section, or bring the one the design has up to date: one bullet per correction, quoting it and naming the section(s) of the design that now carry it. Write the updated `design.md`. Return a short message listing what was changed.",
+      "tools": [],
+      "timeout": null,
+      "max_iterations": 1,
+      "post_checks": [],
+      "_type": "AgentNode"
+    },
+    "audit_corrections": {
+      "id": "audit_corrections",
+      "reads": [
+        "authoring-evidence.json",
+        "design.md",
+        "intent-audit.json"
+      ],
+      "writes": [
+        "correction-audit.json",
+        "site-revert-results.json"
+      ],
+      "blocking": true,
+      "resource_role": "final_validation",
+      "command": "python -m refactory_dsh.run refactory_dsh.design_ops:audit_corrections",
+      "callable_name": "refactory_dsh.design_ops:audit_corrections",
+      "notes": "measure each correction's sites in the diff and their tests, as evidence for the overwatch",
+      "_type": "FnNode"
+    },
+    "check": {
+      "id": "check",
+      "reads": [
+        "brief.json",
+        "check-prep.json"
+      ],
+      "writes": [
+        "authoring-evidence.json",
+        "check-record.json",
+        "check-verdict.json",
+        "check.txt",
+        "empty-input.json",
+        "input-damage.json",
+        "revision.json",
+        "smoke.json",
+        "test-guardedness.json",
+        "timeout-output.txt",
+        "validation.txt"
+      ],
+      "blocking": true,
+      "resource_role": "final_validation",
+      "command": "python -m refactory_dsh.run refactory_dsh.design_ops:check_beside_reviews",
+      "callable_name": "refactory_dsh.design_ops:check_beside_reviews",
+      "notes": "run the brief's check, in a sandbox, beside the reviews",
+      "command_timeout_s": 130200,
+      "_type": "FnNode"
+    },
     "code_reviewer": {
       "id": "code_reviewer",
       "reads": [
-        "authoring-evidence.json",
         "brief.json",
+        "changed-functions.json",
         "design.md",
-        "emit.txt",
-        "staging/package-diff.json"
+        "emit.txt"
       ],
       "writes": [
         "reviews/code-review.md"
@@ -17,7 +79,7 @@
       "resource_role": "final_validation",
       "role": "ceo",
       "model": "",
-      "prompt_template": "Brief: {{brief}}\n\n## The design\nRead the file `design.md` in the run directory. It contains the package design.\n\n## The emitted source\nRead the file `emit.txt` in the run directory. It contains the emitted package source files. Review these against the design.\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. Reviews must mark observed noncompliance as BLOCKING even when the limitation is documented.\n\nYou are the code reviewer. Read the emitted source against the design and the API: are every op, node, knob and fact declared and consumed, does `score()` read a fact the graph produces, and would the package import? Check that required outputs not measured by score() have explicit invariants and real content checks. Attempt the typed removal or bypass of their producers with normal validation; it must refuse. Check that admission and content guards also accept legitimate data and notation supported by the contract, not only reject bad cases. If `staging/package-diff.json` exists, review the diff between the source and the staged package. Record findings in `reviews/code-review.md`. A defect that would stop the package working is written as BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem. A defect in the code is reported against the code file, even when the requirement it misses comes from design.md or the brief. A problem in a run document (design.md, strategy.json, or another file an earlier step wrote) is reported with that document's path. Style is not blocking. End the first line of each BLOCKING finding with `[core]` when it breaks an ask in the brief, an acceptance criterion, a correction or constraint the person gave, or existing behaviour (a regression: name the test or file:line that shows it), and with `[non-core]` otherwise: extra tests, docs, edge cases beyond the asks, refactors and style. A finding with no tag counts as core. Non-core findings do not hold the change back; its pull request lists them as follow-ups. Write the blocking marker only at the start of a finding line, in its plain form: BLOCKING: <path>: <description>. Never wrap it in backticks, a code span, or quotation marks while explaining a check or describing the parser. When discussing the marker itself, call it \"the blocking marker\". Write every real finding as a plain line outside any fenced code block, because fenced blocks are not read as findings. When you show the format as an example rather than report a finding, put the example inside a fenced code block.\n## Authoritative validation and intent baseline\n{{runtime_evidence}}\nLarge requirement inputs (design, strategy, plan) are referenced by path and sha256 above rather than inlined. Read those files from the run directory and read authoring-evidence.json for the full validation receipt.\nPrior validation/review diagnostics (resolve any evidence-format errors in your own report): {{validation}}\n{{qa_gate}}\n{{overwatch_review}}\nThe runtime has already executed canonical smoke/acceptance on this revision. Read its receipt and actual output files; do not repeat a full model/Task feed. Use targeted spot checks only for a concrete uncovered requirement. A numeric score, source inspection and requirement coverage are different evidence. The brief, accepted criteria/design and current user intent ledger are binding. Only explicit user changes or exclusions can alter them; an author, coordinator, reviewer or README cannot waive an ask. Missing required evidence is failed or unverified, never pending-but-passed. Do not modify the implementation. If a required tool/credential is unavailable, write `UNAVAILABLE:` with the dependency and exact unblock action; do not request recoding or unchanged retries.\n",
+      "prompt_template": "Artifact directory (absolute): {{artifact}}\nRead and run the delivered files at this exact path; do not infer it from your working directory. {{change}}\n\nBrief: {{brief}}\n\n## The design\nRead the approved design from `design.md` in the run directory.\n\n## The emitted source\nRead what was emitted from `emit.txt` in the run directory. In a worktree it may edit or delete files rather than write them whole, so judge the result: the files at the artifact path, and the diff named above.\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. Reviews must mark observed noncompliance as BLOCKING even when the limitation is documented.\n\n## Tests the builder says it updated\n{{updated_tests}}\nA test weakened to pass after it failed (assertions removed, weakened or made trivially true) is BLOCKING unless the update follows an ask or correction that retires the behaviour it pinned.\n\nA test that breaks a test-writing rule is a finding, tagged as any other: it runs a full spine or walker per parametrized case instead of testing the logic in-process (one runtime run per feature for parity); it sleeps for real instead of using an injected clock; it adds a test file where the module's existing one could be extended, or the net test count is not stated; it depends on machine state (absolute paths, host resources) instead of temp paths and a skip with a reason; it runs over the CI time budget (90 s) without a `slow` mark and its reason.\nYou are the code reviewer. Read the delivered files against the design and the brief: is every file the design names present, does it do what the design says, and would it run? Trace input values through parsing to the delivered artifact: count/role binding, signs, units, and unsupported input must preserve the request or explicitly reject it. A matching number elsewhere in prose is not evidence for the requested field. Record findings in `reviews/code-review.md`. A defect that would stop the artifact working is written as BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem. A defect in the code is reported against the code file, even when the requirement it misses comes from design.md or the brief. A problem in a run document (design.md, strategy.json, or another file an earlier step wrote) is reported with that document's path.\nEnd the first line of each BLOCKING finding with `[core]` when it breaks an ask in the brief, an acceptance criterion, a correction or constraint the person gave, or existing behaviour (a regression: name the test or file:line that shows it), and with `[non-core]` otherwise: extra tests, docs, edge cases beyond the asks, refactors and style. A finding with no tag counts as core. Non-core findings do not hold the change back; its pull request lists them as follow-ups. Write the blocking marker only at the start of a finding line, in its plain form: BLOCKING: <path>: <description>. Never wrap it in backticks, a code span, or quotation marks while explaining a check or describing the parser. When discussing the marker itself, call it \"the blocking marker\". Write every real finding as a plain line outside any fenced code block, because fenced blocks are not read as findings. When you show the format as an example rather than report a finding, put the example inside a fenced code block.\n{{review_instructions}}\nChanged functions:\n{{changed_functions}}\n\nWhen a false claim about design.md is found, report it against the code file that relies on the claim, not against design.md, because a blocking finding against design.md is downgraded by scope_filter_findings.\n\n## Running the package\nThe artifact directory is the package's root. It is not installed in the person's project until the reviews pass: run it as a person would from the project view {{package_view}}, where it is `.factory/packages/{{name}}` and the person's project is linked in around it (set `REFACTORY_PROJECT={{package_view}}`, and run from there). The package check runs beside you: its smoke runs the mode on the brief's samples and with its input empty, and its receipts (`smoke.json`, `empty-input.json`) are in the run directory once it is done.\n\n## The check runs beside this review\nThe check `{{check}}` runs at the same time as this review, on the same commit, and is judged on its own once the reviews are done, so its result is not available to you. Do not run the whole check yourself. Use targeted spot checks only for a concrete uncovered requirement.\n\n## Requirements and intent baseline\n{{review_baseline}}\nLarge requirement inputs (design, strategy, plan) are referenced by path and sha256 above rather than inlined. Read those files from the run directory.\nPrior validation/review diagnostics (resolve any evidence-format errors in your own report): {{review_feedback}}\n{{qa_gate}}\n{{overwatch_review}}\nA test that also fails on the unchanged base is not this change's defect: the check compares its failures with the base. Report a failing test as BLOCKING only when the change causes it. Leave the run's worktree as you found it: write scratch files outside it.\nA numeric score, source inspection and requirement coverage are different evidence. The brief, accepted criteria/design and current user intent ledger are binding. Only explicit user changes or exclusions can alter them; an author, coordinator, reviewer or README cannot waive an ask. Missing required evidence is failed or unverified, never pending-but-passed. Do not modify the implementation. If a required tool/credential is unavailable, write `UNAVAILABLE:` with the dependency and exact unblock action; do not request recoding or unchanged retries.\n",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -43,12 +105,43 @@
       "post_checks": [],
       "_type": "AgentNode"
     },
+    "done": {
+      "id": "done",
+      "reads": [],
+      "writes": [],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_dsh.design_ops:noop",
+      "callable_name": "refactory_dsh.design_ops:noop",
+      "notes": "terminal node after delivery succeeds",
+      "_type": "FnNode"
+    },
+    "early_asks_check": {
+      "id": "early_asks_check",
+      "reads": [
+        "brief.json",
+        "changes.diff"
+      ],
+      "writes": [
+        "early-asks.json"
+      ],
+      "blocking": true,
+      "resource_role": "final_validation",
+      "role": "ceo",
+      "model": "",
+      "prompt_template": "Artifact directory (absolute): {{artifact}}\n{{change}}\n\nBrief: {{brief}}\n\n## Corrections the person gave when approving the design\n{{gate_corrections}}\n\n## What to read\n`changes.diff` in the run directory holds this attempt's whole diff from its base. Read the code at the artifact path wherever the diff needs it. Do not run the tests: they are running beside you.\n\nYou are the early asks judge. The builder has just finished an attempt. For each ask in the brief and each correction above (none when that section is empty), decide whether the attempt builds it: whether the diff holds code that does what it asks, on the path the brief names. A function that is defined but never called, a setting nothing reads, or a fallback the ask removes but the diff keeps does not build an ask. Judge presence, not quality: whether code that is there is right is the reviewers' question. Take the brief's asks as a reviewer would, one item for each distinct thing it asks for.\n\nWrite `early-asks.json` in the run directory holding one JSON object and nothing else that is JSON:\n{\"items\": [{\"id\": \"ask-1\", \"kind\": \"ask\" | \"correction\", \"text\": \"<the ask or correction, in a few words>\", \"built\": true | false, \"evidence\": \"<path:line in the diff that builds it>\", \"missing\": \"<what is not built>\"}]}\nList every ask and every correction. A built item cites the path:line that builds it; an item that is not built says what is missing.\n{{early_asks_reread}}",
+      "tools": [],
+      "timeout": null,
+      "max_iterations": 1,
+      "post_checks": [],
+      "_type": "AgentNode"
+    },
     "emit": {
       "id": "emit",
       "reads": [
         "brief.json",
-        "design.md",
-        "validation.txt"
+        "check-record.json",
+        "check.txt",
+        "design.md"
       ],
       "writes": [
         "emit.txt"
@@ -57,11 +150,24 @@
       "resource_role": "work",
       "role": "ceo",
       "model": "",
-      "prompt_template": "Write the package `{{name}}` as complete, runnable Python.\n\nBrief: {{brief}}\n\n## The class of work this harness is for\n{{class_of_work}}\n\nA harness is for a class of work, not for one instance of it. When a Task is bound, the harness reads its input from that Task's item \u2014 the `data` node writes `current_item.json` before each pass \u2014 or accepts it as one of the declared inputs below, and it must not hardcode a single sample. The `data` node is the input port and stays feedable at run time: declare `task_ref`, or `source_path` with a `source_format` of `directory`, `jsonl` or `csv`, and never `inline_items`. Any item of the class may arrive, with whatever path or fields it names, so assume nothing about a particular one.\n\nKeep each required ungraded deliverable's producer in invariants(); do not let successful numeric grading conceal a missing explanation. If the required content is absent, fail or retry instead of publishing a success-shaped fallback. Treat the Task input's documented JSON values and strings as data; do not reject ordinary quoted prose just because it resembles Python syntax. Content checks should enforce the promised structure and substantive content. Identify unresolved fields in their actual template context; punctuation, braces, or ordinary words alone are not evidence of a placeholder. Keep guards small and specific to a stated contract violation. When the run's input is missing or empty, raise an error naming what is missing (a non-zero exit) and write no results file, not even a report that there was no input; never fabricate, simulate or sample stand-in input data.\n\nDesign: Read the file `design.md` in the run directory. It contains the package design with all operations, nodes, knobs, and score definitions.\n\n## What this mode must take as input\n{{requires_input}}\n\n## API\n{{api}}\n\n## Reference package\n{{reference}}\n\n## What went wrong last time\n{{validation}}\n\n## What the reviews refused\n{{qa_gate}}\n{{overwatch_review}}\n\nWrite every file into emit.txt as a block introduced by a line of exactly:\n===FILE: <relative path>===\nfollowed by the file's full contents. A revision starts from the package it revises: a file you do not write is kept as it is, its README, data and other non-Python files included, and a line of exactly ===DELETE: <relative path>=== with nothing after it removes one. Every path is relative to the **package's own root**: the manifest is exactly `__init__.py`, not `{{name}}/__init__.py`, not `refactory/refactory_packages/{{name}}/__init__.py`, and not `.factory/packages/{{name}}/__init__.py`. The package is written where it belongs; a path that repeats its directory buries the package inside itself. Emit `__init__.py` (with `PACKAGE = nn.Package(...)`), a `README.md`, the ops module, and any module the ops or the mode need. The README must have sections covering: what the mode does, how to run it, its outputs and its limits. Never write into the person's input folders: a mode reads them, never modifies them. Use the declared ops module path in every `call` and `evaluator`. When a Task is bound, the mode must accept that Task's per-item prompt as its input and produce what its `verify()` scores, and the graph's start node is a `data` node whose `subgraph_entry` and `subgraph_exit` delimit the per-item subgraph. No prose outside the blocks. Do not create the files themselves: the materialise step writes them from emit.txt. Then return a short completion message.\n",
+      "prompt_template": "Write the package `{{name}}` as complete, runnable Python.\n\n{{intent}}\n\nBrief: {{brief}}\n\n## The class of work this harness is for\n{{class_of_work}}\n\nA harness is for a class of work, not for one instance of it. When a Task is bound, the harness reads its input from that Task's item \u2014 the `data` node writes `current_item.json` before each pass \u2014 or accepts it as one of the declared inputs below, and it must not hardcode a single sample. The `data` node is the input port and stays feedable at run time: declare `task_ref`, or `source_path` with a `source_format` of `directory`, `jsonl` or `csv`, and never `inline_items`. Any item of the class may arrive, with whatever path or fields it names, so assume nothing about a particular one.\n\nKeep each required ungraded deliverable's producer in invariants(); do not let successful numeric grading conceal a missing explanation. If the required content is absent, fail or retry instead of publishing a success-shaped fallback. Treat the Task input's documented JSON values and strings as data; do not reject ordinary quoted prose just because it resembles Python syntax. Content checks should enforce the promised structure and substantive content. Identify unresolved fields in their actual template context; punctuation, braces, or ordinary words alone are not evidence of a placeholder. Keep guards small and specific to a stated contract violation. When the run's input is missing or empty, raise an error naming what is missing (a non-zero exit) and write no results file, not even a report that there was no input; never fabricate, simulate or sample stand-in input data.\n\n## The design\nRead the approved design from `design.md` in the run directory. It contains the package design with all operations, nodes, knobs, and score definitions.\n\n## What this mode must take as input\n{{requires_input}}\n\n## API\n{{api}}\n\n## Reference package\n{{reference}}\n\n## What went wrong last time\n{{validation}}\n\n## What the reviews refused\n{{qa_gate}}\n{{overwatch_review}}\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. Reviews must mark observed noncompliance as BLOCKING even when the limitation is documented.\n\n## The package\nYour workspace's root is the **package's own root**: the manifest is exactly `__init__.py` there, not `{{name}}/__init__.py`, not `refactory/refactory_packages/{{name}}/__init__.py`, and not `.factory/packages/{{name}}/__init__.py`. The package is installed where it belongs; a path that repeats its directory buries the package inside itself. Write `__init__.py` (with `PACKAGE = nn.Package(...)`), a `README.md`, the ops module, and any module the ops or the mode need. The README must have sections covering: what the mode does, how to run it, its outputs and its limits. Never write into the person's input folders: a mode reads them, never modifies them. Use the declared ops module path in every `call` and `evaluator`. When a Task is bound, the mode must accept that Task's per-item prompt as its input and produce what its `verify()` scores, and the graph's start node is a `data` node whose `subgraph_entry` and `subgraph_exit` delimit the per-item subgraph.\nA revision starts from the package it revises, already in your workspace: change only what the brief asks for, with targeted edits, and keep every other file as it is, its README, data and other non-Python files included. Remove a file only when the brief asks for it to go.\n\n## Your workspace\nYour workspace is a prepared clone of the last attempt, with its dependencies installed and its setup and generate commands run; its path is in the execution block above. Make the change there. `git diff HEAD` there shows what you changed since the last attempt; the run's base commit is {{base}}.\nChange existing files with targeted edits (`edit`), not by rewriting the whole file.\nMake the edits in this session; use subagents only for short, read-only analysis in parallel.\nBefore you stop, run `refactory-package-check` in your workspace and fix what it reports. It checks the package the way the build's check does, without running it or calling a model: its files, README, graph and contracts. The build's check then also runs the mode on the brief's samples, on copies, and with its input empty, beside the reviews. Never run the mode on the person's input itself.\nWhen you are done, stop: the workspace's diff is your answer. The runtime turns it into the next attempt, which the check and the reviews then judge. Return a short completion message.\n",
       "tools": [],
-      "timeout": null,
+      "timeout": 14400,
       "max_iterations": 1,
       "post_checks": [],
+      "retry": {
+        "on": [
+          "timeout"
+        ],
+        "times": 1,
+        "timeout_factor": 1,
+        "keep_workspace": true
+      },
+      "workspace": {
+        "kind": "clone",
+        "of": "attempt",
+        "collect": "diff"
+      },
       "_type": "AgentNode"
     },
     "fork_qa": {
@@ -73,32 +179,73 @@
       "targets": [
         "health_checker",
         "code_reviewer",
-        "qa_director"
+        "qa_director",
+        "verifier",
+        "check",
+        "early_asks_check"
       ],
-      "optional_targets": [],
+      "optional_targets": [
+        "verifier",
+        "early_asks_check"
+      ],
       "_type": "ForkNode"
     },
-    "gate_overwatch": {
-      "id": "gate_overwatch",
+    "gate_check": {
+      "id": "gate_check",
       "reads": [
-        "authoring-evidence.json",
-        "intent-audit.json",
-        "reviews/overwatch.md"
+        "check-prep.json",
+        "check-verdict.json",
+        "early-asks.json",
+        "reviews/code-review.md",
+        "reviews/health-check.md",
+        "reviews/qa.md",
+        "reviews/verification.md"
       ],
       "writes": [
-        "correction-audit.json",
-        "reviews/follow-ups.json",
-        "reviews/follow-ups.md",
-        "reviews/overwatch-gate.txt",
-        "site-revert-results.json",
+        "authoring-evidence.json",
+        "changed-functions.json",
+        "changes.diff",
+        "check-record.json",
+        "check-verdict.json",
+        "check.txt",
+        "empty-input.json",
+        "input-damage.json",
+        "revision.json",
+        "smoke.json",
+        "test-guardedness.json",
+        "timeout-output.txt",
         "validation.txt"
       ],
       "blocking": true,
       "resource_role": "final_validation",
       "evaluator_type": "fn",
       "evaluator_role": null,
-      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.create_ops:gate_overwatch",
-      "gate_prompt": "proceed on a stated PASS verdict with no core finding; non-core findings become follow-ups",
+      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_check",
+      "command_timeout_s": 130200,
+      "gate_prompt": "compose one send-back from check failures and review findings without spending an attempt; the combined send-back names every failing test and every review finding of the round; a failing check skips the QA judge and overwatch by graph topology (gate_check \u2192 pick_corrections bypasses synthesize_qa \u2192 qa_judge \u2192 overwatch); at its limit, deliver the attempt as a draft marked check failing; when the check and all reviews passed, proceed",
+      "max_iterations": 8,
+      "_type": "GateNode"
+    },
+    "gate_overwatch": {
+      "id": "gate_overwatch",
+      "reads": [
+        "authoring-evidence.json",
+        "correction-audit.json",
+        "intent-audit.json",
+        "overwatch-verdict.json"
+      ],
+      "writes": [
+        "reviews/follow-ups.json",
+        "reviews/follow-ups.md",
+        "reviews/overwatch-gate.txt",
+        "validation.txt"
+      ],
+      "blocking": true,
+      "resource_role": "final_validation",
+      "evaluator_type": "fn",
+      "evaluator_role": null,
+      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_overwatch",
+      "gate_prompt": "route on the overwatch's verdict: an unmet correction or a redo for what holds the change back goes to the builder, or, at the review limit, to the report as a draft; a pass to the report; an unreadable verdict is read again once; follow-ups go to the pull request",
       "max_iterations": 12,
       "_type": "GateNode"
     },
@@ -106,26 +253,24 @@
       "id": "gate_qa",
       "reads": [
         "authoring-evidence.json",
+        "changed-functions.json",
+        "qa-judge.json",
         "reviews/code-review.md",
         "reviews/health-check.md",
-        "reviews/qa-synthesized.md",
         "reviews/qa.md"
       ],
       "writes": [
-        "correction-audit.json",
-        "reviews/finding-sources.json",
         "reviews/follow-ups.json",
         "reviews/follow-ups.md",
         "reviews/qa-gate.txt",
-        "site-revert-results.json",
         "validation.txt"
       ],
       "blocking": true,
       "resource_role": "final_validation",
       "evaluator_type": "fn",
       "evaluator_role": null,
-      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.create_ops:gate_qa",
-      "gate_prompt": "proceed when every review ran and none found a core defect; non-core findings become follow-ups",
+      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_qa",
+      "gate_prompt": "route on the QA judge's verdict: a redo for what holds the change back goes to the builder, or, at the review limit, on as a draft; an unreadable verdict is read again once; a coverage re-run adds one pass; follow-ups go to the pull request",
       "max_iterations": 12,
       "_type": "GateNode"
     },
@@ -149,6 +294,7 @@
       "id": "gate_strategy",
       "reads": [
         "brief.json",
+        "delivery.md",
         "strategy.json"
       ],
       "writes": [],
@@ -156,17 +302,16 @@
       "evaluator_type": "user",
       "evaluator_role": null,
       "evaluator_command": null,
-      "gate_prompt": "Approve the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Answer proceed to build it, or reloop to have the strategy director choose another approach. Declared inputs: {{requires_input}}",
+      "gate_prompt": "Approve the strategy before any code is written? The chosen approach is in strategy.json in the run directory, and the package is written from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way, or reloop to have the strategy director choose another approach. Declared inputs: {{requires_input}}",
       "max_iterations": 4,
       "_type": "GateNode"
     },
     "health_checker": {
       "id": "health_checker",
       "reads": [
-        "authoring-evidence.json",
         "brief.json",
-        "design.md",
-        "staging/package-diff.json"
+        "changed-functions.json",
+        "design.md"
       ],
       "writes": [
         "reviews/health-check.md"
@@ -175,12 +320,40 @@
       "resource_role": "final_validation",
       "role": "ceo",
       "model": "",
-      "prompt_template": "Brief: {{brief}}\n\n## The design\nRead the file `design.md` in the run directory. It contains the package design to check the implementation against.\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. Reviews must mark observed noncompliance as BLOCKING even when the limitation is documented.\n\nYou are the health checker. Run the created package the way a user would: import it, list its modes, check its declared tools, and run bounded interface and artifact checks. Canonical smoke has already run. Use its authoritative receipt and outputs. A targeted extra model check must name a concrete unmet criterion and its bounded scope. Record every command and its exact output in `reviews/health-check.md`. If anything fails or is missing, write BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem. A defect in the code is reported against the code file, even when the requirement it misses comes from design.md or the brief. A problem in a run document (design.md, strategy.json, or another file an earlier step wrote) is reported with that document's path. If `staging/package-diff.json` exists, use it to focus checks on what changed from the source package. A check you did not run is not a check that passed \u2014 say which ones you skipped. End the first line of each BLOCKING finding with `[core]` when it breaks an ask in the brief, an acceptance criterion, a correction or constraint the person gave, or existing behaviour (a regression: name the test or file:line that shows it), and with `[non-core]` otherwise: extra tests, docs, edge cases beyond the asks, refactors and style. A finding with no tag counts as core. Non-core findings do not hold the change back; its pull request lists them as follow-ups. Write the blocking marker only at the start of a finding line, in its plain form: BLOCKING: <path>: <description>. Never wrap it in backticks, a code span, or quotation marks while explaining a check or describing the parser. When discussing the marker itself, call it \"the blocking marker\". Write every real finding as a plain line outside any fenced code block, because fenced blocks are not read as findings. When you show the format as an example rather than report a finding, put the example inside a fenced code block.\n## Authoritative validation and intent baseline\n{{runtime_evidence}}\nLarge requirement inputs (design, strategy, plan) are referenced by path and sha256 above rather than inlined. Read those files from the run directory and read authoring-evidence.json for the full validation receipt.\nPrior validation/review diagnostics (resolve any evidence-format errors in your own report): {{validation}}\n{{qa_gate}}\n{{overwatch_review}}\nThe runtime has already executed canonical smoke/acceptance on this revision. Read its receipt and actual output files; do not repeat a full model/Task feed. Use targeted spot checks only for a concrete uncovered requirement. A numeric score, source inspection and requirement coverage are different evidence. The brief, accepted criteria/design and current user intent ledger are binding. Only explicit user changes or exclusions can alter them; an author, coordinator, reviewer or README cannot waive an ask. Missing required evidence is failed or unverified, never pending-but-passed. Do not modify the implementation. If a required tool/credential is unavailable, write `UNAVAILABLE:` with the dependency and exact unblock action; do not request recoding or unchanged retries.\n",
+      "prompt_template": "Artifact directory (absolute): {{artifact}}\nRead and run the delivered files at this exact path; do not infer it from your working directory. {{change}}\n\nBrief: {{brief}}\nThe check it must pass: {{check}}\n\n## The design\nRead the approved design from `design.md` in the run directory.\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. Reviews must mark observed noncompliance as BLOCKING even when the limitation is documented.\n\nYou are the health checker. Run the artifact the way a user would: run targeted checks for uncovered requirements. The check itself runs beside this review, so do not run it again. Record every command and its exact output in `reviews/health-check.md`. Anything that fails or is missing is written as BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem. A defect in the code is reported against the code file, even when the requirement it misses comes from design.md or the brief. A problem in a run document (design.md, strategy.json, or another file an earlier step wrote) is reported with that document's path. A check you did not run is not a check that passed.\nEnd the first line of each BLOCKING finding with `[core]` when it breaks an ask in the brief, an acceptance criterion, a correction or constraint the person gave, or existing behaviour (a regression: name the test or file:line that shows it), and with `[non-core]` otherwise: extra tests, docs, edge cases beyond the asks, refactors and style. A finding with no tag counts as core. Non-core findings do not hold the change back; its pull request lists them as follow-ups. Write the blocking marker only at the start of a finding line, in its plain form: BLOCKING: <path>: <description>. Never wrap it in backticks, a code span, or quotation marks while explaining a check or describing the parser. When discussing the marker itself, call it \"the blocking marker\". Write every real finding as a plain line outside any fenced code block, because fenced blocks are not read as findings. When you show the format as an example rather than report a finding, put the example inside a fenced code block.\n{{review_instructions}}\nChanged functions:\n{{changed_functions}}\n\n\n## Running the package\nThe artifact directory is the package's root. It is not installed in the person's project until the reviews pass: run it as a person would from the project view {{package_view}}, where it is `.factory/packages/{{name}}` and the person's project is linked in around it (set `REFACTORY_PROJECT={{package_view}}`, and run from there). The package check runs beside you: its smoke runs the mode on the brief's samples and with its input empty, and its receipts (`smoke.json`, `empty-input.json`) are in the run directory once it is done.\n\n## The check runs beside this review\nThe check `{{check}}` runs at the same time as this review, on the same commit, and is judged on its own once the reviews are done, so its result is not available to you. Do not run the whole check yourself. Use targeted spot checks only for a concrete uncovered requirement.\n\n## Requirements and intent baseline\n{{review_baseline}}\nLarge requirement inputs (design, strategy, plan) are referenced by path and sha256 above rather than inlined. Read those files from the run directory.\nPrior validation/review diagnostics (resolve any evidence-format errors in your own report): {{review_feedback}}\n{{qa_gate}}\n{{overwatch_review}}\nA test that also fails on the unchanged base is not this change's defect: the check compares its failures with the base. Report a failing test as BLOCKING only when the change causes it. Leave the run's worktree as you found it: write scratch files outside it.\nA numeric score, source inspection and requirement coverage are different evidence. The brief, accepted criteria/design and current user intent ledger are binding. Only explicit user changes or exclusions can alter them; an author, coordinator, reviewer or README cannot waive an ask. Missing required evidence is failed or unverified, never pending-but-passed. Do not modify the implementation. If a required tool/credential is unavailable, write `UNAVAILABLE:` with the dependency and exact unblock action; do not request recoding or unchanged retries.\n",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
       "post_checks": [],
       "_type": "AgentNode"
+    },
+    "install": {
+      "id": "install",
+      "reads": [
+        "create.json"
+      ],
+      "writes": [
+        "create.json",
+        "registered.json"
+      ],
+      "blocking": true,
+      "resource_role": "final_validation",
+      "command": "python -m refactory_dsh.run refactory_dsh.package_delivery:install_package",
+      "callable_name": "refactory_dsh.package_delivery:install_package",
+      "notes": "install the reviewed commit's package in the person's project, unless another run changed it since this run's prepare",
+      "_type": "FnNode"
+    },
+    "install_gate": {
+      "id": "install_gate",
+      "reads": [],
+      "writes": [],
+      "blocking": true,
+      "evaluator_type": "fn",
+      "evaluator_role": null,
+      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.package_delivery:gate_install",
+      "gate_prompt": "done once installed; a conflict or a draft halts the run, the work kept on its branch",
+      "max_iterations": 2,
+      "_type": "GateNode"
     },
     "join_qa": {
       "id": "join_qa",
@@ -189,9 +362,12 @@
       "blocking": true,
       "resource_role": "final_validation",
       "sources": [
+        "check",
         "health_checker",
         "code_reviewer",
-        "qa_director"
+        "qa_director",
+        "early_asks_check",
+        "verifier"
       ],
       "_type": "JoinNode"
     },
@@ -201,12 +377,15 @@
         "emit.txt"
       ],
       "writes": [
-        "staging/manifest.json"
+        "changed-functions.json",
+        "changes.diff",
+        "check.txt",
+        "updated-tests.json"
       ],
       "blocking": true,
-      "command": "python -m refactory_dsh.run refactory_dsh.create_ops:materialise",
-      "callable_name": "refactory_dsh.create_ops:materialise",
-      "notes": "write the staged package to disk",
+      "command": "python -m refactory_dsh.run refactory_dsh.design_ops:design_materialise",
+      "callable_name": "refactory_dsh.design_ops:design_materialise",
+      "notes": "commit the emitted files on the run's branch, or write the artifact directory",
       "_type": "FnNode"
     },
     "overwatch": {
@@ -214,47 +393,93 @@
       "reads": [
         "authoring-evidence.json",
         "brief.json",
+        "changes.diff",
         "design.md",
-        "reviews/qa-synthesized.md",
-        "strategy.json"
+        "reviews/qa-synthesized.md"
       ],
       "writes": [
-        "intent-audit.json",
-        "reviews/overwatch.md"
+        "overwatch-verdict.json"
       ],
       "blocking": true,
       "resource_role": "final_validation",
       "role": "ceo",
       "model": "",
-      "prompt_template": "Brief: {{brief}}\n\n## The strategy\nRead the file `strategy.json` in the run directory. It contains the strategy and acceptance criteria.\n\n## The merged reviews\nRead the file `reviews/qa-synthesized.md` in the run directory. It contains the merged reviews from all three reviewers.\n\n## What the last audit was refused for\n{{overwatch_review}}\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. Reviews must mark observed noncompliance as BLOCKING even when the limitation is documented.\n\nYou are the overwatch. This is not another review: audit the reviews themselves. Take each ask in the brief and each acceptance criterion, and say what evidence proves it \u2014 a command and its output \u2014 or that nothing does. Reproduce bounded spot checks on what the reviews claim passed: import the package, read back its knobs, and inspect actual artifacts. Audit actual final validation receipts and the accepted design against the brief and latest intent ledger. Required behavior without adequate evidence is failed or unverified with a precise reason. Any blocking finding is written as BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem. A defect in the code is reported against the code file, even when the requirement it misses comes from design.md or the brief. A problem in a run document (design.md, strategy.json, or another file an earlier step wrote) is reported with that document's path. End the first line of each BLOCKING finding with `[core]` when it breaks an ask in the brief, an acceptance criterion, a correction or constraint the person gave, or existing behaviour (a regression: name the test or file:line that shows it), and with `[non-core]` otherwise: extra tests, docs, edge cases beyond the asks, refactors and style. A finding with no tag counts as core. Non-core findings do not hold the change back; its pull request lists them as follow-ups. Write the blocking marker only at the start of a finding line, in its plain form: BLOCKING: <path>: <description>. Never wrap it in backticks, a code span, or quotation marks while explaining a check or describing the parser. When discussing the marker itself, call it \"the blocking marker\". Write every real finding as a plain line outside any fenced code block, because fenced blocks are not read as findings. When you show the format as an example rather than report a finding, put the example inside a fenced code block. State `VERDICT: FAIL` only for a core defect or an ask with no evidence; when every finding left is non-core, state `VERDICT: PASS`. Write `reviews/overwatch.md` ending with exactly `VERDICT: PASS` or `VERDICT: FAIL`. A missing required check cannot pass.\n## Authoritative validation and intent baseline\n{{runtime_evidence}}\nLarge requirement inputs (design, strategy, plan) are referenced by path and sha256 above rather than inlined. Read those files from the run directory and read authoring-evidence.json for the full validation receipt.\nPrior validation/review diagnostics (resolve any evidence-format errors in your own report): {{validation}}\n{{qa_gate}}\n{{overwatch_review}}\nThe runtime has already executed canonical smoke/acceptance on this revision. Read its receipt and actual output files; do not repeat a full model/Task feed. Use targeted spot checks only for a concrete uncovered requirement. A numeric score, source inspection and requirement coverage are different evidence. The brief, accepted criteria/design and current user intent ledger are binding. Only explicit user changes or exclusions can alter them; an author, coordinator, reviewer or README cannot waive an ask. Missing required evidence is failed or unverified, never pending-but-passed. Do not modify the implementation. If a required tool/credential is unavailable, write `UNAVAILABLE:` with the dependency and exact unblock action; do not request recoding or unchanged retries.\n\nWrite intent-audit.json as {\"requirements\":[{\"id\":\"baseline id\", \"requirement\":\"the concrete ask(s) checked\", \"status\":\"pass|fail|unverified|excluded\" (a requirement with no run probe evidence \u2014 no command the reviewer actually executed and whose output it reported \u2014 gets status `unverified`, not `pass`), \"clauses\":[{\"clause\":\"one distinct obligation\", \"sites\":[{\"site\":\"path:line\", \"tests\":[\"test_file::test_name\"], \"scope\":\"connected\"}], \"evidence\":[{\"path\":\"file\", \"detail\":\"finding\"}]}], \"evidence\":[{\"path\":\"actual file path\", \"detail\":\"command/output or precise finding\"}], \"reason\":\"explanation\", \"user_change\":\"ledger id or brief, only for an explicit user exclusion\", \"user_quote\":\"exact text of that explicit exclusion\"}]}. For every constraint or correction row, list each distinct clause \u2014 every separate obligation in the text \u2014 in the \"clauses\" array, each with its own evidence from the diff. Each clause must include a `sites` array: `\"sites\": [{\"site\": \"path:line\", \"tests\": [\"test_file::test_name\"], \"scope\": \"connected\"}]`. Each site names the exact file:line in the diff that builds this clause, the test(s) that reach it, and the evidence scope (local, connected, assembled, artifact). A multi-clause correction must have sites on each clause, not a single site on the row. Cite call sites alongside definition sites: a new helper's definition site needs a sibling call-site entry in an existing file. For each clause whose `sites` is empty, provide a `kind` field: \"prohibition\" (a \"do not\u2026\" clause \u2014 requires a `pattern` field naming the forbidden text), \"doc\" (requires a `path` field naming a changed documentation file \u2014 .md, .rst, .txt or under docs/), \"design\" (requires a non-empty `heading` field naming a design.md heading that exists in the current file), or \"test\" (cite the code site plus the test \u2014 the code site, not the test file, is the site). A site inside a test file is not a code site. The `sites` value must be a JSON array (even if empty); omitting it or setting it to a non-array value is a structural failure.\nScope means (from code_reviewer.md category 8, quoted as written):\n- local: a unit test exists that tests the stated outcome in isolation\n- connected: a test exists that calls a real entry point crossing a module boundary, mocking only external I/O\n- assembled: a smoke test or startup check verifies end-to-end behavior\n- artifact: the artifact exists and has correct content\nThis repository's rules:\n- a test that patches the project's own modules on the tested path is local, not connected;\n- assembled means driving a mode's run() with no project-module patch on the path;\n- artifact means reading the delivered output.\nOmitting a clause that is in the text, or listing a clause with no evidence, is a structural failure. Cover EVERY baseline id in authoring-evidence.json, decomposing compound asks into separate rows with the same id when needed. Map every ask, accepted criterion, design obligation and current ledger instruction to actual current evidence. Evidence paths are relative to the run directory or absolute delivered file paths. Cite existing individual files, never directories, line-number suffixes or intent-audit.json itself. Write every probe fixture you create into the run directory, under a path namespaced to your own node (for example `scratch/<node id>/<name>`), never /tmp or any other outside location and never a peer's shared name: concurrent reviewers stage probes beside each other, so a flat shared name can be clobbered by a peer. The audit accepts only files inside the run directory or the delivered artifact, so a fixture kept elsewhere cannot be cited and its verification is lost. A pass needs a supporting file and specific evidence; an exclusion needs the actual explicit user change id, exact user_quote and reason. Report omissions as fail/unverified with precise reasons, even if other reviewers passed.\nIf authoring-evidence.json contains a non-empty \"process_notes\" list, write a \"process_notes\" key in intent-audit.json as [{\"id\":\"ledger-N\", \"text\":\"the directive\", \"followed\":true|false, \"detail\":\"where in the run artifacts this was or was not followed\"}]. Cite run artifacts other than intent-audit.json. Process notes are not baseline requirements and never block the gate; this section is informational so a person reviewing the run can see whether each directive was honoured.\n",
+      "prompt_template": "Artifact directory (absolute): {{artifact}}\nRead and run the delivered files at this exact path; do not infer it from your working directory. {{change}}\n\nBrief: {{brief}}\nThe check it must pass: {{check}}\n\n## Corrections the person gave when approving the design\n{{gate_corrections}}\n\n## The correction audit\n{{correction_audit}}\n\n## What to read\nIn the run directory: `design.md` (the approved design), `reviews/qa-synthesized.md` (the merged reviews, the check's result and the diff stat), `changes.diff`, and, when they are there, `correction-audit.json` (the audit above, per clause and site), `intent-audit.json` (the QA judge's map of every requirement to its evidence) and `qa-judge.json` (the QA judge's verdict and follow-ups).\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. Observed noncompliance is a defect even when the limitation is documented.\n\nYou are the overwatch. Verify acceptance rather than repeating the reviews: take each ask in the brief and each correction above and say what proves it (a test that fails without the change, or a command and its output) or that nothing does. Run the 2\u20133 most critical requirements yourself, with the exact command and its output. Run your own spot checks on what the reviews and the map claim. Do not promote a syntax check, file-presence check, self-report or label-string check into semantic evidence. If required validation is unavailable, keep that requirement unverified and say what would unblock it.\n\nThe correction audit is evidence, not a verdict. For each correction it took the sites the map names, checked each is in the diff, and reverted it to see whether the named tests fail. A site whose code the change deletes is removed. A site the change leaves as the base has it is unchanged, and the audit counts it as not met for you to decide: a correction that dropped a planned change is met by it, and a correction the change never applied is not. A site no named test catches, or that is not where the map says, is a question for you, not a defect by itself: decide from the code and the tests whether the correction is met. Decide every correction yourself, with evidence. A correction you find not met (`\"met\": false`) sends the change back whatever your verdict.\n\nA failing probe the QA judge dismissed as a brief conflict (a `dismissed` item in `qa-judge.json` naming `probe` and `conflicts_with`) marks two asks the brief cannot both meet: the person settles which one wins at the pull request. Check the conflict is real; if both asks can be met, the unmet one is unbuilt. A real conflict's unmet side is not an unbuilt ask and alone never makes `redo`.\n\nSend the change back (`redo`, with a must_fix item) only for: an ask in the brief or a correction the person gave that was not built (`kind` `ask`); the check failing, including a failed health check, where the artifact does not run as a user runs it (`kind` `check`); or a critical or high defect in product code (`kind` `defect`: wrong behaviour, data loss, a crash or a security problem, or a regression, with the test or path:line that shows it).\nA weakened existing test \u2014 an assertion removed, relaxed, or made trivially true, an expected value changed to match new behaviour, or a test marked skip/xfail \u2014 is reported with `kind` `test` and `breaks` set to what it breaks (e.g. `correction`). The gate does NOT block on it: an expected value updated to match a behaviour the brief asked for is the required edit, and no detector tells the two apart, so a person judges it.\nA form the brief pins for a test (e.g. \"through the real executor\") is part of its ask: a test not in that form leaves the ask unbuilt (`kind` `ask`). An ask whose only evidence is a test that cannot fail is not shown built either: when a review reverted the ask's code and its test still passed, or when the test supplies the behaviour itself (a stub, or a helper doing what the product code should), report it with `kind` `ask`, not `test`. Nor is an ask on a runtime the brief names (the walker or the spine) shown built when nothing in the reviews or the tests ran it on that runtime: a review that left it UNCHECKED or only read the code there, or a design's \"already works\" claim, is not such a run. Unless a test or probe that runs on that runtime already shows it, report it with `kind` `ask` and say in its `what` that a test or probe on that runtime clears it. If that runtime cannot be run in this environment at all (not merely that a review ran out of time or hit an environment error it could fix), treat it as an unavailable tool (see below) instead. Otherwise a merely missing test, a missing edge-case test, or a tautological new test is a follow-up with `kind` `test` and `breaks` `none`.\nThese are always follow-ups, never must_fix: docs wording, style, dead code, minor refactors, and any low or medium finding. Put them in `follow_ups`. If you list one in must_fix anyway, label it with its `kind` (`test`, `docs` or `style`, or a `defect` of `medium` or `low` severity): the gate moves it to the follow-ups and the pull request lists it.\nGive each must_fix item its `kind` (`ask`, `check`, `defect`, `test`, `docs` or `style`), its `severity` (`critical`, `high`, `medium` or `low`) and what it `breaks` (`ask`, `correction`, `health` or `none`). Answer `redo` only when at least one item holds the change back by this rule.\n\nWrite `overwatch-verdict.json` in the run directory holding one JSON object and nothing else that is JSON:\n{\"verdict\": \"pass\" | \"redo\", \"must_fix\": [{\"source\": \"overwatch\", \"where\": \"<path:line>\", \"what\": \"<the defect>\", \"why\": \"<the ask, correction or behaviour it breaks>\", \"kind\": \"ask\" | \"check\" | \"defect\" | \"test\" | \"docs\" | \"style\", \"severity\": \"critical\" | \"high\" | \"medium\" | \"low\", \"breaks\": \"ask\" | \"correction\" | \"health\" | \"none\"}], \"follow_ups\": [\"<a real finding that does not hold the change back>\"], \"corrections\": [{\"id\": \"<its requirement id in authoring-evidence.json, such as ledger-5>\", \"met\": true | false, \"evidence\": \"<test id or path:line>\"}]}\nList every correction and constraint the person gave in `corrections`. `redo` names at least one must_fix item that holds the change back, or a correction that is not met. If a tool or credential needed to judge an ask is unavailable, answer `redo` with one must_fix item whose `what` starts with `UNAVAILABLE:` and names the dependency and the exact action that unblocks it: the run then stops for a person instead of sending the builder a defect it cannot fix.\n{{overwatch_reread}}\n## Authoritative validation and intent baseline\n{{runtime_evidence}}\nLarge requirement inputs (design, strategy, plan) are referenced by path and sha256 above rather than inlined. Read those files from the run directory and read authoring-evidence.json for the full validation receipt.\nWhat sent this attempt back: {{review_feedback}}\n{{qa_gate}}\n{{overwatch_review}}\nThe runtime has already run the check on this revision. Read its receipt and actual output files; do not run it again. Use targeted spot checks only for a concrete uncovered requirement. A numeric score, source inspection and requirement coverage are different evidence. The brief, accepted criteria/design and current user intent ledger are binding. Only explicit user changes or exclusions can alter them; an author, coordinator, reviewer or README cannot waive an ask. Missing required evidence is failed or unverified, never pending-but-passed. Do not modify the implementation. Everything you decide goes in your JSON verdict file, including a tool or credential you need and do not have: that is a must_fix item whose `what` starts with `UNAVAILABLE:`.\n",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
       "post_checks": [],
       "_type": "AgentNode"
     },
+    "pick_corrections": {
+      "id": "pick_corrections",
+      "reads": [],
+      "writes": [],
+      "blocking": true,
+      "evaluator_type": "fn",
+      "evaluator_role": null,
+      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:pick_gate_corrections",
+      "gate_prompt": "deterministically extract the person's corrections to the approved design from the ledger, after the approval and on every send-back to the builder; skip the agent when none is new",
+      "max_iterations": 2,
+      "_type": "GateNode"
+    },
     "prepare": {
       "id": "prepare",
       "reads": [],
       "writes": [
         "brief.json",
+        "check-record.json",
+        "check.txt",
+        "delivery.md",
+        "feedback-initial.json",
         "research-review.txt",
-        "staging/source-snapshot.json",
         "strategy-review.txt",
         "validation.txt"
       ],
       "blocking": true,
       "command": "python -m refactory_dsh.run refactory_dsh.create_ops:prepare_create",
       "callable_name": "refactory_dsh.create_ops:prepare_create",
-      "notes": "read the brief, set up per-run staging, and publish to the prompts",
+      "notes": "read the brief, open the run's worktree on its own package repository, and publish to the prompts",
       "_type": "FnNode"
+    },
+    "prepare_check": {
+      "id": "prepare_check",
+      "reads": [
+        "brief.json"
+      ],
+      "writes": [
+        "authoring-evidence.json",
+        "changed-functions.json",
+        "changes.diff",
+        "check-prep.json",
+        "check-record.json",
+        "check-verdict.json",
+        "check.txt",
+        "empty-input.json",
+        "input-damage.json",
+        "revision.json",
+        "self-check-record.jsonl",
+        "smoke.json",
+        "test-guardedness.json",
+        "timeout-output.txt",
+        "validation.txt"
+      ],
+      "blocking": true,
+      "resource_role": "final_validation",
+      "evaluator_type": "fn",
+      "evaluator_role": null,
+      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:prepare_check",
+      "command_timeout_s": 130200,
+      "gate_prompt": "settle the commit the check and the reviews see; every attempt's self-check runs the tests the change touches here (first or fix-up): a failure goes back to emit as a fix-up, spending no attempt and running no review; the full check runs beside the reviews in fork_qa; a limit stop with an applied commit and current check evidence goes to the report as a draft",
+      "max_iterations": 45,
+      "_type": "GateNode"
     },
     "qa_director": {
       "id": "qa_director",
       "reads": [
-        "authoring-evidence.json",
         "brief.json",
-        "staging/package-diff.json",
+        "changed-functions.json",
+        "design.md",
         "strategy.json"
       ],
       "writes": [
@@ -264,7 +489,7 @@
       "resource_role": "final_validation",
       "role": "ceo",
       "model": "",
-      "prompt_template": "Brief: {{brief}}\n\n## The strategy (the acceptance criteria are in it)\nRead the file `strategy.json` in the run directory. It contains the strategy with acceptance criteria to test the package against.\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. Reviews must mark observed noncompliance as BLOCKING even when the limitation is documented.\n\nYou are the QA director. Design adversarial checks against this package \u2014 the cases a friendly reviewer would not try \u2014 and run them. Canonical smoke has already run. Inspect its receipt and delivered outputs, then run the built mode yourself:\n\nRun the built mode through its public interface at least twice beyond smoke, each on a COPY of the inputs (never the person's originals):\n(a) a fresh input you construct that differs from the sample \u2014 a second report, a variant repo, a different data file \u2014 exercising the same entry point smoke uses (`sandbox.smoke` or the package run path);\n(b) the brief's literal input form \u2014 for example a plain folder when the brief gives a folder, not a git repo.\nRecord each command and its full output. Check the result against the brief's asks. Checksum (`sha256`) the person's real inputs before and after every run; any change is BLOCKING.\n\nUse the smallest input that exercises the mode (one item, one short sentence, one tiny file). The run time is part of the cost; large inputs waste it without better coverage.\n\nCoding-tool checks (run each that applies):\n- If the mode has its own check or gate, show that the check FAILS on a deliberately wrong answer; a check that passes on wrong output is BLOCKING.\n- Show that a crash or exception in model-written code is never reported as success; catch a deliberate raise and confirm exit != 0.\n- Show that model-written code never receives the person's real path; it must receive a copy. Any real path in a model-written command is BLOCKING.\n\nWrite `reviews/qa-runs.json` with one entry per run you executed: `[{\"kind\":\"fresh\"|\"literal\", \"command\":\"<the command>\", \"input_copy\":\"<path to the copy you ran on>\", \"exit_code\":<int>, \"output_excerpt\":\"<first 500 chars of stdout/stderr>\"}]`. Both `fresh` and `literal` kinds must appear.\n\nMissing semantic checks, required output contracts, or other prerequisites remain blocking. Read the actual delivered files against the brief: mathematical explanations need the formula or state/transition, why it counts the requested objects, and verification. Method names, hashes, paths and successful execution alone do not establish that. Through the public package interface, check acceptance of ordinary quoted prose, Unicode and mathematical notation, including nested LaTeX braces, where the contract supports them. Check malformed inputs and unresolved template fields too, recording each acceptance or rejection and its reason. Inspect what score() does not grade, and mark any untested requirement as unverified. If `staging/package-diff.json` exists, use the diff to identify what changed from the source. Write `reviews/qa.md` with each check and its exact result. Every acceptance criterion in the strategy must have a check. Anything that breaks an acceptance criterion is written as BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem. A defect in the code is reported against the code file, even when the requirement it misses comes from design.md or the brief. A problem in a run document (design.md, strategy.json, or another file an earlier step wrote) is reported with that document's path. End the first line of each BLOCKING finding with `[core]` when it breaks an ask in the brief, an acceptance criterion, a correction or constraint the person gave, or existing behaviour (a regression: name the test or file:line that shows it), and with `[non-core]` otherwise: extra tests, docs, edge cases beyond the asks, refactors and style. A finding with no tag counts as core. Non-core findings do not hold the change back; its pull request lists them as follow-ups. Write the blocking marker only at the start of a finding line, in its plain form: BLOCKING: <path>: <description>. Never wrap it in backticks, a code span, or quotation marks while explaining a check or describing the parser. When discussing the marker itself, call it \"the blocking marker\". Write every real finding as a plain line outside any fenced code block, because fenced blocks are not read as findings. When you show the format as an example rather than report a finding, put the example inside a fenced code block.\n## Authoritative validation and intent baseline\n{{runtime_evidence}}\nLarge requirement inputs (design, strategy, plan) are referenced by path and sha256 above rather than inlined. Read those files from the run directory and read authoring-evidence.json for the full validation receipt.\nPrior validation/review diagnostics (resolve any evidence-format errors in your own report): {{validation}}\n{{qa_gate}}\n{{overwatch_review}}\nThe runtime has already executed canonical smoke/acceptance on this revision. Read its receipt and actual output files; Run the built mode as your QA instructions require. A numeric score, source inspection and requirement coverage are different evidence. The brief, accepted criteria/design and current user intent ledger are binding. Only explicit user changes or exclusions can alter them; an author, coordinator, reviewer or README cannot waive an ask. Missing required evidence is failed or unverified, never pending-but-passed. Do not modify the implementation. If a required tool/credential is unavailable, write `UNAVAILABLE:` with the dependency and exact unblock action; do not request recoding or unchanged retries.\n",
+      "prompt_template": "Artifact directory (absolute): {{artifact}}\nRead and run the delivered files at this exact path; do not infer it from your working directory. {{change}}\n\nBrief: {{brief}}\nThe check it must pass: {{check}}\n\n## The approved design\nRead the approved design from `design.md` in the run directory.\n\n## The plan\nRead the synthesis strategy from `strategy.json` in the run directory.\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. Reviews must mark observed noncompliance as BLOCKING even when the limitation is documented.\n\n## Tests the builder says it updated\n{{updated_tests}}\nA test weakened to pass after it failed (assertions removed, weakened or made trivially true) is BLOCKING unless the update follows an ask or correction that retires the behaviour it pinned.\n\nYou are the QA director. Design adversarial checks on the artifact \u2014 the cases a friendly reviewer would not try \u2014 and run them. Vary one semantic property at a time and inspect the actual output, not just the exit code. Include conflicting nearby numbers, unsupported counts, and alternative sign/unit encodings when the interface parses them. Accepted output must match the request; unsupported input must fail clearly without silently substituting a valid case.\n\nCoverage rule: every requirement in the brief, and every runtime when the brief names both, must be covered by at least one probe you actually run, reported with the exact command and its output. A requirement with no run probe is NOT_VERIFIED.\n\nWrite `reviews/qa.md` with each check and its exact result. Anything that breaks an ask in the brief is written as BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem. A defect in the code is reported against the code file, even when the requirement it misses comes from design.md or the brief. A problem in a run document (design.md, strategy.json, or another file an earlier step wrote) is reported with that document's path.\nEnd the first line of each BLOCKING finding with `[core]` when it breaks an ask in the brief, an acceptance criterion, a correction or constraint the person gave, or existing behaviour (a regression: name the test or file:line that shows it), and with `[non-core]` otherwise: extra tests, docs, edge cases beyond the asks, refactors and style. A finding with no tag counts as core. Non-core findings do not hold the change back; its pull request lists them as follow-ups. Write the blocking marker only at the start of a finding line, in its plain form: BLOCKING: <path>: <description>. Never wrap it in backticks, a code span, or quotation marks while explaining a check or describing the parser. When discussing the marker itself, call it \"the blocking marker\". Write every real finding as a plain line outside any fenced code block, because fenced blocks are not read as findings. When you show the format as an example rather than report a finding, put the example inside a fenced code block.\n{{review_instructions}}\nChanged functions:\n{{changed_functions}}\n\n\n## Running the package\nThe artifact directory is the package's root. It is not installed in the person's project until the reviews pass: run it as a person would from the project view {{package_view}}, where it is `.factory/packages/{{name}}` and the person's project is linked in around it (set `REFACTORY_PROJECT={{package_view}}`, and run from there). The package check runs beside you: its smoke runs the mode on the brief's samples and with its input empty, and its receipts (`smoke.json`, `empty-input.json`) are in the run directory once it is done.\n\nRun the built mode through its public interface at least twice beyond smoke, each on a COPY of the inputs (never the person's originals):\n(a) a fresh input you construct that differs from the sample \u2014 a second report, a variant repo, a different data file \u2014 exercising the same entry point smoke uses (`sandbox.smoke` or the package run path);\n(b) the brief's literal input form \u2014 for example a plain folder when the brief gives a folder, not a git repo.\nRecord each command and its full output. Check the result against the brief's asks. Checksum (`sha256`) the person's real inputs before and after every run; any change is BLOCKING.\n\nUse the smallest input that exercises the mode (one item, one short sentence, one tiny file). The run time is part of the cost; large inputs waste it without better coverage.\n\nCoding-tool checks (run each that applies):\n- If the mode has its own check or gate, show that the check FAILS on a deliberately wrong answer; a check that passes on wrong output is BLOCKING.\n- Show that a crash or exception in model-written code is never reported as success; catch a deliberate raise and confirm exit != 0.\n- Show that model-written code never receives the person's real path; it must receive a copy. Any real path in a model-written command is BLOCKING.\n\n## The check runs beside this review\nThe check `{{check}}` runs at the same time as this review, on the same commit, and is judged on its own once the reviews are done, so its result is not available to you. Do not run the whole check yourself. Use targeted spot checks only for a concrete uncovered requirement.\n\n## Requirements and intent baseline\n{{review_baseline}}\nLarge requirement inputs (design, strategy, plan) are referenced by path and sha256 above rather than inlined. Read those files from the run directory.\nPrior validation/review diagnostics (resolve any evidence-format errors in your own report): {{review_feedback}}\n{{qa_gate}}\n{{overwatch_review}}\nA test that also fails on the unchanged base is not this change's defect: the check compares its failures with the base. Report a failing test as BLOCKING only when the change causes it. Leave the run's worktree as you found it: write scratch files outside it.\nA numeric score, source inspection and requirement coverage are different evidence. The brief, accepted criteria/design and current user intent ledger are binding. Only explicit user changes or exclusions can alter them; an author, coordinator, reviewer or README cannot waive an ask. Missing required evidence is failed or unverified, never pending-but-passed. Do not modify the implementation. If a required tool/credential is unavailable, write `UNAVAILABLE:` with the dependency and exact unblock action; do not request recoding or unchanged retries.\n",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -274,20 +499,42 @@
     "qa_director_rerun": {
       "id": "qa_director_rerun",
       "reads": [
-        "authoring-evidence.json",
         "brief.json",
-        "reviews/qa.md",
-        "strategy.json"
+        "changed-functions.json",
+        "design.md",
+        "reviews/qa.md"
       ],
       "writes": [
-        "reviews/qa-rerun.md",
-        "reviews/qa-runs.json"
+        "reviews/qa-rerun.md"
       ],
       "blocking": true,
       "resource_role": "final_validation",
       "role": "ceo",
       "model": "",
-      "prompt_template": "Brief: {{brief}}\n\n## The strategy\nRead the file `strategy.json` in the run directory.\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. Reviews must mark observed noncompliance as BLOCKING even when the limitation is documented.\n\nYou are the QA director, re-running because the previous round did not produce valid run evidence. The gate said:\n{{qa_gate}}\n\nRun the built mode as required:\n\nRun the built mode through its public interface at least twice beyond smoke, each on a COPY of the inputs (never the person's originals):\n(a) a fresh input you construct that differs from the sample \u2014 a second report, a variant repo, a different data file \u2014 exercising the same entry point smoke uses (`sandbox.smoke` or the package run path);\n(b) the brief's literal input form \u2014 for example a plain folder when the brief gives a folder, not a git repo.\nRecord each command and its full output. Check the result against the brief's asks. Checksum (`sha256`) the person's real inputs before and after every run; any change is BLOCKING.\n\nUse the smallest input that exercises the mode.\n\nCoding-tool checks (run each that applies):\n- If the mode has its own check or gate, show that the check FAILS on a deliberately wrong answer; a check that passes on wrong output is BLOCKING.\n- Show that a crash or exception in model-written code is never reported as success; catch a deliberate raise and confirm exit != 0.\n- Show that model-written code never receives the person's real path; it must receive a copy. Any real path in a model-written command is BLOCKING.\n\nWrite `reviews/qa-runs.json` with one entry per run: `[{\"kind\":\"fresh\"|\"literal\", \"command\":\"<cmd>\", \"input_copy\":\"<path>\", \"exit_code\":<int>, \"output_excerpt\":\"<first 500 chars>\"}]`. Both `fresh` and `literal` kinds must appear.\n\nWrite your full review to `reviews/qa-rerun.md`. Report any defect you find as a BLOCKING finding on its own line. End the first line of each BLOCKING finding with `[core]` when it breaks an ask in the brief, an acceptance criterion, a correction or constraint the person gave, or existing behaviour (a regression: name the test or file:line that shows it), and with `[non-core]` otherwise: extra tests, docs, edge cases beyond the asks, refactors and style. A finding with no tag counts as core. Non-core findings do not hold the change back; its pull request lists them as follow-ups. Write the blocking marker only at the start of a finding line, in its plain form: BLOCKING: <path>: <description>. Never wrap it in backticks, a code span, or quotation marks while explaining a check or describing the parser. When discussing the marker itself, call it \"the blocking marker\". Write every real finding as a plain line outside any fenced code block, because fenced blocks are not read as findings. When you show the format as an example rather than report a finding, put the example inside a fenced code block.",
+      "prompt_template": "Artifact directory (absolute): {{artifact}}\nRead and run the delivered files at this exact path; do not infer it from your working directory. {{change}}\n\nBrief: {{brief}}\nThe check it must pass: {{check}}\n\n## The approved design\nRead the approved design from `design.md` in the run directory.\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. Reviews must mark observed noncompliance as BLOCKING even when the limitation is documented.\n\nYou are the QA director, running a coverage re-run. The previous QA round left some requirements with no run probe. Probe ONLY the unverified requirements listed below \u2014 do not repeat probes for requirements that already passed.\n\nUnverified requirements to probe:\n{{qa_coverage_rerun_ids}}\n\nCoverage rule: every requirement listed above must be covered by at least one probe you actually run, reported with the exact command and its output. A probe that runs and fails is a normal finding.\n\nRead the original QA review at `reviews/qa.md` to see what was already covered. Write `reviews/qa-rerun.md` with each check and its exact result. Anything that breaks an ask in the brief is written as BLOCKING: <path>: <description> where <path> is the file the builder must change to fix the problem.\nEnd the first line of each BLOCKING finding with `[core]` when it breaks an ask in the brief, an acceptance criterion, a correction or constraint the person gave, or existing behaviour (a regression: name the test or file:line that shows it), and with `[non-core]` otherwise: extra tests, docs, edge cases beyond the asks, refactors and style. A finding with no tag counts as core. Non-core findings do not hold the change back; its pull request lists them as follow-ups. Write the blocking marker only at the start of a finding line, in its plain form: BLOCKING: <path>: <description>. Never wrap it in backticks, a code span, or quotation marks while explaining a check or describing the parser. When discussing the marker itself, call it \"the blocking marker\". Write every real finding as a plain line outside any fenced code block, because fenced blocks are not read as findings. When you show the format as an example rather than report a finding, put the example inside a fenced code block.\n{{review_instructions}}\nChanged functions:\n{{changed_functions}}\n\n\n## Running the package\nThe artifact directory is the package's root. It is not installed in the person's project until the reviews pass: run it as a person would from the project view {{package_view}}, where it is `.factory/packages/{{name}}` and the person's project is linked in around it (set `REFACTORY_PROJECT={{package_view}}`, and run from there). The package check runs beside you: its smoke runs the mode on the brief's samples and with its input empty, and its receipts (`smoke.json`, `empty-input.json`) are in the run directory once it is done.\n\nRun the built mode through its public interface at least twice beyond smoke, each on a COPY of the inputs (never the person's originals):\n(a) a fresh input you construct that differs from the sample \u2014 a second report, a variant repo, a different data file \u2014 exercising the same entry point smoke uses (`sandbox.smoke` or the package run path);\n(b) the brief's literal input form \u2014 for example a plain folder when the brief gives a folder, not a git repo.\nRecord each command and its full output. Check the result against the brief's asks. Checksum (`sha256`) the person's real inputs before and after every run; any change is BLOCKING.\n\nUse the smallest input that exercises the mode (one item, one short sentence, one tiny file). The run time is part of the cost; large inputs waste it without better coverage.\n\nCoding-tool checks (run each that applies):\n- If the mode has its own check or gate, show that the check FAILS on a deliberately wrong answer; a check that passes on wrong output is BLOCKING.\n- Show that a crash or exception in model-written code is never reported as success; catch a deliberate raise and confirm exit != 0.\n- Show that model-written code never receives the person's real path; it must receive a copy. Any real path in a model-written command is BLOCKING.\n",
+      "tools": [],
+      "timeout": null,
+      "max_iterations": 1,
+      "post_checks": [],
+      "_type": "AgentNode"
+    },
+    "qa_judge": {
+      "id": "qa_judge",
+      "reads": [
+        "authoring-evidence.json",
+        "brief.json",
+        "design.md",
+        "reviews/qa-synthesized.md"
+      ],
+      "writes": [
+        "intent-audit.json",
+        "qa-judge.json"
+      ],
+      "blocking": true,
+      "resource_role": "final_validation",
+      "role": "ceo",
+      "model": "",
+      "prompt_template": "Artifact name: {{name}}\nBrief: {{brief}}\nArtifact directory (absolute): {{artifact}}\n{{change}}\nThe check: {{check}}\n\n## Corrections the person gave when approving the design\n{{gate_corrections}}\n\n## What sent this attempt back\n{{review_feedback}}\n\n## What to read\n`reviews/qa-synthesized.md` in the run directory holds, in full, this attempt's health check, code review and QA director's attack, and the design-blind verifier's report when it gave one, then the check's result, the diff stat and the design's Changes section. `design.md` holds the approved design, whole, and `brief.json` the brief. Read the code at the artifact path wherever a finding needs it.\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. Observed noncompliance is a defect even when the limitation is documented.\n\nYou are the QA judge. The reviewers report; you decide whether this change goes on to the overwatch or back to the builder. Judge each finding on its substance and against the code, never by its wording or its markers: a line that quotes a finding's format, an example or a review rule is not a finding, and neither is a reviewer's tally of its own findings. The check has already passed on this attempt and stays binding; do not run it again.\n\nA test that was updated to pass after failing \u2014 one whose assertions were removed, weakened, or made trivially true \u2014 is a must-fix unless the update legitimately follows an ask or correction that retires the pinned behaviour. The updated-tests section of qa-synthesized.md lists which tests were modified after failing.\n\nSend the change back (`redo`, with a must_fix item) only for: an ask in the brief or a correction the person gave that was not built (`kind` `ask`); the check failing, including a failed health check, where the artifact does not run as a user runs it (`kind` `check`); or a critical or high defect in product code (`kind` `defect`: wrong behaviour, data loss, a crash or a security problem, or a regression, with the test or path:line that shows it).\nA weakened existing test \u2014 an assertion removed, relaxed, or made trivially true, an expected value changed to match new behaviour, or a test marked skip/xfail \u2014 is reported with `kind` `test` and `breaks` set to what it breaks (e.g. `correction`). The gate does NOT block on it: an expected value updated to match a behaviour the brief asked for is the required edit, and no detector tells the two apart, so a person judges it.\nA form the brief pins for a test (e.g. \"through the real executor\") is part of its ask: a test not in that form leaves the ask unbuilt (`kind` `ask`). An ask whose only evidence is a test that cannot fail is not shown built either: when a review reverted the ask's code and its test still passed, or when the test supplies the behaviour itself (a stub, or a helper doing what the product code should), report it with `kind` `ask`, not `test`. Nor is an ask on a runtime the brief names (the walker or the spine) shown built when nothing in the reviews or the tests ran it on that runtime: a review that left it UNCHECKED or only read the code there, or a design's \"already works\" claim, is not such a run. Unless a test or probe that runs on that runtime already shows it, report it with `kind` `ask` and say in its `what` that a test or probe on that runtime clears it. If that runtime cannot be run in this environment at all (not merely that a review ran out of time or hit an environment error it could fix), treat it as an unavailable tool (see below) instead. Otherwise a merely missing test, a missing edge-case test, or a tautological new test is a follow-up with `kind` `test` and `breaks` `none`.\nThese are always follow-ups, never must_fix: docs wording, style, dead code, minor refactors, and any low or medium finding. Put them in `follow_ups`. If you list one in must_fix anyway, label it with its `kind` (`test`, `docs` or `style`, or a `defect` of `medium` or `low` severity): the gate moves it to the follow-ups and the pull request lists it.\nGive each must_fix item its `kind` (`ask`, `check`, `defect`, `test`, `docs` or `style`), its `severity` (`critical`, `high`, `medium` or `low`) and what it `breaks` (`ask`, `correction`, `health` or `none`). Answer `redo` only when at least one item holds the change back by this rule.\n\nA finding that is wrong (it does not hold against the code) is dismissed, with the reason. Two reviewers reporting the same defect is one must_fix item. A failing probe blocks; dismiss one only when meeting it breaks another brief ask, naming its file in `probe` and that ask in `conflicts_with`: the person settles the conflict.\n\nWrite `qa-judge.json` in the run directory holding one JSON object and nothing else that is JSON:\n{\"verdict\": \"proceed\" | \"redo\", \"must_fix\": [{\"source\": \"<the review it came from>\", \"where\": \"<path:line>\", \"what\": \"<the defect>\", \"why\": \"<the ask, correction or behaviour it breaks>\", \"kind\": \"ask\" | \"check\" | \"defect\" | \"test\" | \"docs\" | \"style\", \"severity\": \"critical\" | \"high\" | \"medium\" | \"low\", \"breaks\": \"ask\" | \"correction\" | \"health\" | \"none\"}], \"follow_ups\": [\"<a real finding that does not hold the change back>\"], \"dismissed\": [{\"source\": \"<the review>\", \"finding\": \"<what it said>\", \"why\": \"<why it does not hold, or is not a finding>\", \"probe\": \"\", \"conflicts_with\": \"\"}]}\n`redo` names at least one must_fix item that holds the change back; `proceed` names none. If a tool or credential needed to judge an ask is unavailable, answer `redo` with one must_fix item whose `what` starts with `UNAVAILABLE:` and names the dependency and the exact action that unblocks it: the run then stops for a person instead of sending the builder a defect it cannot fix.\n\nThe evidence map below is the overwatch's starting point once you proceed: when your verdict is `redo`, the builder goes again and the map is made next round, so an empty one (`{\"requirements\": []}`) will do.\n{% if finish_items_check %}{{finish_items_check}}{% endif %}{{qa_judge_reread}}\nWrite intent-audit.json as {\"requirements\":[{\"id\":\"baseline id\", \"requirement\":\"the concrete ask(s) checked\", \"status\":\"pass|fail|unverified|excluded\" (a requirement with no run probe evidence \u2014 no command the reviewer actually executed and whose output it reported \u2014 gets status `unverified`, not `pass`), \"clauses\":[{\"clause\":\"one distinct obligation\", \"sites\":[{\"site\":\"path:line\", \"tests\":[\"test_file::test_name\"], \"scope\":\"connected\"}], \"evidence\":[{\"path\":\"file\", \"detail\":\"finding\"}]}], \"evidence\":[{\"path\":\"actual file path\", \"detail\":\"command/output or precise finding\"}], \"reason\":\"explanation\", \"user_change\":\"ledger id or brief, only for an explicit user exclusion\", \"user_quote\":\"exact text of that explicit exclusion\"}]}. For every constraint or correction row, list each distinct clause \u2014 every separate obligation in the text \u2014 in the \"clauses\" array, each with its own evidence from the diff. Each clause must include a `sites` array: `\"sites\": [{\"site\": \"path:line\", \"tests\": [\"test_file::test_name\"], \"scope\": \"connected\"}]`. Each site names the exact file:line in the diff that builds this clause, the test(s) that reach it, and the evidence scope (local, connected, assembled, artifact). A multi-clause correction must have sites on each clause, not a single site on the row. Cite call sites alongside definition sites: a new helper's definition site needs a sibling call-site entry in an existing file. For each clause whose `sites` is empty, provide a `kind` field: \"prohibition\" (a \"do not\u2026\" clause \u2014 requires a `pattern` field naming the forbidden text), \"doc\" (requires a `path` field naming a changed documentation file \u2014 .md, .rst, .txt or under docs/), \"design\" (requires a non-empty `heading` field naming a design.md heading that exists in the current file), or \"test\" (cite the code site plus the test \u2014 the code site, not the test file, is the site). A site inside a test file is not a code site. The `sites` value must be a JSON array (even if empty); omitting it or setting it to a non-array value is a structural failure.\nScope means (from code_reviewer.md category 8, quoted as written):\n- local: a unit test exists that tests the stated outcome in isolation\n- connected: a test exists that calls a real entry point crossing a module boundary, mocking only external I/O\n- assembled: a smoke test or startup check verifies end-to-end behavior\n- artifact: the artifact exists and has correct content\nThis repository's rules:\n- a test that patches the project's own modules on the tested path is local, not connected;\n- assembled means driving a mode's run() with no project-module patch on the path;\n- artifact means reading the delivered output.\nOmitting a clause that is in the text, or listing a clause with no evidence, is a structural failure. Cover EVERY baseline id in authoring-evidence.json, decomposing compound asks into separate rows with the same id when needed. Map every ask, accepted criterion, design obligation and current ledger instruction to actual current evidence. Evidence paths are relative to the run directory or absolute delivered file paths. Cite existing individual files, never directories, line-number suffixes or intent-audit.json itself. Write every probe fixture you create into the run directory, under a path namespaced to your own node (for example `scratch/<node id>/<name>`), never /tmp or any other outside location and never a peer's shared name: concurrent reviewers stage probes beside each other, so a flat shared name can be clobbered by a peer. The audit accepts only files inside the run directory or the delivered artifact, so a fixture kept elsewhere cannot be cited and its verification is lost. A pass needs a supporting file and specific evidence; an exclusion needs the actual explicit user change id, exact user_quote and reason. Report omissions as fail/unverified with precise reasons, even if other reviewers passed.\nIf authoring-evidence.json contains a non-empty \"process_notes\" list, write a \"process_notes\" key in intent-audit.json as [{\"id\":\"ledger-N\", \"text\":\"the directive\", \"followed\":true|false, \"detail\":\"where in the run artifacts this was or was not followed\"}]. Cite run artifacts other than intent-audit.json. Process notes are not baseline requirements and never block the gate; this section is informational so a person reviewing the run can see whether each directive was honoured.\n",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -308,19 +555,6 @@
       "notes": "write each direction's finding where the reviews will look for it",
       "_type": "FnNode"
     },
-    "register": {
-      "id": "register",
-      "reads": [],
-      "writes": [
-        "registered.json",
-        "staging/package-diff.json"
-      ],
-      "blocking": true,
-      "command": "python -m refactory_dsh.run refactory_dsh.create_ops:register",
-      "callable_name": "refactory_dsh.create_ops:register",
-      "notes": "confirm the registry lists the new package",
-      "_type": "FnNode"
-    },
     "report": {
       "id": "report",
       "reads": [
@@ -332,9 +566,23 @@
       ],
       "blocking": true,
       "resource_role": "final_validation",
-      "command": "python -m refactory_dsh.run refactory_dsh.create_ops:write_result",
-      "callable_name": "refactory_dsh.create_ops:write_result",
-      "notes": "summarise what was created",
+      "command": "python -m refactory_dsh.run refactory_dsh.package_delivery:report_created",
+      "callable_name": "refactory_dsh.package_delivery:report_created",
+      "notes": "summarise what was designed",
+      "_type": "FnNode"
+    },
+    "rerun_probes": {
+      "id": "rerun_probes",
+      "reads": [],
+      "writes": [
+        "reviews/probe-results.json",
+        "reviews/probe-results.md"
+      ],
+      "blocking": true,
+      "resource_role": "final_validation",
+      "command": "python -m refactory_dsh.run refactory_dsh.probe_rerun:rerun_probes",
+      "callable_name": "refactory_dsh.probe_rerun:rerun_probes",
+      "notes": "rerun each probe file the verifier wrote on the attempt in a scratch clone (120 s each, 600 s total, shared with the base rerun); the same probes run on the base in parallel for discrimination (wall-clock seconds in probe-results.json); a failing probe is a blocking defect, a PROBED claim without a probe file of its own is unverified, a requirement no probe tells apart from the base is advisory",
       "_type": "FnNode"
     },
     "research_director": {
@@ -377,26 +625,6 @@
       "max_iterations": 8,
       "_type": "GateNode"
     },
-    "smoke": {
-      "id": "smoke",
-      "reads": [],
-      "writes": [
-        "authoring-evidence.json",
-        "empty-input.json",
-        "revision.json",
-        "smoke.json",
-        "validation.txt"
-      ],
-      "blocking": true,
-      "resource_role": "final_validation",
-      "evaluator_type": "fn",
-      "evaluator_role": null,
-      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.create_ops:gate_smoke",
-      "command_timeout_s": 22395,
-      "gate_prompt": "run the new mode once, and compare a revision with the mode it revises; a mode that cannot score is not finished",
-      "max_iterations": 12,
-      "_type": "GateNode"
-    },
     "strategy_director": {
       "id": "strategy_director",
       "reads": [
@@ -433,18 +661,22 @@
     "synthesize_qa": {
       "id": "synthesize_qa",
       "reads": [
+        "check-record.json",
+        "design.md",
         "reviews/code-review.md",
         "reviews/health-check.md",
-        "reviews/qa.md"
+        "reviews/qa-rerun.md",
+        "reviews/qa.md",
+        "reviews/verification.md"
       ],
       "writes": [
         "reviews/qa-synthesized.md"
       ],
       "blocking": true,
       "resource_role": "final_validation",
-      "command": "python -m refactory_dsh.run refactory_dsh.create_ops:synthesize_qa",
-      "callable_name": "refactory_dsh.create_ops:synthesize_qa",
-      "notes": "merge the three reviews; an absent review is not a passed one",
+      "command": "python -m refactory_dsh.run refactory_dsh.design_ops:synthesize_qa",
+      "callable_name": "refactory_dsh.design_ops:synthesize_qa",
+      "notes": "put this attempt's reviews, its check and its scope in one document, unread; an absent review is not a passed one",
       "_type": "FnNode"
     },
     "synthesize_strategy": {
@@ -471,28 +703,54 @@
       "post_checks": [],
       "_type": "AgentNode"
     },
-    "validate": {
-      "id": "validate",
+    "verifier": {
+      "id": "verifier",
       "reads": [
         "brief.json",
-        "emit.txt"
+        "changed-functions.json",
+        "changes.diff"
       ],
       "writes": [
-        "validation.txt"
+        "reviews/verification.md"
       ],
       "blocking": true,
-      "evaluator_type": "fn",
-      "evaluator_role": null,
-      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.create_ops:validate",
-      "gate_prompt": "import the package and check it is a usable mode",
-      "max_iterations": 12,
-      "_type": "GateNode"
+      "resource_role": "final_validation",
+      "role": "code_reviewer",
+      "model": "",
+      "prompt_template": "Artifact directory (absolute): {{artifact}}\nRead and run the delivered files at this exact path; do not infer it from your working directory. {{change}}\n\nBrief: {{brief}}\n\nChanged functions:\n{{changed_functions}}\n\n\n## Hunk-revert verification\n\nYou have a workspace clone of the attempt.  Use it as a scratch copy for the revert\nchecks below.  Never modify the builder's workspace or the committed tree \u2014 only\nthis clone.\n\n### Requirements and corrections\n\nThe requirements from brief.json and the person's gate corrections are listed below.\nFor each, identify the implementing hunk(s) from the diff and check them.\n\n{{requirements_and_corrections}}\n\n### Method \u2014 for each behaviour-changing requirement or correction above\n\n1. From the diff (changes.diff), identify the hunk(s) that implement it.\n2. In the workspace clone, revert the hunk with `git apply --reverse` on a\n   patch containing only the overlapping hunks, or manually undo the lines.\n3. Run the specific test(s) you judge should catch the revert \u2014 not the whole\n   suite.  Record the command and its output.\n4. Restore the file: `git checkout HEAD -- <file>`.\n5. Report:\n   - The hunk (file:line range).\n   - The test command you ran.\n   - Its output (truncated to the relevant part).\n   - **CAUGHT** when the test failed after the revert (good).\n   - **NOT CAUGHT** when the test still passed after the revert (bad \u2014 report it as a finding).\n\nRequirements that are docs-only or test-only (no behaviour change) are reported as\n**NOT APPLICABLE** \u2014 they need no revert check.\n\n### Time budget\nYour time budget is 1200 s (~20 min), with one\nretry at 2\u00d7 (2400 s) for a total of\n3600 s.  If you run out of time before\nchecking every requirement, report the unchecked ones as **UNCHECKED** (advisory) \u2014\nthey do not block. On a runtime the brief names, though, the judge treats an UNCHECKED\nrequirement as not shown built: still write it as UNCHECKED (not a blocking line), name\nthe runtime, and check those requirements first.\n\n### Edge-case sweep\nAfter the hunk-revert checks, sweep the edge cases. For each requirement in the brief,\nprobe every class below that applies, and say which classes do not apply and why:\n\n- Failure points: inject each failure at every distinct point in the diff where it\n  can occur (e.g. setup, each step/op inside the changed path, verify, the end/close\n  of a pass), not only the first point that works.\n- Position: the first, a middle, and the LAST element of a sequence or loop; make\n  the LAST element fail at each of the failure points above.\n- All / none / exactly-one: e.g. every item fails, no item fails, exactly one fails.\n- Timeouts and hangs: each place a deadline applies; check the deadline actually\n  stops the work and that the timed-out work is not retried.\n- Interaction with control flow: a gate, pause, halt, stop or resume occurring\n  inside the changed path.\n- Concurrency: two branches or items at once, where the change runs in forks or\n  threads.\n- Both runtimes: whenever the brief names both the walker and the spine, or the\n  change touches shared runtime code, run the same probe on the walker AND on the\n  spine (through lowering + the TS drain, where the repo has a harness for it) and\n  compare the results; a difference is a defect. A runtime you could not run the\n  probe on is UNCHECKED for that runtime. A requirement the diff leaves unchanged on a\n  runtime the brief names (no implementing hunk there) is probed on that runtime the\n  same way; reading the code there is not enough. A behaviour-changing requirement with\n  no CAUGHT or PROBED line covering it on a runtime the brief names is not shown built there.\n\nA probe is new code you write and run. Running the builder's existing tests does\nnot count as a probe (you may run them in addition). PROBED means executed, with its\ncommand and output shown; a check made only by reading code is reported as \"READ, not\nprobed\".\n\nSave every probe as its own file under `reviews/probes/` in your workspace, named\n`<requirement-id>-<n>.py` (a Python script, or a test file with `test_` functions, run\nwith pytest) or `<requirement-id>-<n>.sh`, run from the repository root. Its first line\nis a comment stating the requirement, the failure point and the expected outcome. First\ndelete any `reviews/probes/` an earlier attempt left. A probe file must not just call an\nexisting repository test (pytest on an existing test id, or importing and calling a test\nfunction): it makes its own check. Each PROBED line in reviews/verification.md names its\nprobe file (`reviews/probes/<file>`). After you finish, the runtime reruns every probe\nfile on this attempt in a fresh checkout (120 s each,\n600 s in all): a probe that fails is a blocking defect, and a\nPROBED line whose file is missing or only calls an existing test is UNVERIFIED.\n\nEach probe states the exact command you ran and its output. If a probe fails\nfor an environment reason (import path, missing test helper such as loop_ops), fix\nthe environment (e.g. set PYTHONPATH to the repo's test helpers) and rerun the same\nprobe; never substitute a weaker probe. A failing probe is a\ndefect finding. Stay within the time budget above; list every class you did not\nprobe as **UNCHECKED** with the requirement it belongs to.\n\n### Probe import rule\n\nEvery probe must call the changed entry points (the functions listed in\nchanged-functions.json and named in the diff) by importing them from the\nworkspace \u2014 never re-implement or copy their logic into the probe.  Where the\nchange affects how a mode runs, at least one probe drives a real mode graph\n(design, design_fast or the pack mode it touches) through the real op or node,\nnot a hand-built toy graph.  A non-regression probe (one that checks preserved\nbehaviour) must declare `non-regression` or `preserved behaviour` in its\nfirst-line comment.\n\n### Output format in reviews/verification.md\n\nFor each requirement, write a section:\n\n#### Requirement: <short id or summary>\n- Hunk: <file:line-range>\n- Test: <command>\n- Output: <relevant excerpt>\n- Result: CAUGHT | NOT CAUGHT | NOT APPLICABLE | UNCHECKED\n\nThen the edge-case sweep: per requirement, each class as PROBED (probe file\n`reviews/probes/<file>`, command, output, result), \"READ, not probed\", NOT APPLICABLE (why) or UNCHECKED. Then the existing verification methods below.\n\n### Judging\n- A hunk implementing a requirement or correction that no test catches when reverted:\n  BLOCKING: <path:line>: <requirement> is not caught by any test when its hunk is\n  reverted (tested with <test command>)\n  Report it as a finding of kind `check` with severity `high`. The QA judge weighs it:\n  kept as a must-fix of kind `check`, it sends the build back; nothing sends it back\n  without the judge.\n- A probe that fails is a normal defect finding:\n  BLOCKING: <path:line>: <description>\n{{verification_methods}}\nFor each finding, report it as:\nBLOCKING: <file:line>: <description with a runnable counterexample or a cited file:line chain>\nWrite the blocking marker only at the start of a finding line, in its plain form: BLOCKING: <path>: <description>. Never wrap it in backticks, a code span, or quotation marks while explaining a check or describing the parser. When discussing the marker itself, call it \"the blocking marker\". Write every real finding as a plain line outside any fenced code block, because fenced blocks are not read as findings. When you show the format as an example rather than report a finding, put the example inside a fenced code block.\n\ndesign.md is in the run directory. Do NOT read it, or strategy.json, or any review files. You verify the change against the brief and the repository only.\n\nEnd with a line that is exactly VERDICT: PASS when there are no blocking findings, or VERDICT: FAIL when there are any.\n\n## The check runs beside this review\nThe check `{{check}}` runs at the same time, on the same commit, and is judged on its own. Do not run the whole check yourself.\n",
+      "tools": [],
+      "timeout": 1200,
+      "max_iterations": 1,
+      "post_checks": [],
+      "retry": {
+        "on": [
+          "timeout"
+        ],
+        "times": 1,
+        "timeout_factor": 2
+      },
+      "workspace": {
+        "kind": "clone",
+        "of": "attempt",
+        "collect": "files"
+      },
+      "_type": "AgentNode"
     }
   },
   "edges": [
     {
-      "source": "design",
+      "source": "apply_corrections",
       "target": "emit",
+      "condition": null
+    },
+    {
+      "source": "audit_corrections",
+      "target": "overwatch",
+      "condition": null
+    },
+    {
+      "source": "design",
+      "target": "pick_corrections",
       "condition": null
     },
     {
@@ -506,14 +764,29 @@
       "condition": null
     },
     {
-      "source": "gate_overwatch",
-      "target": "emit",
+      "source": "gate_check",
+      "target": "pick_corrections",
       "condition": "reloop"
+    },
+    {
+      "source": "gate_check",
+      "target": "report",
+      "condition": "draft"
+    },
+    {
+      "source": "gate_check",
+      "target": "rerun_probes",
+      "condition": "proceed"
     },
     {
       "source": "gate_overwatch",
       "target": "overwatch",
-      "condition": "audit"
+      "condition": "reread"
+    },
+    {
+      "source": "gate_overwatch",
+      "target": "pick_corrections",
+      "condition": "reloop"
     },
     {
       "source": "gate_overwatch",
@@ -522,18 +795,23 @@
     },
     {
       "source": "gate_qa",
-      "target": "emit",
-      "condition": "reloop"
-    },
-    {
-      "source": "gate_qa",
-      "target": "overwatch",
+      "target": "audit_corrections",
       "condition": "proceed"
     },
     {
       "source": "gate_qa",
+      "target": "pick_corrections",
+      "condition": "reloop"
+    },
+    {
+      "source": "gate_qa",
       "target": "qa_director_rerun",
-      "condition": "reask_qa"
+      "condition": "coverage_rerun"
+    },
+    {
+      "source": "gate_qa",
+      "target": "qa_judge",
+      "condition": "reread"
     },
     {
       "source": "gate_research",
@@ -556,13 +834,28 @@
       "condition": "reloop"
     },
     {
+      "source": "install",
+      "target": "install_gate",
+      "condition": null
+    },
+    {
+      "source": "install_gate",
+      "target": "done",
+      "condition": "proceed"
+    },
+    {
+      "source": "install_gate",
+      "target": "pick_corrections",
+      "condition": "reloop"
+    },
+    {
       "source": "join_qa",
-      "target": "synthesize_qa",
+      "target": "gate_check",
       "condition": null
     },
     {
       "source": "materialise",
-      "target": "validate",
+      "target": "prepare_check",
       "condition": null
     },
     {
@@ -571,13 +864,43 @@
       "condition": null
     },
     {
+      "source": "pick_corrections",
+      "target": "apply_corrections",
+      "condition": "proceed"
+    },
+    {
+      "source": "pick_corrections",
+      "target": "emit",
+      "condition": "skip"
+    },
+    {
       "source": "prepare",
       "target": "survey",
       "condition": null
     },
     {
+      "source": "prepare_check",
+      "target": "fork_qa",
+      "condition": "proceed"
+    },
+    {
+      "source": "prepare_check",
+      "target": "pick_corrections",
+      "condition": "reloop"
+    },
+    {
+      "source": "prepare_check",
+      "target": "report",
+      "condition": "draft"
+    },
+    {
       "source": "qa_director_rerun",
       "target": "synthesize_qa",
+      "condition": null
+    },
+    {
+      "source": "qa_judge",
+      "target": "gate_qa",
       "condition": null
     },
     {
@@ -586,8 +909,13 @@
       "condition": null
     },
     {
-      "source": "register",
-      "target": "smoke",
+      "source": "report",
+      "target": "install",
+      "condition": null
+    },
+    {
+      "source": "rerun_probes",
+      "target": "synthesize_qa",
       "condition": null
     },
     {
@@ -606,16 +934,6 @@
       "condition": "reloop"
     },
     {
-      "source": "smoke",
-      "target": "emit",
-      "condition": "reloop"
-    },
-    {
-      "source": "smoke",
-      "target": "fork_qa",
-      "condition": "proceed"
-    },
-    {
       "source": "strategy_director",
       "target": "synthesize_strategy",
       "condition": null
@@ -627,31 +945,28 @@
     },
     {
       "source": "synthesize_qa",
-      "target": "gate_qa",
+      "target": "qa_judge",
       "condition": null
     },
     {
       "source": "synthesize_strategy",
       "target": "review",
       "condition": null
-    },
-    {
-      "source": "validate",
-      "target": "emit",
-      "condition": "reloop"
-    },
-    {
-      "source": "validate",
-      "target": "register",
-      "condition": "proceed"
     }
   ],
   "start_node": "prepare",
   "terminal": true,
   "knob_values": {
-    "attempts": 3.0,
+    "check_attempts": 3.0,
     "review_attempts": 3.0,
+    "check_timeout_s": 180.0,
+    "check_attempt_cap": 8.0,
+    "fix_rounds": 1.0,
     "refusal_attempts": 3.0,
+    "judge_rereads": 1.0,
+    "self_check_fixups": 2.0,
+    "self_check_timeout_s": 300.0,
+    "builder_timeout_s": 14400.0,
     "research_attempts": 3.0,
     "design_attempts": 2.0,
     "task_ref": "",
@@ -661,7 +976,6 @@
     "profile": "",
     "holdout": "",
     "parts_manifest": "",
-    "check_attempt_cap": 8.0,
     "sample_knobs": "",
     "requires_input": "",
     "data_node": 0.0,
@@ -669,27 +983,31 @@
     "brief": "",
     "revision_of": "",
     "allow_regression": 0.0,
+    "apply_corrections__system_prompt": "",
     "code_reviewer__system_prompt": "",
     "design__system_prompt": "",
+    "early_asks_check__system_prompt": "",
     "emit__system_prompt": "",
     "health_checker__system_prompt": "",
     "overwatch__system_prompt": "",
     "qa_director__system_prompt": "",
     "qa_director_rerun__system_prompt": "",
+    "qa_judge__system_prompt": "",
     "research_director__system_prompt": "",
     "strategy_director__system_prompt": "",
-    "synthesize_strategy__system_prompt": ""
+    "synthesize_strategy__system_prompt": "",
+    "verifier__system_prompt": ""
   },
   "knob_specs": {
-    "attempts": {
+    "check_attempts": {
       "default": 3,
       "kind": "int",
       "lo": 1,
-      "hi": 8,
+      "hi": 5,
       "enum": [],
       "values": [],
       "frozen": false,
-      "description": "how many times the emit step may be retried with the validator's reasons",
+      "description": "how many times the emit step may be retried when the artifact does not pass its check",
       "required": false
     },
     "review_attempts": {
@@ -703,6 +1021,39 @@
       "description": "how many times the review gates may reloop before stopping; defaults to the same as check_attempts",
       "required": false
     },
+    "check_timeout_s": {
+      "default": 180,
+      "kind": "int",
+      "lo": 10,
+      "hi": 1800,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "inactivity limit for the brief's check (seconds of no output); the command is stopped only when it has produced no stdout/stderr for this many seconds, and the shared backstop is the absolute wall cap",
+      "required": false
+    },
+    "check_attempt_cap": {
+      "default": 8,
+      "kind": "int",
+      "lo": 0,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "hard cap on total check attempts including convergence grants; 0 or a value at or below check_attempts disables the extension",
+      "required": false
+    },
+    "fix_rounds": {
+      "default": 1,
+      "kind": "int",
+      "lo": 0,
+      "hi": 10,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "how many fix rounds the builder gets after the first build; every gate's send-back counts against this shared budget, and the run delivers a draft when it is spent",
+      "required": false
+    },
     "refusal_attempts": {
       "default": 3,
       "kind": "int",
@@ -712,6 +1063,50 @@
       "values": [],
       "frozen": true,
       "description": "consecutive refused emissions before the run stops",
+      "required": false
+    },
+    "judge_rereads": {
+      "default": 1,
+      "kind": "int",
+      "lo": 0,
+      "hi": 3,
+      "enum": [],
+      "values": [],
+      "frozen": true,
+      "description": "how many times a round a judge whose verdict could not be read is asked again, with no builder round, before its gate goes on without it",
+      "required": false
+    },
+    "self_check_fixups": {
+      "default": 2,
+      "kind": "int",
+      "lo": 0,
+      "hi": 5,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "how many times the self-check may send an attempt back to emit, spending nothing, before the early stop spends it; a run gets this many times check_attempts",
+      "required": false
+    },
+    "self_check_timeout_s": {
+      "default": 300,
+      "kind": "int",
+      "lo": 10,
+      "hi": 600,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "inactivity limit for the self-check's tests (seconds of no output); never more than a third of check_timeout_s",
+      "required": false
+    },
+    "builder_timeout_s": {
+      "default": 14400,
+      "kind": "int",
+      "lo": 60,
+      "hi": 43200,
+      "enum": [],
+      "values": [],
+      "frozen": true,
+      "description": "the most wall time the builder's model session may take (a backstop: it is stopped sooner after 10 minutes with no model output and no running command); its retry gets the same",
       "required": false
     },
     "research_attempts": {
@@ -813,17 +1208,6 @@
       "description": "the parts manifest (parts.json with train/val/test id lists) the produced mode's runs use; the smoke samples only its train ids. A relative path, here or in the profile, is the project's (`refactory optimize` reads one against its working directory) (empty: the profile's, else the holdout fraction's split)",
       "required": false
     },
-    "check_attempt_cap": {
-      "default": 8,
-      "kind": "int",
-      "lo": 0,
-      "hi": null,
-      "enum": [],
-      "values": [],
-      "frozen": false,
-      "description": "hard cap on total check attempts including convergence grants; 0 or a value at or below the regular attempts disables the extension",
-      "required": false
-    },
     "sample_knobs": {
       "default": "",
       "kind": "str",
@@ -901,6 +1285,17 @@
       "description": "for an edit: skip original-mode execution and score comparison; still validate the revised mode (default false)",
       "required": false
     },
+    "apply_corrections__system_prompt": {
+      "default": "",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "system prompt for apply_corrections",
+      "required": false
+    },
     "code_reviewer__system_prompt": {
       "default": "",
       "kind": "str",
@@ -921,6 +1316,17 @@
       "values": [],
       "frozen": false,
       "description": "system prompt for design",
+      "required": false
+    },
+    "early_asks_check__system_prompt": {
+      "default": "",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "system prompt for early_asks_check",
       "required": false
     },
     "emit__system_prompt": {
@@ -978,6 +1384,17 @@
       "description": "system prompt for qa_director_rerun",
       "required": false
     },
+    "qa_judge__system_prompt": {
+      "default": "",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "system prompt for qa_judge",
+      "required": false
+    },
     "research_director__system_prompt": {
       "default": "",
       "kind": "str",
@@ -1009,6 +1426,17 @@
       "values": [],
       "frozen": false,
       "description": "system prompt for synthesize_strategy",
+      "required": false
+    },
+    "verifier__system_prompt": {
+      "default": "",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "system prompt for verifier",
       "required": false
     }
   }

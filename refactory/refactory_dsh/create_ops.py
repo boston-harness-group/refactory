@@ -1607,122 +1607,138 @@ def check_package(
     return problems
 
 
+def install_conflict(ctx: Any, project: Path, kept: str) -> None:
+    """Refuse when the shared package changed since this run's prepare; ``kept`` says
+    where this run's work is kept for inspection.
+
+    The shared ``.factory/packages/<name>/`` must be as ``prepare_create`` recorded it
+    (``source_hash``, ``source_existed``), including not existing when it did not; an
+    edit into a new name also needs its source package unchanged, and its destination
+    as recorded (``dest_hash``, ``dest_existed``). The refusal names the other run (read
+    from ``.origin.json``).
+
+    Reloop safety: when the shared package's ``.origin.json`` names this run, it is this
+    run's own earlier registration, and replacing it is the intended behaviour.
+    """
+    name = str(ctx.facts["name"])
+    shared = registry.workspace_root(project) / name
+    source_hash = ctx.facts.get("source_hash", "")
+    source_existed = ctx.facts.get("source_existed", source_hash != "")
+    own_run_id = _invocation_run_id(ctx.workdir)
+    # When editing from a different source package, verify the source
+    # hasn't changed since prepare recorded its hash.
+    _revision_of_fact = str(ctx.facts.get("revision_of") or "")
+    _source_pkg = _revision_of_fact.split("/")[0] if _revision_of_fact else ""
+    if _source_pkg and _source_pkg != name:
+        source_loc = registry.workspace_root(project) / _source_pkg
+        if source_existed:
+            if source_loc.exists():
+                current_source = _dir_hash(source_loc)
+                if current_source != source_hash:
+                    other_run = _origin_run_id(source_loc)
+                    other_info = f" (registered by run {other_run})" if other_run else ""
+                    raise ValueError(
+                        f"the source package {_source_pkg!r} changed since this run's "
+                        f"prepare (hash {source_hash[:12]} -> {current_source[:12]})"
+                        f"{other_info}; another run registered it first. This run's "
+                        f"package is kept at {kept} for inspection."
+                    )
+            else:
+                raise ValueError(
+                    f"the source package {_source_pkg!r} existed when this run's "
+                    f"prepare ran, but it is gone now; another run deleted it. "
+                    f"This run's package is kept at {kept} "
+                    f"for inspection."
+                )
+        # For the destination check below: use the destination's recorded
+        # state from prepare, not the source's.  An edit whose destination
+        # already existed at prepare must not be falsely refused.
+        source_hash = ctx.facts.get("dest_hash", "")
+        source_existed = ctx.facts.get("dest_existed", False)
+    if shared.exists():
+        current = _dir_hash(shared)
+        # A reloop: this run already registered the package on a previous
+        # iteration.  The origin stamp written by _stamp_origin_run_id
+        # identifies the registering run, so a match means the shared
+        # package is ours and safe to overwrite.
+        if _origin_run_id(shared) != own_run_id:
+            if not source_existed:
+                # Package did not exist at prepare but now does: another run created it.
+                other_run = _origin_run_id(shared)
+                other_info = f" (registered by run {other_run})" if other_run else ""
+                raise ValueError(
+                    f"the shared package {name!r} did not exist when this run's prepare "
+                    f"ran, but it exists now{other_info}; another run registered it first. "
+                    f"This run's package is kept at {kept} for inspection."
+                )
+            if current != source_hash:
+                other_run = _origin_run_id(shared)
+                other_info = f" (registered by run {other_run})" if other_run else ""
+                raise ValueError(
+                    f"the shared package {name!r} changed since this run's prepare "
+                    f"(hash {source_hash[:12]} -> {current[:12]}){other_info}; another run "
+                    f"registered it first. This run's package is kept at "
+                    f"{kept} for inspection."
+                )
+    elif source_existed:
+        raise ValueError(
+            f"the shared package {name!r} existed when this run's prepare ran, "
+            f"but it is gone now; another run deleted it. "
+            f"This run's package is kept at {kept} for inspection."
+        )
+
+
+def swap_in(source: Path, shared: Path) -> None:
+    """Put a copy of ``source`` at ``shared`` atomically: copy it to a sibling temporary
+    directory, rename the old package aside, rename the new one in, then delete the old.
+    A failure part way puts the old package back."""
+    import tempfile
+
+    name = shared.name
+    shared.parent.mkdir(parents=True, exist_ok=True)
+    temp = Path(tempfile.mkdtemp(prefix=f".{name}-", dir=shared.parent))
+    old_aside: Path | None = None
+    try:
+        dest = temp / name
+        # Links stay links: the staged package holds only links inside itself.
+        shutil.copytree(source, dest, symlinks=True)
+        if shared.exists():
+            old_aside = shared.with_name(f".{name}-old-{os.getpid()}")
+            shared.rename(old_aside)
+        dest.rename(shared)
+    except BaseException:
+        # Roll back: if we moved the old aside, put it back.
+        if old_aside is not None and old_aside.exists() and not shared.exists():
+            old_aside.rename(shared)
+        raise
+    finally:
+        if old_aside is not None and old_aside.exists():
+            shutil.rmtree(old_aside, ignore_errors=True)
+        if temp.exists():
+            shutil.rmtree(temp, ignore_errors=True)
+
+
 def register(ctx: Any) -> dict[str, Any]:
     """Confirm the registry now sees the package under its own name.
 
-    When the run staged the package in its own directory (``prepare_create``), copy it
-    atomically to the shared ``.factory/packages/<name>/``.  If the shared package's
-    state differs from what ``prepare`` recorded — including when it now exists and did
-    not before — refuse and name the other run (read from ``.origin.json``).
-
-    Reloop safety: when the shared package's ``.origin.json`` names this run, the
-    conflict check is skipped — this run already registered it on a previous iteration,
-    and re-registering the updated staging copy is the intended behaviour.
+    When the run staged the package in its own directory, copy it atomically to the
+    shared ``.factory/packages/<name>/`` (`swap_in`), unless the shared package changed
+    since this run's prepare (`install_conflict`).
     """
     name = str(ctx.facts["name"])
     staging_root = ctx.facts.get("package_root")
     # The one project this step writes into and reads back from (C1).
     project = project_for_writes(workdir=ctx.workdir)
     if staging_root:
-        import tempfile
         shared = registry.workspace_root(project) / name
-        # Detect whether the shared package changed since prepare.
-        source_hash = ctx.facts.get("source_hash", "")
-        source_existed = ctx.facts.get("source_existed", source_hash != "")
-        own_run_id = _invocation_run_id(ctx.workdir)
-        # When editing from a different source package, verify the source
-        # hasn't changed since prepare recorded its hash.
-        _revision_of_fact = str(ctx.facts.get("revision_of") or "")
-        _source_pkg = _revision_of_fact.split("/")[0] if _revision_of_fact else ""
-        if _source_pkg and _source_pkg != name:
-            source_loc = registry.workspace_root(project) / _source_pkg
-            if source_existed:
-                if source_loc.exists():
-                    current_source = _dir_hash(source_loc)
-                    if current_source != source_hash:
-                        other_run = _origin_run_id(source_loc)
-                        other_info = f" (registered by run {other_run})" if other_run else ""
-                        raise ValueError(
-                            f"the source package {_source_pkg!r} changed since this run's "
-                            f"prepare (hash {source_hash[:12]} -> {current_source[:12]})"
-                            f"{other_info}; another run registered it first. This run's "
-                            f"staged package is kept at {staging_root} for inspection."
-                        )
-                else:
-                    raise ValueError(
-                        f"the source package {_source_pkg!r} existed when this run's "
-                        f"prepare ran, but it is gone now; another run deleted it. "
-                        f"This run's staged package is kept at {staging_root} "
-                        f"for inspection."
-                    )
-            # For the destination check below: use the destination's recorded
-            # state from prepare, not the source's.  An edit whose destination
-            # already existed at prepare must not be falsely refused.
-            dest_hash = ctx.facts.get("dest_hash", "")
-            dest_existed = ctx.facts.get("dest_existed", False)
-            source_hash = dest_hash
-            source_existed = dest_existed
-        if shared.exists():
-            current = _dir_hash(shared)
-            # A reloop: this run already registered the package on a previous
-            # iteration.  The origin stamp written by _stamp_origin_run_id
-            # identifies the registering run, so a match means the shared
-            # package is ours and safe to overwrite.
-            is_reloop = _origin_run_id(shared) == own_run_id
-            if not is_reloop:
-                if not source_existed:
-                    # Package did not exist at prepare but now does: another run created it.
-                    other_run = _origin_run_id(shared)
-                    other_info = f" (registered by run {other_run})" if other_run else ""
-                    raise ValueError(
-                        f"the shared package {name!r} did not exist when this run's prepare "
-                        f"ran, but it exists now{other_info}; another run registered it first. "
-                        f"This run's staged package is kept at {staging_root} for inspection."
-                    )
-                if current != source_hash:
-                    other_run = _origin_run_id(shared)
-                    other_info = f" (registered by run {other_run})" if other_run else ""
-                    raise ValueError(
-                        f"the shared package {name!r} changed since this run's prepare "
-                        f"(hash {source_hash[:12]} -> {current[:12]}){other_info}; another run "
-                        f"registered it first. This run's staged package is kept at "
-                        f"{staging_root} for inspection."
-                    )
-        elif source_existed:
-            raise ValueError(
-                f"the shared package {name!r} existed when this run's prepare ran, "
-                f"but it is gone now; another run deleted it. "
-                f"This run's staged package is kept at {staging_root} for inspection."
-            )
+        install_conflict(ctx, project, str(staging_root))
         # Record the source-versus-staged diff for reviewers before copying.
         _record_staging_diff(ctx, Path(staging_root))
         # Write this run's id into the staged .origin.json before copying, and that its
         # smoke has not passed yet: the listing marks it until it does (dm-264).
         _stamp_origin_run_id(Path(staging_root), ctx.workdir)
         registry.record_smoke(Path(staging_root), registry.SMOKE_PENDING)
-        # Atomic swap: write to a sibling temp dir, rename the old aside, rename
-        # the new in, then delete the old.
-        shared.parent.mkdir(parents=True, exist_ok=True)
-        temp = Path(tempfile.mkdtemp(prefix=f".{name}-", dir=shared.parent))
-        old_aside: Path | None = None
-        try:
-            dest = temp / name
-            # Links stay links: the staged package holds only links inside itself.
-            shutil.copytree(staging_root, dest, symlinks=True)
-            if shared.exists():
-                old_aside = shared.with_name(f".{name}-old-{os.getpid()}")
-                shared.rename(old_aside)
-            dest.rename(shared)
-        except BaseException:
-            # Roll back: if we moved the old aside, put it back.
-            if old_aside is not None and old_aside.exists() and not shared.exists():
-                old_aside.rename(shared)
-            raise
-        finally:
-            if old_aside is not None and old_aside.exists():
-                shutil.rmtree(old_aside, ignore_errors=True)
-            if temp.exists():
-                shutil.rmtree(temp, ignore_errors=True)
+        swap_in(Path(staging_root), shared)
     elif (registry.workspace_root(project) / name).is_dir():
         # Written in place by `materialise`: it is listed from now on, unverified.
         registry.record_smoke(registry.workspace_root(project) / name,
@@ -1888,94 +1904,45 @@ def _dir_hash(root: Path) -> str:
 
 
 def prepare_create(ctx: Any) -> dict[str, Any]:
-    """Read the brief and set up a per-run staging directory for the package.
+    """Read the brief, and set the run up on the build loop (`build_loop.wire_build_loop`).
 
-    This replaces ``prepare()`` for create/edit modes that need isolation.  The
-    package is written into a staging directory inside the run directory rather
-    than the shared ``.factory/packages/<name>/``, so two parallel runs of the
-    same package name never collide.  For edit mode, the source package is copied
-    into the staging directory and its content hash recorded so ``register()``
-    can detect mid-run changes.
+    The package is built in the run's own scratch repository (`package_delivery.open_repo`):
+    its base commit is the package an edit revises, its files as they are now, or nothing
+    for a creation, and the run's worktree is opened on it (`repo_change.locate`), so the
+    builder edits a clone of the last attempt and every attempt is a commit. Nothing is
+    written into the person's project until the reviews pass (`package_delivery`), and the
+    shared package's state is recorded here for that install's conflict check
+    (`install_conflict`).
 
-    Why staging rather than a git worktree: ``.factory/`` is in ``.gitignore``
-    in this repository, so a git worktree of the project contains no
-    ``.factory/packages/``, and nothing written there can become a commit.
+    The loop's own facts and files come from `design_ops.build_loop_start`, its
+    acceptance is the package check (``acceptance`` ``package``, `package_check`), and
+    ``delivery.md`` says where the package will be installed, for the approval card.
+
+    Why a scratch repository rather than a worktree of the project: ``.factory/`` is in
+    ``.gitignore``, so a worktree of the project contains no ``.factory/packages/``, and
+    nothing written there can become a commit.
     """
     # The project the package is written into, said before anything is: never
-    # refactory's own checkout (C1). Then the baseline that has every agent node watch
-    # refactory's checkout for paths written under its package roots (dm-164).
-    from refactory_dsh import target_guard
+    # refactory's own checkout (C1).
+    from refactory_dsh import design_ops, package_check, package_delivery, repo_change, target_guard
 
     project = project_for_writes(workdir=ctx.workdir)
     # A holdout the smoke could not use is said now, before the first model call.
     _given_holdout(ctx)
-    # First, run the original prepare to get all the standard facts.
     prepared = prepare(ctx)
     name = str(prepared["name"])
-    target_guard.record(ctx.workdir, project)
 
-    # Set up the staging directory.  Resolve to an absolute path so that
-    # downstream subprocess calls (verify_sandboxed) can find the package when
-    # their cwd is set to the staging project directory.
-    staging_base = Path(ctx.workdir).resolve() / STAGING_DIR
-    pkg_root = staging_base / ".factory" / "packages" / name
-    pkg_root.mkdir(parents=True, exist_ok=True)
-
-    # For edit mode: if a source package exists, copy it into staging.
-    # Record both the hash and whether the package existed, so register can
-    # refuse when a new package appears (source_hash="" was previously skipped).
-    source_hash = ""
-    source_existed = False
-    # When revision_of is set (edit mode), use the package component of
-    # revision_of (the part before the first '/') to find the source.
+    # When revision_of is set (edit mode), the package component of revision_of (the
+    # part before the first '/') is the source.
     revision_of = str(prepared.get("revision_of") or "")
-    if revision_of:
-        source_pkg_name = revision_of.split("/")[0]
-    else:
-        source_pkg_name = name
+    source_pkg_name = revision_of.split("/")[0] if revision_of else name
     shared = registry.workspace_root(project_for_nodes()) / source_pkg_name
-
-    # Snapshot the source package's files so register() can record a diff for
-    # reviewers.  For a new create the snapshot is empty; for edit it captures
-    # every file in the shared package before the run touches it.
-    source_files: dict[str, str | None] = {}
-    # The untouched starting point every `materialise` applies its answer to: the
-    # source package for an edit, nothing for a create. Rebuilt here, so a run that
-    # prepares again starts from the source as it is now.
-    baseline = _baseline_root(pkg_root)
-    if baseline.exists():
-        shutil.rmtree(baseline)
-    baseline.mkdir(parents=True)
-    if shared.is_dir():
-        # Copy existing package as the starting point for an edit. A link out of the
-        # package is dropped, never copied as the file it points at (`_copy_package`).
-        _copy_package(shared, pkg_root)
-        dropped = _copy_package(shared, baseline)
-        if dropped:
-            # Said where the person reads it: as a run warning now, and in the report
-            # (`write_result` reads them back from the brief).
-            from refactory_dsh import target_guard
-
-            for link in dropped:
-                target_guard.warn(_dropped_link_warning(source_pkg_name, link))
-            ctx.write_json("brief.json", {**(ctx.read_json("brief.json", {}) or {}),
-                                          "dropped_links": dropped})
-        source_hash = _dir_hash(shared)
-        source_existed = True
-        for _src_path in sorted(shared.rglob("*")):
-            if _src_path.is_file():
-                if "__pycache__" in _src_path.parts or _src_path.suffix == ".pyc":
-                    continue
-                _rel = str(_src_path.relative_to(shared))
-                try:
-                    source_files[_rel] = _src_path.read_text()
-                except (UnicodeDecodeError, OSError):
-                    source_files[_rel] = None  # binary or unreadable
-    ctx.write_json(f"{STAGING}/source-snapshot.json", source_files)
-
-    # When revision_of differs from name (editing into a new destination),
-    # record the destination's state separately so register() can check each
-    # against its own record.
+    # Record both the hash and whether the package existed, so the install can refuse
+    # when a package appears, changes or goes while the run works.
+    source_hash = _dir_hash(shared) if shared.is_dir() else ""
+    source_existed = shared.is_dir()
+    # When revision_of differs from name (editing into a new destination), record the
+    # destination's state separately, so the install checks each against its own record.
     dest_hash = ""
     dest_existed = False
     if revision_of and source_pkg_name != name:
@@ -1984,9 +1951,34 @@ def prepare_create(ctx: Any) -> dict[str, Any]:
             dest_hash = _dir_hash(dest_shared)
             dest_existed = True
 
+    repo, dropped = package_delivery.open_repo(ctx.workdir, name,
+                                               shared if revision_of and shared.is_dir() else None)
+    if dropped:
+        # Said where the person reads it: as a run warning now, and in the report
+        # (`result_payload` reads them back from the brief).
+        for link in dropped:
+            target_guard.warn(_dropped_link_warning(source_pkg_name, link))
+        ctx.write_json("brief.json", {**(ctx.read_json("brief.json", {}) or {}),
+                                      "dropped_links": dropped})
+    located = repo_change.locate(ctx, name, {"target": str(repo)}, in_worktree=True,
+                                 record=False)
+    # The guard watches the person's project (C1), and refactory's checkout under its
+    # package roots (dm-164); an edit of the run's worktree by emit is refused there too.
+    target_guard.record(ctx.workdir, project, output_only=repo_change.OUTPUT_ONLY,
+                        also=(Path(located["worktree"]),))
+    loop = design_ops.build_loop_start(ctx, brief=str(prepared["brief"]),
+                                       deliverable_kind="artifact")
+    ctx.write_json("brief.json", {**(ctx.read_json("brief.json", {}) or {}),
+                                  "check": package_check.COMMAND})
+    planned = package_delivery.plan(project, name, revision_of)
+    ctx.write_text("delivery.md", package_delivery.delivery_md(planned, located))
     return {
         **prepared,
-        "package_root": str(pkg_root),
+        **loop,
+        **located,
+        "check": package_check.COMMAND,
+        "acceptance": package_check.PACKAGE,
+        "delivery": planned,
         "source_hash": source_hash,
         "source_existed": source_existed,
         "dest_hash": dest_hash,
@@ -3101,26 +3093,38 @@ def write_result(ctx: Any) -> dict[str, Any]:
     from refactory_dsh.authoring_evidence import require_completion
 
     require_completion(ctx)
-    contracts = _mode_contracts(str(ctx.facts["name"]))
+    payload = result_payload(ctx, _mode_contracts(str(ctx.facts["name"])),
+                             package_dir=str(ctx.facts.get("package_path") or ""))
+    ctx.write_json("create.json", payload)
+    return {"created": json.dumps(payload, default=str)}
+
+
+def result_payload(ctx: Any, contracts: dict[str, list[dict[str, Any]]], *,
+                   package_dir: str) -> dict[str, Any]:
+    """What create mode's report says about the package a run made: its files, its Task
+    binding and contracts (``contracts``, as `_mode_contracts` reads them), its smoke and
+    empty-input receipts, its README (at ``package_dir``), the evidence and the audit, any
+    damage to the person's input, and for an edit the comparison with what it revises."""
     nodes = [node for mode_nodes in contracts.values() for node in mode_nodes]
     metadata = _binding_metadata([node["task_ref"] for node in nodes if node.get("task_ref")], bool(nodes))
+    smoke = ctx.read_json("smoke.json", {}) or {}
     payload = {
         "package": ctx.facts.get("name"),
         "extends": ctx.facts.get("extends"),
         "files": ctx.facts.get("files", []),
         "registered": ctx.facts.get("registered"),
-        "smoke_score": ctx.facts.get("smoke_score"),
+        "smoke_score": ctx.facts.get("smoke_score", smoke.get("score")),
         # What kind of harness this run produced: the Task it is bound to, or that it
         # is the single-shot special case. A reader of the run's own result must not
         # have to infer that from the package.
         **metadata,
         "mode_contracts": contracts,
         # The split the smoke sampled and what a person should know about it.
-        "smoke_split": (ctx.read_json("smoke.json", {}) or {}).get("split"),
-        "smoke_warnings": (ctx.read_json("smoke.json", {}) or {}).get("warnings") or [],
+        "smoke_split": smoke.get("split"),
+        "smoke_warnings": smoke.get("warnings") or [],
         "validation_evidence": ctx.read_json("authoring-evidence.json", None),
         "empty_input_check": ctx.read_json("empty-input.json", None),
-        **_readme_report(ctx),
+        **_readme_report(ctx, package_dir),
         "intent_audit": ctx.read_json("intent-audit.json", None),
     }
     from refactory_dsh import empty_input, input_guard
@@ -3140,24 +3144,26 @@ def write_result(ctx: Any) -> dict[str, Any]:
     if warnings:
         payload["warnings"] = warnings
     if ctx.facts.get("revision_of"):
+        revision = ctx.read_json("revision.json", {}) or {}
         payload.update({
             "revision_of": ctx.facts.get("revision_of"),
-            "before_score": ctx.facts.get("before_score"),
-            "after_score": ctx.facts.get("after_score"),
-            "regressed": ctx.facts.get("regressed"),
-            "revision_note": ctx.facts.get("revision_note"),
+            "before_score": ctx.facts.get("before_score", revision.get("before_score")),
+            "after_score": ctx.facts.get("after_score", revision.get("after_score")),
+            "regressed": ctx.facts.get("regressed", revision.get("regressed")),
+            "revision_note": ctx.facts.get("revision_note", revision.get("note")),
         })
-    ctx.write_json("create.json", payload)
-    return {"created": json.dumps(payload, default=str)}
+    return payload
 
 
-def _readme_report(ctx: Any) -> dict[str, Any]:
-    """Whether the package the run leaves behind has a README.md.
+def _readme_report(ctx: Any, package: str | None = None) -> dict[str, Any]:
+    """Whether the package the run leaves behind (at ``package``, by default the run's
+    ``package_path``) has a README.md.
 
     New packages are required to have one (C13); edits of existing packages
     warn when it is missing.
     """
-    package = str(ctx.facts.get("package_path") or "")
+    if package is None:
+        package = str(ctx.facts.get("package_path") or "")
     if not package or not Path(package).is_dir():
         return {}
     if (Path(package) / "README.md").is_file():

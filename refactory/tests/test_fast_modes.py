@@ -124,21 +124,67 @@ def test_design_project_change_preserves_source_and_unmodified_files(tmp_path, m
 
 
 def test_create_fast_keeps_admission_and_canonical_smoke(tmp_path, monkeypatch):
+    """create_fast on design_fast's pieces: its builder writes the package in a clone of
+    the run's scratch repository, its focused check is the package check (the structure
+    and the smoke), and the package is installed once its QA passes."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     name = "fast_counter"
     mode = CreateFastMode()
     state = mode.state_dict()
     state["knobs"]["single_shot"]["value"] = True
     mode.load_state_dict(state)
-    run = mode.run(tmp_path / "run", model=FakeModel([PLAN, render(good_files(name)), QA_PASS]),
-                   task={"name": name, "brief": "a reusable counter"})
+    model = FakeModel([PLAN, render(good_files(name)), QA_PASS])
+    run = mode.run(tmp_path / "run", model=model, task={"name": name, "brief": "a reusable counter"})
     assert run.exit_ok, run.error
     result = json.loads((tmp_path / "run/create.json").read_text())
     assert result["fast"]["structural_admission"] == "passed"
     assert result["fast"]["canonical_smoke"] == "passed"
-    assert result["fast"]["runtime_check"]["status"] == "not_requested"
+    assert result["fast"]["runtime_check"]["command"] == "refactory-package-check"
+    assert result["fast"]["runtime_check"]["status"] == "pass"
+    assert result["installed"] is True
     assert registry.load(name, tmp_path).ids() == [f"{name}/counter"]
     assert json.loads((tmp_path / "run/survey.json").read_text()) == {"packages": []}
+    # One build, in a workspace.
+    builds = [i for i, prompt in enumerate(model.prompts) if "Current stage: write the package" in prompt]
+    assert len(builds) == 1 and model.cwds[builds[0]] is not None
+
+
+def test_create_fast_sends_a_failing_package_check_back_once(tmp_path, monkeypatch):
+    """The package check is create_fast's focused check: a package without its README goes
+    back to the builder with the reason, within the repair bound."""
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    name = "fast_counter"
+    files = good_files(name)
+    readme = files.pop("README.md")
+    mode = CreateFastMode()
+    state = mode.state_dict()
+    state["knobs"]["single_shot"]["value"] = True
+    mode.load_state_dict(state)
+    model = FakeModel([PLAN, render(files), render({"README.md": readme}), QA_PASS])
+    run = mode.run(tmp_path / "run", model=model, task={"name": name, "brief": "a reusable counter"})
+    assert run.exit_ok, run.error
+    builds = [prompt for prompt in model.prompts if "Current stage: write the package" in prompt]
+    assert len(builds) == 2 and "README" in builds[1].split("Repair findings:", 1)[1]
+    assert json.loads((tmp_path / "run/fast-report.json").read_text())["repairs_used"] == 1
+    assert (registry.workspace_root(tmp_path) / name / "README.md").read_text() == readme
+
+
+def test_edit_fast_starts_from_the_source_and_keeps_its_readme(tmp_path, monkeypatch):
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    name = "fast_counter"
+    source = registry.workspace_root(tmp_path) / name
+    source.mkdir(parents=True)
+    for relative, text in good_files(name).items():
+        (source / relative).write_text(text)
+    readme = (source / "README.md").read_text()
+    revised = good_files(name)["ops.py"].replace("for the counter mode", "for the revised counter")
+    mode = EditFastMode()
+    model = FakeModel([render({"ops.py": revised}), QA_PASS])
+    run = mode.run(tmp_path / "run", model=model,
+                   task={"name": name, "brief": "say it is revised", "mode": f"{name}/counter"})
+    assert run.exit_ok, run.error
+    assert (source / "ops.py").read_text() == revised
+    assert (source / "README.md").read_text() == readme
 
 
 def test_qa_cannot_silently_repair_or_invalidate_checked_source(tmp_path, monkeypatch):
