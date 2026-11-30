@@ -12,11 +12,12 @@ Each test maps to one or more items in the parity checklist
   #9  — test_today_metadata_id_overrides,
          test_today_metadata_path_overrides (metadata id/path override)
   #10 — test_today_limit_ignored_for_task   (limit not applied to Task)
-  #18 — test_holdout_with_manifest_is_val   (holdout → manifest val)
+  #18 — test_holdout_selects_val_items      (holdout → manifest val)
   #26 — test_spine_current_item_no_grader_fields,
          test_wp_current_item_no_grader_fields (grader fields hidden)
-  #27 — test_spine_begin_no_grader_fields   (begin stdout + checkpoint)
-  #28 — test_today_path_not_hidden          (path stays in node_item)
+  #27 — test_spine_begin_no_grader_fields   (begin stdout; TS spine stores
+         stdout as its checkpoint, so pinning stdout covers #27)
+  #28 — test_today_path_not_hidden          (path stays in current_item)
   #35 — test_wp_check_laid_item_files       (WP calls check_laid_item_files)
   #40 — test_walker_verify_none_no_record   (verify→None on walker)
   #48 — test_spine_current_item_before_setup,
@@ -29,8 +30,9 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import os
+import re
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -38,19 +40,14 @@ from refactory_dsh import items, lowering, nn, profiles
 from refactory_dsh import task as task_module
 from refactory_dsh.nn.executor import CURRENT_ITEM, execute, load_items
 from refactory_dsh.task import (
-    HOLDOUT,
     Task,
     TaskError,
     TaskInstance,
     VerifyResult,
     load_task,
     make_manifest,
-    manifest_part_ids,
-    node_item,
-    select_subset,
     write_subset,
 )
-from test_parts import _patch_mode
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -83,12 +80,214 @@ def _declared(graph: nn.Graph, workdir: Path) -> nn.Node:
     return items.data_node(workdir, "data")
 
 
+def _patch_registry(monkeypatch, mode_class):
+    """Patch registry.resolve to return *mode_class* without importing test_parts."""
+    import refactory_dsh.registry as registry
+
+    class _FakePackage:
+        name = "fake"
+        description = ""
+
+        def mode(self, name):
+            return mode_class
+
+    monkeypatch.setattr(
+        registry, "resolve",
+        lambda project, identifier: (_FakePackage(), mode_class),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Task classes
+# ---------------------------------------------------------------------------
+
+
+class _ResolvableTask(Task):
+    name = "parity_resolvable"
+
+
+class _BareTask(Task):
+    """A Task with no custom instances — inherits the default single item."""
+
+    name = "parity_bare"
+
+    def verify(self, instance, workspace, **kw):
+        return VerifyResult(passed=True, score=1.0)
+
+
+class _IdOverrideTask(Task):
+    name = "parity_id_override"
+
+    def instances(self):
+        return [TaskInstance(id="real", metadata={"id": "fake", "extra": "v"})]
+
+    def verify(self, instance, workspace, **kw):
+        return VerifyResult(passed=True, score=1.0)
+
+
+class _PathOverrideTask(Task):
+    name = "parity_path_override"
+
+    def instances(self):
+        return [TaskInstance(id="a", path="/real", metadata={"path": "/fake"})]
+
+    def verify(self, instance, workspace, **kw):
+        return VerifyResult(passed=True, score=1.0)
+
+
+class _FiveItemTask(Task):
+    name = "parity_five"
+
+    def instances(self):
+        return [TaskInstance(id=str(i)) for i in range(5)]
+
+
+class _HoldoutTask(Task):
+    name = "parity_holdout"
+
+    def instances(self):
+        return [TaskInstance(id=x) for x in ("a", "b", "c", "d")]
+
+    def verify(self, instance, workspace, **kw):
+        return VerifyResult(passed=True, score=1.0)
+
+
+class _GraderFieldTask(Task):
+    name = "parity_grader"
+    grader_fields = ("answer",)
+
+    def instances(self):
+        return [
+            TaskInstance(id="item1", path="/data/item1",
+                         metadata={"answer": "secret", "q": "Q"}),
+            TaskInstance(id="item2", path="/data/item2",
+                         metadata={"answer": "secret2", "q": "Q2"}),
+        ]
+
+    def setup(self, instance, workspace, **kw):
+        pass
+
+    def verify(self, instance, workspace, **kw):
+        return VerifyResult(passed=True, score=1.0)
+
+
+class _AltMetadataTask(Task):
+    """Same shape as _GraderFieldTask, different metadata for fingerprint testing."""
+
+    grader_fields = ("answer",)
+
+    def instances(self):
+        return [
+            TaskInstance(id="item1", path="/data/item1",
+                         metadata={"answer": "CHANGED", "q": "Q"}),
+            TaskInstance(id="item2", path="/data/item2",
+                         metadata={"answer": "secret2", "q": "Q2"}),
+        ]
+
+
+class _SilentTask(Task):
+    name = "parity_silent"
+
+    def instances(self):
+        return [TaskInstance(id="only")]
+
+    def verify(self, instance, workspace, **kw):
+        return None
+
+
+class _StatefulTask(Task):
+    name = "parity_stateful"
+
+    def __init__(self):
+        super().__init__()
+        self.call_count = 0
+
+    def instances(self):
+        return [TaskInstance(id="a"), TaskInstance(id="b")]
+
+    def setup(self, instance, workspace, **kw):
+        self.call_count += 1
+        (workspace / "count.txt").write_text(str(self.call_count))
+
+    def verify(self, instance, workspace, **kw):
+        return VerifyResult(passed=True, score=1.0)
+
+
+class _SetupProbeTask(Task):
+    """Records whether current_item.json exists at the moment setup runs."""
+
+    name = "parity_setup_probe"
+
+    def instances(self):
+        return [
+            TaskInstance(id="probe1", metadata={"probe": "yes"}),
+            TaskInstance(id="probe2", metadata={"probe": "yes"}),
+        ]
+
+    def setup(self, instance, workspace, **kw):
+        ci_exists = (Path(workspace) / CURRENT_ITEM).exists()
+        (workspace / "ci_at_setup.txt").write_text("yes" if ci_exists else "no")
+
+    def verify(self, instance, workspace, **kw):
+        return VerifyResult(passed=True, score=1.0)
+
+
+class _SymlinkSetupTask(Task):
+    """setup lays an item file as a symlink, hard link, or regular file."""
+
+    name = "parity_symlink_setup"
+    item_files = {"input": "item/input.txt"}
+    graded_files = ("answer.txt",)
+
+    def instances(self):
+        return [
+            TaskInstance(id="bad"),
+            TaskInstance(id="hardlink"),
+            TaskInstance(id="ok"),
+        ]
+
+    def setup(self, instance, workspace, **kw):
+        target_dir = Path(workspace) / "item"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        if instance.id == "bad":
+            real = Path(workspace) / ".real_input.txt"
+            real.write_text("the input")
+            (target_dir / "input.txt").symlink_to(real)
+        elif instance.id == "hardlink":
+            real = Path(workspace) / ".real_input.txt"
+            real.write_text("the input")
+            os.link(real, target_dir / "input.txt")
+        else:
+            (target_dir / "input.txt").write_text("the input")
+
+    def verify(self, instance, workspace, **kw):
+        return VerifyResult(passed=True, score=1.0)
+
+
+class _ScoredOpTask(Task):
+    """Task declaring graded_files for the #62 take-over refusal test."""
+
+    graded_files = ("answer.txt",)
+
+    def instances(self):
+        return [TaskInstance(id="a")]
+
+
+# ---------------------------------------------------------------------------
+# Autouse fixture — no module-level register_task
+# ---------------------------------------------------------------------------
+
+
 @pytest.fixture(autouse=True)
 def _register_parity_tasks(monkeypatch):
     """Register parity test Tasks via monkeypatch so TASKS is restored after each test."""
     for name, cls in [
         ("parity_resolvable", _ResolvableTask),
+        ("parity_bare", _BareTask),
+        ("parity_id_override", _IdOverrideTask),
+        ("parity_path_override", _PathOverrideTask),
         ("parity_five", _FiveItemTask),
+        ("parity_holdout", _HoldoutTask),
         ("parity_grader", _GraderFieldTask),
         ("parity_silent", _SilentTask),
         ("parity_stateful", _StatefulTask),
@@ -99,10 +298,6 @@ def _register_parity_tasks(monkeypatch):
 
 
 # ── #1 load_task resolution and errors ─────────────────────────────────
-
-
-class _ResolvableTask(Task):
-    name = "parity_resolvable"
 
 
 def test_load_task_module_colon_class():
@@ -126,188 +321,179 @@ def test_load_task_empty_ref():
 
 def test_load_task_bad_import():
     """#1: failed import raises TaskError naming the ref."""
-    with pytest.raises(TaskError, match="cannot import"):
-        load_task("no_such_module_xyz:Foo")
+    ref = "no_such_module_xyz:Foo"
+    with pytest.raises(TaskError, match=re.escape(repr(ref))):
+        load_task(ref)
 
 
 def test_load_task_missing_attr():
     """#1: missing attribute raises TaskError naming the ref."""
-    with pytest.raises(TaskError, match="has no attribute"):
-        load_task("json:NoSuchClass")
+    ref = "json:NoSuchClass"
+    with pytest.raises(TaskError, match=re.escape(repr(ref))):
+        load_task(ref)
 
 
 def test_load_task_non_task():
     """#1: a non-Task class raises TaskError."""
-    with pytest.raises(TaskError, match="is not a Task subclass"):
-        load_task("json:dumps")
+    ref = "json:dumps"
+    with pytest.raises(TaskError, match=re.escape(repr(ref))):
+        load_task(ref)
 
 
 def test_load_task_unknown_bare_name():
     """#1: unregistered bare name raises TaskError."""
-    with pytest.raises(TaskError, match="no Task named"):
-        load_task("does_not_exist_xyz")
+    ref = "does_not_exist_xyz"
+    with pytest.raises(TaskError, match=re.escape(repr(ref))):
+        load_task(ref)
 
 
 # ── #7 default Task yields one instance id="default" ──────────────────
 
 
-def test_default_task_one_default_item():
-    """#7: a bare Task has exactly one item with id 'default'."""
-    t = Task()
-    insts = t.instances()
-    assert len(insts) == 1
-    assert insts[0].id == "default"
-    assert insts[0].path is None
-    assert insts[0].metadata == {}
+def test_default_task_one_default_item(tmp_path):
+    """#7: a data node bound to a bare Task subclass yields one item with id 'default'."""
+    graph = _data_graph(task_ref="parity_bare")
+    result = execute(graph, tmp_path / "run", max_steps=200)
+    assert result.exit_ok, result.error
+    scores = result.facts.get("item_scores", [])
+    assert len(scores) == 1
+    assert scores[0]["id"] == "default"
 
 
 # ── #9 metadata id/path overrides ─────────────────────────────────────
 
 
-class _IdOverrideTask(Task):
-    name = "parity_id_override"
+def test_today_metadata_id_overrides(tmp_path):
+    """#9: metadata 'id' overrides the item's id as seen in item_scores and
+    current_item.json (walker + spine)."""
+    graph = _data_graph(task_ref="parity_id_override")
+    result = execute(graph, tmp_path / "run", max_steps=200)
+    assert result.exit_ok, result.error
+    scores = result.facts.get("item_scores", [])
+    assert len(scores) == 1
+    assert scores[0]["id"] == "fake"
 
-    def instances(self):
-        return [TaskInstance(id="real", metadata={"id": "fake", "extra": "v"})]
-
-
-def test_today_metadata_id_overrides():
-    """#9: a metadata key 'id' overrides the item's id in the flattened dict.
-    # Pins current behaviour; the Dataset migration changes this deliberately (see plan ruling).
-    """
-    from refactory_dsh.nn.executor.items import task_items
-
-    t = _IdOverrideTask()
-    flat = task_items(t)
-    assert flat[0]["id"] == "fake"
-
-
-class _PathOverrideTask(Task):
-    name = "parity_path_override"
-
-    def instances(self):
-        return [TaskInstance(id="a", path="/real", metadata={"path": "/fake"})]
+    graph_s = _data_graph(task_ref="parity_id_override")
+    node = _declared(graph_s, tmp_path / "spine")
+    begun = items.command_begin(node, tmp_path / "spine", 0)
+    ci = json.loads((Path(begun["pass_dir"]) / CURRENT_ITEM).read_text())
+    assert ci["id"] == "fake"
 
 
-def test_today_metadata_path_overrides():
-    """#9: a metadata key 'path' overrides the instance's path.
-    # Pins current behaviour; the Dataset migration changes this deliberately (see plan ruling).
-    """
-    from refactory_dsh.nn.executor.items import task_items
+def test_today_metadata_path_overrides(tmp_path):
+    """#9: metadata 'path' overrides the instance's path as seen in item_scores and
+    current_item.json (walker + spine)."""
+    graph = _data_graph(task_ref="parity_path_override")
+    result = execute(graph, tmp_path / "run", max_steps=200)
+    assert result.exit_ok, result.error
+    ci_files = list((tmp_path / "run").rglob("current_item.json"))
+    assert len(ci_files) > 0
+    ci = json.loads(ci_files[0].read_text())
+    assert ci["path"] == "/fake"
 
-    t = _PathOverrideTask()
-    flat = task_items(t)
-    assert flat[0]["path"] == "/fake"
+    graph_s = _data_graph(task_ref="parity_path_override")
+    node = _declared(graph_s, tmp_path / "spine")
+    begun = items.command_begin(node, tmp_path / "spine", 0)
+    ci_s = json.loads((Path(begun["pass_dir"]) / CURRENT_ITEM).read_text())
+    assert ci_s["path"] == "/fake"
 
 
 # ── #10 limit ignored for Task items ──────────────────────────────────
 
 
-class _FiveItemTask(Task):
-    name = "parity_five"
-
-    def instances(self):
-        return [TaskInstance(id=str(i)) for i in range(5)]
-
-
 def test_today_limit_ignored_for_task(tmp_path):
-    """#10: a data node's `limit` does not cap Task instances.
-    # Pins current behaviour; the Dataset migration changes this deliberately (see plan ruling).
-    """
-    node = nn.Node(
-        "data", "data", subgraph_entry="w", subgraph_exit="w",
-        task_ref="parity_five", limit=2,
-    )
+    """#10: a data node's `limit` does not cap Task instances."""
+    graph = _data_graph(task_ref="parity_five", limit=2)
+    node = _declared(graph, tmp_path)
     loaded = load_items(node, tmp_path)
     assert len(loaded) == 5
+
+
+def test_today_limit_applied_for_override_items(tmp_path):
+    """#10: limit IS applied when items come from the run-dir items.json override."""
+    source = tmp_path / "items_source"
+    source.mkdir()
+    for i in range(5):
+        (source / f"item_{i}").mkdir()
+
+    run_dir = tmp_path / "run"
+    graph = _data_graph(task_ref="parity_five", limit=2)
+    _declared(graph, run_dir)
+    (run_dir / "items.json").write_text(json.dumps({
+        "data": {"source_path": str(source), "source_format": "directory"},
+    }))
+    loaded = load_items(items.data_node(run_dir, "data"), run_dir)
+    assert len(loaded) == 2
 
 
 # ── #18 holdout with manifest is val ──────────────────────────────────
 
 
-def test_holdout_with_manifest_is_val(tmp_path):
-    """#18: manifest_part_ids(manifest, 'holdout') returns the manifest's 'val'."""
-    make_manifest(tmp_path, train_ids=["a", "b"], val_ids=["c"], test_ids=["d"])
-    manifest = json.loads((tmp_path / "parts.json").read_text())
-    ids = manifest_part_ids(manifest, HOLDOUT)
-    assert ids == ["c"]
-
-
-def test_holdout_with_manifest_no_val_is_empty(tmp_path):
-    """#18: when the manifest has no 'val', holdout gets an empty list."""
-    make_manifest(tmp_path, train_ids=["a", "b"])
-    manifest = json.loads((tmp_path / "parts.json").read_text())
-    ids = manifest_part_ids(manifest, HOLDOUT)
-    assert ids == []
-
-
-def test_holdout_manifest_selects_val_items(tmp_path):
-    """#18: select_subset with part=holdout and a manifest selects the val ids."""
-    all_items = [{"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "d"}]
+def test_holdout_selects_val_items(tmp_path):
+    """#18: load_items with parts.json (holdout) selects the manifest's val ids."""
     make_manifest(tmp_path, train_ids=["a", "b"], val_ids=["c"], test_ids=["d"])
     write_subset(tmp_path, "holdout", 0.3)
-    selected = select_subset(all_items, tmp_path)
-    assert [i["id"] for i in selected] == ["c"]
+    graph = _data_graph(task_ref="parity_holdout")
+    _declared(graph, tmp_path)
+    loaded = load_items(items.data_node(tmp_path, "data"), tmp_path)
+    assert [item["id"] for item in loaded] == ["c"]
+
+
+def test_holdout_no_val_is_empty(tmp_path):
+    """#18: when the manifest has no 'val', holdout selects nothing."""
+    make_manifest(tmp_path, train_ids=["a", "b"])
+    write_subset(tmp_path, "holdout", 0.3)
+    graph = _data_graph(task_ref="parity_holdout")
+    _declared(graph, tmp_path)
+    loaded = load_items(items.data_node(tmp_path, "data"), tmp_path)
+    assert loaded == []
 
 
 # ── #28 path not hidden ──────────────────────────────────────────────
 
 
-def test_today_path_not_hidden():
-    """#28: node_item keeps 'path' even when grader_fields are stripped.
-    # Pins current behaviour; the Dataset migration changes this deliberately (see plan ruling).
-    """
-    class _T(Task):
-        grader_fields = ("answer",)
+def test_today_path_not_hidden(tmp_path):
+    """#28: path stays in current_item.json even when grader_fields are stripped
+    (spine, walker and WP)."""
+    graph_s = _data_graph(task_ref="parity_grader")
+    node = _declared(graph_s, tmp_path / "spine")
+    begun = items.command_begin(node, tmp_path / "spine", 0)
+    ci = json.loads((Path(begun["pass_dir"]) / CURRENT_ITEM).read_text())
+    assert ci["path"] == "/data/item1"
+    assert "answer" not in ci
 
-    item = {"id": "1", "path": "/data/item1", "question": "q", "answer": "a"}
-    visible = node_item(item, _T())
-    assert "path" in visible
-    assert visible["path"] == "/data/item1"
-    assert "answer" not in visible
+    graph_w = _data_graph(task_ref="parity_grader")
+    result_w = execute(graph_w, tmp_path / "walk", max_steps=200)
+    assert result_w.exit_ok, result_w.error
+    for cp in (tmp_path / "walk").rglob("current_item.json"):
+        ci_w = json.loads(cp.read_text())
+        assert "path" in ci_w
+        assert "answer" not in ci_w
+
+    graph_wp = _data_graph(task_ref="parity_grader", parallelism=2)
+    result_wp = execute(graph_wp, tmp_path / "wp", max_steps=200)
+    assert result_wp.exit_ok, result_wp.error
+    assert result_wp.facts.get("data_parallelism_effective") is None, "fell back to serial"
+    ci_wp = list((tmp_path / "wp").rglob("current_item.json"))
+    assert len(ci_wp) > 0
+    for cp in ci_wp:
+        ci_wp_data = json.loads(cp.read_text())
+        assert "path" in ci_wp_data
+        assert "answer" not in ci_wp_data
 
 
 # ── #27 spine begin stdout holds no grader fields (current, PR #819) ──
 
 
-class _GraderFieldTask(Task):
-    name = "parity_grader"
-    grader_fields = ("answer",)
-
-    def instances(self):
-        return [
-            TaskInstance(id="item1", metadata={"answer": "secret", "q": "Q"}),
-            TaskInstance(id="item2", metadata={"answer": "secret2", "q": "Q2"}),
-        ]
-
-    def setup(self, instance, workspace, **kw):
-        pass
-
-    def verify(self, instance, workspace, **kw):
-        return VerifyResult(passed=True, score=1.0)
-
-
 def test_spine_begin_no_grader_fields(tmp_path):
     """#27: command_begin's returned dict (spine stdout) has no grader field.
-    Current behaviour after PR #819: begin returns node_item(item, task)."""
+    The TS spine stores begin's stdout as its checkpoint, so pinning stdout covers #27."""
     graph = _data_graph(task_ref="parity_grader")
     node = _declared(graph, tmp_path)
     result = items.command_begin(node, tmp_path, 0)
     assert "answer" not in result
     assert result.get("q") == "Q"
     assert "pass_dir" in result
-
-
-def test_spine_checkpoint_no_grader_fields(tmp_path):
-    """#27: the spine's pass marker (.refactory/pass.json) in the pass dir does
-    not store grader fields; there is no spine-checkpoint.json from Python."""
-    graph = _data_graph(task_ref="parity_grader")
-    node = _declared(graph, tmp_path)
-    begun = items.command_begin(node, tmp_path, 0)
-    pass_dir = Path(begun["pass_dir"])
-    marker = json.loads((pass_dir / ".refactory/pass.json").read_text())
-    assert "answer" not in marker
-    assert "q" not in marker
 
 
 # ── #26 grader_fields never in current_item (spine and WP paths) ──────
@@ -342,44 +528,19 @@ def test_wp_current_item_no_grader_fields(tmp_path):
 # ── #40 verify→None on walker: no record, no score ───────────────────
 
 
-class _SilentTask(Task):
-    name = "parity_silent"
-
-    def instances(self):
-        return [TaskInstance(id="only")]
-
-    def verify(self, instance, workspace, **kw):
-        return None
-
-
 def test_walker_verify_none_no_record(tmp_path):
     """#40: verify returning None produces no item_scores record on the walker."""
     graph = _data_graph(task_ref="parity_silent")
     result = execute(graph, tmp_path / "run", max_steps=200)
     assert result.exit_ok, result.error
+    pass_dirs = list((tmp_path / "run" / "passes" / "data").iterdir())
+    assert len(pass_dirs) == 1, "the item did not run"
+    assert (pass_dirs[0] / "seen.json").exists(), "work node did not write its output"
     scores = result.facts.get("item_scores", [])
     assert scores == [], f"expected no scores, got {scores}"
 
 
 # ── #5 state isolation ────────────────────────────────────────────────
-
-
-class _StatefulTask(Task):
-    name = "parity_stateful"
-
-    def __init__(self):
-        super().__init__()
-        self.call_count = 0
-
-    def instances(self):
-        return [TaskInstance(id="a"), TaskInstance(id="b")]
-
-    def setup(self, instance, workspace, **kw):
-        self.call_count += 1
-        (workspace / "count.txt").write_text(str(self.call_count))
-
-    def verify(self, instance, workspace, **kw):
-        return VerifyResult(passed=True, score=1.0)
 
 
 def test_spine_state_isolation(tmp_path):
@@ -411,30 +572,12 @@ def test_wp_deep_copies_per_item(tmp_path):
     assert result.exit_ok, result.error
     assert result.facts.get("data_parallelism_effective") is None, "fell back to serial"
     pass_dirs = sorted((tmp_path / "run" / "passes" / "data").iterdir())
+    assert len(pass_dirs) == 2
     counts = [int((d / "count.txt").read_text()) for d in pass_dirs]
     assert all(c == 1 for c in counts), f"WP shared state: {counts}"
 
 
 # ── #48 current_item.json write ordering ──────────────────────────────
-
-
-class _SetupProbeTask(Task):
-    """Records whether current_item.json exists at the moment setup runs."""
-
-    name = "parity_setup_probe"
-
-    def instances(self):
-        return [
-            TaskInstance(id="probe1", metadata={"probe": "yes"}),
-            TaskInstance(id="probe2", metadata={"probe": "yes"}),
-        ]
-
-    def setup(self, instance, workspace, **kw):
-        ci_exists = (Path(workspace) / CURRENT_ITEM).exists()
-        (workspace / "ci_at_setup.txt").write_text("yes" if ci_exists else "no")
-
-    def verify(self, instance, workspace, **kw):
-        return VerifyResult(passed=True, score=1.0)
 
 
 def test_spine_current_item_before_setup(tmp_path):
@@ -487,12 +630,12 @@ def _fp_mode_class(task_ref: str):
 def _resolve_fingerprint(tmp_path, monkeypatch, task_ref):
     monkeypatch.setenv("REFACTORY_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
-    with _patch_mode(_fp_mode_class(task_ref)):
-        return profiles.resolve(
-            tmp_path, "fp_mode/probe",
-            validate_settings=False,
-            overrides={"optimizer": "random"},
-        )
+    _patch_registry(monkeypatch, _fp_mode_class(task_ref))
+    return profiles.resolve(
+        tmp_path, "fp_mode/probe",
+        validate_settings=False,
+        overrides={"optimizer": "random"},
+    )
 
 
 def test_profile_fingerprint_includes_task_source(tmp_path, monkeypatch):
@@ -518,36 +661,23 @@ def test_profile_fingerprint_includes_instances_digest(tmp_path, monkeypatch):
     assert ec["inputs"][input_key] == expected
 
 
+def test_profile_fingerprint_metadata_changes_digest(tmp_path, monkeypatch):
+    """#6: two Tasks differing only in an instance's metadata give different inputs
+    from profiles.resolve."""
+    ref_a = f"{__name__}:_GraderFieldTask"
+    ref_b = f"{__name__}:_AltMetadataTask"
+    resolved_a = _resolve_fingerprint(tmp_path / "a", monkeypatch, ref_a)
+    resolved_b = _resolve_fingerprint(tmp_path / "b", monkeypatch, ref_b)
+    input_a = resolved_a["evaluation_context"]["inputs"][f"task:{ref_a}"]
+    input_b = resolved_b["evaluation_context"]["inputs"][f"task:{ref_b}"]
+    assert input_a != input_b
+
+
 # ── #35 check_laid_item_files on WP path ──────────────────────────────
 
 
-class _SymlinkSetupTask(Task):
-    """setup lays an item file as a symlink for item 'bad', normal for item 'ok'."""
-
-    name = "parity_symlink_setup"
-    item_files = {"input": "item/input.txt"}
-    graded_files = ("answer.txt",)
-
-    def instances(self):
-        return [TaskInstance(id="bad"), TaskInstance(id="ok")]
-
-    def setup(self, instance, workspace, **kw):
-        target_dir = Path(workspace) / "item"
-        target_dir.mkdir(parents=True, exist_ok=True)
-        if instance.id == "bad":
-            real = Path(workspace) / ".real_input.txt"
-            real.write_text("the input")
-            link = target_dir / "input.txt"
-            link.symlink_to(real)
-        else:
-            (target_dir / "input.txt").write_text("the input")
-
-    def verify(self, instance, workspace, **kw):
-        return VerifyResult(passed=True, score=1.0)
-
-
 def test_wp_check_laid_item_files(tmp_path):
-    """#35: data_parallel calls check_laid_item_files and catches symlinks."""
+    """#35: data_parallel calls check_laid_item_files and catches symlinks and hard links."""
     graph = _data_graph(task_ref="parity_symlink_setup", parallelism=2)
     result = execute(graph, tmp_path / "run", max_steps=200)
     assert result.exit_ok, result.error
@@ -557,27 +687,52 @@ def test_wp_check_laid_item_files(tmp_path):
     assert len(bad) == 1
     assert bad[0]["passed"] is False
     assert "link" in bad[0].get("error_text", "").lower()
+    hardlink = [s for s in scores if s["id"] == "hardlink"]
+    assert len(hardlink) == 1
+    assert hardlink[0]["passed"] is False
+    assert "hard link" in hardlink[0].get("error_text", "").lower()
+    ok = [s for s in scores if s["id"] == "ok"]
+    assert len(ok) == 1
+    assert ok[0]["passed"] is True
 
 
 # ── #62 take-over refusal: "the Task scores only ..." ─────────────────
 
 
 def test_take_over_refused_when_task_scores_only():
-    """#62: _unscored_take_over returns 'the Task scores only ...' when the target's
-    outputs are not among graded_files and no node in `after` reads them."""
-    from refactory_dsh.nn.core_ops.insert import _unscored_take_over
-    from refactory_dsh.nn.graph import Graph
-    from refactory_dsh.task import graded_files
+    """#62: _pre_insert raises _Refused with 'scores only' when the target's
+    outputs are not among graded_files and no node after reads them."""
+    from refactory_dsh.nn.core_ops._common import _Refused
+    from refactory_dsh.nn.core_ops.insert import _pre_insert
 
-    import structure_fuzz as sf
+    task_ref = f"{__name__}:_ScoredOpTask"
 
-    state = sf.seeds()["livemath_skill_graph"].state()
-    graph = Graph.from_state(state["graph"])
-    gf = graded_files(state)
-    assert gf == ("answer.txt",)
-    target = graph.nodes["finish"]
-    assert "result.json" in target.writes
-    after: set[str] = set()
-    reason = _unscored_take_over(graph, state, target, after)
-    assert "scores only" in reason
-    assert "answer.txt" in reason
+    graph = nn.Graph()
+    graph.add(nn.Node(
+        "data", "data", subgraph_entry="work", subgraph_exit="work",
+        writes=("current_item.json",), produces=("item_scores",),
+        task_ref=task_ref,
+    ))
+    graph.add(nn.Node(
+        "work", "op", call="loop_ops:record_item",
+        reads=("current_item.json",), writes=("seen.json",), produces=("seen",),
+    ))
+    graph.add(nn.Node(
+        "finish", "agent", prompt_template="do thing",
+        writes=("result.json",),
+    ))
+    graph.add(nn.Node(
+        "end", "agent", prompt_template="do end",
+        reads=("seen.json",), writes=("best.json",), produces=("best",),
+    ))
+    graph.connect("data", "finish")
+    graph.connect("finish", "end")
+
+    state = {"graph": graph.to_state()}
+    edit = {
+        "op": "insert", "after": "end", "takes_over": "finish",
+        "kind": "agent", "text": "test step",
+    }
+
+    with pytest.raises(_Refused, match="scores only"):
+        _pre_insert(edit, state)
