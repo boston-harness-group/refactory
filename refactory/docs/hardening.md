@@ -3369,15 +3369,11 @@ the fact and the stop takes its own way to the report:
 | Stop | Where | Then |
 |---|---|---|
 | The check fails at its limit, or at the overall attempts limit | `prepare_check`, `gate_check` | `draft`: straight to the report, marked check failing; the QA judge and the overwatch judge only a change whose check passed |
-| The review limit, or the overall attempts limit, at the QA judge | `gate_qa` | `proceed`: on through the correction audit and the overwatch |
-| The same at the overwatch | `gate_overwatch` | `proceed`: to the report; after the QA judge's stop its items join that draft and no attempt is spent |
+| The review limit, or the overall attempts limit, at the judges (C52: both judge in parallel) | `gate_judges` | `proceed`: to the report, listing both judges' items |
 | The refusal bound | `design_materialise`, then `prepare_check` | `draft`: to the report, marked check failing when that commit's check failed |
 
 The unresolved items are what each judge left unresolved as of its latest
-verdict (`qa_unresolved`, kept by `gate_qa`, and `overwatch_unresolved`, kept by
-`gate_overwatch`). gate_qa keeps its stop in `qa_draft`, which only it produces, and
-gate_overwatch folds it into `draft_delivery`, so a redo of the overwatch keeps the
-QA judge's draft. A
+verdict (`qa_unresolved` and `overwatch_unresolved`, both kept by `gate_judges`). A
 refused emission writes its reason to `check.txt`, and a failing check adds its
 triage there after its evidence is recorded; `authoring_evidence.restore_receipts`
 puts the recorded `check.txt` back from the evidence's validation history
@@ -3715,3 +3711,72 @@ write, a commit, a run on refactory itself, legitimate writes, untracked files, 
 whose bytes were not kept, an unreadable checkout, a parallel stray, both retry routes,
 the launcher that is the driver, which checkouts are watched, the suite's own checkout,
 and each policy.
+
+## 33. The two judges in parallel (C52)
+
+**What it was.** After the review fork, the QA judge ran, then its gate, then the
+correction audit, then the overwatch, then its gate: one after the other. The overwatch
+read the QA judge's verdict (`qa-judge.json`: its follow-ups and the failing probes it
+dismissed as brief conflicts), the evidence map the QA judge wrote (`intent-audit.json`),
+and the correction audit of that map. A requirement the map left unverified started a
+coverage re-run: the QA director again (`qa_director_rerun`), then the QA judge again.
+In the create runs of 2026-11-30 (m6_1130_1422) that re-run cost 7.0 and 14.4 minutes,
+and every item it chased ended as an advisory follow-up anyway.
+
+**What it is.** `build_loop.wire_judged_qa`:
+
+    gate_check → rerun_probes → synthesize_qa → audit_corrections → fork_judges
+      → [qa_judge → read_qa_judge] ∥ [overwatch → read_overwatch] → join_judges → gate_judges
+
+- **Independent judges.** Both read the same synthesis and the same correction audit;
+  neither reads the other's verdict, and each prompt says so (`PARALLEL_JUDGES`).
+- **The overwatch writes the evidence map**, as it does in the other modes
+  (`authoring_evidence.wire_reviews` with `audit_node="overwatch"`); the QA judge no
+  longer does.
+- **The correction audit runs before both judges**, as code. It measures the sites the
+  code reviewer names for each correction or constraint, in one `{"correction_sites":
+  [...]}` object at the end of its report (`authoring_evidence.correction_sites`, written
+  out as `reviews/correction-sites.json`). A report without one names no site: the audit
+  measures nothing and says so, and no review fails over it.
+- **One probe rule for both** (`build_loop.PROBE_CONFLICT_RULE`). A failing probe is the
+  person's to settle only when both judges dismissed it as a conflict between two brief
+  asks. A judge may also set aside a probe that fails for a reason of its own (its fixture,
+  permissions or environment), with the evidence. A probe both judges set aside is a
+  follow-up; one they disagree on goes back to the builder only when the runtime confirmed
+  it on the run's own copies of the input (`design_ops.PROBE_CONFIRMED` on its entry in
+  `probe-results.json`, which builder L's C50 rerun is to set), and is a follow-up
+  otherwise (D2 of m6_1130_1422: PermissionError on read-only fixture copies sent the build
+  back although the overwatch showed the run's copies are writable).
+- **A review's form is never a finding.** A PROBED line that names no probe file, a probe
+  that checks nothing, a step reported without its transcript: follow-ups, never a send-back
+  or another QA round. Only a requirement nothing really verifies, where the ask is in fact
+  not built, holds the change back.
+- **Rereads stay judge-only.** Each branch ends in its read gate (`design_ops.read_qa_judge`,
+  `design_ops.read_overwatch`), which asks its own judge again, once (`judge_rereads`),
+  when its verdict cannot be read; the other judge is not run again.
+- **One gate** (`design_ops.gate_judges`). Structural problems first, as the two gates had
+  them (input damage, `UNAVAILABLE:`, stale or missing sign-offs, a correction given after
+  the approval). Then both verdicts: what either judge holds the change back for, unmet
+  corrections, and failing probes go to the builder as one list, spending one review
+  attempt; the change goes on only when nothing holds it back. A verdict unreadable after
+  its reread is a note, and the other judge decides alone. At the review limit, one draft
+  lists both judges' unresolved items (`qa_unresolved`, `overwatch_unresolved`); the old
+  `qa_draft` fact is gone.
+- **Unverified requirements are follow-ups** (`design_ops._unverified_follow_ups`): rows
+  the overwatch's map marks `unverified`, and PROBED claims with no probe file of their
+  own. An ask that is in fact not built is a judge's must-fix item and blocks.
+
+**Cost.** The overwatch now runs on every round, a redo's too, beside the QA judge, so a
+round's judging takes as long as the slower judge rather than both in turn; it costs the
+overwatch's tokens on a round the QA judge sends back. A CEO redo of the overwatch
+re-decides the whole gate, and at the review limit counts the review attempt again; the
+outcome (a draft) is the same.
+
+**Tests that hold it.** `test_qa_judge.py` (the graph, both judges' verdicts in one gate,
+rereads per judge, conflicts, the spine node by node), `test_probe_rerun.py` (a conflict
+needs both dismissals, on both runtimes), `test_coverage_rule.py` (unverified items are
+follow-ups, with no extra agent call on the walker), `test_wire_judged_qa_e2e.py` (the
+walker's visit order), `test_build_loop_stop.py` and `test_delivery_drafts.py` (drafts),
+and the spine's `parallel-judges.spec.ts` (both modes' lowered graphs: both judges due at
+once, the gate only after both, a reread of one judge alone, invariants over completion
+orders).

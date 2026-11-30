@@ -20,7 +20,7 @@ review: read those items, fix the ones named, and push onto the same pull reques
   to the person.
 - **One fix round.** `prepare` refuses round knobs above `ROUND_KNOBS`, and every gate
   that sends a change back to the builder (prepare_check's self-check, gate_check's
-  combined and early-asks send-backs, gate_qa's and gate_overwatch's, delivery_gate's
+  combined and early-asks send-backs, gate_judges', delivery_gate's
   conflict) asks `allows_round` first and counts what it sends (`sent_back`, the
   ``finish_rounds`` fact): once one round is spent, the next is a draft instead. A
   refused emission's retry is not a round: nothing was applied.

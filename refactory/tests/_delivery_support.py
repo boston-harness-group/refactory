@@ -230,9 +230,8 @@ DRAFT_FACT = {
 # ── b45a: every run with an applied commit ends in a pull request ──────────
 #
 # The build loop's limit stops route into a draft (b40b, dm-224), each by its own way
-# (correction 2): a check still failing at its limit goes straight to the report, a
-# review limit at gate_qa goes on through the correction audit and the overwatch, and a
-# limit at gate_overwatch or the refusal bound goes to the report. Every run here walks
+# (correction 2): a check still failing at its limit goes straight to the report, and so
+# do a review limit at gate_judges (after both judges, C52) and the refusal bound. Every run here walks
 # the real design graph with a scripted model, and delivers to the fake GitHub.
 
 #: What the QA judge and the overwatch hold the change back for, and the line each is

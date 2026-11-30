@@ -730,14 +730,14 @@ def test_a_sibling_beaten_by_one_proposed_after_it_is_shadowed(tmp_path, monkeyp
 # ── design mode declares what synthesize_qa reads ───────────────────────────
 
 
-def test_design_modes_qa_rerun_is_declared_where_it_is_read():
-    """``synthesize_qa`` folds in ``reviews/qa-rerun.md`` (``design_ops.synthesize_qa``)
-    and declares it, so the wiring check finds a reader for ``qa_director_rerun``."""
+def test_design_modes_judging_leaves_no_unread_output():
+    """Since C52 there is no coverage re-run (``qa_director_rerun``) to declare a reader
+    for; the wiring check still finds a reader for every output of the judging."""
     from refactory_dsh.design import DesignMode
     from refactory_dsh.nn.graph import Graph
     from refactory_dsh.nn.validate import wiring_warnings
 
     graph = Graph.from_state(DesignMode().state_dict()["graph"])
-    assert "reviews/qa-rerun.md" in graph.nodes["synthesize_qa"].reads
-    assert "reviews/qa-rerun.md" in graph.nodes["qa_director_rerun"].writes
+    assert "reviews/qa-rerun.md" not in graph.nodes["synthesize_qa"].reads
+    assert "qa_director_rerun" not in graph.nodes
     assert not [w for w in wiring_warnings(graph) if w.startswith("W-unread-output")]

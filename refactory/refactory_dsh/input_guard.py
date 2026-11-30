@@ -647,7 +647,7 @@ def check(
     """Compare current hashes against the stored baseline; raise on change.
 
     When *inputs* is ``None``, reads the declared inputs from the baseline file,
-    so callers like ``gate_qa`` can call ``check(ctx.workdir)`` with nothing else.
+    so callers like ``gate_judges`` can call ``check(ctx.workdir)`` with nothing else.
     ``at`` compares against a window's baseline (`window_baseline`) instead of the run's.
 
     If the same set of changes was already detected on a previous attempt,

@@ -94,6 +94,33 @@ _PATH_LINE_RE = re.compile(r'\b[\w/._-]+\.\w+:\d+\b')
 
 from refactory_dsh.invocations import EVIDENCE  # canonical in invocations
 AUDIT = "intent-audit.json"
+
+#: Each correction's sites in the diff, in the evidence map's row shape (`AUDIT_INSTRUCTIONS`),
+#: as the code reviewer named them in its report (`correction_sites`): the correction audit
+#: writes them here and measures them before both judges (`design_ops.audit_corrections`),
+#: which judge in parallel (C52).
+CORRECTION_SITES = "reviews/correction-sites.json"
+
+#: The key of the one JSON object in the code review that names the sites.
+CORRECTION_SITES_KEY = "correction_sites"
+
+
+def correction_sites(review: str) -> tuple[list[dict[str, Any]], str]:
+    """``(rows, problem)``: the correction rows the code reviewer gave in its report, as
+    the last JSON object in it with a ``correction_sites`` list (`agent_json`), or none and
+    why. A report with no such object names no site: the audit measures nothing, and the
+    judges decide each correction from the code. Never a reason to fail the review, which
+    would end a run over the audit's bookkeeping."""
+    from refactory_dsh import agent_json
+
+    found = [value for value in agent_json.objects(review)
+             if isinstance(value, dict) and CORRECTION_SITES_KEY in value]
+    if not found:
+        return [], ""
+    rows = found[-1][CORRECTION_SITES_KEY]
+    if not isinstance(rows, list):
+        return [], f"its {CORRECTION_SITES_KEY} is not a list"
+    return [row for row in rows if isinstance(row, dict)], ""
 from refactory_dsh.invocations import CHECK_PREP, REVIEWERS  # canonical in invocations
 INPUTS = ("brief.json", "strategy.json", "design.md", "implementation-plan.txt")
 # Longer inputs are cited by path and sha256: the evidence is inlined into every reviewer prompt.
@@ -909,10 +936,11 @@ def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "o
     check writes while they run, and they get `BESIDE_CHECK_REVIEW_CONTEXT`. The
     overwatch runs after the check either way and reads its receipt.
 
-    ``audit_node`` is the node that writes the evidence map (`AUDIT`): the overwatch,
-    except in design mode, where the QA judge writes it so that the correction audit can
-    measure it before the overwatch judges (`design_ops.audit_corrections`). It runs after
-    the check too, and reads its receipt.
+    ``audit_node`` is the node that writes the evidence map (`AUDIT`): the overwatch. In
+    the build loop it judges beside the QA judge (C52), and the correction audit has
+    already measured the sites the code reviewer named (`CORRECTION_SITES`,
+    `design_ops.audit_corrections`) before either starts. It runs after the check too, and
+    reads its receipt.
 
     ``judge_nodes`` are reviewers that write a JSON verdict instead of a report (design
     mode's overwatch): they get `JUDGE_REVIEW_CONTEXT`, which asks for no markers.
@@ -921,7 +949,7 @@ def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "o
 
     # A repair must re-enter work admission rather than spend validation reserve.
     graph.nodes["emit"] = replace(graph.nodes["emit"], resource_role="work")
-    for name in ("fork_qa", "join_qa", "synthesize_qa", "gate_qa", "gate_overwatch", "report"):
+    for name in ("fork_qa", "join_qa", "synthesize_qa", "join_judges", "gate_judges", "report"):
         graph.nodes[name] = replace(graph.nodes[name], resource_role="final_validation")
     for name in dict.fromkeys((*REVIEWERS[:-1], audit_node)):
         node = graph.nodes[name]
@@ -939,15 +967,12 @@ def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "o
             writes=(*node.writes, AUDIT) if audit else node.writes,
             resource_role="final_validation",
         )
-    # Where the overwatch writes the map, its gate runs the correction audit; in design
-    # mode an op of its own does (`design_ops.audit_corrections`) and declares its files.
-    audit_files = ("site-revert-results.json", "correction-audit.json") if audit_node == "overwatch" else ()
-    for name in ("gate_qa", "gate_overwatch"):
-        node = graph.nodes[name]
-        graph.nodes[name] = replace(node, reads=(*node.reads, EVIDENCE, *((AUDIT,) if name == "gate_overwatch" else ())), max_iterations=12,
-                                   writes=(*node.writes, "validation.txt", *audit_files),
-                                   produces=(*node.produces, "validation", "attempts_used", "review_attempts_used"),
-                                   knobs=(*node.knobs, "review_attempts"))
+    gate = graph.nodes["gate_judges"]
+    graph.nodes["gate_judges"] = replace(
+        gate, reads=(*gate.reads, EVIDENCE, AUDIT), max_iterations=12,
+        writes=(*gate.writes, "validation.txt"),
+        produces=(*gate.produces, "validation", "attempts_used", "review_attempts_used"),
+        knobs=(*gate.knobs, "review_attempts"))
     report = graph.nodes["report"]
     graph.nodes["report"] = replace(report, reads=(*report.reads, EVIDENCE, AUDIT))
 
@@ -1139,12 +1164,17 @@ def _outside_site(sr: dict[str, Any], outside: str, key: str, clause_number: int
     return True
 
 
-def correction_audit_problems(ctx: Any, *, removed_sites: bool = False) -> list[str]:
+def correction_audit_problems(ctx: Any, *, removed_sites: bool = False,
+                              sites_from: str = AUDIT) -> list[str]:
     """Compute per-correction audit: check sites, reverts and scope.
 
     Called from ``fast_ops.gate_qa`` and, in design, create and edit, from
     ``design_ops.audit_corrections``.  Writes ``correction-audit.json`` with the
     per-clause results.  Returns a list of blocking messages.
+
+    ``sites_from`` is the file whose rows name each correction's sites: the evidence map
+    (`AUDIT`) by default, the code reviewer's `CORRECTION_SITES` in the build loop, where
+    the audit runs before both judges (C52).
 
     With ``removed_sites`` (design mode, where the audit is evidence for the overwatch
     and blocks nothing by itself) a cited site the diff adds nothing to is reported by
@@ -1157,7 +1187,7 @@ def correction_audit_problems(ctx: Any, *, removed_sites: bool = False) -> list[
         return []
     evidence_data = ctx.read_json(EVIDENCE, {})
     try:
-        audit = ctx.read_json(AUDIT, {})
+        audit = ctx.read_json(sites_from, {}) if ctx.exists(sites_from) else {}
     except ValueError:
         audit = {}
     rows = audit.get("requirements", []) if isinstance(audit, dict) else []

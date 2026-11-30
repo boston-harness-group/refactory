@@ -3109,8 +3109,8 @@ def _prepared_attempt(ctx: Any) -> str:
 def gate_check(ctx: Any) -> Any:
     """Gate after the review fork (`_gate_check`). On a package run whose attempt goes on
     to the judging, the judging's input window opens here (`package_check.open_window`):
-    the probe rerun, a QA re-run, the QA judge and the overwatch may run the package too,
-    and `gate_overwatch` judges what they left in the person's input."""
+    the probe rerun, the QA judge and the overwatch may run the package too, and
+    `gate_judges` judges what they left in the person's input."""
     routed = _gate_check(ctx)
     if str(routed) == "proceed" and _package(ctx):
         from refactory_dsh import package_check
@@ -3148,10 +3148,6 @@ def _gate_check(ctx: Any) -> Any:
     """
     from refactory_dsh import authoring_evidence as evidence
     from refactory_dsh.run import BuildLoopStop
-
-    # Reset the coverage re-run bound: a new QA round (the builder committed
-    # new code and the reviews ran again) allows one more coverage re-run.
-    ctx.set_fact("qa_coverage_rerun_done", False)
 
     attempt = _prepared_attempt(ctx)
     if not attempt:
@@ -3208,7 +3204,7 @@ def _reviews_input_damage(ctx: Any, attempt: str) -> str:
 def _judging_input_damage(ctx: Any) -> str:
     """On a package run, what the steps after the reviews wrote into the person's input
     (`package_check.window_damage` of the ``judging`` window `gate_check` opened), checked
-    on entry to each gate that routes out of the judging (``gate_qa``, ``gate_overwatch``);
+    on entry to the gate that routes out of the judging (``gate_judges``);
     empty otherwise. The damage is the run's record (``create.json`` reports it), and a
     write repeated after a send-back stops the run."""
     if not _package(ctx):
@@ -3822,8 +3818,9 @@ def _report_artifact(ctx: Any, require: Any) -> dict[str, Any]:
 # dm149), and refused a change the overwatch had passed because a correction removed
 # the site the audit looked for (b39b). So in design mode the reviews go, whole, to a
 # QA judge, and the evidence goes to the overwatch, and each judge writes a JSON
-# verdict (`refactory_dsh.judges`) that its gate reads. The check is decided before
-# either judge runs (`gate_check`) and stays binding. create and edit run this same tail
+# verdict (`refactory_dsh.judges`). The two judge in parallel (C52), and one gate reads
+# both verdicts (`gate_judges`). The check is decided before either judge runs
+# (`gate_check`) and stays binding. create and edit run this same tail
 # (`build_loop`); the fast modes keep `fast_ops.gate_qa`.
 
 #: The reviewers that must report on every attempt, with how the QA judge names them.
@@ -3894,9 +3891,6 @@ def _set_aside_judging(ctx: Any) -> None:
         ctx.path(name).rename(folder / name)
 
 
-QA_RERUN_REVIEW = "reviews/qa-rerun.md"
-
-
 def synthesize_qa(ctx: Any) -> dict[str, Any]:
     """Op: put this attempt's reviews, its check and its scope in one document for the QA judge.
 
@@ -3907,25 +3901,8 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
 
     It also starts the round's judging: the last round's verdicts, evidence map and audit
     are set aside (`_set_aside_judging`), and the judges' reread counts start again.
-    When a new QA round starts, `reviews/qa-rerun.md` (from a coverage re-run in the
-    previous round) is archived alongside the other judging files, so a later round
-    never merges stale probes from an earlier one.
     """
     _set_aside_judging(ctx)
-    # Archive reviews/qa-rerun.md from a previous round so stale probes are
-    # never merged into the new round's synthesis.  When qa_coverage_rerun_done
-    # is True, the file is from a valid coverage re-run in the current round and
-    # should be included; when False (reset by gate_check at the start of each
-    # new round), it is stale and must be removed.
-    rerun_path = ctx.path(QA_RERUN_REVIEW)
-    if rerun_path.is_file() and not ctx.facts.get("qa_coverage_rerun_done"):
-        import uuid
-        from datetime import datetime, timezone
-
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:6]
-        folder = ctx.workdir / JUDGING_HISTORY / stamp
-        folder.mkdir(parents=True, exist_ok=True)
-        rerun_path.rename(folder / "qa-rerun.md")
     sections: list[str] = []
     missing: list[str] = []
     for name, who in DESIGN_QA_REVIEWS:
@@ -3970,13 +3947,6 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
         + "## The diff stat\n\n```\n" + _diff_stat(ctx) + "\n```\n\n"
         + "## The design's Changes\n\n" + (changes or "(design.md has no Changes section)") + "\n"
     )
-    # Include the coverage re-run review when the qa_director_rerun node wrote one.
-    # The graph edge qa_director_rerun → synthesize_qa guarantees it exists when
-    # the coverage_rerun path fires; on a normal path it was archived above.
-    rerun_text = ctx.read_text(QA_RERUN_REVIEW).strip() if ctx.exists(QA_RERUN_REVIEW) else ""
-    if rerun_text:
-        body += (f"\n\n## {QA_RERUN_REVIEW} (the QA director coverage re-run)"
-                 f"\n\n{rerun_text}\n")
     # The verifier's probe files, rerun by `probe_rerun.rerun_probes` before this step.
     # Only when there is something to show: a verifier that gave nothing has no probes.
     from refactory_dsh.probe_rerun import RESULTS_MD, read_results
@@ -3986,7 +3956,7 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
                   else "")
     if probe_text:
         body += (f"\n\n## {RESULTS_MD} (the verifier's probe files, rerun by the runtime)\n\n"
-                 "A failing probe is a defect the QA gate sends back unless the QA judge names "
+                 "A failing probe is a defect the gate sends back unless both judges name "
                  "it a brief conflict; a PROBED claim with no probe file of its own is "
                  "UNVERIFIED; a requirement whose probes all pass on the base too is "
                  "listed for the person (advisory).\n\n" + probe_text + "\n")
@@ -4028,22 +3998,15 @@ def _review_questions_advisory(ctx: Any) -> str:
     return advisory_repo_questions(problems) if problems else ""
 
 
-#: What the QA judge and its gate, and the overwatch and its gate, left unresolved as of
-#: their latest verdicts, one item per line with the attempts that named it: what a draft
-#: delivery lists when a limit stops the build loop. Two facts, each produced by one gate
-#: only, so a redo of one gate's nodes keeps the other's.
+#: What the QA judge and the overwatch, and the structural checks of their gate
+#: (`gate_judges`), left unresolved as of their latest verdicts, one item per line with the
+#: attempts that named it: what a draft delivery lists when a limit stops the build loop.
 QA_UNRESOLVED = "qa_unresolved"
 OVERWATCH_UNRESOLVED = "overwatch_unresolved"
 
-#: gate_qa's limit stop, as a draft (`_draft_for_stop`). Only gate_qa produces it, so a
-#: redo of the overwatch keeps it; gate_overwatch folds it into ``draft_delivery``
-#: (`_fold_draft`), which report and deliver read.
-QA_DRAFT = "qa_draft"
-
-
 def _drafted(ctx: Any) -> bool:
     """Whether a stop already made this run a draft, spending the attempt it stopped on."""
-    return any(isinstance(ctx.facts.get(name), dict) for name in (QA_DRAFT, "draft_delivery"))
+    return isinstance(ctx.facts.get("draft_delivery"), dict)
 
 
 def _note_unresolved(ctx: Any, fact: str, who: str, lines: list[str]) -> None:
@@ -4139,9 +4102,8 @@ def _send_back(ctx: Any, gate_file: str, fact: str, reason: str, *,
 
     At the review limit, or the overall attempts limit, that is a BuildLoopStop; with an
     applied commit and current check evidence the change goes on as a draft instead
-    (`_draft_for_stop`, into the fact ``into`` names): ``proceed``, so from gate_qa the
-    correction audit and the overwatch still judge it, and from gate_overwatch it goes to
-    the report.
+    (`_draft_for_stop`, into the fact ``into`` names): ``proceed``, so from gate_judges it
+    goes to the report.
     """
     from refactory_dsh.create_ops import repair
     from refactory_dsh.run import BuildLoopStop
@@ -4333,111 +4295,188 @@ def _quoting(ctx: Any, note: str, name: str) -> str:
     return note + (f". It wrote: {said}" if said else "")
 
 
-def _check_unverified_coverage(ctx: Any) -> tuple[list[str], Verdict | None]:
-    """Check probe coverage for requirements marked unverified in intent-audit.json.
+def _unverified_follow_ups(ctx: Any) -> list[str]:
+    """The requirements nothing verified, as follow-ups for the pull request (C52).
 
-    When unverified requirements are found for the first time in a QA round,
-    trigger a coverage re-run (``Verdict("coverage_rerun")``) so the QA director
-    re-runs via the ``qa_director_rerun`` node with those requirement ids in its
-    prompt — a probe that runs and fails becomes a normal finding.  The re-run is
-    bounded to once per QA round: ``qa_coverage_rerun_done`` is set on the first
-    re-run and checked before triggering another; the bound resets when the builder
-    produces a new commit (a new QA round begins, and ``synthesize_qa`` sets it
-    aside).  A requirement still unverified after that one re-run is listed as
-    advisory (not verified), never a builder reloop.
-
-    Returns ``(advisories, verdict)``.  *verdict* is non-None only when a coverage
-    re-run is needed; the caller must return it instead of proceeding.
+    A requirement the overwatch's evidence map marks ``unverified``, and a verifier PROBED
+    claim with no probe file of its own (`probe_rerun`), are listed for the person. They
+    never send the change back and never start another review round: an ask that is in
+    fact not built is a judge's must-fix item (``kind`` ``ask``), and that blocks.
     """
+    from refactory_dsh import authoring_evidence as evidence
     from refactory_dsh import probe_rerun
 
     audit: Any = {}
-    if ctx.exists("intent-audit.json"):
+    if ctx.exists(evidence.AUDIT):
         try:
-            audit = ctx.read_json("intent-audit.json", {})
+            audit = ctx.read_json(evidence.AUDIT, {})
         except (ValueError, OSError):
             audit = {}
-
     requirements = audit.get("requirements", []) if isinstance(audit, dict) else []
     unverified = [req for req in requirements
                   if isinstance(req, dict) and req.get("status") == "unverified"]
-    # A verifier PROBED claim with no probe file of its own (`probe_rerun`) is unverified too.
     unverified += [item for item in probe_rerun.read_results(ctx).get("unverified", [])
                    if isinstance(item, dict)]
-
-    if not unverified:
-        return [], None
-
-    rerun_done = ctx.facts.get("qa_coverage_rerun_done")
-    advisories: list[str] = []
-
-    if not rerun_done:
-        # First time in this QA round: trigger a coverage re-run.
-        ctx.set_fact("qa_coverage_rerun_done", True)
-        # Set the requirement ids as a fact so the qa_director_rerun prompt
-        # template can reference {{qa_coverage_rerun_ids}}.
-        lines = []
-        for req in unverified:
-            req_id = req.get("id", "?")
-            req_text = req.get("requirement", req.get("text", "?"))
-            lines.append(f"- {req_id}: {req_text}")
-        ids_text = "\n".join(lines)
-        ctx.set_fact("qa_coverage_rerun_ids", ids_text)
-        req_ids = ", ".join(req.get("id", "?") for req in unverified)
-        return [], Verdict(
-            "coverage_rerun",
-            f"coverage re-run: {len(unverified)} unverified requirement(s) ({req_ids}); "
-            "re-running the QA director so it can probe them",
-        )
-
-    # After re-run, still unverified: list as advisory, never a builder reloop.
-    for req in unverified:
-        req_id = req.get("id", "?")
-        req_text = req.get("requirement", req.get("text", "?"))
-        advisories.append(
-            f"not verified (advisory): {req_id} — {req_text} — "
-            "still unverified after QA re-run"
-        )
-    return advisories, None
+    return list(dict.fromkeys(
+        f"not verified (advisory): {req.get('id', '?')} — "
+        f"{req.get('requirement', req.get('text', '?'))}" for req in unverified))
 
 
-def gate_qa(ctx: Any) -> Any:
-    """Gate after the QA judge: route on ``qa-judge.json``, never on the reviews' prose.
+def _read_gate(ctx: Any, name: str, verdicts: tuple[str, ...], *, who: str, count: str,
+               prompt_fact: str, status: str) -> Any:
+    """A judge's read gate, inside its branch of ``fork_judges``: ``reread`` when its verdict
+    could not be read and a reread is left (`_read_judge`), so that judge alone is asked
+    again; otherwise ``proceed`` to the join, where `gate_judges` decides from both
+    verdicts. A dependency the judge says is unavailable stops the run here."""
+    judgment, reread, note = _read_judge(ctx, name, verdicts, who=who, count=count,
+                                         prompt_fact=prompt_fact)
+    if reread is not None:
+        ctx.write_text(status, f"reread: {reread.reason}\n")
+        return reread
+    if judgment is not None:
+        from refactory_dsh import authoring_evidence as evidence
+        from refactory_dsh import judges
 
-    The change goes back to emit only when the judge says ``redo`` and names a must-fix
-    item that holds it back (`judges.blocks`: critical or high, or it breaks an ask, a
-    correction or the health check). The feedback is the must-fix items, and the round
-    spends a review attempt (`_send_back`). At the review limit, or the overall attempts
-    limit, the change goes on as a draft instead (`QA_DRAFT`, which gate_overwatch folds
-    into ``draft_delivery``), listing those items unresolved (`QA_UNRESOLVED`), with the
-    judge's non-blocking items still recorded as follow-ups: through the correction audit
-    and the overwatch, to the report.
-    Otherwise it goes on to the correction audit and the overwatch, and the follow-ups and
-    any remaining must-fix items go to the pull request. A judge file that is missing or
-    is not one JSON verdict is reread once (`_read_judge`); if it is still unreadable the
-    change goes on with a note in the gate's status and the follow-ups, because the
-    overwatch still judges it. A requirement none of whose probes fails with the change
-    reverted (`probe_rerun.base_revert_findings`) is a follow-up on every path: never a
-    send-back and never a coverage re-run.
+        stop = judges.unavailable(judgment)
+        if stop:
+            evidence.stop_unrepairable("unavailable", stop)
+    ctx.write_text(status, f"read: the {who}'s verdict ({judgment.verdict})\n" if judgment
+                   else f"unread: {note}\n")
+    return "proceed"
 
-    Before the judge is read, two things are structural rather than judged, as they were:
-    a review that left no report, or whose sign-off is not current for this attempt, sends
-    the change back so the reviews run again; and a review that says a tool it needs is
-    ``UNAVAILABLE:`` stops the run for a person.
-    """
+
+def read_qa_judge(ctx: Any) -> Any:
+    """Gate after the QA judge, in its branch: reread an unreadable verdict (`_read_gate`)."""
+    from refactory_dsh import judges
+
+    return _read_gate(ctx, judges.QA_JUDGE, judges.QA_VERDICTS, who="QA judge",
+                      count="qa_judge_rereads", prompt_fact="qa_judge_reread",
+                      status="reviews/qa-gate.txt")
+
+
+def read_overwatch(ctx: Any) -> Any:
+    """Gate after the overwatch, in its branch: reread an unreadable verdict (`_read_gate`)."""
+    from refactory_dsh import judges
+
+    return _read_gate(ctx, judges.OVERWATCH_VERDICT, judges.OVERWATCH_VERDICTS, who="overwatch",
+                      count="overwatch_rereads", prompt_fact="overwatch_reread",
+                      status="reviews/overwatch-gate.txt")
+
+
+def _final_judgment(ctx: Any, name: str, verdicts: tuple[str, ...], *, who: str,
+                    count: str) -> tuple[Any, str]:
+    """``(judgment, note)``: a judge's verdict as `gate_judges` reads it once its read gate
+    has proceeded, or None and why there is none (asked again already, or not). A file
+    with no readable verdict and an ``UNAVAILABLE:`` line stops the run."""
     from refactory_dsh import authoring_evidence as evidence
     from refactory_dsh import judges
+
+    text = ""
+    try:
+        text = judges.text_of(ctx, name)
+        return judges.parse(text, verdicts, name=name), ""
+    except judges.Unreadable as exc:
+        problem = str(exc)
+    line = judges.UNAVAILABLE_LINE.search(text)
+    if line:
+        evidence.stop_unrepairable("unavailable", line[0].strip())
+    asked = int(ctx.facts.get(count) or 0)
+    return None, (f"the {who}'s verdict could not be read ({problem})"
+                  + (", also when it was asked again" if asked else ""))
+
+
+#: How `gate_judges` names each judge in the one list it sends the builder.
+_QA_WHO, _OVERWATCH_WHO = "QA judge", "overwatch"
+
+
+#: The field a probe's entry in ``probe-results.json`` carries when the runtime reran it
+#: against the run's own copies of the input and it failed there too (`probe_rerun`, C50,
+#: builder L): a disputed probe needs it to send the change back. Until the rerun sets it,
+#: no disputed probe does.
+PROBE_CONFIRMED = "confirmed_on_run_copies"
+
+
+def _probe_dismissals(judgment: Any) -> dict[str, dict[str, str]]:
+    """The failing probes a judge set aside, by probe file name, whatever the reason."""
+    if judgment is None:
+        return {}
+    return {Path(item["probe"]).name: item for item in judgment.dismissed if item.get("probe")}
+
+
+def _disputed_probes(failing: list[dict[str, str]], qa: Any, ow: Any,
+                     confirmed: set[str] = frozenset()) -> tuple[list[dict[str, str]], list[str]]:
+    """``(still_failing, follow_ups)``: the failing probes that still hold the change back,
+    and the notes for those that do not.
+
+    A probe no judge sets aside blocks. One both judges set aside for a reason of its own
+    (not a brief conflict, which the caller settles) is a follow-up. One the judges
+    disagree on -- one sets it aside, the other does not -- blocks only when the runtime
+    confirmed it on the run's own copies of the input (its file in ``confirmed``, from
+    `PROBE_CONFIRMED`); otherwise it is
+    a follow-up naming the dispute (D2 of m6_1130_1422: a probe failing on read-only
+    fixture copies sent the build back although the overwatch showed the run's copies are
+    writable and the smoke passed).
+    """
+    qa_set, ow_set = _probe_dismissals(qa), _probe_dismissals(ow)
+    kept: list[dict[str, str]] = []
+    notes: list[str] = []
+    for item in failing:
+        name = Path(item["where"]).name
+        by = [who for who, found in ((_QA_WHO, qa_set), (_OVERWATCH_WHO, ow_set)) if name in found]
+        if not by or (len(by) == 1 and name in confirmed):
+            kept.append(item)
+            continue
+        why = "; ".join(f"{who}: {(qa_set if who == _QA_WHO else ow_set)[name].get('why', '')}"
+                        for who in by)
+        notes.append(f"probe set aside by {' and '.join(by)}: {item['where']} ({item['what']})"
+                     + (f" — {why}" if why else "")
+                     + ("" if len(by) == 2 else
+                        "; the other judge counted it, and no rerun on the run's own copies "
+                        "confirmed it"))
+    return kept, notes
+
+
+def _held_suffix(judgment: Any, who: str, passed: str) -> str:
+    """What a must-fix item that holds nothing back says on the pull request."""
+    if judgment.verdict == "redo":
+        return (f" (the {who} asked for a redo, but nothing it named holds the change back: no "
+                "unbuilt ask or correction, no failing check, no critical or high defect in "
+                "product code)")
+    return f" (the {who} {passed} with this listed as must-fix)"
+
+
+def gate_judges(ctx: Any) -> Any:
+    """Gate after both judges (C52): one decision from the QA judge and the overwatch, who
+    judged the same reviews in parallel, never on the reviews' prose.
+
+    Structural problems first, as the two gates had them: a package run's input damage, a
+    review that says a tool it needs is ``UNAVAILABLE:`` (the run stops), a review or the
+    overwatch with no current sign-off for this attempt, and a correction the person gave
+    after the approval that no builder round has applied (dm-226).
+
+    Then each verdict. What holds the change back:
+
+    - a QA judge ``redo`` naming an item that blocks (`judges.blocks`);
+    - an overwatch ``redo`` naming an item that blocks, or a correction it could not judge;
+    - a correction the overwatch finds not met, whatever its verdict;
+    - a verifier probe that fails when the runtime reruns it (`probe_rerun.defects`),
+      unless both judges dismissed it as a conflict between two brief asks
+      (`judges.brief_conflicts`): then it is listed for the person to settle.
+
+    All of it goes to the builder as one list, spending one review attempt (`_send_back`);
+    at the review limit, or the overall attempts limit, the change goes to the report as a
+    draft listing it unresolved. Otherwise the change goes to the report, and both judges'
+    follow-ups, their remaining must-fix items, the requirements nothing verified
+    (`_unverified_follow_ups`) and the corrections the overwatch did not judge go to the
+    pull request. A verdict still unreadable after its reread is a note, and the other
+    judge decides alone: sending the builder back cannot repair a judge's file.
+    """
+    from refactory_dsh import authoring_evidence as evidence
+    from refactory_dsh import judges, probe_rerun
     from refactory_dsh.create_ops import record_follow_ups
 
+    # ── structural, before any verdict is read ──
     damaged = _judging_input_damage(ctx)
-    if damaged:
-        # A package run: the probe rerun, a QA re-run or the QA judge ran the package on
-        # the person's input and found it writes there (`package_check.window_damage`).
-        # Checked before any route out of this gate, a redo included, which would go back
-        # to the builder without passing gate_overwatch.
-        _note_unresolved(ctx, QA_UNRESOLVED, "QA gate", [damaged])
-        return _send_back(ctx, "reviews/qa-gate.txt", "qa_gate", "reloop: " + damaged,
-                          into=QA_DRAFT)
     for name, _ in DESIGN_QA_REVIEWS:
         if ctx.exists(name):
             unavailable = judges.UNAVAILABLE_LINE.search(ctx.read_text(name))
@@ -4446,96 +4485,142 @@ def gate_qa(ctx: Any) -> Any:
     stale = evidence.current_problems(ctx, ("health_checker", "code_reviewer", "qa_director"))
     missing = [name for name, _ in DESIGN_QA_REVIEWS
                if not (ctx.exists(name) and ctx.read_text(name).strip())]
-    if stale or missing:
-        problems = [*stale, *(["a review did not run: " + ", ".join(missing)] if missing else [])]
-        _note_unresolved(ctx, QA_UNRESOLVED, "QA gate", problems)
-        return _send_back(ctx, "reviews/qa-gate.txt", "qa_gate", "reloop: " + "; ".join(problems),
-                          into=QA_DRAFT)
-    judgment, reread, note = _read_judge(ctx, judges.QA_JUDGE, judges.QA_VERDICTS,
-                                         who="QA judge", count="qa_judge_rereads",
-                                         prompt_fact="qa_judge_reread")
-    if reread is not None:
-        ctx.write_text("reviews/qa-gate.txt", f"reread: {reread.reason}\n")
-        return reread
-    advisory = _review_questions_advisory(ctx)
-    # A verifier probe that fails when the runtime reruns it is a blocking defect
-    # (`probe_rerun.defects`), unless the judge dismissed it as conflicting with another
-    # brief ask: then the person settles it from the pull request (`judges.brief_conflicts`).
-    from dataclasses import replace
+    qa_structural = [*([damaged] if damaged else []), *stale,
+                     *(["a review did not run: " + ", ".join(missing)] if missing else [])]
+    late = unapplied_corrections(ctx.workdir, ctx.facts)
+    overwatch_stale = [problem for problem in evidence.current_problems(ctx, ("overwatch",))
+                       if problem not in stale]
+    overwatch_structural = [
+        *(f"correction given after approval, not yet applied: {text}" for text in late or ()),
+        *overwatch_stale]
 
-    from refactory_dsh import probe_rerun
-
+    # ── the two verdicts ──
+    qa, qa_note = _final_judgment(ctx, judges.QA_JUDGE, judges.QA_VERDICTS, who=_QA_WHO,
+                                  count="qa_judge_rereads")
+    ow, ow_note = _final_judgment(ctx, judges.OVERWATCH_VERDICT, judges.OVERWATCH_VERDICTS,
+                                  who=_OVERWATCH_WHO, count="overwatch_rereads")
+    for judgment in (qa, ow):
+        stop = judges.unavailable(judgment) if judgment is not None else ""
+        if stop:
+            evidence.stop_unrepairable("unavailable", stop)
     probe_results = probe_rerun.read_results(ctx)
     failing = probe_rerun.defects(probe_results)
-    # A requirement no probe verified against the base: advisory, for the pull request.
     not_on_base = probe_rerun.base_revert_findings(probe_results)
-    conflicts = judges.brief_conflicts(judgment) if judgment is not None else {}
-    cleared = {id(item): judges.conflict_for(item, conflicts, failing) for item in failing}
-    settle = [(item, cleared[id(item)]) for item in failing if cleared[id(item)] is not None]
-    failing = [item for item in failing if cleared[id(item)] is None]
+    # A failing probe is a brief conflict only when both judges, each on its own, say so;
+    # a probe one judge sets aside and the other does not is disputed (`_disputed_probes`).
+    qa_conflicts = judges.brief_conflicts(qa) if qa is not None else {}
+    ow_conflicts = judges.brief_conflicts(ow) if ow is not None else {}
+    settled = [(item, qa_conflicts[Path(item["where"]).name]) for item in failing
+               if Path(item["where"]).name in qa_conflicts
+               and Path(item["where"]).name in ow_conflicts]
+    cleared = {id(item) for item, _ in settled}
+    failing = [item for item in failing if id(item) not in cleared]
     brief_conflicts = [f"brief conflict for the person to settle: {item['where']} "
                        f"({item['what']}) conflicts with the ask \"{why['conflicts_with']}\""
                        + (f" — {why['why']}" if why.get("why") else "")
-                       for item, why in settle]
-    if failing:
-        judgment = (judges.Judgment("redo", must_fix=tuple(failing)) if judgment is None else
-                    replace(judgment, verdict="redo", must_fix=(*judgment.must_fix, *failing)))
-    if judgment is not None:
-        stop = judges.unavailable(judgment)
-        if stop:
-            evidence.stop_unrepairable("unavailable", stop)
-        if judgment.verdict == "redo" and judgment.blocking:
-            _note_unresolved(ctx, QA_UNRESOLVED, "QA judge",
-                             [judges.must_fix_line(item) for item in judgment.blocking])
-            _note_unresolved(ctx, QA_UNRESOLVED, "QA gate", [])
-            routed = _send_back(ctx, "reviews/qa-gate.txt", "qa_gate",
-                                "reloop: " + judges.feedback(judgment, "QA judge"), into=QA_DRAFT)
-            if isinstance(ctx.facts.get(QA_DRAFT), dict):
-                # On as a draft: the judge's non-blocking items still go to the pull request.
-                record_follow_ups(ctx, "qa", [*judgment.follow_ups, *brief_conflicts, *not_on_base])
-            return routed
-        # Nothing holds the change back. The items the judge named go to the pull request.
-        held = ("the QA judge asked for a redo, but nothing it named holds the change back: "
-                "no unbuilt ask or correction, no failing check, no critical or high defect in "
-                "product code")
-        suffix = f" ({held})" if judgment.verdict == "redo" else " (the QA judge proceeded with this listed as must-fix)"
-        follow = [*judgment.follow_ups, *brief_conflicts,
-                  *(f"{judges.must_fix_line(item)}{suffix}" for item in judgment.must_fix)]
-        summary = held if judgment.verdict == "redo" else "the QA judge found nothing that must be fixed"
-        dismissed = [f"dismissed [{item['source']}] {item['finding']} — {item['why']}"
-                     for item in judgment.dismissed]
-    else:
-        note = _quoting(ctx, note + "; the change went on to the overwatch without it",
-                        judges.QA_JUDGE)
-        follow, summary, dismissed = [note], note, []
-    follow = [*follow, *not_on_base]
-    # Nothing the QA judge named holds the change back any more.
-    _note_unresolved(ctx, QA_UNRESOLVED, "QA judge", [])
-    _note_unresolved(ctx, QA_UNRESOLVED, "QA gate", [])
-    ctx.set_fact(QA_DRAFT, "")
-    # Check unverified probe coverage before proceeding
-    unverified_advisory, coverage_verdict = _check_unverified_coverage(ctx)
-    if coverage_verdict is not None:
-        # Route back to the QA reviews for a coverage re-run.
-        record_follow_ups(ctx, "qa", follow)
-        ctx.write_text("reviews/qa-gate.txt", f"coverage_rerun: {coverage_verdict.reason}\n")
-        return coverage_verdict
-    if unverified_advisory:
-        follow = [*follow, *unverified_advisory]
-    record_follow_ups(ctx, "qa", follow)
+                       for item, why in settled]
+    confirmed = {Path(str(entry.get("file") or "")).name
+                 for entry in probe_results.get("probes", []) or []
+                 if isinstance(entry, dict) and entry.get(PROBE_CONFIRMED)}
+    failing, set_aside = _disputed_probes(failing, qa, ow, confirmed)
+    brief_conflicts += set_aside
+
+    qa_blocking = [*(qa.blocking if qa is not None and qa.verdict == "redo" else []), *failing]
+    ow_blocking = list(ow.blocking) if ow is not None and ow.verdict == "redo" else []
+    unmet = list(ow.unmet) if ow is not None else []
+    unjudged = list(ow.unjudged) if ow is not None and ow.verdict == "redo" else []
+
+    qa_lines = [*qa_structural, *(judges.must_fix_line(item) for item in qa_blocking)]
+    ow_lines = [*overwatch_structural, *(judges.must_fix_line(item) for item in ow_blocking),
+                *(f"correction {judges.correction_line(item)}" for item in (*unmet, *unjudged))]
+    _note_unresolved(ctx, QA_UNRESOLVED, "QA gate", qa_structural)
+    _note_unresolved(ctx, QA_UNRESOLVED, _QA_WHO, [judges.must_fix_line(item) for item in qa_blocking])
+    _note_unresolved(ctx, OVERWATCH_UNRESOLVED, "overwatch gate", overwatch_structural)
+    _note_unresolved(ctx, OVERWATCH_UNRESOLVED, _OVERWATCH_WHO, ow_lines[len(overwatch_structural):])
+
+    # The judges' items that hold nothing back, for the pull request either way.
+    qa_unread = (_quoting(ctx, qa_note + ("; the overwatch decided without it" if ow is not None
+                                          else "; the change went on without either verdict"),
+                          judges.QA_JUDGE) if qa is None else "")
+    qa_follow = [*(qa.follow_ups if qa is not None else ()), *brief_conflicts,
+                 *(f"{judges.must_fix_line(item)}{_held_suffix(qa, _QA_WHO, 'proceeded')}"
+                   for item in (qa.must_fix if qa is not None else ())
+                   if item not in qa_blocking),
+                 *([qa_unread] if qa_unread else []),
+                 *not_on_base]
+    required = [item["id"] for item in (ctx.read_json(evidence.EVIDENCE, {}) or {}).get("requirements", [])
+                if isinstance(item, dict) and item.get("kind") in ("correction", "constraint")]
+    judged = {item["id"] for item in (ow.corrections if ow is not None else ())}
+    ow_follow = [*(ow.follow_ups if ow is not None else ()),
+                 *(f"{judges.must_fix_line(item)}{_held_suffix(ow, _OVERWATCH_WHO, 'passed')}"
+                   for item in (ow.must_fix if ow is not None else ())
+                   if item not in ow_blocking),
+                 *(f"correction {judges.correction_line(item)} (the overwatch could not judge it)"
+                   for item in (ow.unjudged if ow is not None and ow.verdict != "redo" else ())),
+                 *(f"correction {key}: the overwatch did not judge it"
+                   for key in required if ow is not None and key not in judged),
+                 *([_quoting(ctx, ow_note + "; acceptance was not judged, so check each ask and "
+                             "correction by hand", judges.OVERWATCH_VERDICT)] if ow is None else []),
+                 *_unverified_follow_ups(ctx)]
+
+    if qa_lines or ow_lines:
+        lines = ["The judges sent the change back. Fix each of these:",
+                 *(f"- {line}" for line in qa_lines),
+                 *(f"- {line}" for line in ow_lines)]
+        leftovers = list(dict.fromkeys([*(qa.follow_ups if qa is not None else ()),
+                                        *(ow.follow_ups if ow is not None else ())]))
+        if leftovers:
+            lines.append("Follow-ups (fix them only if it is cheap; otherwise the pull request "
+                         "lists them):")
+            lines += [f"- {item}" for item in leftovers]
+        reason = "reloop: " + "\n".join(lines)
+        if late:
+            reason += ("\nThe person gave corrections after the design was approved, and this "
+                       "attempt was built without them; they are applied to design.md before "
+                       "the next round.")
+        ctx.write_text("reviews/overwatch-gate.txt",
+                       "reloop: in the judges' one list (reviews/qa-gate.txt)\n"
+                       + "".join(f"- {line}\n" for line in ow_lines))
+        ctx.set_fact("overwatch_review", "(the overwatch's items are in the judges' list above)")
+        routed = _send_back(ctx, "reviews/qa-gate.txt", "qa_gate", reason)
+        if isinstance(ctx.facts.get("draft_delivery"), dict):
+            # On as a draft: what holds nothing back still goes to the pull request.
+            record_follow_ups(ctx, "qa", qa_follow)
+            record_follow_ups(ctx, "overwatch", ow_follow)
+            ctx.set_fact("draft_delivery", {**ctx.facts["draft_delivery"],
+                                            "unresolved": _unresolved(ctx)})
+        return routed
+
+    # ── nothing holds the change back ──
+    record_follow_ups(ctx, "qa", qa_follow)
+    record_follow_ups(ctx, "overwatch", ow_follow)
+    advisory = _review_questions_advisory(ctx)
+    summary = qa_unread or "the QA judge found nothing that must be fixed"
+    dismissed = [f"dismissed [{item['source']}] {item['finding']} — {item['why']}"
+                 for item in (qa.dismissed if qa is not None else ())]
     # The advisory goes last: delivery reads the repository-question advisory to the end.
-    notes = "".join(f"{line}\n" for line in (
-        *(f"follow-up: {item}" for item in follow), *dismissed, advisory) if line)
-    ctx.write_text("reviews/qa-gate.txt", f"proceed: {summary}\n" + notes)
+    ctx.write_text("reviews/qa-gate.txt", f"proceed: {summary}\n" + "".join(
+        f"{line}\n" for line in (*(f"follow-up: {item}" for item in qa_follow), *dismissed,
+                                 advisory) if line))
+    by_hand = evidence.correction_audit_advisories(ctx)
+    audit_note = evidence.advisory_correction_audit(by_hand) + "\n" if by_hand else ""
+    status = "overwatch passed" if ow is not None else "the overwatch's verdict could not be read"
+    ctx.write_text("reviews/overwatch-gate.txt", f"proceed: {status}\n"
+                   + "".join(f"follow-up: {item}\n" for item in ow_follow)
+                   + "".join(f"correction {judges.correction_line(item)}\n"
+                             for item in (ow.corrections if ow is not None else ()))
+                   + audit_note)
     ctx.set_fact("qa_gate", f"({summary})" + (f"\n{advisory}" if advisory else ""))
-    ctx.write_text("validation.txt", "(reviews passed)\n")
-    ctx.set_fact("validation", "(reviews passed)")
+    ctx.set_fact("overwatch_review", f"({status})")
+    verdict_text = "(overwatch passed)" if ow is not None else "(overwatch verdict unreadable)"
+    ctx.write_text("validation.txt", verdict_text + "\n")
+    ctx.set_fact("validation", verdict_text)
     return "proceed"
 
 
 def _correction_audit_summary(audit: Any, problems: list[str], map_problems: list[str],
                               advisories: list[str]) -> str:
-    """The correction audit as the overwatch reads it in its prompt."""
+    """The correction audit as both judges read it in their prompts."""
     items = [item for item in audit if isinstance(item, dict)] if isinstance(audit, list) else []
     lines: list[str] = []
     if not items:
@@ -4555,7 +4640,7 @@ def _correction_audit_summary(audit: Any, problems: list[str], map_problems: lis
                 lines.append(f"  - {site.get('site', '?')}: {site.get('status', '?')}{removed}"
                              + (f"; tests: {tests}" if tests else ""))
     for title, entries in (("What the audit measured as not met", problems),
-                           ("Problems in the evidence map (intent-audit.json)", map_problems),
+                           ("Problems in the code reviewer's correction sites", map_problems),
                            ("Checks to confirm by hand", advisories)):
         if entries:
             lines += ["", f"### {title}", *(f"- {entry}" for entry in entries)]
@@ -4563,165 +4648,32 @@ def _correction_audit_summary(audit: Any, problems: list[str], map_problems: lis
 
 
 def audit_corrections(ctx: Any) -> dict[str, Any]:
-    """Op before the overwatch: measure each correction the person gave, as evidence.
+    """Op before both judges: measure each correction the person gave, as evidence (C52).
 
     It is the audit `fast_ops.gate_qa` runs (`authoring_evidence.
-    correction_audit_problems`), on the sites the QA judge's evidence map names for each
-    correction: whether each site is in the diff, and whether reverting it makes the named
-    tests fail. A site whose code the change deletes is reported as removed. A site the
-    change leaves as the base has it is unchanged, and measured as not met, for the
-    overwatch to decide: what a correction that drops a planned change leaves, and what a
-    correction the change never applied leaves, look the same. Nothing here routes:
-    the overwatch reads ``correction-audit.json`` and this summary and decides each
-    correction itself. Problems in the evidence map's own shape, which used to send the
-    overwatch round again for free, are listed here for it too.
+    correction_audit_problems`), on the sites the code reviewer named for each correction
+    in its report (`authoring_evidence.correction_sites`, kept in `CORRECTION_SITES`): whether each site is in the diff, and whether
+    reverting it makes the named tests fail. A site whose code the change deletes is
+    reported as removed. A site the change leaves as the base has it is unchanged, and
+    measured as not met, for the judges to decide: what a correction that drops a planned
+    change leaves, and what a correction the change never applied leaves, look the same.
+    Nothing here routes: both judges read ``correction-audit.json`` and this summary, and
+    the overwatch decides each correction itself. It runs before the judges, not beside
+    them, so that neither judges without it.
     """
     from refactory_dsh import authoring_evidence as evidence
 
-    # This round's audit, even when there is nothing to measure: the overwatch reads it.
+    # This round's audit, even when there is nothing to measure: the judges read it.
     ctx.write_json("correction-audit.json", [])
-    problems = evidence.correction_audit_problems(ctx, removed_sites=True)
+    review = ctx.read_text("reviews/code-review.md") if ctx.exists("reviews/code-review.md") else ""
+    rows, problem = evidence.correction_sites(review)
+    ctx.write_json(evidence.CORRECTION_SITES, {"requirements": rows})
+    problems = evidence.correction_audit_problems(ctx, removed_sites=True,
+                                                  sites_from=evidence.CORRECTION_SITES)
     if not ctx.exists("site-revert-results.json"):
         ctx.write_json("site-revert-results.json", {})
+    unread = [f"the code review's correction sites could not be read ({problem}), so no "
+              "site was measured"] if problem else []
     summary = _correction_audit_summary(ctx.read_json("correction-audit.json", []), problems,
-                                        evidence.audit_problems(ctx),
-                                        evidence.correction_audit_advisories(ctx))
+                                        unread, evidence.correction_audit_advisories(ctx))
     return {"correction_audit": summary}
-
-
-def _fold_draft(ctx: Any) -> None:
-    """The run's draft, when a stop made it one, as ``draft_delivery``, listing what the
-    judges leave unresolved now: the overwatch's own stop, or else gate_qa's (`QA_DRAFT`)."""
-    own, qa = ctx.facts.get("draft_delivery"), ctx.facts.get(QA_DRAFT)
-    draft = own if isinstance(own, dict) else qa if isinstance(qa, dict) else None
-    if draft is not None:
-        ctx.set_fact("draft_delivery", {**draft, "unresolved": _unresolved(ctx)})
-
-
-def _overwatch_back(ctx: Any, reason: str) -> Any:
-    """gate_overwatch's send-back (`_send_back`), except on a run the QA judge's limit
-    already made a draft: there the overwatch's items join the draft, and it goes on to
-    the report, spending no attempt the limit no longer allows."""
-    if not isinstance(ctx.facts.get(QA_DRAFT), dict):
-        return _send_back(ctx, "reviews/overwatch-gate.txt", "overwatch_review", reason)
-    ctx.write_text("reviews/overwatch-gate.txt",
-                   f"draft: the overwatch's items join the draft's unresolved findings\n{reason}\n")
-    ctx.set_fact("overwatch_review", reason)
-    return "proceed"
-
-
-def gate_overwatch(ctx: Any) -> Any:
-    """Gate after the overwatch (`_judge_overwatch`). Whatever it routes but a reread, a
-    run the QA judge's limit made a draft goes on as one, with the overwatch's items folded
-    in (`_fold_draft`): kept in gate_qa's own fact, that draft survives a redo of the
-    overwatch's nodes."""
-    routed = _judge_overwatch(ctx)
-    if str(routed) != "reread":
-        _fold_draft(ctx)
-    return routed
-
-
-def _judge_overwatch(ctx: Any) -> Any:
-    """Gate after the overwatch: route on ``overwatch-verdict.json``.
-
-    The change goes back to emit, spending a review attempt (`_send_back`), when the
-    overwatch finds a correction the person gave not met, whatever its verdict, or says
-    ``redo`` and names a must-fix item that holds the change back (`judges.blocks`) or a
-    correction it could not judge. Before any of that, a correction the person gave after
-    the approval that no builder round has had applied (`unapplied_corrections`) sends the
-    change back, whatever the overwatch said (dm-226). The feedback names each one, with its evidence. At the
-    review limit, or the overall attempts limit, the change goes to the report as a draft
-    instead, listing them unresolved; on a run the QA judge's limit already made a draft,
-    they join that draft, and no attempt is spent (`_overwatch_back`). Otherwise the change
-    goes to the report, and the follow-ups, any remaining must-fix items and every
-    correction the overwatch did not judge go to the pull request, named. The correction
-    audit never refuses by itself: it was the overwatch's evidence. A verdict file that is
-    missing or is not one JSON verdict is reread once (`_read_judge`); if it is still
-    unreadable the change goes on with a note, because sending the builder back cannot
-    repair a judge's file.
-    """
-    from refactory_dsh import authoring_evidence as evidence
-    from refactory_dsh import judges
-    from refactory_dsh.create_ops import record_follow_ups
-
-    damaged = _judging_input_damage(ctx)
-    if damaged:
-        # A package run: a step after the reviews ran the package on the person's input
-        # and found it writes there (`package_check.window_damage`). Checked first, so no
-        # route out of the judging leaves it unseen.
-        _note_unresolved(ctx, OVERWATCH_UNRESOLVED, "overwatch gate", [damaged])
-        return _overwatch_back(ctx, "reloop: " + damaged)
-    late = unapplied_corrections(ctx.workdir, ctx.facts)
-    if late:
-        # dm-226: a correction given while this attempt was built or reviewed was never
-        # applied to the design it was built from. It does not ship unapplied: the send-back
-        # goes through pick_corrections, which applies it before the builder's next round.
-        _note_unresolved(ctx, OVERWATCH_UNRESOLVED, "overwatch gate",
-                         [f"correction given after approval, not yet applied: {text}" for text in late])
-        return _overwatch_back(ctx, "reloop: the person gave corrections after the design was "
-                                    "approved, and this attempt was built without them; they are "
-                                    "applied to design.md before the next round:\n"
-                                    + "\n".join(f"- {text}" for text in late))
-    stale = evidence.current_problems(ctx, ("overwatch",))
-    if stale:
-        _note_unresolved(ctx, OVERWATCH_UNRESOLVED, "overwatch gate", stale)
-        return _overwatch_back(ctx, "reloop: evidence problems: " + "; ".join(stale))
-    _note_unresolved(ctx, OVERWATCH_UNRESOLVED, "overwatch gate", [])
-    judgment, reread, note = _read_judge(ctx, judges.OVERWATCH_VERDICT, judges.OVERWATCH_VERDICTS,
-                                         who="overwatch", count="overwatch_rereads",
-                                         prompt_fact="overwatch_reread")
-    if reread is not None:
-        ctx.write_text("reviews/overwatch-gate.txt", f"reread: {reread.reason}\n")
-        return reread
-    by_hand = evidence.correction_audit_advisories(ctx)
-    advisory = evidence.advisory_correction_audit(by_hand) + "\n" if by_hand else ""
-    if judgment is None:
-        note = _quoting(ctx, note + "; acceptance was not judged, so check each ask and "
-                        "correction by hand", judges.OVERWATCH_VERDICT)
-        _note_unresolved(ctx, OVERWATCH_UNRESOLVED, "overwatch", [])
-        record_follow_ups(ctx, "overwatch", [note])
-        ctx.write_text("reviews/overwatch-gate.txt", f"proceed: {note}\n" + advisory)
-        ctx.set_fact("overwatch_review", "(the overwatch's verdict could not be read)")
-        ctx.write_text("validation.txt", "(overwatch verdict unreadable)\n")
-        ctx.set_fact("validation", "(overwatch verdict unreadable)")
-        return "proceed"
-    stop = judges.unavailable(judgment)
-    if stop:
-        evidence.stop_unrepairable("unavailable", stop)
-    if judgment.verdict == "redo" and (judgment.blocking or judgment.unmet or judgment.unjudged):
-        _note_unresolved(ctx, OVERWATCH_UNRESOLVED, "overwatch", [
-            *(judges.must_fix_line(item) for item in judgment.blocking),
-            *(f"correction {judges.correction_line(item)}"
-              for item in (*judgment.unmet, *judgment.unjudged))])
-        return _overwatch_back(ctx, "reloop: " + judges.feedback(judgment, "overwatch"))
-    if judgment.unmet:
-        # A pass that leaves a correction the person gave unmet does not ship.
-        _note_unresolved(ctx, OVERWATCH_UNRESOLVED, "overwatch",
-                         [f"correction {judges.correction_line(item)}" for item in judgment.unmet])
-        return _overwatch_back(ctx, "reloop: " + judges.feedback(judgment, "overwatch", passed=True))
-    _note_unresolved(ctx, OVERWATCH_UNRESOLVED, "overwatch", [])
-    held = ("the overwatch asked for a redo, but nothing it named holds the change back: no "
-            "unbuilt ask or correction, no failing check, no critical or high defect in "
-            "product code")
-    suffix = f" ({held})" if judgment.verdict == "redo" else " (the overwatch passed with this listed as must-fix)"
-    judged = {item["id"] for item in judgment.corrections}
-    required = [item["id"] for item in (ctx.read_json(evidence.EVIDENCE, {}) or {}).get("requirements", [])
-                if isinstance(item, dict) and item.get("kind") in ("correction", "constraint")]
-    follow = [
-        *judgment.follow_ups,
-        *(f"{judges.must_fix_line(item)}{suffix}" for item in judgment.must_fix),
-        *(f"correction {judges.correction_line(item)} (the overwatch could not judge it)"
-          for item in judgment.unjudged),
-        *(f"correction {key}: the overwatch did not judge it" for key in required if key not in judged),
-    ]
-    record_follow_ups(ctx, "overwatch", follow)
-    status = held if judgment.verdict == "redo" else "overwatch passed"
-    ctx.write_text("reviews/overwatch-gate.txt", f"proceed: {status}\n"
-                   + "".join(f"follow-up: {item}\n" for item in follow)
-                   + "".join(f"correction {judges.correction_line(item)}\n"
-                             for item in judgment.corrections)
-                   + advisory)
-    ctx.set_fact("overwatch_review", "(overwatch passed)")
-    ctx.write_text("validation.txt", "(overwatch passed)\n")
-    ctx.set_fact("validation", "(overwatch passed)")
-    return "proceed"

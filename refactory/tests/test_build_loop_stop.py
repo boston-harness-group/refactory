@@ -527,36 +527,39 @@ def test_the_refusal_bound_after_an_applied_commit_goes_to_the_report_on_the_spi
     assert hashlib.sha256((run / "check.txt").read_bytes()).hexdigest() == receipt
 
 
-def test_a_review_limit_at_gate_qa_goes_on_as_a_draft_on_the_spine(tmp_path, monkeypatch):
-    """At the review limit gate_qa routes ``proceed`` with the draft set (on to the audit
-    and the overwatch); gate_overwatch then adds its own problem to the draft without
-    spending an attempt, and the report accepts it."""
+#: The judging's gates as the spine runs them after both judges (C52): each read gate in
+#: its branch, then the one gate.
+_JUDGING = (("refactory_dsh.design_ops:read_qa_judge", "read_qa_judge", "gate"),
+            ("refactory_dsh.design_ops:read_overwatch", "read_overwatch", "gate"),
+            ("refactory_dsh.design_ops:gate_judges", "gate_judges", "gate"))
+
+
+def _judged(run: Path) -> None:
+    """Both judges' verdicts for the attempt: the QA judge proceeds, the overwatch passes."""
+    from refactory_dsh import judges
+
+    (run / judges.QA_JUDGE).write_text(json.dumps({"verdict": "proceed"}))
+    (run / judges.OVERWATCH_VERDICT).write_text(json.dumps({"verdict": "pass", "corrections": []}))
+
+
+def test_a_review_limit_at_gate_judges_goes_to_the_report_as_a_draft_on_the_spine(tmp_path, monkeypatch):
+    """At the review limit gate_judges routes ``proceed`` with the draft set, listing what
+    its structural checks and both judges left unresolved, and the report accepts it."""
     run = _spine_attempt(tmp_path, monkeypatch, "true", review_attempts=1)
     _walk_on_the_spine(run, monkeypatch, *_ATTEMPT)
-    steps = (("refactory_dsh.design_ops:gate_qa", "gate_qa", "gate"),
-             ("refactory_dsh.design_ops:gate_overwatch", "gate_overwatch", "gate"), _REPORT)
-    assert _walk_on_the_spine(run, monkeypatch, *steps) == [
-        ("gate_qa", 0, "proceed"), ("gate_overwatch", 0, "proceed"), ("report", 0, "")]
+    _judged(run)
+    assert _walk_on_the_spine(run, monkeypatch, *_JUDGING, _REPORT) == [
+        ("read_qa_judge", 0, "proceed"), ("read_overwatch", 0, "proceed"),
+        ("gate_judges", 0, "proceed"), ("report", 0, "")]
     facts = json.loads((run / "facts.json").read_text())
     assert facts["draft_delivery"]["reason"] == "review reloop limit reached after 1 review cycle(s)"
-    # No review signed off: gate_qa names each, and so does gate_overwatch, all on attempt 1.
+    # No review signed off: the gate names each, on attempt 1, in one send-back's draft.
     unresolved = facts["draft_delivery"]["unresolved"]
     assert sorted({item["source"] for item in unresolved}) == ["QA gate", "overwatch gate"]
     assert all(item["rounds"] == [1] for item in unresolved), unresolved
     assert any("health_checker has no current delivery" in item["text"] for item in unresolved)
     assert facts["review_attempts_used"] == 1 and facts["attempts_used"] == 1
     assert json.loads((run / "design.json").read_text())["draft"] is True
-
-
-def test_a_review_limit_at_gate_overwatch_goes_to_the_report_as_a_draft_on_the_spine(tmp_path, monkeypatch):
-    run = _spine_attempt(tmp_path, monkeypatch, "true", review_attempts=1)
-    _walk_on_the_spine(run, monkeypatch, *_ATTEMPT)
-    steps = (("refactory_dsh.design_ops:gate_overwatch", "gate_overwatch", "gate"), _REPORT)
-    assert _walk_on_the_spine(run, monkeypatch, *steps) == [
-        ("gate_overwatch", 0, "proceed"), ("report", 0, "")]
-    facts = json.loads((run / "facts.json").read_text())
-    assert facts["draft_delivery"]["reason"] == "review reloop limit reached after 1 review cycle(s)"
-    assert [item["source"] for item in facts["draft_delivery"]["unresolved"]] == ["overwatch gate"]
 
 
 def test_every_limit_raise_in_the_build_loop_is_a_stop():
@@ -647,7 +650,7 @@ def test_a_short_message_with_a_test_id_comes_back_exactly_whole():
 def test_create_and_edit_still_stop_at_their_review_limit_with_an_applied_commit(mode_name, tmp_path,
                                                                                  monkeypatch):
     """Correction 1, since create moved onto design's loop: create's and edit's review limit
-    is design's own (`design_ops.gate_qa`, the draft route), and a draft is never installed:
+    is design's own (`design_ops.gate_judges`, the draft route), and a draft is never installed:
     the install leaves the person's project alone and its gate halts the run, naming where
     the work is kept."""
     from refactory_dsh import nn, package_delivery
@@ -655,7 +658,7 @@ def test_create_and_edit_still_stop_at_their_review_limit_with_an_applied_commit
     from refactory_dsh.edit import EditMode
 
     graph = {"create": CreateMode, "edit": EditMode}[mode_name]().build()
-    assert graph.nodes["gate_qa"].evaluator == "refactory_dsh.design_ops:gate_qa"
+    assert graph.nodes["gate_judges"].evaluator == "refactory_dsh.design_ops:gate_judges"
     assert ("gate_check", "report", "draft") in {edge.key() for edge in graph.edges}
     project = tmp_path / "project"
     project.mkdir()
@@ -708,13 +711,12 @@ def test_a_stop_whose_commit_has_no_current_evidence_is_not_a_draft(tmp_path, mo
     assert design_ops._draft_for_stop(context(), BuildLoopStop("limit")) is None
 
 
-def test_the_overall_limit_at_gate_qa_goes_on_as_a_draft_on_the_spine(tmp_path, monkeypatch):
+def test_the_overall_limit_at_gate_judges_goes_on_as_a_draft_on_the_spine(tmp_path, monkeypatch):
     run = _spine_attempt(tmp_path, monkeypatch, "true", check_attempts=1, review_attempts=3)
     _walk_on_the_spine(run, monkeypatch, *_ATTEMPT)
-    steps = (("refactory_dsh.design_ops:gate_qa", "gate_qa", "gate"),
-             ("refactory_dsh.design_ops:gate_overwatch", "gate_overwatch", "gate"), _REPORT)
-    assert _walk_on_the_spine(run, monkeypatch, *steps) == [
-        ("gate_qa", 0, "proceed"), ("gate_overwatch", 0, "proceed"), ("report", 0, "")]
+    _judged(run)
+    assert _walk_on_the_spine(run, monkeypatch, *_JUDGING, _REPORT)[-2:] == [
+        ("gate_judges", 0, "proceed"), ("report", 0, "")]
     facts = json.loads((run / "facts.json").read_text())
     assert facts["draft_delivery"]["reason"] == "authoring unresolved after 1 attempt(s)"
     assert "check_failing" not in facts["draft_delivery"]
@@ -733,27 +735,26 @@ def test_the_refusal_bound_after_a_failing_check_is_a_check_failing_draft_on_the
     assert fact["check_failing"] is True and fact["reason"].startswith("emissions refused 2")
 
 
-def test_a_redo_of_the_overwatch_keeps_the_qa_judges_draft(tmp_path, monkeypatch):
-    """gate_qa's limit made the run a draft; a CEO redo of the overwatch resets gate_overwatch's
-    facts, draft_delivery among them. gate_qa's stop is its own fact, so the redone
-    gate_overwatch folds it back in, spending no attempt, and the report takes the draft."""
+def test_a_redo_of_the_overwatch_comes_back_to_the_same_draft(tmp_path, monkeypatch):
+    """The review limit made the run a draft; a CEO redo of the overwatch resets the nodes
+    after it, the draft among gate_judges' facts. The redone gate decides again from both
+    verdicts and reaches the same draft, and the report takes it (C52: one gate, one
+    draft fact, where gate_qa kept its own stop for gate_overwatch to fold back in)."""
     from refactory_dsh import items
 
     run = _spine_attempt(tmp_path, monkeypatch, "true", review_attempts=1)
     _walk_on_the_spine(run, monkeypatch, *_ATTEMPT)
-    gates = (("refactory_dsh.design_ops:gate_qa", "gate_qa", "gate"),
-             ("refactory_dsh.design_ops:gate_overwatch", "gate_overwatch", "gate"))
-    _walk_on_the_spine(run, monkeypatch, *gates)
+    _judged(run)
+    _walk_on_the_spine(run, monkeypatch, *_JUDGING)
     assert json.loads((run / "facts.json").read_text())["draft_delivery"]
-    items.command_reset(run, {"nodes": ["overwatch", "gate_overwatch", "report", "pick_corrections",
-                                        "deliver", "delivery_gate", "done"],
+    items.command_reset(run, {"nodes": ["overwatch", "read_overwatch", "join_judges", "gate_judges",
+                                        "report", "pick_corrections", "deliver", "delivery_gate",
+                                        "done"],
                               "start": "overwatch", "preserveAttemptFacts": True})
+    assert "draft_delivery" not in json.loads((run / "facts.json").read_text())
+    assert _walk_on_the_spine(run, monkeypatch, *_JUDGING[1:], _REPORT) == [
+        ("read_overwatch", 0, "proceed"), ("gate_judges", 0, "proceed"), ("report", 0, "")]
     facts = json.loads((run / "facts.json").read_text())
-    assert "draft_delivery" not in facts and facts["qa_draft"]
-    assert _walk_on_the_spine(run, monkeypatch, gates[1], _REPORT) == [
-        ("gate_overwatch", 0, "proceed"), ("report", 0, "")]
-    facts = json.loads((run / "facts.json").read_text())
-    assert facts["draft_delivery"]["reason"] == "review reloop limit reached after 1 review cycle(s)"
-    assert facts["review_attempts_used"] == 1
+    assert facts["draft_delivery"]["reason"].startswith("review reloop limit reached")
     assert "QA gate" in {item["source"] for item in facts["draft_delivery"]["unresolved"]}
     assert json.loads((run / "design.json").read_text())["draft"] is True

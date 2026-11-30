@@ -1783,8 +1783,8 @@ def test_a_review_that_reloops_the_build_says_why_into_the_rebuild():
     graph = CreateMode().build()
     prompt = graph.nodes["emit"].prompt_template
     assert "{{qa_gate}}" in prompt and "{{overwatch_review}}" in prompt
-    assert "qa_gate" in graph.nodes["gate_qa"].produces
-    assert "overwatch_review" in graph.nodes["gate_overwatch"].produces
+    assert "qa_gate" in graph.nodes["gate_judges"].produces
+    assert "overwatch_review" in graph.nodes["gate_judges"].produces
 
 
 def test_the_design_review_says_why_it_sends_work_back(tmp_path):
@@ -3777,15 +3777,14 @@ def test_lowered_focused_qa_lacks_do_not_repeat():
 
 # ── qa evidence gaps route back to qa_director ────────────────────────────
 
-def test_gate_qa_has_reask_qa_edge():
-    """On design's loop the QA judge decides on the reviews' substance: there is no
-    qa-runs.json receipt to enforce, so gate_qa has no reask_qa edge; the coverage re-run
-    is the loop's own route to qa_director_rerun."""
+def test_the_judges_gate_has_no_reask_qa_edge():
+    """On design's loop the judges decide on the reviews' substance: there is no
+    qa-runs.json receipt to enforce, so gate_judges has no reask_qa edge, and since C52 no
+    coverage re-run either."""
     graph = CreateMode().build()
-    edges = {e.condition: e.target for e in graph.out_edges("gate_qa")}
-    assert "reask_qa" not in edges
-    assert edges["coverage_rerun"] == "qa_director_rerun"
-    assert graph.nodes["gate_qa"].evaluator == "refactory_dsh.design_ops:gate_qa"
+    edges = {e.condition: e.target for e in graph.out_edges("gate_judges")}
+    assert "reask_qa" not in edges and "coverage_rerun" not in edges
+    assert graph.nodes["gate_judges"].evaluator == "refactory_dsh.design_ops:gate_judges"
 
 
 def test_qa_runs_not_in_declared_writes():

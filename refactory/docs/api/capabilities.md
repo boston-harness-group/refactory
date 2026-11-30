@@ -1446,7 +1446,6 @@ Documentation: [refactory/docs/live-control.md](../../../refactory/docs/live-con
       "description": "",
       "enum": [
         "pause",
-        "pause-now",
         "resume",
         "stop",
         "preview",
@@ -1577,7 +1576,7 @@ Documentation: [refactory/docs/live-control.md](../../../refactory/docs/live-con
     }
   },
   "purpose": "Preview or queue boundary pause/resume/stop/rerun/redeliver/acknowledge/amend-command/withdraw/confirm-completion/skip controls. Recovery preserves saved routes and rejects unknown side effects or stale fingerprints; a rerun of a failed run takes acknowledge_failure once its side effects are inspected. resume --acknowledge-failure also starts an owner for a failed checkpoint. acknowledge transitions an executing or failed checkpoint whose owner died. amend-command corrects a run's setup, check or generate command. withdraw removes a stale queued control. stop on a terminal run signals the lingering owner directly. redeliver brings a finished or failed-at-deliver run up to date with main in one command. confirm-completion writes a person-only completion_override into spine-status.json, allowing update_goal complete despite a non-done status. skip queues a person's skip for a check node (a runtime_evidence producer); the source 'person' is hard-coded.",
-  "reviewed_schema": "40678f8e472faa977c58184854e555965665b5e877e9d68b83ee0650777dfa3c"
+  "reviewed_schema": "6803b6cd1e9aa6cedad1384e73d36cc69ab180ce7d6345a1401d3369ef2c0437"
 }
 ```
 
@@ -3512,17 +3511,6 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "required": false,
       "type": "integer"
     },
-    "unverified_ok": {
-      "default": false,
-      "description": "report a run that finished with verified: false as plainly done; by default it is 'done, unverified' (ok, with unverified: true)",
-      "flags": [
-        "--unverified-ok"
-      ],
-      "nargs": 0,
-      "positional": false,
-      "required": false,
-      "type": "boolean"
-    },
     "validation_reserve_s": {
       "default": null,
       "description": "",
@@ -3583,7 +3571,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Use a mode once. For a person present prefer wf_open so runtime user gates can ask; console run executes headlessly and reports durable output.",
-  "reviewed_schema": "2f5ca1960f01b350e7dae5ffa7dd50de1593ee013cdc3c7189c25a5e74a804c2"
+  "reviewed_schema": "bc78064cf4257c5d2c56394f82879ae1592b9850466b12397b3bd25393a9356c"
 }
 ```
 
@@ -4857,45 +4845,6 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "required": false,
       "type": "string"
     },
-    "channel": {
-      "default": "cli",
-      "description": "where the words were said: the terminal command (default), the panel, the run's chat, or the CEO's session, whose words may only add a note or ask a question; a reply held for a yes is answered only where it was said",
-      "enum": [
-        "cli",
-        "panel",
-        "chat",
-        "ceo"
-      ],
-      "flags": [
-        "--channel"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "confirm": {
-      "default": null,
-      "description": "do the reply that is waiting for your yes",
-      "flags": [
-        "--confirm"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "decline": {
-      "default": null,
-      "description": "drop the reply that is waiting for your yes",
-      "flags": [
-        "--decline"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
     "gates": {
       "default": false,
       "description": "also report the `user` gates this run is stopped at, and the verdicts each accepts, so a caller can offer the answer the gate routes on",
@@ -5087,20 +5036,10 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "positional": false,
       "required": false,
       "type": "array"
-    },
-    "words": {
-      "default": null,
-      "description": "what you want, in your own words (approve, correct, send back, pause, carry on, ask, or take what exists as a draft); read, said back in one line, then done, or held for your yes when it is unclear or costs work",
-      "flags": [],
-      "nargs": "?",
-      "position": 0,
-      "positional": true,
-      "required": false,
-      "type": "string"
     }
   },
   "purpose": "Read or append to the run\u2019s intent ledger. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. A stop ends the search and still runs the final test evaluation; abort stops without it.",
-  "reviewed_schema": "71782f54e6ed0d655cd6f3b65f7cd61c4c1e510f52ac019b86f01fb4fad5b376"
+  "reviewed_schema": "485c08f23fdd3f17cd075d2e7d4cbd1ce6934f8d94580293156b82b20354e9ba"
 }
 ```
 
@@ -5905,17 +5844,6 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "required": false,
       "type": "integer"
     },
-    "unverified_ok": {
-      "default": false,
-      "description": "exit 0 when the run finished but its verifier did not pass the result (verified: false); by default such a run exits 5, 'done, unverified'",
-      "flags": [
-        "--unverified-ok"
-      ],
-      "nargs": 0,
-      "positional": false,
-      "required": false,
-      "type": "boolean"
-    },
     "validation_reserve_s": {
       "default": null,
       "description": "elapsed seconds retained for required final validation",
@@ -5998,7 +5926,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-  "reviewed_schema": "55f99d1aa20a774b9d2d4cb5ffb334c4c3319d17860ea5c366a133cb2f8e6f3b"
+  "reviewed_schema": "af424d1339f5535d4bf1837fa01998da94e71f044962e820ad2cd3bcb4e4dc0e"
 }
 ```
 
@@ -6926,46 +6854,6 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 }
 ```
 
-## cli:trust
-
-Record a project the person trusts, outside the project, so its packages may run when it is found by standing in it.
-
-Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
-
-```json
-{
-  "description": "let `ceo` and `list` run the packages of a project you trust",
-  "doc": "refactory/docs/cli.md",
-  "examples": [
-    {
-      "arguments": {
-        "folder": "/path/to/project"
-      },
-      "explanation": "Trust a project so `refactory ceo` and `refactory list`, run from it or any folder inside it, use the packages in its .factory/packages."
-    }
-  ],
-  "interfaces": {
-    "chat": "Unavailable in chat: trusting a project lets its code run, so only the person grants it, at the terminal.",
-    "cli": "refactory trust",
-    "panel": "Unavailable as a panel control: trusting a project lets its code run, so only the person grants it, at the terminal."
-  },
-  "parameters": {
-    "folder": {
-      "default": "",
-      "description": "the project (default: the one the working directory is in, else it)",
-      "flags": [],
-      "nargs": "?",
-      "position": 0,
-      "positional": true,
-      "required": false,
-      "type": "string"
-    }
-  },
-  "purpose": "Record a project the person trusts, outside the project, so its packages may run when it is found by standing in it.",
-  "reviewed_schema": "984e8c2ed8100a2a16f03443f3c6528c6d86b5e3578bdae370c1b67fe98a9e1d"
-}
-```
-
 ## cli:ui
 
 Launch the native Refactory web interface for conversations and the run/optimization panel.
@@ -7774,7 +7662,7 @@ iterate a Task's items and score the passes it verified. Inspect declared ports 
 
 ## default_pack/create
 
-Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.
+Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names.
 
 ```json
 {
@@ -7783,17 +7671,12 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": null,
       "source": "apply_corrections",
-      "target": "start_success_author"
+      "target": "emit"
     },
     {
       "condition": null,
       "source": "audit_corrections",
-      "target": "overwatch"
-    },
-    {
-      "condition": null,
-      "source": "check_codespec",
-      "target": "review"
+      "target": "fork_judges"
     },
     {
       "condition": null,
@@ -7817,6 +7700,11 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "condition": null,
+      "source": "fork_judges",
+      "target": "join_judges"
+    },
+    {
+      "condition": null,
       "source": "fork_qa",
       "target": "join_qa"
     },
@@ -7836,59 +7724,24 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "target": "rerun_probes"
     },
     {
+      "condition": "reloop",
+      "source": "gate_design_review",
+      "target": "design"
+    },
+    {
       "condition": "proceed",
       "source": "gate_design_review",
       "target": "gate_strategy"
     },
     {
       "condition": "reloop",
-      "source": "gate_design_review",
-      "target": "route_redesign"
-    },
-    {
-      "condition": "reread",
-      "source": "gate_overwatch",
-      "target": "overwatch"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_overwatch",
+      "source": "gate_judges",
       "target": "pick_corrections"
     },
     {
       "condition": "proceed",
-      "source": "gate_overwatch",
+      "source": "gate_judges",
       "target": "report"
-    },
-    {
-      "condition": "repair",
-      "source": "gate_probes",
-      "target": "repair_probes"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_probes",
-      "target": "synthesize_qa"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_qa",
-      "target": "audit_corrections"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_qa",
-      "target": "pick_corrections"
-    },
-    {
-      "condition": "coverage_rerun",
-      "source": "gate_qa",
-      "target": "qa_director_rerun"
-    },
-    {
-      "condition": "reread",
-      "source": "gate_qa",
-      "target": "qa_judge"
     },
     {
       "condition": "reloop",
@@ -7898,7 +7751,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": "proceed",
       "source": "gate_research",
-      "target": "route_perspectives"
+      "target": "strategy_director"
     },
     {
       "condition": "reloop",
@@ -7927,6 +7780,11 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "condition": null,
+      "source": "join_judges",
+      "target": "gate_judges"
+    },
+    {
+      "condition": null,
       "source": "join_qa",
       "target": "gate_check"
     },
@@ -7938,7 +7796,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": null,
       "source": "overwatch",
-      "target": "gate_overwatch"
+      "target": "read_overwatch"
     },
     {
       "condition": "proceed",
@@ -7948,12 +7806,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": "skip",
       "source": "pick_corrections",
-      "target": "start_success_author"
-    },
-    {
-      "condition": null,
-      "source": "plan",
-      "target": "check_codespec"
+      "target": "emit"
     },
     {
       "condition": null,
@@ -7977,28 +7830,33 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "condition": null,
-      "source": "qa_director_rerun",
-      "target": "synthesize_qa"
+      "source": "qa_judge",
+      "target": "read_qa_judge"
     },
     {
-      "condition": null,
-      "source": "qa_judge",
-      "target": "gate_qa"
+      "condition": "proceed",
+      "source": "read_overwatch",
+      "target": "join_judges"
+    },
+    {
+      "condition": "reread",
+      "source": "read_overwatch",
+      "target": "overwatch"
+    },
+    {
+      "condition": "proceed",
+      "source": "read_qa_judge",
+      "target": "join_judges"
+    },
+    {
+      "condition": "reread",
+      "source": "read_qa_judge",
+      "target": "qa_judge"
     },
     {
       "condition": null,
       "source": "record_findings",
       "target": "gate_research"
-    },
-    {
-      "condition": null,
-      "source": "repair_probes",
-      "target": "rerun_probes"
-    },
-    {
-      "condition": null,
-      "source": "repair_strategy",
-      "target": "review"
     },
     {
       "condition": null,
@@ -8008,7 +7866,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": null,
       "source": "rerun_probes",
-      "target": "gate_probes"
+      "target": "synthesize_qa"
     },
     {
       "condition": null,
@@ -8016,59 +7874,19 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "target": "record_findings"
     },
     {
-      "condition": "repair",
-      "source": "review",
-      "target": "repair_strategy"
-    },
-    {
       "condition": "proceed",
       "source": "review",
-      "target": "route_design"
+      "target": "design"
     },
     {
       "condition": "reloop",
       "source": "review",
-      "target": "route_plan"
-    },
-    {
-      "condition": "merged",
-      "source": "route_design",
-      "target": "check_design_claims"
-    },
-    {
-      "condition": "proceed",
-      "source": "route_design",
-      "target": "design"
-    },
-    {
-      "condition": "skip",
-      "source": "route_perspectives",
-      "target": "route_plan"
-    },
-    {
-      "condition": "proceed",
-      "source": "route_perspectives",
-      "target": "strategy_director"
-    },
-    {
-      "condition": "merged",
-      "source": "route_plan",
-      "target": "plan"
-    },
-    {
-      "condition": "proceed",
-      "source": "route_plan",
       "target": "synthesize_strategy"
     },
     {
-      "condition": "proceed",
-      "source": "route_redesign",
+      "condition": "document",
+      "source": "scope_reloop",
       "target": "design"
-    },
-    {
-      "condition": "merged",
-      "source": "route_redesign",
-      "target": "plan"
     },
     {
       "condition": "research",
@@ -8078,22 +7896,12 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": "approach",
       "source": "scope_reloop",
-      "target": "route_plan"
-    },
-    {
-      "condition": "document",
-      "source": "scope_reloop",
-      "target": "route_redesign"
-    },
-    {
-      "condition": null,
-      "source": "start_success_author",
-      "target": "emit"
+      "target": "synthesize_strategy"
     },
     {
       "condition": null,
       "source": "strategy_director",
-      "target": "route_plan"
+      "target": "synthesize_strategy"
     },
     {
       "condition": null,
@@ -8103,7 +7911,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": null,
       "source": "synthesize_qa",
-      "target": "qa_judge"
+      "target": "audit_corrections"
     },
     {
       "condition": null,
@@ -8121,15 +7929,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "user": false
     },
     {
-      "id": "gate_overwatch",
-      "user": false
-    },
-    {
-      "id": "gate_probes",
-      "user": false
-    },
-    {
-      "id": "gate_qa",
+      "id": "gate_judges",
       "user": false
     },
     {
@@ -8153,23 +7953,15 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "user": false
     },
     {
+      "id": "read_overwatch",
+      "user": false
+    },
+    {
+      "id": "read_qa_judge",
+      "user": false
+    },
+    {
       "id": "review",
-      "user": false
-    },
-    {
-      "id": "route_design",
-      "user": false
-    },
-    {
-      "id": "route_perspectives",
-      "user": false
-    },
-    {
-      "id": "route_plan",
-      "user": false
-    },
-    {
-      "id": "route_redesign",
       "user": false
     },
     {
@@ -8195,7 +7987,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "audit_corrections",
       "kind": "op",
       "knobs": [],
-      "notes": "measure each correction's sites in the diff and their tests, as evidence for the overwatch",
+      "notes": "measure each correction's sites in the diff and their tests, as evidence for both judges",
       "role": "ceo"
     },
     {
@@ -8212,20 +8004,10 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
         "profile",
         "holdout",
         "parts_manifest",
-        "allow_regression",
-        "platform_cases",
-        "success_author"
+        "allow_regression"
       ],
       "notes": "run the brief's check, in a sandbox, beside the reviews",
       "role": "validation"
-    },
-    {
-      "call": "refactory_dsh.plan_step:check_codespec",
-      "id": "check_codespec",
-      "kind": "op",
-      "knobs": [],
-      "notes": "TEMPORARY (C49): compare the code spec's files with the design's, for the card and the builder; never a send-back",
-      "role": "ceo"
     },
     {
       "call": "refactory_dsh.create_ops:check_package_claims",
@@ -8296,6 +8078,14 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "call": "",
+      "id": "fork_judges",
+      "kind": "fork",
+      "knobs": [],
+      "notes": "start the QA judge and the overwatch at once, on the same reviews",
+      "role": "ceo"
+    },
+    {
+      "call": "",
       "id": "fork_qa",
       "kind": "fork",
       "knobs": [],
@@ -8318,8 +8108,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
         "holdout",
         "parts_manifest",
         "allow_regression",
-        "platform_cases",
-        "success_author",
         "fix_rounds"
       ],
       "notes": "compose one send-back from check failures and review findings without spending an attempt; the combined send-back names every failing test and every review finding of the round; a failing check skips the QA judge and overwatch by graph topology (gate_check \u2192 pick_corrections bypasses synthesize_qa \u2192 qa_judge \u2192 overwatch); at its limit, deliver the attempt as a draft marked check failing; when the check and all reviews passed, proceed",
@@ -8337,38 +8125,15 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.design_ops:gate_overwatch",
+      "call": "refactory_dsh.design_ops:gate_judges",
       "gate_kind": "fn",
-      "id": "gate_overwatch",
+      "id": "gate_judges",
       "kind": "gate",
       "knobs": [
-        "judge_rereads",
         "fix_rounds",
         "review_attempts"
       ],
-      "notes": "route on the overwatch's verdict: an unmet correction or a redo for what holds the change back goes to the builder, or, at the review limit, to the report as a draft; a pass to the report; an unreadable verdict is read again once; follow-ups go to the pull request",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.probe_rerun:gate_probes",
-      "gate_kind": "fn",
-      "id": "gate_probes",
-      "kind": "gate",
-      "knobs": [],
-      "notes": "a probe that failed of its own error (an import of a module it faked, a setup or name error in its own code) goes back to the verifier to repair, once an attempt; past that it is dropped with a note; never to the builder",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.design_ops:gate_qa",
-      "gate_kind": "fn",
-      "id": "gate_qa",
-      "kind": "gate",
-      "knobs": [
-        "judge_rereads",
-        "fix_rounds",
-        "review_attempts"
-      ],
-      "notes": "route on the QA judge's verdict: a redo for what holds the change back goes to the builder, or, at the review limit, on as a draft; an unreadable verdict is read again once; a coverage re-run adds one pass; follow-ups go to the pull request",
+      "notes": "one decision from both judges: what either holds the change back for goes to the builder as one list, or, at the review limit, on as a draft; the change goes on only when neither holds it back; unverified requirements and follow-ups go to the pull request",
       "role": "ceo"
     },
     {
@@ -8418,6 +8183,14 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "call": "",
+      "id": "join_judges",
+      "kind": "join",
+      "knobs": [],
+      "notes": "wait for both judges' verdicts",
+      "role": "ceo"
+    },
+    {
+      "call": "",
       "id": "join_qa",
       "kind": "join",
       "knobs": [],
@@ -8441,7 +8214,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "knobs": [
         "overwatch__system_prompt"
       ],
-      "notes": "verify acceptance, with the correction audit as evidence, and judge",
+      "notes": "verify acceptance, with the correction audit as evidence, map every requirement to its evidence, and judge",
       "role": "ceo"
     },
     {
@@ -8451,16 +8224,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "kind": "gate",
       "knobs": [],
       "notes": "deterministically extract the person's corrections to the approved design from the ledger, after the approval and on every send-back to the builder; skip the agent when none is new",
-      "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "plan",
-      "kind": "agent",
-      "knobs": [
-        "plan__system_prompt"
-      ],
-      "notes": "TEMPORARY (C49): write the strategy and the design from it in one step",
       "role": "ceo"
     },
     {
@@ -8497,8 +8260,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
         "holdout",
         "parts_manifest",
         "allow_regression",
-        "platform_cases",
-        "success_author",
         "self_check_fixups",
         "self_check_timeout_s",
         "fix_rounds"
@@ -8518,16 +8279,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "call": "",
-      "id": "qa_director_rerun",
-      "kind": "agent",
-      "knobs": [
-        "qa_director_rerun__system_prompt"
-      ],
-      "notes": "coverage re-run: probe only the unverified requirements",
-      "role": "ceo"
-    },
-    {
-      "call": "",
       "id": "qa_judge",
       "kind": "agent",
       "knobs": [
@@ -8537,31 +8288,33 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "ceo"
     },
     {
+      "call": "refactory_dsh.design_ops:read_overwatch",
+      "gate_kind": "fn",
+      "id": "read_overwatch",
+      "kind": "gate",
+      "knobs": [
+        "judge_rereads"
+      ],
+      "notes": "ask the overwatch again, once, when its verdict could not be read; a dependency it says is unavailable stops the run",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:read_qa_judge",
+      "gate_kind": "fn",
+      "id": "read_qa_judge",
+      "kind": "gate",
+      "knobs": [
+        "judge_rereads"
+      ],
+      "notes": "ask the QA judge again, once, when its verdict could not be read; a dependency it says is unavailable stops the run",
+      "role": "ceo"
+    },
+    {
       "call": "refactory_dsh.create_ops:record_findings",
       "id": "record_findings",
       "kind": "op",
       "knobs": [],
       "notes": "write each direction's finding where the reviews will look for it",
-      "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "repair_probes",
-      "kind": "agent",
-      "knobs": [
-        "repair_probes__system_prompt"
-      ],
-      "notes": "the verifier repairs its broken probes, in a clone of the attempt",
-      "role": "code_reviewer"
-    },
-    {
-      "call": "",
-      "id": "repair_strategy",
-      "kind": "agent",
-      "knobs": [
-        "repair_strategy__system_prompt"
-      ],
-      "notes": "make the smallest edit to strategy.json that fixes its wiring problems",
       "role": "ceo"
     },
     {
@@ -8577,7 +8330,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "rerun_probes",
       "kind": "op",
       "knobs": [],
-      "notes": "rerun each probe file the verifier wrote on the attempt in a scratch clone (120 s each, 600 s total, shared with the base rerun); the same probes run on the base in parallel for discrimination (wall-clock seconds in probe-results.json); a probe failing for the product is a blocking defect, one failing of its own error goes back to the verifier, a PROBED claim without a probe file of its own is unverified, a requirement no probe tells apart from the base is advisory",
+      "notes": "rerun each probe file the verifier wrote on the attempt in a scratch clone (120 s each, 600 s total, shared with the base rerun); the same probes run on the base in parallel for discrimination (wall-clock seconds in probe-results.json); a failing probe is a blocking defect, a PROBED claim without a probe file of its own is unverified, a requirement no probe tells apart from the base is advisory",
       "role": "ceo"
     },
     {
@@ -8602,69 +8355,12 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.plan_step:route_design",
-      "gate_kind": "fn",
-      "id": "route_design",
-      "kind": "gate",
-      "knobs": [
-        "plan_step"
-      ],
-      "notes": "Routes only. TEMPORARY (C49): after the review, write the design, or make the plan's design design.md",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.plan_step:route_perspectives",
-      "gate_kind": "fn",
-      "id": "route_perspectives",
-      "kind": "gate",
-      "knobs": [
-        "perspectives"
-      ],
-      "notes": "Routes only. TEMPORARY (C49): the perspectives run, or the plan weighs the approaches itself",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.plan_step:route_plan",
-      "gate_kind": "fn",
-      "id": "route_plan",
-      "kind": "gate",
-      "knobs": [
-        "plan_step",
-        "codespec"
-      ],
-      "notes": "Routes only. TEMPORARY (C49): plan in two steps (synthesize_strategy, design) or one (plan)",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.plan_step:route_plan_step",
-      "gate_kind": "fn",
-      "id": "route_redesign",
-      "kind": "gate",
-      "knobs": [
-        "plan_step"
-      ],
-      "notes": "Routes only. TEMPORARY (C49): a design sent back is rewritten by design, or by plan",
-      "role": "ceo"
-    },
-    {
       "call": "refactory_dsh.create_ops:scope_strategy_reloop",
       "gate_kind": "fn",
       "id": "scope_reloop",
       "kind": "gate",
       "knobs": [],
-      "notes": "route to the design's writer (document) or the plan (approach), through the front end's switches (design or plan; synthesize_strategy or plan), or to research_director (research)",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.success_author:start",
-      "id": "start_success_author",
-      "kind": "op",
-      "knobs": [
-        "platform_cases",
-        "success_author",
-        "sample_knobs"
-      ],
-      "notes": "start the success author, detached, outside the run directory: it writes cases of the brief's success condition from the brief and the design's success check, never the package",
+      "notes": "route to design (document), synthesize_strategy (approach) or research_director (research)",
       "role": "ceo"
     },
     {
@@ -8823,18 +8519,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "value": "",
       "values": []
     },
-    "codespec": {
-      "default": false,
-      "description": "TEMPORARY A/B switch (C49): a merged plan also writes a code-level spec (codespec/) behind the design, the builder's starting point; no effect with plan_step=split",
-      "frozen": true,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": false,
-      "values": []
-    },
     "data_node": {
       "default": false,
       "description": "build the package as a DataNode that runs its subgraph once per data item; naming a Task implies this, so the knob is only for a caller that wants to be explicit",
@@ -8860,19 +8544,19 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "values": []
     },
     "design_attempts": {
-      "default": 0,
-      "description": "how many times a strategy with form problems is sent back before it goes on, its problems on the approval card (default 0: advice only); a graph that does not wire up is sent back at least once; research coverage never sends it back",
+      "default": 1,
+      "description": "how many times a strategy whose intended graph does not hold together is sent back before it goes to the approval gate as it is, its problems on the card; research coverage is advisory and never sends it back",
       "frozen": false,
       "kind": "int",
       "range": [
         0,
         2
       ],
-      "value": 0,
+      "value": 1,
       "values": []
     },
     "design_review_attempts": {
-      "default": 0,
+      "default": 1,
       "description": "how many times a design whose ## Changes section is missing or empty is sent back for a rewrite before it goes to the approval gate as it is; every other finding is advisory and never sends it back",
       "frozen": false,
       "kind": "int",
@@ -8880,7 +8564,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
         0,
         2
       ],
-      "value": 0,
+      "value": 1,
       "values": []
     },
     "early_asks_check__system_prompt": {
@@ -8991,57 +8675,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "value": "",
       "values": []
     },
-    "perspectives": {
-      "default": true,
-      "description": "TEMPORARY A/B switch (C49): run the strategy director's perspectives before the plan; off, the plan weighs the approaches itself",
-      "frozen": true,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": true,
-      "values": []
-    },
-    "plan__system_prompt": {
-      "default": "",
-      "description": "system prompt for plan",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "plan_step": {
-      "default": "split",
-      "description": "TEMPORARY A/B switch (C49): `split` plans in two steps (synthesize_strategy, then design); `merged` plans in one `plan` step that writes strategy.json and design.md together",
-      "frozen": true,
-      "kind": "enum",
-      "range": [
-        null,
-        null
-      ],
-      "value": "split",
-      "values": [
-        "split",
-        "merged"
-      ]
-    },
-    "platform_cases": {
-      "default": true,
-      "description": "run the platform's own cases in the package check beside the smoke: the input's code crashing, an unrelated failing test, and the mode run again on its own result; off skips them (default true)",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": true,
-      "values": []
-    },
     "profile": {
       "default": "",
       "description": "a saved optimize profile (`refactory profile-save`) whose holdout and parts_manifest the smoke samples by; holdout and parts_manifest given here win (empty: none)",
@@ -9057,18 +8690,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     "qa_director__system_prompt": {
       "default": "",
       "description": "system prompt for qa_director",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "qa_director_rerun__system_prompt": {
-      "default": "",
-      "description": "system prompt for qa_director_rerun",
       "frozen": false,
       "kind": "str",
       "range": [
@@ -9100,30 +8721,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
         10
       ],
       "value": 3,
-      "values": []
-    },
-    "repair_probes__system_prompt": {
-      "default": "",
-      "description": "system prompt for repair_probes",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "repair_strategy__system_prompt": {
-      "default": "",
-      "description": "system prompt for repair_strategy",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
       "values": []
     },
     "requires_input": {
@@ -9258,18 +8855,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "value": "",
       "values": []
     },
-    "success_author": {
-      "default": true,
-      "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": true,
-      "values": []
-    },
     "synthesize_strategy__system_prompt": {
       "default": "",
       "description": "system prompt for synthesize_strategy",
@@ -9326,8 +8911,8 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "cli": "refactory ceo default_pack/create",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
-    "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "1459da27ea7cacd82e0018678f091dfca3e5508fa491c646a7c5a5182406e11d"
+    "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names.",
+    "reviewed_schema": "60d66c1db62d9d1c71b6453e5aa4e760325020df0bd1f2f0aed7761c2e2121da"
   }
 }
 ```
@@ -9479,9 +9064,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
         "profile",
         "holdout",
         "parts_manifest",
-        "allow_regression",
-        "platform_cases",
-        "success_author"
+        "allow_regression"
       ],
       "notes": "run the package check on the attempt: its structure, its smoke and its empty-input run",
       "role": "validation"
@@ -9736,18 +9319,6 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "value": "",
       "values": []
     },
-    "platform_cases": {
-      "default": true,
-      "description": "run the platform's own cases in the package check beside the smoke: the input's code crashing, an unrelated failing test, and the mode run again on its own result; off skips them (default true)",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": true,
-      "values": []
-    },
     "profile": {
       "default": "",
       "description": "a saved optimize profile (`refactory profile-save`) whose holdout and parts_manifest the smoke samples by; holdout and parts_manifest given here win (empty: none)",
@@ -9868,18 +9439,6 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "value": "",
       "values": []
     },
-    "success_author": {
-      "default": true,
-      "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": true,
-      "values": []
-    },
     "task_ref": {
       "default": "",
       "description": "a Task class the produced mode must satisfy, as `module:Class` or a registered name (empty for none)",
@@ -9913,7 +9472,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-    "reviewed_schema": "ae345ed749e8ee2ec503e3771a49243e558073617789373f645d10688882d6fe"
+    "reviewed_schema": "e3738618d5157e88cbd7584bb0e57bb4c0db6434b67bf0c069fb24a2d5754872"
   }
 }
 ```
@@ -9934,7 +9493,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": null,
       "source": "audit_corrections",
-      "target": "overwatch"
+      "target": "fork_judges"
     },
     {
       "condition": null,
@@ -9998,6 +9557,11 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "condition": null,
+      "source": "fork_judges",
+      "target": "join_judges"
+    },
+    {
+      "condition": null,
       "source": "fork_qa",
       "target": "join_qa"
     },
@@ -10032,18 +9596,13 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "target": "gate_strategy"
     },
     {
-      "condition": "reread",
-      "source": "gate_overwatch",
-      "target": "overwatch"
-    },
-    {
       "condition": "reloop",
-      "source": "gate_overwatch",
+      "source": "gate_judges",
       "target": "pick_corrections"
     },
     {
       "condition": "proceed",
-      "source": "gate_overwatch",
+      "source": "gate_judges",
       "target": "report"
     },
     {
@@ -10055,36 +9614,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "condition": "proceed",
       "source": "gate_pitfalls",
       "target": "route_strategy"
-    },
-    {
-      "condition": "repair",
-      "source": "gate_probes",
-      "target": "repair_probes"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_probes",
-      "target": "synthesize_qa"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_qa",
-      "target": "audit_corrections"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_qa",
-      "target": "pick_corrections"
-    },
-    {
-      "condition": "coverage_rerun",
-      "source": "gate_qa",
-      "target": "qa_director_rerun"
-    },
-    {
-      "condition": "reread",
-      "source": "gate_qa",
-      "target": "qa_judge"
     },
     {
       "condition": "proceed",
@@ -10113,6 +9642,11 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "condition": null,
+      "source": "join_judges",
+      "target": "gate_judges"
+    },
+    {
+      "condition": null,
       "source": "join_qa",
       "target": "gate_check"
     },
@@ -10129,7 +9663,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": null,
       "source": "overwatch",
-      "target": "gate_overwatch"
+      "target": "read_overwatch"
     },
     {
       "condition": "proceed",
@@ -10173,13 +9707,28 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "condition": null,
-      "source": "qa_director_rerun",
-      "target": "synthesize_qa"
+      "source": "qa_judge",
+      "target": "read_qa_judge"
     },
     {
-      "condition": null,
-      "source": "qa_judge",
-      "target": "gate_qa"
+      "condition": "proceed",
+      "source": "read_overwatch",
+      "target": "join_judges"
+    },
+    {
+      "condition": "reread",
+      "source": "read_overwatch",
+      "target": "overwatch"
+    },
+    {
+      "condition": "proceed",
+      "source": "read_qa_judge",
+      "target": "join_judges"
+    },
+    {
+      "condition": "reread",
+      "source": "read_qa_judge",
+      "target": "qa_judge"
     },
     {
       "condition": null,
@@ -10193,18 +9742,13 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "condition": null,
-      "source": "repair_probes",
-      "target": "rerun_probes"
-    },
-    {
-      "condition": null,
       "source": "report",
       "target": "deliver"
     },
     {
       "condition": null,
       "source": "rerun_probes",
-      "target": "gate_probes"
+      "target": "synthesize_qa"
     },
     {
       "condition": null,
@@ -10249,7 +9793,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": null,
       "source": "synthesize_qa",
-      "target": "qa_judge"
+      "target": "audit_corrections"
     },
     {
       "condition": null,
@@ -10281,19 +9825,11 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "user": false
     },
     {
-      "id": "gate_overwatch",
+      "id": "gate_judges",
       "user": false
     },
     {
       "id": "gate_pitfalls",
-      "user": false
-    },
-    {
-      "id": "gate_probes",
-      "user": false
-    },
-    {
-      "id": "gate_qa",
       "user": false
     },
     {
@@ -10310,6 +9846,14 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "id": "prepare_check",
+      "user": false
+    },
+    {
+      "id": "read_overwatch",
+      "user": false
+    },
+    {
+      "id": "read_qa_judge",
       "user": false
     },
     {
@@ -10347,7 +9891,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "audit_corrections",
       "kind": "op",
       "knobs": [],
-      "notes": "measure each correction's sites in the diff and their tests, as evidence for the overwatch",
+      "notes": "measure each correction's sites in the diff and their tests, as evidence for both judges",
       "role": "ceo"
     },
     {
@@ -10510,6 +10054,14 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "call": "",
+      "id": "fork_judges",
+      "kind": "fork",
+      "knobs": [],
+      "notes": "start the QA judge and the overwatch at once, on the same reviews",
+      "role": "ceo"
+    },
+    {
+      "call": "",
       "id": "fork_qa",
       "kind": "fork",
       "knobs": [],
@@ -10550,16 +10102,15 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.design_ops:gate_overwatch",
+      "call": "refactory_dsh.design_ops:gate_judges",
       "gate_kind": "fn",
-      "id": "gate_overwatch",
+      "id": "gate_judges",
       "kind": "gate",
       "knobs": [
-        "judge_rereads",
         "fix_rounds",
         "review_attempts"
       ],
-      "notes": "route on the overwatch's verdict: an unmet correction or a redo for what holds the change back goes to the builder, or, at the review limit, to the report as a draft; a pass to the report; an unreadable verdict is read again once; follow-ups go to the pull request",
+      "notes": "one decision from both judges: what either holds the change back for goes to the builder as one list, or, at the review limit, on as a draft; the change goes on only when neither holds it back; unverified requirements and follow-ups go to the pull request",
       "role": "ceo"
     },
     {
@@ -10569,28 +10120,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "kind": "gate",
       "knobs": [],
       "notes": "reloop once only when there are no parseable pitfalls; otherwise proceed, with what is off listed on the approval card",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.probe_rerun:gate_probes",
-      "gate_kind": "fn",
-      "id": "gate_probes",
-      "kind": "gate",
-      "knobs": [],
-      "notes": "a probe that failed of its own error (an import of a module it faked, a setup or name error in its own code) goes back to the verifier to repair, once an attempt; past that it is dropped with a note; never to the builder",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.design_ops:gate_qa",
-      "gate_kind": "fn",
-      "id": "gate_qa",
-      "kind": "gate",
-      "knobs": [
-        "judge_rereads",
-        "fix_rounds",
-        "review_attempts"
-      ],
-      "notes": "route on the QA judge's verdict: a redo for what holds the change back goes to the builder, or, at the review limit, on as a draft; an unreadable verdict is read again once; a coverage re-run adds one pass; follow-ups go to the pull request",
       "role": "ceo"
     },
     {
@@ -10631,6 +10160,14 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "call": "",
+      "id": "join_judges",
+      "kind": "join",
+      "knobs": [],
+      "notes": "wait for both judges' verdicts",
+      "role": "ceo"
+    },
+    {
+      "call": "",
       "id": "join_qa",
       "kind": "join",
       "knobs": [],
@@ -10662,7 +10199,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "knobs": [
         "overwatch__system_prompt"
       ],
-      "notes": "verify acceptance, with the correction audit as evidence, and judge",
+      "notes": "verify acceptance, with the correction audit as evidence, map every requirement to its evidence, and judge",
       "role": "ceo"
     },
     {
@@ -10745,22 +10282,34 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "call": "",
-      "id": "qa_director_rerun",
-      "kind": "agent",
-      "knobs": [
-        "qa_director_rerun__system_prompt"
-      ],
-      "notes": "coverage re-run: probe only the unverified requirements",
-      "role": "ceo"
-    },
-    {
-      "call": "",
       "id": "qa_judge",
       "kind": "agent",
       "knobs": [
         "qa_judge__system_prompt"
       ],
       "notes": "decide from the reviews whether the change goes on or back to the builder",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:read_overwatch",
+      "gate_kind": "fn",
+      "id": "read_overwatch",
+      "kind": "gate",
+      "knobs": [
+        "judge_rereads"
+      ],
+      "notes": "ask the overwatch again, once, when its verdict could not be read; a dependency it says is unavailable stops the run",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:read_qa_judge",
+      "gate_kind": "fn",
+      "id": "read_qa_judge",
+      "kind": "gate",
+      "knobs": [
+        "judge_rereads"
+      ],
+      "notes": "ask the QA judge again, once, when its verdict could not be read; a dependency it says is unavailable stops the run",
       "role": "ceo"
     },
     {
@@ -10780,16 +10329,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "role": "ceo"
     },
     {
-      "call": "",
-      "id": "repair_probes",
-      "kind": "agent",
-      "knobs": [
-        "repair_probes__system_prompt"
-      ],
-      "notes": "the verifier repairs its broken probes, in a clone of the attempt",
-      "role": "code_reviewer"
-    },
-    {
       "call": "refactory_dsh.design_ops:report_judged",
       "id": "report",
       "kind": "op",
@@ -10802,7 +10341,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "rerun_probes",
       "kind": "op",
       "knobs": [],
-      "notes": "rerun each probe file the verifier wrote on the attempt in a scratch clone (120 s each, 600 s total, shared with the base rerun); the same probes run on the base in parallel for discrimination (wall-clock seconds in probe-results.json); a probe failing for the product is a blocking defect, one failing of its own error goes back to the verifier, a PROBED claim without a probe file of its own is unverified, a requirement no probe tells apart from the base is advisory",
+      "notes": "rerun each probe file the verifier wrote on the attempt in a scratch clone (120 s each, 600 s total, shared with the base rerun); the same probes run on the base in parallel for discrimination (wall-clock seconds in probe-results.json); a failing probe is a blocking defect, a PROBED claim without a probe file of its own is unverified, a requirement no probe tells apart from the base is advisory",
       "role": "ceo"
     },
     {
@@ -11082,7 +10621,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "values": []
     },
     "design_review_attempts": {
-      "default": 0,
+      "default": 1,
       "description": "how many times a design whose ## Changes section is missing or empty is sent back for a rewrite before it goes to the approval gate as it is; every other finding is advisory and never sends it back",
       "frozen": false,
       "kind": "int",
@@ -11090,7 +10629,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
         0,
         3
       ],
-      "value": 0,
+      "value": 1,
       "values": []
     },
     "early_asks_check__system_prompt": {
@@ -11273,18 +10812,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "value": "",
       "values": []
     },
-    "qa_director_rerun__system_prompt": {
-      "default": "",
-      "description": "system prompt for qa_director_rerun",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
     "qa_judge__system_prompt": {
       "default": "",
       "description": "system prompt for qa_judge",
@@ -11319,18 +10846,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
         10
       ],
       "value": 3,
-      "values": []
-    },
-    "repair_probes__system_prompt": {
-      "default": "",
-      "description": "system prompt for repair_probes",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
       "values": []
     },
     "repo_owner": {
@@ -11557,7 +11072,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt \u2014 first or fix-up \u2014 runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch; a `target` that is a plain folder, in no git repository, is snapshotted into the run and only read, and its change comes back as result/changes.patch and the changed files under result/files/, with no pull request), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the \"code_graph\" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.",
-    "reviewed_schema": "8f6b57fd9eb452fef05cf81c9c9b6db9ada8e1e79eb852f1a4b4f11f425a6928"
+    "reviewed_schema": "c31b6622b02bcfe6d535a70e29b129df413608fb28b4987cfd47e3ec8ab99842"
   }
 }
 ```
@@ -12067,7 +11582,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
 
 ## default_pack/edit
 
-Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.
+Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory.
 
 ```json
 {
@@ -12076,17 +11591,12 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": null,
       "source": "apply_corrections",
-      "target": "start_success_author"
+      "target": "emit"
     },
     {
       "condition": null,
       "source": "audit_corrections",
-      "target": "overwatch"
-    },
-    {
-      "condition": null,
-      "source": "check_codespec",
-      "target": "review"
+      "target": "fork_judges"
     },
     {
       "condition": null,
@@ -12110,6 +11620,11 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "condition": null,
+      "source": "fork_judges",
+      "target": "join_judges"
+    },
+    {
+      "condition": null,
       "source": "fork_qa",
       "target": "join_qa"
     },
@@ -12129,59 +11644,24 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "target": "rerun_probes"
     },
     {
+      "condition": "reloop",
+      "source": "gate_design_review",
+      "target": "design"
+    },
+    {
       "condition": "proceed",
       "source": "gate_design_review",
       "target": "gate_strategy"
     },
     {
       "condition": "reloop",
-      "source": "gate_design_review",
-      "target": "route_redesign"
-    },
-    {
-      "condition": "reread",
-      "source": "gate_overwatch",
-      "target": "overwatch"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_overwatch",
+      "source": "gate_judges",
       "target": "pick_corrections"
     },
     {
       "condition": "proceed",
-      "source": "gate_overwatch",
+      "source": "gate_judges",
       "target": "report"
-    },
-    {
-      "condition": "repair",
-      "source": "gate_probes",
-      "target": "repair_probes"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_probes",
-      "target": "synthesize_qa"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_qa",
-      "target": "audit_corrections"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_qa",
-      "target": "pick_corrections"
-    },
-    {
-      "condition": "coverage_rerun",
-      "source": "gate_qa",
-      "target": "qa_director_rerun"
-    },
-    {
-      "condition": "reread",
-      "source": "gate_qa",
-      "target": "qa_judge"
     },
     {
       "condition": "reloop",
@@ -12191,7 +11671,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": "proceed",
       "source": "gate_research",
-      "target": "route_perspectives"
+      "target": "strategy_director"
     },
     {
       "condition": "reloop",
@@ -12220,6 +11700,11 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "condition": null,
+      "source": "join_judges",
+      "target": "gate_judges"
+    },
+    {
+      "condition": null,
       "source": "join_qa",
       "target": "gate_check"
     },
@@ -12231,7 +11716,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": null,
       "source": "overwatch",
-      "target": "gate_overwatch"
+      "target": "read_overwatch"
     },
     {
       "condition": "proceed",
@@ -12241,12 +11726,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": "skip",
       "source": "pick_corrections",
-      "target": "start_success_author"
-    },
-    {
-      "condition": null,
-      "source": "plan",
-      "target": "check_codespec"
+      "target": "emit"
     },
     {
       "condition": null,
@@ -12270,28 +11750,33 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "condition": null,
-      "source": "qa_director_rerun",
-      "target": "synthesize_qa"
+      "source": "qa_judge",
+      "target": "read_qa_judge"
     },
     {
-      "condition": null,
-      "source": "qa_judge",
-      "target": "gate_qa"
+      "condition": "proceed",
+      "source": "read_overwatch",
+      "target": "join_judges"
+    },
+    {
+      "condition": "reread",
+      "source": "read_overwatch",
+      "target": "overwatch"
+    },
+    {
+      "condition": "proceed",
+      "source": "read_qa_judge",
+      "target": "join_judges"
+    },
+    {
+      "condition": "reread",
+      "source": "read_qa_judge",
+      "target": "qa_judge"
     },
     {
       "condition": null,
       "source": "record_findings",
       "target": "gate_research"
-    },
-    {
-      "condition": null,
-      "source": "repair_probes",
-      "target": "rerun_probes"
-    },
-    {
-      "condition": null,
-      "source": "repair_strategy",
-      "target": "review"
     },
     {
       "condition": null,
@@ -12301,7 +11786,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": null,
       "source": "rerun_probes",
-      "target": "gate_probes"
+      "target": "synthesize_qa"
     },
     {
       "condition": null,
@@ -12309,59 +11794,19 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "target": "record_findings"
     },
     {
-      "condition": "repair",
-      "source": "review",
-      "target": "repair_strategy"
-    },
-    {
       "condition": "proceed",
       "source": "review",
-      "target": "route_design"
+      "target": "design"
     },
     {
       "condition": "reloop",
       "source": "review",
-      "target": "route_plan"
-    },
-    {
-      "condition": "merged",
-      "source": "route_design",
-      "target": "check_design_claims"
-    },
-    {
-      "condition": "proceed",
-      "source": "route_design",
-      "target": "design"
-    },
-    {
-      "condition": "skip",
-      "source": "route_perspectives",
-      "target": "route_plan"
-    },
-    {
-      "condition": "proceed",
-      "source": "route_perspectives",
-      "target": "strategy_director"
-    },
-    {
-      "condition": "merged",
-      "source": "route_plan",
-      "target": "plan"
-    },
-    {
-      "condition": "proceed",
-      "source": "route_plan",
       "target": "synthesize_strategy"
     },
     {
-      "condition": "proceed",
-      "source": "route_redesign",
+      "condition": "document",
+      "source": "scope_reloop",
       "target": "design"
-    },
-    {
-      "condition": "merged",
-      "source": "route_redesign",
-      "target": "plan"
     },
     {
       "condition": "research",
@@ -12371,22 +11816,12 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": "approach",
       "source": "scope_reloop",
-      "target": "route_plan"
-    },
-    {
-      "condition": "document",
-      "source": "scope_reloop",
-      "target": "route_redesign"
-    },
-    {
-      "condition": null,
-      "source": "start_success_author",
-      "target": "emit"
+      "target": "synthesize_strategy"
     },
     {
       "condition": null,
       "source": "strategy_director",
-      "target": "route_plan"
+      "target": "synthesize_strategy"
     },
     {
       "condition": null,
@@ -12396,7 +11831,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": null,
       "source": "synthesize_qa",
-      "target": "qa_judge"
+      "target": "audit_corrections"
     },
     {
       "condition": null,
@@ -12414,15 +11849,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "user": false
     },
     {
-      "id": "gate_overwatch",
-      "user": false
-    },
-    {
-      "id": "gate_probes",
-      "user": false
-    },
-    {
-      "id": "gate_qa",
+      "id": "gate_judges",
       "user": false
     },
     {
@@ -12446,23 +11873,15 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "user": false
     },
     {
+      "id": "read_overwatch",
+      "user": false
+    },
+    {
+      "id": "read_qa_judge",
+      "user": false
+    },
+    {
       "id": "review",
-      "user": false
-    },
-    {
-      "id": "route_design",
-      "user": false
-    },
-    {
-      "id": "route_perspectives",
-      "user": false
-    },
-    {
-      "id": "route_plan",
-      "user": false
-    },
-    {
-      "id": "route_redesign",
       "user": false
     },
     {
@@ -12488,7 +11907,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "audit_corrections",
       "kind": "op",
       "knobs": [],
-      "notes": "measure each correction's sites in the diff and their tests, as evidence for the overwatch",
+      "notes": "measure each correction's sites in the diff and their tests, as evidence for both judges",
       "role": "ceo"
     },
     {
@@ -12505,20 +11924,10 @@ Revise an existing mode package on design mode's build loop: the run starts from
         "profile",
         "holdout",
         "parts_manifest",
-        "allow_regression",
-        "platform_cases",
-        "success_author"
+        "allow_regression"
       ],
       "notes": "run the brief's check, in a sandbox, beside the reviews",
       "role": "validation"
-    },
-    {
-      "call": "refactory_dsh.plan_step:check_codespec",
-      "id": "check_codespec",
-      "kind": "op",
-      "knobs": [],
-      "notes": "TEMPORARY (C49): compare the code spec's files with the design's, for the card and the builder; never a send-back",
-      "role": "ceo"
     },
     {
       "call": "refactory_dsh.create_ops:check_package_claims",
@@ -12589,6 +11998,14 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "call": "",
+      "id": "fork_judges",
+      "kind": "fork",
+      "knobs": [],
+      "notes": "start the QA judge and the overwatch at once, on the same reviews",
+      "role": "ceo"
+    },
+    {
+      "call": "",
       "id": "fork_qa",
       "kind": "fork",
       "knobs": [],
@@ -12611,8 +12028,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
         "holdout",
         "parts_manifest",
         "allow_regression",
-        "platform_cases",
-        "success_author",
         "fix_rounds"
       ],
       "notes": "compose one send-back from check failures and review findings without spending an attempt; the combined send-back names every failing test and every review finding of the round; a failing check skips the QA judge and overwatch by graph topology (gate_check \u2192 pick_corrections bypasses synthesize_qa \u2192 qa_judge \u2192 overwatch); at its limit, deliver the attempt as a draft marked check failing; when the check and all reviews passed, proceed",
@@ -12630,38 +12045,15 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.design_ops:gate_overwatch",
+      "call": "refactory_dsh.design_ops:gate_judges",
       "gate_kind": "fn",
-      "id": "gate_overwatch",
+      "id": "gate_judges",
       "kind": "gate",
       "knobs": [
-        "judge_rereads",
         "fix_rounds",
         "review_attempts"
       ],
-      "notes": "route on the overwatch's verdict: an unmet correction or a redo for what holds the change back goes to the builder, or, at the review limit, to the report as a draft; a pass to the report; an unreadable verdict is read again once; follow-ups go to the pull request",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.probe_rerun:gate_probes",
-      "gate_kind": "fn",
-      "id": "gate_probes",
-      "kind": "gate",
-      "knobs": [],
-      "notes": "a probe that failed of its own error (an import of a module it faked, a setup or name error in its own code) goes back to the verifier to repair, once an attempt; past that it is dropped with a note; never to the builder",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.design_ops:gate_qa",
-      "gate_kind": "fn",
-      "id": "gate_qa",
-      "kind": "gate",
-      "knobs": [
-        "judge_rereads",
-        "fix_rounds",
-        "review_attempts"
-      ],
-      "notes": "route on the QA judge's verdict: a redo for what holds the change back goes to the builder, or, at the review limit, on as a draft; an unreadable verdict is read again once; a coverage re-run adds one pass; follow-ups go to the pull request",
+      "notes": "one decision from both judges: what either holds the change back for goes to the builder as one list, or, at the review limit, on as a draft; the change goes on only when neither holds it back; unverified requirements and follow-ups go to the pull request",
       "role": "ceo"
     },
     {
@@ -12711,6 +12103,14 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "call": "",
+      "id": "join_judges",
+      "kind": "join",
+      "knobs": [],
+      "notes": "wait for both judges' verdicts",
+      "role": "ceo"
+    },
+    {
+      "call": "",
       "id": "join_qa",
       "kind": "join",
       "knobs": [],
@@ -12734,7 +12134,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "knobs": [
         "overwatch__system_prompt"
       ],
-      "notes": "verify acceptance, with the correction audit as evidence, and judge",
+      "notes": "verify acceptance, with the correction audit as evidence, map every requirement to its evidence, and judge",
       "role": "ceo"
     },
     {
@@ -12744,16 +12144,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "kind": "gate",
       "knobs": [],
       "notes": "deterministically extract the person's corrections to the approved design from the ledger, after the approval and on every send-back to the builder; skip the agent when none is new",
-      "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "plan",
-      "kind": "agent",
-      "knobs": [
-        "plan__system_prompt"
-      ],
-      "notes": "TEMPORARY (C49): write the strategy and the design from it in one step",
       "role": "ceo"
     },
     {
@@ -12790,8 +12180,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
         "holdout",
         "parts_manifest",
         "allow_regression",
-        "platform_cases",
-        "success_author",
         "self_check_fixups",
         "self_check_timeout_s",
         "fix_rounds"
@@ -12811,16 +12199,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "call": "",
-      "id": "qa_director_rerun",
-      "kind": "agent",
-      "knobs": [
-        "qa_director_rerun__system_prompt"
-      ],
-      "notes": "coverage re-run: probe only the unverified requirements",
-      "role": "ceo"
-    },
-    {
-      "call": "",
       "id": "qa_judge",
       "kind": "agent",
       "knobs": [
@@ -12830,31 +12208,33 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "ceo"
     },
     {
+      "call": "refactory_dsh.design_ops:read_overwatch",
+      "gate_kind": "fn",
+      "id": "read_overwatch",
+      "kind": "gate",
+      "knobs": [
+        "judge_rereads"
+      ],
+      "notes": "ask the overwatch again, once, when its verdict could not be read; a dependency it says is unavailable stops the run",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:read_qa_judge",
+      "gate_kind": "fn",
+      "id": "read_qa_judge",
+      "kind": "gate",
+      "knobs": [
+        "judge_rereads"
+      ],
+      "notes": "ask the QA judge again, once, when its verdict could not be read; a dependency it says is unavailable stops the run",
+      "role": "ceo"
+    },
+    {
       "call": "refactory_dsh.create_ops:record_findings",
       "id": "record_findings",
       "kind": "op",
       "knobs": [],
       "notes": "write each direction's finding where the reviews will look for it",
-      "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "repair_probes",
-      "kind": "agent",
-      "knobs": [
-        "repair_probes__system_prompt"
-      ],
-      "notes": "the verifier repairs its broken probes, in a clone of the attempt",
-      "role": "code_reviewer"
-    },
-    {
-      "call": "",
-      "id": "repair_strategy",
-      "kind": "agent",
-      "knobs": [
-        "repair_strategy__system_prompt"
-      ],
-      "notes": "make the smallest edit to strategy.json that fixes its wiring problems",
       "role": "ceo"
     },
     {
@@ -12870,7 +12250,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "rerun_probes",
       "kind": "op",
       "knobs": [],
-      "notes": "rerun each probe file the verifier wrote on the attempt in a scratch clone (120 s each, 600 s total, shared with the base rerun); the same probes run on the base in parallel for discrimination (wall-clock seconds in probe-results.json); a probe failing for the product is a blocking defect, one failing of its own error goes back to the verifier, a PROBED claim without a probe file of its own is unverified, a requirement no probe tells apart from the base is advisory",
+      "notes": "rerun each probe file the verifier wrote on the attempt in a scratch clone (120 s each, 600 s total, shared with the base rerun); the same probes run on the base in parallel for discrimination (wall-clock seconds in probe-results.json); a failing probe is a blocking defect, a PROBED claim without a probe file of its own is unverified, a requirement no probe tells apart from the base is advisory",
       "role": "ceo"
     },
     {
@@ -12895,69 +12275,12 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.plan_step:route_design",
-      "gate_kind": "fn",
-      "id": "route_design",
-      "kind": "gate",
-      "knobs": [
-        "plan_step"
-      ],
-      "notes": "Routes only. TEMPORARY (C49): after the review, write the design, or make the plan's design design.md",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.plan_step:route_perspectives",
-      "gate_kind": "fn",
-      "id": "route_perspectives",
-      "kind": "gate",
-      "knobs": [
-        "perspectives"
-      ],
-      "notes": "Routes only. TEMPORARY (C49): the perspectives run, or the plan weighs the approaches itself",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.plan_step:route_plan",
-      "gate_kind": "fn",
-      "id": "route_plan",
-      "kind": "gate",
-      "knobs": [
-        "plan_step",
-        "codespec"
-      ],
-      "notes": "Routes only. TEMPORARY (C49): plan in two steps (synthesize_strategy, design) or one (plan)",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.plan_step:route_plan_step",
-      "gate_kind": "fn",
-      "id": "route_redesign",
-      "kind": "gate",
-      "knobs": [
-        "plan_step"
-      ],
-      "notes": "Routes only. TEMPORARY (C49): a design sent back is rewritten by design, or by plan",
-      "role": "ceo"
-    },
-    {
       "call": "refactory_dsh.create_ops:scope_strategy_reloop",
       "gate_kind": "fn",
       "id": "scope_reloop",
       "kind": "gate",
       "knobs": [],
-      "notes": "route to the design's writer (document) or the plan (approach), through the front end's switches (design or plan; synthesize_strategy or plan), or to research_director (research)",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.success_author:start",
-      "id": "start_success_author",
-      "kind": "op",
-      "knobs": [
-        "platform_cases",
-        "success_author",
-        "sample_knobs"
-      ],
-      "notes": "start the success author, detached, outside the run directory: it writes cases of the brief's success condition from the brief and the design's success check, never the package",
+      "notes": "route to design (document), synthesize_strategy (approach) or research_director (research)",
       "role": "ceo"
     },
     {
@@ -13116,18 +12439,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "value": "",
       "values": []
     },
-    "codespec": {
-      "default": false,
-      "description": "TEMPORARY A/B switch (C49): a merged plan also writes a code-level spec (codespec/) behind the design, the builder's starting point; no effect with plan_step=split",
-      "frozen": true,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": false,
-      "values": []
-    },
     "data_node": {
       "default": false,
       "description": "build the package as a DataNode that runs its subgraph once per data item; naming a Task implies this, so the knob is only for a caller that wants to be explicit",
@@ -13153,19 +12464,19 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "values": []
     },
     "design_attempts": {
-      "default": 0,
-      "description": "how many times a strategy with form problems is sent back before it goes on, its problems on the approval card (default 0: advice only); a graph that does not wire up is sent back at least once; research coverage never sends it back",
+      "default": 1,
+      "description": "how many times a strategy whose intended graph does not hold together is sent back before it goes to the approval gate as it is, its problems on the card; research coverage is advisory and never sends it back",
       "frozen": false,
       "kind": "int",
       "range": [
         0,
         2
       ],
-      "value": 0,
+      "value": 1,
       "values": []
     },
     "design_review_attempts": {
-      "default": 0,
+      "default": 1,
       "description": "how many times a design whose ## Changes section is missing or empty is sent back for a rewrite before it goes to the approval gate as it is; every other finding is advisory and never sends it back",
       "frozen": false,
       "kind": "int",
@@ -13173,7 +12484,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
         0,
         2
       ],
-      "value": 0,
+      "value": 1,
       "values": []
     },
     "early_asks_check__system_prompt": {
@@ -13284,57 +12595,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "value": "",
       "values": []
     },
-    "perspectives": {
-      "default": true,
-      "description": "TEMPORARY A/B switch (C49): run the strategy director's perspectives before the plan; off, the plan weighs the approaches itself",
-      "frozen": true,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": true,
-      "values": []
-    },
-    "plan__system_prompt": {
-      "default": "",
-      "description": "system prompt for plan",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "plan_step": {
-      "default": "split",
-      "description": "TEMPORARY A/B switch (C49): `split` plans in two steps (synthesize_strategy, then design); `merged` plans in one `plan` step that writes strategy.json and design.md together",
-      "frozen": true,
-      "kind": "enum",
-      "range": [
-        null,
-        null
-      ],
-      "value": "split",
-      "values": [
-        "split",
-        "merged"
-      ]
-    },
-    "platform_cases": {
-      "default": true,
-      "description": "run the platform's own cases in the package check beside the smoke: the input's code crashing, an unrelated failing test, and the mode run again on its own result; off skips them (default true)",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": true,
-      "values": []
-    },
     "profile": {
       "default": "",
       "description": "a saved optimize profile (`refactory profile-save`) whose holdout and parts_manifest the smoke samples by; holdout and parts_manifest given here win (empty: none)",
@@ -13350,18 +12610,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
     "qa_director__system_prompt": {
       "default": "",
       "description": "system prompt for qa_director",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "qa_director_rerun__system_prompt": {
-      "default": "",
-      "description": "system prompt for qa_director_rerun",
       "frozen": false,
       "kind": "str",
       "range": [
@@ -13393,30 +12641,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
         10
       ],
       "value": 3,
-      "values": []
-    },
-    "repair_probes__system_prompt": {
-      "default": "",
-      "description": "system prompt for repair_probes",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "repair_strategy__system_prompt": {
-      "default": "",
-      "description": "system prompt for repair_strategy",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
       "values": []
     },
     "requires_input": {
@@ -13551,18 +12775,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "value": "",
       "values": []
     },
-    "success_author": {
-      "default": true,
-      "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": true,
-      "values": []
-    },
     "synthesize_strategy__system_prompt": {
       "default": "",
       "description": "system prompt for synthesize_strategy",
@@ -13619,8 +12831,8 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "cli": "refactory ceo default_pack/edit",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
-    "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "5dfe1db73f2229055149eb2d1215da108fc0a64a46a27bea78ecb69aa58fd8c7"
+    "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory.",
+    "reviewed_schema": "75f99d11386d514c11ab0fd6914cf55e023ed3e50c36d5c10a20de00f59c346c"
   }
 }
 ```
@@ -13767,9 +12979,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
         "profile",
         "holdout",
         "parts_manifest",
-        "allow_regression",
-        "platform_cases",
-        "success_author"
+        "allow_regression"
       ],
       "notes": "run the package check on the attempt: its structure, its smoke and its empty-input run",
       "role": "validation"
@@ -14014,18 +13224,6 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "value": "",
       "values": []
     },
-    "platform_cases": {
-      "default": true,
-      "description": "run the platform's own cases in the package check beside the smoke: the input's code crashing, an unrelated failing test, and the mode run again on its own result; off skips them (default true)",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": true,
-      "values": []
-    },
     "profile": {
       "default": "",
       "description": "a saved optimize profile (`refactory profile-save`) whose holdout and parts_manifest the smoke samples by; holdout and parts_manifest given here win (empty: none)",
@@ -14134,18 +13332,6 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "value": 3600,
       "values": []
     },
-    "success_author": {
-      "default": true,
-      "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": true,
-      "values": []
-    },
     "task_ref": {
       "default": "",
       "description": "a Task class the produced mode must satisfy, as `module:Class` or a registered name (empty for none)",
@@ -14179,7 +13365,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-    "reviewed_schema": "c0e918a0b0857e6eaf9a37e50148eb31e3c797d7acd31d85a7a9dfba71a815f1"
+    "reviewed_schema": "cd515ae5de6431d3a68eb1132f925df7eec93eee587b99c8b47ff6f61e511196"
   }
 }
 ```
@@ -14200,7 +13386,7 @@ Change a repository until a failing check passes, in its own clone of it (the re
     {
       "condition": "proceed",
       "source": "check",
-      "target": "verification_inputs"
+      "target": "verifier"
     },
     {
       "condition": null,
@@ -14226,11 +13412,6 @@ Change a repository until a failing check passes, in its own clone of it (the re
       "condition": null,
       "source": "prepare",
       "target": "emit"
-    },
-    {
-      "condition": null,
-      "source": "verification_inputs",
-      "target": "verifier"
     },
     {
       "condition": null,
@@ -14315,14 +13496,6 @@ Change a repository until a failing check passes, in its own clone of it (the re
       "kind": "op",
       "knobs": [],
       "notes": "say which branch holds the fix",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.verification:write_verification_inputs",
-      "id": "verification_inputs",
-      "kind": "op",
-      "knobs": [],
-      "notes": "write the run's brief and every input in full, for the verifier (C57)",
       "role": "ceo"
     },
     {
@@ -14526,7 +13699,7 @@ Change a repository until a failing check passes, in its own clone of it (the re
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Change a repository until a failing check passes, in its own clone of it (the repository is only read; the fix comes back as result/changes.patch and files, or as a branch in the repository with branch_in_target), through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.",
-    "reviewed_schema": "8c2e97f5378680d664d237d27d0f80251743a8db833a44f0400962253f0928db"
+    "reviewed_schema": "dbe5537eb40c7d631ea92cbd18188d3a55253c3dc727a71eec69f1e432dcbf75"
   }
 }
 ```

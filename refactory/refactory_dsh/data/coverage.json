@@ -116,8 +116,8 @@
         "cli": "refactory ceo default_pack/create",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
-      "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-      "reviewed_schema": "1459da27ea7cacd82e0018678f091dfca3e5508fa491c646a7c5a5182406e11d"
+      "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names.",
+      "reviewed_schema": "60d66c1db62d9d1c71b6453e5aa4e760325020df0bd1f2f0aed7761c2e2121da"
     },
     "default_pack/create_fast": {
       "doc": "refactory/docs/authoring-validation.md",
@@ -137,7 +137,7 @@
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-      "reviewed_schema": "ae345ed749e8ee2ec503e3771a49243e558073617789373f645d10688882d6fe"
+      "reviewed_schema": "e3738618d5157e88cbd7584bb0e57bb4c0db6434b67bf0c069fb24a2d5754872"
     },
     "default_pack/design": {
       "doc": "refactory/docs/authoring-validation.md",
@@ -188,7 +188,7 @@
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt \u2014 first or fix-up \u2014 runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch; a `target` that is a plain folder, in no git repository, is snapshotted into the run and only read, and its change comes back as result/changes.patch and the changed files under result/files/, with no pull request), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the \"code_graph\" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.",
-      "reviewed_schema": "8f6b57fd9eb452fef05cf81c9c9b6db9ada8e1e79eb852f1a4b4f11f425a6928"
+      "reviewed_schema": "c31b6622b02bcfe6d535a70e29b129df413608fb28b4987cfd47e3ec8ab99842"
     },
     "default_pack/design_fast": {
       "doc": "refactory/docs/budgets-fast-modes.md",
@@ -236,8 +236,8 @@
         "cli": "refactory ceo default_pack/edit",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
-      "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-      "reviewed_schema": "5dfe1db73f2229055149eb2d1215da108fc0a64a46a27bea78ecb69aa58fd8c7"
+      "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory.",
+      "reviewed_schema": "75f99d11386d514c11ab0fd6914cf55e023ed3e50c36d5c10a20de00f59c346c"
     },
     "default_pack/edit_fast": {
       "doc": "refactory/docs/authoring-validation.md",
@@ -257,7 +257,7 @@
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-      "reviewed_schema": "c0e918a0b0857e6eaf9a37e50148eb31e3c797d7acd31d85a7a9dfba71a815f1"
+      "reviewed_schema": "cd515ae5de6431d3a68eb1132f925df7eec93eee587b99c8b47ff6f61e511196"
     },
     "fix_pack/make_pass": {
       "doc": "refactory/docs/tutorials/01-write-a-mode.md",
@@ -277,7 +277,7 @@
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Change a repository until a failing check passes, in its own clone of it (the repository is only read; the fix comes back as result/changes.patch and files, or as a branch in the repository with branch_in_target), through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.",
-      "reviewed_schema": "8c2e97f5378680d664d237d27d0f80251743a8db833a44f0400962253f0928db"
+      "reviewed_schema": "dbe5537eb40c7d631ea92cbd18188d3a55253c3dc727a71eec69f1e432dcbf75"
     },
     "java_build_pack/build": {
       "doc": "refactory/docs/concepts.md",
@@ -771,7 +771,7 @@
         "panel": "Unavailable as a dedicated panel control; use the documented CLI or chat route."
       },
       "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-      "reviewed_schema": "55f99d1aa20a774b9d2d4cb5ffb334c4c3319d17860ea5c366a133cb2f8e6f3b"
+      "reviewed_schema": "af424d1339f5535d4bf1837fa01998da94e71f044962e820ad2cd3bcb4e4dc0e"
     },
     "cli:doctor": {
       "doc": "refactory/docs/cli.md",
@@ -820,42 +820,6 @@
       "purpose": "Run only the final test evaluation on an existing run directory. Use on a stopped or killed run that has no test scores. Refuses when the run's code implementation differs from the current checkout, unless --force.",
       "reviewed_schema": "fc694b4a866178c78f433cf39f94ce241e6bc2ded26f0ca0292a5172b3453a55"
     },
-    "cli:graph": {
-      "doc": "refactory/docs/cli.md",
-      "examples": [
-        {
-          "arguments": {
-            "graph_command": "explain"
-          },
-          "explanation": "Show callers, callees, importers and contained items for a function: refactory graph explain classify_scale --graph /path/to/run/code-graph"
-        },
-        {
-          "arguments": {
-            "graph_command": "callers"
-          },
-          "explanation": "Show only the callers of a function as path:line caller_name: refactory graph callers build_code_graph --graph /path/to/run/code-graph"
-        },
-        {
-          "arguments": {
-            "graph_command": "query"
-          },
-          "explanation": "Find the code nodes matching some words, with their neighbours over code edges: refactory graph query presize scale --depth 2 --graph /path/to/run/code-graph"
-        },
-        {
-          "arguments": {
-            "graph_command": "path"
-          },
-          "explanation": "Show the shortest chain of code edges between two functions: refactory graph path build_code_graph presize_scale --graph /path/to/run/code-graph"
-        }
-      ],
-      "interfaces": {
-        "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
-        "cli": "refactory graph {explain,callers} NAME --graph DIR | query WORDS... [--depth N] --graph DIR | path A B --graph DIR",
-        "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
-      },
-      "purpose": "Query the code knowledge graph built for a design run. explain shows a function's callers, callees, importers and contained items; callers shows only the calls edges into it; query finds the code nodes matching some words, with their neighbours; path shows the shortest chain of code edges (calls, imports, contains; never type references or tests as steps) between two nodes.",
-      "reviewed_schema": "2b34fcffb39ec1db2545fb5a734a60cdd47121fe4b12818a6ebca700feb9c4cd"
-    },
     "cli:list": {
       "doc": "refactory/docs/cli.md",
       "examples": [
@@ -874,30 +838,6 @@
       },
       "purpose": "List installed modes or packages in the terminal; JSON preserves the same catalogue consumed by chat and panel.",
       "reviewed_schema": "63eeb3d2acd8663ae55a5aa065bb4cb6537794e5f076d4e38721388f8c494833"
-    },
-    "cli:model": {
-      "doc": "refactory/docs/models.md",
-      "examples": [
-        {
-          "arguments": {
-            "model_action": "set"
-          },
-          "explanation": "Store the model every run uses, where Settings \u2192 Models keeps it: `refactory model set --provider deepseek-official --model deepseek-v4-pro`. Only that entry of the profile patch changes. --provider/--model on a command override it for that run."
-        },
-        {
-          "arguments": {
-            "model_action": "show"
-          },
-          "explanation": "Show the stored model choice and the file it is stored in, as JSON; exits 1 when none is chosen."
-        }
-      ],
-      "interfaces": {
-        "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
-        "cli": "refactory model {set --provider <p> --model <m>, show}",
-        "panel": "Unavailable as a dedicated panel control; use Settings \u2192 Models."
-      },
-      "purpose": "The one model choice every run uses (the refactory profile's agent-default-model, shared with Settings \u2192 Models). A run with no choice and no flag is refused, or on a first run uses the only provider with a key. set stores it; show reads it.",
-      "reviewed_schema": "f10bd7347dd90563346c2b4b9790d80ae0d3988d70a9426d093f2e3ef8d27fd9"
     },
     "cli:optimize": {
       "doc": "refactory/docs/optimization-profiles.md",
@@ -937,6 +877,30 @@
       },
       "purpose": "Manage installed mode packages through registry subcommands; read their help before mutations.",
       "reviewed_schema": "be7bcd90aa83a34d63c41828e491c54b431cab1fdcea3ce59520246693aebaf0"
+    },
+    "cli:model": {
+      "doc": "refactory/docs/models.md",
+      "examples": [
+        {
+          "arguments": {
+            "model_action": "set"
+          },
+          "explanation": "Store the model every run uses, where Settings \u2192 Models keeps it: `refactory model set --provider deepseek-official --model deepseek-v4-pro`. Only that entry of the profile patch changes. --provider/--model on a command override it for that run."
+        },
+        {
+          "arguments": {
+            "model_action": "show"
+          },
+          "explanation": "Show the stored model choice and the file it is stored in, as JSON; exits 1 when none is chosen."
+        }
+      ],
+      "interfaces": {
+        "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
+        "cli": "refactory model {set --provider <p> --model <m>, show}",
+        "panel": "Unavailable as a dedicated panel control; use Settings \u2192 Models."
+      },
+      "purpose": "The one model choice every run uses (the refactory profile's agent-default-model, shared with Settings \u2192 Models). A run with no choice and no flag is refused, or on a first run uses the only provider with a key. set stores it; show reads it.",
+      "reviewed_schema": "f10bd7347dd90563346c2b4b9790d80ae0d3988d70a9426d093f2e3ef8d27fd9"
     },
     "cli:pin": {
       "doc": "refactory/docs/cli.md",
@@ -985,57 +949,6 @@
       },
       "purpose": "List the projects design runs work on, with each run's branch and how it ended, or prune the worktrees and branches that ended runs no longer need.",
       "reviewed_schema": "c9b49386ea0fb6069d301f2d96f1d0f6362abe7f2098b6585f33da847a106ed2"
-    },
-    "cli:replay-verifier": {
-      "doc": "refactory/docs/cli.md",
-      "examples": [
-        {
-          "arguments": {
-            "run_dir": "/path/to/existing-run"
-          },
-          "explanation": "Replay the verifier on a completed run whose worktree is still present."
-        },
-        {
-          "arguments": {
-            "commit": "abc123",
-            "run_dir": "/path/to/existing-run"
-          },
-          "explanation": "Replay the verifier when the original worktree is gone; a temporary worktree of that commit is checked out and removed after the run."
-        },
-        {
-          "arguments": {
-            "model": "deepseek-v4-pro",
-            "provider": "deepseek-official",
-            "run_dir": "/path/to/existing-run"
-          },
-          "explanation": "Replay the verifier on a chosen model; the route resolves as for `refactory ceo`, so a home with no stored choice needs --provider and --model."
-        }
-      ],
-      "interfaces": {
-        "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
-        "cli": "refactory replay-verifier --run-dir DIR [--commit HASH] [--provider P --model M] [--effort E]",
-        "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
-      },
-      "purpose": "Replay the verifier on an existing run directory and a commit; when the original worktree is gone, check out a temporary worktree of the given commit and remove it after the run.",
-      "reviewed_schema": "8a960b0ec94e5a1f7583894729b991bba2858816ddfc8fb16217f850dc0be09c"
-    },
-    "cli:trust": {
-      "doc": "refactory/docs/cli.md",
-      "examples": [
-        {
-          "arguments": {
-            "folder": "/path/to/project"
-          },
-          "explanation": "Trust a project so `refactory ceo` and `refactory list`, run from it or any folder inside it, use the packages in its .factory/packages."
-        }
-      ],
-      "interfaces": {
-        "chat": "Unavailable in chat: trusting a project lets its code run, so only the person grants it, at the terminal.",
-        "cli": "refactory trust",
-        "panel": "Unavailable as a panel control: trusting a project lets its code run, so only the person grants it, at the terminal."
-      },
-      "purpose": "Record a project the person trusts, outside the project, so its packages may run when it is found by standing in it.",
-      "reviewed_schema": "984e8c2ed8100a2a16f03443f3c6528c6d86b5e3578bdae370c1b67fe98a9e1d"
     },
     "cli:ui": {
       "doc": "refactory/docs/cli.md",
@@ -1388,7 +1301,7 @@
         "panel": "Graph boundary controls and recovery preview."
       },
       "purpose": "Preview or queue boundary pause/resume/stop/rerun/redeliver/acknowledge/amend-command/withdraw/confirm-completion/skip controls. Recovery preserves saved routes and rejects unknown side effects or stale fingerprints; a rerun of a failed run takes acknowledge_failure once its side effects are inspected. resume --acknowledge-failure also starts an owner for a failed checkpoint. acknowledge transitions an executing or failed checkpoint whose owner died. amend-command corrects a run's setup, check or generate command. withdraw removes a stale queued control. stop on a terminal run signals the lingering owner directly. redeliver brings a finished or failed-at-deliver run up to date with main in one command. confirm-completion writes a person-only completion_override into spine-status.json, allowing update_goal complete despite a non-done status. skip queues a person's skip for a check node (a runtime_evidence producer); the source 'person' is hard-coded.",
-      "reviewed_schema": "40678f8e472faa977c58184854e555965665b5e877e9d68b83ee0650777dfa3c"
+      "reviewed_schema": "6803b6cd1e9aa6cedad1384e73d36cc69ab180ce7d6345a1401d3369ef2c0437"
     },
     "help": {
       "chat": {
@@ -1572,27 +1485,6 @@
       "purpose": "List immutable saved optimization profiles and versions before selecting one.",
       "reviewed_schema": "c035a33e305d722a3c9f22cdc22fd0d43eb2deaf3eaaded0691c481672fc7214"
     },
-    "projects": {
-      "chat": {
-        "fields": {},
-        "order": [],
-        "required": []
-      },
-      "doc": "refactory/docs/cli.md",
-      "examples": [
-        {
-          "arguments": {},
-          "explanation": "List registered target projects for the GUI's target picker; the same registry as refactory projects."
-        }
-      ],
-      "interfaces": {
-        "chat": "refactory action projects",
-        "cli": "python -m refactory_dsh.console projects",
-        "panel": "Target picker uses refactoryConsole.projects."
-      },
-      "purpose": "List registered target projects for the GUI's target picker; the same registry as refactory projects.",
-      "reviewed_schema": "661036eb7e202899aecc567e2ab9c8364d37d51b4592f36895805e60d1398fe5"
-    },
     "registry": {
       "chat": {
         "defaults": {
@@ -1669,7 +1561,7 @@
         "panel": "Run once executes enabled modes including full and fast authoring; chat offers stepwise gate control."
       },
       "purpose": "Use a mode once. For a person present prefer wf_open so runtime user gates can ask; console run executes headlessly and reports durable output.",
-      "reviewed_schema": "2f5ca1960f01b350e7dae5ffa7dd50de1593ee013cdc3c7189c25a5e74a804c2"
+      "reviewed_schema": "bc78064cf4257c5d2c56394f82879ae1592b9850466b12397b3bd25393a9356c"
     },
     "runs": {
       "chat": {
@@ -1842,7 +1734,7 @@
         "panel": "Steering and user gate controls."
       },
       "purpose": "Read or append to the run\u2019s intent ledger. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. A stop ends the search and still runs the final test evaluation; abort stops without it.",
-      "reviewed_schema": "71782f54e6ed0d655cd6f3b65f7cd61c4c1e510f52ac019b86f01fb4fad5b376"
+      "reviewed_schema": "485c08f23fdd3f17cd075d2e7d4cbd1ce6934f8d94580293156b82b20354e9ba"
     },
     "stop": {
       "chat": {
@@ -1916,6 +1808,96 @@
       },
       "purpose": "Inspect effective project worker routing and provenance. Configure refactory.workers.json, CLI or panel; this read-only action never changes workers or the CEO model.",
       "reviewed_schema": "74369255142b8e91d6b48bb2019deca715f081002b6f40975055aa667f06d0e7"
+    },
+    "projects": {
+      "chat": {
+        "fields": {},
+        "order": [],
+        "required": []
+      },
+      "doc": "refactory/docs/cli.md",
+      "examples": [
+        {
+          "arguments": {},
+          "explanation": "List registered target projects for the GUI's target picker; the same registry as refactory projects."
+        }
+      ],
+      "interfaces": {
+        "chat": "refactory action projects",
+        "cli": "python -m refactory_dsh.console projects",
+        "panel": "Target picker uses refactoryConsole.projects."
+      },
+      "purpose": "List registered target projects for the GUI's target picker; the same registry as refactory projects.",
+      "reviewed_schema": "661036eb7e202899aecc567e2ab9c8364d37d51b4592f36895805e60d1398fe5"
+    },
+    "cli:replay-verifier": {
+      "doc": "refactory/docs/cli.md",
+      "examples": [
+        {
+          "arguments": {
+            "run_dir": "/path/to/existing-run"
+          },
+          "explanation": "Replay the verifier on a completed run whose worktree is still present."
+        },
+        {
+          "arguments": {
+            "commit": "abc123",
+            "run_dir": "/path/to/existing-run"
+          },
+          "explanation": "Replay the verifier when the original worktree is gone; a temporary worktree of that commit is checked out and removed after the run."
+        },
+        {
+          "arguments": {
+            "model": "deepseek-v4-pro",
+            "provider": "deepseek-official",
+            "run_dir": "/path/to/existing-run"
+          },
+          "explanation": "Replay the verifier on a chosen model; the route resolves as for `refactory ceo`, so a home with no stored choice needs --provider and --model."
+        }
+      ],
+      "interfaces": {
+        "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
+        "cli": "refactory replay-verifier --run-dir DIR [--commit HASH] [--provider P --model M] [--effort E]",
+        "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
+      },
+      "purpose": "Replay the verifier on an existing run directory and a commit; when the original worktree is gone, check out a temporary worktree of the given commit and remove it after the run.",
+      "reviewed_schema": "8a960b0ec94e5a1f7583894729b991bba2858816ddfc8fb16217f850dc0be09c"
+    },
+    "cli:graph": {
+      "doc": "refactory/docs/cli.md",
+      "examples": [
+        {
+          "arguments": {
+            "graph_command": "explain"
+          },
+          "explanation": "Show callers, callees, importers and contained items for a function: refactory graph explain classify_scale --graph /path/to/run/code-graph"
+        },
+        {
+          "arguments": {
+            "graph_command": "callers"
+          },
+          "explanation": "Show only the callers of a function as path:line caller_name: refactory graph callers build_code_graph --graph /path/to/run/code-graph"
+        },
+        {
+          "arguments": {
+            "graph_command": "query"
+          },
+          "explanation": "Find the code nodes matching some words, with their neighbours over code edges: refactory graph query presize scale --depth 2 --graph /path/to/run/code-graph"
+        },
+        {
+          "arguments": {
+            "graph_command": "path"
+          },
+          "explanation": "Show the shortest chain of code edges between two functions: refactory graph path build_code_graph presize_scale --graph /path/to/run/code-graph"
+        }
+      ],
+      "interfaces": {
+        "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
+        "cli": "refactory graph {explain,callers} NAME --graph DIR | query WORDS... [--depth N] --graph DIR | path A B --graph DIR",
+        "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
+      },
+      "purpose": "Query the code knowledge graph built for a design run. explain shows a function's callers, callees, importers and contained items; callers shows only the calls edges into it; query finds the code nodes matching some words, with their neighbours; path shows the shortest chain of code edges (calls, imports, contains; never type references or tests as steps) between two nodes.",
+      "reviewed_schema": "2b34fcffb39ec1db2545fb5a734a60cdd47121fe4b12818a6ebca700feb9c4cd"
     }
   }
 }

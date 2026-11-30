@@ -327,14 +327,18 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     s.verdict('gate_probes', 'proceed')
     expect(ids(s)).toContain('synthesize_qa')
     s.complete('synthesize_qa')
-    // The QA judge reads the merged reviews and writes the verdict gate_qa routes on.
-    expect(ids(s)).toEqual(['qa_judge'])
+    // The correction audit, then both judges at once (C52).
+    expect(ids(s)).toEqual(['audit_corrections'])
+    s.complete('audit_corrections')
+    expect(ids(s)).toEqual(['fork_judges'])
+    s.complete('fork_judges')
+    expect(ids(s)).toEqual(expect.arrayContaining(['qa_judge', 'overwatch']))
     s.complete('qa_judge')
-    expect(ids(s)).toContain('gate_qa')
+    expect(ids(s)).toEqual(expect.arrayContaining(['read_qa_judge', 'overwatch']))
   })
 
-  it('the judges decide: the correction audit runs between gate_qa and the overwatch, and gate_overwatch has no audit round', () => {
-    const s = new Spine(graph)
+  /** Through the review fork and gate_check, to both judges due at once (C52). */
+  function toTheJudges(s: Spine): void {
     advance(s, 'fork_qa', 'proceed')
     s.complete('fork_qa')
     for (const n of ['check', 'health_checker', 'code_reviewer', 'qa_director', 'verifier', 'early_asks_check']) s.complete(n)
@@ -343,56 +347,58 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     s.complete('rerun_probes')
     s.verdict('gate_probes', 'proceed')
     s.complete('synthesize_qa')
-    s.complete('qa_judge')
-    s.verdict('gate_qa', 'proceed')
-    expect(ids(s)).toEqual(['audit_corrections'])
     s.complete('audit_corrections')
-    expect(ids(s)).toEqual(['overwatch'])
+    s.complete('fork_judges')
+  }
+
+  it('the judges decide: the correction audit runs before both, and one gate after both has no audit round', () => {
+    const s = new Spine(graph)
+    toTheJudges(s)
+    expect(ids(s)).toEqual(expect.arrayContaining(['qa_judge', 'overwatch']))
     s.complete('overwatch')
-    expect(ids(s)).toEqual(['gate_overwatch'])
-    expect(spineEdges(graph, 'gate_overwatch')).toEqual(
-      [['overwatch', 'reread'], ['pick_corrections', 'reloop'], ['report', 'proceed']])
-    s.verdict('gate_overwatch', 'reloop', 'the overwatch sent it back')
+    s.verdict('read_overwatch', 'proceed')
+    expect(ids(s)).not.toContain('gate_judges')
+    s.complete('qa_judge')
+    s.verdict('read_qa_judge', 'proceed')
+    expect(ids(s)).toEqual(['join_judges'])
+    s.complete('join_judges')
+    expect(ids(s)).toEqual(['gate_judges'])
+    expect(spineEdges(graph, 'gate_judges')).toEqual([['pick_corrections', 'reloop'], ['report', 'proceed']])
+    s.verdict('gate_judges', 'reloop', 'the judges sent it back')
     toTheBuilder(s)
   })
 
-  it('a judge whose verdict could not be read is asked again, and only the judge runs', () => {
+  it('a judge whose verdict could not be read is asked again, and only that judge runs', () => {
     const s = new Spine(graph)
-    advance(s, 'fork_qa', 'proceed')
-    s.complete('fork_qa')
-    for (const n of ['check', 'health_checker', 'code_reviewer', 'qa_director', 'verifier', 'early_asks_check']) s.complete(n)
-    s.complete('join_qa')
-    s.verdict('gate_check', 'proceed')
-    s.complete('rerun_probes')
-    s.verdict('gate_probes', 'proceed')
-    s.complete('synthesize_qa')
-    s.complete('qa_judge')
-    s.verdict('gate_qa', 'reread', 'qa-judge.json holds no JSON object')
-    expect(ids(s)).toEqual(['qa_judge'])
-    s.complete('qa_judge')
-    s.verdict('gate_qa', 'proceed')
-    s.complete('audit_corrections')
+    toTheJudges(s)    s.complete('qa_judge')
+    s.verdict('read_qa_judge', 'reread', 'qa-judge.json holds no JSON object')
+    expect(ids(s)).toEqual(expect.arrayContaining(['qa_judge', 'overwatch']))
     s.complete('overwatch')
-    s.verdict('gate_overwatch', 'reread', 'overwatch-verdict.json holds no JSON object')
+    s.verdict('read_overwatch', 'reread', 'overwatch-verdict.json holds no JSON object')
+    expect(ids(s)).toEqual(expect.arrayContaining(['qa_judge', 'overwatch']))
+    s.complete('qa_judge')
+    s.verdict('read_qa_judge', 'proceed')
     expect(ids(s)).toEqual(['overwatch'])
     s.complete('overwatch')
-    s.verdict('gate_overwatch', 'proceed')
+    s.verdict('read_overwatch', 'proceed')
+    s.complete('join_judges')
+    s.verdict('gate_judges', 'proceed')
     expect(ids(s)).toEqual(['report'])
   })
 
-  it('a QA judge redo sends the build back to emit', () => {
+  it('a judges redo sends the build back to emit, and the next round judges both again', () => {
     const s = new Spine(graph)
-    advance(s, 'fork_qa', 'proceed')
-    s.complete('fork_qa')
-    for (const n of ['check', 'health_checker', 'code_reviewer', 'qa_director', 'verifier', 'early_asks_check']) s.complete(n)
-    s.complete('join_qa')
-    s.verdict('gate_check', 'proceed')
-    s.complete('rerun_probes')
-    s.verdict('gate_probes', 'proceed')
-    s.complete('synthesize_qa')
-    s.complete('qa_judge')
-    s.verdict('gate_qa', 'reloop', 'the QA judge sent it back')
-    toTheBuilder(s)
+    toTheJudges(s)
+    for (const [judge, gate] of [['qa_judge', 'read_qa_judge'], ['overwatch', 'read_overwatch']]) {
+      s.complete(judge!)
+      s.verdict(gate!, 'proceed')
+    }
+    s.complete('join_judges')
+    s.verdict('gate_judges', 'reloop', 'the QA judge sent it back')    toTheBuilder(s)
+    const reopened = s.state().completed as string[]
+    for (const n of ['qa_judge', 'overwatch', 'read_qa_judge', 'read_overwatch', 'join_judges', 'fork_judges']) {
+      expect(reopened).not.toContain(n)
+    }
   })
 
   it('a failed check, routed after the join, sends the build back to emit', () => {
@@ -477,7 +483,7 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
   }
 
   it('every send-back to the builder goes through pick_corrections, which applies a correction given since', () => {
-    for (const gate of ['prepare_check', 'gate_check', 'gate_qa', 'gate_overwatch', 'delivery_gate']) {
+    for (const gate of ['prepare_check', 'gate_check', 'gate_judges', 'delivery_gate']) {
       expect(spineEdges(graph, gate)).toContainEqual(['pick_corrections', 'reloop'])
     }
     expect(graph.edges.filter(e => e.target === 'emit').map(e => [e.source, e.condition ?? '']).sort())
@@ -491,11 +497,14 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     s.complete('rerun_probes')
     s.verdict('gate_probes', 'proceed')
     s.complete('synthesize_qa')
-    s.complete('qa_judge')
-    s.verdict('gate_qa', 'proceed')
     s.complete('audit_corrections')
+    s.complete('fork_judges')
+    s.complete('qa_judge')
+    s.verdict('read_qa_judge', 'proceed')
     s.complete('overwatch')
-    s.verdict('gate_overwatch', 'reloop', 'a correction given after the approval is not applied yet')
+    s.verdict('read_overwatch', 'proceed')
+    s.complete('join_judges')
+    s.verdict('gate_judges', 'reloop', 'a correction given after the approval is not applied yet')
     expect(ids(s)).toEqual(['pick_corrections'])
     s.verdict('pick_corrections', 'proceed')
     expect(ids(s)).toEqual(['apply_corrections'])

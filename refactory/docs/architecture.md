@@ -775,7 +775,7 @@ maps diff hunk line ranges onto function spans via `ast` (Python) and hunk-range
 changes when the branch merged its base in. The product entries are rendered into prompts
 as `{{changed_functions}}`.
 
-For the post-build QA gate, `gate_qa` validates each of the three review files independently,
+For the post-build judging, `gate_judges` validates each of the three review files independently,
 naming the reviewer and function in any refusal. Missing repository questions are
 advisory: the gate proceeds, nothing is re-run, and the pull request lists them. The fast `gate_qa` validates `focused-qa.json`'s
 `repo_questions` key and strips `[repo-questions]`-prefixed problems from `failure_kind`'s
@@ -1041,7 +1041,7 @@ it and `apply_corrections` rewrites `design.md` before the build, on both the wa
 and DSH runtimes. A correction given later, while the change is built or reviewed, is
 one too (dm-226): every send-back to the builder goes through `pick_corrections`, which
 applies a correction it has not applied yet before the builder's next round, and
-`gate_overwatch` sends back a change built without one rather than pass it. `steer`
+`gate_judges` sends back a change built without one rather than pass it. `steer`
 says which will happen, or that a run past its final review will not build it. The rewrite covers every part a correction touches, `## Changes` and
 `## Docs` included, because the builder reads the whole document. The pull request
 lists the corrections, one short bullet each, under "Corrections given at approval",

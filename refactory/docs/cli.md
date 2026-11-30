@@ -122,7 +122,7 @@ request's reviews as usual; `--no-pr` is refused.
 - **One fix round.** A finish sets `check_attempts=2`, `check_attempt_cap=0` and
   `self_check_fixups=0` (it refuses `--attempts` and larger values), and every gate that
   sends the change back to the builder (`prepare_check`'s self-check, `gate_check`,
-  `gate_qa`, `gate_overwatch`, `delivery_gate`) does so only while that one round is
+  `gate_judges`, `delivery_gate`) does so only while that one round is
   unspent (the `finish_rounds` fact counts it); after it, the run delivers a draft. A
   refused emission's retry is not a round.
 - **Same pull request out.** The run pushes onto the pull request's branch. In the Open

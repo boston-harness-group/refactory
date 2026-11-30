@@ -373,7 +373,7 @@ def test_refactorys_own_rules_never_reach_a_packages_reviewers(mode):
     from refactory_dsh.verification import RUNTIMES_SWEEP
 
     nodes = mode().build().nodes
-    for node in ("health_checker", "code_reviewer", "qa_director", "qa_director_rerun",
+    for node in ("health_checker", "code_reviewer", "qa_director",
                  "verifier", "qa_judge", "overwatch", "early_asks_check"):
         prompt = nodes[node].prompt_template
         for word in ("walker", "spine", "CI time budget"):
@@ -425,8 +425,8 @@ def test_a_write_by_a_judge_that_sends_the_build_back_is_caught(tmp_path, projec
 
 
 def test_late_corrections_do_not_hide_a_write_after_the_reviews(tmp_path, project, monkeypatch):
-    """Review round 2: gate_overwatch's send-back for corrections given after the approval
-    comes after the judging window's check, so a write the overwatch made is still told."""
+    """Review round 2: gate_judges' one send-back for corrections given after the approval
+    also carries the judging window's check, so a write the overwatch made is still told."""
     from refactory_dsh import design_ops, input_guard, nn, package_check
 
     plates = tmp_path / "plates"
@@ -445,8 +445,9 @@ def test_late_corrections_do_not_hide_a_write_after_the_reviews(tmp_path, projec
     sent = []
     monkeypatch.setattr(design_ops, "_send_back",
                         lambda ctx, gate_file, fact, reason, **kw: sent.append(reason) or "reloop")
-    assert design_ops._judge_overwatch(ctx) == "reloop"
+    assert design_ops.gate_judges(ctx) == "reloop"
     assert len(sent) == 1 and "after the reviews" in sent[0] and "p1.csv" in sent[0]
+    assert "make it louder" in sent[0]
     assert input_guard.damage(ctx.workdir) == [f"modified: {plates / 'p1.csv'}"]
 
 

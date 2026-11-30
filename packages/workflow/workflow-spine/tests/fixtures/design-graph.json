@@ -96,6 +96,15 @@
       ],
       "_type": "ForkNode"
     },
+    "fork_judges": {
+      "id": "fork_judges",
+      "targets": [
+        "qa_judge",
+        "overwatch"
+      ],
+      "optional_targets": [],
+      "_type": "ForkNode"
+    },
     "fork_qa": {
       "id": "fork_qa",
       "targets": [
@@ -134,8 +143,8 @@
       "max_iterations": 6,
       "_type": "GateNode"
     },
-    "gate_overwatch": {
-      "id": "gate_overwatch",
+    "gate_judges": {
+      "id": "gate_judges",
       "evaluator_type": "fn",
       "max_iterations": 12,
       "_type": "GateNode"
@@ -144,18 +153,6 @@
       "id": "gate_pitfalls",
       "evaluator_type": "fn",
       "max_iterations": 8,
-      "_type": "GateNode"
-    },
-    "gate_probes": {
-      "id": "gate_probes",
-      "evaluator_type": "fn",
-      "max_iterations": 12,
-      "_type": "GateNode"
-    },
-    "gate_qa": {
-      "id": "gate_qa",
-      "evaluator_type": "fn",
-      "max_iterations": 12,
       "_type": "GateNode"
     },
     "gate_research": {
@@ -180,6 +177,14 @@
       "id": "join_explore",
       "sources": [
         "explore_code"
+      ],
+      "_type": "JoinNode"
+    },
+    "join_judges": {
+      "id": "join_judges",
+      "sources": [
+        "read_qa_judge",
+        "read_overwatch"
       ],
       "_type": "JoinNode"
     },
@@ -244,17 +249,23 @@
       "max_iterations": 1,
       "_type": "AgentNode"
     },
-    "qa_director_rerun": {
-      "id": "qa_director_rerun",
-      "role": "ceo",
-      "max_iterations": 1,
-      "_type": "AgentNode"
-    },
     "qa_judge": {
       "id": "qa_judge",
       "role": "ceo",
       "max_iterations": 1,
       "_type": "AgentNode"
+    },
+    "read_overwatch": {
+      "id": "read_overwatch",
+      "evaluator_type": "fn",
+      "max_iterations": 4,
+      "_type": "GateNode"
+    },
+    "read_qa_judge": {
+      "id": "read_qa_judge",
+      "evaluator_type": "fn",
+      "max_iterations": 4,
+      "_type": "GateNode"
     },
     "record_findings": {
       "id": "record_findings",
@@ -263,12 +274,6 @@
     "record_graph_context": {
       "id": "record_graph_context",
       "_type": "FnNode"
-    },
-    "repair_probes": {
-      "id": "repair_probes",
-      "role": "code_reviewer",
-      "max_iterations": 1,
-      "_type": "AgentNode"
     },
     "report": {
       "id": "report",
@@ -345,7 +350,7 @@
     },
     {
       "source": "audit_corrections",
-      "target": "overwatch",
+      "target": "fork_judges",
       "condition": null
     },
     {
@@ -409,6 +414,11 @@
       "condition": null
     },
     {
+      "source": "fork_judges",
+      "target": "join_judges",
+      "condition": null
+    },
+    {
       "source": "fork_qa",
       "target": "join_qa",
       "condition": null
@@ -444,17 +454,12 @@
       "condition": "proceed"
     },
     {
-      "source": "gate_overwatch",
-      "target": "overwatch",
-      "condition": "reread"
-    },
-    {
-      "source": "gate_overwatch",
+      "source": "gate_judges",
       "target": "pick_corrections",
       "condition": "reloop"
     },
     {
-      "source": "gate_overwatch",
+      "source": "gate_judges",
       "target": "report",
       "condition": "proceed"
     },
@@ -467,36 +472,6 @@
       "source": "gate_pitfalls",
       "target": "route_strategy",
       "condition": "proceed"
-    },
-    {
-      "source": "gate_probes",
-      "target": "repair_probes",
-      "condition": "repair"
-    },
-    {
-      "source": "gate_probes",
-      "target": "synthesize_qa",
-      "condition": "proceed"
-    },
-    {
-      "source": "gate_qa",
-      "target": "audit_corrections",
-      "condition": "proceed"
-    },
-    {
-      "source": "gate_qa",
-      "target": "pick_corrections",
-      "condition": "reloop"
-    },
-    {
-      "source": "gate_qa",
-      "target": "qa_director_rerun",
-      "condition": "coverage_rerun"
-    },
-    {
-      "source": "gate_qa",
-      "target": "qa_judge",
-      "condition": "reread"
     },
     {
       "source": "gate_research",
@@ -524,6 +499,11 @@
       "condition": null
     },
     {
+      "source": "join_judges",
+      "target": "gate_judges",
+      "condition": null
+    },
+    {
       "source": "join_qa",
       "target": "gate_check",
       "condition": null
@@ -540,7 +520,7 @@
     },
     {
       "source": "overwatch",
-      "target": "gate_overwatch",
+      "target": "read_overwatch",
       "condition": null
     },
     {
@@ -584,14 +564,29 @@
       "condition": null
     },
     {
-      "source": "qa_director_rerun",
-      "target": "synthesize_qa",
+      "source": "qa_judge",
+      "target": "read_qa_judge",
       "condition": null
     },
     {
-      "source": "qa_judge",
-      "target": "gate_qa",
-      "condition": null
+      "source": "read_overwatch",
+      "target": "join_judges",
+      "condition": "proceed"
+    },
+    {
+      "source": "read_overwatch",
+      "target": "overwatch",
+      "condition": "reread"
+    },
+    {
+      "source": "read_qa_judge",
+      "target": "join_judges",
+      "condition": "proceed"
+    },
+    {
+      "source": "read_qa_judge",
+      "target": "qa_judge",
+      "condition": "reread"
     },
     {
       "source": "record_findings",
@@ -604,18 +599,13 @@
       "condition": null
     },
     {
-      "source": "repair_probes",
-      "target": "rerun_probes",
-      "condition": null
-    },
-    {
       "source": "report",
       "target": "deliver",
       "condition": null
     },
     {
       "source": "rerun_probes",
-      "target": "gate_probes",
+      "target": "synthesize_qa",
       "condition": null
     },
     {
@@ -660,7 +650,7 @@
     },
     {
       "source": "synthesize_qa",
-      "target": "qa_judge",
+      "target": "audit_corrections",
       "condition": null
     },
     {

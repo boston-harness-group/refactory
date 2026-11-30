@@ -8,9 +8,10 @@ calls it in-process and the spine runs it as ``python -m refactory_dsh.run``, so
 runtimes take the same decision from the same file, and a scripted model drives it in
 tests.
 
-Design mode has two judges (``refactory_dsh.design``): ``qa_judge`` after the review
-fork, and ``overwatch`` before delivery. Their gates are ``design_ops.gate_qa`` and
-``design_ops.gate_overwatch``.
+Design mode has two judges (``refactory_dsh.design``): ``qa_judge`` and ``overwatch``,
+which judge the same reviews in parallel (C52). Each has a read gate that rereads an
+unreadable verdict (``design_ops.read_qa_judge``, ``design_ops.read_overwatch``), and one
+gate decides from both (``design_ops.gate_judges``).
 
 What holds a change back is remote-factory design-v2's rule: an ask or approved
 correction that was not built, the check failing, or a critical or high defect in product

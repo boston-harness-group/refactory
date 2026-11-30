@@ -17,22 +17,23 @@ from _design_worktree_support import *  # noqa: F403  (the helpers and fixtures 
 pytestmark = pytest.mark.usefixtures("fake_gh")
 
 
-def test_gate_overwatch_has_no_audit_edge_in_design_graph():
-    """Design mode's gate_overwatch routes on the overwatch's verdict only: the evidence
-    map's problems are the overwatch's evidence (design_ops.audit_corrections), not a
-    free round back to it."""
+def test_the_overwatch_has_no_audit_edge_in_design_graph():
+    """Design mode's judging routes on the overwatch's verdict only: the correction audit
+    is both judges' evidence (design_ops.audit_corrections), not a free round back to it."""
     graph = DesignMode().build()
-    edges = graph.out_edges("gate_overwatch")
-    assert [e for e in edges if e.condition == "audit"] == []
+    for gate in ("read_overwatch", "gate_judges"):
+        assert [e for e in graph.out_edges(gate) if e.condition == "audit"] == []
 
 
-def test_gate_overwatch_audit_edge_exists_in_create_graph():
-    """On design's loop create's overwatch is design's judge: its gate rereads an
-    unreadable verdict (``reread``) instead of the old free ``audit`` round, as design's
-    does, and sends a redo to the builder through the loop's entry."""
+def test_creates_judging_edges_are_designs():
+    """On design's loop create's overwatch is design's judge: its read gate rereads an
+    unreadable verdict (``reread``) instead of the old free ``audit`` round, and the one
+    gate after both judges sends a redo to the builder through the loop's entry."""
     graph = CreateModeForGraph().build()
-    edges = {e.condition: e.target for e in graph.out_edges("gate_overwatch")}
-    assert edges == {"reread": "overwatch", "reloop": "pick_corrections", "proceed": "report"}
+    assert {e.condition: e.target for e in graph.out_edges("read_overwatch")} == {
+        "reread": "overwatch", "proceed": "join_judges"}
+    assert {e.condition: e.target for e in graph.out_edges("gate_judges")} == {
+        "reloop": "pick_corrections", "proceed": "report"}
 
 
 def test_refused_emission_does_not_spend_attempt_design(tmp_path, monkeypatch):

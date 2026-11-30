@@ -16,10 +16,9 @@ from refactory_dsh.nn import Graph, Node
 LOOP_NODES = {
     "emit", "materialise", "prepare_check", "early_asks_check", "check", "gate_check",
     "verifier", "fork_qa", "health_checker", "code_reviewer", "qa_director",
-    "qa_director_rerun", "join_qa", "rerun_probes", "gate_probes", "repair_probes",
-    "synthesize_qa", "qa_judge", "gate_qa",
-    "audit_corrections", "overwatch", "gate_overwatch", "report", "pick_corrections",
-    "apply_corrections", "deliver", "delivery_gate", "done",
+    "join_qa", "rerun_probes", "synthesize_qa", "audit_corrections", "fork_judges",
+    "qa_judge", "read_qa_judge", "overwatch", "read_overwatch", "join_judges", "gate_judges",
+    "report", "pick_corrections",    "apply_corrections", "deliver", "delivery_gate", "done",
 }
 
 
@@ -207,7 +206,7 @@ def test_only_reviewers_are_told_to_mark_noncompliance_blocking():
     for node in ("synthesize_strategy", "design_doc"):
         assert BLOCKING_LINE not in graphs["design"].nodes[node].prompt_template, node
     for key in FULL:
-        for node in ("health_checker", "code_reviewer", "qa_director", "qa_director_rerun"):
+        for node in ("health_checker", "code_reviewer", "qa_director"):
             assert graphs[key].nodes[node].prompt_template.count(BLOCKING_LINE) == 1, (key, node)
 
 

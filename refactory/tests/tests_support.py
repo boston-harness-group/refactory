@@ -723,6 +723,32 @@ def _judgment_of(answer: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+#: What marks the code reviewer's prompt as asking for the correction sites (C52).
+CORRECTION_SITES_MARK = "`reviews/code-review.md` with one JSON object naming where"
+
+
+def _baseline_corrections(root: "Path") -> list[dict]:
+    """The correction and constraint rows of the run's requirements, as the code reviewer
+    reads them in its baseline: from the ledger, through `authoring_evidence.requirements`."""
+    from refactory_dsh import authoring_evidence as evidence
+
+    class _Ctx:
+        workdir = root
+        facts: dict = {}
+
+        def exists(self, name):
+            return (root / name).exists()
+
+        def read_text(self, name):
+            return (root / name).read_text()
+
+    try:
+        rows = evidence.requirements(_Ctx())
+    except (OSError, ValueError):
+        return []
+    return [row for row in rows if row.get("kind") in ("correction", "constraint")]
+
+
 def _judge_answer(prompt: str, answers: list[str]) -> str | None:
     """A judge's answer when the script has none for it, or None to take the script's next.
 
@@ -741,12 +767,16 @@ def _judge_answer(prompt: str, answers: list[str]) -> str | None:
         is_qa = judgment.get("verdict") in ("proceed", "redo") and "corrections" not in judgment
         return None if is_qa else QA_PROCEED
     if OVERWATCH_JUDGE_MARK in prompt:
+        if judgment.get("verdict") in ("pass", "redo") and "corrections" in judgment:
+            return None
         if judgment.get("verdict") in ("pass", "redo") and "dismissed" not in judgment:
             return None
         lines = [line.strip() for line in following.splitlines() if line.strip()]
         if lines and lines[-1] == "VERDICT: PASS":
             answers.pop(0)
-            return OVERWATCH_PASS
+        # The overwatch judges beside the QA judge (C52), so it runs on every round, a
+        # redo's too: with no verdict scripted for it, it passes.
+        return OVERWATCH_PASS
     return None
 
 
@@ -890,6 +920,22 @@ class FakeModel:
             (root / "pitfalls.md").write_text(
                 "# Pitfalls\n\n(scripted fixture)\n"
             )
+        # The code reviewer names each correction's sites for the correction audit (C52),
+        # in one JSON object at the end of its report: from ``_correction_sites`` (by
+        # requirement id or text), as the evidence map below does.
+        if answer and CORRECTION_SITES_MARK in prompt and workdir is not None:
+            from pathlib import Path
+
+            rows = []
+            by = getattr(self, '_correction_sites', {})
+            for item in _baseline_corrections(Path(workdir)):
+                sites = by.get(item["id"]) or by.get(item.get("text", ""), [])
+                clause = {"clause": item.get("text", ""), "sites": sites}
+                if not sites:
+                    clause.update(getattr(self, "_siteless_clause", {}))
+                rows.append({"id": item["id"], "clauses": [clause]})
+            if rows:
+                answer += "\n\n```json\n" + json.dumps({"correction_sites": rows}) + "\n```\n"
         # Scripted review fixtures explicitly deliver the new evidence-map artifact.
         # Adversarial coverage/waiver tests supply their own maps instead.
         if answer and "Write intent-audit.json as" in prompt and workdir is not None:

@@ -102,15 +102,15 @@ OWN_PROBE = ("# R1: double at the last element; expected 2*x\nimport inspect\nfr
 
 
 def test_a_probed_claim_without_a_probe_file_is_unverified(tmp_path, monkeypatch):
-    """The replay's shape: "PROBED via test_x" and no file → UNVERIFIED → the coverage
-    rule's QA-director re-run, naming the requirement."""
+    """The replay's shape: "PROBED via test_x" and no file → UNVERIFIED → a follow-up for
+    the person naming the requirement (C52), never another QA round."""
     ctx = _run(tmp_path, monkeypatch, REPORT.format("via tests/test_calc.py::test_double"), {})
     results = probe_rerun.read_results(ctx)
     assert [item["id"] for item in results["unverified"]] == ["R1"]
     assert "names no probe file" in results["unverified"][0]["why"]
-    verdict = design_ops.gate_qa(ctx)
-    assert verdict == "coverage_rerun"
-    assert "R1" in ctx.facts["qa_coverage_rerun_ids"]
+    assert design_ops.gate_judges(ctx) == "proceed"
+    assert any(item.startswith("not verified (advisory): R1")
+               for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["overwatch"])
     assert "UNVERIFIED R1" in ctx.read_text(probe_rerun.RESULTS_MD)
 
 
@@ -266,7 +266,7 @@ def test_a_probe_that_only_runs_an_existing_test_is_unverified(tmp_path, monkeyp
     results = probe_rerun.read_results(ctx)
     assert results["probes"][0]["existing_tests"] == ["tests/test_calc.py::test_double"]
     assert "only invokes tests the repository already had" in results["unverified"][0]["why"]
-    assert design_ops.gate_qa(ctx) == "coverage_rerun"
+    assert design_ops.gate_judges(ctx) == "proceed"
 
 
 def test_a_probe_that_imports_and_calls_an_existing_test_is_unverified(tmp_path, monkeypatch):
@@ -331,7 +331,7 @@ def test_a_failing_probe_file_is_a_blocking_defect(tmp_path, monkeypatch):
     [item] = probe_rerun.defects(probe_rerun.read_results(ctx))
     assert (item["kind"], item["severity"], item["breaks"]) == ("defect", "high", "ask")
     assert judges.blocks(item)
-    verdict = design_ops.gate_qa(ctx)
+    verdict = design_ops.gate_judges(ctx)
     assert verdict == "reloop"
     assert "reviews/probes/R1-1.py" in verdict.reason and "exits 1" in verdict.reason
     assert "| R1-1.py | R1 | 1 | FAIL |" in ctx.read_text(probe_rerun.RESULTS_MD)
@@ -344,7 +344,7 @@ def test_a_passing_probe_file_verifies_its_requirement(tmp_path, monkeypatch):
     results = probe_rerun.read_results(ctx)
     assert results["probes"][0]["status"] == "pass" and results["unverified"] == []
     assert results["probes"][0]["header"].startswith("R1: double at the last element")
-    assert design_ops.gate_qa(ctx) == "proceed"
+    assert design_ops.gate_judges(ctx) == "proceed"
 
 
 def test_the_rerun_uses_a_scratch_checkout_and_leaves_the_workspaces_untouched(tmp_path, monkeypatch):
@@ -385,7 +385,7 @@ def test_the_total_cap_leaves_the_remaining_probes_unrun_and_advisory(tmp_path, 
     assert probe_rerun.defects(results) == []
     text = ctx.read_text(probe_rerun.RESULTS_MD)
     assert "not run (advisory)" in text and f"{probe_rerun.PROBES_TOTAL_S} s" in text
-    assert design_ops.gate_qa(ctx) == "proceed"
+    assert design_ops.gate_judges(ctx) == "proceed"
 
 
 def test_the_verifier_is_told_to_save_each_probe_as_a_file():
@@ -456,7 +456,7 @@ def test_a_probe_importing_the_projects_own_package_runs_and_passes(tmp_path, mo
     # mypkg is unchanged, so the probe passes on the base too: an advisory finding,
     # never a re-run, so the gate proceeds.
     assert entry.get("discriminating") is False
-    assert design_ops.gate_qa(ctx) == "proceed"
+    assert design_ops.gate_judges(ctx) == "proceed"
 
 
 def test_a_probe_of_the_package_that_asserts_false_is_a_defect(tmp_path, monkeypatch):
@@ -465,7 +465,7 @@ def test_a_probe_of_the_package_that_asserts_false_is_a_defect(tmp_path, monkeyp
     [entry] = probe_rerun.read_results(ctx)["probes"]
     assert entry["status"] == "fail" and "AssertionError" in entry["tail"]
     assert len(probe_rerun.defects(probe_rerun.read_results(ctx))) == 1
-    assert design_ops.gate_qa(ctx) == "reloop"
+    assert design_ops.gate_judges(ctx) == "reloop"
 
 
 def test_the_projects_package_not_importable_is_could_not_run_not_a_defect(tmp_path, monkeypatch):
@@ -480,7 +480,7 @@ def test_the_projects_package_not_importable_is_could_not_run_not_a_defect(tmp_p
     table = ctx.read_text(probe_rerun.RESULTS_MD)
     assert "could not run (environment)" in table
     assert "## Could not run (environment, advisory)" in table and "Failing probes" not in table
-    assert design_ops.gate_qa(ctx) == "proceed"
+    assert design_ops.gate_judges(ctx) == "proceed"
 
 
 def test_a_missing_module_the_change_was_to_add_stays_a_defect(tmp_path, monkeypatch):
@@ -584,19 +584,18 @@ def test_a_requirement_verified_by_one_discriminating_probe_has_no_finding(tmp_p
     results = probe_rerun.read_results(ctx)
     assert results["base_revert"] == [] and results["unverified"] == []
     assert "Not verified against the base" not in ctx.read_text(probe_rerun.RESULTS_MD)
-    assert design_ops.gate_qa(ctx) == "proceed"
+    assert design_ops.gate_judges(ctx) == "proceed"
     assert "probes pass on the base too" not in ctx.read_text("reviews/qa-gate.txt")
 
 
 def test_a_non_discriminating_requirement_goes_to_the_judge_and_the_follow_ups_once(tmp_path,
                                                                                     monkeypatch):
-    """No re-run: the first gate_qa proceeds, with the finding in the synthesis the judge
+    """No re-run: the first gate_judges proceeds, with the finding in the synthesis the judge
     reads and in the follow-ups; the coverage rule's re-run is never started for it."""
     ctx = _run(tmp_path, monkeypatch, _report(("R1", "R1-1.py")), {"R1-1.py": COPYING_PROBE})
     assert "unverified: probes pass on the base too: R1" in design_ops.synthesize_qa(ctx)["qa"]
     ctx.write_text(judges.QA_JUDGE, '{"verdict": "proceed", "must_fix": [], "follow_ups": []}')
-    assert design_ops.gate_qa(ctx) == "proceed"
-    assert "qa_coverage_rerun_done" not in ctx.facts
+    assert design_ops.gate_judges(ctx) == "proceed"
     [line] = [item for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["qa"]
               if "base too" in item]
     assert line.startswith("unverified: probes pass on the base too: R1 (R1-1.py pass with")
@@ -614,7 +613,7 @@ def test_a_requirement_with_only_non_regression_probes_is_reported_as_such(tmp_p
     assert finding["finding"].startswith("verified by non-regression probes only: R1")
     assert "verified by non-regression probes only: R1" in design_ops.synthesize_qa(ctx)["qa"]
     ctx.write_text(judges.QA_JUDGE, '{"verdict": "proceed", "must_fix": [], "follow_ups": []}')
-    assert design_ops.gate_qa(ctx) == "proceed"
+    assert design_ops.gate_judges(ctx) == "proceed"
     assert any(item.startswith("verified by non-regression probes only: R1")
                for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["qa"])
 
@@ -880,9 +879,11 @@ DEFECT_PROBE = _failing("r3-1.py", "r3", "R3: parse('') returns []",
 
 
 def _qa_round(tmp_path, probe: dict, dismissal: dict | None = None,
-              must_fix: list | None = None) -> nn.RunContext:
-    """A QA round after the reviews: ``probe`` failed on rerun and the judge proceeded
-    (or, with ``must_fix``, asked for a redo), dismissing what ``dismissal`` names."""
+              must_fix: list | None = None, overwatch_dismisses: bool = True) -> nn.RunContext:
+    """A QA round after the reviews: ``probe`` failed on rerun and the QA judge proceeded
+    (or, with ``must_fix``, asked for a redo), dismissing what ``dismissal`` names; the
+    overwatch, judging beside it (C52), passed and dismissed the same unless
+    ``overwatch_dismisses`` is off."""
     ctx = nn.RunContext(tmp_path, facts={})
     for name, _ in design_ops.DESIGN_QA_REVIEWS:
         ctx.write_text(name, "ran it; fine\n")
@@ -891,6 +892,9 @@ def _qa_round(tmp_path, probe: dict, dismissal: dict | None = None,
     ctx.write_text(judges.QA_JUDGE, json.dumps({
         "verdict": "redo" if must_fix else "proceed", "must_fix": must_fix or [],
         "follow_ups": [], "dismissed": [dismissal] if dismissal else []}))
+    ctx.write_text(judges.OVERWATCH_VERDICT, json.dumps({
+        "verdict": "pass", "must_fix": [], "follow_ups": [], "corrections": [],
+        "dismissed": [dismissal] if dismissal and overwatch_dismisses else []}))
     return ctx
 
 
@@ -908,7 +912,7 @@ def _conflict_line(ctx: nn.RunContext) -> str:
 
 def test_the_recorded_rounds_probe_dismissed_as_a_brief_conflict_goes_to_the_person(tmp_path):
     ctx = _qa_round(tmp_path, REPLAY_PROBE, _dismissal(REPLAY_PROBE, conflicts_with=REPLAY_ASK))
-    assert design_ops.gate_qa(ctx) == "proceed"
+    assert design_ops.gate_judges(ctx) == "proceed"
     line = _conflict_line(ctx)
     assert line.startswith("follow-up: brief conflict for the person to settle: "
                            "reviews/probes/r1-1.py (the verifier's probe for r1 exits 1")
@@ -919,36 +923,82 @@ def test_the_recorded_rounds_probe_dismissed_as_a_brief_conflict_goes_to_the_per
 def test_any_two_conflicting_asks_go_to_the_person_the_same_way(tmp_path):
     ctx = _qa_round(tmp_path, CLI_PROBE, _dismissal(CLI_PROBE, probe="r2-1.py",
                                                     conflicts_with=CLI_ASK))
-    assert design_ops.gate_qa(ctx) == "proceed"
+    assert design_ops.gate_judges(ctx) == "proceed"
     line = _conflict_line(ctx)
     assert "reviews/probes/r2-1.py" in line and f'conflicts with the ask "{CLI_ASK}"' in line
 
 
 def test_a_failing_probe_without_a_dismissal_still_sends_the_change_back(tmp_path):
     for probe in (REPLAY_PROBE, CLI_PROBE, DEFECT_PROBE):
-        verdict = design_ops.gate_qa(_qa_round(tmp_path / probe["file"], probe))
+        verdict = design_ops.gate_judges(_qa_round(tmp_path / probe["file"], probe))
         assert verdict == "reloop" and f"reviews/probes/{probe['file']}" in verdict.reason
 
 
-def test_a_probe_dismissal_that_names_no_conflicting_ask_still_sends_it_back(tmp_path):
-    """A real defect: the judge set the probe aside but named no ask it conflicts with
-    (whether a claimed conflict is real is the judge's call; the gate checks the field)."""
-    for index, blank in enumerate(({}, {"conflicts_with": ""}, {"conflicts_with": "  "})):
-        ctx = _qa_round(tmp_path / str(index), DEFECT_PROBE, _dismissal(DEFECT_PROBE, **blank))
-        verdict = design_ops.gate_qa(ctx)
-        assert verdict == "reloop" and "reviews/probes/r3-1.py" in verdict.reason
-        assert "brief conflict" not in verdict.reason
+@pytest.mark.parametrize("probe, ask", [("REPLAY_PROBE", "REPLAY_ASK"), ("CLI_PROBE", "CLI_ASK")])
+@pytest.mark.parametrize("dismisses", ["qa", "overwatch"])
+def test_a_probe_only_one_judge_sets_aside_blocks_only_when_confirmed(tmp_path, probe, ask, dismisses):
+    """C52: neither judge reads the other's dismissals. A failing probe one judge sets
+    aside and the other counts is disputed: it goes back to the builder only when the
+    runtime confirmed it on the run's own copies (`design_ops.PROBE_CONFIRMED`); otherwise
+    it is a follow-up naming the dispute, whichever judge set it aside."""
+    failing, wanted = globals()[probe], globals()[ask]
+    dismissal = _dismissal(failing, conflicts_with=wanted)
+
+    def disputed(folder, confirmed):
+        found = {**failing, design_ops.PROBE_CONFIRMED: True} if confirmed else failing
+        ctx = _qa_round(tmp_path / folder, found, dismissal if dismisses == "qa" else None,
+                        overwatch_dismisses=False)
+        if dismisses == "overwatch":
+            ctx.write_text(judges.OVERWATCH_VERDICT, json.dumps({
+                "verdict": "pass", "corrections": [], "dismissed": [dismissal]}))
+        return ctx
+
+    ctx = disputed("unconfirmed", False)
+    assert design_ops.gate_judges(ctx) == "proceed"
+    [line] = [line for line in ctx.read_text("reviews/qa-gate.txt").splitlines()
+              if "probe set aside by" in line]
+    assert f"reviews/probes/{failing['file']}" in line
+    assert "no rerun on the run's own copies confirmed it" in line
+    verdict = design_ops.gate_judges(disputed("confirmed", True))
+    assert verdict == "reloop" and f"reviews/probes/{failing['file']}" in verdict.reason
+
+
+def test_d2_a_probe_failing_on_its_own_fixture_does_not_send_the_build_back(tmp_path):
+    """D2 of m6_1130_1422: probes that failed with PermissionError on read-only fixture
+    directories went back to the builder as defects, and the run ended a draft, although
+    the overwatch showed the run's own copies are writable and the smoke passed. The QA
+    judge counted them, the overwatch set them aside: unconfirmed on the run's copies, they
+    are follow-ups."""
+    probe = {**DEFECT_PROBE, "what": "the verifier's probe exits 1: PermissionError: "
+                                     "[Errno 13] Permission denied: 'fixture/out.csv'"}
+    ctx = _qa_round(tmp_path, probe, None)
+    ctx.write_text(judges.OVERWATCH_VERDICT, json.dumps({"verdict": "pass", "corrections": [],
+        "dismissed": [_dismissal(probe, why="the run's copies are writable; the smoke passed "
+                                             "on them; the probe's fixture is read-only")]}))
+    assert design_ops.gate_judges(ctx) == "proceed"
+    follow_ups = json.loads(ctx.read_text("reviews/follow-ups.json"))["qa"]
+    assert any("probe set aside by overwatch" in line and "smoke passed" in line
+               for line in follow_ups)
+    assert not ctx.facts.get("review_attempts_used")
+
+
+def test_a_probe_both_judges_set_aside_for_its_own_reason_is_a_follow_up(tmp_path):
+    ctx = _qa_round(tmp_path, DEFECT_PROBE, _dismissal(DEFECT_PROBE))
+    assert design_ops.gate_judges(ctx) == "proceed"
+    [line] = [line for line in ctx.read_text("reviews/qa-gate.txt").splitlines()
+              if "probe set aside by" in line]
+    assert "QA judge and overwatch" in line and "reviews/probes/r3-1.py" in line
 
 
 def test_a_conflict_dismissal_that_names_no_probe_file_still_sends_it_back(tmp_path):
     dismissal = _dismissal(DEFECT_PROBE, probe="", conflicts_with=CLI_ASK)
-    verdict = design_ops.gate_qa(_qa_round(tmp_path, DEFECT_PROBE, dismissal))
+    verdict = design_ops.gate_judges(_qa_round(tmp_path, DEFECT_PROBE, dismissal))
     assert verdict == "reloop" and "reviews/probes/r3-1.py" in verdict.reason
 
 
 def test_a_conflict_dismissal_of_one_probe_leaves_the_others_blocking(tmp_path):
     ctx = _qa_round(tmp_path, DEFECT_PROBE, _dismissal(CLI_PROBE, conflicts_with=CLI_ASK))
-    verdict = design_ops.gate_qa(ctx)
+    verdict = design_ops.gate_judges(ctx)
     assert verdict == "reloop" and "reviews/probes/r3-1.py" in verdict.reason
 
 
@@ -959,7 +1009,7 @@ ANOTHER_MUST_FIX = [{"source": "reviews/code-review.md", "where": "app.py:3", "w
 def test_a_redo_for_another_item_leaves_the_conflicting_probe_out_of_its_feedback(tmp_path):
     ctx = _qa_round(tmp_path, CLI_PROBE, _dismissal(CLI_PROBE, conflicts_with=CLI_ASK),
                     must_fix=ANOTHER_MUST_FIX)
-    verdict = design_ops.gate_qa(ctx)
+    verdict = design_ops.gate_judges(ctx)
     assert verdict == "reloop" and "crashes" in verdict.reason
     assert "reviews/probes/r2-1.py" not in verdict.reason
 
@@ -982,26 +1032,34 @@ def test_at_the_review_limit_the_draft_still_lists_the_brief_conflict(tmp_path, 
     monkeypatch.setattr(design_ops, "_draft_for_stop", draft)
     ctx = _qa_round(tmp_path, CLI_PROBE, _dismissal(CLI_PROBE, conflicts_with=CLI_ASK),
                     must_fix=ANOTHER_MUST_FIX)
-    assert design_ops.gate_qa(ctx) == "proceed"
+    assert design_ops.gate_judges(ctx) == "proceed"
     assert ctx.read_text("reviews/qa-gate.txt").startswith("draft: review reloop limit")
     [line] = [item for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["qa"]
               if "brief conflict" in item]
     assert "reviews/probes/r2-1.py" in line and f'conflicts with the ask "{CLI_ASK}"' in line
 
 
-def test_the_qa_judge_is_told_how_to_dismiss_a_failing_probe_once():
-    from refactory_dsh.design import QA_JUDGE_PROMPT
+def test_each_judge_is_told_how_to_dismiss_a_failing_probe_once():
+    from refactory_dsh import build_loop
+    from refactory_dsh.design import OVERWATCH_PROMPT, QA_JUDGE_PROMPT
 
-    assert QA_JUDGE_PROMPT.count("`conflicts_with`") == 1
-    assert '"probe": "", "conflicts_with": ""' in QA_JUDGE_PROMPT
+    for prompt in (QA_JUDGE_PROMPT, OVERWATCH_PROMPT):
+        assert prompt.count(build_loop.PROBE_CONFLICT_RULE) == 1
+        assert prompt.count('"probe": "", "conflicts_with": ""') == 1
+        flat = " ".join(prompt.split())
+        # A probe that fails for its own reason is set aside with the evidence.
+        assert "its fixture, its permissions or its environment differ" in flat
+        # A review's form is never a finding, and never a reason to look again.
+        assert "A review's form is never a finding" in flat
+        assert "a PROBED line that names no probe file, a probe that checks nothing" in flat
 
 
 def _gate_on(runtime: str, ctx: nn.RunContext) -> str:
-    """``gate_qa``'s verdict on ``runtime``: the walker calls it in-process; the spine runs
-    the gate's lowered command (`python -m refactory_dsh.run ...:gate_qa`) and routes on the
-    last stdout line."""
+    """``gate_judges``'s verdict on ``runtime``: the walker calls it in-process; the spine runs
+    the gate's lowered command (`python -m refactory_dsh.run ...:gate_judges`) and routes on
+    the last stdout line."""
     if runtime == "walker":
-        return str(design_ops.gate_qa(ctx))
+        return str(design_ops.gate_judges(ctx))
     import os
     import sys
 
@@ -1010,10 +1068,10 @@ def _gate_on(runtime: str, ctx: nn.RunContext) -> str:
 
     state = DesignMode().state_dict()
     lowering.write_declarations(state, Path(ctx.workdir))
-    command = lowering.to_workflow(state).nodes["gate_qa"].evaluator_command
+    command = lowering.to_workflow(state).nodes["gate_judges"].evaluator_command
     assert command.split()[:3] == ["python", "-m", "refactory_dsh.run"]
     env = {**os.environ, WORKDIR_ENV: str(ctx.workdir),
-           NODE_ENV: json.dumps({"id": "gate_qa", "type": "GateNode"})}
+           NODE_ENV: json.dumps({"id": "gate_judges", "type": "GateNode"})}
     proc = subprocess.run([sys.executable, *command.split()[1:]], cwd=ctx.workdir, env=env,
                           capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr[-2000:]
@@ -1025,8 +1083,13 @@ def test_brief_conflict_dismissal_routes_the_same_on_both_runtimes(tmp_path, run
     honoured = _qa_round(tmp_path / "a", CLI_PROBE, _dismissal(CLI_PROBE, conflicts_with=CLI_ASK))
     assert _gate_on(runtime, honoured) == "proceed"
     assert "brief conflict for the person to settle" in honoured.read_text("reviews/qa-gate.txt")
-    defect = _qa_round(tmp_path / "b", DEFECT_PROBE, _dismissal(DEFECT_PROBE))
+    defect = _qa_round(tmp_path / "b", DEFECT_PROBE)
     assert _gate_on(runtime, defect) == "reloop"
+    # Disputed (one judge set it aside) and not confirmed on the run's copies: a follow-up.
+    disputed = _qa_round(tmp_path / "c", DEFECT_PROBE, _dismissal(DEFECT_PROBE),
+                         overwatch_dismisses=False)
+    assert _gate_on(runtime, disputed) == "proceed"
+    assert "probe set aside by QA judge" in disputed.read_text("reviews/qa-gate.txt")
 
 
 # ── a whole design run: the finding reaches the pull request with no extra agent call ──

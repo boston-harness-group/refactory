@@ -140,18 +140,18 @@ def test_verifier_has_final_validation_resource_role_full_mode():
     assert graph.nodes["verifier"].resource_role == "final_validation"
 
 
-# ── gate_qa verifier handling ─────────────────────────────────────────────
+# ── the judges' gate and the verifier ──────────────────────────────────────
 
 
 def test_the_verifier_never_gets_a_round_of_its_own():
     # No gate counts verifier rounds, because there are none to count.
-    assert "verification_advisory_used" not in DesignMode().build().nodes["gate_qa"].produces
+    assert "verification_advisory_used" not in DesignMode().build().nodes["gate_judges"].produces
     assert "verification_advisory_used" not in DesignFastMode().build().nodes["gate_qa"].produces
 
 
-def test_gate_qa_max_iterations_raised():
+def test_gate_judges_max_iterations_raised():
     graph = DesignMode().build()
-    gate = graph.nodes["gate_qa"]
+    gate = graph.nodes["gate_judges"]
     assert gate.max_iterations >= 5
 
 
@@ -385,7 +385,7 @@ def test_fix_round_budget_delivers_draft_with_open_items(tmp_path, monkeypatch):
     assert result.exit_ok, result.error
     facts = result.facts
     assert facts["finish_rounds"] == 1
-    assert isinstance(facts.get("draft_delivery") or facts.get("qa_draft"), dict)
+    assert isinstance(facts.get("draft_delivery"), dict)
     body = (tmp_path / "run" / "pull-request.md").read_text()
     items = open_items.parse(body)
     assert len(items) > 0
