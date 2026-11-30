@@ -219,17 +219,39 @@ BUILT_TOOL_REVIEW = (
 )
 
 
-#: How create's builder checks its package before it stops (`package_check.COMMAND`), and
-#: what the run checks next (`design_ops._package_self_check`, `fast_ops.focused_check`).
-PACKAGE_SELF_CHECK = (
+#: What every package builder runs before it stops (`package_check.COMMAND`).
+_PACKAGE_STRUCTURE_CHECK = (
     "Before you stop, run `refactory-package-check` in your workspace and fix what it "
     "reports. It checks the package the way the build's check does, without running it "
-    "or calling a model: its files, README, graph and contracts. As soon as you stop, the "
-    "run itself runs the mode on the brief's samples (on copies, with a model) and with "
-    "its input empty, before any review: a mode that fails there comes back to you to fix. "
+    "or calling a model: its files, README, graph and contracts. "
+)
+_SAMPLES_AS_GIVEN = (
     "So write it to take the brief's samples as they are, in the form the brief gives "
-    "them. Its adversarial cases run during the review, and one it reports as a success "
+    "them. "
+)
+
+#: How create's builder checks its package before it stops, and what the run checks next:
+#: the self-check before any review (`design_ops._package_self_check`), then the
+#: adversarial cases beside the reviews (`package_check.check`).
+PACKAGE_SELF_CHECK = (
+    _PACKAGE_STRUCTURE_CHECK
+    + "As soon as you stop, the run itself runs the mode on the brief's samples (on "
+    "copies, with a model) and with its input empty, before any review: a mode that fails "
+    "there comes back to you to fix. " + _SAMPLES_AS_GIVEN
+    + "Its adversarial cases run during the review, and one it reports as a success "
     "sends the build back. Never run the mode on the person's input itself.\n"
+)
+
+#: The fast builder's: its focused check (`fast_ops.focused_check`, the whole
+#: `package_check.check`) runs the samples, the empty input and the adversarial cases at
+#: once, before its focused QA.
+PACKAGE_SELF_CHECK_FAST = (
+    _PACKAGE_STRUCTURE_CHECK
+    + "As soon as you stop, the run's focused check runs the mode on the brief's samples "
+    "(on copies, with a model), with its input empty and on its adversarial cases, before "
+    "the focused QA: a mode that fails there, or reports success on one of its cases, "
+    "comes back to you to fix. " + _SAMPLES_AS_GIVEN
+    + "Never run the mode on the person's input itself.\n"
 )
 
 #: create's builder prompt (`build_loop.wire_build_loop`'s ``emit_prompt``): the build

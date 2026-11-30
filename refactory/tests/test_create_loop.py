@@ -579,6 +579,24 @@ def test_the_built_tool_rules_reach_the_fast_builder_and_its_qa(name):
     assert BUILT_TOOL_REVIEW in nodes["focused_qa"].prompt_template
 
 
+@pytest.mark.parametrize("name", ["create", "edit", "create_fast", "edit_fast"])
+def test_each_builder_is_told_when_its_adversarial_cases_run(name):
+    """The full loop runs the cases beside the reviews; a fast mode's focused check runs
+    them before its focused QA. Each builder is told its own."""
+    from refactory_dsh import fast
+    from refactory_dsh.create import PACKAGE_SELF_CHECK, PACKAGE_SELF_CHECK_FAST
+
+    mode_class = {"create": CreateMode, "edit": EditMode, "create_fast": fast.CreateFastMode,
+                  "edit_fast": fast.EditFastMode}[name]
+    emit = mode_class().build().nodes["emit"].prompt_template
+    if name.endswith("_fast"):
+        assert PACKAGE_SELF_CHECK_FAST in emit and PACKAGE_SELF_CHECK not in emit
+        assert "during the review" not in emit and "before the focused QA" in emit
+    else:
+        assert PACKAGE_SELF_CHECK in emit and PACKAGE_SELF_CHECK_FAST not in emit
+        assert "Its adversarial cases run during the review" in emit
+
+
 def test_a_false_success_on_an_adversarial_case_goes_back_from_gate_check(tmp_path, project):
     """The self-check runs no adversarial case (d2_m3: one ran 1180 s while the builder
     waited), so a mode that claims success on its case passes it and reaches the reviews.

@@ -49,9 +49,11 @@ finish, and the unrepairable stop's `ValueError` for a model that cannot be reac
 
 The builder runs the structural part itself before it hands over: ``refactory-package-check``
 (`COMMAND`) is put on its clone's PATH (`install`, called by `clones.prepare`) and checks
-the clone's working tree the same way, in seconds. The run then runs the whole check on
-each attempt as its self-check, before any review (`design_ops._package_self_check`), so a
-mode that fails on the brief's samples goes back to the builder as a fix-up.
+the clone's working tree the same way, in seconds. The run then runs the structure, the
+smoke and the empty-input run on each attempt as its self-check, before any review
+(`design_ops._package_self_check`), so a mode that fails on the brief's samples goes back
+to the builder as a fix-up; the adversarial cases are left to the check beside the
+reviews.
 """
 
 from __future__ import annotations
@@ -447,14 +449,18 @@ def _reusable(ctx: Any, window: Path) -> dict[str, Any] | None:
 
 # ── the review rounds' input windows ─────────────────────────────────────────────────
 
-#: The windows a package attempt's later steps are judged in, after the check's own
-#: (``smoke``, ``empty-input``): the review round (``reviews``: the three reviews, the
+#: The input-guard windows a package attempt's runs are judged in, by who ran the package
+#: there: the check's own (``smoke``, ``empty-input``, and beside the reviews
+#: ``adversarial``), the review round (``reviews``: the three reviews, the
 #: verifier and the early asks judge, opened by ``prepare_check`` and closed by
 #: ``gate_check``), and the judging after it (``judging``: the probe rerun, a QA coverage
 #: re-run, the QA judge and the overwatch, opened by ``gate_check`` and closed by
 #: ``gate_overwatch``); a fast mode's focused QA has a ``reviews`` window too. Each is what
 #: its step is told, for the builder.
 WINDOWS = {
+    "smoke": "the smoke run",
+    "empty-input": "the empty-input run",
+    "adversarial": "the adversarial cases' run",
     "reviews": "a review run of the package",
     "judging": ("a run of the package after the reviews (a probe rerun, a QA re-run, the "
                 "QA judge or the overwatch)"),

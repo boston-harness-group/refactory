@@ -11,7 +11,7 @@ from dataclasses import replace
 from refactory_dsh import delivery, repo_change
 from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE
 from refactory_dsh.create import (BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, HARNESS_RULES,
-                                  PACKAGE_RULES, PACKAGE_SELF_CHECK, PACKAGE_VIEW_NOTE,
+                                  PACKAGE_RULES, PACKAGE_SELF_CHECK_FAST, PACKAGE_VIEW_NOTE,
                                   CreateMode,
                                   create_delivery_nodes)
 from refactory_dsh.design import TEST_REVIEW_RULES, TEST_RULES, DesignMode
@@ -299,7 +299,7 @@ class CreateFastMode(CreateMode):
                 + PACKAGE_RULES
                 + BUILT_TOOL_RULES
                 + WORKSPACE_INTRO_FAST
-                + PACKAGE_SELF_CHECK
+                + PACKAGE_SELF_CHECK_FAST
                 + WORKSPACE_STOP
             ), reads=("brief.json", "survey.json", "repair.txt", "check-record.json", "api.md",
                       "reference.md")

@@ -1251,5 +1251,7 @@ def test_a_reviewers_write_around_the_cases_is_blamed_only_while_they_run(
     else:
         assert not result.ok and result.payload["stage"] == "adversarial"
         assert "p2.csv" in result.stdout
+        # Named by the window that caught it, not as the smoke's.
+        assert "the adversarial cases' run modified the person's input" in result.stdout
         assert found == ""  # blamed once, by the cases' window
     assert sorted(p.name for p in plates.iterdir()) == ["p1.csv", "p2.csv"]

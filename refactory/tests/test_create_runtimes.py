@@ -178,8 +178,8 @@ def test_a_create_run_builds_once_checks_reviews_and_installs(worlds, runtime):
     assert f"`{API_FILE}`" in research["prompt"] and f"`{SURVEY_FILE}`" in research["prompt"]
     assert f"`{API_FILE}`" in emit["prompt"]
     # The self-check ran the mode on the brief's sample before the reviews, on each runtime
-    # (`design_ops._package_self_check`): its record says the whole package check passed,
-    # and the check beside the reviews, on the same commit, stood on its smoke.
+    # (`design_ops._package_self_check`): its record says its package check passed, and
+    # the check beside the reviews, on the same commit, stood on its smoke.
     records = [json.loads(line) for line in
                (world.run / "self-check-record.jsonl").read_text().splitlines()]
     assert [(r["outcome"], r.get("stage")) for r in records] == [("pass", "pass")]
@@ -187,3 +187,14 @@ def test_a_create_run_builds_once_checks_reviews_and_installs(worlds, runtime):
     assert reused.endswith(".self"), reused
     evidence = json.loads((world.run / "authoring-evidence.json").read_text())
     assert evidence["validation"]["reused_from"] == reused
+    # The adversarial cases ran beside the reviews, not in the self-check, on each runtime:
+    # their receipt holds a verdict for the package's case, and their input window is the
+    # check's own (`<attempt>.guard/adversarial`), never the self-check's.
+    from refactory_dsh import adversarial
+    cases = json.loads((world.run / adversarial.RECEIPT).read_text())
+    assert cases["status"] in ("pass", "inconclusive") and cases["cases"], cases
+    assert all(case["status"] in ("pass", "inconclusive") for case in cases["cases"]), cases
+    attempt = reused.removesuffix(".self")
+    accept = world.run / "accept"
+    assert (accept / f"{attempt}.guard" / "adversarial").is_dir()
+    assert not (accept / f"{reused}.guard" / "adversarial").exists()

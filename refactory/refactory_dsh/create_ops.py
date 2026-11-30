@@ -2699,8 +2699,13 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None) -> tup
                 f"fix ({'; '.join(exc.changes[:3])}), so the fix did not stop it (or "
                 "something else wrote there); restore it from your own copy and rerun"
             ) from exc
+        # Named by the window that caught it (`package_check.WINDOWS`): the smoke's, the
+        # empty-input run's or, beside the reviews, the adversarial cases'.
+        from refactory_dsh.package_check import WINDOWS
+
+        who = WINDOWS.get(guard.name, WINDOWS["smoke"]) if guard is not None else WINDOWS["smoke"]
         detail = (
-            f"the smoke run modified the person's input: {'; '.join(exc.changes[:3])}. "
+            f"{who} modified the person's input: {'; '.join(exc.changes[:3])}. "
             "A created mode must never write into its input folders"
         )
         evidence.record(ctx, {"status": "code_failure", "detail": detail,
