@@ -273,9 +273,10 @@ def _drafts_instructions(k: int) -> list[str]:
         "it risks, and whether it changes the workflow's behaviour or only its wording. "
         "Rank the drafts and place the best proposal(s) in `proposals` as above.",
         "",
-        "Include a `drafts` section in your answer alongside the normal fields:",
+        "Include a `drafts` section in your answer AFTER `proposals`:",
         "",
         '{"diagnosis": "...",',
+        ' "proposals": [<the best draft\'s proposal, as above>],',
         ' "drafts": [',
         '   {"draft": {"edit": {"op": "...", ...}, "rationale": "...", "prediction": "..."},',
         '    "critique": "<what this draft fixes, what it risks, behaviour vs wording>",',
@@ -285,8 +286,7 @@ def _drafts_instructions(k: int) -> list[str]:
         '    "rank": 2},',
         "   ...",
         " ],",
-        ' "ranking_reasoning": "<why the top-ranked draft is best>",',
-        ' "proposals": [<the best draft\'s proposal, as above>]}',
+        ' "ranking_reasoning": "<why the top-ranked draft is best>"}',
         "",
         f"Each draft must try a different mechanism for fixing the diagnosed problem. "
         f"The `rank` is 1 for the best. The `proposals` list holds the winning draft's "

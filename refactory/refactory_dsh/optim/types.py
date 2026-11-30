@@ -269,10 +269,21 @@ class Draft:
     rank: int = 0
 
     def to_dict(self) -> dict[str, Any]:
+        d: dict[str, Any] = {
+            "edit": self.proposal.edit,
+            "rationale": self.proposal.rationale,
+            "prediction": self.proposal.prediction,
+        }
+        if self.proposal.parent:
+            d["parent"] = self.proposal.parent
+        if self.proposal.confidence:
+            d["confidence"] = self.proposal.confidence
+        if self.proposal.addresses:
+            d["addresses"] = self.proposal.addresses
+        if self.proposal.flow_change:
+            d["flow_change"] = self.proposal.flow_change
         return {
-            "draft": {"edit": self.proposal.edit,
-                      "rationale": self.proposal.rationale,
-                      "prediction": self.proposal.prediction},
+            "draft": d,
             "critique": self.critique,
             "rank": self.rank,
         }
@@ -323,14 +334,22 @@ class DraftSet:
             if not isinstance(entry, dict):
                 continue
             raw = entry.get("draft") or {}
+            try:
+                rank = max(0, int(entry.get("rank") or 0))
+            except (TypeError, ValueError):
+                rank = 0
             drafts.append(Draft(
                 proposal=Proposal(
                     edit=raw.get("edit", {}),
                     rationale=str(raw.get("rationale", "") or ""),
                     prediction=str(raw.get("prediction", "") or ""),
+                    parent=str(raw.get("parent", "") or "") or None,
+                    confidence=float(raw.get("confidence") or 0),
+                    addresses=str(raw.get("addresses", "") or ""),
+                    flow_change=str(raw.get("flow_change", "") or ""),
                 ),
                 critique=str(entry.get("critique", "") or ""),
-                rank=int(entry.get("rank") or 0),
+                rank=rank,
             ))
         return cls(
             drafts=tuple(drafts),

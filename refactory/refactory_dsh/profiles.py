@@ -155,6 +155,8 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
         raise ProfileError("repeats must be an integer from 1 to 10")
     if not isinstance(result.get("test_passes", 1), int) or not 1 <= result.get("test_passes", 1) <= 20:
         raise ProfileError("test_passes must be an integer from 1 to 20")
+    if not isinstance(result.get("proposal_drafts", 1), int) or not 1 <= result.get("proposal_drafts", 1) <= 5:
+        raise ProfileError("proposal_drafts must be an integer from 1 to 5")
     for key in ("holdout", "parsimony", "max_elapsed_s", "max_tokens", "validation_reserve_s", "validation_reserve_tokens", "max_rollouts"):
         value = result.get(key)
         if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value < 0):
@@ -465,7 +467,9 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
         "run_ledger", "lessons", "step_review", "structure_guidance",
         "analysts", "analyst_group_size", "analyst_merge_batch_size", "analyst_max_batches",
         # Judges proposals and shows or refuses them; it scores nothing (optim.integrity).
-        "integrity_judge")}
+        "integrity_judge",
+        # How many drafts the proposer writes per call; it scores nothing.
+        "proposal_drafts")}
     # A run that sets no settings sources digests as it did before the field existed,
     # so a run started then still resumes; one that sets them binds its evidence to them.
     if not evaluation_fields.get("setting_sources"):

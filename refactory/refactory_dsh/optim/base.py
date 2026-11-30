@@ -465,22 +465,33 @@ class Optimizer:
         return bool(knob.alternatives(current))
 
     # ── self-ranked drafts ──────────────────────────────────────────────────
-    def select_from_drafts(self, drafts: "DraftSet", n: int) -> list[Proposal]:
+    def select_from_drafts(self, drafts: "DraftSet", n: int) -> tuple[list[Proposal], tuple[int, ...]]:
         """Choose the best ``n`` proposals from a set of ranked drafts.
+
+        Returns ``(proposals, chosen_indices)`` where ``chosen_indices`` are the
+        0-based positions in ``drafts.drafts`` that were picked.
 
         The default uses the ranking the proposer (or an external judge) already
         set: the drafts whose ``rank`` is lowest win, ties broken by order.
 
         **Seam for a judge ranker.** Override this to re-rank the drafts with a
-        separate model call or component, set ``DraftSet.mode`` to ``"judge"``,
-        and return the winning proposals.  The ``DraftSet`` carries the full
-        evidence (each draft's proposal and critique), so a judge can compare
-        them without seeing the original request.
+        separate model call or component and return the winning proposals with
+        their indices.  The caller records the ``DraftSet`` with
+        ``mode="judge"`` and the returned indices.  The ``DraftSet`` carries the
+        full evidence (each draft's proposal and critique), so a judge can
+        compare them without seeing the original request.
+
+        In self mode (``AutoresearchOptimizer``), the model's ``proposals``
+        field is authoritative; this method is not called. It exists for sources
+        that give drafts without a self-chosen answer (a judge, an agent, a
+        swarm).
         """
         if not drafts.drafts:
-            return []
-        ranked = sorted(drafts.drafts, key=lambda d: (d.rank or len(drafts.drafts) + 1))
-        return [d.proposal for d in ranked[:max(1, n)]]
+            return [], ()
+        indexed = sorted(enumerate(drafts.drafts),
+                         key=lambda pair: (pair[1].rank or len(drafts.drafts) + 1))
+        picked = indexed[:max(1, n)]
+        return [d.proposal for _, d in picked], tuple(i for i, _ in picked)
 
     # ── the part a subclass writes ─────────────────────────────────────────
     def propose(

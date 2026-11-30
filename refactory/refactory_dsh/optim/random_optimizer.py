@@ -1061,9 +1061,13 @@ class AutoresearchOptimizer(Optimizer):
             # unreadable). One refused stand-in per proposal asked for, so the loop
             # counts them and asks again, with why, while it has attempts left.
             self.last_diagnosis = self.last_considered = ""
+            drafts_hint = ""
+            if ctx.proposal_drafts > 1 and "cut off" in malformed:
+                drafts_hint = (f"; your answer was too long — write fewer drafts "
+                               f"(or none) so the proposals fit in the output")
             why = (f"your whole answer was not valid JSON ({malformed}), so nothing in it "
                    "was read: none of its proposals, nor its diagnosis"
-                   "; answer again with one valid JSON object")
+                   f"; answer again with one valid JSON object{drafts_hint}")
             unreadable = [Proposal(edit={UNREADABLE_PROPOSAL: why}) for _ in range(max(1, n))]
             self.record_call(**call, reply=text, proposals=0, unreadable=len(unreadable),
                              diagnosis="", considered="", error=f"malformed answer: {malformed}")
@@ -1112,8 +1116,7 @@ class AutoresearchOptimizer(Optimizer):
         self.last_diagnosis = str(payload.get("diagnosis", "") or "")
         self.last_considered = considered_text(payload.get("considered"))
 
-        # --- drafts extraction (proposal_drafts > 1) ---
-        draft_set = _extract_drafts(payload, ctx.proposal_drafts)
+        # --- always parse proposals normally ---
         parent_ids = {parent.id for parent in parents}
         # A proposal that names no parent belongs to the pipeline the request showed
         # ("The pipeline you may edit" is ``ctx.parent``'s). Left unset, the loop
@@ -1126,34 +1129,30 @@ class AutoresearchOptimizer(Optimizer):
         # the next request says why. Listed first, so a batch filled by the readable
         # ones cannot skip it.
         unreadable: list[Proposal] = []
-
-        if draft_set and draft_set.drafts and not draft_set.warning:
-            selected = self.select_from_drafts(draft_set, max(1, n))
-            for prop in selected:
-                parent = prop.parent
-                proposals.append(replace(
-                    prop, parent=parent if parent in parent_ids else described))
-        else:
-            listed, missing = _answered_proposals(payload)
-            if missing:
-                unreadable.append(unreadable_proposal(payload, missing))
-            for raw in listed:
-                steps, why = _proposal_edits(raw)
-                if not steps:
-                    unreadable.append(unreadable_proposal(raw, why))
-                    continue
-                parent = raw.get("parent")
-                proposals.append(
-                    Proposal(
-                        edits=tuple(steps),
-                        rationale=str(raw.get("rationale", "") or ""),
-                        prediction=str(raw.get("prediction", "") or ""),
-                        confidence=_confidence(raw.get("confidence")),
-                        parent=parent if parent in parent_ids else described,
-                        addresses=str(raw.get("addresses", "") or ""),
-                        flow_change=str(raw.get("flow_change", "") or ""),
-                    )
+        listed, missing = _answered_proposals(payload)
+        if missing:
+            unreadable.append(unreadable_proposal(payload, missing))
+        for raw in listed:
+            steps, why = _proposal_edits(raw)
+            if not steps:
+                unreadable.append(unreadable_proposal(raw, why))
+                continue
+            parent = raw.get("parent")
+            proposals.append(
+                Proposal(
+                    edits=tuple(steps),
+                    rationale=str(raw.get("rationale", "") or ""),
+                    prediction=str(raw.get("prediction", "") or ""),
+                    confidence=_confidence(raw.get("confidence")),
+                    parent=parent if parent in parent_ids else described,
+                    addresses=str(raw.get("addresses", "") or ""),
+                    flow_change=str(raw.get("flow_change", "") or ""),
                 )
+            )
+
+        # --- drafts extraction (proposal_drafts > 1): trace only ---
+        draft_set = _extract_drafts(payload, ctx.proposal_drafts, proposals)
+
         proposals = [*unreadable, *proposals[: max(1, n)]]
         self.record_call(**call, reply=text, proposals=len(proposals) - len(unreadable),
                          unreadable=len(unreadable),
@@ -1221,12 +1220,25 @@ def _review_wiring(optimizer: AutoresearchOptimizer, ctx: ProposalContext, propo
     return fixed
 
 
-def _extract_drafts(payload: dict[str, Any], k: int) -> "DraftSet | None":
+def _rank_value(value: Any) -> int:
+    """Parse a rank like ``_confidence`` does: tolerant of non-numeric values."""
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _extract_drafts(payload: dict[str, Any], k: int,
+                    used_proposals: list["Proposal"] | None = None) -> "DraftSet | None":
     """Extract the ``drafts`` section from a proposal reply when ``proposal_drafts > 1``.
 
     Returns a :class:`DraftSet` for the optimizer trace or ``None`` when K == 1.
-    A malformed drafts section is recorded as a warning; the chosen proposal in
-    ``proposals`` is still used as normal."""
+    The ``used_proposals`` are the proposals actually used (from the ``proposals``
+    field); the DraftSet records what was used and warns when the rank-1 draft
+    disagrees with the used proposal.
+
+    A malformed drafts section is recorded with a warning; the caller always uses
+    the reply's ``proposals`` field regardless."""
     from .types import Draft, DraftSet, Proposal
 
     if k <= 1:
@@ -1234,7 +1246,7 @@ def _extract_drafts(payload: dict[str, Any], k: int) -> "DraftSet | None":
     raw_drafts = payload.get("drafts") if isinstance(payload, dict) else None
     ranking_reasoning = str(payload.get("ranking_reasoning", "") or "") if isinstance(payload, dict) else ""
     if not isinstance(raw_drafts, list):
-        return DraftSet(ranking_reasoning=ranking_reasoning, requested=k,
+        return DraftSet(ranking_reasoning=ranking_reasoning, requested=k, mode="self",
                         warning="drafts section missing or not a list; using proposals as given")
     drafts: list[Draft] = []
     for entry in raw_drafts[:k]:
@@ -1251,18 +1263,34 @@ def _extract_drafts(payload: dict[str, Any], k: int) -> "DraftSet | None":
                 rationale=str(raw.get("rationale", "") or ""),
                 prediction=str(raw.get("prediction", "") or ""),
                 confidence=_confidence(raw.get("confidence")),
+                parent=str(raw.get("parent", "") or "") or None,
                 addresses=str(raw.get("addresses", "") or ""),
                 flow_change=str(raw.get("flow_change", "") or ""),
             ),
             critique=str(entry.get("critique", "") or ""),
-            rank=int(entry.get("rank") or 0),
+            rank=_rank_value(entry.get("rank")),
         ))
     if not drafts:
-        return DraftSet(ranking_reasoning=ranking_reasoning, requested=k,
+        return DraftSet(ranking_reasoning=ranking_reasoning, requested=k, mode="self",
                         warning="drafts section present but empty or unreadable")
-    chosen = tuple(i for i, d in enumerate(drafts) if d.rank == 1) or (0,)
-    return DraftSet(drafts=tuple(drafts), chosen=chosen,
-                    ranking_reasoning=ranking_reasoning, mode="self", requested=k)
+
+    # Record which proposals were actually used (always from the reply's proposals field).
+    used = used_proposals or []
+    chosen_indices = tuple(range(len(used))) if used else (0,)
+
+    # Check for disagreement: the rank-1 draft's edit vs the used proposal's edit.
+    warning = ""
+    rank1 = [d for d in drafts if d.rank == 1]
+    if rank1 and used:
+        rank1_edit = rank1[0].proposal.edit
+        used_edit = used[0].edit
+        if rank1_edit != used_edit:
+            warning = ("rank-1 draft edit differs from proposals field; "
+                       "using proposals as the model's chosen answer")
+
+    return DraftSet(drafts=tuple(drafts), chosen=chosen_indices,
+                    ranking_reasoning=ranking_reasoning, mode="self", requested=k,
+                    warning=warning)
 
 
 def _parse_edit(edit: Any) -> dict[str, Any] | None:
