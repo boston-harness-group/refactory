@@ -57,13 +57,18 @@ def _env(**extra: str) -> dict[str, str]:
     return {**{key: value for key, value in os.environ.items() if key not in GIT_LOCATION_ENV}, **extra}
 
 
-def is_plain_folder(path: Path) -> bool:
+def is_plain_folder(path: Path, run: Path | None = None) -> bool:
     """Whether ``path`` is a directory that no git repository holds: not one, not in one.
 
     Both git's own answer and the path's ancestors are asked, so a repository git will
     not open here (another owner's, or one above a ceiling directory) is not mistaken
     for a plain folder: that stays `worktree.repository_root`'s refusal. A directory this
     process cannot read is refused here, in words, since nothing could be snapshotted.
+
+    A folder inside the ``run`` folder that has no repository of its own between it and
+    the run (a protected copy of the person's input that create's smoke made there) is
+    the run's own, so it is plain wherever the run folder lives, even inside a project
+    that is a git repository.
     """
     path = Path(path).expanduser().resolve()
     try:
@@ -71,8 +76,16 @@ def is_plain_folder(path: Path) -> bool:
             return False
         if not os.access(path, os.R_OK | os.X_OK):
             raise PermissionError(13, "permission denied")
-        if any((place / ".git").exists() for place in (path, *path.parents)):
+        owner = Path(run).resolve() if run is not None else None
+        inside_run = owner is not None and path != owner and path.is_relative_to(owner)
+        # Inside the run, only the run's own folders are asked: the run folder may sit in
+        # a project that is a repository, which does not make the run's copy part of it.
+        above = [place for place in (path, *path.parents)
+                 if not inside_run or (place != owner and place.is_relative_to(owner))]
+        if any((place / ".git").exists() for place in above):
             return False
+        if inside_run:
+            return True
     except OSError as error:
         raise ValueError(f"the target {path} cannot be read ({error.strerror or error}), so this run "
                          "cannot tell whether it is a repository or copy it; give yourself read "

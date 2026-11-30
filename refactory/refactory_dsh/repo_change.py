@@ -338,7 +338,7 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
         raise ValueError(f"base {given!r} names a commit, but this run starts a new project, which has only "
                          "its empty main; pass target=<repository> with it, or leave base empty")
     original: Path | None = None
-    if named and target_snapshot.is_plain_folder(launcher / Path(named).expanduser()):
+    if named and target_snapshot.is_plain_folder(launcher / Path(named).expanduser(), run=Path(ctx.workdir)):
         original = (launcher / Path(named).expanduser()).resolve()
         if given:
             raise ValueError(f"base {given!r} names a commit, but the target {original} is a plain folder with "
