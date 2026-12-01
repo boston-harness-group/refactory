@@ -114,13 +114,90 @@ def _etime_seconds(text: str) -> float:
     return seconds + (float(days) * 86400 if days else 0.0)
 
 
+def _boot_time_epoch() -> float:
+    """System boot time in epoch seconds, cached."""
+    if not hasattr(_boot_time_epoch, "_value"):
+        try:
+            with open("/proc/stat") as f:
+                for line in f:
+                    if line.startswith("btime "):
+                        _boot_time_epoch._value = float(line.split()[1])  # type: ignore[attr-defined]
+                        break
+                else:
+                    _boot_time_epoch._value = 0.0  # type: ignore[attr-defined]
+        except OSError:
+            _boot_time_epoch._value = 0.0  # type: ignore[attr-defined]
+    return _boot_time_epoch._value  # type: ignore[attr-defined]
+
+
+def _hz() -> int:
+    """Clock ticks per second, cached."""
+    if not hasattr(_hz, "_value"):
+        _hz._value = os.sysconf("SC_CLK_TCK")  # type: ignore[attr-defined]
+    return _hz._value  # type: ignore[attr-defined]
+
+
+def _proc_children(ppid: int) -> list[int]:
+    """Direct child PIDs of ``ppid`` via /proc, empty on failure."""
+    try:
+        for tid_name in os.listdir(f"/proc/{ppid}/task"):
+            path = f"/proc/{ppid}/task/{tid_name}/children"
+            try:
+                with open(path) as f:
+                    return [int(p) for p in f.read().split() if p]
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return []
+
+
+def _proc_start_epoch(pid: int) -> float:
+    """Start time of ``pid`` in epoch seconds via /proc, or 0.0 on failure."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            parts = f.read().rsplit(") ", 1)
+            if len(parts) < 2:
+                return 0.0
+            fields = parts[1].split()
+            starttime_ticks = int(fields[19])
+            return _boot_time_epoch() + starttime_ticks / _hz()
+    except (OSError, ValueError, IndexError):
+        return 0.0
+
+
 def tool_command_running_since(root_pid: int, since: float) -> bool:
     """Whether a process beneath ``root_pid`` started at or after ``since`` (epoch seconds).
 
     The session's tool commands are its descendants, and a long test run starts after the
     last model output. A helper the runtime started at the beginning predates the latest
     output and does not count. A failed look reports no activity: the receipt still counts.
+
+    Uses /proc on Linux to avoid scanning the full process table; falls back to ps -A
+    on other platforms.
     """
+    if os.path.isdir("/proc/1"):
+        return _tool_command_running_since_proc(root_pid, since)
+    return _tool_command_running_since_ps(root_pid, since)
+
+
+def _tool_command_running_since_proc(root_pid: int, since: float) -> bool:
+    """Walk descendants via /proc."""
+    pending, seen = [root_pid], {root_pid}
+    while pending:
+        for pid in _proc_children(pending.pop()):
+            if pid in seen:
+                continue
+            seen.add(pid)
+            started = _proc_start_epoch(pid)
+            if started >= since - 1.0:
+                return True
+            pending.append(pid)
+    return False
+
+
+def _tool_command_running_since_ps(root_pid: int, since: float) -> bool:
+    """Fallback: scan the process table with ps -A."""
     try:
         table = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,etime="], capture_output=True,
                                text=True, timeout=10).stdout
@@ -142,7 +219,6 @@ def tool_command_running_since(root_pid: int, since: float) -> bool:
             if pid in seen:
                 continue
             seen.add(pid)
-            # ps counts whole seconds, so a process can look up to a second older.
             if started >= since - 1.0:
                 return True
             pending.append(pid)

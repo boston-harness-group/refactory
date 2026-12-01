@@ -34,9 +34,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh.lowering import DECLARATIONS, KNOBS_ENV
-from refactory_dsh.nn import RunContext
-from refactory_dsh.nn.resolve import resolve
+DECLARATIONS = ".refactory/declarations.json"
+KNOBS_ENV = "REFACTORY_KNOBS"
 
 #: Where the facts a run produced are collected, so the Python side can score a run
 #: that DSH executed. This file is the runtime boundary.
@@ -433,12 +432,14 @@ def build_op_context(
     facts: dict[str, Any] | None = None,
     task: dict[str, Any] | None = None,
     model: Any = None,
-) -> RunContext:
+) -> "RunContext":
     """Build the context an op or fn-gate callable receives.
 
     Both ``run_node()`` (DSH spine) and the walker's child process call this,
     ensuring they build the same context.
     """
+    from refactory_dsh.nn import RunContext
+
     declared = declarations(directory, node_id)
     ctx = RunContext(
         directory,
@@ -468,6 +469,8 @@ def run_node(
     guessing the target would silently look up nothing and stop enforcing the
     declarations the node declares.
     """
+    from refactory_dsh.nn.resolve import resolve
+
     install_workspace_packages()
     manifest = _manifest()
     from refactory_dsh.paths import project_for_nodes

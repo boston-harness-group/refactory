@@ -164,7 +164,7 @@ def _communicate_with_stop(proc: subprocess.Popen, *, timeout: float | None,
     import time as _time
 
     deadline = _time.monotonic() + timeout if timeout else None
-    poll_interval = 1.0
+    poll_interval = 0.1
     while proc.poll() is None:
         if deadline is not None and _time.monotonic() >= deadline:
             raise subprocess.TimeoutExpired(proc.args, timeout)

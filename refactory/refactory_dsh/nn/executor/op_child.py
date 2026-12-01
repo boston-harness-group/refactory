@@ -61,7 +61,8 @@ def _ensure_forkserver_preload(graph: Graph) -> None:
     hint afterwards (the server restarts with the updated list if it dies).
     """
     global _forkserver_modules
-    modules: set[str] = {"refactory_dsh.nn.executor", "refactory_dsh.run"}
+    modules: set[str] = {"refactory_dsh.nn.executor", "refactory_dsh.run",
+                          "refactory_dsh.lowering", "refactory_dsh.nn"}
     for node in graph.nodes.values():
         for target in (node.call, node.evaluator):
             if not target:
