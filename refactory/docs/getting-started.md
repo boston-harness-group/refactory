@@ -13,7 +13,7 @@ cd refactory-dsh
 uv run refactory list
 ```
 
-The repository must be accessible to your GitHub account. `uv` manages the Python environment. Run `./install.sh` again after every pull, then restart any running GUI; see [Updating](../../README.md#updating).
+The repository must be accessible to your GitHub account. `uv` manages the Python environment. Run `./install.sh` again after every pull, then restart any running GUI; see [Updating](#updating).
 
 > **Multiple checkouts.** The DSH graph profile links to whichever checkout
 > last ran `install.sh`. A run from a different checkout (a second clone, a
@@ -135,5 +135,20 @@ To author a reusable mode, follow [Create and Edit](tutorials/03-author-with-a-m
 In GUI chat, ask: “Open counting_pack/fixed_step with target=8 and step=2. Walk it one node at a time.” Ask to pause before a node, correct an instruction, or answer a gate. In the Modes panel, choose a mode and set its knobs: **Run once** executes it, including full and fast authoring modes; **Start** optimizes a scored mode. Chat supports stepwise authoring and user gates. Fast authoring uses smaller graphs with focused QA and bounded repair; see its [tested scope and resource choices](budgets-fast-modes.md#acceptance-status).
 
 Attach the run's exact directory with **Existing run directory → Read this run** to follow persisted live activity, worker receipts and pending questions. Reading a run does not execute it. Use **resume** explicitly for a supported saved boundary after its owner stops; completed work and consumed resources are retained. [Interface guide](interfaces.md) explains what is interactive, what updates automatically, and when controls take effect.
+
+## Updating
+
+After every pull, run the installer again and restart any running GUI:
+
+```bash
+git pull
+./install.sh
+```
+
+`./install.sh` is safe to repeat: it re-syncs the Python and Node dependencies, rebuilds every package and updates the DSH profiles only when they changed. The checkout pins Python 3.12 (`.python-version`, the version CI uses), so the first `./install.sh` after updating rebuilds a `.venv` made with another Python. A running `refactory ui` or `./refactory-dsh` keeps the build it started with, so restart it afterwards.
+
+`install.sh` points the DSH profiles at the checkout it runs in, and a machine has one set per DSH home. Re-run it in whichever checkout you want to use, and don't run it in a second clone while a run is live in the first: it refuses while a registered run is live there, saying which run, and `REFACTORY_INSTALL_FORCE_RELINK=1` overrides that. To keep two checkouts side by side, give the second its own DSH home — `DSH_HOME=~/.dsh-<name> ./install.sh` — and export the same `DSH_HOME` whenever you use that checkout.
+
+If a run stops with `Workflow engine build is out of date … Run pnpm run build`, the source was updated without rebuilding. Run `./install.sh` (or `pnpm run build`) and restart.
 
 Next: [command reference](cli.md) · [optimization tutorial](tutorials/02-optimize-it.md) · [write your own mode](tutorials/01-write-a-mode.md).

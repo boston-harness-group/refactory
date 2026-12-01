@@ -2,9 +2,9 @@
 
 ![Refactory — agentic harnesses, built to improve](refactory/docs/assets/refactory-hero.svg)
 
-**Build agentic harnesses as graphs. Let Refactory make them better.**
+**Build agent harnesses as graphs. Then let an outer loop improve them.**
 
-Refactory lets you lay out how agents work as an explicit graph you can run, watch and steer: who does what, what gets checked, when work loops back. Then point its optimizer at a task and it searches for a better harness — rewriting prompts, tuning settings and reshaping the graph itself, and keeping the changes that score better on your task. Think PyTorch for harnesses: the pieces are a library, so you can compose your own workflows, and even your own optimization algorithms.
+An agent harness is everything around the model that turns it into a working system: which agents run, in what order, what gets checked, and when work goes back for another try. Refactory makes the harness a graph — a set of steps connected by the flow of work — that you can read, run, watch and steer. Because the harness is a graph rather than a pile of prompts and scripts, Refactory can also improve it: point its outer loop at a task with a score, and it proposes changes to the harness, tries them, and keeps the ones that score better. Think of it as PyTorch for harnesses: a graph runner, an outer-loop optimizer, and a library of parts for building your own workflows and your own optimization methods.
 
 [Get started](refactory/docs/getting-started.md) · [Terminal & GUI](refactory/docs/interfaces.md) · [Command reference](refactory/docs/cli.md) · [Write a mode](refactory/docs/tutorials/01-write-a-mode.md) · [Panel guide](refactory/docs/tutorials/07-pick-and-watch-from-the-panel.md) · [Upstream compatibility](refactory/docs/upstream-compatibility.md)
 
@@ -64,18 +64,7 @@ The original package remains available. [Continue the walkthrough →](refactory
 
 ## Updating
 
-After every pull, run the installer again and restart any running GUI:
-
-```bash
-git pull
-./install.sh
-```
-
-`./install.sh` is safe to repeat: it re-syncs the Python and Node dependencies, rebuilds every package and updates the DSH profiles only when they changed. The checkout pins Python 3.12 (`.python-version`, the version CI uses), so the first `./install.sh` after updating rebuilds a `.venv` made with another Python. A running `refactory ui` or `./refactory-dsh` keeps the build it started with, so restart it afterwards.
-
-`install.sh` points the DSH profiles at the checkout it runs in, and a machine has one set per DSH home. Re-run it in whichever checkout you want to use, and don't run it in a second clone while a run is live in the first: it refuses while a registered run is live there, saying which run, and `REFACTORY_INSTALL_FORCE_RELINK=1` overrides that. To keep two checkouts side by side, give the second its own DSH home — `DSH_HOME=~/.dsh-<name> ./install.sh` — and export the same `DSH_HOME` whenever you use that checkout.
-
-If a run stops with `Workflow engine build is out of date … Run pnpm run build`, the source was updated without rebuilding. Run `./install.sh` (or `pnpm run build`) and restart.
+After `git pull`, run `./install.sh` again and restart any running `refactory ui`; it is safe to repeat. [More on updating](refactory/docs/getting-started.md#updating)
 
 ## Choose your interface
 
