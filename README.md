@@ -2,23 +2,16 @@
 
 ![Refactory — agentic harnesses, built to improve](refactory/docs/assets/refactory-hero.svg)
 
-**Create a workflow. Run it interactively. Optimize the way it works.**
+Refactory is a graph runner and an outer-loop optimizer for agentic harnesses. A harness is a **mode**: an explicit graph of coding agents, deterministic code steps, checks, loops and approval gates, which runs on either of two runtimes — a TypeScript spine for real, steerable runs with live workers, and a Python walker for fast offline evaluation and search. The outer loop searches that graph against a task’s scorer (its structure as well as its prompts and knobs) and keeps only candidates that hold up on held-out items. Its parts are a library, so new optimization algorithms are written from the same pieces: PyTorch for harnesses. Create, Edit and Design are modes built on top.
 
-Refactory turns agentic work into reusable **modes**: explicit graphs of coding agents, deterministic operations, checks and approval gates. Drive them from a terminal or browser, steer work as it runs, and search their prompts, graph structure and parameters with a configurable outer loop.
-
-[Get started](refactory/docs/getting-started.md) · [Terminal & GUI](refactory/docs/interfaces.md) · [Command reference](refactory/docs/cli.md) · [Write a mode](refactory/docs/tutorials/01-write-a-mode.md)
-
-The browser keeps Refactory’s original two-gear identity and blue theme. The Modes panel has separate Run and Optimize views, Package → Mode selection, contextual help and a large brief editor. A live workflow map and required questions stay attached to the watched run. [Panel guide](refactory/docs/tutorials/07-pick-and-watch-from-the-panel.md) · [Upstream compatibility](refactory/docs/upstream-compatibility.md)
-
-
-**Release status · 26 September 2026:** Profiles, live controls/recovery and DSH/Codex/Claude Code workers have completed bounded CLI and native GUI acceptance. Fast authoring is implemented, but successful completion through QA and bounded repair remains unverified. [Readiness and evidence ↓](#release-capabilities-and-validation)
+[Get started](refactory/docs/getting-started.md) · [Terminal & GUI](refactory/docs/interfaces.md) · [Command reference](refactory/docs/cli.md) · [Write a mode](refactory/docs/tutorials/01-write-a-mode.md) · [Panel guide](refactory/docs/tutorials/07-pick-and-watch-from-the-panel.md) · [Upstream compatibility](refactory/docs/upstream-compatibility.md)
 
 ## What you can build
 
+- **A measured improvement:** Optimize proposes allowed changes, validates them, evaluates candidates and audits the winner before adoption.
 - **A reusable harness:** Create turns a brief into a package of modes. Bind a Task to work over a class of inputs, or choose a single-run harness.
 - **A better version:** Edit produces a new mode package with provenance and honest comparison status.
 - **An artifact:** Design builds software, files or reports against a brief and a check command.
-- **A measured improvement:** Optimize proposes allowed changes, validates them, evaluates candidates and audits the winner before adoption.
 
 ![Create and Edit produce reusable modes; Design produces artifacts; scored modes can be run, optimized and adopted](refactory/docs/assets/refactory-flow.svg)
 
@@ -138,7 +131,15 @@ Design produces the artifact itself. It does not need to produce a scored mode o
 
 ## Optimize with a clear contract
 
-Choose an outer-loop strategy, a candidate proposer, an evaluator and permitted edits. Save a named [optimization profile](refactory/docs/optimization-profiles.md), preview its objective and validation contract, and launch the same settings from CLI or GUI. Each run retains its exact resolved snapshot. Candidate comparison includes lineage, changes, raw/adjusted scores, failures, trial variability, duration and available cost/usage.
+Start with a task: items and a scorer, written as a `tasks.Dataset` subclass or a small TOML card ([Tasks](refactory/docs/tasks.md)). Check it before you optimize: `refactory task check <task>` confirms that a correct answer passes and that empty or garbage output fails, that no hidden field reaches the workflow, and that IDs and splits are sound.
+
+Then choose how to search:
+- **Edits:** knob values and prompt text, and the graph's structure: inserting, removing, splitting or rewiring steps, a check that sends work back, parallel branches, and sealed code steps. Every proposal is validated before it is evaluated.
+- **Proposers:** `autoresearch` is a model proposer whose analysts read each item's full record and diagnose failures; `random` proposes without a model; parent pickers (archive, evolutionary, islands, hill climb, MAP-Elites, Pareto) search from a population.
+- **Strategies:** the default loop plus built-in strategies such as best-of-N, reflective, tree search, staged curriculum and Autoscientists. Packages add their own, such as SkillOpt and GEPA, built from the same library pieces. [Outer-loop reference](refactory/docs/outer-loop.md)
+- **Selection:** with a validation split, candidates are kept by validation score under a selectable rule (`checkpoint`, `single`, `pool`, or `paired`, a paired statistical test), and the winner is audited on held-out items before adoption.
+
+Save the settings as a named [optimization profile](refactory/docs/optimization-profiles.md), preview its objective and validation contract, and launch the same settings from CLI or GUI. Each run retains its exact resolved snapshot. Candidate comparison includes lineage, changes, raw and size-penalized scores, failures, trial count and standard error, duration and available cost/usage.
 
 GUI chat can also launch a saved optimization profile, inspect its winner, adopt it and replay the adopted mode through Refactory tools. This path has [separate native chat acceptance](refactory/docs/release-validation-20260926.md#gui-chat-optimization-follow-up) alongside the CLI and panel checks.
 

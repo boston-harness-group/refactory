@@ -15,10 +15,12 @@ This directory contains the mode language, graph execution bridge, package regis
 |---|---|
 | `refactory_dsh/nn/` | Graphs, knobs, state, execution and validation |
 | `refactory_dsh/create.py`, `edit.py`, `design.py` | Authoring graphs and entry points |
-| `refactory_dsh/optim/` | Candidate proposers |
+| `refactory_dsh/optim/` | Proposers, analysts, parent pickers, draft rankers |
 | `refactory_dsh/strategies.py` | Outer-loop strategies |
 | `refactory_dsh/evaluators.py` | Walker and DSH evaluation |
-| `refactory_dsh/loop.py` | Search, measurements and history |
+| `refactory_dsh/loop/` | Search, measurements and history |
+| `refactory_dsh/tasks.py` | The public task API (Dataset, scorer, card) |
+| `refactory_dsh/task_check.py` | `refactory task check` |
 | `refactory_dsh/console.py`, `cli.py` | Shared operations and command-line interface |
 | `refactory_packages/` | Shipped packages, including the default authoring modes |
 | `docs/` | Guides, reference and generated HTML tour |
