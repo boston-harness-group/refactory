@@ -504,9 +504,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             with TemporaryDirectory(prefix="refactory-readiness-") as work:
                 readiness = model_readiness(Path(work), model_context=client.context())
             unverified = readiness.get("status") == "diagnostic-unavailable"
-            checks.append(("sandbox model configuration", None if unverified else True,
-                           f"{readiness['provider']}/{readiness['model']}: {readiness['status']}; authentication not tested"
-                           + (f"; {readiness['warning']}" if readiness.get("warning") else "")))
+            detail = f"{readiness['provider']}/{readiness['model']}: {readiness['status']}"
+            if unverified:
+                detail += ("; credential store checked, authentication not tested"
+                           " — test the key with `uv run refactory ceo <pkg>/<mode>` on a cheap mode")
+            else:
+                detail += "; authentication not tested"
+            if readiness.get("warning"):
+                detail += f"; {readiness['warning']}"
+            checks.append(("sandbox model configuration", None if unverified else True, detail))
         except Exception as exc:
             checks.append(("sandbox model configuration", False, str(exc)))
 
@@ -892,6 +898,33 @@ def _cmd_task(args: argparse.Namespace) -> int:
     return 2
 
 
+# Sync with docs/models.md — the canonical list lives in DSH's npm route packages.
+KNOWN_MODELS: dict[str, tuple[str, ...]] = {
+    "deepseek-official": (
+        "deepseek-v4-flash",
+        "deepseek-v4-pro",
+        "deepseek-v4-flash-vision-exp",
+    ),
+}
+
+
+def _warn_unknown_model(provider: str, model: str) -> None:
+    """Warn when the model is not in a provider's known catalogue.
+
+    The catalogue is advisory — new models appear — so this warns rather than
+    refuses.
+    """
+    known = KNOWN_MODELS.get(provider)
+    if known is None or model in known:
+        return
+    names = ", ".join(known)
+    print(
+        f"refactory: warning: model {model!r} is not in {provider}'s known list "
+        f"({names}); runs will fail if the provider doesn't have it",
+        file=sys.stderr,
+    )
+
+
 def _cmd_model(args: argparse.Namespace) -> int:
     """Store or show the one model choice (dm-258)."""
     from refactory_dsh import dsh_profile
@@ -903,6 +936,7 @@ def _cmd_model(args: argparse.Namespace) -> int:
         except (ValueError, OSError) as exc:
             print(f"refactory: {exc}", file=sys.stderr)
             return 1
+        _warn_unknown_model(args.provider, args.model)
         print(f"refactory: runs now use {choice['provider']}/{choice['model']} (stored in {path})")
         return 0
     choice = dsh_profile.stored_model_choice()
