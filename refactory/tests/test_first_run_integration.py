@@ -106,7 +106,6 @@ def test_smoke_model_limits_items_through_walker(capsys: pytest.CaptureFixture) 
 def test_smoke_model_limits_items_mutation(capsys: pytest.CaptureFixture) -> None:
     """Mutation: removing the smoke_sample call makes all 10 items run."""
     from refactory_dsh import registry
-    from refactory_dsh.sandbox import smoke_sample as real_smoke_sample
 
     def fake_resolve(_project: Path, _ident: str) -> tuple[Any, type]:
         return types.SimpleNamespace(name="testpkg"), _DataMode
@@ -228,8 +227,6 @@ def test_runtime_summary_mutation(capsys: pytest.CaptureFixture) -> None:
 def test_concurrent_provision_one_build(tmp_path: Path) -> None:
     """Six processes provision at once: exactly one builds, others wait on
     the lock and find the venv ready.  The lock is real, not mocked."""
-    from refactory_packages.discovery_math import interpreter
-
     bin_dir = _stub_dm_uv(tmp_path)
     code = (
         "import os, sys; "
