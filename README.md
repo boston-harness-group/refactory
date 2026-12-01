@@ -43,14 +43,14 @@ Then choose a model and save its key. With a DeepSeek key, for example:
 ```bash
 mkdir -p ~/.dsh && echo 'DEEPSEEK_API_KEY=sk-your-key' >> ~/.dsh/.env
 uv run refactory model set --provider deepseek-official --model deepseek-v4-pro
-uv run refactory doctor      # should end with "local configuration ready"
+uv run refactory doctor      # should report "local configuration ready"
 ```
 
 For Anthropic, OpenAI and other providers, or to manage keys in the browser, see [Models](refactory/docs/models.md).
 
 ## Quickstart
 
-**1. Build something that passes a check** (about 6–10 minutes; about $0.12 on DeepSeek). Design plans the change, builds it on its own branch in a git worktree, and checks it:
+**1. Build something that passes a check** (about 5–15 minutes; $0.10–0.35 on DeepSeek). Design plans the change, builds it on its own branch in a git worktree, and checks it:
 
 ```bash
 (mkdir -p ~/wordcount && cd ~/wordcount && git init -q && git commit -q --allow-empty -m init)
@@ -60,7 +60,7 @@ uv run refactory ceo \
   --check 'test "$(python wordcount.py sample.txt)" = "$(wc -l -w -m < sample.txt | xargs)"'
 ```
 
-Each step prints one line as it finishes. The run ends with a summary whose `artifact` field names the worktree with the result; `cd` there and run `python wordcount.py sample.txt` to try it.
+Each step prints one line as it finishes; a step that is waiting on the model can be quiet for a few minutes, which is normal. The run ends with a summary whose `artifact` field names the worktree with the result; `cd` there and run `python wordcount.py sample.txt` to try it.
 
 **2. Watch the outer loop work** (seconds, no model key needed): a small search over the settings of a shipped circle-packing harness.
 
