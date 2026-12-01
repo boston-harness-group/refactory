@@ -233,7 +233,31 @@
     "refactory_dsh.check_probe",
     "refactory_dsh.ending",
     "refactory_dsh.narration",
-    "refactory_dsh.examples"
+    "refactory_dsh.examples",
+    "refactory_dsh.data.examples.check_writer",
+    "refactory_dsh.data.examples.check_writer.fixtures.already_fixed.calc",
+    "refactory_dsh.data.examples.check_writer.fixtures.missing_import.calc",
+    "refactory_dsh.data.examples.check_writer.fixtures.sample.calc",
+    "refactory_dsh.data.examples.check_writer.mode",
+    "refactory_dsh.data.examples.check_writer.ops",
+    "refactory_dsh.data.examples.fix_repro",
+    "refactory_dsh.data.examples.fix_repro.fixtures.already_passing.calc",
+    "refactory_dsh.data.examples.fix_repro.fixtures.crashing_test.calc",
+    "refactory_dsh.data.examples.fix_repro.fixtures.sample.calc",
+    "refactory_dsh.data.examples.fix_repro.mode",
+    "refactory_dsh.data.examples.fix_repro.ops",
+    "refactory_dsh.data.examples.input_report",
+    "refactory_dsh.data.examples.input_report.fixtures.other_input.app",
+    "refactory_dsh.data.examples.input_report.fixtures.sample.app",
+    "refactory_dsh.data.examples.input_report.fixtures.unreadable.app",
+    "refactory_dsh.data.examples.input_report.mode",
+    "refactory_dsh.data.examples.input_report.ops",
+    "refactory_dsh.data.examples.repro_test",
+    "refactory_dsh.data.examples.repro_test.fixtures.already_fixed.calc",
+    "refactory_dsh.data.examples.repro_test.fixtures.broken_import.calc",
+    "refactory_dsh.data.examples.repro_test.fixtures.sample.calc",
+    "refactory_dsh.data.examples.repro_test.mode",
+    "refactory_dsh.data.examples.repro_test.ops"
   ],
   "allowed_leaks": {
     "refactory_dsh.steering": [
@@ -427,6 +451,86 @@
     {
       "path": "refactory_dsh/tools/splits/loop.json",
       "purpose": "split_module mapping for loop.py -> loop/ package"
+    },
+    {
+      "path": "refactory_dsh/data/examples/check_writer/README.md",
+      "classification": "product",
+      "reason": "worked example documentation"
+    },
+    {
+      "path": "refactory_dsh/data/examples/check_writer/adversarial_samples.json",
+      "classification": "product",
+      "reason": "worked example adversarial cases"
+    },
+    {
+      "path": "refactory_dsh/data/examples/check_writer/fixtures/fix.patch",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/check_writer/fixtures/missing_import.patch",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/check_writer/fixtures/no_fix.patch",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/fix_repro/README.md",
+      "classification": "product",
+      "reason": "worked example documentation"
+    },
+    {
+      "path": "refactory_dsh/data/examples/fix_repro/adversarial_samples.json",
+      "classification": "product",
+      "reason": "worked example adversarial cases"
+    },
+    {
+      "path": "refactory_dsh/data/examples/input_report/README.md",
+      "classification": "product",
+      "reason": "worked example documentation"
+    },
+    {
+      "path": "refactory_dsh/data/examples/input_report/adversarial_samples.json",
+      "classification": "product",
+      "reason": "worked example adversarial cases"
+    },
+    {
+      "path": "refactory_dsh/data/examples/input_report/fixtures/other_input/notes.txt",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/input_report/fixtures/sample/notes.txt",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/input_report/fixtures/unreadable/notes.txt",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/repro_test/README.md",
+      "classification": "product",
+      "reason": "worked example documentation"
+    },
+    {
+      "path": "refactory_dsh/data/examples/repro_test/adversarial_samples.json",
+      "classification": "product",
+      "reason": "worked example adversarial cases"
+    },
+    {
+      "path": "refactory_dsh/data/examples/repro_test/fixtures/broken_import.patch",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/repro_test/fixtures/fix.patch",
+      "classification": "product",
+      "reason": "worked example test fixture"
     }
   ]
 }
