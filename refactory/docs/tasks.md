@@ -127,6 +127,26 @@ The loop picks up the manifest automatically before the first evaluation
 (an explicit `config.parts_manifest` overrides it). The same seed always
 gives the same manifest; a different seed gives a different one.
 
+## Checking a task
+
+`refactory task check <task-ref>` runs five cheap (no model calls) checks before
+optimization. See [CLI — Task check](cli.md#task-check) for the full option
+table. The checks cover reference-output scoring, scorer determinism, answer
+leaks, ID uniqueness and split integrity, and label balance. Exit code 0 means
+no check FAILed; `--json` gives machine-readable output.
+
+### Reference output hook
+
+Override `Dataset.reference_output(item)` to supply the gold output for
+check 1. Return a string (the reply text) or a `{filename: Path}` mapping
+for file-based tasks. The default returns `item[self.answer]` as a string.
+
+### `--cases` layout
+
+`--cases DIR` expects the task_fixtures layout: `<item_id>/<case_name>/<files>`.
+Accepted gold case names: **`gold`**, **`gold_pred`** (the name SpreadsheetBench
+V2 recorded cases use). The first match wins.
+
 ## Rulings (new-API only)
 
 1. **Limit**: a data node's `limit` caps new-API Task items (old-API ignores it).
