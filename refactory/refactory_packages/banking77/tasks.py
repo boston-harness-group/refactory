@@ -1,6 +1,6 @@
 """Banking77: Dataset and Task for intent classification.
 
-72 items (6 per intent x 12 confusable intents) selected from the Banking77
+120 items (10 per intent x 12 confusable intents) selected from the Banking77
 test split (Casanueva et al. 2020).  Scored by ``answer_match``: the model's
 reply must name the intent label exactly (case-insensitive, whitespace-
 collapsed).

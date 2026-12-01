@@ -1,4 +1,4 @@
-"""Select 6 messages per intent from Banking77 test.csv (seed 0, 72 items).
+"""Select 10 messages per intent from Banking77 test.csv (seed 0, 120 items).
 
 Usage:
     python -I tools/make_subset.py /path/to/test.csv data.jsonl
@@ -25,7 +25,7 @@ INTENTS = [
     "virtual_card_not_working",
 ]
 
-PER_INTENT = 6
+PER_INTENT = 10
 SEED = 0
 
 
