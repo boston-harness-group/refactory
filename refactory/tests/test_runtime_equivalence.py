@@ -644,14 +644,28 @@ class Gap:
 GAPS: dict[str, Gap] = {}
 
 
+def _normalise_patch_content(patches: list) -> list:
+    """Decode each patch's content string to a Python object so both sides serialise the same."""
+    result = []
+    for path, content in patches:
+        try:
+            entries = json.loads(content) if isinstance(content, str) else content
+        except (json.JSONDecodeError, TypeError):
+            result.append([path, content])
+            continue
+        result.append([path, entries])
+    return result
+
+
 def _strip_confinement_patches(aspect: str, key: str, side: str, value: str | None) -> str | None:
     """Remove run-fence and shield sandbox entries from the spine's route patches.
 
     The spine's worker specs include the run fence plugin and shield sandbox for
     confined authoring modes; the walker confines through ``DshModelClient.complete()``
-    instead of worker spec patches.
+    instead of worker spec patches.  Both sides are re-serialised through the same
+    decode-then-dumps path so formatting differences (trailing newline, indent) cancel.
     """
-    if aspect != "routes" or side != "spine" or value is None:
+    if aspect != "routes" or value is None:
         return value
     try:
         route = json.loads(value)
@@ -660,28 +674,28 @@ def _strip_confinement_patches(aspect: str, key: str, side: str, value: str | No
     patches = route.get("patches")
     if not isinstance(patches, list):
         return value
-    changed = False
-    new_patches = []
-    for path, content in patches:
-        try:
-            entries = json.loads(content) if isinstance(content, str) else content
-        except (json.JSONDecodeError, TypeError):
-            new_patches.append([path, content])
-            continue
-        if not isinstance(entries, list):
-            new_patches.append([path, content])
-            continue
-        filtered = [entry for entry in entries
-                    if not (isinstance(entry, dict) and (
-                        entry.get("id") == "sandbox"
-                        or any(isinstance(ins, dict) and ins.get("id") == "refactory-run-fence"
-                               for ins in (entry.get("insert") or []))))]
-        if len(filtered) != len(entries):
-            changed = True
-        new_patches.append([path, filtered])
-    if not changed:
-        return value
-    route["patches"] = new_patches
+    patches = _normalise_patch_content(patches)
+    if side == "spine":
+        new_patches = []
+        changed = False
+        for path, entries in patches:
+            if not isinstance(entries, list):
+                new_patches.append([path, entries])
+                continue
+            filtered = [entry for entry in entries
+                        if not (isinstance(entry, dict) and (
+                            entry.get("id") == "sandbox"
+                            or any(isinstance(ins, dict) and ins.get("id") == "refactory-run-fence"
+                                   for ins in (entry.get("insert") or []))))]
+            if len(filtered) != len(entries):
+                changed = True
+            new_patches.append([path, filtered])
+        if not changed:
+            route["patches"] = patches
+        else:
+            route["patches"] = new_patches
+    else:
+        route["patches"] = patches
     return json.dumps(route, indent=1, sort_keys=True, ensure_ascii=False)
 
 
