@@ -418,7 +418,6 @@ def test_new_project_design_run_passes_pitfalls_gate(tmp_path):
     answers = [
         RESEARCH_ANSWER,
         new_project_pitfalls,
-        "perspectives",
         "one plan",
         design_doc,
         render({"tool.py": "print('built')\n"}),

@@ -372,7 +372,7 @@ def test_design_time_asks_no_repository_questions(tmp_path, monkeypatch):
                                VERIFICATION_ANSWER, render)
 
     run, model = _design_run(tmp_path, [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan", DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
         render({"tool.py": "def build():\n    print('built')\n"}),
         "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"])
 
@@ -437,7 +437,7 @@ def test_repo_change_and_artifact_render_different_instructions_via_run(tmp_path
     state["knobs"]["pr"]["value"] = False
     mode_dm.load_state_dict(state)
     model_dm_repo = FakeModel([
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": tool}), *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]])
     run_dm_repo = mode_dm.run(
@@ -456,7 +456,7 @@ def test_repo_change_and_artifact_render_different_instructions_via_run(tmp_path
     state2["knobs"]["pr"]["value"] = False
     mode_dm2.load_state_dict(state2)
     model_dm_art = FakeModel([
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": tool}), *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]])
     run_dm_art = mode_dm2.run(
@@ -516,7 +516,7 @@ def _design_answers(emitted: str, reviews: list[str]) -> list[str]:
         interleaved.append(r)
         if (i + 1) % 2 == 0:
             interleaved.append(VERIFICATION_ANSWER)
-    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
             DESIGN_DOC_ANSWER, emitted,
             *interleaved, "VERDICT: PASS"]
 

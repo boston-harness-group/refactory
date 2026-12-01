@@ -277,7 +277,7 @@ def test_guardedness_reloops_in_full_mode_integration(tmp_path, monkeypatch):
 
     from tests_support import OVERWATCH_PASS
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('v1')\n",
                 "test_foo.py": "def test_foo():\n    assert True\n"}),  # first emit: not guarding

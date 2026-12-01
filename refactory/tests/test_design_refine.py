@@ -211,7 +211,7 @@ def test_non_refine_unchanged(tmp_path):
     """A non-refine run walks the full design phase."""
     repo = git_repo(tmp_path / "repo")
     model = FakeModel([
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER, *_build({"tool.py": "def build():\n    print('built')\n"}),
     ])
     mode = DesignMode()

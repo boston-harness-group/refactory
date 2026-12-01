@@ -43,7 +43,6 @@ from tests_support import (
 PRE_GATE = [
     RESEARCH_ANSWER,
     PITFALLS_ANSWER,
-    "perspectives",
     "one plan",
     DESIGN_DOC_ANSWER,
 ]

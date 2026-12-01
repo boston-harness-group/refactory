@@ -1262,7 +1262,7 @@ def test_a_document_send_back_revises_only_the_design(tmp_path):
 
     second, again = _reloop_at_the_gate(
         tmp_path, "document", "RELOOP-NOTE: name the score in the summary", [DESIGN_ANSWER])
-    assert _front_steps(second.prompts) == {"research": 0, "perspectives": 0,
+    assert _front_steps(second.prompts) == {"research": 0,
                                             "synthesize": 0, "design": 1, "classify": 1}
     [design] = _step_prompts(second.prompts, "design")
     assert "RELOOP-NOTE" in design and DOCUMENT_REVISION in design

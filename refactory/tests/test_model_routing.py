@@ -137,7 +137,7 @@ def test_run_records_planning_models(tmp_path, monkeypatch):
             return _NodeClient(self, node_id, self._node_routes.get(node_id, {}))
 
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}),
         *REVIEW_ANSWERS[:2],
@@ -201,7 +201,7 @@ def test_delivery_body_includes_planning_models(tmp_path, monkeypatch):
             return _NodeClient(self, node_id, self._node_routes.get(node_id, {}))
 
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}),
         *REVIEW_ANSWERS[:2],
