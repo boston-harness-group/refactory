@@ -293,10 +293,9 @@ def _cost_per_item(candidate: Candidate,
 
 
 def _speed_bucket(speed: float) -> int:
-    """Quantise a per-item speed so that two values within 10% of each other land in
-    the same bucket.  Uses ``round(log2(speed))`` — bins are powers of two, so a 10%
-    difference never crosses a boundary.  Speeds that differ by more than ~40% are in
-    different bins; the motivating 85x case (0.2 s vs 17 s) is clearly separated."""
+    """Quantise a per-item speed into power-of-two bands so timing noise doesn't
+    decide.  Speeds in the same band (roughly within a factor of 2) are treated as
+    a tie; speeds at least ~2× apart are always in different bands."""
     import math
     return round(math.log2(max(speed, 1e-9)))
 
@@ -309,8 +308,8 @@ def _tiebreak_key(candidate: Candidate,
     Returns a tuple that sorts ascending (lower is better for each field):
       (speed_key, cost_key, order)
 
-    Speed: lower per-item seconds wins.  Two speeds within 10% of each other are
-    treated as a tie (same bucket) so timing noise doesn't decide.
+    Speed: lower per-item seconds wins.  Speeds are grouped into power-of-two
+    bands; speeds in the same band are treated as a tie.
 
     Cost: lower model tokens (or dollars) per item wins.
 
@@ -352,8 +351,7 @@ def _tiebreak_reason(winner: Candidate, loser: Candidate,
     ws = _speed_per_item(winner, winner_records)
     ls = _speed_per_item(loser, loser_records)
     if ws is not None and ls is not None:
-        ratio = max(ws, ls) / max(min(ws, ls), 1e-9)
-        if ratio > 1.1:
+        if _speed_bucket(ws) != _speed_bucket(ls):
             return (f"tied on val and train; won on speed: "
                     f"{ws:.1f} s vs {ls:.1f} s per item")
     wc = _cost_per_item(winner, winner_records)

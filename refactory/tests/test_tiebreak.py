@@ -80,16 +80,29 @@ def test_cost_per_item_none_when_no_items():
     assert _cost_per_item(c, []) is None
 
 
-def test_speed_bucket_within_10_percent():
-    for base in [0.01, 0.1, 0.5, 1.0, 5.0, 10.0, 100.0, 1000.0]:
-        b1 = _speed_bucket(base)
-        b2 = _speed_bucket(base * 1.09)
-        assert b1 == b2, f"{base} and {base * 1.09} should be in the same bucket"
+def test_speed_bucket_same_band():
+    """Speeds in the same power-of-two band share a bucket."""
+    assert _speed_bucket(1.0) == _speed_bucket(1.4)
+    assert _speed_bucket(2.0) == _speed_bucket(2.8)
+    assert _speed_bucket(4.0) == _speed_bucket(5.5)
 
 
-def test_speed_bucket_separates_large_differences():
+def test_speed_bucket_separates_different_bands():
     assert _speed_bucket(0.2) != _speed_bucket(17.0)
     assert _speed_bucket(5.0) != _speed_bucket(540.0)
+
+
+def test_speeds_1_5x_apart_in_same_band_go_to_cost():
+    """Two candidates 1.5× apart within one band fall through to cost."""
+    cheap = _make(score=0.97, duration=30.0, model_calls=0)
+    expensive = _make(score=0.97, duration=45.0, model_calls=100,
+                      measurements={"cost": 50.0})
+    records_a = [{"duration_s": 3.0} for _ in range(10)]
+    records_b = [{"duration_s": 4.5} for _ in range(10)]
+    assert _speed_bucket(3.0) == _speed_bucket(4.5), "3.0 and 4.5 should be in the same band"
+    key_a = _candidate_rank_key(cheap, 1, records_a)
+    key_b = _candidate_rank_key(expensive, 0, records_b)
+    assert key_a < key_b, "cost should decide when speeds are in the same power-of-two band"
 
 
 # ── ranking: speed decides among train ties ──────────────────────────────
@@ -105,7 +118,7 @@ def test_faster_candidate_wins_on_train_tie():
     assert key_fast < key_slow
 
 
-def test_speeds_within_10_percent_go_to_cost():
+def test_same_speed_band_goes_to_cost():
     cheap = _make(score=0.97, duration=10.0, model_calls=0)
     expensive = _make(score=0.97, duration=10.5, model_calls=100,
                       measurements={"cost": 50.0})
@@ -113,7 +126,7 @@ def test_speeds_within_10_percent_go_to_cost():
     records_b = [{"duration_s": 1.05} for _ in range(10)]
     key_a = _candidate_rank_key(cheap, 1, records_a)
     key_b = _candidate_rank_key(expensive, 0, records_b)
-    assert key_a < key_b, "cost should decide when speeds are within 10%"
+    assert key_a < key_b, "cost should decide when speeds are in the same band"
 
 
 def test_equal_speed_and_cost_goes_to_earlier():
@@ -164,7 +177,7 @@ def test_tiebreak_reason_empty_for_different_train():
     assert _tiebreak_reason(a, b) == ""
 
 
-def test_tiebreak_reason_reports_cost_when_speed_tied():
+def test_tiebreak_reason_reports_cost_when_speeds_in_same_band():
     cheap = _make(score=0.97, model_calls=0)
     expensive = _make(score=0.97, model_calls=100, measurements={"cost": 50.0})
     records = [{"duration_s": 1.0} for _ in range(10)]
