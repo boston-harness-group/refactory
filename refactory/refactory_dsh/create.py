@@ -1024,13 +1024,12 @@ class CreateMode(build_loop.LoopLimits, Mode):
             max_iterations=4,
             notes=(
                 "{{design_card}}\n\n"
-                "Approve the design before any code is written? It is in design.md in the "
-                "run directory, and the package is built from it. Then, {{delivery}}; "
-                "delivery.md there says more. Answer proceed to build it and install it "
-                "that way (a note corrects the design first), or reloop with what to "
-                "change: the document is revised, the approach is planned again, or the "
-                "research is redone first when you ask for something to be learned. "
-                "Declared inputs: {{requires_input}}"
+                "Approve the design before any code is written? The package is built "
+                "from it. Then, {{delivery}}; delivery.md there says more. Answer proceed "
+                "to build it and install it that way (a note corrects the design first), "
+                "or reloop with what to change: the document is revised, the approach is "
+                "planned again, or the research is redone first when you ask for something "
+                "to be learned. Declared inputs: {{requires_input}}"
             ),
         ))
         # ── the build loop, emit through done: design's (`build_loop`), with create's
