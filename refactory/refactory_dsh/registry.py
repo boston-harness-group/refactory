@@ -476,30 +476,6 @@ def render_catalogue(project: Path) -> str:
 SMOKE_ITEMS = 2
 
 
-def _cap_data_nodes(mode: Any, limit: int) -> dict[str, int]:
-    """Set ``limit`` on every unlimited data node in the mode's graph state.
-
-    Returns the previous limits so the caller can restore them.
-    """
-    nodes = (mode._graph_state or {}).get("nodes") or {}
-    saved: dict[str, int] = {}
-    for node_id, node_state in nodes.items():
-        if node_state.get("kind") != "data":
-            continue
-        old = int(node_state.get("limit", 0))
-        if old == 0 or old > limit:
-            saved[node_id] = old
-            node_state["limit"] = limit
-    return saved
-
-
-def _restore_data_nodes(mode: Any, saved: dict[str, int]) -> None:
-    nodes = (mode._graph_state or {}).get("nodes") or {}
-    for node_id, old_limit in saved.items():
-        if node_id in nodes:
-            nodes[node_id]["limit"] = old_limit
-
-
 def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = None) -> dict[str, Any]:
     """Run one mode once, so a package can be checked rather than merely imported.
 
@@ -507,8 +483,9 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
     scored without one, and most modes have one. ``client`` is that client, when the
     caller already settled its route; otherwise one is built on the stored choice.
 
-    When ``model`` is true, data nodes are capped to :data:`SMOKE_ITEMS` items so the
-    smoke checks the package works without running the whole dataset.
+    When ``model`` is true, :func:`~refactory_dsh.sandbox.smoke_sample` limits each
+    data node to :data:`SMOKE_ITEMS` items so the smoke checks the package works
+    without running the whole dataset.
     """
     import sys
     import tempfile
@@ -523,14 +500,13 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
         client = DshModelClient()
 
     on_item = None
-    saved_limits: dict[str, int] = {}
+    sample: dict[str, Any] = {}
     if model:
         route = client.route() if callable(getattr(client, "route", None)) else {}
         provider = route.get("provider", "")
         model_id = route.get("model", "")
         print(f"refactory: smoke {identifier} with {provider}/{model_id}",
               file=sys.stderr, flush=True)
-        saved_limits = _cap_data_nodes(mode, SMOKE_ITEMS)
 
         def on_item(event: str, _node_id: str, item_id: str, index: int, total: int, **kw: Any) -> None:
             if event == "start":
@@ -542,12 +518,12 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
                 print(f"  item {index + 1}/{total} ({item_id}) {tag}",
                       file=sys.stderr, flush=True)
 
-    try:
-        with tempfile.TemporaryDirectory(prefix="refactory-smoke-") as tmp:
-            result = mode.evaluate(Path(tmp), model=client, on_item=on_item)
-    finally:
-        if saved_limits:
-            _restore_data_nodes(mode, saved_limits)
+    with tempfile.TemporaryDirectory(prefix="refactory-smoke-") as tmp:
+        if model:
+            from refactory_dsh.sandbox import smoke_sample
+
+            sample = smoke_sample(mode, Path(tmp), SMOKE_ITEMS)
+        result = mode.evaluate(Path(tmp), model=client, on_item=on_item)
     # A person who fixed a package whose run's smoke failed clears the listing's mark by
     # smoking it here; a package with nothing recorded is left as it is (dm-264).
     if result.exit_ok and smoke_state(package.name, Path(project)) != SMOKE_PASSED:
@@ -567,6 +543,8 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
                        if isinstance(result.score, (int, float)) and not isinstance(result.score, bool)
                        else "not scored"),
         "iterations": result.iterations,
+        **({"smoke_sample": f"{len(sample.get('items', []))} items (limit {sample['item_limit']})"}
+           if sample else {}),
     }
 
 
