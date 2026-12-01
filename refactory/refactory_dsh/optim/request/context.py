@@ -495,6 +495,11 @@ class ProposalContext:
     #: (``{candidate_id: {"n", "se", "aggregate"}}``), for noise annotations
     #: beside score comparisons.  Empty when no candidate has been evaluated.
     score_evidence: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: Self-ranked drafts per proposal call (``LoopConfig.proposal_drafts``). When
+    #: K > 1, the answer format asks the model to write K different drafts,
+    #: critique and rank them, and return the best as the normal ``proposals``
+    #: output. 1 (the default) adds nothing to the answer format.
+    proposal_drafts: int = 1
 
     def _settled(self) -> frozenset[str]:
         """The lines an item's step does not repeat (`settled_for`) over this request's
@@ -839,7 +844,8 @@ class ProposalContext:
         sections += ["", "## Answer", answer_instructions(
             self.catalogue, parsimony=self.parsimony,
             items=_item_count(self.item_records) if self.score_is_item_mean else 0,
-            code_nodes=self.code_nodes, analysts_ran=self.analysis is not None)]
+            code_nodes=self.code_nodes, analysts_ran=self.analysis is not None,
+            proposal_drafts=self.proposal_drafts)]
         if self.max_edits > 1:
             sections += ["", bundle_instructions(self.max_edits, self.catalogue,
                                                  proposals=self.proposals)]

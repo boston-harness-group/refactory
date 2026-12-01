@@ -298,6 +298,8 @@ Set these in a profile (`refactory profile-save --name NAME --spec '{"settings":
 | `analyst_merge_batch_size` | with `analysts` on: finding lists per merge call, at least 2 (SkillOpt's `merge_batch_size`) | 8 |
 | `analyst_max_batches` | with `analysts` on: the most analyst calls per round, failure batches first; 0 is no limit, as SkillOpt | 0 |
 | `integrity_judge` | one optimizer-model call per proposal asks whether its benefit depends on how the data, grader or environment happen to be built (`docs/outer-loop.md`, "The integrity judge"); `on` (or `veto`) refuses an `exploit` or `suspect` verdict about what the change adds before evaluation (`E-integrity`) in every category (never an inherited finding, a judge error or a salvaged reply), `flag` (or `warn`) only shows verdicts; `'{"mode": "on", "policy": {"answer_leak": "off", "train_overfit": "warn"}}'` sets categories one by one; precedence: the run's per-category setting, a Task's `integrity_allowances`, the run's default, then (with no run default) a Task's `integrity_policy` | off |
+| `proposal_drafts` | drafts per proposal call (1–5); when K > 1, the proposer writes K drafts and the configured ranker (`proposal_ranker`) chooses among them; a single model call with no extra evaluation; the `DraftSet` is recorded in `optimizer_trace.jsonl` and not shown to later rounds (see `docs/outer-loop.md`, "Drafts and ranking") | 1 |
+| `proposal_ranker` | which ranker chooses among K drafts when `proposal_drafts > 1`: `self` (the proposer's own choice) or one a package contributes (`Package.rankers`); no effect with K = 1 (a warning is logged) | self |
 | `train_minibatch` | with the validation gate: score each epoch's candidates on `n` train items sampled with the per-epoch seed (the edited candidate too, so the optimizer's evidence is that minibatch); 0 or a train part of `n` items or fewer scores the whole train part; val and test are unaffected; refused without the gate and when changed on resume | 0 |
 
 **For Task-bound modes, candidates use the training items and the winner is audited on held-out items.** Modes without a data split report holdout as not applicable. The part travels in the run directory (`subset.json` beside each candidate), not in a knob, so a search cannot choose its own exam; the audit lands in `<run root>/holdout.json` and in the report as `{"train", "holdout", "gap", "overfit", "threshold", "standard_error", "instances"}`, with `overfit` true when `train − holdout` exceeds 0.15; the gap's standard error from the two scores and the parts' sizes is reported beside it for information. A winner that is the seed, which the search did not change, is never overfit; the note says why. The score the search compares has the size cost taken off it, and the unpenalised number is recorded beside it as `raw_score`. `refactory best` reports the audit, and `refactory adopt` refuses an overfit winner unless you pass `--allow-overfit`.
@@ -438,6 +440,32 @@ in the intent ledger. A note given with `proceed`, in the same call or a later o
 before resuming, becomes a gate correction written into `design.md` before the build.
 An up-front `--verdict gate_strategy=proceed` is persisted as a run-scoped ledger
 entry and survives a resume.
+
+## Task check
+
+`refactory task check <task-ref>` runs cheap (no model calls) checks that tell
+whether a task is sound before anyone optimizes on it. Five checks:
+
+1. **Reference-output scoring** — the gold answer scores full marks; empty and
+   garbage outputs score zero; a scorer that passes the bare form but fails
+   typical reply wrappers is flagged as *format-fragile* (WARN).
+2. **Scorer determinism** — the same output scored twice gives the same result.
+3. **Leaks** — the answer readable from the item file nodes actually receive
+   (whole-token match; short/common answers and the declared `choices_field`
+   are exempt).
+4. **IDs and split** — unique IDs, no ID in two parts, part sizes reported.
+5. **Label balance** — distribution of correct labels; WARN when any label
+   holds more than 1.5× its fair share.
+
+| option | what it does |
+|---|---|
+| `--json` | machine-readable JSON output |
+| `--items N` | limit checks to *N* items |
+| `--part P` | select one part from the split |
+| `--cases DIR` | a directory of gold-output files, layout `<item_id>/<case_name>/<files>`; accepted case names: `gold`, `gold_pred` |
+| `--project DIR` | project root for card-based tasks |
+
+Exit code 0 when no check FAILs, 1 otherwise. WARN does not fail the run.
 
 ## Pin management
 

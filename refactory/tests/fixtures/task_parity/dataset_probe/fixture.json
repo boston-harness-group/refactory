@@ -1,0 +1,200 @@
+{
+  "task_ref": "refactory_packages.dataset_probe.tasks:CountingTask",
+  "declarations": {
+    "graded_files": [
+      "seen.json"
+    ],
+    "item_files": {},
+    "tool_environment": null,
+    "grader_fields": [],
+    "item_metadata": [],
+    "item_context": []
+  },
+  "parts": {
+    "train/seed_0": {
+      "ids": [
+        "alpha"
+      ],
+      "items": {
+        "alpha": {
+          "current_item": {
+            "id": "alpha",
+            "path": null
+          },
+          "begin": {
+            "id": "alpha",
+            "path": null
+          },
+          "item_files": {},
+          "item_meta": {},
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "alpha": {
+          "empty": {
+            "id": "alpha",
+            "passed": false,
+            "score": 0.0,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": null
+          },
+          "seen_both": {
+            "id": "alpha",
+            "passed": true,
+            "score": 1.0,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": null
+          }
+        }
+      }
+    },
+    "train/seed_1": {
+      "ids": [
+        "alpha"
+      ],
+      "items": {
+        "alpha": {
+          "current_item": {
+            "id": "alpha",
+            "path": null
+          },
+          "begin": {
+            "id": "alpha",
+            "path": null
+          },
+          "item_files": {},
+          "item_meta": {},
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "alpha": {
+          "empty": {
+            "id": "alpha",
+            "passed": false,
+            "score": 0.0,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": null
+          },
+          "seen_both": {
+            "id": "alpha",
+            "passed": true,
+            "score": 1.0,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": null
+          }
+        }
+      }
+    },
+    "test/seed_0": {
+      "ids": [
+        "beta"
+      ],
+      "items": {
+        "beta": {
+          "current_item": {
+            "id": "beta",
+            "path": null
+          },
+          "begin": {
+            "id": "beta",
+            "path": null
+          },
+          "item_files": {},
+          "item_meta": {},
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "beta": {
+          "empty": {
+            "id": "beta",
+            "passed": false,
+            "score": 0.0,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": null
+          },
+          "seen_both": {
+            "id": "beta",
+            "passed": true,
+            "score": 0.5,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": null
+          }
+        }
+      }
+    },
+    "test/seed_1": {
+      "ids": [
+        "beta"
+      ],
+      "items": {
+        "beta": {
+          "current_item": {
+            "id": "beta",
+            "path": null
+          },
+          "begin": {
+            "id": "beta",
+            "path": null
+          },
+          "item_files": {},
+          "item_meta": {},
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "beta": {
+          "empty": {
+            "id": "beta",
+            "passed": false,
+            "score": 0.0,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": null
+          },
+          "seen_both": {
+            "id": "beta",
+            "passed": true,
+            "score": 0.5,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": null
+          }
+        }
+      }
+    }
+  },
+  "grader_secrets_train": []
+}

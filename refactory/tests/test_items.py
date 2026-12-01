@@ -1539,3 +1539,83 @@ def test_only_feedback_saying_wrong_is_counted(tmp_path, monkeypatch, value, cou
     monkeypatch.setattr(task_module, "gold_feedback_on", lambda workdir: False)
     feedback.train_feedback(ctx)
     assert feedback.told_wrong(pass_dir) == counted
+
+
+def test_command_begin_strips_grader_fields(tmp_path):
+    """command_begin must not leak grader-only fields into its return value.
+
+    The spine stores the return value and hands it to the driver and subagent;
+    grader fields (the item's answer) must stay hidden.
+    """
+    from refactory_dsh import task as task_module
+
+    class GraderTask(task_module.Task):
+        name = "grader_leak_check"
+        grader_fields = ("answer", "solution")
+
+        def instances(self):
+            return [
+                task_module.TaskInstance(
+                    id="q1",
+                    metadata={"prompt": "What is 2+2?", "answer": "4", "solution": "add them"},
+                ),
+            ]
+
+        def setup(self, instance, workspace):
+            pass
+
+        def verify(self, instance, workspace):
+            return task_module.VerifyResult(passed=True, score=1.0)
+
+    task_module.register_task("grader_leak_check", GraderTask)
+
+    node = _declared(_data_graph(task_ref="grader_leak_check"), tmp_path)
+    result = items.command_begin(node, tmp_path, 0)
+
+    assert "pass_dir" in result
+    assert "id" in result
+    assert result["id"] == "q1"
+    assert result["prompt"] == "What is 2+2?"
+    assert "answer" not in result, f"grader field 'answer' leaked: {result}"
+    assert "solution" not in result, f"grader field 'solution' leaked: {result}"
+
+
+def test_command_begin_strips_grader_fields_concurrent(tmp_path):
+    """The concurrent begin path also strips grader fields."""
+    from refactory_dsh import task as task_module
+
+    class GraderConcTask(task_module.Task):
+        name = "grader_conc_check"
+        grader_fields = ("expected",)
+
+        def instances(self):
+            return [
+                task_module.TaskInstance(id="c1", metadata={"input": "hi", "expected": "hello"}),
+                task_module.TaskInstance(id="c2", metadata={"input": "bye", "expected": "goodbye"}),
+            ]
+
+        def setup(self, instance, workspace):
+            pass
+
+        def verify(self, instance, workspace):
+            return task_module.VerifyResult(passed=True, score=1.0)
+
+    task_module.register_task("grader_conc_check", GraderConcTask)
+
+    graph = nn.Graph()
+    graph.add(nn.Node(
+        "data", "data", subgraph_entry="work", subgraph_exit="work",
+        task_ref="grader_conc_check",
+        writes=(CURRENT_ITEM,), produces=("item_scores",),
+    ))
+    graph.add(nn.Node(
+        "work", "op", call="loop_ops:record_item",
+        reads=(CURRENT_ITEM,), writes=("seen.json",), produces=("seen",),
+    ))
+    graph.connect("data", "work")
+    node = _declared(graph, tmp_path)
+
+    items.command_prepare(node, tmp_path, requested=2)
+    result = items.command_begin(node, tmp_path, 0, concurrent=True)
+    assert "expected" not in result, f"grader field 'expected' leaked in concurrent begin: {result}"
+    assert "pass_dir" in result

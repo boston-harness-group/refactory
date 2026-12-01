@@ -163,6 +163,7 @@ class _ContextMixin:
             flip_items=self._flip_items() if self.config.analysts else [],
             proposal_targets=self._proposal_targets() if self.config.analysts else [],
             score_evidence=self._score_evidence_map(),
+            proposal_drafts=int(getattr(self.config, "proposal_drafts", 1) or 1),
         )
 
     def _checkpoint_board(self, n: int) -> list[Candidate]:

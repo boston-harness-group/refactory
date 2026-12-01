@@ -1,0 +1,22 @@
+{
+  "benchmark": "SpreadsheetBench Synthetic",
+  "source": "synthetic",
+  "revision": "synthetic",
+  "archive": "synthetic",
+  "archive_sha256": "synthetic",
+  "archive_bytes": 0,
+  "dataset_json_sha256": "b0a0593c53298e4db443eacb3680179a294722c6f4fb69844a143bd258caadfa",
+  "split_source": "synthetic",
+  "parts": {
+    "train": [
+      "90001",
+      "90002"
+    ],
+    "val": [
+      "90003"
+    ],
+    "test": [
+      "90004"
+    ]
+  }
+}

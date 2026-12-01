@@ -325,6 +325,8 @@ from .types import (  # noqa: F401, E402
     NODE_OBJECT_FIELDS,
     REASONING_FIELDS,
     Candidate,
+    Draft,
+    DraftSet,
     Proposal,
     Rejection,
     RunStopped,
@@ -461,6 +463,20 @@ class Optimizer:
             low, high = knob.range()
             return (high if high is not None else 0.0) > (low if low is not None else 0.0)
         return bool(knob.alternatives(current))
+
+    # ── drafts source ────────────────────────────────────────────────────────
+    def propose_drafts(
+        self, ctx: "ProposalContext", k: int, n: int, parents: Sequence["Candidate"]
+    ) -> "DraftSet":
+        """Produce drafts for ranking; *n* is the batch size the loop wants.
+
+        The base default calls ``self.propose(ctx, max(k, n), parents)`` and
+        wraps every returned proposal as an unranked draft, chosen in order.
+        """
+        proposals = self.propose(ctx, max(k, n), parents)
+        drafts = tuple(Draft(proposal=p, rank=0) for p in proposals)
+        return DraftSet(drafts=drafts, chosen=tuple(range(len(drafts))),
+                        requested=k)
 
     # ── the part a subclass writes ─────────────────────────────────────────
     def propose(

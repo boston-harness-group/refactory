@@ -180,6 +180,8 @@ class _ProposeMixin:
                 # never the optimizer's latest, which may be a later retry's.
                 **({"considered": str(notes["considered"])} if notes.get("considered")
                    else {}),
+                **({"ranker": getattr(self, "_ranker", None) and self._ranker.name}
+                   if int(getattr(self.config, "proposal_drafts", 1) or 1) > 1 else {}),
                 "epoch": self.epoch,
             })
             # Journaled, so a resumed run still shows the optimizer its own reasoning.
@@ -541,9 +543,20 @@ class _ProposeMixin:
             return self._propose_per_slot(run, parents, n)
         return self._propose_single(run, parents, n)
 
+    def rank_drafts(
+        self, run: Run, ctx: ProposalContext, drafts: Any, n: int
+    ) -> Any:
+        """Rank a set of drafts through the configured ranker.
+
+        In the loop so a future evaluate-on-minibatch ranker has ``run``.
+        """
+        return self._ranker.rank(ctx, drafts, n)
+
     def _propose_single(self, run: Run, parents: Sequence[Candidate], n: int) -> list[Proposal]:
         """One optimizer call asking for ``n`` proposals (the original path)."""
         from refactory_dsh.budgets import BudgetExhausted
+
+        K = int(getattr(self.config, "proposal_drafts", 1) or 1)
 
         self.optimizer.proposal_rounds += 1
         # Which attempt of this generation's proposal round this is: a retry after a
@@ -555,11 +568,28 @@ class _ProposeMixin:
             if hasattr(self.optimizer, "last_analysis"):
                 self.optimizer.last_analysis = None
             try:
-                proposals = self.optimizer.propose(context, n, parents)
+                if K > 1:
+                    draft_set = self.optimizer.propose_drafts(context, K, n, parents)
+                else:
+                    proposals = self.optimizer.propose(context, n, parents)
             finally:
                 # Journaled whether or not the proposal call succeeded: the analysts'
                 # calls were paid either way.
                 self._keep_analysis()
+            if K > 1:
+                if not draft_set or not draft_set.drafts:
+                    return []
+                ranked = self.rank_drafts(run, context, draft_set, n)
+                if not ranked.chosen:
+                    return []
+                proposals = [
+                    ranked.drafts[i].proposal
+                    for i in ranked.chosen if i < len(ranked.drafts)
+                ]
+                self.optimizer.record_call(
+                    kind="ranked_drafts", epoch=context.epoch,
+                    generation=context.generation,
+                    draft_set=ranked.to_dict())
             return proposals
         except BudgetExhausted as exc:
             self.optimizer.proposal_failures.append(f"{type(exc).__name__}: {exc}")
@@ -592,6 +622,7 @@ class _ProposeMixin:
         """
         from refactory_dsh.budgets import BudgetExhausted
 
+        K = int(getattr(self.config, "proposal_drafts", 1) or 1)
         choose = getattr(self.optimizer, "choose_parent", None)
         all_proposals: list[Proposal] = []
         shared_analysis: dict[str, Any] | None = None
@@ -640,12 +671,31 @@ class _ProposeMixin:
                         slot_levels.append(missing[0])
                         context = dataclasses.replace(context, edit_levels=[missing[0]])
                 try:
-                    proposals = self.optimizer.propose(context, 1, parents)
+                    if K > 1:
+                        draft_set = self.optimizer.propose_drafts(context, K, 1, parents)
+                    else:
+                        proposals = self.optimizer.propose(context, 1, parents)
                 finally:
                     self._keep_analysis()
                     # Capture the first slot's analysis for sharing.
                     if slot == 0 and shared_analysis is None:
                         shared_analysis = getattr(self.optimizer, "last_analysis", None)
+                if K > 1:
+                    if draft_set and draft_set.drafts:
+                        ranked = self.rank_drafts(run, context, draft_set, 1)
+                        if ranked.chosen:
+                            proposals = [
+                                ranked.drafts[i].proposal
+                                for i in ranked.chosen if i < len(ranked.drafts)
+                            ]
+                        else:
+                            proposals = []
+                        self.optimizer.record_call(
+                            kind="ranked_drafts", epoch=context.epoch,
+                            generation=context.generation, slot=slot + 1,
+                            draft_set=ranked.to_dict())
+                    else:
+                        proposals = []
                 all_proposals.extend(proposals or [])
             except BudgetExhausted as exc:
                 self.optimizer.proposal_failures.append(f"{type(exc).__name__}: {exc}")

@@ -78,7 +78,10 @@ def full_items(node: Node, workdir: Path) -> list[dict[str, Any]]:
         from refactory_dsh.task import load_task, subset_part_seed
 
         part, seed = subset_part_seed(workdir)
-        items = task_items(load_task(node.task_ref, workdir), part=part, seed=seed)
+        task = load_task(node.task_ref, workdir)
+        items = task_items(task, part=part, seed=seed)
+        if getattr(task, "_dataset_api", False) and node.limit:
+            items = items[: int(node.limit)]
     return items
 
 

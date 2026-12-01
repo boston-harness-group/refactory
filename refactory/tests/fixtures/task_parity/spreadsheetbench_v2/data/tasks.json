@@ -1,0 +1,38 @@
+[
+  {
+    "id": "sb2-synth-001",
+    "instruction": "Synthetic instruction t001",
+    "category": "Debugging",
+    "answer_position": "Sheet1!A1:A2",
+    "input": "Debugging/t001/input.xlsx",
+    "golden": "Debugging/t001/golden.xlsx",
+    "source_key": "Debugging/t001"
+  },
+  {
+    "id": "sb2-synth-002",
+    "instruction": "Synthetic instruction t002",
+    "category": "Financial_Model",
+    "answer_position": "Sheet1!A1:A2",
+    "input": "Financial_Model/t002/input.xlsx",
+    "golden": "Financial_Model/t002/golden.xlsx",
+    "source_key": "Financial_Model/t002"
+  },
+  {
+    "id": "sb2-synth-003",
+    "instruction": "Synthetic instruction t003",
+    "category": "Template",
+    "answer_position": "Sheet1!A1:A2",
+    "input": "Template/t003/input.xlsx",
+    "golden": "Template/t003/golden.xlsx",
+    "source_key": "Template/t003"
+  },
+  {
+    "id": "sb2-synth-004",
+    "instruction": "Synthetic instruction t004",
+    "category": "Debugging",
+    "answer_position": "Sheet1!A1:A2",
+    "input": "Debugging/t004/input.xlsx",
+    "golden": "Debugging/t004/golden.xlsx",
+    "source_key": "Debugging/t004"
+  }
+]

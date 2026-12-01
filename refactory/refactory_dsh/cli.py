@@ -685,6 +685,24 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--run", type=str, default=None, metavar="DIR",
                         help="check a specific run's driver pin state")
 
+    # ── task checks ──
+    task_group = sub.add_parser(
+        "task", help="task utilities: check a task's scorer, leaks, IDs and labels",
+    )
+    task_sub = task_group.add_subparsers(dest="task_action", required=True)
+    task_check = task_sub.add_parser(
+        "check",
+        help="run cheap checks that tell whether a task is sound before anyone optimizes on it",
+    )
+    task_check.add_argument("task_ref", help="Task reference (module:Class, name, or card.toml)")
+    task_check.add_argument("--json", action="store_true", help="machine-readable JSON output")
+    task_check.add_argument("--items", type=int, default=None, metavar="N",
+                            help="limit checks to N items per part")
+    task_check.add_argument("--part", default=None, help="select one part")
+    task_check.add_argument("--cases", default=None, metavar="DIR",
+                            help="cases directory for file-based tasks")
+    task_check.add_argument("--project", default=None, help="project root")
+
     # ── pin management ──
     pin_group = sub.add_parser("pin", help="manage driver pins")
     pin_sub = pin_group.add_subparsers(dest="pin_action")
@@ -812,6 +830,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.verb == "graph":
         from refactory_dsh.code_graph import cli_graph
         return cli_graph(args)
+    if args.verb == "task":
+        return _cmd_task(args)
     if args.verb == "model":
         return _cmd_model(args)
     if args.verb == "pin":
@@ -823,6 +843,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.verb == "package":  # handled before argparse; kept for completeness
         return _forward("refactory_dsh.registry", [])
     parser.error(f"unknown verb {args.verb!r}")  # pragma: no cover - argparse rejects first
+    return 2
+
+
+def _cmd_task(args: argparse.Namespace) -> int:
+    """Task utilities: check."""
+    if args.task_action == "check":
+        from refactory_dsh.task_check import cli_main
+
+        check_argv = [args.task_ref]
+        if args.json:
+            check_argv.append("--json")
+        if args.items is not None:
+            check_argv += ["--items", str(args.items)]
+        if args.part:
+            check_argv += ["--part", args.part]
+        if args.cases:
+            check_argv += ["--cases", args.cases]
+        if args.project:
+            check_argv += ["--project", args.project]
+        return cli_main(check_argv)
+    print("usage: refactory task {check}", file=sys.stderr)
     return 2
 
 

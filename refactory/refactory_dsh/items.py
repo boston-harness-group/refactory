@@ -1334,7 +1334,7 @@ def command_begin(node: Node, workdir: Path, index: int, *, concurrent: bool = F
             # Do NOT increment failed here: the subsequent `end --failed`
             # call from the spine will increment it exactly once (Ask 1).
             return {"error": str(exc)}
-    return {**item, "pass_dir": str(pass_dir)}
+    return {**node_item(item, task), "pass_dir": str(pass_dir)}
 
 
 def _existing_item_record(workdir: Path, item_id: str) -> dict[str, Any] | None:

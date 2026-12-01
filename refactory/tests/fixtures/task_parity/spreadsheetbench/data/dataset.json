@@ -1,0 +1,30 @@
+[
+  {
+    "id": "90001",
+    "instruction": "Synthetic instruction for item 90001",
+    "instruction_type": "Cell-Level",
+    "answer_position": "Sheet1!A1:A2",
+    "spreadsheet_path": "spreadsheet/90001"
+  },
+  {
+    "id": "90002",
+    "instruction": "Synthetic instruction for item 90002",
+    "instruction_type": "Sheet-Level",
+    "answer_position": "Sheet1!A1:A2",
+    "spreadsheet_path": "spreadsheet/90002"
+  },
+  {
+    "id": "90003",
+    "instruction": "Synthetic instruction for item 90003",
+    "instruction_type": "Cell-Level",
+    "answer_position": "Sheet1!A1:A2",
+    "spreadsheet_path": "spreadsheet/90003"
+  },
+  {
+    "id": "90004",
+    "instruction": "Synthetic instruction for item 90004",
+    "instruction_type": "Sheet-Level",
+    "answer_position": "Sheet1!A1:A2",
+    "spreadsheet_path": "spreadsheet/90004"
+  }
+]

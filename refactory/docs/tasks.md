@@ -1,0 +1,183 @@
+# Writing a Task with Dataset + Scorer
+
+A task is a **Dataset** (the items) paired with a **scorer** (the verdict).
+The `refactory_dsh.tasks` module provides both, plus readers and helpers
+for the common patterns.
+
+## Minimal example
+
+```python
+from refactory_dsh import tasks
+
+class MathQA(tasks.Dataset):
+    inputs = ("question",)           # what the workflow node sees
+    answer = "answer"                # the gold field (shown as label)
+    def __init__(self, path):
+        self.rows = tasks.read_jsonl(path)
+    def __len__(self):
+        return len(self.rows)
+    def __getitem__(self, i):
+        return self.rows[i]
+
+task = tasks.Task(MathQA("data.jsonl"), scorer=tasks.exact_match)
+```
+
+## Dataset
+
+Subclass `tasks.Dataset` and implement `__len__` and `__getitem__`.
+
+| Attribute   | Default | Purpose |
+|-------------|---------|---------|
+| `inputs`    | `()`    | Fields the workflow node sees; everything else is hidden |
+| `answer`    | `""`    | Gold-answer field name; auto-fills `label`/`label_text` |
+| `split`     | `None`  | `{"val": 0.2, "test": 0.2, "seed": 0}` → ID-list manifest |
+| `files`     | `()`    | Reserved for future file-backed items |
+| `tools`     | `None`  | `ToolEnvironment` for the workspace |
+| `context`   | `()`    | Item fields sent as context to the optimizer |
+
+Override `transform(item, seed)` to vary items per seed
+(e.g. shuffle multiple-choice options). It is called only when a seed
+is provided; without a seed the item is used as-is.
+
+Override `setup(item, workspace)` to prepare the workspace for one item
+(copy files, write configs).
+
+## Task
+
+`tasks.Task` subclasses the base `task.Task`, so every consumer — the
+walker, the spine, profiles, the loop — works unchanged.
+
+```python
+class MyTask(tasks.Task):
+    name = "my_task"
+    graded_files = ("answer.txt",)
+    grader_fields = ("secret",)      # hidden from the workflow node
+
+    def __init__(self):
+        super().__init__(MyDataset(), scorer=my_scorer)
+```
+
+**Class attributes** (read by the validator from the class, not the instance):
+`graded_files`, `grader_outputs`, `item_files`, `grader_fields`,
+`item_metadata`, `item_context`, `tool_environment`.
+
+When `grader_fields` is **not set** on the subclass, it is auto-computed:
+every item field not in `inputs` (and not `id`) is hidden, including `path`.
+Set `grader_fields` explicitly to keep `path` visible.
+
+## Scorer
+
+A scorer receives `(item: dict, output: ScorerOutput)` and returns a
+`Verdict` or a bare float.
+
+```python
+def my_scorer(item, output):
+    expected = item["answer"]
+    return tasks.Verdict(
+        score=1.0 if output.reply.strip() == expected else 0.0,
+        passed=output.reply.strip() == expected,
+        prediction=output.reply.strip(),
+    )
+```
+
+`ScorerOutput.reply` is the text of the first graded file.
+`ScorerOutput.files` is `{name: Path}` for every file in the workspace.
+
+## No-code TOML cards
+
+A `.toml` file can define a task without Python:
+
+```toml
+source = "data.jsonl"
+inputs = ["question"]
+answer = "answer"
+scorer = "exact_match"
+```
+
+Load with `tasks.load_card("path/to/task.toml")`.
+
+## Readers
+
+- `tasks.read_jsonl(path)` — JSONL → `list[dict]`, auto-assigns `id`
+- `tasks.read_csv(path)` — CSV → `list[dict]`, auto-assigns `id`
+
+## Built-in scorers
+
+- `tasks.exact_match` — score 1 when reply matches the `answer` field
+- `tasks.answer_match` — extracts the final answer, strips prefixes/formatting, compares case-insensitively; numeric equivalence ("4.0" = "4")
+
+## Split
+
+A `split` on the dataset or card becomes a deterministic train/val/test
+partition via `Task.parts_manifest()`. Fractions are of the total; train
+is the remainder. The `seed` shuffles item IDs before splitting.
+
+```python
+class MyDataset(tasks.Dataset):
+    split = {"val": 0.2, "test": 0.2, "seed": 0}
+```
+
+```toml
+[split]
+val = 0.2
+test = 0.2
+seed = 0
+```
+
+The loop picks up the manifest automatically before the first evaluation
+(an explicit `config.parts_manifest` overrides it). The same seed always
+gives the same manifest; a different seed gives a different one.
+
+## Checking a task
+
+`refactory task check <task-ref>` runs five cheap (no model calls) checks before
+optimization. See [CLI — Task check](cli.md#task-check) for the full option
+table. The checks cover reference-output scoring, scorer determinism, answer
+leaks, ID uniqueness and split integrity, and label balance. Exit code 0 means
+no check FAILed; `--json` gives machine-readable output.
+
+### Reference output hook
+
+Override `Dataset.reference_output(item)` to supply the gold output for
+check 1. Return a string (the reply text) or a `{filename: Path}` mapping
+for file-based tasks. The default returns `item[self.answer]` as a string.
+
+### `--cases` layout
+
+`--cases DIR` expects the task_fixtures layout: `<item_id>/<case_name>/<files>`.
+Accepted gold case names: **`gold`**, **`gold_pred`** (the name SpreadsheetBench
+V2 recorded cases use). The first match wins.
+
+## Discovery tasks (`discovery_math`)
+
+Three single-item math discovery tasks from Jia et al., "When Does the Harness
+Matter for LLM-Driven Discovery?" (2025). Each task is a sealed-script mode: the
+candidate program runs in a provisioned Python 3.12 environment (numpy, scipy)
+and writes `construction.json`; the scorer validates and normalises against the
+best-known value.
+
+| Task | Mode name | Objective | Best known |
+|------|-----------|-----------|------------|
+| Circle packing (26 in [0,1]^2) | `circle_packing` | sum of radii | 2.6359830849 |
+| Heilbronn (13 pts, convex) | `heilbronn` | min triangle / hull area | 0.030936889 |
+| C2 (second autocorrelation) | `c2` | ||f*f||\_2^2 / (||f*f||\_1 ||f*f||\_inf) | 0.96359 |
+
+Scorer design:
+
+- **Circle packing**: tolerance 1e-9 (stricter than SkyDiscover's 1e-6).
+- **Heilbronn**: exact rational arithmetic via `fractions.Fraction` on the
+  submitted float coordinates. Scale-invariant by definition (ratio of areas).
+- **C2**: rescales values by max amplitude before computing the autocorrelation
+  norms, ensuring amplitude invariance over the full float range.
+
+Starting programs adapted from SkyDiscover (Apache-2.0,
+[google-deepmind/alphaevolve\_results](https://github.com/google-deepmind/alphaevolve_results)).
+The C2 starting program is a constant function (`[1.0]*50`), not SkyDiscover's
+original (which requires jax/optax, unavailable in the pinned environment).
+
+## Rulings (new-API only)
+
+1. **Limit**: a data node's `limit` caps new-API Task items (old-API ignores it).
+2. **Metadata id**: eliminated by design — items are dicts with one `id` key.
+3. **Path hidden**: auto-computed `grader_fields` excludes `path` from visibility
+   unless the dataset's `inputs` includes it.

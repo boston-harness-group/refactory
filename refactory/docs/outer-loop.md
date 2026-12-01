@@ -51,7 +51,9 @@ candidates are kept. The `selection` setting (`loop/config.py:475`) controls how
   `loop/paired.py:14`) on same-round per-item val scores beats the incumbent, with
   Holm-Bonferroni correction across the round's candidates at `paired_alpha` (default
   0.10, `loop/config.py:539`). Among passing candidates, the one with the best paired
-  margin is kept. Parents are the pool, as under `pool`.
+  margin is kept. Parents are the pool, as under `pool`. The report and journal
+  give a re-scored candidate's val score as the mean of its measurements;
+  selection uses the gate's own comparisons, unchanged.
 
   **False-keep control.** `paired` controls the false-keep rate at `paired_alpha`
   (the probability of accepting a candidate that is not truly better). With the
@@ -1156,6 +1158,85 @@ The strategies that deliberately ask one call for *N* proposals keep the single 
 `best_of_n` and `autoscientists` (through `_sample_from_optimizer`, which signals this
 via `strategy_decision["samples"]`).  The `portfolio` round's one-per-edit-level
 behaviour is preserved: each slot is told which level to propose.
+
+### Drafts and ranking (`proposal_drafts`, `proposal_ranker`)
+
+The loop separates *producing* drafts from *choosing* among them.
+
+**Drafts source.** `Optimizer.propose_drafts(ctx, k, n, parents) -> DraftSet` produces
+K draft proposals.  *k* is the number of drafts requested; *n* is the batch size the
+loop wants (how many proposals to install).  The base default calls
+`self.propose(ctx, max(k, n), parents)` and wraps each proposal as an unranked draft.
+`AutoresearchOptimizer` overrides it: one model call writes K drafts with critiques and
+a self-ranking; the `propose()` return values are the chosen entries (identity preserved),
+and extra parsed drafts are appended for ranking context.  `PickedParent` forwards to
+its proposer.
+
+**Ranking step.** `rank_drafts(run, ctx, drafts, n)` in the loop delegates to the
+configured `DraftRanker` (`optim.ranking`).  The ranker receives the round's
+`ProposalContext`, so a future judge sees the same evidence the proposer saw.  It
+returns the `DraftSet` with ranks filled, `chosen` set, and `mode` = the ranker's
+name.
+
+**Config.** `proposal_drafts: K` (1–5, default 1) sets how many drafts the proposer
+writes.  `proposal_ranker` (default `"self"`) names the ranker, resolved like
+`parent_picker`: built-in names plus `Package.rankers`.  With K = 1 the plain
+`optimizer.propose` path runs and the ranker is not called; a non-default ranker with
+K = 1 logs a warning.
+
+**Built-in ranker: `SelfRanker` ("self").**  Uses the proposer's marked choice if it
+set `chosen`; otherwise by the ranks the drafts carry; otherwise source order.
+
+**Planned rankers** (not built in this change):
+- A separate judge model that sees the round's evidence and the `ProposalContext`.
+- Consistency ranking: pick the draft most consistent with independently sampled others.
+- Minibatch evaluation: run each draft on a small train sample (needs `Run`) and keep
+  the best.
+
+**Writing a ranker.** Subclass `DraftRanker` (`optim.ranking`), set `name`, implement
+`rank`, and register through `Package.rankers`.  The example below picks the draft
+whose proposal has the highest confidence:
+
+```python
+from refactory_dsh.optim.ranking import DraftRanker
+from refactory_dsh.optim.types import DraftSet
+
+class HighConfidenceRanker(DraftRanker):
+    """Pick the draft whose proposal.confidence is highest."""
+
+    name = "high_confidence"
+
+    def rank(self, ctx, drafts, n):
+        scored = sorted(
+            enumerate(drafts.drafts),
+            key=lambda pair: pair[1].proposal.confidence or 0,
+            reverse=True,
+        )
+        chosen = tuple(i for i, _ in scored[:n])
+        return DraftSet(
+            drafts=drafts.drafts,
+            chosen=chosen,
+            mode=self.name,
+            requested=drafts.requested,
+        )
+```
+
+Register it in a package so the config can reference it by name:
+
+```python
+from refactory_dsh.nn.package import Package
+
+Package(
+    name="my_rankers",
+    rankers=(HighConfidenceRanker,),
+)
+```
+
+Then set `proposal_ranker: high_confidence` in the run config.
+
+**Record.** The ranked `DraftSet` is recorded in `optimizer_trace.jsonl` as a following
+row with `kind="ranked_drafts"`, and the journal `proposal` record names the ranker
+when K > 1.  Drafts are NOT shown to later rounds.
 
 ### Item traces as files (`traces/`, written, not read)
 
