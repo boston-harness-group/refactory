@@ -607,7 +607,7 @@ class Difference:
             return f"[{self.aspect}] {self.key}: only on the {side}"
         diff = difflib.unified_diff(self.walker.splitlines(), self.spine.splitlines(), "walker", "spine",
                                     lineterm="", n=1)
-        body = "\n".join(f"    {line[:2000]}" for line in list(diff)[2:40])
+        body = "\n".join(f"    {line[:240]}" for line in list(diff)[2:40])
         return f"[{self.aspect}] {self.key}:\n{body}"
 
 
@@ -693,7 +693,9 @@ def _strip_confinement_patches(aspect: str, key: str, side: str, value: str | No
                     changed = True
                     continue
                 if (entry.get("id") == "sandbox-policy"
-                        and entry.get("config", {}).get("mode") == "workspace-write"):
+                        and entry.get("config", {}).get("mode") == "workspace-write"
+                        and "/.refactory/workspaces/" not in
+                            entry.get("config", {}).get("workspaceRoot", "")):
                     entry = {"id": "sandbox-policy",
                              "config": {"mode": "danger-full-access"}}
                     changed = True
