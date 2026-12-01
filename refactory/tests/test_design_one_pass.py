@@ -194,7 +194,7 @@ def test_the_rewrite_also_shows_the_advisories(tmp_path):
     assert card[:2] == ["Design review: FAIL, 1 unresolved",
                         "- the design is missing the section the build needs, or it is "
                         "empty: ## Changes"]
-    assert run.facts["design_review_attempts_used"] == 1
+    assert run.facts["design_review_attempts_used"] == 2
 
 
 def test_a_rewrite_is_counted_not_a_visit(tmp_path):
@@ -204,9 +204,9 @@ def test_a_rewrite_is_counted_not_a_visit(tmp_path):
     ctx.write_text("design.md", DESIGN_DOC_ANSWER)
     assert design_ops.gate_design_review(ctx) == "proceed"
     ctx.write_text("design.md", DESIGN_DOC_ANSWER.replace("## Changes", "## Notes"))
+    assert design_ops.gate_design_review(ctx) == "reloop"
     assert design_ops.gate_design_review(ctx) == "proceed"
-    assert int(ctx.facts.get("design_review_rewrites", 0)) == 0
-    assert "## Changes" in ctx.facts["design_review_findings"]
+    assert ctx.facts["design_review_rewrites"] == 1
 
 
 @pytest.mark.parametrize("changes", [True, False], ids=["with-changes", "without-changes"])
