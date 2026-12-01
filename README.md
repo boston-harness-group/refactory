@@ -16,7 +16,7 @@ An agent harness is everything around the model that turns it into a working sys
 |---|---|
 | `agent` | A model with tools does a piece of work (draft, solve, review…) in its own workspace |
 | `op` | A code step: deterministic Python that prepares inputs, runs a check or scores |
-| `gate` | Decides where work goes next. Code, a model judge, or you (an approval gate) give the verdict: move on, or send the work back |
+| `gate` | Decides where work goes next. Code, a model, or you (an approval gate) give the verdict: move on, or send the work back |
 | `fork` / `join` | Run branches in parallel and wait for all of them |
 | `data` | Run the steps inside it over every item of a task |
 
@@ -82,7 +82,7 @@ uv run refactory package verify first_tuned
 uv run refactory package smoke first_tuned/adaptive
 ```
 
-To build a harness of your own from a description, see [Create mode](refactory/docs/tutorials/03-author-with-a-model.md) in the authoring guide.
+To build a harness of your own from a description, see [Create mode](refactory/docs/tutorials/03-author-with-a-model.md) in the authoring guide. Create writes the new package into a project folder of yours, never into the refactory checkout, so run it from that folder with `REFACTORY_PROJECT` set, for example `mkdir -p ~/my-harnesses && cd ~/my-harnesses && REFACTORY_PROJECT=$PWD uv run --project ~/refactory refactory ceo "A harness that solves Game of 24 puzzles" --mode create_fast --name game24_pack --task refactory_packages.game24.tasks:Game24Task` (about 20 minutes; the package lands in `.factory/packages/game24_pack/`).
 
 ## Optimize your own task
 
@@ -106,11 +106,11 @@ split = { val = 0.2, test = 0.2, seed = 0 }
 EOF
 ```
 `answer_match` compares the reply's final answer with the gold one, ignoring case, formatting such as "The answer is …", and `4` vs `4.0`.
-**2. Check it** before spending anything on it: a correct answer must pass, empty or garbage output must fail, the answer must not be readable from what the harness sees, and IDs and splits must be sound.
+**2. Check it** before spending anything on it: a correct answer must pass, empty or garbage output must fail, scoring must give the same result twice, the answer must not be readable from what the harness sees, and IDs and splits must be sound.
 ```bash
 uv run --project ~/refactory refactory task check my_task.toml
 ```
-Every line should read PASS or SKIP (label balance applies only to multiple-choice tasks).
+For this card every line reads PASS or SKIP (label balance applies only to multiple-choice tasks). On your own task, a WARN is worth a look and a FAIL names what to fix.
 **3. Build a harness for it** with create mode ([authoring guide](refactory/docs/tutorials/03-author-with-a-model.md)), **then optimize it** ([optimization tutorial](refactory/docs/tutorials/02-optimize-it.md)).
 
 What the loop can change, how it proposes, and how it selects: [Outer-loop reference →](refactory/docs/outer-loop.md) · [Optimization tutorial →](refactory/docs/tutorials/02-optimize-it.md)
