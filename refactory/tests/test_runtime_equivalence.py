@@ -678,7 +678,7 @@ def _strip_confinement_patches(aspect: str, key: str, side: str, value: str | No
                                for ins in (entry.get("insert") or []))))]
         if len(filtered) != len(entries):
             changed = True
-        new_patches.append([path, json.dumps(filtered, indent=2, ensure_ascii=False)])
+        new_patches.append([path, filtered])
     if not changed:
         return value
     route["patches"] = new_patches
