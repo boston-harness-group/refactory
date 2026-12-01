@@ -457,15 +457,18 @@ def check_runner(workdir: Path) -> tuple[str, ...] | None:
     confinement = find(workdir)
     if confinement is None:
         return None
-    from refactory_dsh.workspace import confinement as runner_for
-    from refactory_dsh.paths import dsh_root
+    try:
+        from refactory_dsh.workspace import confinement as runner_for
+        from refactory_dsh.paths import dsh_root
 
-    kind, _ = runner_for({"worker_backend": "dsh"}, Path(dsh_root()).expanduser().resolve())
-    if not kind:
+        root = Path(dsh_root()).expanduser().resolve()
+        kind, _ = runner_for({"worker_backend": "dsh"}, root)
+        if not kind:
+            return None
+        runner, _ = shield(kind, root, confinement, Path(workdir).resolve())
+        return runner
+    except Exception:  # noqa: BLE001
         return None
-    runner, _ = shield(kind, Path(dsh_root()).expanduser().resolve(), confinement,
-                       Path(workdir).resolve())
-    return runner
 
 
 def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path | None,
