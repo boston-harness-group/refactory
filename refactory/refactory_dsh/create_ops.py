@@ -4136,13 +4136,11 @@ FOLLOW_UPS = "reviews/follow-ups.json"
 
 
 def record_follow_ups(ctx: Any, gate: str, findings: list[str], *,
-                      fixed_ids: Sequence[str] = (), replace: bool = True) -> None:
-    """Record ``gate``'s follow-ups, keyed by id so they survive fix rounds.
+                      fixed_ids: Sequence[str] = ()) -> None:
+    """Record ``gate``'s follow-ups, keyed by id so they survive across rounds.
 
-    *replace* (default, for full rounds): the judge reviewed everything, so its list is
-    complete — prior items are dropped.  When *replace* is false (fix rounds), prior items
-    stay unless their id is in *fixed_ids*: the fix-round judge only reviews its own items
-    and cannot re-list follow-ups it was not asked about.
+    Prior items stay unless their id is in *fixed_ids*: an item leaves the PR only
+    when a round's judge explicitly marks it fixed.
     """
     recorded = ctx.read_json(FOLLOW_UPS, {}) if ctx.exists(FOLLOW_UPS) else {}
     if not isinstance(recorded, dict):
@@ -4150,10 +4148,7 @@ def record_follow_ups(ctx: Any, gate: str, findings: list[str], *,
     existing = recorded.get(gate, {})
     if isinstance(existing, list):
         existing = {f"F{i}": item for i, item in enumerate(existing, 1)}
-    if replace:
-        merged: dict[str, str] = {}
-    else:
-        merged = {k: v for k, v in existing.items() if k not in set(fixed_ids)}
+    merged = {k: v for k, v in existing.items() if k not in set(fixed_ids)}
     max_num = max((int(k[1:]) for k in merged if k.startswith("F") and k[1:].isdigit()),
                   default=0)
     seen = set(merged.values())

@@ -251,8 +251,8 @@ def test_dismissed_findings_appear_in_the_follow_ups(tmp_path):
     assert "judge:" in combined, "PR must attribute the reason to the judge"
 
 
-def test_full_round_replaces_fix_round_merges_follow_ups(tmp_path):
-    """Full round replaces all items; fix round keeps prior items until marked fixed."""
+def test_follow_ups_always_merge_and_drop_only_when_marked_fixed(tmp_path):
+    """Every round merges: prior items stay unless explicitly marked fixed."""
     from refactory_dsh.create_ops import record_follow_ups, FOLLOW_UPS
 
     ctx = nn.RunContext(tmp_path, facts={})
@@ -260,20 +260,20 @@ def test_full_round_replaces_fix_round_merges_follow_ups(tmp_path):
     record_follow_ups(ctx, "judge", ["finding B", "finding C"])
     recorded = ctx.read_json(FOLLOW_UPS, {})
     vals = list(recorded["judge"].values())
-    assert "finding B" in vals and "finding C" in vals
-    assert "finding A" not in vals, "full round replaces"
+    assert all(f in vals for f in ["finding A", "finding B", "finding C"]), \
+        "A must survive a round that does not mention it"
 
-    record_follow_ups(ctx, "judge", ["finding D"], replace=False)
+    record_follow_ups(ctx, "judge", ["finding D"])
     recorded = ctx.read_json(FOLLOW_UPS, {})
     vals = list(recorded["judge"].values())
-    assert all(f in vals for f in ["finding B", "finding C", "finding D"])
+    assert all(f in vals for f in ["finding A", "finding B", "finding C", "finding D"])
 
     b_id = next(k for k, v in recorded["judge"].items() if v == "finding B")
-    record_follow_ups(ctx, "judge", [], replace=False, fixed_ids=[b_id])
+    record_follow_ups(ctx, "judge", [], fixed_ids=[b_id])
     recorded = ctx.read_json(FOLLOW_UPS, {})
     vals = list(recorded["judge"].values())
     assert "finding B" not in vals, "fixed item must drop"
-    assert "finding C" in vals and "finding D" in vals
+    assert "finding A" in vals and "finding C" in vals and "finding D" in vals
 
 
 def test_not_a_finding_without_rerun_does_not_account_for_a_core_finding(tmp_path):
@@ -333,6 +333,45 @@ def test_fix_round_keeps_prior_follow_ups_until_marked_fixed(tmp_path):
     assert "follow-up A" not in combined3, "A must drop when marked fixed"
 
 
+def test_full_round_keeps_prior_follow_ups_until_marked_fixed(tmp_path):
+    """A full round (not a fix round) that omits A keeps A on the PR. A drops only
+    when marked fixed."""
+    from refactory_dsh.create_ops import FOLLOW_UPS
+
+    # Round 1 (full): sends back, follow-up A.
+    ctx = _ctx(tmp_path, overwatch_judgment(
+        "redo", must_fix=[_keep("R1"), _keep("R2"), _keep("Q1")],
+        follow_ups=["follow-up A from round 1"]), overwatch_rereads=1)
+    assert design_ops.read_overwatch(ctx) == "proceed"
+    assert str(design_ops.gate_judges(ctx)) == "reloop"
+    r1 = ctx.read_json(FOLLOW_UPS, {})
+    a_id = next(k for k, v in r1["judge"].items() if "follow-up A" in v)
+
+    # Round 2 (full, NOT fix): passes listing only B, omitting A.
+    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment(
+        "pass", must_fix=[_keep("R1"), _keep("R2"), _keep("Q1")],
+        follow_ups=["follow-up B from round 2"]))
+    ctx.write_json(design_ops.FINDINGS_FILE, design_ops.design_findings(ctx))
+    ctx.set_fact("overwatch_rereads", 1)
+    assert design_ops.gate_judges(ctx) == "proceed"
+    r2 = ctx.read_json(FOLLOW_UPS, {})
+    vals = list(r2["judge"].values())
+    combined = " ".join(vals)
+    assert "follow-up A" in combined, "A must stay in a full round that omits it"
+    assert "follow-up B" in combined, "B must be recorded"
+
+    # Round 3 (full): marks A fixed → A drops.
+    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment(
+        "pass", must_fix=[_keep("R1"), _keep("R2"), _keep("Q1")],
+        fixed_follow_ups=[a_id]))
+    ctx.write_json(design_ops.FINDINGS_FILE, design_ops.design_findings(ctx))
+    ctx.set_fact("overwatch_rereads", 1)
+    assert design_ops.gate_judges(ctx) == "proceed"
+    r3 = ctx.read_json(FOLLOW_UPS, {})
+    vals3 = list(r3["judge"].values())
+    assert "follow-up A" not in " ".join(vals3), "A must drop when marked fixed"
+
+
 def test_verifier_findings_get_ids_and_appear_as_advisories(tmp_path):
     """The verifier's BLOCKING findings get V-prefixed ids and appear on the PR as
     advisory follow-ups. They never block alone."""
@@ -367,6 +406,29 @@ def test_create_does_not_leak_refactory_project_into_os_environ(monkeypatch):
         assert "scoped_project" in source, (
             f"{mod.__name__} must use scoped_project to avoid leaking REFACTORY_PROJECT")
     assert "REFACTORY_PROJECT" not in os.environ, "conftest._isolate_home must clear it"
+
+
+def test_edit_loads_new_package_from_the_edit_project_not_the_source(monkeypatch):
+    """edit() must load the new package from edit_project (the output), not from project
+    (the source being revised), so an edit writing to a different project finds it."""
+    import ast
+    import inspect
+
+    monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
+    from refactory_dsh import edit as edit_mod
+
+    source = inspect.getsource(edit_mod.edit)
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "load"
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "registry"):
+            args = node.args
+            if len(args) >= 2:
+                proj_arg = args[1]
+                if isinstance(proj_arg, ast.Name):
+                    assert proj_arg.id == "edit_project", (
+                        f"registry.load must use edit_project, not {proj_arg.id}")
 
 
 def test_a_round_asks_four_agents_not_seven():

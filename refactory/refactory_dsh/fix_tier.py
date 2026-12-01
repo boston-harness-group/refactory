@@ -280,11 +280,11 @@ JUDGE_FIX_NOTE = (
     "Do not judge the rest of the change again; list the person's corrections as before, "
     "met unless the fix diff touches what builds them.\n"
     "{% if fix_items %}{{fix_items}}\n{% endif %}"
+    "{% endif %}"
     "{% if prior_follow_ups %}\n## Prior follow-ups\n"
     "These follow-ups were listed on the PR after the last round. If the fix resolved any, "
     "list their ids in `fixed_follow_ups`; leave the rest alone.\n"
     "{{prior_follow_ups}}\n{% endif %}"
-    "{% endif %}"
 )
 
 

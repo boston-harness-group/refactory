@@ -168,7 +168,7 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
     name = str(created["package"])
     return {
         **created,
-        "mode": registry.load(name, project).ids()[0],
+        "mode": registry.load(name, edit_project).ids()[0],
         "revision_of_digest": _digest(source_state),
         "workdir": str(run_workdir),
     }
