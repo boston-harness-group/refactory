@@ -2,7 +2,7 @@
 
 ![Refactory — agentic harnesses, built to improve](refactory/docs/assets/refactory-hero.svg)
 
-Refactory is a graph runner and an outer-loop optimizer for agentic harnesses. A harness is a **mode**: an explicit graph of coding agents, deterministic code steps, checks, loops and approval gates, which runs on either of two runtimes — a TypeScript spine for real, steerable runs with live workers, and a Python walker for fast offline evaluation and search. The outer loop searches that graph against a task’s scorer (its structure as well as its prompts and knobs) and keeps only candidates that hold up on held-out items. Its parts are a library, so new optimization algorithms are written from the same pieces: PyTorch for harnesses. Create, Edit and Design are modes built on top.
+Refactory is a graph runner and an outer-loop optimizer for agentic harnesses. A harness is a **mode**: an explicit graph of coding agents, deterministic code steps, checks, loops and approval gates, which runs on either of two runtimes: a TypeScript spine that runs steerable sessions from the terminal and browser, and a Python walker that the outer loop uses to evaluate candidates. Run any mode from a terminal or the browser and steer it while it works. The outer loop searches that graph against a task’s scorer (its structure as well as its prompts and knobs) and keeps candidates by validation score and audits the winner on held-out items before adoption. Its parts are a library, so new optimization algorithms are written from the same pieces: PyTorch for harnesses. Create, Edit and Design are modes built on top.
 
 [Get started](refactory/docs/getting-started.md) · [Terminal & GUI](refactory/docs/interfaces.md) · [Command reference](refactory/docs/cli.md) · [Write a mode](refactory/docs/tutorials/01-write-a-mode.md) · [Panel guide](refactory/docs/tutorials/07-pick-and-watch-from-the-panel.md) · [Upstream compatibility](refactory/docs/upstream-compatibility.md)
 
@@ -131,15 +131,15 @@ Design produces the artifact itself. It does not need to produce a scored mode o
 
 ## Optimize with a clear contract
 
-Start with a task: items and a scorer, written as a `tasks.Dataset` subclass or a small TOML card ([Tasks](refactory/docs/tasks.md)). Check it before you optimize: `refactory task check <task>` confirms that a correct answer passes and that empty or garbage output fails, that no hidden field reaches the workflow, and that IDs and splits are sound.
+Start with a task: items and a scorer, written as a `tasks.Dataset` subclass or a small TOML card ([Tasks](refactory/docs/tasks.md)). Check it before you optimize: `refactory task check <task>` confirms that a correct answer passes and that empty or garbage output fails, that the answer cannot be read from what the workflow receives, and that IDs and splits are sound.
 
 Then choose how to search:
 - **Edits:** knob values and prompt text, and the graph's structure: inserting, removing, splitting or rewiring steps, a check that sends work back, parallel branches, and sealed code steps. Every proposal is validated before it is evaluated.
-- **Proposers:** `autoresearch` is a model proposer whose analysts read each item's full record and diagnose failures; `random` proposes without a model; parent pickers (archive, evolutionary, islands, hill climb, MAP-Elites, Pareto) search from a population.
+- **Proposers:** `autoresearch` is a model proposer that reads item traces and diagnoses failures (`--analysts 1` adds analysts that read every item in full); `random` proposes without a model; parent pickers choose what to build on: hill climb (the best so far) or a population (archive, evolutionary, islands, MAP-Elites, Pareto).
 - **Strategies:** the default loop plus built-in strategies such as best-of-N, reflective, tree search, staged curriculum and Autoscientists. Packages add their own, such as SkillOpt and GEPA, built from the same library pieces. [Outer-loop reference](refactory/docs/outer-loop.md)
 - **Selection:** with a validation split, candidates are kept by validation score under a selectable rule (`checkpoint`, `single`, `pool`, or `paired`, a paired statistical test), and the winner is audited on held-out items before adoption.
 
-Save the settings as a named [optimization profile](refactory/docs/optimization-profiles.md), preview its objective and validation contract, and launch the same settings from CLI or GUI. Each run retains its exact resolved snapshot. Candidate comparison includes lineage, changes, raw and size-penalized scores, failures, trial count and standard error, duration and available cost/usage.
+Save the settings as a named [optimization profile](refactory/docs/optimization-profiles.md), preview its objective and validation contract, and launch the same settings from CLI or GUI. Each run retains its exact resolved snapshot. Candidate comparison includes lineage, changes, raw and size-penalized scores, failures, trial count and spread (standard deviation, min, max), duration and available cost/usage.
 
 GUI chat can also launch a saved optimization profile, inspect its winner, adopt it and replay the adopted mode through Refactory tools. This path has [separate native chat acceptance](refactory/docs/release-validation-20260926.md#gui-chat-optimization-follow-up) alongside the CLI and panel checks.
 
