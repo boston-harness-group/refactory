@@ -599,8 +599,7 @@ def _checkout_status(checkout: Path) -> set[str]:
     found: set[str] = set()
     try:
         result = subprocess.run(
-            ["git", "-C", str(checkout), "status", "--porcelain",
-             "--untracked-files=all"],
+            ["git", "-C", str(checkout), "status", "--porcelain"],
             capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return found
