@@ -54,7 +54,7 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import NOT_APPLIED, _candidate_rank_key, _new_steps, _train_key, _values_before, item_time_spread
+from refactory_dsh.loop.config import NOT_APPLIED, _new_steps, _train_key, _values_before, item_time_spread
 from refactory_dsh.loop.evaluate import _new_wiring_warnings, _wiring_warnings
 
 
@@ -206,10 +206,8 @@ class _ContextMixin:
             return list(board)
         current = self._gate().current_id
         order = {c.id: index for index, c in enumerate(self.population)}
-        records = getattr(self, "_train_item_records", {})
-        return sorted(board, key=lambda c: (c.id != current,
-                                            *_candidate_rank_key(c, order.get(c.id, len(order)),
-                                                                 records.get(c.id))))
+        return sorted(board, key=lambda c: (c.id != current, -_train_key(c),
+                                            order.get(c.id, len(order))))
 
     def _val_scores(self) -> dict[str, float]:
         """The gate's val score per judged candidate under ``val_gate`` (parent

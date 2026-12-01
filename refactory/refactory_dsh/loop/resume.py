@@ -376,6 +376,8 @@ class _ResumeMixin:
             current = getattr(self.config, key)
             if self._shape_value(key, current) == self._shape_value(key, value):
                 continue
+            if key == "integrity_judge" and self._shape_value(key, value) == "off":
+                continue
             given = (key in overrides if isinstance(overrides, dict)
                      else current != getattr(defaults, key))
             if given:
@@ -440,9 +442,12 @@ class _ResumeMixin:
 
     def _shape_value(self, key: str, value: Any) -> Any:
         """A ``RESUME_KEEPS`` value as it acts: an empty ``selection`` is the default
-        it resolves to."""
+        it resolves to; an ``integrity_judge`` dict is compared by its mode alone
+        (a policy change is not a shape change)."""
         if key == "selection" and not value:
             return self._default_selection
+        if key == "integrity_judge" and isinstance(value, dict):
+            return value.get("mode", "on")
         return value
 
     def _resolve_val_gate(self) -> None:
