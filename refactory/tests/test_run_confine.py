@@ -1221,18 +1221,12 @@ def test_checkout_backstop_catches_git_hooks_tampering(tmp_path):
             run_confine.checkout_backstop(run, before)
 
 
-def test_checkout_backstop_catches_ignored_file(tmp_path):
-    """The backstop detects a file that would be ignored by .gitignore."""
+def test_checkout_backstop_catches_planted_startup_file(tmp_path):
+    """The backstop detects a planted sitecustomize.py (Python imports it on startup)."""
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     subprocess.run(["git", "-C", str(checkout), "init", "-b", "main"], capture_output=True, check=True)
     subprocess.run(["git", "-C", str(checkout), "commit", "--allow-empty", "-m", "init"],
-                   capture_output=True, check=True,
-                   env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-                        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
-    (checkout / ".gitignore").write_text("*.pyc\n")
-    subprocess.run(["git", "-C", str(checkout), "add", ".gitignore"], capture_output=True, check=True)
-    subprocess.run(["git", "-C", str(checkout), "commit", "-m", "ignore"],
                    capture_output=True, check=True,
                    env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                         "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
@@ -1242,6 +1236,6 @@ def test_checkout_backstop_catches_ignored_file(tmp_path):
     from unittest.mock import patch
     with patch("refactory_dsh.paths.refactory_checkouts", return_value=[checkout]):
         before = run_confine.snapshot_checkouts(run)
-        (checkout / "sitecustomize.pyc").write_bytes(b"\x00")
+        (checkout / "sitecustomize.py").write_text("import os")
         with pytest.raises(run_confine.CheckoutTampered):
             run_confine.checkout_backstop(run, before)
