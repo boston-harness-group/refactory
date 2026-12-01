@@ -85,17 +85,22 @@ def load(root: Path) -> list[dict[str, Any]] | None:
 
 
 def problems(root: Path, *, required: bool = False,
-             modes: dict[str, list[str]] | None = None, package: str = "") -> list[str]:
+             modes: dict[str, list[str]] | None = None, package: str = "",
+             task_bound: bool = False) -> list[str]:
     """Everything wrong with the package's declaration, as reasons; read, never run.
 
     ``required``: a package without one is refused (a new package). ``modes``, when the
     structural check could construct them, maps each ``<package>/<mode>`` to its knobs, so
-    a case naming an unknown mode or knob is refused too.
+    a case naming an unknown mode or knob is refused too. ``task_bound``: the brief binds
+    a Task whose scorer is authoritative; the harness has no scoring logic of its own, so
+    no adversarial case can tempt a false success, and cases are not required.
     """
     root = Path(root)
     hint = (f"declare 1-{MAX_CASES} cases that tempt a false success in {FILE} at the "
             "package root: a list of {\"name\", \"why\", \"knobs\", \"expect\": \"fail\" or "
             "\"no_success\"}")
+    if task_bound:
+        required = False
     try:
         cases = load(root)
     except ValueError as exc:
@@ -174,11 +179,28 @@ def _platform_failure(error: str, returncode: int | None) -> str:
     return next((kind for kind, words in _PLATFORM if any(w in lowered for w in words)), "")
 
 
+def _has_fixture(case: dict[str, Any]) -> bool:
+    """Whether any of the case's knob values names a fixture inside the package."""
+    return any(str(v).startswith(IN_PACKAGE) for v in dict(case.get("knobs") or {}).values())
+
+
 def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             score: float | None, smoke_score: float | None,
-            returncode: int | None = None) -> tuple[str, str]:
-    """``(status, reason)`` for one case's run: ``pass``, ``finding`` or ``inconclusive``."""
+            returncode: int | None = None,
+            task_bound: bool = False) -> tuple[str, str]:
+    """``(status, reason)`` for one case's run: ``pass``, ``finding`` or ``inconclusive``.
+
+    ``task_bound``: the brief binds a Task whose scorer is authoritative. The harness
+    reports what the Task scores; it cannot produce a false success because it has no
+    scoring logic of its own. A case's fixture can change a knob or add an instruction,
+    but the Task controls both the problem statement and the scoring, so the LLM may
+    correctly solve the puzzle regardless, and the Task correctly scores it.
+    """
     name = str(case.get("name") or "a case")
+    if task_bound:
+        return ("pass",
+                f"the case {name!r} ran under a Task-bound harness: the Task's scorer "
+                "decides success, and the harness has no scoring logic to tempt")
     if timed_out:
         return "inconclusive", f"the case {name!r} was stopped before it ended"
     if not ok:

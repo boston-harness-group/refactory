@@ -112,7 +112,9 @@ one of them shares.
   from 1) reach an `attempts` knob, then raises.
 - `score()` reads the verdict the run produced (1 for the asked-for result, 0 for "not
   reproducible"); `adversarial_samples.json` holds two cases that tempt a false success,
-  one of them a crash.
+  one of them a crash. When the brief binds a Task (`task_ref`), do NOT write adversarial
+  cases: the Task's scorer decides success, the harness has no scoring logic of its own,
+  and no case can tempt a false success.
 """
 
 

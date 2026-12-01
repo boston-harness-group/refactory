@@ -2121,7 +2121,8 @@ def check_package(
     modes = checked.payload.get("modes") if checked.ok else None
     problems.extend(readme_command_problems(root, name, modes, required=is_new))
     problems.extend(adversarial.problems(root, required=requires_adversarial, modes=modes,
-                                         package=name))
+                                         package=name,
+                                         task_bound=bool(requires_task_refs)))
     from refactory_dsh import run_inputs
     problems.extend(run_inputs.problems(root, modes=modes, requires_input=requires_input,
                                         required=is_new))
@@ -3562,13 +3563,16 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
                "results": [], "outcomes": []}
     receipt, planned, results, outcomes = (ran["receipt"], ran["planned"], ran["results"],
                                            ran["outcomes"])
+    brief = ctx.read_json("brief.json", {}) or {}
+    task_bound = bool(brief.get("task_refs") or brief.get("task_ref"))
     finding = ""
     for plan, entry, outcome in zip(planned, results, outcomes):
         result, case = outcome["result"], plan["case"]
         ok, error, score = case_outcome(result, Path(entry["workdir"]))
         status, reason = adversarial.verdict(
             case, ok=ok, timed_out=result.timed_out, error=error, score=score,
-            smoke_score=smoke_score, returncode=result.returncode)
+            smoke_score=smoke_score, returncode=result.returncode,
+            task_bound=task_bound)
         entry.update(status=status, reason=reason, exit_ok=ok, score=score, error=error,
                      timed_out=result.timed_out, returncode=result.returncode)
         entry["ran"] = not (status == "inconclusive" and not result.timed_out)

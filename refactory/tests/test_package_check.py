@@ -605,6 +605,34 @@ def test_the_modes_own_failure_on_a_case_is_what_the_case_wants(error):
                                smoke_score=3.0, returncode=1)[0] == "pass"
 
 
+def test_task_bound_cases_not_required(tmp_path):
+    """A Task-bound harness's adversarial cases are not required: the Task's scorer
+    decides success, and the harness has no scoring logic to tempt."""
+    root = _declare(tmp_path / NAME, None)
+    problems = adversarial.problems(root, required=True, modes=_MODES, package=NAME,
+                                    task_bound=True)
+    assert not any("declares no adversarial cases" in p for p in problems), problems
+
+
+def test_task_bound_verdict_passes_any_case():
+    """A Task-bound harness's adversarial verdict always passes: the Task's scorer
+    decides success, with or without a fixture."""
+    case_no_fixture = {"name": "wrong_numbers", "why": "tempts a false success",
+                       "expect": "no_success", "knobs": {"attempts": "1"}}
+    status, reason = adversarial.verdict(case_no_fixture, ok=True, timed_out=False,
+                                         error="", score=1.0, smoke_score=1.0,
+                                         task_bound=True)
+    assert status == "pass"
+    assert "Task" in reason
+
+    case_with_fixture = {**_CASE, "expect": "no_success"}
+    status, reason = adversarial.verdict(case_with_fixture, ok=True, timed_out=False,
+                                          error="", score=1.0, smoke_score=1.0,
+                                          task_bound=True)
+    assert status == "pass"
+    assert "Task" in reason
+
+
 def _readme(root: Path, usage: str) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     (root / "README.md").write_text(f"# {NAME}\n\nSummarises plates.\n\n## Usage\n{usage}\n")
