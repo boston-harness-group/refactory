@@ -165,6 +165,9 @@ def _settle_optional(start: Mapping[str, Any], steps: Sequence[dict]) -> list[di
     return build.steps[len(steps):]
 
 
+STEP_INHERITS = ("; a new agent step inherits its predecessors' instruction knobs "
+                 "('sees' or 'context' false overrides)")
+
 #: Where a new step's output goes (`_place`): one phrase for every operator that says it.
 REACHES = ("its output goes into the nearest prompt {where} that can take it -- an agent's own "
            "prompt knob, or the one text knob an op fills facts into -- or where 'to' says (a "
@@ -294,7 +297,7 @@ OPERATORS: dict[str, dict[str, Any]] = {
         "fields": ("steps", "copies", "after", "new", "sees", "context"),
         "line": "run consecutive 'steps' at once, or one step beside 'copies' of itself, or "
                 "'new' steps after 'after', between a fork and a join"
-                "; a new agent step knows what the step(s) it comes from were asked to do (their instruction knobs, unless 'sees' overrides or 'context' false)",
+                + STEP_INHERITS,
         "example": {"op": "parallelize", "steps": ["<step>"], "copies": 2},
     },
     "serialize": {
@@ -309,7 +312,8 @@ OPERATORS: dict[str, dict[str, Any]] = {
                    "tools", "sealed", "produces", "writes", "context"),
         "line": "a new step as another branch of a fork ('optional': true lets it fail "
                 "without failing the item; 'sees' names its inputs: \"task\", step ids, or "
-                "single fact or file names there before the fork; 'system' as insert's); a new agent step knows what the step(s) it comes from were asked to do (their instruction knobs, unless 'sees' overrides or 'context' false); "
+                "single fact or file names there before the fork; 'system' as insert's)"
+                + STEP_INHERITS + "; "
                 + REACHES.format(where="after the join") + STEP_TOOLS + STEP_SEALED,
         "example": {"op": "branch", "fork": "<fork>", "kind": "agent",
                     "text": "<what this branch does>"},
@@ -381,7 +385,7 @@ OPERATORS: dict[str, dict[str, Any]] = {
         "fields": ("steps", "kind", "text", "system", "id", "route", "tools", "sealed",
                    "context"),
         "line": "two consecutive steps as one, with the first's inputs and the second's "
-                "outputs; 'system' as insert's; a new agent step knows what the step(s) it comes from were asked to do (their instruction knobs, unless 'sees' overrides or 'context' false)" + MERGE_TOOLS + STEP_SEALED,
+                "outputs; 'system' as insert's" + STEP_INHERITS + MERGE_TOOLS + STEP_SEALED,
         "example": {"op": "merge", "steps": ["<step>", "<next step>"],
                     "text": "<what the merged step does>"},
     },
@@ -415,7 +419,7 @@ OPERATORS: dict[str, dict[str, Any]] = {
                 "says what to do with one element; 'combine' (a step as in insert) sees every "
                 "result and writes one output, placed as insert's is; 'system' as insert's, "
                 "for each run" + MAP_TOOLS + "; remove the elements step or the combine and the whole map "
-                "goes; a new agent step knows what the step(s) it comes from were asked to do (their instruction knobs, unless 'sees' overrides or 'context' false)",
+                "goes" + STEP_INHERITS,
         "example": {"op": "map", "after": "<step>", "over": "<step>",
                     "text": "<what to do with one element>",
                     "combine": {"kind": "agent", "text": "<how to combine the results>"}},
