@@ -987,9 +987,7 @@ def gate_package_design_review(ctx: Any) -> str:
 
     routed = gate_design_review(ctx, max_rewrites=STRATEGY_SENDBACKS_CAP)
     card = str(ctx.facts.get("design_card") or "")
-    if card:
-        # The success condition the person approves, and how each output is checked
-        # (C55): read through `success_check.read`, as every other reader reads it.
+    if card and "How success is checked:" not in card:
         ctx.set_fact("design_card", card.rstrip() + "\n\n" + card_text(
             success_check.card(success_check.read(ctx.workdir)).splitlines()))
     return routed
