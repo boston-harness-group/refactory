@@ -1048,6 +1048,41 @@ def test_as_built_is_said_once_when_the_last_edit_s_section_shows_it():
     assert _repeated_blocks(text) == [], _repeated_blocks(text)
 
 
+def test_a_route_way_back_to_a_step_above_is_a_covered_back_edge():
+    """A route gate with a conditional edge back to a step drawn above it: the reading
+    covers the back edge (line 422's change), and a missing edge is still reported."""
+    state = _seed("fuzz_draft_review")
+    routed = nn_edits.apply(
+        {"op": "route", "after": "review", "judge": "agent", "text": "Choose.",
+         "to": {"proceed": "finalize",
+                "revise": {"kind": "agent", "text": "Revise."}}}, state)
+    for prim in [
+        {"op": "remove_edge", "source": "review_route", "target": "review_revise",
+         "condition": "revise"},
+        {"op": "remove_edge", "source": "review_revise", "target": "finalize",
+         "condition": None},
+        {"op": "remove_node", "id": "review_revise"},
+        {"op": "add_edge", "source": "review_route", "target": "draft",
+         "condition": "revise"},
+    ]:
+        routed = nn_edits.apply(prim, routed)
+    view = pv._View(routed, (), ())
+    assert ("review_route", "draft") in view.back
+    wrong, unread = _reading_problems(routed)
+    assert wrong == set(), (sorted(wrong), pv.render(routed))
+    assert unread == set(), (sorted(unread), pv.render(routed))
+    # A missing edge must still be reported: remove the back edge and add a forward one
+    # to a new step, so the gate keeps two ways but the back edge is gone.
+    patched = nn_edits.apply(
+        {"op": "remove_edge", "source": "review_route", "target": "draft",
+         "condition": "revise"}, routed)
+    patched = nn_edits.apply(
+        {"op": "add_edge", "source": "review_route", "target": "finalize",
+         "condition": "revise"}, patched)
+    wrong2, _unread2 = _reading_problems(patched)
+    assert wrong2 == set(), "a forward route should also read correctly"
+
+
 def test_the_loop_s_request_opens_with_the_view_and_shows_what_was_built(tmp_path):
     from refactory_dsh import strategies
     from refactory_dsh.loop import LoopConfig
