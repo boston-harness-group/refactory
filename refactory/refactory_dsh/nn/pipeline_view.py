@@ -218,7 +218,8 @@ class _View:
 
     def told(self, node_id: str) -> str:
         """The knobs whose text reaches the step: its bound text fields (a code step's
-        code), and the text knobs of the folded ops that build its inputs."""
+        code), knobs referenced as ``{{name}}`` in its templates, and the text knobs of
+        the folded ops that build its inputs."""
         g = self.graph
         node = g.nodes[node_id]
         names: list[str] = []
@@ -229,6 +230,16 @@ class _View:
                 code_knob = knob
             elif knob:
                 names.append(knob)
+        if node.kind == "agent":
+            from .validate import template_names
+
+            bound_set = {knob for _f, knob in node.field_bindings}
+            for field in ("prompt_template", "system_prompt_template"):
+                text = str(node.bound(field, self.values) or "")
+                for slot in sorted(template_names(text)):
+                    if slot in node.knobs and slot not in bound_set \
+                            and isinstance(self.values.get(slot), str):
+                        names.append(slot)
         told: list[str] = []
         if code_knob:
             first = str(self.values.get(code_knob) or "").strip().splitlines()
