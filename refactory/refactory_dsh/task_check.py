@@ -430,6 +430,7 @@ def check_determinism(
 ) -> CheckResult:
     """Check 2: the same output scored twice gives the same result."""
     nondeterministic: list[str] = []
+    checked = 0
 
     for ds_index, item in items:
         item_id = str(item.get("id", ds_index))
@@ -442,8 +443,15 @@ def check_determinism(
 
         if err1 or err2:
             continue
+        checked += 1
         if score1 != score2 or passed1 != passed2:
             nondeterministic.append(item_id)
+
+    if checked == 0:
+        return CheckResult(
+            "scorer_determinism", "SKIP",
+            "no items could be scored",
+        )
 
     if nondeterministic:
         return CheckResult(
@@ -451,7 +459,7 @@ def check_determinism(
             f"scorer gives different results on {len(nondeterministic)} item(s)",
             nondeterministic,
         )
-    return CheckResult("scorer_determinism", "PASS")
+    return CheckResult("scorer_determinism", "PASS", f"{checked} item(s) checked")
 
 
 def check_leaks(
@@ -475,6 +483,7 @@ def check_leaks(
     import re
 
     leaked: list[str] = []
+    checked = 0
     choices_field = getattr(task, "choices_field", None)
     if isinstance(task, DsTask):
         choices_field = getattr(task._dataset, "choices_field", None)
@@ -486,6 +495,7 @@ def check_leaks(
             continue
 
         answer_str = str(answer).strip()
+        checked += 1
         if len(answer_str) <= 3:
             continue
         if answer_str.lower() in {"0", "1", "true", "false", "yes", "no"}:
@@ -533,6 +543,9 @@ def check_leaks(
                 leaked.append(item_id)
                 break
 
+    if checked == 0:
+        return CheckResult("leaks", "SKIP", "no reference output available")
+
     if leaked:
         return CheckResult(
             "leaks", "FAIL",
@@ -554,6 +567,10 @@ def check_ids_and_split(
 ) -> CheckResult:
     """Check 4: IDs are unique; no ID in two parts."""
     all_ids = [str(item.get("id", ds_idx)) for ds_idx, item in items]
+
+    if not all_ids:
+        return CheckResult("ids_and_split", "FAIL", "no items loaded")
+
     id_counts = Counter(all_ids)
     duplicates = [id_ for id_, count in id_counts.items() if count > 1]
 
@@ -607,6 +624,12 @@ def check_label_balance(
     Threshold: one option holds more than LABEL_IMBALANCE_RATIO (1.5) times its
     fair share.
     """
+    choices_field = getattr(task, "choices_field", None)
+    if isinstance(task, DsTask):
+        choices_field = getattr(task._dataset, "choices_field", None)
+    if not choices_field:
+        return CheckResult("label_balance", "SKIP", "not a multiple-choice task")
+
     labels: list[str] = []
     for ds_index, item in items:
         answer = _get_reference_output(task, item)
@@ -664,6 +687,12 @@ def run_checks(
     check passes the true dataset index to ``command_begin``.
     """
     t0 = time.monotonic()
+    if task_ref.endswith(".toml"):
+        card_path = Path(task_ref)
+        if not card_path.is_absolute():
+            base = project if project is not None else Path.cwd()
+            card_path = (base / card_path).resolve()
+            task_ref = str(card_path)
     if task is None:
         task = load_task(task_ref, project=project)
     state = _build_graph(task_ref)

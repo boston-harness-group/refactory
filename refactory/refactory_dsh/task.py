@@ -261,6 +261,14 @@ def load_task(ref: str, project: Path | None = None) -> Task:
         card_path = Path(ref)
         if not card_path.is_absolute() and project is not None:
             card_path = Path(project) / card_path
+        if not card_path.is_absolute():
+            card_path = Path.cwd() / card_path
+        card_path = card_path.resolve()
+        if not card_path.exists():
+            raise TaskError(
+                f"card not found: {card_path} "
+                "(paths are relative to where you run the command)"
+            )
         return load_card(card_path)
     if ":" in ref:
         module_name, _, attribute = ref.partition(":")

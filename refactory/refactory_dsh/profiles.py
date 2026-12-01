@@ -454,23 +454,27 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
             ref = node.get(key)
             if not isinstance(ref, str) or not ref:
                 continue
+            if key == "task_ref" and ref.endswith(".toml"):
+                card_path = Path(ref)
+                if not card_path.is_absolute() and project is not None:
+                    card_path = project / card_path
+                stable_key = str(card_path.resolve())
+            else:
+                stable_key = ref
             try:
                 if key == "task_ref":
                     from refactory_dsh.task import load_task
                     task = load_task(ref, project)
                     if ref.endswith(".toml"):
-                        card_path = Path(ref)
-                        if not card_path.is_absolute() and project is not None:
-                            card_path = project / card_path
-                        implementations[ref] = _card_digest(card_path)
+                        implementations[stable_key] = _card_digest(Path(stable_key))
                     else:
-                        implementations[ref] = hashlib.sha256(Path(inspect.getfile(type(task))).read_bytes()).hexdigest()
-                    inputs[f"task:{ref}"] = digest(task.instances())
+                        implementations[stable_key] = hashlib.sha256(Path(inspect.getfile(type(task))).read_bytes()).hexdigest()
+                    inputs[f"task:{stable_key}"] = digest(task.instances())
                 elif ":" in ref:
                     module = importlib.import_module(ref.split(":", 1)[0])
                     implementations[ref] = hashlib.sha256(Path(inspect.getfile(module)).read_bytes()).hexdigest()
             except (ValueError, TypeError, OSError, ImportError):
-                implementations[ref] = "unavailable"
+                implementations[stable_key] = "unavailable"
         path = node.get("source_path") if isinstance(node, dict) else None
         if path:
             absolute = Path(path) if Path(path).is_absolute() else project / path
