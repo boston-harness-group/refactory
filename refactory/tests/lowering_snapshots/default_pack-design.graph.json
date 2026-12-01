@@ -881,9 +881,7 @@
         "graph-context.md",
         "pitfalls.json",
         "research-plan.json",
-        "research/",
-        "strategy-plan.json",
-        "strategy/"
+        "research/"
       ],
       "writes": [
         "strategy-plan.json",

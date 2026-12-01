@@ -628,8 +628,8 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "ids (`FND-<slug>-<n>`). Use the findings that change what will be built, "
                 "citing their ids; the rest stay in those files for the design to read."
             ),
-            reads=("brief.json", "research-plan.json", "strategy-plan.json", "pitfalls.json",
-                   "research/", "strategy/", GRAPH_CONTEXT),
+            reads=("brief.json", "research-plan.json", "pitfalls.json",
+                   "research/", GRAPH_CONTEXT),
             writes=("strategy.json", "strategy-plan.json", "strategy/"),
             produces=("strategy",),
             notes="spawn perspectives if needed, then compile them into one strategy",
