@@ -338,6 +338,11 @@ def prepare(ctx: Any) -> dict[str, Any]:
             "create-mode needs what to build: pass {'name': ..., 'brief': ...} in the "
             "task (the walker) or the `name`/`brief` knobs (a run on DSH)"
         )
+    from refactory_dsh.nn.package import check_name
+
+    problem = check_name(name)
+    if problem:
+        raise ValueError(problem)
     extends = str(task.get("extends") or "").strip()
     revision = str(task.get("mode") or ctx.knob("revision_of", "") or "").strip()
     intent = str(task.get("intent") or "Make a new package of modes.").strip()

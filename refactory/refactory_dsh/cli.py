@@ -172,6 +172,15 @@ def cmd_ceo(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 2
 
+    # An invalid package name stops the run before any model call.
+    if args.name and authoring.removesuffix("_fast") in ("create", "edit"):
+        from refactory_dsh.nn.package import check_name
+
+        problem = check_name(args.name)
+        if problem:
+            print(f"refactory: {problem}", file=sys.stderr)
+            return 2
+
     authoring = authoring.removesuffix("_fast")
     check = str(args.check or "")
     if authoring == "design" and not check:

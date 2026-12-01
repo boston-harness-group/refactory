@@ -331,6 +331,49 @@ def test_ceo_refuses_a_creation_that_names_no_class_of_work(monkeypatch, capsys)
     assert "class of work" in capsys.readouterr().err
 
 
+def test_check_name_rejects_uppercase_and_spaces():
+    """The validator uses the same rule as nn.package._BARE."""
+    from refactory_dsh.nn.package import check_name, suggest_name
+
+    assert check_name("good_name") is None
+    assert check_name("a") is None
+    assert "not valid" in check_name("UpperCase")
+    assert "not valid" in check_name("has space")
+    assert "not valid" in check_name("123abc")
+    assert "not valid" in check_name("")
+    assert suggest_name("UpperCase") == "uppercase"
+    assert suggest_name("has space") == "has_space"
+    assert suggest_name("123abc") == "pkg_123abc"
+    assert suggest_name("c1_m7A") == "c1_m7a"
+
+
+@pytest.mark.parametrize("mode,extra_flags", [
+    ("create", ["--single"]),
+    ("create_fast", ["--single"]),
+    ("edit", ["--revise", "pkg/mode", "--check", "true"]),
+    ("edit_fast", ["--revise", "pkg/mode", "--check", "true"]),
+])
+def test_ceo_refuses_an_invalid_package_name_before_any_work(mode, extra_flags, monkeypatch, capsys):
+    """An uppercase or space-carrying name is rejected before any model call."""
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
+    assert cli.main(["ceo", "an idea", "--mode", mode, "--name", "Bad_Name", *extra_flags]) == 2
+    assert seen == [], "an invalid name must not reach the runtime"
+    err = capsys.readouterr().err
+    assert "not valid" in err
+    assert "bad_name" in err
+
+
+def test_ceo_accepts_a_valid_package_name(monkeypatch):
+    """A lowercase name passes unchanged."""
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
+    assert cli.main([
+        "ceo", "an idea", "--mode", "create", "--name", "good_name", "--single",
+    ]) == 0
+    assert len(seen) == 1, "a valid name must reach the runtime"
+
+
 def test_ceo_passes_the_class_of_work_as_a_knob(monkeypatch):
     """`--task` says what class of work the produced harness is for."""
     seen: list[list[str]] = []

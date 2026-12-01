@@ -797,6 +797,26 @@ def test_an_edit_is_not_a_creation_and_needs_no_directive(tmp_path):
     assert facts["revision_of"] == "counting_pack/fixed_step"
 
 
+@pytest.mark.parametrize("bad_name", ["UpperCase", "has spaces", "123abc"])
+def test_prepare_refuses_an_invalid_package_name(tmp_path, bad_name):
+    """An invalid name is rejected at the first node, before research.
+
+    Mutation check: removing the check_name call in prepare() must make this fail;
+    without it, the name reaches downstream code (Package.__post_init__) and raises
+    PackageError rather than the ValueError with the suggestion this test expects.
+    """
+    from refactory_dsh import create_ops
+    from refactory_dsh.nn import RunContext
+
+    ctx = RunContext(
+        tmp_path, knobs={"name": bad_name, "brief": "count", "single_shot": 1},
+        facts={}, task={},
+    )
+    with pytest.raises(ValueError, match="not valid") as exc_info:
+        create_ops.prepare(ctx)
+    assert "try" in str(exc_info.value), "must suggest a valid alternative"
+
+
 def test_neither_a_task_nor_single_is_refused_before_any_model_call(tmp_path):
     """The default is the class of work; silence is refused, not quietly defaulted."""
     model = FakeModel(create_answers(NAME, good_files(NAME)))
@@ -853,6 +873,16 @@ def test_the_command_line_refuses_a_creation_with_neither(monkeypatch, capsys):
     assert create_module.main(["--name", "nowhere_pack", "--brief", "count"]) == 2
     reported = capsys.readouterr().err
     assert "--task" in reported and "--single" in reported
+
+
+def test_walker_refuses_an_invalid_package_name(monkeypatch, capsys):
+    """An uppercase name is rejected by the walker main before any model call."""
+    monkeypatch.setattr("refactory_dsh.model.DshModelClient", lambda **kwargs: None)
+    with pytest.raises(SystemExit, match="2"):
+        create_module.main(["--name", "Bad_Name", "--brief", "count", "--single"])
+    reported = capsys.readouterr().err
+    assert "not valid" in reported
+    assert "bad_name" in reported
 
 
 # ── the path convention (#65) ──────────────────────────────────────────────

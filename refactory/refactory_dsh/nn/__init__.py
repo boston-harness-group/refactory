@@ -29,7 +29,7 @@ from .executor import (ExecutionError, Executor, ModelClient, RunContext, Step, 
 from .graph import Edge, Graph, GraphError, Node
 from .knob import KINDS, Knob, KnobError
 from .mode import STATE_VERSION, Mode, RunResult, StateError, replace_in_knob_descriptions
-from .package import Package, PackageError, mode_id, split
+from .package import Package, PackageError, check_name, mode_id, split, suggest_name
 from .validate import (
     RULES,
     Invariant,
@@ -65,6 +65,7 @@ __all__ = [
     "Package",
     "Port",
     "PackageError",
+    "check_name",
     "RunContext",
     "RunResult",
     "StateError",
@@ -85,6 +86,7 @@ __all__ = [
     "rules_text",
     "resolve",
     "split",
+    "suggest_name",
     "validate",
     "validate_state",
 ]

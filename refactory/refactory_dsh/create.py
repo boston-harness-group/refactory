@@ -1376,6 +1376,11 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--name is required when not resuming")
         if not args.brief:
             parser.error("--brief is required when not resuming")
+        from refactory_dsh.nn.package import check_name
+
+        problem = check_name(args.name)
+        if problem:
+            parser.error(problem)
         mode_id = "default_pack/create_fast" if args.fast else "default_pack/create"
         problem = run_flags.refusal(args, mode_id, runtime=run_flags.WALKER,
                                     label="create --fast" if args.fast else "create")
