@@ -411,9 +411,12 @@ class Mode:
         knobs = self.values()
         if mark_run(Path(workdir), self):
             # Its inputs are copied into the run first, and its knobs name the copies.
-            from refactory_dsh.run_confine import copy_inputs
+            # Authoring modes (design, create, edit) are confined but have no declared
+            # inputs to copy; calling copy_inputs on them emits a spurious warning.
+            from refactory_dsh.run_confine import copy_inputs, is_authoring
 
-            knobs = copy_inputs(Path(workdir), self, knobs)
+            if not is_authoring(self):
+                knobs = copy_inputs(Path(workdir), self, knobs)
         return execute(
             self.graph(), Path(workdir), knobs=knobs,
             model=model, task=task, memory=memory, **kwargs,

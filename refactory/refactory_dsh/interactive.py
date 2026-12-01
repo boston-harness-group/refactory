@@ -224,8 +224,9 @@ def prepare(
         # on copies of its inputs made here, before anything is lowered (`run_inputs`).
         from refactory_dsh.run_confine import mark_run
         if mark_run(workdir, mode):
-            from refactory_dsh.run_confine import copy_inputs_state
-            state = copy_inputs_state(workdir, mode, state, project=project)
+            from refactory_dsh.run_confine import copy_inputs_state, is_authoring
+            if not is_authoring(mode):
+                state = copy_inputs_state(workdir, mode, state, project=project)
         from refactory_dsh.run_preparation import prepare_run
         graphs = prepare_run(
             state, workdir,

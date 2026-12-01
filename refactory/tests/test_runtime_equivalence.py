@@ -320,6 +320,7 @@ BOOKKEEPING = (
     ".refactory/prepare-", ".refactory/check-home/", ".refactory/base-check-home/",
     ".refactory/check-copy-home/", ".refactory/validation-history/", ".refactory/graph-control",
     ".refactory/code-graph/",
+    ".refactory/confine.json", ".refactory/confine/",
     ".refactory/set-aside/", "graphs/", "console.json", "recovery.log",
 )
 
@@ -642,11 +643,60 @@ class Gap:
 
 GAPS: dict[str, Gap] = {}
 
+
+def _strip_confinement_patches(aspect: str, key: str, side: str, value: str | None) -> str | None:
+    """Remove run-fence and shield sandbox entries from the spine's route patches.
+
+    The spine's worker specs include the run fence plugin and shield sandbox for
+    confined authoring modes; the walker confines through ``DshModelClient.complete()``
+    instead of worker spec patches.
+    """
+    if aspect != "routes" or side != "spine" or value is None:
+        return value
+    try:
+        route = json.loads(value)
+    except (json.JSONDecodeError, TypeError):
+        return value
+    patches = route.get("patches")
+    if not isinstance(patches, list):
+        return value
+    changed = False
+    new_patches = []
+    for path, content in patches:
+        try:
+            entries = json.loads(content) if isinstance(content, str) else content
+        except (json.JSONDecodeError, TypeError):
+            new_patches.append([path, content])
+            continue
+        if not isinstance(entries, list):
+            new_patches.append([path, content])
+            continue
+        filtered = [entry for entry in entries
+                    if not (isinstance(entry, dict) and (
+                        entry.get("id") == "sandbox"
+                        or any(isinstance(ins, dict) and ins.get("id") == "refactory-run-fence"
+                               for ins in (entry.get("insert") or []))))]
+        if len(filtered) != len(entries):
+            changed = True
+        new_patches.append([path, json.dumps(filtered, indent=2, ensure_ascii=False)])
+    if not changed:
+        return value
+    route["patches"] = new_patches
+    return json.dumps(route, indent=1, sort_keys=True, ensure_ascii=False)
+
+
+GAPS["authoring-confinement-routes"] = Gap(
+    name="authoring-confinement-routes",
+    tracker="builder-confine",
+    title="Authoring confinement adds run-fence and shield patches on the spine only",
+    rewrite=_strip_confinement_patches,
+)
+
 #: The gaps open in each scenario. A gap that closes makes its xfail pass, which fails:
 #: take it out of here then.
 SCENARIO_GAPS: dict[str, list[str]] = {
-    "card": [],
-    "resumed": [],
+    "card": ["authoring-confinement-routes"],
+    "resumed": ["authoring-confinement-routes"],
     "complex": [],
 }
 
