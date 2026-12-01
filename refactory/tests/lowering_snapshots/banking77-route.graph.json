@@ -1,0 +1,129 @@
+{
+  "name": "banking77-route",
+  "nodes": {
+    "data": {
+      "id": "data",
+      "reads": [],
+      "writes": [
+        "current_item.json"
+      ],
+      "blocking": true,
+      "task_ref": "refactory_packages.banking77.tasks:Banking77Task",
+      "source_path": null,
+      "source_format": null,
+      "inline_items": [],
+      "subgraph_entry": "prepare",
+      "subgraph_exit": "solve",
+      "parallelism": 8,
+      "split": "all",
+      "shuffle": false,
+      "shuffle_seed": null,
+      "limit": null,
+      "max_items": 500,
+      "_type": "DataNode"
+    },
+    "finish": {
+      "id": "finish",
+      "reads": [],
+      "writes": [
+        "done.json"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.banking77.ops:done",
+      "callable_name": "refactory_packages.banking77.ops:done",
+      "notes": "",
+      "_type": "FnNode"
+    },
+    "prepare": {
+      "id": "prepare",
+      "reads": [
+        "current_item.json"
+      ],
+      "writes": [],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.banking77.ops:prepare",
+      "callable_name": "refactory_packages.banking77.ops:prepare",
+      "notes": "",
+      "_type": "FnNode"
+    },
+    "solve": {
+      "id": "solve",
+      "reads": [],
+      "writes": [
+        "answer.txt"
+      ],
+      "blocking": true,
+      "role": "solver",
+      "model": "",
+      "prompt_template": "{{instruction}}\n\nCustomer message: {{customer_message}}",
+      "tools": [],
+      "timeout": null,
+      "max_iterations": 1,
+      "post_checks": [],
+      "retry": {
+        "on": [
+          "crash"
+        ],
+        "times": 2,
+        "timeout_factor": 1
+      },
+      "missing_on_crash": true,
+      "tool_policy": "none",
+      "_type": "AgentNode"
+    }
+  },
+  "edges": [
+    {
+      "source": "data",
+      "target": "finish",
+      "condition": null
+    },
+    {
+      "source": "prepare",
+      "target": "solve",
+      "condition": null
+    }
+  ],
+  "start_node": "data",
+  "terminal": true,
+  "knob_values": {
+    "instruction": "Classify this bank customer message into one of these intents: balance_not_updated_after_bank_transfer, card_not_working, card_payment_not_recognised, compromised_card, contactless_not_working, declined_card_payment, declined_transfer, failed_transfer, pending_card_payment, pending_transfer, transfer_not_received_by_recipient, virtual_card_not_working. Reply with only the intent label.",
+    "data_parallelism": 8.0,
+    "solve__system_prompt": ""
+  },
+  "knob_specs": {
+    "instruction": {
+      "default": "Classify this bank customer message into one of these intents: balance_not_updated_after_bank_transfer, card_not_working, card_payment_not_recognised, compromised_card, contactless_not_working, declined_card_payment, declined_transfer, failed_transfer, pending_card_payment, pending_transfer, transfer_not_received_by_recipient, virtual_card_not_working. Reply with only the intent label.",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "the instruction given to the classifier agent",
+      "required": false
+    },
+    "data_parallelism": {
+      "default": 8,
+      "kind": "int",
+      "lo": 1,
+      "hi": 64,
+      "enum": [],
+      "values": [],
+      "frozen": true,
+      "description": "concurrent items",
+      "required": false
+    },
+    "solve__system_prompt": {
+      "default": "",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "system prompt for solve",
+      "required": false
+    }
+  }
+}

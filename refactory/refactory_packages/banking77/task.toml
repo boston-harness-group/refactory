@@ -1,0 +1,11 @@
+source = "data.jsonl"
+id = "qid"
+inputs = ["message"]
+answer = "answer"
+scorer = "answer_match"
+
+[split]
+val = 0.33
+test = 0.33
+seed = 0
+stratify = "answer"
