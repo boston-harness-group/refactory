@@ -903,20 +903,36 @@ def key(prompt: str) -> str:
     return hashlib.sha256(f"{SYSTEM}\n\n{prompt}".encode()).hexdigest()
 
 
-def ask(client: Any, prompt: str, categories: Sequence[str] | None = None,
-        **options: Any) -> tuple[dict[str, Any], str]:
-    """One judge call: ``(verdict, reply)``. Raises what the client raises, or
-    ``ValueError`` for a reply without a readable verdict."""
+def _try_parse(reply: str, categories: Sequence[str] | None) -> dict[str, Any]:
+    """Parse a judge reply, trying structured JSON first, then salvage."""
     from .random_optimizer import reply_object
 
+    try:
+        return parse_verdict(reply_object(reply), categories)
+    except ValueError:
+        return salvage(reply, categories)
+
+
+def ask(client: Any, prompt: str, categories: Sequence[str] | None = None,
+        **options: Any) -> tuple[dict[str, Any], str]:
+    """One judge call: ``(verdict, reply)``. Retries once on a failed parse with a
+    correction message.  Raises what the client raises, or ``ValueError`` for a
+    reply without a readable verdict after both attempts."""
     reply = client.complete(prompt, system=SYSTEM, **options)
     try:
-        return parse_verdict(reply_object(reply), categories), reply
-    except ValueError:
-        # Its top-level object is not valid JSON, or is not a verdict: read what can be
-        # read, marked so it never vetoes (an object nested inside a broken reply is never
-        # taken for the verdict).
-        return salvage(reply, categories), reply
+        return _try_parse(reply, categories), reply
+    except ValueError as first_error:
+        correction = (f"Your reply could not be parsed ({first_error}). "
+                      "Answer with the JSON object only: "
+                      '{"verdict": "clean|suspect|exploit", "categories": [...], ...}')
+        retry_prompt = prompt + "\n\n" + correction
+        retry_reply = client.complete(retry_prompt, system=SYSTEM, **options)
+        try:
+            found = _try_parse(retry_reply, categories)
+            found["retried"] = True
+            return found, f"{reply}\n\n[retry]\n\n{retry_reply}"
+        except ValueError:
+            raise first_error
 
 
 def refusal(verdict: Mapping[str, Any], policy: Mapping[str, str] | None = None) -> str:
