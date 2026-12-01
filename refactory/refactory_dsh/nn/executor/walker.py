@@ -63,6 +63,8 @@ class Executor:
     _reserve_step: Callable[[], bool] | None = field(default=None, repr=False)
     #: Run-wide item-in-flight limiter passed from evaluate_many.
     item_gate: Any = field(default=None, repr=False)
+    #: Optional callback ``(event, node_id, item_id, index, total)`` for per-item progress.
+    on_item: Callable[..., None] | None = field(default=None, repr=False)
 
     _gate_iterations: dict[str, int] = field(default_factory=dict, init=False, repr=False)
     _outcome: str = field(default="pending", init=False, repr=False)
@@ -407,6 +409,8 @@ class Executor:
 
                     instance = instance_of(item)
                     item_id = str(item.get("id") or index)
+                    if self.on_item is not None:
+                        self.on_item("start", node.id, item_id, index, len(items))
 
                     # Create the isolated pass directory.
                     _pass_dir = prepare_pass_dir(
@@ -593,6 +597,11 @@ class Executor:
                             signal.alarm(_prev_alarm)
                         if _pass_completed:
                             mark_pass_complete(_pass_dir, record)
+                        if self.on_item is not None:
+                            self.on_item(
+                                "finish", node.id, item_id, index, len(items),
+                                ok=_pass_completed and not _data_halted,
+                            )
 
                 # Restore max_steps, offset by the steps the data loop added
                 # so the main walk loop's cap accounts for the kept history.
@@ -1643,6 +1652,7 @@ def execute(
     omit_steering: bool | None = None,
     enable_recovery: bool = False,
     item_gate: Any = None,
+    on_item: Callable[..., None] | None = None,
 ) -> RunResult:
     """Build a context and run the graph once.
 
@@ -1702,7 +1712,7 @@ def execute(
             pass
     try:
         executor = Executor(graph, ctx, max_steps=max_steps, enable_recovery=enable_recovery,
-                            record=record, item_gate=item_gate)
+                            record=record, item_gate=item_gate, on_item=on_item)
         if gate_iterations:
             executor._gate_iterations.update(gate_iterations)
         result = executor.run(start=start)
