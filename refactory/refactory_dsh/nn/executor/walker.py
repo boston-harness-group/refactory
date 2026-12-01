@@ -1289,20 +1289,22 @@ class Executor:
     def _dispatch(self, node: Node, answer: str | None = None) -> tuple[str | None, str | None]:
         """Execute a node after resource admission and the durable start marker. ``answer``
         is a user gate's, read before its visit started."""
-        if node.kind == "op":
-            timeout = self._effective_timeout(node)
-            produced = self._run_op_timed(node.call, node, timeout)
-            if isinstance(produced, dict):
-                for key, value in produced.items():
-                    self.ctx.set_fact(key, value)
-            self._keep_visit(node, produced)
-        elif node.kind == "agent":
-            from refactory_dsh.run_confine import snapshot_checkouts, checkout_backstop
-            before = snapshot_checkouts(self.ctx.workdir)
-            self._visit_agent(node)
+        from refactory_dsh.run_confine import snapshot_checkouts, checkout_backstop
+        before = snapshot_checkouts(self.ctx.workdir)
+        try:
+            if node.kind == "op":
+                timeout = self._effective_timeout(node)
+                produced = self._run_op_timed(node.call, node, timeout)
+                if isinstance(produced, dict):
+                    for key, value in produced.items():
+                        self.ctx.set_fact(key, value)
+                self._keep_visit(node, produced)
+            elif node.kind == "agent":
+                self._visit_agent(node)
+            else:
+                return self._visit_gate(node, answer)
+        finally:
             checkout_backstop(self.ctx.workdir, before)
-        else:
-            return self._visit_gate(node, answer)
         out = self.graph.out_edges(node.id)
         return (out[0].target if out else None), None
 

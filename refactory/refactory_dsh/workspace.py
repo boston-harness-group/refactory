@@ -1043,7 +1043,9 @@ def sync_back(source: Path, workspace: Path) -> list[str]:
 # ── collect ───────────────────────────────────────────────────────────────────
 
 def _git(repo: Path, *args: str) -> str:
-    result = subprocess.run([git_exe.program(*args), "-C", str(repo), *args], capture_output=True, timeout=300,
+    result = subprocess.run([git_exe.program(*args), "-C", str(repo),
+                             "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
+                             *args], capture_output=True, timeout=300,
                             env={**os.environ, "GIT_LITERAL_PATHSPECS": "0"})
     if result.returncode != 0:
         raise WorkspaceError(f"git {' '.join(args[:3])} failed in {repo}: "
@@ -1102,7 +1104,8 @@ def derive_emission(path: Path, base: str, *, conflicts: tuple[str, ...] = (), d
     """
     skip = skip or {}
     # Stat information the agent's tools left stale must not read as a change.
-    subprocess.run(["git", "-C", str(path), "update-index", "-q", "--refresh"], capture_output=True, timeout=300)
+    subprocess.run(["git", "-C", str(path), "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
+                     "update-index", "-q", "--refresh"], capture_output=True, timeout=300)
     raw = _git(path, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, "--", *_PATHSPECS)
     entries: dict[str, tuple[str, str, str]] = {}
     fields = raw.split("\0")

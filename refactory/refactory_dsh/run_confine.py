@@ -81,10 +81,6 @@ IMPORTED = "imported"  # registry.IMPORTED
 #: its own agents (strategy, builder, reviewers) are confined the same way a built mode's
 #: are, so a builder cannot write into refactory's checkout or the person's home.
 AUTHORING = "authoring"
-#: The modules whose Mode subclasses are authoring modes, by prefix. Checked by module
-#: name so ``run_confine`` (core) never imports a product module.
-_AUTHORING_MODULES = ("refactory_dsh.create", "refactory_dsh.design",
-                      "refactory_dsh.edit", "refactory_dsh.fast")
 
 #: The files a run keeps in its ``.refactory`` folder, on either runtime: a folder holding
 #: one is a run's (the fence and `reach_scan` use the same list).
@@ -127,6 +123,7 @@ class Confinement:
                 "XDG_CACHE_HOME": str(cache), "UV_CACHE_DIR": str(cache / "uv"),
                 "PIP_CACHE_DIR": str(cache / "pip"), "npm_config_cache": str(cache / "npm"),
                 "npm_config_store_dir": str(cache / "pnpm-store"),
+                "PYTHONSAFEPATH": "1",
                 **dict.fromkeys(SOCKET_ENV)}
 
 
@@ -171,12 +168,10 @@ def is_built(root: Path | None) -> bool:
 
 
 def is_authoring(mode: Any) -> bool:
-    """Whether ``mode`` is an authoring mode (create, design, edit or a fast variant): its
-    module starts with one of `_AUTHORING_MODULES`. Checked by module name so this module
-    (core) never imports a product module."""
+    """Whether ``mode`` is an authoring mode (create, design, edit or a fast variant):
+    its class (or a base) sets ``AUTHORING = True``. No import of a product module."""
     cls = mode if isinstance(mode, type) else type(mode)
-    module = str(getattr(cls, "__module__", ""))
-    return any(module == prefix or module.startswith(prefix + ".") for prefix in _AUTHORING_MODULES)
+    return bool(getattr(cls, "AUTHORING", False))
 
 
 def _remember(run: Path) -> None:
@@ -294,9 +289,12 @@ def refusal(confinement: Confinement, why: str) -> str:
     from refactory_dsh.workspace import UNCONFINED_OPT_IN
 
     name = confinement.package or "this mode"
-    return (f"{name} was built by create, so its agents may work only in their run folder "
-            f"{confinement.run}, and nothing here can confine them ({why}); install bubblewrap "
-            "or run where Landlock is enabled, on the dsh worker backend, or set "
+    if confinement.by == AUTHORING:
+        reason = f"{name} is an authoring mode, so its agents may work only in their run folder"
+    else:
+        reason = f"{name} was built by create, so its agents may work only in their run folder"
+    return (f"{reason} {confinement.run}, and nothing here can confine them ({why}); install "
+            "bubblewrap or run where Landlock is enabled, on the dsh worker backend, or set "
             f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} to let them run with full access")
 
 
@@ -454,6 +452,22 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
             "outbound" if confinement.network else "none"), ""
 
 
+def check_runner(workdir: Path) -> tuple[str, ...] | None:
+    """The shield runner for a check command in a confined run, or None."""
+    confinement = find(workdir)
+    if confinement is None:
+        return None
+    from refactory_dsh.workspace import confinement as runner_for
+    from refactory_dsh.paths import dsh_root
+
+    kind, _ = runner_for({"worker_backend": "dsh"}, Path(dsh_root()).expanduser().resolve())
+    if not kind:
+        return None
+    runner, _ = shield(kind, Path(dsh_root()).expanduser().resolve(), confinement,
+                       Path(workdir).resolve())
+    return runner
+
+
 def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path | None,
           workdir: Path, cwd: Path | None, confine: bool,
           env: dict[str, str | None] | None, sealed: bool = False) -> Call:
@@ -482,11 +496,14 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
         shielded, why = shield(kind, runtime_root, confinement, where)
         confine = shielded is not None
     if not confine:
-        if not _opted_out():
+        if confinement.by == AUTHORING:
+            target_guard.warn(f"{confinement.package or 'this authoring mode'}'s agents run "
+                              f"without the shield ({why}); the checkout backstop is still active")
+        elif not _opted_out():
             raise ConfinementRefused(refusal(confinement, why))
-        target_guard.warn(f"{confinement.package or 'a built mode'}'s agent runs with full access "
-                          f"in {where}: confinement is turned off ({why})")
-        # The run keeps the person's choice beside its record.
+        else:
+            target_guard.warn(f"{confinement.package or 'a built mode'}'s agent runs with full access "
+                              f"in {where}: confinement is turned off ({why})")
         path = confinement.run / RECORD
         path.write_text(json.dumps({**_read(path), "unconfined": why}, indent=2) + "\n")
     return Call(cwd=where, confine=confine, env=merged, fence=confinement.run, in_run=in_run,
@@ -553,18 +570,37 @@ class CheckoutTampered(RuntimeError):
 
 
 def _checkout_status(checkout: Path) -> set[str]:
-    """The set of porcelain-format lines from ``git status`` in ``checkout``."""
+    """The set of porcelain-format lines from ``git status`` in ``checkout``, plus
+    hashes of ``.git/hooks`` and ``.git/config`` (which ``git status`` does not cover)."""
     import subprocess
 
+    found: set[str] = set()
     try:
         result = subprocess.run(
-            ["git", "-C", str(checkout), "status", "--porcelain"],
+            ["git", "-C", str(checkout), "status", "--porcelain",
+             "--untracked-files=all", "--ignored"],
             capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
-        return set()
+        return found
     if result.returncode != 0:
-        return set()
-    return {line for line in result.stdout.splitlines() if line.strip()}
+        return found
+    found = {line for line in result.stdout.splitlines() if line.strip()}
+    for name in (".git/hooks", ".git/config"):
+        path = checkout / name
+        if path.is_file():
+            try:
+                found.add(f"!! {name}:{path.stat().st_mtime_ns}")
+            except OSError:
+                pass
+        elif path.is_dir():
+            try:
+                for child in sorted(path.iterdir()):
+                    if child.name.endswith(".sample"):
+                        continue
+                    found.add(f"!! {name}/{child.name}:{child.stat().st_mtime_ns}")
+            except OSError:
+                pass
+    return found
 
 
 def snapshot_checkouts(workdir: Path) -> dict[str, set[str]]:

@@ -925,6 +925,7 @@ def run_command(
     exact_env: bool = False,
     stdin: Any = None,
     worktree_root: Path | None = None,
+    runner: tuple[str, ...] | None = None,
 ) -> SandboxResult:
     """Run a shell command in the sandbox, bounded by inactivity rather than memory.
 
@@ -982,6 +983,9 @@ def run_command(
         )
     else:
         wrapped = command
+    if runner:
+        import shlex
+        wrapped = " ".join(shlex.quote(part) for part in runner) + " -- " + shlex.quote(wrapped)
     # text=False: reader threads take raw bytes from the pipes (`_drain`), decoded at the end.
     options = dict(shell=True, text=False, cwd=str(workdir), env=child_env,
                    stdin=subprocess.DEVNULL if stdin is None else stdin, **kwargs)

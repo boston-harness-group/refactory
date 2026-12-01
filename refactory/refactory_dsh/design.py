@@ -280,6 +280,7 @@ EXPLORER_PROMPT = (
 
 
 class DesignMode(build_loop.LoopLimits, Mode):
+    AUTHORING = True
     """Design, emit and check a software artifact.
 
     Unscored on purpose, like create-mode: its run is judged by whether the artifact

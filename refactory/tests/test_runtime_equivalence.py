@@ -644,88 +644,12 @@ class Gap:
 GAPS: dict[str, Gap] = {}
 
 
-def _normalise_patch_content(patches: list) -> list:
-    """Decode each patch's content string to a Python object so both sides serialise the same."""
-    result = []
-    for path, content in patches:
-        if not isinstance(content, str):
-            result.append([path, content])
-            continue
-        sanitised = re.sub(r"(?<=: )<[A-Z]+>(?=[,\n\r}\] ])", r'"\g<0>"', content)
-        try:
-            entries = json.loads(sanitised)
-        except (json.JSONDecodeError, TypeError):
-            result.append([path, content])
-            continue
-        result.append([path, entries])
-    return result
-
-
-def _strip_confinement_patches(aspect: str, key: str, side: str, value: str | None) -> str | None:
-    """Remove run-fence and shield sandbox entries from the spine's route patches.
-
-    The spine's worker specs include the run fence plugin and shield sandbox for
-    confined authoring modes; the walker confines through ``DshModelClient.complete()``
-    instead of worker spec patches.  Both sides are re-serialised through the same
-    decode-then-dumps path so formatting differences (trailing newline, indent) cancel.
-    """
-    if aspect != "routes" or value is None:
-        return value
-    try:
-        route = json.loads(value)
-    except (json.JSONDecodeError, TypeError):
-        return value
-    patches = route.get("patches")
-    if not isinstance(patches, list):
-        return value
-    patches = _normalise_patch_content(patches)
-    if side == "spine":
-        new_patches = []
-        changed = False
-        for path, entries in patches:
-            if not isinstance(entries, list):
-                new_patches.append([path, entries])
-                continue
-            filtered = []
-            for entry in entries:
-                if not isinstance(entry, dict):
-                    filtered.append(entry)
-                    continue
-                if (entry.get("id") == "sandbox"
-                        or any(isinstance(ins, dict) and ins.get("id") == "refactory-run-fence"
-                               for ins in (entry.get("insert") or []))):
-                    changed = True
-                    continue
-                if (entry.get("id") == "sandbox-policy"
-                        and entry.get("config", {}).get("mode") == "workspace-write"
-                        and "/.refactory/workspaces/" not in
-                            entry.get("config", {}).get("workspaceRoot", "")):
-                    entry = {"id": "sandbox-policy",
-                             "config": {"mode": "danger-full-access"}}
-                    changed = True
-                filtered.append(entry)
-            new_patches.append([path, filtered])
-        if not changed:
-            route["patches"] = patches
-        else:
-            route["patches"] = new_patches
-    else:
-        route["patches"] = patches
-    return json.dumps(route, indent=1, sort_keys=True, ensure_ascii=False)
-
-
-GAPS["authoring-confinement-routes"] = Gap(
-    name="authoring-confinement-routes",
-    tracker="builder-confine",
-    title="Authoring confinement adds run-fence and shield patches on the spine only",
-    rewrite=_strip_confinement_patches,
-)
 
 #: The gaps open in each scenario. A gap that closes makes its xfail pass, which fails:
 #: take it out of here then.
 SCENARIO_GAPS: dict[str, list[str]] = {
-    "card": ["authoring-confinement-routes"],
-    "resumed": ["authoring-confinement-routes"],
+    "card": [],
+    "resumed": [],
     "complex": [],
 }
 

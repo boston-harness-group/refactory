@@ -563,6 +563,7 @@ def create_delivery_nodes() -> tuple[Node, Node]:
 
 
 class CreateMode(build_loop.LoopLimits, Mode):
+    AUTHORING = True
     """Emit a package of modes from a brief.
 
     Unscored on purpose: its run is judged by whether the package it produced
