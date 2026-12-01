@@ -622,6 +622,24 @@
       },
       "purpose": "establish closed forms of sums with sympy and score what checked out. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
       "reviewed_schema": "3fe98d311be0af3d62ac7f88789db0452a6e5a032d15b6eb859d3507a8ab8e79"
+    },
+    "game24/solve": {
+      "doc": "refactory/docs/tasks.md",
+      "examples": [
+        {
+          "explanation": "Default configuration: one agent step per puzzle, no tools.",
+          "knobs": {
+            "instruction": "Make 24 from these four numbers using + - * / and parentheses, each number exactly once. Write only the expression on the last line of answer.txt."
+          }
+        }
+      ],
+      "interfaces": {
+        "chat": "wf_open mode=game24/solve; use refactory help topic=game24/solve first",
+        "cli": "refactory ceo game24/solve",
+        "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
+      },
+      "purpose": "solve Game of 24 puzzles: combine four numbers with +-\u00d7\u00f7 to make 24. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
+      "reviewed_schema": "409b6e06823aeac997eb0e9e1f13a05b49c0c6a9a60838a989ac20ff6a9d9134"
     }
   },
   "operations": {
