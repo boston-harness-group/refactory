@@ -193,6 +193,7 @@
     "refactory_dsh.failfast",
     "refactory_dsh.fast_ops",
     "refactory_dsh.finish",
+    "refactory_dsh.fix_tier",
     "refactory_dsh.findings_coverage",
     "refactory_dsh.input_guard",
     "refactory_dsh.input_probe",

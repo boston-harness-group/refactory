@@ -752,7 +752,10 @@ def test_create_sends_a_fabricating_mode_back_to_the_builder(tmp_path, project, 
                      requires_input="input_dir", samples=[f"input_dir={plates}"]),
         client=model,
     )
-    emit_prompts = [prompt for prompt in model.prompts if "Write the package" in prompt]
+    # The send-back is a self-check fix-up: the short fix prompt (C51, `fix_tier`).
+    from refactory_dsh.fix_tier import FIX_MARK
+    emit_prompts = [prompt for prompt in model.prompts
+                    if "Write the package" in prompt or FIX_MARK in prompt]
     assert len(emit_prompts) == 2, "the fabricating package must be sent back once"
     assert "empty-input check" in emit_prompts[-1]
     assert "must not fabricate" in emit_prompts[-1]

@@ -129,7 +129,7 @@ def test_pr_body_has_summary_and_verification_and_no_original_request(tmp_path):
     assert "First paragraph of the design." in body
     assert "## Verification" in body
     assert "python tool.py" in body
-    assert "the health check, code review, independent verification and QA" in body
+    assert "the code review, independent verification and QA" in body
     assert "`tests/test_env.py::test_needs_profile`" in body
     assert "## Changes\n\n- tool.py\n" in body
     # The short description (2026-10-26): the brief is not repeated under its own heading.
@@ -1102,17 +1102,15 @@ def test_the_check_line_carries_the_suite_counts(tmp_path):
 
 
 def test_a_follow_up_both_judges_name_is_listed_once(github, tmp_path):
-    item = {"source": "qa", "where": "tool.py:1", "what": "add a test for an empty input",
+    item = {"source": "overwatch", "where": "tool.py:1", "what": "add a test for an empty input",
             "why": "not an ask", "severity": "low"}
     run = tmp_path / "run"
-    result, _ = _limited(run, _attempt(BUILT, judge=qa_judgment("proceed", follow_ups=[item]),
-                                       overwatch=overwatch_judgment("pass", follow_ups=[
-                                           {**item, "source": "overwatch"}])))
+    result, _ = _limited(run, _attempt(BUILT, overwatch=overwatch_judgment("pass", follow_ups=[item])))
     assert result.exit_ok, result.error
     follow = (run / delivery.BODY).read_text().split("## Follow-ups\n\n", 1)[1].split(
         f"\n{delivery.BODY_END}", 1)[0]
     assert follow.splitlines() == [
-        "- add a test for an empty input — tool.py:1 — not an ask (qa, overwatch)"], follow
+        "- add a test for an empty input — tool.py:1 — not an ask (judge)"], follow
     assert "1 non-core finding(s) are listed under Follow-ups" in (run / delivery.BODY).read_text()
 
 
@@ -1891,7 +1889,7 @@ def test_finish_commands_work_with_special_characters_in_title(github, tmp_path)
                tricky_design,
                tricky_design,
                render({"tool.py": "print('built')\n"}),
-               *REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, REVIEW_ANSWERS[3]]
+               *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
     model = FakeModel(answers)
     result = _mode(pr=False).run(
         run, model=model, verdicts={"gate_strategy": "proceed"},
@@ -2127,9 +2125,9 @@ def test_gate_correction_updates_pr_text(github, tmp_path, monkeypatch):
         # pick_corrections is a gate — no model answer needed
         corrected_design,      # apply_corrections rewrites design.md to "websockets"
         render({"tool.py": "print('built')\n"}),  # emit
-        *REVIEW_ANSWERS[:3],
+        *REVIEW_ANSWERS[:2],
         VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[3],
+        REVIEW_ANSWERS[2],
     ]
 
     model = FakeModel(answers)
@@ -2209,7 +2207,7 @@ def test_gate_corrections_on_a_design_without_a_summary_reach_the_pr(github, tmp
         polling,      # design_doc
         websockets,   # apply_corrections
         render({"tool.py": "print('built')\n"}),
-        *REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, REVIEW_ANSWERS[3],
+        *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2],
     ])
     model._siteless_clause = {"kind": "design", "heading": "Changes"}
     result = DesignMode().run(

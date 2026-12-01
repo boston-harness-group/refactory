@@ -1,7 +1,8 @@
 """Coverage rule tests: every requirement must have probe coverage.
 
-Tests for Ask 3: probe-coverage enforcement in the QA director and overwatch
-prompts, and the _check_unverified_coverage helper in gate_qa.
+Probe-coverage enforcement in the QA director's and the overwatch's prompts, and what the
+judges' gate does with a requirement nothing verified (C52): a follow-up for the person,
+never another QA round. An ask that is in fact not built is a judge's must-fix item.
 """
 
 from __future__ import annotations
@@ -54,72 +55,51 @@ def test_overwatch_prompt_has_critical_probe_instruction():
     assert "most critical requirements" in design.OVERWATCH_PROMPT
 
 
-def test_unverified_requirement_triggers_qa_rerun(tmp_path, monkeypatch):
-    """An unverified requirement in intent-audit.json → the gate returns a
-    coverage_rerun verdict so the QA director re-runs via qa_director_rerun.
-    The re-run fact and the qa_coverage_rerun_ids fact are both set."""
+UNVERIFIED_MAP = {"requirements": [
+    {"id": "ask-1", "requirement": "the tool prints built", "status": "unverified"}]}
+
+
+@pytest.mark.parametrize("qa_verdict", ["proceed", None])
+def test_an_unverified_requirement_is_a_follow_up_not_a_rerun(tmp_path, monkeypatch, qa_verdict):
+    """C52: a requirement the overwatch's evidence map leaves unverified goes to the pull
+    request as a follow-up; the gate proceeds and starts no other QA round, whether or
+    not the QA judge's verdict could be read."""
     monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
-
-    ctx = _gate_ctx(tmp_path, _qa_judgment("proceed"))
-    ctx.write_json("intent-audit.json", {"requirements": [
-        {"id": "ask-1", "requirement": "the tool prints built",
-         "status": "unverified"},
-        {"id": "ask-2", "requirement": "the tool exits 0",
-         "status": "pass"},
-    ]})
-
-    verdict = design_ops.gate_qa(ctx)
-    # First encounter: should trigger a coverage_rerun verdict (not proceed)
-    assert verdict == "coverage_rerun"
-    assert ctx.facts.get("qa_coverage_rerun_done") is True
-    # The requirement ids reach the qa_director_rerun prompt via this fact.
-    ids_fact = ctx.facts.get("qa_coverage_rerun_ids")
-    assert ids_fact is not None
-    assert "ask-1" in ids_fact
-    assert "the tool prints built" in ids_fact
-
-
-def test_still_unverified_after_rerun_listed_as_advisory(tmp_path, monkeypatch):
-    """After the QA director re-run, requirement still unverified → listed as advisory
-    in PR, no reloop occurs, and no kind='check' finding is injected."""
-    monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
-
-    ctx = _gate_ctx(tmp_path, _qa_judgment("proceed"))
-    ctx.set_fact("qa_coverage_rerun_done", True)  # Already re-run once
-    ctx.write_json("intent-audit.json", {"requirements": [
-        {"id": "ask-1", "requirement": "the tool prints built",
-         "status": "unverified"},
-    ]})
-
-    verdict = design_ops.gate_qa(ctx)
-    assert verdict == "proceed"  # No reloop
-
+    ctx = _gate_ctx(tmp_path, _qa_judgment(qa_verdict) if qa_verdict else "unreadable")
+    ctx.write_text(judges.OVERWATCH_VERDICT, json.dumps({"verdict": "pass", "corrections": []}))
+    ctx.write_json(evidence.AUDIT, UNVERIFIED_MAP)
+    assert design_ops.gate_judges(ctx) == "proceed"
     follow_ups = (tmp_path / "reviews/follow-ups.md").read_text()
-    assert "not verified" in follow_ups
-    assert "ask-1" in follow_ups
-    assert "still unverified" in follow_ups
+    assert "not verified (advisory): ask-1 — the tool prints built" in follow_ups
+    assert "follow-up: not verified (advisory): ask-1" in (
+        tmp_path / "reviews/overwatch-gate.txt").read_text()
+    assert not ctx.facts.get("review_attempts_used")
+    assert not any("coverage" in key for key in ctx.facts)
 
 
-def test_all_verified_proceeds(tmp_path, monkeypatch):
-    """All requirements verified → no re-run triggered → proceed."""
+def test_an_unverified_requirement_beside_an_unbuilt_ask_still_goes_back(tmp_path, monkeypatch):
+    """"Unless a real ask is unmet": an unbuilt ask the overwatch names is a must-fix item
+    and sends the change back; the unverified requirement alone would not."""
     monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
-
     ctx = _gate_ctx(tmp_path, _qa_judgment("proceed"))
-    ctx.write_json("intent-audit.json", {"requirements": [
-        {"id": "ask-1", "requirement": "the tool prints built",
-         "status": "pass"},
-        {"id": "ask-2", "requirement": "the tool exits 0",
-         "status": "pass"},
-    ]})
+    ctx.write_text(judges.OVERWATCH_VERDICT, json.dumps({"verdict": "redo", "corrections": [],
+        "must_fix": [{"source": "overwatch", "where": "tool.py:1", "what": "never prints built",
+                      "kind": "ask", "severity": "high", "breaks": "ask"}]}))
+    ctx.write_json(evidence.AUDIT, UNVERIFIED_MAP)
+    verdict = design_ops.gate_judges(ctx)
+    assert verdict == "reloop" and "never prints built" in verdict.reason
+    assert "not verified" not in verdict.reason
 
-    verdict = design_ops.gate_qa(ctx)
-    assert verdict == "proceed"
 
-    # No unverified advisory
-    follow_ups = (tmp_path / "reviews/follow-ups.md").read_text()
-    assert "not verified" not in follow_ups
-    # No re-run fact
-    assert not ctx.facts.get("qa_coverage_rerun_done")
+def test_all_verified_proceeds_with_no_coverage_note(tmp_path, monkeypatch):
+    monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
+    ctx = _gate_ctx(tmp_path, _qa_judgment("proceed"))
+    ctx.write_text(judges.OVERWATCH_VERDICT, json.dumps({"verdict": "pass", "corrections": []}))
+    ctx.write_json(evidence.AUDIT, {"requirements": [
+        {"id": "ask-1", "requirement": "the tool prints built", "status": "pass"},
+        {"id": "ask-2", "requirement": "the tool exits 0", "status": "pass"}]})
+    assert design_ops.gate_judges(ctx) == "proceed"
+    assert "not verified" not in (tmp_path / "reviews/follow-ups.md").read_text()
 
 
 def test_audit_instructions_mention_unverified():
@@ -128,159 +108,75 @@ def test_audit_instructions_mention_unverified():
     assert "no run probe evidence" in evidence.AUDIT_INSTRUCTIONS
 
 
-# ── qa_director_rerun node tests ─────────────────────────────────────────
-
-def test_qa_director_rerun_node_exists_with_coverage_prompt():
-    """The graph has a qa_director_rerun agent node whose prompt mentions
-    'coverage re-run' and writes reviews/qa-rerun.md.  Fails when the node
-    does not exist (reverted)."""
+def test_no_coverage_rerun_is_left_in_the_graph():
+    """C52 removed the QA director's coverage re-run and its second QA judge: no node,
+    no edge, no fact, in design's graph or in its lowered snapshot."""
     from refactory_dsh import design
     graph = design.DesignMode().build()
-    node = graph.nodes.get("qa_director_rerun")
-    assert node is not None, "qa_director_rerun node missing"
-    assert node.kind == "agent"
-    assert "reviews/qa-rerun.md" in node.writes
-    assert "reviews/qa.md" in node.reads
-    assert node.resource_role == "final_validation"
-    assert node.outputs_only is True
-    assert "coverage re-run" in node.prompt_template
-    assert "qa_coverage_rerun_ids" in node.prompt_template
+    assert "qa_director_rerun" not in graph.nodes
+    assert not [e for e in graph.edges if e.condition == "coverage_rerun"]
+    assert not [name for node in graph.nodes.values() for name in node.produces
+                if "coverage_rerun" in name]
+    snapshot = json.loads((Path(__file__).resolve().parent / "lowering_snapshots"
+                           / "default_pack-design.graph.json").read_text())
+    assert "qa_director_rerun" not in snapshot["nodes"]
+    assert not [e for e in snapshot["edges"] if e.get("condition") == "coverage_rerun"]
 
 
-def test_qa_director_rerun_feedback_contains_requirement_ids(tmp_path, monkeypatch):
-    """_check_unverified_coverage sets qa_coverage_rerun_ids with the
-    requirement ids and texts, and includes them in the verdict reason."""
-    monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
-
-    ctx = _gate_ctx(tmp_path, _qa_judgment("proceed"))
-    ctx.write_json("intent-audit.json", {"requirements": [
-        {"id": "ask-1", "requirement": "the tool prints built",
-         "status": "unverified"},
-        {"id": "ask-3", "requirement": "exits with code 0",
-         "status": "unverified"},
-    ]})
-
-    verdict = design_ops.gate_qa(ctx)
-    assert verdict == "coverage_rerun"
-    ids = ctx.facts["qa_coverage_rerun_ids"]
-    assert "ask-1" in ids
-    assert "ask-3" in ids
-    assert "the tool prints built" in ids
-    assert "exits with code 0" in ids
-    # The verdict reason also names the ids.
-    gate_text = (tmp_path / "reviews/qa-gate.txt").read_text()
-    assert "ask-1" in gate_text
-    assert "ask-3" in gate_text
-
-
-def test_synthesize_qa_includes_rerun_review(tmp_path):
-    """synthesize_qa reads reviews/qa-rerun.md when it exists and includes
-    it in the QA synthesis.  Fails when reverted because the file is ignored."""
-    ctx = RunContext(tmp_path, facts={"check": "true", "validation": "ok",
-                                      "qa_coverage_rerun_done": True})
-    for name, _ in design_ops.DESIGN_QA_REVIEWS:
-        ctx.write_text(name, "review: all good\n")
-    ctx.write_text("check-record.json", '{"status": "pass"}')
-    # Simulate a coverage re-run review
-    ctx.write_text("reviews/qa-rerun.md",
-                   "## ask-1 coverage probe\n\nran: python tool.py\nresult: built\n")
-    design_ops.synthesize_qa(ctx)
-    synthesis = ctx.read_text(design_ops.QA_SYNTHESIS)
-    assert "QA director coverage re-run" in synthesis
-    assert "ask-1 coverage probe" in synthesis
-    assert "python tool.py" in synthesis
-
-
-def test_coverage_rerun_graph_edges():
-    """The coverage_rerun edge routes gate_qa → qa_director_rerun (not
-    synthesize_qa), qa_director_rerun → synthesize_qa exists, and loop_edges
-    classifies it as a retry.  Fails when reverted because the edge targets
-    synthesize_qa directly."""
-    from refactory_dsh import design
-    from refactory_dsh.nn.loops import loop_edges
-    graph = design.DesignMode().build()
-
-    edges = {(e.target, e.condition) for e in graph.out_edges("gate_qa")}
-    assert ("qa_director_rerun", "coverage_rerun") in edges
-    assert ("synthesize_qa", "coverage_rerun") not in edges
-
-    rerun_out = [(e.target, e.condition) for e in graph.out_edges("qa_director_rerun")]
-    assert ("synthesize_qa", None) in rerun_out
-
-    # The cycle gate_qa → qa_director_rerun → synthesize_qa → qa_judge → gate_qa
-    # is a retry detected by loop_edges.
-    loops = loop_edges(graph)
-    # loop_edges returns (source, target, condition) tuples
-    coverage_loops = [(s, t, c) for s, t, c in loops if c == "coverage_rerun"]
-    assert len(coverage_loops) == 1
-    assert coverage_loops[0] == ("gate_qa", "qa_director_rerun", "coverage_rerun")
-
-
-def test_rerun_bounded_once_per_qa_round(tmp_path, monkeypatch):
-    """When qa_coverage_rerun_done is set for the current round, a second
-    unverified result does not trigger another re-run; gate_qa proceeds and
-    lists the requirement as not verified (advisory).  The bound resets when
-    the builder produces a new commit (new QA round).
-    Fails when reverted because the bound check is absent."""
-    monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
-
-    # Round 1: first unverified → triggers re-run
-    ctx = _gate_ctx(tmp_path, _qa_judgment("proceed"))
-    ctx.write_json("intent-audit.json", {"requirements": [
-        {"id": "ask-1", "requirement": "the tool prints built",
-         "status": "unverified"},
-    ]})
-    verdict1 = design_ops.gate_qa(ctx)
-    assert verdict1 == "coverage_rerun"
-    assert ctx.facts["qa_coverage_rerun_done"] is True
-
-    # Round 1 continued: same round, still unverified → no second re-run
-    ctx2 = _gate_ctx(tmp_path / "round1b", _qa_judgment("proceed"),
-                     qa_coverage_rerun_done=True)
-    ctx2.write_json("intent-audit.json", {"requirements": [
-        {"id": "ask-1", "requirement": "the tool prints built",
-         "status": "unverified"},
-    ]})
-    verdict2 = design_ops.gate_qa(ctx2)
-    assert verdict2 == "proceed"  # Not another coverage_rerun
-    follow_ups = (tmp_path / "round1b" / "reviews/follow-ups.md").read_text()
-    assert "not verified" in follow_ups
-
-    # Round 2: new QA round (builder commits, gate_check resets the bound).
-    # Verify that gate_check produces qa_coverage_rerun_done (graph declaration)
-    # — this fails when reverted because the old graph does not have it.
-    from refactory_dsh import design
-    graph = design.DesignMode().build()
-    assert "qa_coverage_rerun_done" in graph.nodes["gate_check"].produces, (
-        "gate_check must produce qa_coverage_rerun_done to reset the bound on new rounds"
-    )
-    # After gate_check resets it, unverified can trigger a re-run again.
-    ctx3 = _gate_ctx(tmp_path / "round2", _qa_judgment("proceed"))
-    ctx3.write_json("intent-audit.json", {"requirements": [
-        {"id": "ask-1", "requirement": "the tool prints built",
-         "status": "unverified"},
-    ]})
-    verdict3 = design_ops.gate_qa(ctx3)
-    assert verdict3 == "coverage_rerun"
-
-
-def test_new_qa_round_archives_qa_rerun_md(tmp_path):
-    """After a coverage re-run writes reviews/qa-rerun.md, starting a new
-    QA round (a rebuild after a coverage re-run) archives or removes it, so
-    the next synthesize_qa does not carry the old qa-rerun.md into the
-    synthesis.  Fails when reverted because the file persists."""
+def test_a_new_round_never_merges_an_old_qa_rerun_md(tmp_path):
+    """A run resumed from before C52 may hold an old coverage re-run's report: the
+    synthesis no longer reads it."""
     ctx = RunContext(tmp_path, facts={"check": "true", "validation": "ok"})
     for name, _ in design_ops.DESIGN_QA_REVIEWS:
         ctx.write_text(name, "review: all good\n")
     ctx.write_text("check-record.json", '{"status": "pass"}')
-    # Simulate a previous round's qa-rerun.md
     ctx.write_text("reviews/qa-rerun.md", "old probes from last round\n")
-
-    # synthesize_qa starts the new round: it should archive the old qa-rerun.md
     design_ops.synthesize_qa(ctx)
+    assert "old probes from last round" not in ctx.read_text(design_ops.QA_SYNTHESIS)
 
-    # The file should no longer be in the run directory
-    assert not (tmp_path / "reviews/qa-rerun.md").exists()
-    # The synthesis should NOT contain the old content
-    synthesis = ctx.read_text(design_ops.QA_SYNTHESIS)
-    assert "old probes from last round" not in synthesis
+
+@pytest.mark.timeout(300)
+def test_an_unverified_requirement_costs_no_agent_call_on_the_walker(tmp_path, monkeypatch):
+    """A whole design run on the walker whose overwatch leaves a requirement unverified:
+    it is delivered with the requirement in the follow-ups, and no agent is asked more than
+    in the same run with everything verified (C52: before it, the QA director ran again and
+    the QA judge judged twice)."""
+    import sys
+
+    from refactory_dsh.design import DesignMode
+    from tests_support import (DESIGN_DOC_ANSWER, OVERWATCH_JUDGE_MARK, PITFALLS_ANSWER,
+                               RESEARCH_ANSWER, VERIFICATION_ANSWER, FakeModel, git_repo, render)
+
+    class Unverifying(FakeModel):
+        def complete(self, prompt, *, system="", workdir=None, cwd=None, env=None,
+                     confine=False):
+            answer = super().complete(prompt, system=system, workdir=workdir, cwd=cwd, env=env,
+                                      confine=confine)
+            if OVERWATCH_JUDGE_MARK in prompt and workdir is not None:
+                path = Path(str(workdir)) / evidence.AUDIT
+                audit = json.loads(path.read_text())
+                audit["requirements"][0]["status"] = "unverified"
+                path.write_text(json.dumps(audit))
+            return answer
+
+    def run(name, model_class):
+        monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path / name / "project"))
+        repo = git_repo(tmp_path / name / "repo")
+        model = model_class([RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+                             DESIGN_DOC_ANSWER, render({"tool.py": "print('built')\n"}),
+                             "code review: ok", "qa: ok", VERIFICATION_ANSWER])
+        mode = DesignMode()
+        state = mode.state_dict()
+        state["knobs"]["pr"]["value"] = False
+        mode.load_state_dict(state)
+        result = mode.run(tmp_path / name / "run", model=model, verdicts={"gate_strategy": "proceed"},
+                          task={"name": "cov", "brief": "a tool that prints built",
+                                "check": f"{sys.executable} tool.py", "target": str(repo)})
+        assert result.exit_ok, result.error
+        return model, tmp_path / name / "run"
+
+    plain, _ = run("plain", FakeModel)
+    model, folder = run("unverified", Unverifying)
+    assert len(model.prompts) == len(plain.prompts)
+    assert (folder / "reviews/qa-gate.txt").read_text().startswith("proceed:")
+    assert "not verified (advisory): brief" in (folder / "reviews/follow-ups.md").read_text()

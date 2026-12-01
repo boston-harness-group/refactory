@@ -3,8 +3,8 @@
 Design mode's loop, moved here whole so that every mode that builds runs the same one
 (create on design's loop, plan step 1): the builder (``emit``) in a clone of the last
 attempt (`BUILDER_WORKSPACE`), ``materialise``, ``prepare_check`` (the self-check), the
-review fork (``fork_qa``: the health checker, the code reviewer, the QA director, the
-design-blind verifier, the check and the early asks judge), ``join_qa`` and
+review fork (``fork_qa``: the code reviewer, which also runs the artifact, the QA
+director's live runs, the advisory design-blind verifier and the binding check), ``join_qa`` and
 ``gate_check``, the judged QA (`wire_judged_qa`), ``pick_corrections`` and
 ``apply_corrections``, then ``report``, delivery and ``done``, with every edge back to
 the builder.
@@ -20,9 +20,9 @@ check (``acceptance`` ``package``, `package_check`) and the install
 
 Public reusable blocks
 ~~~~~~~~~~~~~~~~~~~~~~
-``wire_judged_qa`` — a subgraph builder that adds the seven QA-judging nodes
-(``rerun_probes`` through ``gate_overwatch``) and their internal and boundary
-edges to a graph, alongside ``wire_reviews`` (``authoring_evidence``).
+``wire_judged_qa`` — a subgraph builder that adds the QA-judging nodes (``rerun_probes``
+through ``gate_judges``: one judge, ``overwatch``, and its gate, C62) and their internal and boundary edges to a graph, alongside ``wire_reviews``
+(``authoring_evidence``).
 """
 
 from __future__ import annotations
@@ -31,10 +31,10 @@ from typing import Any, Mapping
 
 from refactory_dsh import judges, repo_change
 from refactory_dsh.code_graph import GRAPH_CONTEXT
+from refactory_dsh.authoring_evidence import CORRECTION_SITES
 from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE
-from refactory_dsh.design_ops import (CORRECTIONS_PICKED, EARLY_ASKS_JUDGE_MARK,
-                                      EARLY_ASKS_VERDICT, UPDATED_TESTS)
-from refactory_dsh.invocations import CHECK_PREP, CHECK_VERDICT, SELF_CHECK_RECORD
+from refactory_dsh.design_ops import CORRECTIONS_PICKED, FINDINGS_FILE, UPDATED_TESTS
+from refactory_dsh.invocations import CHECK_PREP, CHECK_VERDICT, EVIDENCE, SELF_CHECK_RECORD
 from refactory_dsh.model import DEFAULT_INACTIVITY_S
 from refactory_dsh.nn import Graph, Knob, Node
 
@@ -69,7 +69,7 @@ DESIGN_EMIT_READS = ("brief.json", "design.md", "check.txt", "check-record.json"
 
 #: The reviewers whose prompts a mode may add its own rules to (`wire_build_loop`'s
 #: ``review_notes``).
-REVIEWERS = ("health_checker", "code_reviewer", "qa_director", "qa_director_rerun")
+REVIEWERS = ("code_reviewer", "qa_director")
 
 #: The timeout recovery rule (`Node.retry`): a session that times out, on inactivity or
 #: at its `timeout_s` (the graph's own limit, `model.DeclaredTimeout`, recorded
@@ -95,6 +95,42 @@ BUILDER_TIMEOUT_S = 14400
 #: session is retried on inactivity, so the retry needs no longer limit, and the hard maximum
 #: is not doubled for it.
 BUILDER_RETRY = {"on": ["timeout"], "times": 1, "timeout_factor": 1, "keep_workspace": True}
+
+#: What the merged code reviewer also does (C62): the health checker's run of the artifact,
+#: and three checks a person makes when a tool is handed to them.
+HEALTH_DUTIES = (
+    "Then run it the way a user would: targeted checks for requirements nothing else covers "
+    "(the check runs at the same time, so do not run it again). And check three "
+    "things a person checks first:\n"
+    "1. The person's own files and repository are unchanged: diff them against how they "
+    "were (git status and git diff in the person's checkout, and the input folders the "
+    "artifact reads). Anything the artifact changed there is BLOCKING.\n"
+    "2. The README's run command works as written: run it exactly as the README gives it.\n"
+    "3. Every knob the artifact declares is read by its code: a declared knob nothing reads "
+    "is a finding.\n"
+)
+
+#: The QA director runs the built pipeline itself (C62, owner: "the key thing is that QA
+#: does run the pipeline so we know it works end to end"): one or two live runs, never
+#: bounded by time, and the self-check's own runs read rather than redone.
+QA_LIVE_RUN = (
+    "## Run it end to end yourself\n"
+    "Before your adversarial checks, run the built pipeline end to end at least once "
+    "yourself, the way a person would run it on the brief's samples, and inspect what it "
+    "produces: one or two live runs, no more. The run's own smoke, empty-input and "
+    "adversarial runs are already in `smoke.json`, `empty-input.json` and "
+    "`adversarial.json` in the run directory when the artifact is a package, and the "
+    "check's result arrives beside you: read them instead of redoing them.\n\n"
+)
+
+#: The verifier is advisory (C62): its probes are evidence, and only the judge, under the
+#: re-test rule, makes one hold the change back.
+VERIFIER_ADVISORY_NOTE = (
+    "\n## Your findings are advisory\nYour report and your probes are evidence for the "
+    "judge. A failing probe does not send the change back on its own: the judge decides, "
+    "and re-runs what it sets aside.\n"
+)
+
 
 #: Design mode's verifier runs beside the check, in the review fork.
 BESIDE_CHECK_VERIFIER_NOTE = (
@@ -169,10 +205,8 @@ WORKSPACE_STOP = (
 )
 
 #: Which tests a builder runs (design's and create's): narrow, as remote-factory's.
-TEST_SCOPE = (
-    "Run only the tests of the code you touched (its modules' test files) and your new "
-    "tests: no wider sweeps, no revert-and-rerun proofs. Later checks run those.\n"
-)
+#: Defined in ``fix_tier`` so the fix prompt uses the same instruction.
+from refactory_dsh.fix_tier import TEST_SCOPE
 
 WORKSPACE_BRIEFING = WORKSPACE_INTRO + TEST_SCOPE + (
     "Run the brief's own example or CLI path there too.\n"
@@ -217,7 +251,7 @@ FINDING_PATH_RULE = (
     "with that document's path."
 )
 
-#: What holds a change back, for both judges: remote-factory design-v2's rule. The
+#: What holds a change back, for the judge: remote-factory design-v2's rule. The
 #: reviews report; a judge decides on substance, so a review's wording or markers decide
 #: nothing, and its gate applies the same rule to what the judge names (`judges.blocks`).
 JUDGE_RULE = (
@@ -290,91 +324,85 @@ JUDGE_UNAVAILABLE = (
 )
 
 MUST_FIX_SHAPE = (
-    '{"source": "<the review it came from>", "where": "<path:line>", "what": "<the defect>", '
+    '{"finding_id": "<its id under Findings to account for, or empty>", '
+    '"source": "<the review it came from>", "where": "<path:line>", "what": "<the defect>", '
     '"why": "<the ask, correction or behaviour it breaks>", '
     '"kind": "ask" | "check" | "defect" | "test" | "docs" | "style", '
     '"severity": "critical" | "high" | "medium" | "low", '
     '"breaks": "ask" | "correction" | "health" | "none"}'
 )
 
-def _qa_judge_prompt(rule: str) -> str:
-    return QA_JUDGE_PROMPT.replace(JUDGE_RULE, rule)
-
-
-#: Design mode's QA judge: reads the merged reviews and decides proceed or redo.
-QA_JUDGE_PROMPT = (
-    "Artifact name: {{name}}\nBrief: {{brief}}\n"
-    "Artifact directory (absolute): {{artifact}}\n{{change}}\n"
-    "The check: {{check}}\n\n"
-    "## Corrections the person gave when approving the design\n{{gate_corrections}}\n\n"
-    "## What sent this attempt back\n{{review_feedback}}\n\n"
-    "## What to read\n"
-    "`reviews/qa-synthesized.md` in the run directory holds, in full, this attempt's "
-    "health check, code review and QA director's attack, and the design-blind verifier's "
-    "report when it gave one, then the check's result, the diff stat and the design's "
-    "Changes section. `design.md` holds the approved design, whole, and `brief.json` the "
-    "brief. Read the code at the artifact path wherever a finding needs it.\n\n"
-    + JUDGE_BASELINE
-    + "You are the QA judge. The reviewers report; you decide whether this change goes "
-    "on to the overwatch or back to the builder. Judge each finding on its substance and "
-    "against the code, never by its wording or its markers: a line that quotes a "
-    "finding's format, an example or a review rule is not a finding, and neither is a "
-    "reviewer's tally of its own findings. The check has already passed on this attempt "
-    "and stays binding; do not run it again.\n\n"
-    "A test that was updated to pass after failing \u2014 one whose assertions were "
-    "removed, weakened, or made trivially true \u2014 is a weakened existing test (the "
-    "rule below) unless the update legitimately follows an ask or correction that "
-    "retires the pinned behaviour. "
-    "The updated-tests section of qa-synthesized.md lists which tests were modified "
-    "after failing.\n\n"
-    + JUDGE_RULE
-    + "A finding that is wrong (it does not hold against the code) is dismissed, with the "
-    "reason. Two reviewers reporting the same defect is one must_fix item. A failing probe "
-    "blocks; dismiss one only when meeting it breaks another brief ask, naming its file in "
-    "`probe` and that ask in `conflicts_with`: the person settles the conflict.\n\n"
-    "Write `" + judges.QA_JUDGE + "` in the run directory holding one JSON object and "
-    "nothing else that is JSON:\n"
-    '{"verdict": "proceed" | "redo", "must_fix": [' + MUST_FIX_SHAPE + '], '
-    '"follow_ups": ["<a real finding that does not hold the change back>"], '
-    '"dismissed": [{"source": "<the review>", "finding": "<what it said>", '
-    '"why": "<why it does not hold, or is not a finding>", "probe": "", "conflicts_with": ""}]}\n'
-    "`redo` names at least one must_fix item that holds the change back; `proceed` names "
-    "none. " + JUDGE_UNAVAILABLE + "\n\n"
-    "The evidence map below is the overwatch's starting point once you proceed: when your "
-    "verdict is `redo`, the builder goes again and the map is made next round, so an "
-    "empty one (`{\"requirements\": []}`) will do.\n"
-    "{% if finish_items_check %}{{finish_items_check}}{% endif %}"
-    "{{qa_judge_reread}}"
+#: What the code reviewer adds to its report for the correction audit when the person gave
+#: corrections or constraints (C52): each correction's sites in the diff, so the audit can measure them
+#: before both judges start (`authoring_evidence.correction_sites`, `audit_corrections`).
+CORRECTION_SITES_RULE = (
+    "\n## Where each correction is built\n"
+    "When the requirements baseline in this prompt has a correction or constraint (`kind` "
+    "`correction` or `constraint`), "
+    "end `reviews/code-review.md` with one JSON object naming where the change builds each "
+    "of them: "
+    '{"correction_sites": [{"id": "<its id in that baseline, such as ledger-5>", '
+    '"clauses": [{"clause": "<one distinct obligation in its text>", "sites": [{"site": '
+    '"path:line", "tests": ["test_file::test_name"], "scope": "local" | "connected" | '
+    '"assembled" | "artifact"}]}]}]}'
+    ". A site is the line in the diff that builds the clause (code, not a test file), with "
+    "the tests that reach it; a clause no code builds gives empty `sites` and a `kind`: "
+    "`prohibition` with the forbidden `pattern`, `doc` with the changed doc's `path`, or "
+    "`design` with the design.md `heading`. The correction audit reverts each site and runs "
+    "its tests, as evidence for the judges. With none, leave the object out.\n"
 )
 
-#: Design mode's early asks judge (b48a): beside the check in ``fork_qa``, it reads the
-#: diff against the brief's asks and the approved corrections and says which are built.
-#: Presence, not quality: the QA judge's bar is unchanged. Its not-built items are read
-#: by ``gate_check`` and included in the combined send-back.
-EARLY_ASKS_PROMPT = (
-    "Artifact directory (absolute): {{artifact}}\n{{change}}\n\n"
-    "Brief: {{brief}}\n\n"
-    "## Corrections the person gave when approving the design\n{{gate_corrections}}\n\n"
-    "## What to read\n"
-    "`changes.diff` in the run directory holds this attempt's whole diff from its base. Read "
-    "the code at the artifact path wherever the diff needs it. Do not run the tests: they "
-    "are running beside you.\n\n"
-    + EARLY_ASKS_JUDGE_MARK + " The builder has just finished an attempt. For each ask in the "
-    "brief and each correction above (none when that section is empty), decide whether the "
-    "attempt builds it: whether the diff holds code that does what it asks, on the path the "
-    "brief names. A function that is defined but never called, a setting nothing reads, or "
-    "a fallback the ask removes but the diff keeps does not build an ask. Judge presence, "
-    "not quality: whether code that is there is right is the reviewers' question. Take the "
-    "brief's asks as a reviewer would, one item for each distinct thing it asks for.\n\n"
-    "Write `" + EARLY_ASKS_VERDICT + "` in the run directory holding one JSON object and "
-    "nothing else that is JSON:\n"
-    '{"items": [{"id": "ask-1", "kind": "ask" | "correction", "text": "<the ask or '
-    'correction, in a few words>", "built": true | false, "evidence": "<path:line in the '
-    'diff that builds it>", "missing": "<what is not built>"}]}\n'
-    "List every ask and every correction. A built item cites the path:line that builds it; "
-    "an item that is not built says what is missing.\n"
-    "{{early_asks_reread}}"
+
+#: How the judge treats a failing probe (a verifier's probe file the runtime reran).
+#: The gate clears a failing probe only when the judge dismissed it as a brief conflict
+#: (`design_ops.gate_judges`).
+PROBE_CONFLICT_RULE = (
+    "A failing probe blocks; dismiss one only when meeting it breaks another brief ask, "
+    "naming its file in `probe` and that ask in `conflicts_with`: the person settles the "
+    "conflict. Check the conflict is real: if both asks can be met, the unmet one is "
+    "unbuilt. A real conflict's unmet side is not an unbuilt ask and alone never makes "
+    "`redo`. A probe that fails for a reason of its own, not the change's (its fixture, "
+    "its permissions or its environment differ from how the run itself runs the artifact), "
+    "is dismissed too: its file in `probe`, `conflicts_with` empty, and in `why` the "
+    "evidence that the run's own copies behave otherwise. "
+    + "A review's form is never a finding: a PROBED line that names no probe file, or a "
+    "step reported without its transcript, is a follow-up, not must_fix. But if the ask "
+    "it was for has no real verification — a probe that checks nothing, or a test that "
+    "supplies the behaviour itself — the ask is unbuilt (`kind` `ask`), not the probe's "
+    "form."
 )
+
+#: The ``dismissed`` list both judges write (`judges.Judgment.dismissed`).
+DISMISSED_SHAPE = (
+    '"dismissed": [{"finding_id": "<its id under Findings to account for>", '
+    '"source": "<the review>", "finding": "<what it said, quoted as written>", '
+    '"why": "<why it does not hold, or is not a finding>", "rerun": "<the command you re-ran '
+    'and what it showed>", "demoted_to": "", "not_a_finding": false, "probe": "", '
+    '"conflicts_with": ""}]'
+)
+
+#: A judge may not throw away a reviewer's core finding on its say-so (C52 follow-up,
+#: 2026-11-30: across 15 runs the judges raised nothing of their own, and the QA judge
+#: dismissed or demoted at least 7 real defects). The gate holds it to this
+#: (`judges.unproven`, `design_ops.gate_judges`), whether one judge or two.
+DISMISS_RULE = (
+    "You may not dismiss a reviewer's core finding, or demote it to a follow-up or a lower "
+    "severity, on reading alone: re-run a check that shows it is not real -- the "
+    "reviewer's own command, a probe, a test -- and record it in that finding's `dismissed` "
+    "entry: its `finding_id`, `rerun` with the command and what it showed, and "
+    "`demoted_to` when you keep it lower. A listed finding that only quotes a format, an "
+    "example or a reviewer's tally is not a finding: mark its entry `not_a_finding`. A "
+    "dismissal or demotion without a re-run does not stand: the gate sends the finding "
+    "back to the builder as must_fix."
+)
+
+#: Every core finding is accounted for in the verdict, by its id (C62): the gate checks it
+#: in code (`judges.unaccounted`, `design_ops.gate_judges`).
+ACCOUNT_RULE = (
+    "Account for every finding listed under `## Findings to account for` in "
+    "qa-synthesized.md, by its id: keep it in a must_fix item (`finding_id`), or set it "
+    "aside in a `dismissed` entry (`finding_id`) under the rule below. A finding you do not "
+    "account for is sent back to the builder as must_fix.")
 
 #: What the code reviewer and the QA director read about the tests the builder updated
 #: (dm-270): the lines its completion messages gave (`design_ops.note_updated_tests`).
@@ -387,55 +415,73 @@ UPDATED_TESTS_NOTE = (
     "asked to change, so a person judges it.\n\n"
 )
 
-#: Design mode's overwatch: verifies acceptance with the correction audit as evidence.
+#: The single judge (C62): what holds the change back, decided from the reviews and the
+#: check by the one judge, which keeps the overwatch's duties (the person's corrections,
+#: acceptance, the evidence map). Node ``overwatch``, verdict ``overwatch-verdict.json``.
 OVERWATCH_PROMPT = (
+    "Artifact name: {{name}}\nBrief: {{brief}}\n"
     "Artifact directory (absolute): {{artifact}}\n"
     "Read and run the delivered files at this exact path; do not infer it "
     "from your working directory. {{change}}\n\n"
-    "Brief: {{brief}}\nThe check it must pass: {{check}}\n\n"
+    "The check it must pass: {{check}}\n\n"
     "## Corrections the person gave when approving the design\n{{gate_corrections}}\n\n"
     "## The correction audit\n{{correction_audit}}\n\n"
+    "## What sent this attempt back\n{{review_feedback}}\n\n"
     "## What to read\n"
-    "In the run directory: `design.md` (the approved design), `reviews/qa-synthesized.md` "
-    "(the merged reviews, the check's result and the diff stat), `changes.diff`, and, when "
-    "they are there, `correction-audit.json` (the audit above, per clause and site), "
-    "`intent-audit.json` (the QA judge's map of every requirement to its evidence) and "
-    "`qa-judge.json` (the QA judge's verdict and follow-ups).\n\n"
+    "In the run directory: `reviews/qa-synthesized.md` holds, in full, this attempt's "
+    "code review and the QA director's live runs, the design-blind verifier's report and "
+    "its probes as the runtime reran them, the check's result, the diff stat, the design's "
+    "Changes, and the findings you must account for, each with its id. `design.md` holds "
+    "the approved design, `brief.json` the brief, `changes.diff` the change, and, when it "
+    "is there, `correction-audit.json` the audit above, per clause and site.\n\n"
     + JUDGE_BASELINE
-    + "You are the overwatch. Verify acceptance rather than repeating the reviews: take "
-    "each ask in the brief and each correction above and say what proves it (a test "
-    "that fails without the change, or a command and its output) or that nothing does. "
-    "Run the 2\u20133 most critical requirements yourself, with the exact command and its "
-    "output. Run your own spot checks on what the reviews and the map claim. Do not promote a "
+    + "You are the judge. The reviewers report; you decide whether this change goes on or "
+    "back to the builder, and you verify acceptance. Nobody judges after you, so judge "
+    "each finding on its substance and against the code, never by its wording or its "
+    "markers: a line that quotes a finding's format, an example or a review rule is not "
+    "a finding. The check has already passed on this attempt and stays binding; do not "
+    "run it again.\n\n"
+    "Verify acceptance rather than repeating the reviews: take each ask in the brief and "
+    "each correction above and say what proves it (a test that fails without the change, "
+    "or a command and its output) or that nothing does. Run the 2–3 most critical "
+    "requirements yourself, with the exact command and its output. Do not promote a "
     "syntax check, file-presence check, self-report or label-string check into semantic "
     "evidence. If required validation is unavailable, keep that requirement unverified "
-    "and say what would unblock it.\n\n"
+    "and say what would unblock it: an unverified requirement is listed for the person, "
+    "and holds the change back only when an ask is in fact not built.\n\n"
+    "A test that was updated to pass after failing — one whose assertions were "
+    "removed, weakened, or made trivially true — is a weakened existing test (the "
+    "rule below) unless the update legitimately follows an ask or correction that "
+    "retires the pinned behaviour. The "
+    "updated-tests section of qa-synthesized.md lists which tests were modified after "
+    "failing.\n\n"
     "The correction audit is evidence, not a verdict. For each correction it took the "
-    "sites the map names, checked each is in the diff, and reverted it to see whether the "
-    "named tests fail. A site whose code the change deletes is removed. A site the change "
-    "leaves as the base has it is unchanged, and the audit counts it as not met for you to "
-    "decide: a correction that dropped a planned change is met by it, and a correction "
-    "the change never applied is not. A site no named test catches, or that is not where "
-    "the map says, is a question for you, not a defect by itself: decide from the code and "
-    "the tests whether the correction is met. Decide every correction yourself, with "
-    "evidence. A correction you find not met (`\"met\": false`) sends the change back "
-    "whatever your verdict.\n\n"
-    "A failing probe the QA judge dismissed as a brief conflict (a `dismissed` item in "
-    "`qa-judge.json` naming `probe` and `conflicts_with`) marks two asks the brief cannot "
-    "both meet: the person settles which one wins at the pull request. Check the conflict "
-    "is real; if both asks can be met, the unmet one is unbuilt. A real conflict's unmet "
-    "side is not an unbuilt ask and alone never makes `redo`.\n\n"
+    "sites the code reviewer named (`" + CORRECTION_SITES + "`), checked each is in the "
+    "diff, and reverted it to see whether the named tests fail. A site whose code the "
+    "change deletes is removed. A site the change leaves as the base has it is unchanged, "
+    "and the audit counts it as not met for you to decide: a correction that dropped a "
+    "planned change is met by it, and a correction the change never applied is not. A "
+    "site no named test catches, or that is not where the code reviewer says, is a "
+    "question for you, not a defect by itself: decide from the code and the tests whether "
+    "the correction is met. Decide every correction yourself, with evidence. A correction "
+    "you find not met (`\"met\": false`) sends the change back whatever your verdict.\n\n"
+    "The design-blind verifier is advisory: its report and its probes are evidence and "
+    "findings for you. A failing probe holds the change back only when you keep it, under "
+    "the rule below. " + ACCOUNT_RULE + " " + DISMISS_RULE + " " + PROBE_CONFLICT_RULE + "\n\n"
     + JUDGE_RULE
-    + "Write `" + judges.OVERWATCH_VERDICT + "` in the run directory holding one JSON "
+    + "Two reviewers reporting the same defect is one must_fix item.\n"
+    "Write `" + judges.OVERWATCH_VERDICT + "` in the run directory holding one JSON "
     "object and nothing else that is JSON:\n"
-    '{"verdict": "pass" | "redo", "must_fix": [' + MUST_FIX_SHAPE.replace(
-        "<the review it came from>", "overwatch") + '], '
+    '{"verdict": "pass" | "redo", "must_fix": [' + MUST_FIX_SHAPE + '], '
     '"follow_ups": ["<a real finding that does not hold the change back>"], '
+    '"fixed_follow_ups": ["<id of a prior follow-up the fix resolved>"], '
+    + DISMISSED_SHAPE + ', '
     '"corrections": [{"id": "<its requirement id in authoring-evidence.json, such as '
     'ledger-5>", "met": true | false, "evidence": "<test id or path:line>"}]}\n'
     "List every correction and constraint the person gave in `corrections`. `redo` names "
     "at least one must_fix item that holds the change back, or a correction that is not "
     "met. " + JUDGE_UNAVAILABLE + "\n"
+    "{% if finish_items_check %}{{finish_items_check}}{% endif %}"
     "{{overwatch_reread}}"
 )
 
@@ -572,44 +618,29 @@ def wire_judged_qa(
     *,
     back_to: str,
     report: str,
-    coverage_rerun_target: str,
     runtime_rules: bool = True,
 ) -> None:
-    """Add the QA-judging subgraph to *graph*: seven nodes and their edges.
+    """Add the QA-judging subgraph to *graph*: the probe rerun, the synthesis, the
+    correction audit, and the one judge with its gate (C62).
 
-    *runtime_rules* off leaves refactory's own runtime rule out of both judges' prompts
+    *runtime_rules* off leaves refactory's own runtime rule out of the judge's prompt
     (`judge_rule`): a package a create run builds has no walker or spine.
 
-    Nodes added: ``rerun_probes``, ``gate_probes``, ``repair_probes``, ``synthesize_qa``,
-    ``qa_judge``, ``gate_qa``, ``audit_corrections``, ``overwatch``, ``gate_overwatch``.
+    ``rerun_probes`` → ``synthesize_qa`` → ``audit_corrections`` → ``overwatch`` (the
+    judge) → ``read_overwatch`` → ``gate_judges``.
 
-    Boundary edges connect ``gate_qa`` and ``gate_overwatch`` to the caller's
-    *back_to* (reloop), *report* (proceed from overwatch) and
-    *coverage_rerun_target* (coverage rerun from gate_qa).  Internal edges
-    wire the seven nodes together.
-
-    This is a public reusable block, alongside ``wire_reviews``
-    (``authoring_evidence``).  The caller must add its own edges into
-    ``rerun_probes`` and from ``coverage_rerun_target`` to ``synthesize_qa``.
-
-    ``wire_reviews`` must run **after** this function, because it accesses
-    the nodes this function adds by name.
-
-    **Design-specific today.** The ops, prompts, and reads are hard-coded for
-    design mode (``design_ops``, ``QA_JUDGE_PROMPT``, ``OVERWATCH_PROMPT``).
-    C10 must parameterize these so create mode can pass its own implementations:
-    an ops module, prompt templates, read declarations, and a
-    ``change_view.for_ctx(ctx)`` factory that returns the right view at runtime.
-
-    **Coupling with ``wire_reviews``.** ``wire_reviews`` calls into nodes this
-    function creates (``audit_node="qa_judge"``, hard-coded report name,
-    ``max_iterations`` reset to 12) and must run after this function. That
-    call-order dependency and the shared node names are the coupling surface.
-
-    **Open item.** ``WorktreeChangeView.revert`` raises ``NotImplementedError``
-    because ``compute_site_reverts`` has no single-site entry point. A future
-    change must add one, or design mode must delegate to ``base_check`` directly.
+    The judge reads the synthesis, which lists every core finding with an id
+    (`design_ops.design_findings`), and the correction audit. Its read gate asks it again,
+    judge only, when its verdict could not be read or leaves a finding unaccounted for;
+    ``gate_judges`` sends the builder one list (*back_to*, ``reloop``), or goes on to
+    *report*.
+    The caller adds its own edge into ``rerun_probes``. ``wire_reviews``
+    (``authoring_evidence``) must run after this function: it adds the review context,
+    the evidence map (the judge writes it) and the evidence reads to these nodes by name.
     """
+    from refactory_dsh import fix_tier
+    from refactory_dsh.authoring_evidence import CORRECTION_SITES
+
     # ── the verifier's probe files, rerun by deterministic code (refactory_dsh.probe_rerun) ──
     graph.add(Node(
         "rerun_probes", "op", call="refactory_dsh.probe_rerun:rerun_probes",
@@ -654,107 +685,89 @@ def wire_judged_qa(
         resource_role="final_validation",
         notes="the verifier repairs its broken probes, in a clone of the attempt",
     ))
-    # ── the reviews report, and two judges decide (refactory_dsh.judges) ──
+    # ── the reviews report, and the judge decides (refactory_dsh.judges) ──
     graph.add(Node(
         "synthesize_qa", "op", call=f"{OPS}:synthesize_qa",
-        # And the QA director's coverage re-run, when one ran (`synthesize_qa` folds
-        # it in): declared, so a reader of the graph sees who uses that file.
-        reads=("reviews/health-check.md", "reviews/code-review.md", "reviews/qa.md",
-               "reviews/verification.md", "reviews/qa-rerun.md", "check-record.json",
-               "design.md"),
-        writes=("reviews/qa-synthesized.md",),
-        # It starts each round's judging: the last round's verdicts are set aside and
-        # the judges' rereads start again.
-        produces=("qa", "qa_missing", "qa_judge_rereads", "qa_judge_reread",
-                  "overwatch_rereads", "overwatch_reread", "correction_audit"),
+        reads=("reviews/code-review.md", "reviews/qa.md", "reviews/verification.md",
+               "check-record.json", "design.md"),
+        writes=("reviews/qa-synthesized.md", FINDINGS_FILE),
+        # It starts each round's judging: the last round's verdict is set aside and the
+        # judge's rereads start again.
+        produces=("qa", "qa_missing", "overwatch_rereads", "overwatch_reread",
+                  "correction_audit"),
         notes="put this attempt's reviews, its check and its scope in one document, "
               "unread; an absent review is not a passed one",
     ))
-    graph.add(Node(
-        "qa_judge", "agent",
-        prompt_template=QA_JUDGE_PROMPT if runtime_rules else _qa_judge_prompt(judge_rule(False)),
-        # Not reviews/verification.md: the verifier is optional, and a declared input
-        # must exist on the spine. The synthesis carries its report when it gave one.
-        reads=("brief.json", "design.md", "reviews/qa-synthesized.md"),
-        writes=(judges.QA_JUDGE,),
-        resource_role="final_validation",
-        notes="decide from the reviews whether the change goes on or back to the builder",
-    ))
-    graph.add(Node(
-        "gate_qa", "gate", evaluator=f"{OPS}:gate_qa",
-        reads=(judges.QA_JUDGE, "reviews/health-check.md", "reviews/code-review.md",
-               "reviews/qa.md", "changed-functions.json"),
-        writes=("reviews/qa-gate.txt", "reviews/follow-ups.json", "reviews/follow-ups.md"),
-        produces=("qa_gate", "qa_judge_rereads", "qa_judge_reread", "qa_draft",
-                  "qa_unresolved", "qa_coverage_rerun_done",
-                  "qa_coverage_rerun_ids", "finish_rounds"),
-        knobs=("judge_rereads", "fix_rounds"),
-        max_iterations=6,
-        notes="route on the QA judge's verdict: a redo for what holds the change back goes "
-              "to the builder, or, at the review limit, on as a draft; an unreadable "
-              "verdict is read again once; a coverage re-run adds one pass; "
-              "follow-ups go to the pull request",
-    ))
-    # The correction audit measures the QA judge's evidence map before the overwatch
-    # reads it; it routes nothing.
+    # The correction audit measures the sites the code reviewer named for each correction,
+    # as evidence both judges read; it routes nothing. Code, before the judges, so that
+    # neither judges without it.
     graph.add(Node(
         "audit_corrections", "op", call=f"{OPS}:audit_corrections",
-        reads=("authoring-evidence.json", "intent-audit.json", "design.md"),
-        writes=("correction-audit.json", "site-revert-results.json"),
+        reads=("authoring-evidence.json", "reviews/code-review.md", "design.md"),
+        writes=(CORRECTION_SITES, "correction-audit.json", "site-revert-results.json"),
         produces=("correction_audit",),
         resource_role="final_validation",
         notes="measure each correction's sites in the diff and their tests, as evidence "
-              "for the overwatch",
+              "for both judges",
     ))
     graph.add(Node(
         "overwatch", "agent",
         prompt_template=(OVERWATCH_PROMPT if runtime_rules
-                         else OVERWATCH_PROMPT.replace(JUDGE_RULE, judge_rule(False))),
-        # Not qa-judge.json, intent-audit.json or correction-audit.json: a declared input
-        # must exist on the spine, and a QA judge or a correction audit a person skipped
-        # leaves none this round (synthesize_qa sets the last round's aside). The prompt
-        # reads them when they are there.
+                         else OVERWATCH_PROMPT.replace(JUDGE_RULE, judge_rule(False)))
+        + fix_tier.JUDGE_FIX_NOTE,
+        # Not correction-audit.json: a declared input must exist on the spine, and a
+        # correction audit a person skipped leaves none this round (synthesize_qa sets the
+        # last round's aside). The prompt reads it when it is there.
         reads=("brief.json", "design.md", "reviews/qa-synthesized.md",
                "changes.diff"),
         writes=(judges.OVERWATCH_VERDICT,),
         produces=("overwatch",),
-        notes="verify acceptance, with the correction audit as evidence, and judge",
+        # The one judge (C62): what holds the change back, and acceptance.
+        notes="judge the reviews' findings, every one accounted for, verify acceptance "
+              "with the correction audit as evidence, map every requirement to its "
+              "evidence, and decide",
     ))
     graph.add(Node(
-        "gate_overwatch", "gate", evaluator=f"{OPS}:gate_overwatch",
-        reads=(judges.OVERWATCH_VERDICT, "correction-audit.json"),
-        writes=("reviews/overwatch-gate.txt", "reviews/follow-ups.json", "reviews/follow-ups.md"),
-        produces=("overwatch_review", "overwatch_rereads", "overwatch_reread", "draft_delivery",
-                  "overwatch_unresolved", "finish_rounds"),
-        knobs=("judge_rereads", "fix_rounds"),
+        "read_overwatch", "gate", evaluator=f"{OPS}:read_overwatch",
+        reads=(judges.OVERWATCH_VERDICT,),
+        writes=("reviews/overwatch-gate.txt",),
+        produces=("overwatch_rereads", "overwatch_reread"),
+        knobs=("judge_rereads",),
         max_iterations=4,
-        notes="route on the overwatch's verdict: an unmet correction or a redo for what "
-              "holds the change back goes to the builder, or, at the review limit, to the "
-              "report as a draft; a pass to the report; an unreadable verdict is read "
-              "again once; follow-ups go to the pull request",
+        resource_role="final_validation",
+        notes="ask the judge again, once, when its verdict could not be read or leaves a "
+              "finding unaccounted for; a dependency it says is unavailable stops the run",
+    ))
+    graph.add(Node(
+        "gate_judges", "gate", evaluator=f"{OPS}:gate_judges",
+        reads=(judges.OVERWATCH_VERDICT, "correction-audit.json", FINDINGS_FILE,
+               "reviews/code-review.md", "reviews/qa.md", "changed-functions.json"),
+        writes=("reviews/qa-gate.txt", "reviews/overwatch-gate.txt", "reviews/follow-ups.json",
+                "reviews/follow-ups.md"),
+        produces=("qa_gate", "overwatch_review", "draft_delivery", "qa_unresolved",
+                  "overwatch_unresolved", "finish_rounds", *fix_tier.FACTS),
+        knobs=("fix_rounds",),
+        max_iterations=6,
+        notes="decide from the judge's verdict: what it holds the change back for, and "
+              "any finding it left unaccounted for, goes to the builder as one list, or, at "
+              "the review limit, on as a draft; unverified requirements and follow-ups go "
+              "to the pull request",
     ))
     # ── internal edges ──
     graph.connect("rerun_probes", "gate_probes")
     graph.connect("gate_probes", "synthesize_qa", condition="proceed")
     graph.connect("gate_probes", REPAIR_NODE, condition="repair")
     graph.connect(REPAIR_NODE, "rerun_probes")
-    graph.connect("synthesize_qa", "qa_judge")
-    graph.connect("qa_judge", "gate_qa")
-    # A judge-only reread: the QA judge's verdict could not be read, so it is asked
-    # again, with no builder round (`design_ops._read_judge`; `judge_rereads` caps it).
-    graph.connect("gate_qa", "qa_judge", condition="reread")
-    graph.connect("gate_qa", "audit_corrections", condition="proceed")
+    graph.connect("synthesize_qa", "audit_corrections")
     graph.connect("audit_corrections", "overwatch")
-    graph.connect("overwatch", "gate_overwatch")
-    # No `audit` edge back to the overwatch: the evidence map's shape is evidence the
-    # overwatch reads (`design_ops.audit_corrections`), not a free round of its own.
-    # The `reread` edge is the judge-only reread of a verdict that could not be read.
-    graph.connect("gate_overwatch", "overwatch", condition="reread")
+    graph.connect("overwatch", "read_overwatch")
+    # A judge-only reread: the verdict could not be read, or leaves a finding unaccounted
+    # for, so the judge alone is asked again, with no builder round (`judge_rereads`).
+    graph.connect("read_overwatch", "overwatch", condition="reread")
+    graph.connect("read_overwatch", "gate_judges", condition="proceed")
     # ── boundary edges ──
-    graph.connect("gate_qa", back_to, condition="reloop")
-    graph.connect("gate_qa", coverage_rerun_target, condition="coverage_rerun")
-    graph.connect("gate_overwatch", back_to, condition="reloop")
-    graph.connect("gate_overwatch", report, condition="proceed")
+    graph.connect("gate_judges", back_to, condition="reloop")
+    graph.connect("gate_judges", report, condition="proceed")
 
 
 #: What ``apply_corrections`` is told when the front may write a code spec behind the
@@ -832,9 +845,13 @@ def wire_build_loop(
     if unknown:
         raise ValueError(f"review notes for {', '.join(unknown)}, which are not reviewers: "
                          + ", ".join(REVIEWERS))
+    from refactory_dsh import fix_tier
+
     graph.add(Node(
         "emit", "agent",
-        prompt_template=emit_prompt,
+        # A pending fix (a narrow round's items, or a self-check's failures) gets the short
+        # fix prompt, in the builder's own resumed session where the runtime can (C51).
+        prompt_template=fix_tier.emit_template(emit_prompt, acceptance),
         reads=tuple(emit_reads),
         writes=(repo_change.EMIT_FILE,),
         produces=("emit",),
@@ -879,8 +896,9 @@ def wire_build_loop(
     self_check_produces = (*check_produces, *repo_change.CHECK_PRODUCES,
                            "review_feedback", "review_baseline",
                            "self_check_fixup_count", "total_self_check_fixups_used",
-                           "draft_delivery", "early_asks_rereads",
-                           "early_asks_reread", "finish_rounds")
+                           "builder_tests", "draft_delivery",
+                           "finish_rounds", "fix_now",
+                           "resume_session_of")
     graph.add(Node(
         "prepare_check", "gate", evaluator=f"{OPS}:prepare_check", role="validation",
         resource_role="final_validation",
@@ -901,15 +919,6 @@ def wire_build_loop(
               "stop with an applied commit and current check evidence goes to the "
               "report as a draft",
     ))
-    # ── the early asks judge, beside the check and the reviews in fork_qa ──
-    graph.add(Node(
-        "early_asks_check", "agent",
-        prompt_template=EARLY_ASKS_PROMPT,
-        reads=("brief.json", "changes.diff"),
-        writes=(EARLY_ASKS_VERDICT,),
-        resource_role="final_validation",
-        notes="judge whether the attempt builds each ask and correction",
-    ))
     graph.add(Node(
         "check", "op", call=f"{OPS}:check_beside_reviews", role="validation",
         resource_role="final_validation",
@@ -921,20 +930,19 @@ def wire_build_loop(
     graph.add(Node(
         "gate_check", "gate", evaluator=f"{OPS}:gate_check", role="validation",
         resource_role="final_validation",
-        reads=(CHECK_PREP, CHECK_VERDICT, EARLY_ASKS_VERDICT,
-               "reviews/health-check.md", "reviews/code-review.md",
-               "reviews/qa.md", "reviews/verification.md"),
+        reads=(CHECK_PREP, CHECK_VERDICT, "reviews/code-review.md", "reviews/qa.md",
+               "reviews/verification.md"),
         # It runs the whole check itself when no decision stands for this attempt.
         writes=(*check_writes, *repo_change.CHECK_WRITES),
         produces=(*check_produces, *repo_change.CHECK_PRODUCES, "draft_delivery",
-                  "combined_sendback_count", "early_asks_sendback_count",
-                  "qa_coverage_rerun_done", "finish_rounds"),
+                  "combined_sendback_count",
+                  "finish_rounds", *fix_tier.FACTS),
         knobs=(*check_knobs, "fix_rounds"), max_iterations=8,
         notes="compose one send-back from check failures and review findings without "
               "spending an attempt; the combined send-back names every failing test "
-              "and every review finding of the round; a failing check skips the QA "
-              "judge and overwatch by graph topology (gate_check → pick_corrections "
-              "bypasses synthesize_qa → qa_judge → overwatch); at its limit, deliver "
+              "and every review finding of the round; a failing check skips the judge "
+              "by graph topology (gate_check → pick_corrections bypasses synthesize_qa → "
+              "overwatch); at its limit, deliver "
               "the attempt as a draft marked check failing; when the check and all "
               "reviews passed, proceed",
     ))
@@ -949,7 +957,7 @@ def wire_build_loop(
         # A package has none of refactory's runtimes to sweep (`verification.RUNTIMES_SWEEP`).
         prompt_template=(DESIGN_VERIFIER_PROMPT if acceptance == "tests"
                          else DESIGN_VERIFIER_PROMPT.replace(RUNTIMES_SWEEP, ""))
-        + BESIDE_CHECK_VERIFIER_NOTE,
+        + BESIDE_CHECK_VERIFIER_NOTE + VERIFIER_ADVISORY_NOTE,
         timeout_s=DESIGN_VERIFIER_TIMEOUT_S,
         # Not test-guardedness.json: the check beside it writes that file.
         reads=("brief.json", "changes.diff", "changed-functions.json"),
@@ -963,36 +971,10 @@ def wire_build_loop(
               "test, and report caught/not caught",
     ))
     graph.add(Node("fork_qa", "fork",
-                   targets=("health_checker", "code_reviewer", "qa_director", "verifier",
-                            "check", "early_asks_check"),
-                   optional_targets=("verifier", "early_asks_check"),
-                   notes="start the three reviews, the verifier, the check and the "
-                         "early asks judge"))
-    graph.add(Node(
-        "health_checker", "agent",
-        prompt_template=(
-            "Artifact directory (absolute): {{artifact}}\n"
-            "Read and run the delivered files at this exact path; do not infer it "
-            "from your working directory. {{change}}\n\n"
-            "Brief: {{brief}}\nThe check it must pass: {{check}}\n\n"
-            "## The design\nRead the approved design from `design.md` in the run directory.\n\n"
-            + REVIEWER_BASELINE
-            + "You are the health checker. Run the artifact the way a user would: run "
-            "targeted checks for uncovered requirements. Record every command and "
-            "its exact output in `reviews/health-check.md`. "
-            "Anything that fails or is "
-            "missing is written as BLOCKING: <path>: <description> " + FINDING_PATH_RULE
-            + " A check you did not run is not a check that passed.\n"
-            + SEVERITY_RULE + " " + MARKER_RULE + "\n"
-            "{{review_instructions}}\n"
-            "Changed functions:\n{{changed_functions}}\n\n"
-            + extra.get("health_checker", "")
-        ),
-        reads=("brief.json", "design.md", "changed-functions.json"),
-        writes=("reviews/health-check.md",),
-        produces=("health_check",),
-        notes="run the artifact and record what happened, command by command",
-    ))
+                   targets=("code_reviewer", "qa_director", "verifier", "check"),
+                   optional_targets=("verifier",),
+                   notes="start the code review, the QA director's live runs, the "
+                         "advisory verifier and the binding check (C62)"))
     graph.add(Node(
         "code_reviewer", "agent",
         prompt_template=(
@@ -1021,19 +1003,22 @@ def wire_build_loop(
             "parsing to the delivered artifact: count/role binding, signs, units, and "
             "unsupported input must preserve the request or explicitly reject it. "
             "A matching number elsewhere in prose is not evidence for the requested "
-            "field. {% endif %}Record findings in "
-            "`reviews/code-review.md`. A defect that would stop the artifact working "
-            "is written as BLOCKING: <path>: <description> " + FINDING_PATH_RULE + "\n"
-            + SEVERITY_RULE + " " + MARKER_RULE + "\n"
+            "field.\n\n{% endif %}" + HEALTH_DUTIES +
+            "Record findings, and every command with its exact output, in "
+            "`reviews/code-review.md`. A defect that would stop the artifact working, or "
+            "anything above that fails, is written as BLOCKING: <path>: <description> "
+            + FINDING_PATH_RULE + " A check you did not run is not a check that passed.\n"            + SEVERITY_RULE + " " + MARKER_RULE + "\n"
             "{{review_instructions}}\n"
-            "Changed functions:\n{{changed_functions}}\n\n"
+            "Changed functions:\n{{changed_functions}}\n"
+            + CORRECTION_SITES_RULE + "\n"
             + extra.get("code_reviewer", "")
         ),
         reads=("brief.json", "design.md", "emit.txt", *(("pitfalls.json",) if pitfalls else ()),
                "changed-functions.json"),
         writes=("reviews/code-review.md",),
         produces=("code_review",),
-        notes="review the emitted files against the design",
+        notes="review the emitted files against the design, and run them: the person's "
+              "files untouched, the README's command, every knob read (C62)",
     ))
     graph.add(Node(
         "qa_director", "agent",
@@ -1046,6 +1031,7 @@ def wire_build_loop(
             "## The plan\nRead the synthesis strategy from `strategy.json` in the run directory.\n\n"
             + REVIEWER_BASELINE
             + UPDATED_TESTS_NOTE
+            + QA_LIVE_RUN
             + "You are the QA director. Design adversarial checks on the artifact — "
             "the cases a friendly reviewer would not try — and run them. Vary one "
             "semantic property at a time and inspect the actual output, not just "
@@ -1073,45 +1059,9 @@ def wire_build_loop(
         produces=("qa_review",),
         notes="attack the artifact against the brief",
     ))
-    graph.add(Node(
-        "qa_director_rerun", "agent",
-        prompt_template=(
-            "Artifact directory (absolute): {{artifact}}\n"
-            "Read and run the delivered files at this exact path; do not infer it "
-            "from your working directory. {{change}}\n\n"
-            "Brief: {{brief}}\nThe check it must pass: {{check}}\n\n"
-            "## The approved design\nRead the approved design from `design.md` in the run directory.\n\n"
-            + REVIEWER_BASELINE
-            + "You are the QA director, running a coverage re-run. The previous QA "
-            "round left some requirements with no run probe. Probe ONLY the "
-            "unverified requirements listed below — do not repeat probes for "
-            "requirements that already passed.\n\n"
-            "Unverified requirements to probe:\n{{qa_coverage_rerun_ids}}\n\n"
-            "Coverage rule: every requirement listed above must be covered by at "
-            "least one probe you actually run, reported with the exact command and "
-            "its output. A probe that runs and fails is a normal finding.\n\n"
-            "Read the original QA review at `reviews/qa.md` to see what was already "
-            "covered. Write `reviews/qa-rerun.md` with each check and its exact "
-            "result. Anything that breaks an ask in the brief is written as "
-            "BLOCKING: <path>: <description> where <path> is the file the builder "
-            "must change to fix the problem.\n"
-            + SEVERITY_RULE + " " + MARKER_RULE + "\n"
-            "{{review_instructions}}\n"
-            "Changed functions:\n{{changed_functions}}\n\n"
-            + extra.get("qa_director_rerun", "")
-        ),
-        reads=("brief.json", "design.md", "reviews/qa.md",
-               "changed-functions.json"),
-        writes=("reviews/qa-rerun.md",),
-        resource_role="final_validation",
-        outputs_only=True,
-        notes="coverage re-run: probe only the unverified requirements",
-    ))
     graph.add(Node("join_qa", "join",
-                   sources=("check", "health_checker", "code_reviewer", "qa_director",
-                            "early_asks_check", "verifier"),
-                   notes="wait for the check, all three reviews, the verifier "
-                         "and the early asks judge"))
+                   sources=("check", "code_reviewer", "qa_director", "verifier"),
+                   notes="wait for the check, the two reviews and the verifier"))
     graph.add(Node(
         "report", "op", call=report,
         writes=tuple(report_writes),
@@ -1193,22 +1143,43 @@ def wire_build_loop(
     graph.connect("prepare_check", "fork_qa", condition="proceed")
     graph.connect("prepare_check", "report", condition="draft")
     graph.connect("fork_qa", "join_qa")
-    # No explicit edges from early_asks_check or verifier to join_qa:
+    # No explicit edge from the verifier to join_qa:
     # the fork→join drains all targets (forwardWalk adds fork targets),
-    # and join_qa.sources includes both for uncompleteBetween on reloop.
+    # and join_qa.sources includes it for uncompleteBetween on reloop.
     # An explicit edge would cause advance() to add join_qa to the cursor
     # when one branch completes, before the other branches finish.
     graph.connect("join_qa", "gate_check")
     wire_judged_qa(graph, back_to=ENTRY, report="report",
-                   coverage_rerun_target="qa_director_rerun",
                    runtime_rules=acceptance == "tests")
     graph.connect("gate_check", ENTRY, condition="reloop")
     graph.connect("gate_check", "rerun_probes", condition="proceed")
     graph.connect("gate_check", "report", condition="draft")
-    graph.connect("qa_director_rerun", "synthesize_qa")
     graph.connect("report", deliver.id)
     graph.connect(deliver.id, delivery_gate.id)
     graph.connect(delivery_gate.id, ENTRY, condition="reloop")
     graph.connect(delivery_gate.id, "done", condition="proceed")
     from refactory_dsh.authoring_evidence import wire_reviews
-    wire_reviews(graph, check_beside=True, audit_node="qa_judge", judge_nodes=("overwatch",))
+    wire_reviews(graph, check_beside=True, audit_node="overwatch", judge_nodes=("overwatch",))
+    narrow_reviews(graph)
+
+
+def narrow_reviews(graph: Graph) -> None:
+    """In a narrow round (C51, `fix_tier`), each reviewer re-reviews only the items it
+    raised, against the fix diff, and the verifier has nothing to do. Wrapped around the
+    whole prompt once `wire_reviews` has added its context, so a narrow round's prompt
+    carries none of the full review's."""
+    from dataclasses import replace
+
+    from refactory_dsh import fix_tier
+
+    for name in fix_tier.REVIEWERS:
+        node = graph.nodes[name]
+        extra = QA_LIVE_RUN if name == "qa_director" else ""
+        graph.nodes[name] = replace(node, prompt_template=fix_tier.reviewer_template(
+            name, node.prompt_template, node.writes[0], fix_extra=extra))
+    idle = {"verifier": ("reviews/verification.md",
+                         "the line `A fix round: the verifier did not run.`", "")}
+    for name, (writes, line, who) in idle.items():
+        node = graph.nodes[name]
+        graph.nodes[name] = replace(node, prompt_template=fix_tier.idle_template(
+            node.prompt_template, writes, line, who))

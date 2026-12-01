@@ -17,22 +17,23 @@ from _design_worktree_support import *  # noqa: F403  (the helpers and fixtures 
 pytestmark = pytest.mark.usefixtures("fake_gh")
 
 
-def test_gate_overwatch_has_no_audit_edge_in_design_graph():
-    """Design mode's gate_overwatch routes on the overwatch's verdict only: the evidence
-    map's problems are the overwatch's evidence (design_ops.audit_corrections), not a
-    free round back to it."""
+def test_the_overwatch_has_no_audit_edge_in_design_graph():
+    """Design mode's judging routes on the overwatch's verdict only: the correction audit
+    is both judges' evidence (design_ops.audit_corrections), not a free round back to it."""
     graph = DesignMode().build()
-    edges = graph.out_edges("gate_overwatch")
-    assert [e for e in edges if e.condition == "audit"] == []
+    for gate in ("read_overwatch", "gate_judges"):
+        assert [e for e in graph.out_edges(gate) if e.condition == "audit"] == []
 
 
-def test_gate_overwatch_audit_edge_exists_in_create_graph():
-    """On design's loop create's overwatch is design's judge: its gate rereads an
-    unreadable verdict (``reread``) instead of the old free ``audit`` round, as design's
-    does, and sends a redo to the builder through the loop's entry."""
+def test_creates_judging_edges_are_designs():
+    """On design's loop create's overwatch is design's judge: its read gate rereads an
+    unreadable verdict (``reread``) instead of the old free ``audit`` round, and the one
+    gate after both judges sends a redo to the builder through the loop's entry."""
     graph = CreateModeForGraph().build()
-    edges = {e.condition: e.target for e in graph.out_edges("gate_overwatch")}
-    assert edges == {"reread": "overwatch", "reloop": "pick_corrections", "proceed": "report"}
+    assert {e.condition: e.target for e in graph.out_edges("read_overwatch")} == {
+        "reread": "overwatch", "proceed": "gate_judges"}
+    assert {e.condition: e.target for e in graph.out_edges("gate_judges")} == {
+        "reloop": "pick_corrections", "proceed": "report"}
 
 
 def test_refused_emission_does_not_spend_attempt_design(tmp_path, monkeypatch):
@@ -186,7 +187,8 @@ def test_an_emission_materialise_cannot_apply_goes_back_to_emit_with_the_reason(
     model = _WorkspaceBuilder(_answers(emission, render({"tool.py": "print('built')\n"})), first, retry)
     result = _design(tmp_path / "run", model, target=str(repo))
     assert result.exit_ok, result.error
-    retry = [prompt for prompt in model.prompts if "Write the artifact `" in prompt][1]
+    from refactory_dsh.fix_tier import FIX_MARK
+    retry = [prompt for prompt in model.prompts if "Write the artifact `" in prompt or FIX_MARK in prompt][1]
     assert reason in retry
     payload = _report(tmp_path / "run")
     assert git(repo, "log", "--format=%s", f"{payload['base']}..{payload['branch']}").splitlines() == [
@@ -347,7 +349,8 @@ def test_without_a_worktree_a_run_takes_whole_files_only(repo, tmp_path, monkeyp
     model = FakeModel(_answers(_edit("tool.py", ("x\n", "y\n")), render({"tool.py": "print('built')\n"})))
     result = _design(tmp_path / "run", model, _mode(worktree=False))
     assert result.exit_ok, result.error
-    emits = [prompt for prompt in model.prompts if "Write the artifact `" in prompt]
+    from refactory_dsh.fix_tier import FIX_MARK
+    emits = [prompt for prompt in model.prompts if "Write the artifact `" in prompt or FIX_MARK in prompt]
     folder = tmp_path / "run" / ".refactory" / "workspaces" / "emit" / "repo"
     assert f"Your workspace is {folder}" in emits[0] and "===EDIT:" not in emits[0]
     assert "has no change from the last attempt" in emits[1]
@@ -572,9 +575,9 @@ def test_a_refused_emit_is_redone_from_a_fresh_emit_txt(repo, tmp_path):
     git(worktree.recorded(run).path, "checkout", "--", "app.py")
 
     redone = DesignMode.resume(run, model=StaleEmitModel([render({"tool.py": "print('redone')\n"}),
-                                                          *REVIEW_ANSWERS[:3],
+                                                          *REVIEW_ANSWERS[:2],
                                                           VERIFICATION_ANSWER,
-                                                          REVIEW_ANSWERS[3]]))
+                                                          REVIEW_ANSWERS[2]]))
     assert redone.error is None
     # The redo's emission is derived from its workspace's diff: the file it wrote, whole.
     assert (run / "emit.txt").read_text() == "===FILE: tool.py===\nprint('redone')\n"
@@ -626,7 +629,8 @@ def test_the_agents_are_told_the_worktree_and_the_reviewers_the_diff_and_the_wra
     found = worktree.recorded(tmp_path / "run")
     assert any(f"answerable by reading {found.path}" in prompt for prompt in model.prompts)
     # The builder works in a clone of the last attempt, and is told the worktree is not its to change.
-    emit = next(prompt for prompt in model.prompts if "Write the artifact `" in prompt)
+    from refactory_dsh.fix_tier import FIX_MARK
+    emit = next(prompt for prompt in model.prompts if "Write the artifact `" in prompt or FIX_MARK in prompt)
     clone = tmp_path / "run" / ".refactory" / "workspaces" / "emit" / "repo"
     assert f"Your workspace is {clone}: a clone of the run's worktree at its last attempt" in emit
     assert f"The run's worktree at {found.path} holds the attempts as committed; do not change it" in emit

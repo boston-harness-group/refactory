@@ -55,7 +55,7 @@ def test_the_spine_gives_the_session_the_bound_and_the_command_its_overhead(tmp_
     state = DesignMode().state_dict()
     workflow = lowering.to_workflow(state)
     assert workflow.nodes["verifier"].timeout == DESIGN_VERIFIER_TIMEOUT_S
-    assert workflow.nodes["health_checker"].timeout is None
+    assert workflow.nodes["code_reviewer"].timeout is None
     lowered = workers.lower_workflow(workflow, tmp_path, DshModelClient().context())
     verifier = lowered.nodes["verifier"]
     # Its bound, then its declared retry at twice the bound, then the dispatch overhead,

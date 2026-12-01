@@ -32,7 +32,7 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
         # samples before any review (`design_ops._package_self_check`): the failing attempt
         # goes back to the builder as a fix-up, and only the fixed one is reviewed.
         from tests_support import OVERWATCH_PASS, REVIEW_ANSWERS, VERIFICATION_ANSWER
-        reviews = [*REVIEW_ANSWERS[:3], VERIFICATION_ANSWER]
+        reviews = [*REVIEW_ANSWERS[:2], VERIFICATION_ANSWER]
         answers = [*create_script(name, [])[:4], render(bad), render(good), *reviews,
                    OVERWATCH_PASS]
     client = FakeModel(answers)
@@ -50,8 +50,10 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
                        (tmp_path / "run/.refactory/validation-history").glob("*/authoring-evidence.json"))
                       if "smoke" in row.get("validation", {})}
     assert len(smoke_workdirs) >= 2, "smoke must have run in at least two distinct workdirs"
+    from refactory_dsh.fix_tier import FIX_MARK
     builds = [prompt for prompt in client.prompts
-              if "Write the package `" in prompt or "Current stage: write the package" in prompt]
+              if "Write the package `" in prompt or "Current stage: write the package" in prompt
+              or FIX_MARK in prompt]
     assert len(builds) == 2 and "deliberate runtime defect" in builds[1]
     history = [json.loads(path.read_text()) for path in
                (tmp_path / "run/.refactory/validation-history").glob("*/authoring-evidence.json")]
@@ -63,7 +65,7 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
     if not is_fast:
         # The runtime failure cost a self-check fix-up, not a review round: one round of
         # reviews, one attempt, and the fix-up names the smoke as what failed.
-        assert sum("You are the health checker" in prompt for prompt in client.prompts) == 1
+        assert sum("check three things" in prompt for prompt in client.prompts) == 1
         assert int(run.facts.get("attempts_used") or 0) == 0
         records = [json.loads(line) for line in
                    (tmp_path / "run/self-check-record.jsonl").read_text().splitlines()]
@@ -162,7 +164,7 @@ def test_the_overwatch_gets_a_summary_of_a_big_repositorys_evidence(tmp_path):
 
     fact = ctx.facts["runtime_evidence"]
     prompt = render(DesignMode().build().nodes["overwatch"].prompt_template, ctx)
-    assert len(prompt) < 20000, len(prompt)
+    assert len(prompt) < 25000, len(prompt)
     summary = json.loads(fact)
     assert [row["id"] for row in summary["requirements"]] == ["brief", "strategy", "criterion-1",
                                                               "criterion-2"]
@@ -305,9 +307,9 @@ def test_audit_instructions_tell_probing_reviewers_to_stage_fixtures_in_the_run(
     from refactory_dsh.create import CreateMode
     from refactory_dsh.design import DesignMode
 
-    # The node that writes the evidence map: the QA judge in design and in create, which
-    # runs design's loop (so the correction audit can measure the map before the overwatch).
-    for graph, writer in ((CreateMode().build(), "qa_judge"), (DesignMode().build(), "qa_judge")):
+    # The node that writes the evidence map: the overwatch, in design and in create, which
+    # runs design's loop (C52: the correction audit measures the code reviewer's sites).
+    for graph, writer in ((CreateMode().build(), "overwatch"), (DesignMode().build(), "overwatch")):
         prompt = graph.nodes[writer].prompt_template
         assert "Write intent-audit.json as" in prompt
         assert "scratch/" in prompt
@@ -688,47 +690,6 @@ def test_failure_message_count_matches_attempts_used(tmp_path):
 # ── ask 4: audit reloop end-to-end ───────────────────────────────────────
 
 
-def test_evidence_map_problems_reach_the_design_overwatch_as_evidence(tmp_path, monkeypatch):
-    """Design mode has no free audit round: a map that leaves a requirement uncovered is
-    listed in the correction audit the overwatch reads, the overwatch runs once, nothing
-    is spent, and its pass decides."""
-    from refactory_dsh.design import DesignMode
-    from test_edit_design import _design_answers
-
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-
-    overwatch_prompts = []
-
-    class AuditModel(FakeModel):
-        def complete(self, prompt, *, system="", workdir=None, **workspace):
-            text = super().complete(prompt, system=system, workdir=workdir, **workspace)
-            if "You are the overwatch" in prompt:
-                overwatch_prompts.append(prompt)
-            if "You are the QA judge" in prompt:
-                # The QA judge writes the map; this one leaves `design` uncovered.
-                run_dir = tmp_path / "run"
-                ev = json.loads((run_dir / evidence.EVIDENCE).read_text())
-                rows = [{"id": item["id"], "requirement": item.get("text", ""),
-                         "status": "pass",
-                         "evidence": [{"path": "brief.json", "detail": "verified requirement"}]}
-                        for item in ev["requirements"] if item["id"] != "design"]
-                run_dir.joinpath(evidence.AUDIT).write_text(json.dumps({"requirements": rows}))
-            return text
-
-    model = AuditModel(_design_answers([render({"answer.py": "print(42)"})]))
-    result = DesignMode().run(
-        tmp_path / "run", model=model,
-        verdicts={"gate_strategy": "proceed"},
-        task={"name": "audit_reloop",
-              "brief": "Deliver the answer and explanation",
-              "check": "python answer.py"},
-    )
-    assert result.exit_ok, result.error
-    assert len(overwatch_prompts) == 1, "the overwatch runs once"
-    assert "design: no requirement evidence in intent audit" in overwatch_prompts[0]
-    assert result.facts.get("attempts_used", 0) == 0
-
-
 # ── dm-33: process notes ─────────────────────────────────────────────────
 
 
@@ -884,16 +845,16 @@ def test_full_qa_repair_cannot_spend_final_validation_reserve(tmp_path, monkeypa
     from refactory_dsh.budgets import RunBudget
 
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    from tests_support import VERIFICATION_ANSWER, qa_judgment
+    from tests_support import VERIFICATION_ANSWER, overwatch_judgment
 
-    # The build (60 tokens), then the review round on design's loop (5 each: three reviews,
-    # the verifier, the early asks judge and the QA judge), whose redo would need a second
+    # The build (60 tokens), then the review round on design's loop (5 each: two reviews,
+    # the verifier and the overwatch), whose redo would need a second
     # build: work may not spend the 20-token validation reserve.
-    redo = qa_judgment("redo", must_fix=[{"source": "health_checker", "where": "ops.py:1",
-                                          "what": "intentional check defect", "why": "the brief",
-                                          "kind": "defect", "severity": "high", "breaks": "ask"}])
+    redo = overwatch_judgment("redo", must_fix=[{"source": "code_reviewer", "where": "ops.py:1",
+                                                 "what": "intentional check defect", "why": "the brief",
+                                                 "kind": "defect", "severity": "high", "breaks": "ask"}])
     answers = [*create_script("full_reserved", [])[:4], render(good_files("full_reserved")),
-               "BLOCKING: ops.py: intentional check defect", "code review passed", "QA passed",
+               "BLOCKING: ops.py: intentional check defect\n\ncode review passed", "QA passed",
                VERIFICATION_ANSWER, redo]
 
     class MeteredModel(FakeModel):

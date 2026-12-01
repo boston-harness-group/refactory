@@ -2296,7 +2296,9 @@ def _follow_ups(ctx: Any) -> list[str]:
     recorded = ctx.read_json(FOLLOW_UPS, {}) if ctx.exists(FOLLOW_UPS) else {}
     sources: dict[str, list[str]] = {}
     for source, findings in (recorded.items() if isinstance(recorded, dict) else ()):
-        for finding in findings if isinstance(findings, list) else ():
+        values = findings.values() if isinstance(findings, dict) else (
+            findings if isinstance(findings, list) else ())
+        for finding in values:
             key = " ".join(str(finding).split())
             if source not in sources.setdefault(key, []):
                 sources[key].append(source)
@@ -2364,8 +2366,8 @@ def _check_line(ctx: Any, found: worktree.Worktree, ev_data: dict[str, Any] | No
 
 
 def _audit_passed(ctx: Any) -> bool:
-    """Whether the acceptance audit passed: a design run's overwatch judged the evidence map
-    and the correction audit (`design_ops.gate_overwatch`), so its pass is the audit's;
+    """Whether the acceptance audit passed: a design run's judge judged the evidence map
+    and the correction audit (`design_ops.read_overwatch`), so its pass is the audit's;
     without its verdict, the audit's own rows decide."""
     from refactory_dsh import authoring_evidence as evidence
     from refactory_dsh import judges
@@ -2394,10 +2396,10 @@ def _reviews_line(ctx: Any, check_passed: bool, left: list[str]) -> str:
     if not (check_passed and _audit_passed(ctx)):
         return "**Reviews:** not all review steps completed."
     if left:
-        return ("**Reviews:** the health check, code review, independent verification, QA and "
+        return ("**Reviews:** the code review, independent verification, QA and "
                 f"overwatch audit found no core defect; {len(left)} non-core finding(s) are "
                 "listed under Follow-ups.")
-    return ("**Reviews:** the health check, code review, independent verification and QA found "
+    return ("**Reviews:** the code review, independent verification and QA found "
             "nothing blocking, and the overwatch audit passed.")
 
 

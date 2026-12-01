@@ -452,12 +452,17 @@ def test_the_workspace_builder_runs_only_the_tests_of_the_code_it_touched():
     for line in ("Run only the tests of the code you touched (its modules' test files) and your "
                  "new tests", "no wider sweeps, no revert-and-rerun proofs"):
         assert line in TEST_SCOPE, line
+    from refactory_dsh.fix_tier import FIX_MARK
+    has_fix_branch = {k for k in scoped if "{% else %}" in told[k].prompt_template}
     for key in scoped:
         emit = told[key].prompt_template
-        assert emit.count(TEST_SCOPE) == 1, key
+        full = emit.split("{% else %}", 1)[1].rsplit("{% endif %}", 1)[0] if "{% else %}" in emit else emit
+        assert full.count(TEST_SCOPE) == 1, key
         for gone in ("refactory-targeted-tests", "{{builder_tests}}", "whole test suite",
                      "full suite", "`timeout`", "per-command cap", "revert that change"):
-            assert gone not in emit, (key, gone)
+            assert gone not in full, (key, gone)
+    for key in has_fix_branch:
+        assert FIX_MARK in told[key].prompt_template, f"{key}: fix branch must be present"
     for key in ("default_pack-design", "default_pack-design_fast"):
         emit = told[key].prompt_template
         assert "Run the brief's own example or CLI path there too" in emit, key

@@ -33,7 +33,7 @@ on a known-buggy commit showed why the file matters: where the bugs were, it wro
   aside. Its entry in ``probe-results.json`` says ``confirmed_on_run_copies: true``
   (`CONFIRMED`): it failed for the product's reason when this rerun ran it on the run's
   own copy of the attempt, not only in the verifier's workspace. Every other entry says
-  false. A probe the two judges disagree on blocks only when it is confirmed;
+  false. A confirmed probe the judge sets aside without a re-run blocks;
 - the same probes run on the base at the same time (`rerun_probes`): a requirement none of
   whose passing probes fails there -- they pass with the change reverted, declare only
   preserved behaviour, or could not run on the base -- is an advisory finding for the

@@ -47,7 +47,7 @@ NAME = "created_pkg"
 
 #: A passing review round on the build loop: the three reviews and the verifier, then
 #: the overwatch's verdict (the QA judge proceeds by default, `tests_support.FakeModel`).
-LOOP_REVIEWS = [*REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, OVERWATCH_PASS]
+LOOP_REVIEWS = [*REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, OVERWATCH_PASS]
 
 #: The Task the per-item fixture binds to: the one `dataset_probe` ships, so the
 #: binding is to a real class of work rather than to a string in a prompt.
@@ -115,7 +115,8 @@ def test_create_mode_loops_back_on_malformed_header(tmp_path):
         client=model,
     )
     assert result.package == NAME
-    emit_prompts = [p for p in model.prompts if "Write the package" in p]
+    from refactory_dsh.fix_tier import FIX_MARK
+    emit_prompts = [p for p in model.prompts if "Write the package" in p or FIX_MARK in p]
     assert len(emit_prompts) == 2, "emit must run twice"
     assert "no change from the last attempt" in emit_prompts[-1], "the retry must say why"
 
@@ -329,10 +330,13 @@ def test_a_broken_package_is_refused_and_then_regenerated(tmp_path):
     )
     assert result.smoke_score and result.smoke_score > 0
     # The last agent call is overwatch now, so the retry is the last *emit* prompt.
-    emit_prompts = [prompt for prompt in model.prompts if "Write the package" in prompt]
+    # The retry is a self-check fix-up: the short fix prompt (C51, `fix_tier`).
+    from refactory_dsh.fix_tier import FIX_MARK
+    emit_prompts = [prompt for prompt in model.prompts
+                    if "Write the package" in prompt or FIX_MARK in prompt]
     retry_prompt = emit_prompts[-1]
     assert len(emit_prompts) == 2, "the run must have retried the emit once"
-    assert "What went wrong last time" in retry_prompt
+    assert "## What to fix" in retry_prompt
     assert "PACKAGE" in retry_prompt, (
         "the retry must say what was wrong; the AST check reports the manifest"
     )
@@ -351,7 +355,8 @@ def test_a_package_that_never_works_fails_loudly(tmp_path):
     )
     assert not result.exit_ok and "nothing was installed" in (result.error or "")
     assert not (registry.workspace_root(project_for_nodes()) / NAME).exists()
-    prompts = [p for p in model.prompts if "Write the package" in p]
+    from refactory_dsh.fix_tier import FIX_MARK
+    prompts = [p for p in model.prompts if "Write the package" in p or FIX_MARK in p]
     assert len(prompts) > 1 and "PACKAGE" in prompts[1]
 
 
@@ -1507,7 +1512,7 @@ def test_a_created_packages_artifacts_stay_in_the_run_directory(tmp_path):
     assert all(Path(str(where)).resolve() == workdir.resolve() for where in model.workdirs), (
         f"a completion ran outside the run directory: {set(map(str, model.workdirs))}"
     )
-    for artifact in ("reviews/health-check.md", "reviews/code-review.md", "reviews/qa.md"):
+    for artifact in ("reviews/code-review.md", "reviews/qa.md"):
         assert (workdir / artifact).exists(), f"{artifact} stayed out of the run directory"
         assert not (REPO_ROOT / artifact).exists(), (
             f"{artifact} was written into the checkout instead of the run directory"
@@ -1784,8 +1789,8 @@ def test_a_review_that_reloops_the_build_says_why_into_the_rebuild():
     graph = CreateMode().build()
     prompt = graph.nodes["emit"].prompt_template
     assert "{{qa_gate}}" in prompt and "{{overwatch_review}}" in prompt
-    assert "qa_gate" in graph.nodes["gate_qa"].produces
-    assert "overwatch_review" in graph.nodes["gate_overwatch"].produces
+    assert "qa_gate" in graph.nodes["gate_judges"].produces
+    assert "overwatch_review" in graph.nodes["gate_judges"].produces
 
 
 def test_the_design_review_says_why_it_sends_work_back(tmp_path):
@@ -3604,7 +3609,7 @@ def test_every_reviewer_carries_the_acceptance_baseline():
     from refactory_dsh.design import _ACCEPTANCE_BASELINE
 
     graph = CreateMode().build()
-    for node_id in ("health_checker", "code_reviewer", "qa_director"):
+    for node_id in ("code_reviewer", "qa_director"):
         prompt = graph.nodes[node_id].prompt_template
         assert _ACCEPTANCE_BASELINE in prompt, (
             f"{node_id} must carry the acceptance baseline from design.py"
@@ -3778,15 +3783,14 @@ def test_lowered_focused_qa_lacks_do_not_repeat():
 
 # ── qa evidence gaps route back to qa_director ────────────────────────────
 
-def test_gate_qa_has_reask_qa_edge():
-    """On design's loop the QA judge decides on the reviews' substance: there is no
-    qa-runs.json receipt to enforce, so gate_qa has no reask_qa edge; the coverage re-run
-    is the loop's own route to qa_director_rerun."""
+def test_the_judges_gate_has_no_reask_qa_edge():
+    """On design's loop the judges decide on the reviews' substance: there is no
+    qa-runs.json receipt to enforce, so gate_judges has no reask_qa edge, and since C52 no
+    coverage re-run either."""
     graph = CreateMode().build()
-    edges = {e.condition: e.target for e in graph.out_edges("gate_qa")}
-    assert "reask_qa" not in edges
-    assert edges["coverage_rerun"] == "qa_director_rerun"
-    assert graph.nodes["gate_qa"].evaluator == "refactory_dsh.design_ops:gate_qa"
+    edges = {e.condition: e.target for e in graph.out_edges("gate_judges")}
+    assert "reask_qa" not in edges and "coverage_rerun" not in edges
+    assert graph.nodes["gate_judges"].evaluator == "refactory_dsh.design_ops:gate_judges"
 
 
 def test_qa_runs_not_in_declared_writes():
@@ -3809,14 +3813,14 @@ def test_reask_qa_walker_routes_through_rerun_node(tmp_path):
 
 
 def test_reask_qa_capped_by_qa_reasks_counter(tmp_path):
-    """What ends a run whose reviews keep failing is the build loop's own bound: a QA judge
+    """What ends a run whose reviews keep failing is the build loop's own bound: the overwatch
     that always says redo sends the build back within ``fix_rounds``, then the run stops
     as a draft, and nothing is installed."""
-    from tests_support import qa_judgment
+    from tests_support import overwatch_judgment
 
-    redo = qa_judgment("redo", must_fix=[{"source": "qa_director", "where": "mode.py:1",
-                                          "what": "it never counts", "why": "the brief",
-                                          "kind": "ask", "severity": "high", "breaks": "ask"}])
+    redo = overwatch_judgment("redo", must_fix=[{"source": "qa_director", "where": "mode.py:1",
+                                                 "what": "it never counts", "why": "the brief",
+                                                 "kind": "ask", "severity": "high", "breaks": "ask"}])
     rounds = []
     for n in range(4):
         rounds += [render({"ops.py": good_files(NAME)["ops.py"] + f"\n# try {n}\n"}),

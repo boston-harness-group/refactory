@@ -145,8 +145,8 @@ its own baseline just before it starts (`input_guard.window_baseline`, in
 `<run>/accept/<attempt>.guard/`), so a reviewer's write made before the smoke starts is
 not blamed on the smoke (one made while it runs is, once). The review round has its own
 window, opened before the reviews start and checked at `gate_check`, and the steps after
-it (the probe rerun, a QA re-run, the QA judge and the overwatch) another, checked at
-`gate_overwatch` (`package_check.window_damage`); each covers the inputs the smoke covers
+it (the probe rerun, the QA judge and the overwatch) another, checked at
+`gate_judges` (`package_check.window_damage`); each covers the inputs the smoke covers
 (declared inputs by sample or default, input-like folders an undeclared knob defaults to,
 data-node sources). A step that ran the package on the person's input and found it
 writes there sends the build back, and a write repeated after a send-back stops the run.
@@ -471,7 +471,7 @@ maps diff hunk line ranges onto function spans via `ast` (Python) and hunk-range
 `_check_in_worktree` (conditional). The `changed_functions` fact is rendered into each
 reviewer prompt as `{{changed_functions}}`.
 
-`gate_qa` and the fast `gate_qa` refuse a reviewer output that lacks an entry for a
+`gate_judges` lists, and the fast `gate_qa` refuses, a reviewer output that lacks an entry for a
 changed function, or gives an answer with no `path:line` evidence. Nothing asks them at
 design time: design mode has no design reviewer (docs/hardening.md, "One design
 pass").

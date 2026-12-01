@@ -51,7 +51,7 @@ def _answers(*emits: str) -> list[str]:
     """
     return [RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
             DESIGN_DOC_ANSWER, *emits,
-            *REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, REVIEW_ANSWERS[3]]
+            *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
 
 
 def _mode(**knobs) -> DesignMode:
@@ -99,8 +99,9 @@ class _WorkspaceBuilder(FakeModel):
 
     def complete(self, prompt: str, *, system: str = "", workdir: object = None, cwd: object = None,
                  env: object = None, confine: bool = False) -> str:
+        from refactory_dsh.fix_tier import FIX_MARK
         answer = super().complete(prompt, system=system, workdir=workdir, cwd=cwd, env=env, confine=confine)
-        if cwd is not None and "Write the artifact `" in prompt and self.steps:
+        if cwd is not None and ("Write the artifact `" in prompt or FIX_MARK in prompt) and self.steps:
             self.steps.pop(0)(Path(str(cwd)))
         return answer
 

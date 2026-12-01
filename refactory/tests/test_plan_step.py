@@ -299,7 +299,7 @@ def test_corrections_reach_the_spec_until_the_builder_starts_in_create_only(tmp_
 
 def test_no_reviewer_takes_the_spec_for_evidence_and_the_verifier_never_reads_it():
     graph = CreateMode().graph()
-    for reviewer in ("health_checker", "code_reviewer", "qa_director", "qa_director_rerun"):
+    for reviewer in ("code_reviewer", "qa_director"):
         assert CODESPEC_REVIEW in graph.nodes[reviewer].prompt_template, reviewer
     verifier = graph.nodes["verifier"].prompt_template
     assert verifier.endswith(CODESPEC_BLIND)

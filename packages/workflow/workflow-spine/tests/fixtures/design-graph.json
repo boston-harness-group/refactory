@@ -68,12 +68,6 @@
       "id": "done",
       "_type": "FnNode"
     },
-    "early_asks_check": {
-      "id": "early_asks_check",
-      "role": "ceo",
-      "max_iterations": 1,
-      "_type": "AgentNode"
-    },
     "emit": {
       "id": "emit",
       "role": "ceo",
@@ -99,16 +93,13 @@
     "fork_qa": {
       "id": "fork_qa",
       "targets": [
-        "health_checker",
         "code_reviewer",
         "qa_director",
         "verifier",
-        "check",
-        "early_asks_check"
+        "check"
       ],
       "optional_targets": [
-        "verifier",
-        "early_asks_check"
+        "verifier"
       ],
       "_type": "ForkNode"
     },
@@ -134,8 +125,8 @@
       "max_iterations": 6,
       "_type": "GateNode"
     },
-    "gate_overwatch": {
-      "id": "gate_overwatch",
+    "gate_judges": {
+      "id": "gate_judges",
       "evaluator_type": "fn",
       "max_iterations": 12,
       "_type": "GateNode"
@@ -152,12 +143,6 @@
       "max_iterations": 12,
       "_type": "GateNode"
     },
-    "gate_qa": {
-      "id": "gate_qa",
-      "evaluator_type": "fn",
-      "max_iterations": 12,
-      "_type": "GateNode"
-    },
     "gate_research": {
       "id": "gate_research",
       "evaluator_type": "fn",
@@ -170,12 +155,6 @@
       "max_iterations": 4,
       "_type": "GateNode"
     },
-    "health_checker": {
-      "id": "health_checker",
-      "role": "ceo",
-      "max_iterations": 1,
-      "_type": "AgentNode"
-    },
     "join_explore": {
       "id": "join_explore",
       "sources": [
@@ -187,10 +166,8 @@
       "id": "join_qa",
       "sources": [
         "check",
-        "health_checker",
         "code_reviewer",
         "qa_director",
-        "early_asks_check",
         "verifier"
       ],
       "_type": "JoinNode"
@@ -244,17 +221,11 @@
       "max_iterations": 1,
       "_type": "AgentNode"
     },
-    "qa_director_rerun": {
-      "id": "qa_director_rerun",
-      "role": "ceo",
-      "max_iterations": 1,
-      "_type": "AgentNode"
-    },
-    "qa_judge": {
-      "id": "qa_judge",
-      "role": "ceo",
-      "max_iterations": 1,
-      "_type": "AgentNode"
+    "read_overwatch": {
+      "id": "read_overwatch",
+      "evaluator_type": "fn",
+      "max_iterations": 4,
+      "_type": "GateNode"
     },
     "record_findings": {
       "id": "record_findings",
@@ -444,17 +415,12 @@
       "condition": "proceed"
     },
     {
-      "source": "gate_overwatch",
-      "target": "overwatch",
-      "condition": "reread"
-    },
-    {
-      "source": "gate_overwatch",
+      "source": "gate_judges",
       "target": "pick_corrections",
       "condition": "reloop"
     },
     {
-      "source": "gate_overwatch",
+      "source": "gate_judges",
       "target": "report",
       "condition": "proceed"
     },
@@ -477,26 +443,6 @@
       "source": "gate_probes",
       "target": "synthesize_qa",
       "condition": "proceed"
-    },
-    {
-      "source": "gate_qa",
-      "target": "audit_corrections",
-      "condition": "proceed"
-    },
-    {
-      "source": "gate_qa",
-      "target": "pick_corrections",
-      "condition": "reloop"
-    },
-    {
-      "source": "gate_qa",
-      "target": "qa_director_rerun",
-      "condition": "coverage_rerun"
-    },
-    {
-      "source": "gate_qa",
-      "target": "qa_judge",
-      "condition": "reread"
     },
     {
       "source": "gate_research",
@@ -540,7 +486,7 @@
     },
     {
       "source": "overwatch",
-      "target": "gate_overwatch",
+      "target": "read_overwatch",
       "condition": null
     },
     {
@@ -584,14 +530,14 @@
       "condition": null
     },
     {
-      "source": "qa_director_rerun",
-      "target": "synthesize_qa",
-      "condition": null
+      "source": "read_overwatch",
+      "target": "gate_judges",
+      "condition": "proceed"
     },
     {
-      "source": "qa_judge",
-      "target": "gate_qa",
-      "condition": null
+      "source": "read_overwatch",
+      "target": "overwatch",
+      "condition": "reread"
     },
     {
       "source": "record_findings",
@@ -660,7 +606,7 @@
     },
     {
       "source": "synthesize_qa",
-      "target": "qa_judge",
+      "target": "audit_corrections",
       "condition": null
     },
     {

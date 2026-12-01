@@ -8,9 +8,10 @@ calls it in-process and the spine runs it as ``python -m refactory_dsh.run``, so
 runtimes take the same decision from the same file, and a scripted model drives it in
 tests.
 
-Design mode has two judges (``refactory_dsh.design``): ``qa_judge`` after the review
-fork, and ``overwatch`` before delivery. Their gates are ``design_ops.gate_qa`` and
-``design_ops.gate_overwatch``.
+Design mode has one judge (``refactory_dsh.design``): ``overwatch``, which reads all
+reviews (C62). Its read gate rereads an unreadable verdict or one that leaves a core
+finding unaccounted for (``design_ops.read_overwatch``), and ``design_ops.gate_judges``
+decides from its verdict.
 
 What holds a change back is remote-factory design-v2's rule: an ask or approved
 correction that was not built, the check failing, or a critical or high defect in product
@@ -65,8 +66,12 @@ BLOCKING_KINDS = ("ask", "check")
 FOLLOW_UP_KINDS = ("test", "docs", "style")
 
 
-#: The fields of a dismissed finding (`Judgment.dismissed`).
-DISMISSED_KEYS = ("source", "finding", "why", "probe", "conflicts_with")
+#: The fields of a dismissed finding (`Judgment.dismissed`). ``rerun`` is the check the
+#: judge re-ran that shows the finding is not real, and what it showed; ``demoted_to`` says
+#: where a finding it kept but lowered went (a follow-up, a lower severity); ``not_a_finding``
+#: marks a line that only quotes a format, an example or a tally (`unproven`).
+DISMISSED_KEYS = ("finding_id", "source", "finding", "why", "probe", "conflicts_with", "rerun",
+                  "demoted_to", "not_a_finding")
 
 
 class Unreadable(ValueError):
@@ -102,6 +107,8 @@ class Judgment:
     #: Each item: ``source``, ``where``, ``what``, ``why``, ``kind``, ``severity``, ``breaks``.
     must_fix: tuple[dict[str, str], ...] = ()
     follow_ups: tuple[str, ...] = ()
+    #: Ids of prior-round follow-ups the judge says the fix resolved.
+    fixed_follow_ups: tuple[str, ...] = ()
     #: Findings the judge set aside: ``source``, ``finding``, ``why``; a failing probe it
     #: sets aside also names its ``probe`` file and the brief ask it ``conflicts_with``.
     dismissed: tuple[dict[str, str], ...] = ()
@@ -143,8 +150,8 @@ def _must_fix(value: Any) -> dict[str, str]:
     """A must-fix item. A severity it does not give, or one it misspells, is high, and
     a kind it does not give, or one it misspells, is a defect: a missing label never lets a
     defect through. What it breaks defaults to nothing."""
-    item = _record(value, ("source", "where", "what", "why", "kind", "severity", "breaks"),
-                   "what")
+    item = _record(value, ("finding_id", "source", "where", "what", "why", "kind", "severity",
+                           "breaks"), "what")
     kind = item["kind"].lower()
     item["kind"] = kind if kind in KINDS else "defect"
     severity = item["severity"].lower()
@@ -209,10 +216,14 @@ def parse(text: str, verdicts: tuple[str, ...], *, name: str = "the judge's file
             raise Unreadable(f"{name}: each corrections entry must be an object")
         corrections.append({"id": _text(item.get("id")), "met": _met(item.get("met")),
                             "evidence": _text(item.get("evidence"))})
+    raw_fixed = data.get("fixed_follow_ups", [])
+    if not isinstance(raw_fixed, list):
+        raw_fixed = []
     judgment = Judgment(
         verdict=verdict.strip().lower(),
         must_fix=tuple(_must_fix(item) for item in lists["must_fix"]),
         follow_ups=tuple(text for text in (_follow_up(item) for item in lists["follow_ups"]) if text),
+        fixed_follow_ups=tuple(s for s in (str(x).strip() for x in raw_fixed) if s),
         dismissed=tuple(_record(item, DISMISSED_KEYS, "finding") for item in lists["dismissed"]),
         corrections=tuple(corrections),
     )
@@ -298,6 +309,21 @@ def conflict_for(item: dict[str, str], conflicts: dict[str, dict[str, str]],
         if len(named) == 1:
             return dismissal
     return None
+
+
+def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
+    """The finding ids (``ids``, `design_ops.design_findings`) the verdict does not account
+    for (C62): a finding is accounted for when a must-fix item names it (``finding_id``)
+    and blocks (`blocks`), or a ``dismissed`` entry names it with the check the judge
+    re-ran (``rerun``). ``not_a_finding`` alone does not account for a core finding: only
+    evidence from a re-run does. A dismissal or a demotion without a re-run does not
+    account for it, and a follow-up line never does: the judge may not dismiss or demote
+    a reviewer's core finding on reading alone."""
+    kept = {item.get("finding_id", "").strip() for item in judgment.must_fix
+            if blocks(item)}
+    set_aside = {item.get("finding_id", "").strip() for item in judgment.dismissed
+                 if str(item.get("rerun") or "").strip()}
+    return [key for key in ids if key not in kept | set_aside]
 
 
 def must_fix_line(item: dict[str, str]) -> str:

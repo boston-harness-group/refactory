@@ -940,7 +940,7 @@ def test_e2e_design_survives_guarded_test(tmp_path, monkeypatch):
         # The first attempt's failing test goes back from the self-check, before any
         # review runs (b41a); the reviews run once, on the second emission.
         first_emit, second_emit,
-        *REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, REVIEW_ANSWERS[3],
+        *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2],
     ]
     # Allow enough answers for a two-attempt run
     answers = answers + [""] * 20

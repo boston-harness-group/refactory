@@ -732,7 +732,7 @@ def test_structural_brief_naming_files_is_full(tmp_path):
         "wire it into all six graphs across both runtimes"
     )
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
     run, model = _design_run(tmp_path, brief, [
         RESEARCH_ANSWER, PITFALLS_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
         *build])
@@ -752,7 +752,7 @@ def test_one_line_doc_fix_stays_scoped(tmp_path):
 
     brief = "Add one sentence to the live-control doc and update refactory/docs/live-control.md"
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
     run, model = _design_run(tmp_path, brief, [
         SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER, *build])
 
@@ -770,7 +770,7 @@ def test_brief_calling_itself_scoped_is_still_full(tmp_path):
 
     brief = "This is a scoped change, a one-line fix: add a new graph node to design.py"
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
     run, model = _design_run(tmp_path, brief, [
         RESEARCH_ANSWER, PITFALLS_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
         *build])
@@ -810,7 +810,7 @@ def test_no_footprint_means_full_end_to_end(tmp_path):
     )
 
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
     run, model = _design_run(tmp_path, "Improve the logging.", [
         RESEARCH_ANSWER, PITFALLS_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
         *build])

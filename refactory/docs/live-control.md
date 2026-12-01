@@ -577,13 +577,13 @@ accepted by `require_completion`. A CEO's `wf_edit` skip records
 
 Replaying a node invalidates only its forward path. Nodes reached exclusively
 through a gate's reloop back-edge are not invalidated or archived. Example:
-replaying `overwatch` invalidates `{overwatch, gate_overwatch, report,
-deliver}` but not `{emit, materialise, check, reviews, synth}`.
+replaying `overwatch` invalidates `{overwatch, read_overwatch, join_judges,
+gate_judges, report, deliver}` but not `{emit, materialise, check, reviews, synth}`.
 
 The forward path of a node inside a fork branch, or of a director's child,
 continues where the scheduler would take it: the fork's join, or the
 director's successor. Replaying `code_reviewer` invalidates
-`{code_reviewer, join_qa, synthesize_qa, gate_qa, ...}` and leaves the other
+`{code_reviewer, join_qa, synthesize_qa, gate_judges, ...}` and leaves the other
 reviewers' answers in place; once `code_reviewer` runs again, the join and the
 gate after it run again too.
 
@@ -710,7 +710,7 @@ changed" if it does not.
 ### Gate replay
 
 Gate replay is not needed. Forward-only invalidation limits the blast radius:
-replaying the upstream agent (e.g. `overwatch` for `gate_overwatch`) re-runs
+replaying the upstream agent (e.g. `overwatch` for `read_overwatch`) re-runs
 only that agent, this gate and what follows, not the loop body. The refusal
 message names this alternative.
 

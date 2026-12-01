@@ -379,9 +379,9 @@ def test_scripted_design_run_dropped_finding(tmp_path):
         "one plan",
         DESIGN_DOC_ANSWER,      # does not mention FND-extra-1
         render({"tool.py": "print('built')\n"}),
-        *REVIEW_ANSWERS[:3],
+        *REVIEW_ANSWERS[:2],
         VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[3],
+        REVIEW_ANSWERS[2],
     ]
     model = FakeModel(answers)
     model._write_extra_research = True

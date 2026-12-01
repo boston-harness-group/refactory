@@ -48,6 +48,39 @@ class CompletionTimeout(RuntimeError):
     ``timeout`` gets a fresh session instead (`refactory_dsh.node_retry`)."""
 
 
+def _adopt_session(client: Any) -> str:
+    """The DSH session id ``client`` resumes (`DshModelClient.with_resume`), with that
+    session's store copied beside the client's own receipt, or ``""`` when there is none to
+    resume: another backend, no session id on the earlier receipt, or no store to copy.
+    The earlier store stays as it was, the earlier session's evidence. The new receipt
+    records what it resumed (``resumed_session``)."""
+    import shutil as _shutil
+
+    from refactory_dsh import workers
+
+    earlier = getattr(client, "_resume_from", None)
+    if earlier is None or getattr(client, "_worker_backend", "dsh") != "dsh":
+        return ""
+    try:
+        record = json.loads(Path(earlier).read_text())
+    except (OSError, ValueError):
+        return ""
+    session = str(record.get("runtime_session_id") or "")
+    if not session:
+        return ""
+    choice = getattr(client, "_dsh_sessions", None)
+    source = workers.session_store(Path(earlier), choice)
+    target = workers.session_store(client._worker_receipt, choice)
+    if source is not None and target is not None:
+        if not source.is_dir():
+            return ""
+        _shutil.copytree(source, target, dirs_exist_ok=True)
+    receipt = json.loads(client._worker_receipt.read_text())
+    receipt["resumed_session"] = {"session": session, "from": str(earlier)}
+    client._worker_receipt.write_text(json.dumps(receipt, indent=2) + "\n")
+    return session
+
+
 class CompletionFailed(RuntimeError):
     """A model session ended without an answer, and the client did not replay it.
 
@@ -433,10 +466,14 @@ def is_transport_failure(text: str) -> bool:
     """Whether a failed completion was a transport failure rather than a bad answer.
 
     A bare status code counts only as a number of its own: "after 142903 output tokens"
-    is not an HTTP 429."""
+    is not an HTTP 429. Single-word markers use word boundaries so ``enotfound`` does not
+    match inside ``ModuleNotFoundError``."""
     lowered = (text or "").lower()
-    return any(re.search(rf"(?<!\d){marker}(?!\d)", lowered) if marker.isdigit() else marker in lowered
-               for marker in TRANSPORT_MARKERS)
+    return any(
+        re.search(rf"(?<!\d){marker}(?!\d)", lowered) if marker.isdigit()
+        else re.search(rf"\b{re.escape(marker)}\b", lowered) if marker.isalnum()
+        else marker in lowered
+        for marker in TRANSPORT_MARKERS)
 
 
 #: What a failure says when the next session would fail the same way: a key, a model
@@ -626,6 +663,9 @@ NOT_INFRASTRUCTURE_MARKERS = (
     "category: output-limit",
     "category: context-limit",
     "refusal",
+    # Python's ModuleNotFoundError contains "enotfound" (a DNS marker) as a
+    # substring; an import error is local, never infrastructure.
+    "modulenotfounderror",
 )
 
 
@@ -639,7 +679,10 @@ def is_infrastructure_failure(cause: str) -> bool:
     if any(re.search(rf"(?<!\d){marker}(?!\d)", lowered) if marker.isdigit() else marker in lowered
            for marker in NOT_INFRASTRUCTURE_MARKERS) or _NON_GATEWAY_STATUS.search(lowered):
         return False
-    return (any(marker in lowered for marker in INFRASTRUCTURE_MARKERS)
+    return (any(
+                re.search(rf"\b{re.escape(marker)}\b", lowered) if marker.isalnum()
+                else marker in lowered
+                for marker in INFRASTRUCTURE_MARKERS)
             or any(pattern.search(lowered) for pattern in INFRASTRUCTURE_PATTERNS))
 
 
@@ -1052,6 +1095,16 @@ class DshModelClient:
                 known.append(number)
         return min(known) if known else None
 
+    def with_resume(self, receipt: Path) -> DshModelClient:
+        """This client, set to continue the DSH session the worker receipt ``receipt``
+        recorded (`fix_tier.resumable`): its next completion copies that session's store
+        beside its own receipt and adopts it (``--session-id``). Only the ``dsh`` backend
+        can; any other runs a fresh session, and so does a receipt with no session to
+        adopt, or one DSH will not adopt (`_adopt_session`, `complete`)."""
+        client = copy.copy(self)
+        client._resume_from = Path(receipt)
+        return client
+
     def for_node(self, node: str, role: str = "worker") -> DshModelClient:
         from refactory_dsh.workers import resolve_route
         route = resolve_route(self.route(), node=node, role=role,
@@ -1445,7 +1498,19 @@ class DshModelClient:
         client._worker_receipt = workers.begin(run_dir, self.route(), node=self._node_id, role=self._role,
                                                tool_policy=getattr(self, '_tool_policy', ''))
         try:
-            result = client._complete(prompt, system=system, workdir=run_dir, target_workdir=original_workdir)
+            client._resume_session = _adopt_session(client) if original_workdir is not None else ""
+            try:
+                result = client._complete(prompt, system=system, workdir=run_dir, target_workdir=original_workdir)
+            except CompletionFailed as error:
+                if not client._resume_session:
+                    raise
+                # DSH would not adopt the session (gone, or another store's): the fix runs
+                # in a fresh session with the same prompt (`fix_tier`).
+                workers.event(run_dir, json.loads(client._worker_receipt.read_text()), "running",
+                              f"could not resume session {client._resume_session} ({error}); "
+                              "running a fresh session")
+                client._resume_session = ""
+                result = client._complete(prompt, system=system, workdir=run_dir, target_workdir=original_workdir)
             client._checkpoint(final=True)
         except BaseException as error:
             state = "failed"
@@ -1542,6 +1607,9 @@ class DshModelClient:
                 cmd += ["--provider", self._provider]
             if self._model:
                 cmd += ["--model", self._model]
+            if getattr(self, "_resume_session", ""):
+                # Continue the builder's own session (`with_resume`, `_adopt_session`).
+                cmd += ["--session-id", self._resume_session]
         cmd.append("-")
 
         scratch = Path(os.environ.get("REFACTORY_MODEL_SCRATCH", "/tmp")) / "refactory-model"

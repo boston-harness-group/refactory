@@ -520,8 +520,7 @@ def test_steer_says_what_becomes_of_a_correction_given_after_the_gate(tmp_path, 
 
 
 #: The send-backs to the builder: each goes through pick_corrections (dm-226).
-SEND_BACKS = ("prepare_check", "gate_check", "gate_qa", "gate_overwatch",
-              "delivery_gate")
+SEND_BACKS = ("prepare_check", "gate_check", "gate_judges", "delivery_gate")
 LATE = "name the reconnect counter reconnects"
 
 
@@ -567,14 +566,14 @@ def test_on_the_walker_a_correction_given_during_the_reviews_is_built_before_del
 
     second = render({"tool.py": "VERSION = 1\nNAME = 'tool'\nreconnects = 0\n"})
     first = render({"tool.py": "VERSION = 1\nNAME = 'tool'\n"})
-    model = Steered([*T._answers(first), corrected, second, *REVIEW_ANSWERS[:3],
-                     VERIFICATION_ANSWER, REVIEW_ANSWERS[3]])
+    model = Steered([*T._answers(first), corrected, second, *REVIEW_ANSWERS[:2],
+                     VERIFICATION_ANSWER, REVIEW_ANSWERS[2]])
     result = T._design(run, model, T._target(tmp_path / "repo", T.PINNED))
     assert result.exit_ok, result.error
     applied = [p for p in model.prompts if "corrections when approving the design, or since" in p]
     assert len(applied) == 1 and LATE in applied[0]
     assert sum(T.EMIT in p for p in model.prompts) == 2
-    assert sum("You are the overwatch." in p for p in model.prompts) == 2
+    assert sum("You are the judge." in p for p in model.prompts) == 2
     assert LATE in result.facts["gate_corrections"]
     assert LATE in (run / "design.md").read_text()
     assert f"- {LATE}" in (run / "pull-request.md").read_text()
@@ -585,7 +584,7 @@ def test_on_the_spine_steer_then_the_overwatch_gate_then_pick_corrections_apply_
         tmp_path, monkeypatch):
     """dm-226 on the spine, node by node and through the CLI: pick_corrections has run;
     `refactory steer --kind correction` says the correction is applied before the
-    builder's next round; gate_overwatch sends the attempt back; pick_corrections, the
+    builder's next round; gate_judges sends the attempt back; pick_corrections, the
     send-back's next node, picks it for apply_corrections."""
     import json as _json
     import subprocess
@@ -615,9 +614,9 @@ def test_on_the_spine_steer_then_the_overwatch_gate_then_pick_corrections_apply_
     assert "Note recorded (correction)." in said.stdout
     assert "applied the next time the builder is sent back" in said.stdout
 
-    code, out, err = T._node(run, f"{ops}:gate_overwatch", "gate_overwatch", "gate", monkeypatch)
+    code, out, err = T._node(run, f"{ops}:gate_judges", "gate_judges", "gate", monkeypatch)
     assert code == 0 and T._label(out) == "reloop", (out, err)
-    assert LATE in out and LATE in T._facts(run)["overwatch_review"]
+    assert LATE in out and LATE in T._facts(run)["qa_gate"]
     code, out, err = T._node(run, f"{ops}:pick_gate_corrections", "pick_corrections", "gate",
                              monkeypatch)
     assert code == 0 and T._label(out) == "proceed", err
@@ -667,13 +666,13 @@ def test_on_the_walker_design_send_backs_reopen_the_whole_round_and_only_it():
     graph = DesignMode().build()
     before = ["gate_strategy", "pick_corrections", "apply_corrections", "emit", "materialise",
               "prepare_check", "fork_qa", "code_reviewer", "check", "join_qa", "gate_check",
-              "synthesize_qa", "qa_judge", "gate_qa", "audit_corrections", "overwatch",
-              "gate_overwatch", "report", "deliver"]
+              "synthesize_qa", "audit_corrections",
+              "overwatch", "read_overwatch", "gate_judges", "report", "deliver"]
     after_check = _reopened(graph, before, "gate_check", "pick_corrections")
     assert {"fork_qa", "code_reviewer", "check", "join_qa", "emit"} <= set(after_check)
     assert not {"gate_strategy", "report", "deliver", "synthesize_qa"} & set(after_check)
     after_delivery = _reopened(graph, before, "delivery_gate", "pick_corrections")
-    assert {"report", "deliver", "emit", "gate_overwatch"} <= set(after_delivery)
+    assert {"report", "deliver", "emit", "gate_judges", "overwatch"} <= set(after_delivery)
     assert "gate_strategy" not in after_delivery
 
 

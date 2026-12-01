@@ -20,7 +20,7 @@ review: read those items, fix the ones named, and push onto the same pull reques
   to the person.
 - **One fix round.** `prepare` refuses round knobs above `ROUND_KNOBS`, and every gate
   that sends a change back to the builder (prepare_check's self-check, gate_check's
-  combined and early-asks send-backs, gate_qa's and gate_overwatch's, delivery_gate's
+  combined and early-asks send-backs, gate_judges', delivery_gate's
   conflict) asks `allows_round` first and counts what it sends (`sent_back`, the
   ``finish_rounds`` fact): once one round is spent, the next is a draft instead. A
   refused emission's retry is not a round: nothing was applied.
@@ -171,7 +171,7 @@ def prepare(ctx: Any, pull: dict[str, Any] | None) -> dict[str, Any]:
     }, "finish_items_check": judge_block(builder)}
 
 
-#: What the QA judge is asked on a finish (`design.QA_JUDGE_PROMPT`): a QA finding or an
+#: What the judge is asked on a finish (`design.OVERWATCH_PROMPT`, C62): a QA finding or an
 #: unfinished ask is resolved only when the judge confirms it (`results`).
 JUDGE_ASK = (
     "\n## The open items this finish run fixes\n"
@@ -182,7 +182,7 @@ JUDGE_ASK = (
 
 
 def judge_block(items: list[OpenItem]) -> str:
-    """The QA judge's ask about the items, for its prompt's ``finish_items_check``."""
+    """The judge's ask about the items, for its prompt's ``finish_items_check``."""
     return JUDGE_ASK + "\n".join(_line(item) for item in items) + "\n"
 
 
@@ -292,11 +292,11 @@ _TRUNCATED = re.compile(r"\[\.\.\. \d+ bytes of output not kept \.\.\.\]")
 
 
 def _confirmed(ctx: Any) -> dict[str, str]:
-    """The items the run's QA judge confirmed met, with its evidence (`JUDGE_ASK`)."""
+    """The items the run's judge confirmed met, with its evidence (`JUDGE_ASK`)."""
     from refactory_dsh import judges
 
     try:
-        objects = judges._objects(judges.text_of(ctx, judges.QA_JUDGE))  # noqa: SLF001
+        objects = judges._objects(judges.text_of(ctx, judges.OVERWATCH_VERDICT))  # noqa: SLF001
     except judges.Unreadable:
         return {}
     said = objects[0].get("finish_items") if len(objects) == 1 and isinstance(objects[0], dict) else None
@@ -320,7 +320,7 @@ def results(ctx: Any, found: dict[str, Any], *,
       delivery's merged or whole-suite check failing), its check passed and every test the
       item names passed in it: none of them is a failure the base has too, excused.
     - ``qa_finding``, ``unfinished_ask`` (and a judgment call a person selected): resolved
-      only when the run delivers ready for review and its QA judge confirmed the item met,
+      only when the run delivers ready for review and its judge confirmed the item met,
       with evidence. Otherwise it was attempted, not confirmed.
     - ``environment``: resolved when the run's own check does not show its failure again:
       the check passed, or it failed on the code, its output whole, and on none of the
@@ -362,10 +362,10 @@ def results(ctx: Any, found: dict[str, Any], *,
                 found_results[item.id] = ("open", f"{at}: attempted, not confirmed: the run delivered a "
                                                   f"draft ({why})")
             elif item.id in confirmed:
-                found_results[item.id] = ("resolved", f"{at}: the QA judge confirmed it met "
+                found_results[item.id] = ("resolved", f"{at}: the judge confirmed it met "
                                                       f"({confirmed[item.id]})")
             else:
-                found_results[item.id] = ("open", f"{at}: attempted, not confirmed: the QA judge did not "
+                found_results[item.id] = ("open", f"{at}: attempted, not confirmed: the judge did not "
                                                   "confirm it met")
             continue
         if status == "pass":

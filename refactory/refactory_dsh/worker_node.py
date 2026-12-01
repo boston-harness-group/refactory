@@ -142,6 +142,9 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
             )
     if callable(getattr(client, 'with_tool_policy', None)):
         client = client.with_tool_policy(tool_policy)
+    # A fix for the builder resumes its last session where the runtime can (`workers.resumable`).
+    from refactory_dsh.workers import resumable
+    client = resumable(client, workdir, node, context.facts)
     # A node that declares a workspace works there (`workspace.py`): prepared before the
     # delivery bracket opens, so the contract can name it, and collected into the node's
     # outputs before the bracket closes, so delivery checks what the workspace produced.

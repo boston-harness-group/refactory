@@ -520,10 +520,9 @@ DESIGN_ANSWER = (
     "- `modes/counter.py`: the counting mode and its knobs.\n\n"
     "## Tests\n\n- The package check runs the mode on its sample and reads its score.\n"
 )
-#: The three reviews and the overwatch pass. Overwatch states its verdict because
+#: The two reviews and the overwatch pass. Overwatch states its verdict because
 #: the gate reads that line rather than trusting the review's own summary.
 REVIEW_ANSWERS = [
-    "health: the package imports, registers and smoke-scores",
     "code review: the ops, nodes and knobs agree with the design",
     "qa: every acceptance criterion has a check and they hold",
     "VERDICT: PASS",
@@ -597,7 +596,6 @@ def render(files: dict[str, str]) -> str:
 #: says the check runs beside it is answered this way.
 BESIDE_CHECK = "## The check runs beside this review"
 BESIDE_CHECK_REVIEWS = (
-    ("You are the health checker.", "health: ok"),
     ("You are the code reviewer.", "code review: ok"),
     ("You are the QA director.", "qa: ok"),
     ("You verify the change against the brief and the repository only.", "No blocking findings.\n\nVERDICT: PASS"),
@@ -658,7 +656,9 @@ def apply_in_workspace(answer: str, workspace) -> bool:
 
 
 #: Design mode's two judges (`refactory_dsh.judges`), keyed by a line of each prompt.
-QA_JUDGE_MARK = "You are the QA judge."
+#: The build loop's one judge (C62): ``QA_JUDGE_MARK`` and ``OVERWATCH_JUDGE_MARK`` both
+#: mark its prompt, so a test written for the two judges counts the one.
+QA_JUDGE_MARK = "You are the judge."
 OVERWATCH_JUDGE_MARK = "Write `overwatch-verdict.json`"
 #: The early asks judge's prompt marker (`design_ops.EARLY_ASKS_JUDGE_MARK`).
 EARLY_ASKS_JUDGE_MARK = "You are the early asks judge."
@@ -677,10 +677,16 @@ def qa_judgment(verdict: str = "proceed", must_fix: list | None = None,
 
 
 def overwatch_judgment(verdict: str = "pass", must_fix: list | None = None,
-                       follow_ups: list | None = None, corrections: list | None = None) -> str:
+                       follow_ups: list | None = None, corrections: list | None = None,
+                       dismissed: list | None = None,
+                       fixed_follow_ups: list | None = None) -> str:
     """A scripted design overwatch's answer: the JSON it writes to overwatch-verdict.json."""
-    return json.dumps({"verdict": verdict, "must_fix": must_fix or [],
-                       "follow_ups": follow_ups or [], "corrections": corrections or []})
+    data = {"verdict": verdict, "must_fix": must_fix or [],
+            "follow_ups": follow_ups or [], "corrections": corrections or [],
+            "dismissed": dismissed or []}
+    if fixed_follow_ups:
+        data["fixed_follow_ups"] = fixed_follow_ups
+    return json.dumps(data)
 
 
 def early_asks_judgment(*items: dict, prompt: str = "") -> str:
@@ -719,6 +725,37 @@ class Scripted(str):
     scripts a judge's unreadable file."""
 
 
+#: What marks the merged code reviewer's prompt (C62: it runs the artifact too).
+MERGED_REVIEW_MARK = "And check three things a person checks first"
+
+
+def _plain_run(answers: list) -> int:
+    """How many of the next answers are plain review texts (not an emission, a judgment, a
+    `Scripted` answer, or a standalone verdict line), in a row."""
+    count = 0
+    for answer in answers:
+        if isinstance(answer, Scripted) or _is_emission(answer) or _judgment_of(answer):
+            break
+        lines = str(answer).strip().splitlines()
+        if len(lines) == 1 and lines[0].strip().startswith("VERDICT:"):
+            break
+        count += 1
+    return count
+
+
+def _merged_judgment(qa: dict, overwatch: dict) -> str:
+    """A script written for the two judges, given to the one (C62): the QA judge's verdict
+    and the overwatch's, as one overwatch verdict."""
+    redo = "redo" in (qa.get("verdict"), overwatch.get("verdict"))
+    return json.dumps({
+        "verdict": "redo" if redo else "pass",
+        "must_fix": [*qa.get("must_fix", []), *overwatch.get("must_fix", [])],
+        "follow_ups": [*qa.get("follow_ups", []), *overwatch.get("follow_ups", [])],
+        "dismissed": [*qa.get("dismissed", []), *overwatch.get("dismissed", [])],
+        "corrections": overwatch.get("corrections", []),
+        **({"finish_items": qa["finish_items"]} if "finish_items" in qa else {})})
+
+
 def _judgment_of(answer: str) -> dict:
     try:
         data = json.loads(answer)
@@ -727,32 +764,67 @@ def _judgment_of(answer: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _judge_answer(prompt: str, answers: list[str]) -> str | None:
-    """A judge's answer when the script has none for it, or None to take the script's next.
+#: What marks the code reviewer's prompt as asking for the correction sites (C52).
+CORRECTION_SITES_MARK = "`reviews/code-review.md` with one JSON object naming where"
 
-    The QA judge takes the next answer when it is a QA verdict (`qa_judgment`) and
-    otherwise proceeds. The overwatch takes the next answer when it is an overwatch
-    verdict (`overwatch_judgment`), and passes in place of a create-style overwatch answer
-    that ends in `VERDICT: PASS`, which it consumes, so a script written before the judges
-    still reads as the run it describes. Any other answer, and a `Scripted` one, is taken
-    as written: an unreadable verdict is what the gate then sees.
+
+def _baseline_corrections(root: "Path") -> list[dict]:
+    """The correction and constraint rows of the run's requirements, as the code reviewer
+    reads them in its baseline: from the ledger, through `authoring_evidence.requirements`."""
+    from refactory_dsh import authoring_evidence as evidence
+
+    class _Ctx:
+        workdir = root
+        facts: dict = {}
+
+        def exists(self, name):
+            return (root / name).exists()
+
+        def read_text(self, name):
+            return (root / name).read_text()
+
+    try:
+        rows = evidence.requirements(_Ctx())
+    except (OSError, ValueError):
+        return []
+    return [row for row in rows if row.get("kind") in ("correction", "constraint")]
+
+
+def _judge_answer(prompt: str, answers: list[str]) -> str | None:
+    """The judge's answer when the script has none for it, or None to take the script's next.
+
+    C62 left one judge, ``overwatch``. A script written for the two judges reads as the run
+    it describes: a QA judge's verdict next (``proceed``/``redo`` with ``dismissed``) is
+    taken, with the overwatch's after it when there is one, as one verdict
+    (`_merged_judgment`); an overwatch verdict (with ``corrections``) is taken as written;
+    a create-style answer ending in ``VERDICT: PASS`` passes. Any other answer is not the
+    judge's: it passes. A `Scripted` answer is taken as written, so an unreadable verdict is
+    what its gate then sees.
     """
+    if OVERWATCH_JUDGE_MARK not in prompt:
+        return None
     following = answers[0] if answers else ""
     if isinstance(following, Scripted):
         return None
     judgment = _judgment_of(following)
-    if QA_JUDGE_MARK in prompt:
-        is_qa = judgment.get("verdict") in ("proceed", "redo") and "corrections" not in judgment
-        return None if is_qa else QA_PROCEED
-    if OVERWATCH_JUDGE_MARK in prompt:
-        if judgment.get("verdict") in ("pass", "redo") and "dismissed" not in judgment:
-            return None
-        lines = [line.strip() for line in following.splitlines() if line.strip()]
-        if lines and lines[-1] == "VERDICT: PASS":
+    if "corrections" in judgment and judgment.get("verdict") in ("pass", "redo"):
+        return None
+    if judgment.get("verdict") in ("proceed", "redo"):
+        answers.pop(0)
+        after = _judgment_of(answers[0]) if answers and not isinstance(answers[0], Scripted) else {}
+        overwatch: dict = {}
+        if "corrections" in after and after.get("verdict") in ("pass", "redo"):
+            overwatch = _judgment_of(answers.pop(0))
+        elif answers and isinstance(answers[0], str) and answers[0].strip().endswith("VERDICT: PASS") \
+                and not _is_emission(answers[0]):
             answers.pop(0)
-            return OVERWATCH_PASS
-    return None
-
+        return _merged_judgment(judgment, overwatch)
+    if judgment.get("verdict") == "pass":
+        return None
+    lines = [line.strip() for line in str(following).splitlines() if line.strip()]
+    if lines and lines[-1] == "VERDICT: PASS" and not _is_emission(following):
+        answers.pop(0)
+    return OVERWATCH_PASS
 
 def node_marker(graph: Any, node_id: str) -> str:
     """Text that marks ``node_id``'s prompts among a run's: the longest literal line of its
@@ -857,6 +929,10 @@ class FakeModel:
             return beside
         judged = _judge_answer(prompt, self.answers)
         answer = judged if judged is not None else (self.answers.pop(0) if self.answers else "")
+        if MERGED_REVIEW_MARK in prompt and _plain_run(self.answers) >= 3:
+            # C62 merged the health checker into the code reviewer: a script written for
+            # both (a round of three reviews and the verifier) gives it both answers.
+            answer = f"{answer}\n\n{self.answers.pop(0)}"
         # Scripted pitfalls fixtures: agent_delivery's capture_final writes the
         # model's text answer to writes[0] (pitfalls.json), but pitfalls.md
         # (writes[1]) must also exist for delivery to succeed.  Write it as a
@@ -894,6 +970,22 @@ class FakeModel:
             (root / "pitfalls.md").write_text(
                 "# Pitfalls\n\n(scripted fixture)\n"
             )
+        # The code reviewer names each correction's sites for the correction audit (C52),
+        # in one JSON object at the end of its report: from ``_correction_sites`` (by
+        # requirement id or text), as the evidence map below does.
+        if answer and CORRECTION_SITES_MARK in prompt and workdir is not None:
+            from pathlib import Path
+
+            rows = []
+            by = getattr(self, '_correction_sites', {})
+            for item in _baseline_corrections(Path(workdir)):
+                sites = by.get(item["id"]) or by.get(item.get("text", ""), [])
+                clause = {"clause": item.get("text", ""), "sites": sites}
+                if not sites:
+                    clause.update(getattr(self, "_siteless_clause", {}))
+                rows.append({"id": item["id"], "clauses": [clause]})
+            if rows:
+                answer += "\n\n```json\n" + json.dumps({"correction_sites": rows}) + "\n```\n"
         # Scripted review fixtures explicitly deliver the new evidence-map artifact.
         # Adversarial coverage/waiver tests supply their own maps instead.
         if answer and "Write intent-audit.json as" in prompt and workdir is not None:
