@@ -409,6 +409,32 @@ before resuming, becomes a gate correction written into `design.md` before the b
 An up-front `--verdict gate_strategy=proceed` is persisted as a run-scoped ledger
 entry and survives a resume.
 
+## Task check
+
+`refactory task check <task-ref>` runs cheap (no model calls) checks that tell
+whether a task is sound before anyone optimizes on it. Five checks:
+
+1. **Reference-output scoring** — the gold answer scores full marks; empty and
+   garbage outputs score zero; a scorer that passes the bare form but fails
+   typical reply wrappers is flagged as *format-fragile* (WARN).
+2. **Scorer determinism** — the same output scored twice gives the same result.
+3. **Leaks** — the answer readable from the item file nodes actually receive
+   (whole-token match; short/common answers and the declared `choices_field`
+   are exempt).
+4. **IDs and split** — unique IDs, no ID in two parts, part sizes reported.
+5. **Label balance** — distribution of correct labels; WARN when any label
+   holds more than 1.5× its fair share.
+
+| option | what it does |
+|---|---|
+| `--json` | machine-readable JSON output |
+| `--items N` | limit checks to *N* items |
+| `--part P` | select one part from the split |
+| `--cases DIR` | a directory of gold-output files, layout `<item_id>/<case_name>/<files>`; accepted case names: `gold`, `gold_pred` |
+| `--project DIR` | project root for card-based tasks |
+
+Exit code 0 when no check FAILs, 1 otherwise. WARN does not fail the run.
+
 ## Pin management
 
 | Command | Description |

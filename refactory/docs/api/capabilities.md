@@ -6904,6 +6904,55 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 }
 ```
 
+## cli:task
+
+Offline sanity checks for a Task: reference-output scoring, scorer determinism, answer leaks, ID uniqueness and split integrity, and label balance. No model calls. Exit 0 when no check FAILs.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "task utilities: check a task's scorer, leaks, IDs and labels",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {
+        "task_action": "check"
+      },
+      "explanation": "Run cheap checks (reference scoring, determinism, leaks, IDs, label balance) on a task before optimizing on it: refactory task check my_tasks:QA"
+    },
+    {
+      "arguments": {
+        "task_action": "check"
+      },
+      "explanation": "Check only 10 items and get machine-readable JSON output: refactory task check my_tasks:QA --json --items 10"
+    }
+  ],
+  "interfaces": {
+    "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
+    "cli": "refactory task check <task-ref> [--json] [--items N] [--part P] [--cases DIR]",
+    "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
+  },
+  "parameters": {
+    "task_action": {
+      "default": null,
+      "description": "",
+      "enum": [
+        "check"
+      ],
+      "flags": [],
+      "nargs": "A...",
+      "position": 0,
+      "positional": true,
+      "required": true,
+      "type": "string"
+    }
+  },
+  "purpose": "Offline sanity checks for a Task: reference-output scoring, scorer determinism, answer leaks, ID uniqueness and split integrity, and label balance. No model calls. Exit 0 when no check FAILs.",
+  "reviewed_schema": "411971ffdeb0b7096b3496833c450d782d519fce649f5e7cc0c785e2a00a20a8"
+}
+```
+
 ## cli:ui
 
 Launch the native Refactory web interface for conversations and the run/optimization panel.

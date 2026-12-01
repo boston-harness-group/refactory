@@ -73,6 +73,21 @@ class Dataset:
     tools: ToolEnvironment | None = None
     context: tuple[str, ...] = ()
 
+    def reference_output(self, item: dict[str, Any]) -> str | Mapping[str, Path] | None:
+        """The gold output for *item*, used by ``task check``.
+
+        Return a string (the reply text) or a mapping of graded-file names to
+        source paths (for tasks that work on files).  Return ``None`` when no
+        reference is available.  The default returns ``item[self.answer]`` as a
+        string when ``answer`` is set.
+        """
+        if not self.answer:
+            return None
+        val = item.get(self.answer)
+        if val is None:
+            return None
+        return str(val)
+
     def setup(self, item: dict[str, Any], workspace: Path) -> None:
         """Prepare the workspace for one item.  Nothing by default."""
 

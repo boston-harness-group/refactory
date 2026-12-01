@@ -926,6 +926,30 @@
       "purpose": "Manage driver pins: list active pins and their runs, or prune those no run refers to. A pin is a prepared worktree of the commit a run was launched with, shared across runs at the same commit.",
       "reviewed_schema": "d47740d328a9f172e8f92555f1da70c29bcfe21fe4c8124ee2066559dfaeca14"
     },
+    "cli:task": {
+      "doc": "refactory/docs/cli.md",
+      "examples": [
+        {
+          "arguments": {
+            "task_action": "check"
+          },
+          "explanation": "Run cheap checks (reference scoring, determinism, leaks, IDs, label balance) on a task before optimizing on it: refactory task check my_tasks:QA"
+        },
+        {
+          "arguments": {
+            "task_action": "check"
+          },
+          "explanation": "Check only 10 items and get machine-readable JSON output: refactory task check my_tasks:QA --json --items 10"
+        }
+      ],
+      "interfaces": {
+        "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
+        "cli": "refactory task check <task-ref> [--json] [--items N] [--part P] [--cases DIR]",
+        "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
+      },
+      "purpose": "Offline sanity checks for a Task: reference-output scoring, scorer determinism, answer leaks, ID uniqueness and split integrity, and label balance. No model calls. Exit 0 when no check FAILs.",
+      "reviewed_schema": "411971ffdeb0b7096b3496833c450d782d519fce649f5e7cc0c785e2a00a20a8"
+    },
     "cli:projects": {
       "doc": "refactory/docs/cli.md",
       "examples": [
