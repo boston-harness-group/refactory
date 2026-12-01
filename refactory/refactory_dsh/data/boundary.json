@@ -266,7 +266,8 @@
     "skillopt": "core",
     "gepa": "core",
     "sympy_pack": "core",
-    "game24": "core"
+    "game24": "core",
+    "banking77": "core"
   },
   "typescript_core_packages": [
     "@deepseek-ai/dsh-workflow-spine",

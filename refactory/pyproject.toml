@@ -57,4 +57,4 @@ clones = "refactory_dsh.clones:prepare"
 
 [tool.setuptools.package-data]
 refactory_dsh = ["*.mjs", "*.cjs", "patches/*.yml", "data/*.json"]
-refactory_packages = ["*/skillopt_prompts/*.md", "skillopt/generic_prompts/*.md", "spreadsheetbench/skills/*.md", "spreadsheetbench/*.json"]
+refactory_packages = ["*/skillopt_prompts/*.md", "skillopt/generic_prompts/*.md", "spreadsheetbench/skills/*.md", "spreadsheetbench/*.json", "banking77/*.jsonl", "banking77/*.toml", "banking77/*.md"]
