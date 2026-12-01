@@ -32,7 +32,10 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from refactory_dsh.nn import RunContext
 
 DECLARATIONS = ".refactory/declarations.json"
 KNOBS_ENV = "REFACTORY_KNOBS"
