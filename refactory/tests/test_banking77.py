@@ -248,3 +248,22 @@ def test_card_keeps_the_qid_ids():
     class_ids = [item.id for item in Banking77Task().instances()]
     assert card_ids[:3] == ["b77_000", "b77_001", "b77_002"]
     assert sorted(card_ids) == sorted(class_ids)
+
+
+def test_splits_balanced_by_intent():
+    """Stratified by the answer: every intent has the same count (to within one) in each split."""
+    from collections import Counter
+
+    from refactory_packages.banking77.tasks import Banking77Task
+
+    import json
+    from pathlib import Path
+
+    task = Banking77Task()
+    manifest = task.parts_manifest()
+    data = Path(__file__).parents[1] / "refactory_packages" / "banking77" / "data.jsonl"
+    answer = {row["qid"]: row["answer"] for row in map(json.loads, data.read_text().splitlines()) if row}
+    for part in ("train", "val", "test"):
+        counts = Counter(answer[i] for i in manifest[part])
+        assert len(counts) == 12, part
+        assert max(counts.values()) - min(counts.values()) <= 1, (part, counts)

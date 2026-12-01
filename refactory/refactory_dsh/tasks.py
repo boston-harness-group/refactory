@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from collections import Counter as _Counter
+
 from refactory_dsh.task import (
     Task as _BaseTask,
     TaskError,
@@ -208,6 +210,158 @@ def read_csv(path: str | Path) -> list[dict[str, Any]]:
     return rows
 
 
+# ── Stratified-split helpers ────────────────────────────────────────────
+
+_UNSET: Any = object()
+_POOLED_KEY = "\xff__pooled__"
+_MAX_AUTO_DISTINCT = 50
+_MIN_PER_VALUE = 3
+_MIN_GROUP_SIZE = 3
+_NUM_QUANTILE_BINS = 5
+
+
+def _lr_alloc(n: int, parts: list[tuple[str, float]]) -> dict[str, int]:
+    """Largest-remainder allocation of *n* items among named parts.
+
+    *parts* is ``[("val", frac), ("test", frac)]``; ``"train"`` gets the
+    remainder.  Returns ``{name: count}``.
+    """
+    exact: dict[str, float] = {name: n * frac for name, frac in parts}
+    exact["train"] = n - sum(exact.values())
+    floored = {name: int(v) for name, v in exact.items()}
+    leftover = n - sum(floored.values())
+    remainders = sorted(
+        ((v - floored[name], name) for name, v in exact.items()),
+        key=lambda x: (-x[0], x[1]),
+    )
+    for _, name in remainders:
+        if leftover <= 0:
+            break
+        floored[name] += 1
+        leftover -= 1
+    return floored
+
+
+def _is_numeric(v: Any) -> bool:
+    if isinstance(v, (int, float)):
+        return True
+    if isinstance(v, str):
+        try:
+            float(v)
+            return True
+        except (ValueError, OverflowError):
+            return False
+    return False
+
+
+def _bin_numeric(id_values: dict[str, Any], n_bins: int = _NUM_QUANTILE_BINS) -> dict[str, list[str]]:
+    """Bin items into equal-size quantile groups by their numeric value."""
+    items_sorted = sorted(id_values.items(), key=lambda x: float(x[1]))
+    n = len(items_sorted)
+    groups: dict[str, list[str]] = {}
+    for i, (id_, _) in enumerate(items_sorted):
+        bin_idx = min(i * n_bins // n, n_bins - 1)
+        groups.setdefault(f"q{bin_idx}", []).append(id_)
+    return groups
+
+
+def _build_strata(
+    instances: list[TaskInstance], field: str,
+) -> dict[str, list[str]]:
+    """Group instance IDs by *field* value; numeric fields are binned."""
+    id_values: dict[str, Any] = {}
+    for inst in instances:
+        id_values[str(inst.id)] = inst.metadata.get(field)
+
+    all_numeric = id_values and all(_is_numeric(v) for v in id_values.values())
+    if all_numeric:
+        numeric = {id_: float(v) for id_, v in id_values.items()}
+        if len(set(numeric.values())) > _NUM_QUANTILE_BINS:
+            return _bin_numeric(id_values)
+
+    groups: dict[str, list[str]] = {}
+    for id_, v in id_values.items():
+        groups.setdefault(str(v) if v is not None else "__none__", []).append(id_)
+    return groups
+
+
+def _auto_stratify_field(
+    dataset: "Dataset", instances: list[TaskInstance],
+) -> str | None:
+    """Return the answer field if it qualifies for auto-stratification."""
+    answer = getattr(dataset, "answer", "")
+    if not answer:
+        return None
+    values: list[Any] = []
+    for inst in instances:
+        val = inst.metadata.get(answer)
+        if val is None or not isinstance(val, str):
+            return None
+        values.append(val)
+    if not values:
+        return None
+    counts = _Counter(values)
+    if len(counts) > _MAX_AUTO_DISTINCT:
+        return None
+    if any(c < _MIN_PER_VALUE for c in counts.values()):
+        return None
+    return answer
+
+
+def _stratified_manifest(
+    instances: list[TaskInstance],
+    field: str,
+    val_frac: float,
+    test_frac: float,
+    rng: Any,
+) -> dict[str, list[str]]:
+    """Build a train/val/test manifest with stratified allocation."""
+    raw_groups = _build_strata(instances, field)
+
+    pooled: list[str] = []
+    regular: dict[str, list[str]] = {}
+    for key, members in raw_groups.items():
+        if len(members) < _MIN_GROUP_SIZE:
+            pooled.extend(members)
+        else:
+            regular[key] = members
+    if pooled:
+        regular[_POOLED_KEY] = pooled
+
+    parts_fracs: list[tuple[str, float]] = []
+    if val_frac > 0:
+        parts_fracs.append(("val", val_frac))
+    if test_frac > 0:
+        parts_fracs.append(("test", test_frac))
+
+    train_ids: list[str] = []
+    val_ids: list[str] = []
+    test_ids: list[str] = []
+    for key in sorted(regular, key=str):
+        members = list(regular[key])
+        if rng is not None:
+            rng.shuffle(members)
+        else:
+            members.sort()
+        alloc = _lr_alloc(len(members), parts_fracs)
+        idx = 0
+        n_train = alloc.get("train", 0)
+        train_ids.extend(members[idx: idx + n_train])
+        idx += n_train
+        n_val = alloc.get("val", 0)
+        val_ids.extend(members[idx: idx + n_val])
+        idx += n_val
+        n_test = alloc.get("test", 0)
+        test_ids.extend(members[idx: idx + n_test])
+
+    manifest: dict[str, list[str]] = {"train": train_ids}
+    if val_ids:
+        manifest["val"] = val_ids
+    if test_ids:
+        manifest["test"] = test_ids
+    return manifest
+
+
 # ── Task: the object a package exposes ───────────────────────────────────
 
 class Task(_BaseTask):
@@ -370,27 +524,36 @@ class Task(_BaseTask):
             return self._item_context_fn(metadata)
         return super().item_context_values(metadata)
 
+    def _effective_stratify(self) -> str | None:
+        """Return the field name being stratified on, or ``None``."""
+        split = getattr(self._dataset, "split", None)
+        if not split or not isinstance(split, dict):
+            return None
+        raw = split.get("stratify", _UNSET)
+        if raw is _UNSET:
+            return _auto_stratify_field(self._dataset, self.instances())
+        if raw is False or not raw:
+            return None
+        return str(raw)
+
     def parts_manifest(self) -> dict[str, list[str]] | None:
         """Compute a train/val/test ID-list manifest from the dataset's split spec.
 
-        The split spec ``{val: 0.2, test: 0.2, seed: 0}`` means: shuffle all
-        item IDs with the given seed, then take val and test fractions of the
-        total (train is the remainder).  Returns ``None`` when no split is
-        configured.
+        Supports an optional ``stratify`` key: a field name for stratified
+        splitting, ``False`` to disable, or omitted for auto-detection (the
+        answer field is used when it is categorical with ≤ 50 distinct values,
+        each appearing ≥ 3 times).
         """
         import random as _random
 
         split = getattr(self._dataset, "split", None)
         if not split or not isinstance(split, dict):
             return None
-        ids = [str(inst.id) for inst in self.instances()]
+
+        instances = self.instances()
         split_seed = split.get("seed")
-        if split_seed is not None:
-            ids = list(ids)
-            _random.Random(int(split_seed)).shuffle(ids)
-        else:
-            ids = sorted(ids)
-        n = len(ids)
+        rng = _random.Random(int(split_seed)) if split_seed is not None else None
+
         val_frac = float(split.get("val", 0.0))
         test_frac = float(split.get("test", 0.0))
         if val_frac < 0 or test_frac < 0:
@@ -401,6 +564,19 @@ class Task(_BaseTask):
             raise TaskError(
                 f"split fractions must sum to less than 1: val={val_frac} + test={test_frac} = {val_frac + test_frac}"
             )
+
+        strat_field = self._effective_stratify()
+        if strat_field:
+            return _stratified_manifest(
+                instances, strat_field, val_frac, test_frac, rng,
+            )
+
+        ids = [str(inst.id) for inst in instances]
+        if rng is not None:
+            rng.shuffle(ids)
+        else:
+            ids = sorted(ids)
+        n = len(ids)
         n_test = max(0, int(round(n * test_frac)))
         n_val = max(0, int(round(n * val_frac)))
         train_ids = ids[: n - n_test - n_val]
