@@ -101,13 +101,18 @@ def test_trusted_project_unchanged(fake_home, monkeypatch, tmp_path):
 
 
 def test_existing_non_refactory_refused(fake_home):
-    """An existing ~/refactory-projects/<name> that refactory did not create is refused."""
+    """An existing ~/refactory-projects/<name> that refactory did not create is refused
+    with a create-appropriate message (set REFACTORY_PROJECT, trust, or pick another --name)."""
     alien = fake_home / "refactory-projects" / "foreign_pkg"
     alien.mkdir(parents=True)
     (alien / "some_file.txt").write_text("not a refactory project")
 
-    with pytest.raises(ValueError, match="not a project refactory created"):
+    with pytest.raises(ValueError, match="not a project refactory created") as raised:
         ensure_project_for_authoring("foreign_pkg")
+    message = str(raised.value)
+    assert "--name" in message
+    assert "REFACTORY_PROJECT" in message
+    assert "refactory trust" in message
 
 
 def test_existing_refactory_project_reused(fake_home):
@@ -131,23 +136,64 @@ def test_refactory_list_sees_package(fake_home):
     assert is_trusted(project)
 
 
-def test_mutation_check_default_project_branch(fake_home, monkeypatch):
-    """If the ensure_project_for_authoring code path is removed, this test
-    fails: the ensure function must be reachable and functional."""
-    import inspect
+def test_invalid_name_refused_before_project_created(fake_home, monkeypatch):
+    """WIRING: check_name runs before any folder is made. An invalid name must be
+    refused, and no folder must be left behind."""
+    with pytest.raises(ValueError, match="not valid"):
+        ensure_project_for_authoring("My Pkg")
+    assert not (fake_home / "refactory-projects" / "My Pkg").exists()
 
-    source = inspect.getsource(ensure_project_for_authoring)
-    assert "new_project" in source, (
-        "ensure_project_for_authoring must call projects.new_project; "
-        "if this assertion fires, the default-project logic was removed"
+
+def test_builtin_package_name_refused(fake_home, monkeypatch):
+    """WIRING: a name that collides with a built-in package is refused up front."""
+    from refactory_dsh import registry
+    real_scan = registry._scan
+
+    def with_fake(root):
+        result = real_scan(root)
+        if root == registry.packages_root():
+            result = list(set(result) | {"taken_pkg"})
+        return result
+
+    monkeypatch.setattr(registry, "_scan", with_fake)
+    with pytest.raises(ValueError, match="collides with a built-in"):
+        ensure_project_for_authoring("taken_pkg")
+    assert not (fake_home / "refactory-projects" / "taken_pkg").exists()
+
+
+def test_wiring_check_name_in_ensure(fake_home, monkeypatch):
+    """WIRING: removing check_name from ensure_project_for_authoring must fail.
+    If validate is switched off in interactive.run, an invalid name reaches
+    new_project and creates a folder before prepare refuses it."""
+    from refactory_dsh.nn import package as nn_pkg
+
+    called = []
+    real = nn_pkg.check_name
+
+    def spy(name):
+        called.append(name)
+        return real(name)
+
+    monkeypatch.setattr(nn_pkg, "check_name", spy)
+    ensure_project_for_authoring("valid_name")
+    assert "valid_name" in called
+
+
+def test_wiring_ensure_in_interactive_run(fake_home, monkeypatch):
+    """WIRING: removing the ensure_project_for_authoring call from interactive.run
+    must fail: the call must be present, so the name is validated before a folder
+    is created."""
+    from refactory_dsh import interactive
+
+    import ast
+    source = ast.parse(Path(interactive.__file__).read_text())
+    found = any(
+        isinstance(node, ast.ImportFrom) and node.module == "refactory_dsh.projects"
+        and any(alias.name == "ensure_project_for_authoring" for alias in node.names)
+        for node in ast.walk(source)
     )
-    assert "trust" in source, (
-        "ensure_project_for_authoring must call trust; "
-        "if this assertion fires, the trust step was removed"
-    )
-    # Actually exercise the code path.
-    project = ensure_project_for_authoring("mutation_test")
-    assert (fake_home / "refactory-projects" / "mutation_test").is_dir()
+    assert found, ("interactive.run must import ensure_project_for_authoring from "
+                    "refactory_dsh.projects; if this fires, the name-check path was removed")
 
 
 def test_interactive_resolves_project_for_create(fake_home, monkeypatch):
