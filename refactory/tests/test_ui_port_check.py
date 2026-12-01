@@ -107,3 +107,64 @@ def test_cmd_ui_exits_1_on_busy_port(capsys: pytest.CaptureFixture) -> None:
     assert str(port) in captured.err
     assert "in use" in captured.err
     assert "--port" in captured.err
+
+
+def _fake_socket_factory(fail_family, errno_value):
+    """A socket.socket stand-in: binds succeed, except for ``fail_family``, which fails
+    with ``errno_value`` (None: creating the socket itself fails, as with IPv6 off)."""
+    import errno as _errno
+    import socket as _socket
+
+    real = _socket.socket
+
+    def factory(family=_socket.AF_INET, *args, **kwargs):
+        if family == fail_family and errno_value is None:
+            raise OSError(_errno.EAFNOSUPPORT, "Address family not supported")
+        class _Sock(real):
+            def bind(self, addr):
+                if self.family == fail_family:
+                    raise OSError(errno_value, "simulated")
+                return super().bind(addr)
+
+        return _Sock(family, *args, **kwargs)
+    return factory
+
+
+def test_ipv6_loopback_missing_is_not_in_use(monkeypatch):
+    """::1 not assigned (EADDRNOTAVAIL) says nothing about the port: no false 'in use'."""
+    import errno
+    import socket
+
+    from refactory_dsh import cli
+
+    port = cli._next_free_port(41000)
+    monkeypatch.setattr(socket, "socket", _fake_socket_factory(socket.AF_INET6, errno.EADDRNOTAVAIL))
+    assert cli._port_in_use(port) == ""
+
+
+def test_ipv6_unsupported_is_not_in_use(monkeypatch):
+    """IPv6 off in the kernel (EAFNOSUPPORT on socket creation): skipped, no error raised."""
+    import socket
+
+    from refactory_dsh import cli
+
+    port = cli._next_free_port(41100)
+    monkeypatch.setattr(socket, "socket", _fake_socket_factory(socket.AF_INET6, None))
+    assert cli._port_in_use(port) == ""
+
+
+def test_no_port_given_is_not_checked(monkeypatch, tmp_path):
+    """Without --port the launcher picks the profile's port, so nothing is checked here."""
+    import argparse
+    import subprocess
+
+    from refactory_dsh import cli
+
+    launcher = tmp_path / "refactory-dsh"
+    launcher.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(cli, "_launcher", lambda: launcher)
+    checked = []
+    monkeypatch.setattr(cli, "_port_in_use", lambda port: checked.append(port) or "busy")
+    monkeypatch.setattr(subprocess, "call", lambda argv, cwd=None: 0)
+    assert cli.cmd_ui(argparse.Namespace(port=None, no_open=True)) == 0
+    assert checked == []

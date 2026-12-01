@@ -236,7 +236,7 @@ def test_concurrent_auto_build_announces_once(tmp_path: Path) -> None:
         "sys.path.insert(0, 'refactory'); sys.path.insert(0, 'refactory/tests'); "
         f"os.environ['PATH'] = '{bin_dir}' + os.pathsep + os.environ['PATH']; "
         f"os.environ['XDG_CACHE_HOME'] = '{tmp_path / 'cache'}'; "
-        "os.environ.pop('DISCOVERY_MATH_INTERPRETER', None); "
+        "os.environ.pop('DM_PYTHON', None); "
         "from refactory_packages.discovery_math import interpreter as i; "
         "i.check.cache_clear(); "
         "print(i.interpreter())"
