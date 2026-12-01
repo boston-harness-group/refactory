@@ -2599,6 +2599,26 @@ def _fixup_self_check(ctx: Any, command: str, check_timeout: int, prev_record: d
                               command=command)
 
 
+NO_BUILDER_TESTS = ""
+
+
+def builder_tests(check: str, prepass: Any, records: list[dict], repo: Any) -> str:
+    """What the builder's prompt says about the last self-check's test timing."""
+    if not prepass.selection:
+        return NO_BUILDER_TESTS
+    if not prepass.cut_ids:
+        s = max(1, round(prepass.elapsed_s))
+        return f"The last self-check's tests took about {s} s."
+    all_timings = [t for rec in records for t in rec.get("timings", [])]
+    if not all_timings or any(t.get("timed_out") for t in all_timings):
+        return NO_BUILDER_TESTS
+    total = sum(t["s"] for t in all_timings if t.get("counted"))
+    if total <= 0:
+        return NO_BUILDER_TESTS
+    s = max(1, round(total))
+    return f"The last self-check's tests took about {s} s."
+
+
 #: What a narrow round's package self-check records (C51, `fix_tier`).
 FIX_ROUND_STRUCTURE = ("a fix round: the package's structure only; the whole package check "
                        "runs beside the reviews")
@@ -2795,6 +2815,7 @@ def _settle_self_check(ctx: Any, prepass: Any, entry: dict[str, Any], *, base: s
     """
     from dataclasses import replace
 
+    ctx.set_fact("builder_tests", builder_tests(command, prepass, _self_checks(ctx), ctx.workdir))
     used = _fixups_used(ctx)
     allowed = int(ctx.knob("self_check_fixups", 2))
     run_used = int(ctx.facts.get("total_self_check_fixups_used") or 0)
