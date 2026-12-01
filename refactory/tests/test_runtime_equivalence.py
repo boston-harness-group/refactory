@@ -607,7 +607,7 @@ class Difference:
             return f"[{self.aspect}] {self.key}: only on the {side}"
         diff = difflib.unified_diff(self.walker.splitlines(), self.spine.splitlines(), "walker", "spine",
                                     lineterm="", n=1)
-        body = "\n".join(f"    {line[:240]}" for line in list(diff)[2:40])
+        body = "\n".join(f"    {line[:500]}" for line in list(diff)[2:40])
         return f"[{self.aspect}] {self.key}:\n{body}"
 
 
