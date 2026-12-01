@@ -28,6 +28,8 @@ class Solve(nn.Mode):
                 "str",
                 description="the instruction given to the solver agent",
             ),
+            "data_parallelism": nn.Knob(8, "int", lo=1, hi=64, frozen=True,
+                                        description="concurrent items"),
         }
 
     def build(self) -> nn.Graph:
@@ -36,6 +38,7 @@ class Solve(nn.Mode):
             "data", "data", subgraph_entry="prepare", subgraph_exit="solve",
             task_ref=TASK, writes=("current_item.json",),
             produces=("item_scores",),
+            parallelism_knob="data_parallelism", knobs=("data_parallelism",),
         ))
         graph.add(nn.Node(
             "prepare", "op", call=f"{OPS}:prepare",
