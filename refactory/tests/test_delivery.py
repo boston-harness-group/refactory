@@ -129,7 +129,7 @@ def test_pr_body_has_summary_and_verification_and_no_original_request(tmp_path):
     assert "First paragraph of the design." in body
     assert "## Verification" in body
     assert "python tool.py" in body
-    assert "the health check, code review, independent verification and QA" in body
+    assert "the code review, independent verification and QA" in body
     assert "`tests/test_env.py::test_needs_profile`" in body
     assert "## Changes\n\n- tool.py\n" in body
     # The short description (2026-10-26): the brief is not repeated under its own heading.
@@ -1110,7 +1110,7 @@ def test_a_follow_up_both_judges_name_is_listed_once(github, tmp_path):
     follow = (run / delivery.BODY).read_text().split("## Follow-ups\n\n", 1)[1].split(
         f"\n{delivery.BODY_END}", 1)[0]
     assert follow.splitlines() == [
-        "- add a test for an empty input — tool.py:1 — not an ask (overwatch)"], follow
+        "- add a test for an empty input — tool.py:1 — not an ask (judge)"], follow
     assert "1 non-core finding(s) are listed under Follow-ups" in (run / delivery.BODY).read_text()
 
 

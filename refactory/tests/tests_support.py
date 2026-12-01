@@ -720,11 +720,14 @@ MERGED_REVIEW_MARK = "And check three things a person checks first"
 
 
 def _plain_run(answers: list) -> int:
-    """How many of the next answers are plain review texts (not an emission, a judgment or
-    a `Scripted` answer), in a row."""
+    """How many of the next answers are plain review texts (not an emission, a judgment, a
+    `Scripted` answer, or a standalone verdict line), in a row."""
     count = 0
     for answer in answers:
         if isinstance(answer, Scripted) or _is_emission(answer) or _judgment_of(answer):
+            break
+        lines = str(answer).strip().splitlines()
+        if len(lines) == 1 and lines[0].strip().startswith("VERDICT:"):
             break
         count += 1
     return count

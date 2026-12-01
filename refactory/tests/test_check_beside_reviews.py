@@ -21,11 +21,12 @@ from refactory_dsh.design import DesignMode
 from refactory_dsh.invocations import CHECK_PREP, CHECK_VERDICT
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER,
                            SCOPED_RESEARCH_ANSWER,
-                           VERIFICATION_ANSWER, FakeModel, git_repo, render)
+                           VERIFICATION_ANSWER, FakeModel, git_repo, overwatch_judgment,
+                           render)
 
 BESIDE = "## The check runs beside this review"
 RECEIPT_CONTEXT = "## Authoritative validation and intent baseline"
-HEALTH = "And check three things a person checks first"
+HEALTH = "You are the code reviewer."
 
 
 def _edges(graph):
@@ -86,7 +87,7 @@ def _run(tmp_path, first_tool, answers_between):
     reviews = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
     model = FakeModel([SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
                        render({"tool.py": first_tool}), *reviews, *answers_between,
-                       "VERDICT: PASS"])
+                       overwatch_judgment("pass")])
     run = mode.run(tmp_path / "run", model=model, verdicts={"gate_strategy": "proceed"},
                    task={"name": "beside_tool", "brief": "Make tool.py print built.",
                          "check": f"{sys.executable} tool.py", "target": str(repo)})
@@ -766,7 +767,7 @@ def test_a_copy_install_that_fails_once_is_prepared_again_and_the_check_goes_on(
         tmp_path, monkeypatch,
         f"if {IN_COPY} && [ ! -e '{once}' ]; then : > '{once}'; "
         "echo 'ERR_PNPM_FETCH flaky' >&2; exit 1; fi")
-    run, emits = _stub_run(tmp_path, target, [UPDATED, *STUB_REVIEWS, "VERDICT: PASS"])
+    run, emits = _stub_run(tmp_path, target, [UPDATED, *STUB_REVIEWS, overwatch_judgment("pass")])
     assert run.exit_ok, run.error
     assert len(emits) == 1
     assert not run.facts.get("draft_delivery")
@@ -827,7 +828,7 @@ def test_a_change_caused_install_failure_goes_to_the_builder(tmp_path, monkeypat
     target, _log = _pnpm_target(tmp_path, monkeypatch, REFUSES_NEW_DEPENDENCY)
     fixed = render({"package.json": PACKAGE, "app.py": "print('updated')\n"})
     run, emits = _stub_run(tmp_path, target,
-                           [BROKEN_MANIFEST, fixed, *STUB_REVIEWS, "VERDICT: PASS"])
+                           [BROKEN_MANIFEST, fixed, *STUB_REVIEWS, overwatch_judgment("pass")])
     assert run.exit_ok, run.error
     assert len(emits) == 2
     assert "ERR_PNPM_NO_MATCHING_VERSION" in emits[1]
@@ -867,7 +868,7 @@ def test_a_setup_the_change_breaks_goes_to_the_builder_though_the_base_fails_it_
     broken = render({"tool.py": "import sys\nsys.exit(4)\n"})
     fixed = render({"tool.py": "print('built')\n"})
     run, emits = _stub_run(tmp_path, git_repo(tmp_path / "target"),
-                           [broken, fixed, *STUB_REVIEWS, "VERDICT: PASS"], setup=TOOL_SETUP)
+                           [broken, fixed, *STUB_REVIEWS, overwatch_judgment("pass")], setup=TOOL_SETUP)
     assert run.exit_ok, run.error
     assert len(emits) == 2
     assert "exit 4" in emits[1]

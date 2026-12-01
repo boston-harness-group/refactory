@@ -102,10 +102,10 @@ def test_a_non_core_only_round_delivers_with_follow_ups(tmp_path):
     follow_ups = (tmp_path / "run/reviews/follow-ups.md").read_text()
     assert "add a test for an empty input file" in follow_ups
     assert (tmp_path / "run/reviews/qa-gate.txt").read_text().startswith(
-        "proceed: the QA judge found nothing that must be fixed")
+        "proceed: the judge passed")
     pull_request = (tmp_path / "run/pull-request.md").read_text()
     # The short description (2026-10-26): one bullet per follow-up under "## Follow-ups".
-    assert "\n## Follow-ups\n\n- tool.py: add a test for an empty input file (qa)\n" in pull_request
+    assert "\n## Follow-ups\n\n- tool.py: add a test for an empty input file (judge)\n" in pull_request
     assert "found no core defect; 1 non-core finding(s) are listed" in pull_request
 
 
@@ -168,7 +168,7 @@ def test_a_follow_up_a_later_round_fixed_is_not_listed(tmp_path):
     assert run.exit_ok, run.error
     assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 2
     assert json.loads((tmp_path / "run/reviews/follow-ups.json").read_text()) == {
-        "qa": [], "overwatch": []}
+        "judge": []}
     assert "## Follow-ups" not in (tmp_path / "run/pull-request.md").read_text()
 
 
@@ -200,7 +200,7 @@ def test_an_overwatch_pass_naming_non_core_findings_delivers_with_them(tmp_path)
     assert run.exit_ok, run.error
     assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 1
     recorded = json.loads((tmp_path / "run/reviews/follow-ups.json").read_text())
-    assert recorded["overwatch"] == ["README.md: document the tool's output"]
+    assert recorded["judge"] == ["README.md: document the tool's output"]
     assert "document the tool's output" in (tmp_path / "run/pull-request.md").read_text()
 
 

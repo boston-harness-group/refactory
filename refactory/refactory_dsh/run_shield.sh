@@ -124,6 +124,9 @@ case "$kind" in
         IFS=: read -r -a kept <<< "$keep"
         for k in "${kept[@]}"; do [ -n "$k" ] && [ -e "$k" ] && extra+=(--ro-bind "$k" "$k"); done
         for name in $(dropped); do extra+=(--unsetenv "$name"); done
+        for name in TMPDIR TMP TEMP XDG_CACHE_HOME UV_CACHE_DIR PIP_CACHE_DIR npm_config_cache npm_config_store_dir; do
+            [ -n "${!name:-}" ] && extra+=(--setenv "$name" "${!name}")
+        done
         exec "${outbound[@]}" bwrap "${profile[@]}" "${extra[@]}" -- "$@"
         fail "cannot start bubblewrap" ;;
     landlock)

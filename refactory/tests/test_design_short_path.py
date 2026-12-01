@@ -155,24 +155,21 @@ def test_a_scoped_change_runs_the_short_path_end_to_end(tmp_path, monkeypatch):
         "Design review: PASS\nScale: scoped \u2014 ")
 
 
-def test_a_scoped_design_the_checks_block_is_rewritten_once_before_the_gate(tmp_path):
-    """Both 2026-10-22 measurement runs reached the person with a blocking finding the
-    design writer could have fixed; a scoped design gets that one rewrite, now only for
-    the section the build needs (a missing Ask mapping is not even checked)."""
+def test_a_scoped_design_missing_changes_is_advisory_since_c42(tmp_path):
+    """C42: a scoped design missing ## Changes proceeds with the finding advisory on the
+    card (design_review_attempts default 0), no rewrite."""
     import re
     assert "## Changes" in DESIGN_DOC_ANSWER
     without_changes = re.sub(r"## Changes\n\n.*?\n\n(?=## )", "", DESIGN_DOC_ANSWER, flags=re.S)
     assert "## Changes" not in without_changes
     run, model = _design_run(tmp_path, "Make tool.py print built.", [
-        SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", without_changes, DESIGN_DOC_ANSWER,
+        SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", without_changes,
         *BUILD])
 
     assert run.exit_ok, run.error
     writes = [p for p in model.prompts if "Write the design document for this artifact" in p]
-    assert len(writes) == 2
-    assert "the design is missing the section the build needs, or it is empty: ## Changes" \
-        in writes[1]
-    assert run.facts["design_review_status"].startswith("Design review: PASS")
+    assert len(writes) == 1
+    assert run.facts["design_review_status"].startswith("Design review: FAIL")
 
 
 def test_a_full_design_keeps_both_steps(tmp_path):

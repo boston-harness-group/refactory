@@ -76,7 +76,7 @@ def test_one_line_per_phase_change_with_how_long_the_last_one_took(tmp_path, sha
         "refactory: setup done (1 min) · now: research",
         "refactory: research done (4 min) · now: design",
         "refactory: design done (9 min) · now: building, attempt 1",
-        "refactory: building done (8 min) · now: reviews, 3 running",
+        "refactory: building done (8 min) · now: reviews, 2 running",
         "refactory: reviews done (9 min) · now: delivery",
     ]
 

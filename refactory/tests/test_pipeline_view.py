@@ -422,7 +422,10 @@ class _Reading:
         for t in tails:
             path = self._path(t, b)
             if path is None:
-                self.wrong.add((t, b))
+                if (t, b) in self.view.back:
+                    self.covered.add((t, b))
+                else:
+                    self.wrong.add((t, b))
             else:
                 self.covered.update(path)
 

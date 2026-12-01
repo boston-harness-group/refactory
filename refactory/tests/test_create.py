@@ -115,7 +115,8 @@ def test_create_mode_loops_back_on_malformed_header(tmp_path):
         client=model,
     )
     assert result.package == NAME
-    emit_prompts = [p for p in model.prompts if "Write the package" in p]
+    from refactory_dsh.fix_tier import FIX_MARK
+    emit_prompts = [p for p in model.prompts if "Write the package" in p or FIX_MARK in p]
     assert len(emit_prompts) == 2, "emit must run twice"
     assert "no change from the last attempt" in emit_prompts[-1], "the retry must say why"
 
@@ -1510,7 +1511,7 @@ def test_a_created_packages_artifacts_stay_in_the_run_directory(tmp_path):
     assert all(Path(str(where)).resolve() == workdir.resolve() for where in model.workdirs), (
         f"a completion ran outside the run directory: {set(map(str, model.workdirs))}"
     )
-    for artifact in ("reviews/health-check.md", "reviews/code-review.md", "reviews/qa.md"):
+    for artifact in ("reviews/code-review.md", "reviews/qa.md"):
         assert (workdir / artifact).exists(), f"{artifact} stayed out of the run directory"
         assert not (REPO_ROOT / artifact).exists(), (
             f"{artifact} was written into the checkout instead of the run directory"

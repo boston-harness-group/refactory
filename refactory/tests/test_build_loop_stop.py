@@ -216,7 +216,9 @@ def test_consecutive_refusals_end_the_build_loop(tmp_path):
     reason = result.facts["draft_delivery"]["reason"]
     assert reason.startswith("emissions refused 3 consecutive times"), reason
     # The bound, not the gates' iteration limits, ended it: the first emission and three refused.
-    assert sum(1 for prompt in model.prompts if "Write the artifact `" in prompt) == 4
+    # After a redo the first refusal gets the full prompt; subsequent ones get a fix prompt.
+    from refactory_dsh.fix_tier import FIX_MARK
+    assert sum(1 for p in model.prompts if "Write the artifact `" in p or FIX_MARK in p) == 4
 
 
 def test_interleaved_refusals_and_successes_converge(tmp_path):
@@ -257,9 +259,10 @@ def test_interleaved_refusals_and_successes_converge(tmp_path):
     assert result.exit_ok, result.error
     assert "draft_delivery" not in result.facts
     assert not result.facts.get("consecutive_refusals")
-    assert sum(1 for prompt in model.prompts if "Write the artifact `" in prompt) == 3
-    assert "materialise could not apply emit.txt" in model.prompts[
-        [i for i, prompt in enumerate(model.prompts) if "Write the artifact `" in prompt][2]]
+    from refactory_dsh.fix_tier import FIX_MARK
+    _builder = [i for i, p in enumerate(model.prompts) if "Write the artifact `" in p or FIX_MARK in p]
+    assert len(_builder) == 3
+    assert "materialise could not apply emit.txt" in model.prompts[_builder[2]]
 
 
 # ── cross-process refusal bound ──────────────────────────────────────────
@@ -554,7 +557,7 @@ def test_a_review_limit_at_gate_judges_goes_to_the_report_as_a_draft_on_the_spin
     assert facts["draft_delivery"]["reason"] == "review reloop limit reached after 1 review cycle(s)"
     # No review signed off: the gate names each, on attempt 1, in one send-back's draft.
     unresolved = facts["draft_delivery"]["unresolved"]
-    assert sorted({item["source"] for item in unresolved}) == ["overwatch gate"]
+    assert sorted({item["source"] for item in unresolved}) == ["gate"]
     assert all(item["rounds"] == [1] for item in unresolved), unresolved
     assert any("code_reviewer has no current delivery" in item["text"] for item in unresolved)
     assert facts["review_attempts_used"] == 1 and facts["attempts_used"] == 1
@@ -755,5 +758,5 @@ def test_a_redo_of_the_overwatch_comes_back_to_the_same_draft(tmp_path, monkeypa
         ("read_overwatch", 0, "proceed"), ("gate_judges", 0, "proceed"), ("report", 0, "")]
     facts = json.loads((run / "facts.json").read_text())
     assert facts["draft_delivery"]["reason"].startswith("review reloop limit reached")
-    assert "overwatch gate" in {item["source"] for item in facts["draft_delivery"]["unresolved"]}
+    assert "gate" in {item["source"] for item in facts["draft_delivery"]["unresolved"]}
     assert json.loads((run / "design.json").read_text())["draft"] is True

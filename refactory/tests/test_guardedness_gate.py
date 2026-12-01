@@ -275,6 +275,7 @@ def test_guardedness_reloops_in_full_mode_integration(tmp_path, monkeypatch):
 
     repo = git_repo(tmp_path / "repo")
 
+    from tests_support import OVERWATCH_PASS
     answers = [
         RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
         DESIGN_DOC_ANSWER,
@@ -284,7 +285,7 @@ def test_guardedness_reloops_in_full_mode_integration(tmp_path, monkeypatch):
                 "test_foo.py": "def test_foo():\n    import tool\n    assert hasattr(tool, '__file__')\n"}),  # second emit: guarding
         *REVIEW_ANSWERS[:2],
         VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[2],
+        OVERWATCH_PASS,
     ]
     result = DesignMode().run(
         tmp_path / "run", model=FakeModel(answers),

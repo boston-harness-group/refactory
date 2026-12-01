@@ -58,7 +58,7 @@ def test_pr_reviews_line_says_audit_did_not_pass_on_fail_row(tmp_path):
     found = SimpleNamespace(path=str(tmp_path), base=base, head=head, branch="refactory/run-test")
     body = delivery._body(ctx, found)
     assert "not all review steps completed" in body
-    assert "health check, code review, independent verification and QA found nothing blocking" not in body
+    assert "code review, independent verification and QA found nothing blocking" not in body
 
 
 def test_pr_reviews_line_says_audit_did_not_pass_on_unverified_row(tmp_path):
@@ -87,7 +87,7 @@ def test_pr_reviews_line_says_audit_did_not_pass_on_unverified_row(tmp_path):
     found = SimpleNamespace(path=str(tmp_path), base=base, head=head, branch="refactory/run-test")
     body = delivery._body(ctx, found)
     assert "not all review steps completed" in body
-    assert "health check, code review, independent verification and QA found nothing blocking" not in body
+    assert "code review, independent verification and QA found nothing blocking" not in body
 
 
 def test_pr_reviews_line_not_passed_on_excluded_row_without_user_change(tmp_path):
@@ -199,7 +199,7 @@ def test_a_review_limit_at_gate_judges_with_a_passing_attempt_delivers_a_draft(g
     assert result.exit_ok, result.error
     assert result.facts["draft_delivery"] == {
         "reason": "review reloop limit reached after 2 review cycle(s)",
-        "unresolved": [{"text": QA_HELD_LINE, "source": "overwatch", "rounds": [1, 2]}]}
+        "unresolved": [{"text": QA_HELD_LINE, "source": "judge", "rounds": [1, 2]}]}
     # The overwatch judged each of the two rounds.
     assert (run / "correction-audit.json").exists() and _asked(model, OVERWATCH_JUDGE_MARK) == 2
     assert result.facts["review_attempts_used"] == 2
@@ -207,12 +207,12 @@ def test_a_review_limit_at_gate_judges_with_a_passing_attempt_delivers_a_draft(g
     assert pull["draft"] is True and pull["title"] == "Do the thing"
     assert pull["body"].startswith(f"{delivery.DRAFT_MADE}\n{delivery.DRAFT_HEADING}\n"), pull["body"]
     assert "**Reason:** review reloop limit reached after 2 review cycle(s)" in pull["body"]
-    assert _draft_items(pull["body"]) == [f"- {QA_HELD_LINE} (source: overwatch) (rounds: 1, 2)"]
+    assert _draft_items(pull["body"]) == [f"- {QA_HELD_LINE} (source: judge) (rounds: 1, 2)"]
     assert delivery.BODY_START in pull["body"].split(delivery.DRAFT_END, 1)[1]
     assert result.facts["delivery_result"].startswith(f"draft: https://github.com/{LOGIN}/{NAME}/pull/1")
     assert _record(run)["draft"] is True and _record(run)["check_passed"] is True
     # Going on as a draft, the judge's non-blocking items still reach the pull request.
-    assert "## Follow-ups\n\n- document the --json flag (qa)\n" in pull["body"]
+    assert "## Follow-ups\n\n- document the --json flag (judge)\n" in pull["body"]
 
 
 def test_a_check_that_still_fails_at_its_limit_delivers_a_draft_marked_check_failing(github, tmp_path):
@@ -267,11 +267,11 @@ def test_the_refusal_bound_after_an_applied_commit_delivers_that_commit_as_a_dra
     assert fact["reason"].startswith("emissions refused 2 consecutive times: your workspace at")
     assert "has no change from the last attempt" in fact["reason"]
     assert "check_failing" not in fact
-    assert fact["unresolved"] == [{"text": QA_HELD_LINE, "source": "overwatch", "rounds": [1]}]
+    assert fact["unresolved"] == [{"text": QA_HELD_LINE, "source": "judge", "rounds": [1]}]
     assert _asked(model, OVERWATCH_JUDGE_MARK) == 1  # beside the QA judge (C52)
     pull = _draft_pull(github)
     assert pull["draft"] is True and pull["title"] == "Do the thing"
-    assert _draft_items(pull["body"]) == [f"- {QA_HELD_LINE} (source: overwatch) (rounds: 1)"]
+    assert _draft_items(pull["body"]) == [f"- {QA_HELD_LINE} (source: judge) (rounds: 1)"]
     assert _remote_head(github, f"{LOGIN}/{NAME}", pull["head"]) == result.facts["commit"]
 
 
@@ -283,10 +283,10 @@ def test_an_overwatch_redo_at_the_review_limit_delivers_a_draft(github, tmp_path
     assert result.exit_ok, result.error
     assert result.facts["draft_delivery"] == {
         "reason": "review reloop limit reached after 1 review cycle(s)",
-        "unresolved": [{"text": OVERWATCH_HELD_LINE, "source": "overwatch", "rounds": [1]}]}
+        "unresolved": [{"text": OVERWATCH_HELD_LINE, "source": "judge", "rounds": [1]}]}
     pull = _draft_pull(github)
     assert pull["draft"] is True
-    assert _draft_items(pull["body"]) == [f"- {OVERWATCH_HELD_LINE} (source: overwatch) (rounds: 1)"]
+    assert _draft_items(pull["body"]) == [f"- {OVERWATCH_HELD_LINE} (source: judge) (rounds: 1)"]
 
 
 def test_both_judges_items_go_back_as_one_and_join_one_draft_at_the_limit(github, tmp_path):
@@ -298,8 +298,8 @@ def test_both_judges_items_go_back_as_one_and_join_one_draft_at_the_limit(github
     assert result.exit_ok, result.error
     assert result.facts["review_attempts_used"] == 1 and result.facts["attempts_used"] == 1
     assert result.facts["draft_delivery"]["unresolved"] == [
-        {"text": QA_HELD_LINE, "source": "overwatch", "rounds": [1]},
-        {"text": OVERWATCH_HELD_LINE, "source": "overwatch", "rounds": [1]}]
+        {"text": QA_HELD_LINE, "source": "judge", "rounds": [1]},
+        {"text": OVERWATCH_HELD_LINE, "source": "judge", "rounds": [1]}]
     assert (run / "reviews/qa-gate.txt").read_text().startswith("draft: ")
     assert len(_draft_items(_draft_pull(github)["body"])) == 2
 
@@ -403,7 +403,7 @@ def test_the_overall_limit_on_a_review_send_back_drafts_through_the_overwatch(gi
     fact = result.facts["draft_delivery"]
     assert fact["reason"] == "authoring unresolved after 2 attempt(s)" and "check_failing" not in fact
     # The same item was named in both attempts, so both rounds are recorded.
-    assert fact["unresolved"] == [{"text": QA_HELD_LINE, "source": "overwatch", "rounds": [1, 2]}]
+    assert fact["unresolved"] == [{"text": QA_HELD_LINE, "source": "judge", "rounds": [1, 2]}]
     assert _asked(model, OVERWATCH_JUDGE_MARK) == 2 and (run / "correction-audit.json").exists()
     pull = _draft_pull(github)
     assert pull["draft"] is True and pull["title"] == "Do the thing"
@@ -454,7 +454,7 @@ def test_a_later_qa_proceed_clears_the_earlier_qa_items_from_an_overwatch_draft(
                          review_attempts=2)
     assert result.exit_ok, result.error
     assert result.facts["draft_delivery"]["unresolved"] == [
-        {"text": OVERWATCH_HELD_LINE, "source": "overwatch", "rounds": [2]}]
+        {"text": OVERWATCH_HELD_LINE, "source": "judge", "rounds": [2]}]
 
 
 def test_a_persons_draft_that_a_draft_delivery_touched_is_not_marked_ready(tmp_path, monkeypatch):

@@ -665,8 +665,8 @@ def test_design_mode_retries_its_builder_and_verifier():
     from refactory_dsh.design import BUILDER_RETRY, BUILDER_TIMEOUT_S, DesignMode, TIMEOUT_RETRY
 
     graph = DesignMode().build()
-    assert [node.id for node in graph.nodes.values() if node.retry is not None] == ["emit", "verifier"]
-    assert sorted(node.id for node in graph.nodes.values() if node.outputs_only) == ["verifier"]
+    assert [node.id for node in graph.nodes.values() if node.retry is not None] == ["emit", "verifier", "repair_probes"]
+    assert sorted(node.id for node in graph.nodes.values() if node.outputs_only) == ["repair_probes", "verifier"]
     assert graph.nodes["verifier"].retry == TIMEOUT_RETRY == RULE
     # The verifier's repair of its broken probes (C50) retries as the verifier does.
     assert graph.nodes["repair_probes"].retry == TIMEOUT_RETRY

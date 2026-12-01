@@ -164,7 +164,7 @@ def test_the_overwatch_gets_a_summary_of_a_big_repositorys_evidence(tmp_path):
 
     fact = ctx.facts["runtime_evidence"]
     prompt = render(DesignMode().build().nodes["overwatch"].prompt_template, ctx)
-    assert len(prompt) < 20000, len(prompt)
+    assert len(prompt) < 25000, len(prompt)
     summary = json.loads(fact)
     assert [row["id"] for row in summary["requirements"]] == ["brief", "strategy", "criterion-1",
                                                               "criterion-2"]

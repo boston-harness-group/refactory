@@ -35,7 +35,7 @@ from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
 
 NAME = "selfcheck_tool"
 CHECK = "python -m pytest -q tests"
-HEALTH = "And check three things a person checks first"
+HEALTH = "You are the code reviewer."
 EMIT = "Write the artifact `"
 
 
@@ -883,10 +883,10 @@ def test_the_self_check_runs_its_selection_and_the_builder_runs_only_its_own_tes
     [ran] = first["commands"]
     assert "-n 4" in ran and "tests/test_pin.py" in ran
     first_emit, second_emit = [prompt for prompt in model.prompts if _is_emit(prompt)]
+    assert "refactory-targeted-tests" not in first_emit
+    assert TEST_SCOPE.rstrip() in first_emit
     told = ("Before you stop, run `refactory-targeted-tests` and fix what fails. It runs exactly "
             "what the self-check will run for your change. ")
-    assert f"{told}{design_ops.NO_BUILDER_TESTS}\n" in first_emit
-    assert "none yet" not in first_emit and "tests took about" not in first_emit
     seconds = max(1, round(first["duration_s"]))
     assert f"{told}The last self-check's tests took about {seconds} s.\n" in second_emit
     assert "{{builder_tests}}" not in first_emit + second_emit

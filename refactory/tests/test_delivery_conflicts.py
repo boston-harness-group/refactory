@@ -1541,9 +1541,9 @@ def test_an_unresolved_mid_run_conflict_is_delivered_as_a_draft_naming_it(github
     [pull] = json.loads((github / f"{slug}.pulls.json").read_text())
     assert pull["draft"] and "Merge conflict with base in shared.py" in pull["body"], pull["body"]
     # Within budget: one conflict send-back (check_attempts=1), and the build stops at the
-    # refusal bound (one build, three refused emissions) rather than spending all eight.
+    # refusal bound rather than spending all eight.
     assert int(result.facts["delivery_conflict_reloops"]) == 1
-    assert sum(1 for prompt in model.prompts if "Write the artifact `" in prompt) == 4
+    assert sum(1 for prompt in model.prompts if "Write the artifact `" in prompt) == 2
     found = worktree.recorded(run)
     path = Path(found.path)
     with pytest.raises(subprocess.CalledProcessError):
