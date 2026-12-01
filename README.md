@@ -62,7 +62,7 @@ uv run refactory ceo \
 
 Each step prints one line as it finishes. The last line names the worktree with the result; `cd` there and run `python wordcount.py sample.txt` to try it.
 
-**2. Watch the outer loop work** (seconds, no model key needed): a small search over a shipped example.
+**2. Watch the outer loop work** (seconds, no model key needed): a small search over the settings of a shipped circle-packing harness.
 
 ```bash
 uv run refactory optimize circle_packing/adaptive \
@@ -82,7 +82,17 @@ uv run refactory package verify first_tuned
 uv run refactory package smoke first_tuned/adaptive
 ```
 
-To build your own harness, see [Create mode](refactory/docs/tutorials/03-author-with-a-model.md) in the authoring guide.
+**3. Create a harness from a description** (about 20 minutes; about $0.65 on DeepSeek). Run create from a folder of your own; Refactory keeps its own checkout read-only:
+
+```bash
+mkdir -p ~/my-harnesses && cd ~/my-harnesses
+uv run --project ~/refactory refactory ceo \
+  "A harness that solves Game of 24 puzzles: given four numbers, combine all four with + - * / and parentheses to make exactly 24" \
+  --mode create_fast --name game24_pack --task refactory_packages.game24.tasks:Game24Task
+uv run --project ~/refactory refactory list | grep game24_pack     # your new mode
+```
+
+Create plans the graph, builds it, runs it before accepting it, and saves it as a package under `.factory/packages/game24_pack/`. [Authoring guide →](refactory/docs/tutorials/03-author-with-a-model.md)
 
 ## Optimize your own task
 
