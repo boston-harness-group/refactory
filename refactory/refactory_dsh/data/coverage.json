@@ -117,7 +117,7 @@
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-      "reviewed_schema": "af811cb37f0b892aa9e1b31bcc31c5084cb4f4177832bd9df0c1c4f10353d069"
+      "reviewed_schema": "1459da27ea7cacd82e0018678f091dfca3e5508fa491c646a7c5a5182406e11d"
     },
     "default_pack/create_fast": {
       "doc": "refactory/docs/authoring-validation.md",
@@ -137,7 +137,7 @@
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-      "reviewed_schema": "e3738618d5157e88cbd7584bb0e57bb4c0db6434b67bf0c069fb24a2d5754872"
+      "reviewed_schema": "ae345ed749e8ee2ec503e3771a49243e558073617789373f645d10688882d6fe"
     },
     "default_pack/design": {
       "doc": "refactory/docs/authoring-validation.md",
@@ -237,7 +237,7 @@
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-      "reviewed_schema": "b98511fa13dd937dc2951fe167215ff45daa900e6dd831709c09278e94db0c8e"
+      "reviewed_schema": "5dfe1db73f2229055149eb2d1215da108fc0a64a46a27bea78ecb69aa58fd8c7"
     },
     "default_pack/edit_fast": {
       "doc": "refactory/docs/authoring-validation.md",
@@ -257,7 +257,7 @@
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-      "reviewed_schema": "cd515ae5de6431d3a68eb1132f925df7eec93eee587b99c8b47ff6f61e511196"
+      "reviewed_schema": "c0e918a0b0857e6eaf9a37e50148eb31e3c797d7acd31d85a7a9dfba71a815f1"
     },
     "fix_pack/make_pass": {
       "doc": "refactory/docs/tutorials/01-write-a-mode.md",

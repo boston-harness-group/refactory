@@ -7783,7 +7783,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": null,
       "source": "apply_corrections",
-      "target": "emit"
+      "target": "start_success_author"
     },
     {
       "condition": null,
@@ -7948,7 +7948,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": "skip",
       "source": "pick_corrections",
-      "target": "emit"
+      "target": "start_success_author"
     },
     {
       "condition": null,
@@ -8087,6 +8087,11 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "condition": null,
+      "source": "start_success_author",
+      "target": "emit"
+    },
+    {
+      "condition": null,
       "source": "strategy_director",
       "target": "route_plan"
     },
@@ -8207,7 +8212,9 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
         "profile",
         "holdout",
         "parts_manifest",
-        "allow_regression"
+        "allow_regression",
+        "platform_cases",
+        "success_author"
       ],
       "notes": "run the brief's check, in a sandbox, beside the reviews",
       "role": "validation"
@@ -8311,6 +8318,8 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
         "holdout",
         "parts_manifest",
         "allow_regression",
+        "platform_cases",
+        "success_author",
         "fix_rounds"
       ],
       "notes": "compose one send-back from check failures and review findings without spending an attempt; the combined send-back names every failing test and every review finding of the round; a failing check skips the QA judge and overwatch by graph topology (gate_check \u2192 pick_corrections bypasses synthesize_qa \u2192 qa_judge \u2192 overwatch); at its limit, deliver the attempt as a draft marked check failing; when the check and all reviews passed, proceed",
@@ -8488,6 +8497,8 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
         "holdout",
         "parts_manifest",
         "allow_regression",
+        "platform_cases",
+        "success_author",
         "self_check_fixups",
         "self_check_timeout_s",
         "fix_rounds"
@@ -8642,6 +8653,18 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "kind": "gate",
       "knobs": [],
       "notes": "route to the design's writer (document) or the plan (approach), through the front end's switches (design or plan; synthesize_strategy or plan), or to research_director (research)",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.success_author:start",
+      "id": "start_success_author",
+      "kind": "op",
+      "knobs": [
+        "platform_cases",
+        "success_author",
+        "sample_knobs"
+      ],
+      "notes": "start the success author, detached, outside the run directory: it writes cases of the brief's success condition from the brief and the design's success check, never the package",
       "role": "ceo"
     },
     {
@@ -9007,6 +9030,18 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
         "merged"
       ]
     },
+    "platform_cases": {
+      "default": true,
+      "description": "run the platform's own cases in the package check beside the smoke: the input's code crashing, an unrelated failing test, and the mode run again on its own result; off skips them (default true)",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": true,
+      "values": []
+    },
     "profile": {
       "default": "",
       "description": "a saved optimize profile (`refactory profile-save`) whose holdout and parts_manifest the smoke samples by; holdout and parts_manifest given here win (empty: none)",
@@ -9223,6 +9258,18 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "value": "",
       "values": []
     },
+    "success_author": {
+      "default": true,
+      "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": true,
+      "values": []
+    },
     "synthesize_strategy__system_prompt": {
       "default": "",
       "description": "system prompt for synthesize_strategy",
@@ -9280,7 +9327,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "af811cb37f0b892aa9e1b31bcc31c5084cb4f4177832bd9df0c1c4f10353d069"
+    "reviewed_schema": "1459da27ea7cacd82e0018678f091dfca3e5508fa491c646a7c5a5182406e11d"
   }
 }
 ```
@@ -9432,7 +9479,9 @@ Build a small reusable package with a strategist, a workspace coder and focused 
         "profile",
         "holdout",
         "parts_manifest",
-        "allow_regression"
+        "allow_regression",
+        "platform_cases",
+        "success_author"
       ],
       "notes": "run the package check on the attempt: its structure, its smoke and its empty-input run",
       "role": "validation"
@@ -9687,6 +9736,18 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "value": "",
       "values": []
     },
+    "platform_cases": {
+      "default": true,
+      "description": "run the platform's own cases in the package check beside the smoke: the input's code crashing, an unrelated failing test, and the mode run again on its own result; off skips them (default true)",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": true,
+      "values": []
+    },
     "profile": {
       "default": "",
       "description": "a saved optimize profile (`refactory profile-save`) whose holdout and parts_manifest the smoke samples by; holdout and parts_manifest given here win (empty: none)",
@@ -9807,6 +9868,18 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "value": "",
       "values": []
     },
+    "success_author": {
+      "default": true,
+      "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": true,
+      "values": []
+    },
     "task_ref": {
       "default": "",
       "description": "a Task class the produced mode must satisfy, as `module:Class` or a registered name (empty for none)",
@@ -9840,7 +9913,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-    "reviewed_schema": "e3738618d5157e88cbd7584bb0e57bb4c0db6434b67bf0c069fb24a2d5754872"
+    "reviewed_schema": "ae345ed749e8ee2ec503e3771a49243e558073617789373f645d10688882d6fe"
   }
 }
 ```
@@ -12003,7 +12076,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": null,
       "source": "apply_corrections",
-      "target": "emit"
+      "target": "start_success_author"
     },
     {
       "condition": null,
@@ -12168,7 +12241,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": "skip",
       "source": "pick_corrections",
-      "target": "emit"
+      "target": "start_success_author"
     },
     {
       "condition": null,
@@ -12307,6 +12380,11 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "condition": null,
+      "source": "start_success_author",
+      "target": "emit"
+    },
+    {
+      "condition": null,
       "source": "strategy_director",
       "target": "route_plan"
     },
@@ -12427,7 +12505,9 @@ Revise an existing mode package on design mode's build loop: the run starts from
         "profile",
         "holdout",
         "parts_manifest",
-        "allow_regression"
+        "allow_regression",
+        "platform_cases",
+        "success_author"
       ],
       "notes": "run the brief's check, in a sandbox, beside the reviews",
       "role": "validation"
@@ -12531,6 +12611,8 @@ Revise an existing mode package on design mode's build loop: the run starts from
         "holdout",
         "parts_manifest",
         "allow_regression",
+        "platform_cases",
+        "success_author",
         "fix_rounds"
       ],
       "notes": "compose one send-back from check failures and review findings without spending an attempt; the combined send-back names every failing test and every review finding of the round; a failing check skips the QA judge and overwatch by graph topology (gate_check \u2192 pick_corrections bypasses synthesize_qa \u2192 qa_judge \u2192 overwatch); at its limit, deliver the attempt as a draft marked check failing; when the check and all reviews passed, proceed",
@@ -12708,6 +12790,8 @@ Revise an existing mode package on design mode's build loop: the run starts from
         "holdout",
         "parts_manifest",
         "allow_regression",
+        "platform_cases",
+        "success_author",
         "self_check_fixups",
         "self_check_timeout_s",
         "fix_rounds"
@@ -12862,6 +12946,18 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "kind": "gate",
       "knobs": [],
       "notes": "route to the design's writer (document) or the plan (approach), through the front end's switches (design or plan; synthesize_strategy or plan), or to research_director (research)",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.success_author:start",
+      "id": "start_success_author",
+      "kind": "op",
+      "knobs": [
+        "platform_cases",
+        "success_author",
+        "sample_knobs"
+      ],
+      "notes": "start the success author, detached, outside the run directory: it writes cases of the brief's success condition from the brief and the design's success check, never the package",
       "role": "ceo"
     },
     {
@@ -13227,6 +13323,18 @@ Revise an existing mode package on design mode's build loop: the run starts from
         "merged"
       ]
     },
+    "platform_cases": {
+      "default": true,
+      "description": "run the platform's own cases in the package check beside the smoke: the input's code crashing, an unrelated failing test, and the mode run again on its own result; off skips them (default true)",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": true,
+      "values": []
+    },
     "profile": {
       "default": "",
       "description": "a saved optimize profile (`refactory profile-save`) whose holdout and parts_manifest the smoke samples by; holdout and parts_manifest given here win (empty: none)",
@@ -13443,6 +13551,18 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "value": "",
       "values": []
     },
+    "success_author": {
+      "default": true,
+      "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": true,
+      "values": []
+    },
     "synthesize_strategy__system_prompt": {
       "default": "",
       "description": "system prompt for synthesize_strategy",
@@ -13500,7 +13620,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "b98511fa13dd937dc2951fe167215ff45daa900e6dd831709c09278e94db0c8e"
+    "reviewed_schema": "5dfe1db73f2229055149eb2d1215da108fc0a64a46a27bea78ecb69aa58fd8c7"
   }
 }
 ```
@@ -13647,7 +13767,9 @@ Revise a small mode package with a workspace coder that starts from its files, t
         "profile",
         "holdout",
         "parts_manifest",
-        "allow_regression"
+        "allow_regression",
+        "platform_cases",
+        "success_author"
       ],
       "notes": "run the package check on the attempt: its structure, its smoke and its empty-input run",
       "role": "validation"
@@ -13892,6 +14014,18 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "value": "",
       "values": []
     },
+    "platform_cases": {
+      "default": true,
+      "description": "run the platform's own cases in the package check beside the smoke: the input's code crashing, an unrelated failing test, and the mode run again on its own result; off skips them (default true)",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": true,
+      "values": []
+    },
     "profile": {
       "default": "",
       "description": "a saved optimize profile (`refactory profile-save`) whose holdout and parts_manifest the smoke samples by; holdout and parts_manifest given here win (empty: none)",
@@ -14000,6 +14134,18 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "value": 3600,
       "values": []
     },
+    "success_author": {
+      "default": true,
+      "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": true,
+      "values": []
+    },
     "task_ref": {
       "default": "",
       "description": "a Task class the produced mode must satisfy, as `module:Class` or a registered name (empty for none)",
@@ -14033,7 +14179,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-    "reviewed_schema": "cd515ae5de6431d3a68eb1132f925df7eec93eee587b99c8b47ff6f61e511196"
+    "reviewed_schema": "c0e918a0b0857e6eaf9a37e50148eb31e3c797d7acd31d85a7a9dfba71a815f1"
   }
 }
 ```

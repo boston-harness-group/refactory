@@ -294,6 +294,36 @@ sibling path; it never writes into its inputs, working on a copy or a scratch re
 and handing back files, a patch or a branch. The reviewers also judge whether the
 adversarial cases are meaningful for the brief.
 
+### Worked examples
+
+A new package that names no reference (`--extends`) is shown a worked example of its
+output kind, from `refactory_dsh/data/examples` (package data, so an installed refactory
+has them). `refactory_dsh.examples` picks it with no model call: at prepare by the brief's
+words, and again at the strategy review by the output kind the plan declares (C57's
+`output.kind`), which wins; only a plan that declares none is read for its words, beside
+its approach (`chosen`, `why`). `create_ops.write_reference` puts the pick in
+`reference.md` with the reason and "adapt this pattern; don't search other checkouts":
+one example whole (code, README, adversarial cases and fixtures), and, when the brief
+also names a second kind, that kind's `ops.py` only. When nothing fits, the file holds the
+safe parts every example shares (`examples.SKELETON`), not a pattern of another kind. The
+builder's prompt has one line pointing at the file.
+
+| output kind | example | its verdict |
+|---|---|---|
+| `changes_code` | `fix_repro/fix` | the person's test fails by assertion before any model call; the change touches source files only (no test, `conftest.py` or pytest configuration); the test and the suite pass after |
+| `writes_test` | `repro_test/write_test` | one new test file; every assertion in a judged test is about a value the code produced, no float compared with `==`; it fails by assertion on today's code, and passes once a given fix is applied |
+| `writes_check` | `check_writer/write_check` | the fix patch applies before any model call; the new script is the only change, fails on purpose on the defect and exits 0 with the fix applied |
+| `writes_report` | `input_report/report` | a scan for the pattern finds the lines before any model call; `report.json` is the only change, covers every line found, each quote a whole line (12 characters or more) of a file in the folder |
+
+Each checks its claim before any model call and keeps that run
+(`outcomes.record_claim`); a claim that does not hold ends the run with the honest
+result, "not reproducible" (`outcomes.not_reproducible`), no change and score 0, which
+the package check's "claim already satisfied" run and the `no_success` adversarial cases
+require (C56). Each works on the run's own copy of its input (`repo_change.locate`),
+hands its result back under `result/` (`repo_change.report`), declares its
+`output_scope`, refuses an empty input, counts its gate's visits with `ctx.attempt`
+against an `attempts` knob, and declares two adversarial cases, one of them a crash.
+
 ### Verdicts from tests and scripts (`refactory_dsh.outcomes`)
 
 A built tool often decides something from whether tests or a script fail: a reproducer

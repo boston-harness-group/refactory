@@ -572,8 +572,8 @@ def first_plan(samples: dict[str, str]) -> tuple[list[str], dict[str, str]]:
     modules = any(not is_test_path(relative) and _insertion_line(
         (folder / relative).read_text(errors="replace")) is not None
         for folder, relative in files)
-    tests = any(is_test_path(relative) and PurePosixPath(relative).name.startswith("test_")
-                or relative.endswith("_test.py") for _folder, relative in files)
+    tests = any(is_test_path(relative) and (PurePosixPath(relative).name.startswith("test_")
+                or relative.endswith("_test.py")) for _folder, relative in files)
     why_not = {**({} if modules else {CRASH: "the input holds no Python module of its own "
                                              f"to break ({PYTHON_ONLY})"}),
                **({} if tests else {NOISY: "the input has no Python tests to add an "

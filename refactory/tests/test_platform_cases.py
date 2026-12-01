@@ -28,6 +28,7 @@ from .mode import Tool
 
 PACKAGE = Package(name="{name}", description="a tool over a repository", modes=(Tool,),
                   ops=("refactory_packages.{name}.ops",))
+INPUTS = ("repo",)
 '''
 
 _MODE = '''\
@@ -175,6 +176,60 @@ def CLEAN(work_dir):
 
 #: Idempotent: on its own result there is no ``call_old(`` left, so it changes nothing.
 MIGRATOR = _MIGRATOR + _LEAVES
+
+#: A migrator that records its claim through ``outcomes`` and handles not-reproducible.
+CLAIM_MIGRATOR = _COMMON + '''
+import difflib
+import shutil
+from refactory_dsh import outcomes
+
+
+def _patch(changed, deleted):
+    out = []
+    for rel, (old, new) in sorted(changed.items()):
+        out.append(f"diff --git a/{rel} b/{rel}\\n")
+        out += difflib.unified_diff(old.splitlines(True), new.splitlines(True),
+                                    f"a/{rel}", f"b/{rel}")
+    for rel, old in sorted(deleted.items()):
+        out.append(f"diff --git a/{rel} b/{rel}\\ndeleted file mode 100644\\n")
+        out += difflib.unified_diff(old.splitlines(True), [], f"a/{rel}", "/dev/null")
+    return "".join(out)
+
+
+def work(ctx):
+    repo = _repo(ctx)
+    has_old = any("call_old(" in p.read_text() for p in repo.rglob("*.py") if p.name != "legacy.py")
+    before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.ClaimRun(
+        holds=has_old, detail="call_old( found" if has_old else "no call_old("))
+    if not before.holds:
+        outcomes.not_reproducible(ctx.workdir, before)
+        return {"score": 0}
+    work_dir = ctx.workdir / "work"
+    shutil.copytree(repo, work_dir, ignore=shutil.ignore_patterns(".git"))
+    changed, deleted = {}, {}
+    for path in sorted(work_dir.rglob("*.py")):
+        rel = path.relative_to(work_dir).as_posix()
+        if path.name == "legacy.py":
+            continue
+        old = path.read_text()
+        new = old.replace("call_old(", "call_new(")
+        if new != old:
+            path.write_text(new)
+            changed[rel] = (old, new)
+    result = ctx.workdir / "result"
+    (result / "files").mkdir(parents=True, exist_ok=True)
+    (result / "changes.patch").write_text(_patch(changed, deleted))
+    for rel, (_old, new) in changed.items():
+        (result / "files" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (result / "files" / rel).write_text(new)
+    has_old_after = any("call_old(" in (work_dir / rel).read_text()
+                        for rel in [p.relative_to(work_dir).as_posix()
+                                    for p in work_dir.rglob("*.py") if p.name != "legacy.py"])
+    outcomes.record_claim(ctx.workdir, outcomes.AFTER, outcomes.ClaimRun(
+        holds=not has_old_after, detail="migrated" if not has_old_after else "not migrated"))
+    ctx.write_json("verdict.json", {"changed": sorted(changed), "deleted": sorted(deleted)})
+    return {"score": len(changed) + len(deleted)}
+'''
 
 #: Marks every file it migrated, every time, so it edits its own result again.
 REMARKS = _MIGRATOR + '''
@@ -382,12 +437,14 @@ def test_an_idempotent_migrator_passes_every_family(tmp_path, monkeypatch):
 
 
 def test_a_claim_driven_tool_must_say_not_reproducible_on_its_own_result(tmp_path, monkeypatch):
-    ctx, result = _check(tmp_path, monkeypatch, MIGRATOR, CALLS, NOTHING,
+    # C47's claim check stage (claim_check.run_satisfied) now catches a missing
+    # not_reproducible before platform cases runs.  A correct tool passes both.
+    ctx, result = _check(tmp_path, monkeypatch, CLAIM_MIGRATOR, CALLS, NOTHING,
                          brief={"claim": "repo"})
     assert result.ok, result.stdout
     row = next(c for c in ctx.read_json(platform_cases.RECEIPT)["cases"]
                if c["family"] == platform_cases.HOLDS)
-    assert row["status"] == "finding" and "not not_reproducible" in row["reason"]
+    assert row["status"] == "pass"
 
 
 def test_a_migrator_that_edits_its_own_result_again_is_flagged(tmp_path, monkeypatch):
