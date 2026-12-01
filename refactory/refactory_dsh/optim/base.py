@@ -642,15 +642,15 @@ class Optimizer:
     # ── revising an idea-level refusal (`optim.revision`) ────────────────
     def revise(self, ctx: ProposalContext, proposal: Proposal, reasons: Sequence[str],
                parent: Candidate) -> Proposal | None:
-        """A revised version of a proposal refused for its idea (overfit/copy),
-        or ``None``. The default makes none: an optimizer that asks a model
-        overrides it (`AutoresearchOptimizer.revise`)."""
+        """A revised version of a proposal refused for overfitting, or ``None``.
+        The default makes none: an optimizer that asks a model overrides it
+        (`AutoresearchOptimizer.revise`)."""
         return None
 
     def revise_refused(self, ctx: ProposalContext, proposal: Proposal, reasons: Sequence[str],
                        parent: Candidate, attempt: Any) -> Candidate | None:
-        """Ask `revise` to revise a proposal refused for overfitting or copying
-        and validate the revision with ``attempt`` (the caller's attempt path):
+        """Ask `revise` to revise a proposal refused for overfitting and validate
+        the revision with ``attempt`` (the caller's attempt path):
         the candidate, or ``None``. Only a revisable refusal (`revision.revisable`)
         is sent, at most once per proposal and `revision.REVISION_CALLS_PER_EPOCH`
         times in ``ctx.epoch``; the outcome is traced (kind ``revision_outcome``).

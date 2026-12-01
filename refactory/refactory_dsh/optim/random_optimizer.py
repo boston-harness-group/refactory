@@ -1035,8 +1035,8 @@ class AutoresearchOptimizer(Optimizer):
 
     def revise(self, ctx: ProposalContext, proposal: Proposal, reasons: Sequence[str],
                parent: Candidate) -> Proposal | None:
-        """One slim call (`optim.revision`): the proposal refused for its idea
-        (overfit/copy), and the pipeline context; the revised proposal."""
+        """One slim call (`optim.revision`): the proposal refused for
+        overfitting, and the pipeline context; the revised proposal."""
         return _revise_idea(self, ctx, proposal, reasons, parent)
 
     def review_wiring(self, ctx: ProposalContext, proposal: Proposal, warnings: Sequence[str],

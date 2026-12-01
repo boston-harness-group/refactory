@@ -1,9 +1,9 @@
-"""One revision attempt after an overfit or copy refusal.
+"""One revision attempt after an overfit refusal.
 
-When a proposal is refused for verbatim copying (``E-copy``) or for
-overfitting / answer leaking (``E-integrity`` with ``train_overfit`` or
-``answer_leak``), the proposer gets one chance to revise the idea.  The
-revision goes through every check the original proposal did.
+When a proposal is refused for overfitting or answer leaking
+(``E-integrity`` with ``train_overfit`` or ``answer_leak``), the proposer
+gets one chance to revise the idea.  The revision goes through every
+check the original proposal did.
 """
 from __future__ import annotations
 
@@ -34,14 +34,12 @@ def _integrity_categories(reason: str) -> list[str]:
 
 
 def revisable(reasons: Sequence[str]) -> bool:
-    """Whether the refusal is one the proposer may revise: ``E-copy``, or
+    """Whether the refusal is one the proposer may revise:
     ``E-integrity`` whose categories are all in `REVISABLE_INTEGRITY`."""
     if not reasons:
         return False
     for reason in reasons:
         code = _code(reason)
-        if code == "E-copy":
-            continue
         if code == "E-integrity":
             cats = _integrity_categories(reason)
             if not cats or not all(c in REVISABLE_INTEGRITY for c in cats):
@@ -64,7 +62,7 @@ def revision_request(
 ) -> str:
     """The revision request: the refused proposal, why its idea was refused,
     and the pipeline context — like `repair.repair_request` but for an idea
-    that overfits or copies, not a form that is mechanically wrong."""
+    that overfits, not a form that is mechanically wrong."""
     from .repair import _slim_request
 
     return _slim_request(
@@ -73,12 +71,11 @@ def revision_request(
         title="# Revise a refused proposal",
         intro=(
             "The proposal below was refused because what it adds overfits to the "
-            "training data or copies item text verbatim. The idea itself is the "
-            "problem, not how the edits are written. Revise it: keep any part that "
-            "would help on new, unseen items of the same task, and replace the part "
-            "that is specific to particular training items — their wording, their "
-            "numbers, their answers — with a general rule or instruction. Do not "
-            "embed any item's input text. If the whole idea depends on specifics "
+            "training data. The idea itself is the problem, not how the edits are "
+            "written. Revise it: keep any part that would help on new, unseen items "
+            "of the same task, and replace the part that is specific to particular "
+            "training items — their wording, their numbers, their answers — with a "
+            "general rule or instruction. If the whole idea depends on specifics "
             "that cannot be generalised, answer with an empty `edits` list and say "
             "why."
         ),

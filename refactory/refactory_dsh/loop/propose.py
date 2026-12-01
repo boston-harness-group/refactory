@@ -914,7 +914,7 @@ class _ProposeMixin:
 
     def _revise(self, run: Run, proposal: Proposal, parent: Candidate,
                 reasons: list[str]) -> Candidate | None:
-        """One revision attempt for an idea-level refusal (``E-copy``, ``E-integrity``
+        """One revision attempt for an idea-level refusal (``E-integrity``
         with ``train_overfit`` or ``answer_leak``). The revised proposal goes through
         every check the original had to (`Run.attempt`). At most one revision per
         proposal; if refused again, the proposal falls through to a fresh one.

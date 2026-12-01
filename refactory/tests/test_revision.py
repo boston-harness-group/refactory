@@ -1,4 +1,4 @@
-"""Revision attempt after an overfit or copy refusal."""
+"""Revision attempt after an overfit refusal."""
 from __future__ import annotations
 
 from refactory_dsh.optim.revision import (
@@ -12,9 +12,9 @@ from refactory_dsh.optim.revision import (
 
 # ── revisable() ────────────────────────────────────────────────────────
 
-def test_e_copy_is_revisable():
-    reasons = ["E-copy: the edit copies 8+ consecutive words from train item 'x' input"]
-    assert revisable(reasons)
+def test_unknown_code_not_revisable():
+    reasons = ["E-unknown: some other refusal code"]
+    assert not revisable(reasons)
 
 
 def test_e_integrity_train_overfit_is_revisable():
@@ -157,7 +157,11 @@ def test_revision_cap_per_epoch():
     parent = Candidate(id="p", parent=None, state={"knobs": {}, "graph": {"nodes": {}, "edges": []}})
     proposal = Proposal(edits=({"op": "set_knob", "knob": "k", "value": "old"},),
                          rationale="r", prediction="p", confidence=0.0, parent="p")
-    reasons = ["E-copy: the edit copies 8+ consecutive words from train item 'x' input"]
+    reasons = [
+        "E-integrity: an integrity review judged what this change adds suspect: "
+        "it may rely on how the data, grader or environment happen to be built "
+        "(train_overfit): fitted to item wording"
+    ]
 
     call_count = 0
 

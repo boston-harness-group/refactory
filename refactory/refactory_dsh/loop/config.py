@@ -640,10 +640,6 @@ class LoopConfig:
     #: with no default) the Tasks' ``integrity_policy``, else veto
     #: (`optim.integrity.resolve_policy`).
     integrity_judge: str | dict[str, Any] = "off"
-    #: Verbatim-copy threshold: refuse a proposal whose new text contains this many
-    #: consecutive normalised words from a train item's input.  Deterministic, no
-    #: model call, runs before the integrity judge.  0 turns the check off.
-    copy_match_threshold: int = 8
     #: With ``selection`` ``paired``: the family-wise error rate for the
     #: one-sided paired test (McNemar for binary, sign-flip permutation for
     #: graded), after Holm-Bonferroni correction across the round's candidates.

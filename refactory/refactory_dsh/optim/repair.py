@@ -56,7 +56,7 @@ REPAIR_CALLS_PER_PROPOSAL = 2
 #: Slim repair calls in one epoch, over every refused proposal.
 REPAIR_CALLS_PER_EPOCH = 3
 #: Refusals about the idea, not its mechanics: never sent to a slim repair call.
-IDEA_CODES = ("E-integrity", "E-noop", "E-duplicate", "E-copy")
+IDEA_CODES = ("E-integrity", "E-noop", "E-duplicate")
 #: Validator rules that guard the grader side, as ``E-secret`` and ``E-protected`` do: a
 #: proposal refused by one is not sent to a slim repair call either.
 GUARD_RULES = ("V17",)

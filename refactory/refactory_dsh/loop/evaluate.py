@@ -1087,22 +1087,6 @@ class _EvaluateMixin:
                 cached["source"] = record["judged_source"]
             self._integrity_cache[str(record["key"])] = cached
 
-    def _copy_check(self, proposal: Proposal, parent: Candidate,
-                     candidate: Candidate) -> Candidate | list[str]:
-        """Deterministic verbatim-copy gate (``E-copy``): refuse a proposal whose
-        new text copies ``copy_match_threshold``+ consecutive normalised words
-        from a train item's input.  Runs before the integrity judge so a blatant
-        copy never costs a judge call."""
-        threshold = getattr(self.config, "copy_match_threshold", 0)
-        if not threshold:
-            return candidate
-        from refactory_dsh.optim.copy_check import copy_match
-
-        records = list(self._train_item_records.get(parent.id) or ())
-        refusals = copy_match(candidate.own_edits(), parent.state, records,
-                              threshold=threshold)
-        return refusals if refusals else candidate
-
     def _integrity_check(self, proposal: Proposal, parent: Candidate,
                          candidate: Candidate) -> Candidate | list[str]:
         """Judge a proposal that became a valid candidate (``Run.attempt``, so every
