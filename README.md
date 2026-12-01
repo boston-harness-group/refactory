@@ -67,7 +67,7 @@ cd <the artifact path from the summary>
 python wordcount.py sample.txt
 ```
 
-`design_fast` keeps its work on the run's branch. The full `design` mode opens a pull request when you have run `gh auth login`; without it, the work stays on the run's branch and `delivery.json` lists the commands that publish it.
+`design_fast` keeps its work on the run's branch. The full `design` mode opens a pull request when the target has a GitHub remote and you have run `gh auth login`; without them, the work stays on the run's branch and `delivery.json` lists the commands that publish it.
 
 **2. Watch the outer loop work** (seconds, no model key needed): a small search over the settings of a shipped circle-packing harness.
 
@@ -136,7 +136,11 @@ Strategies, proposers, parent pickers and rankers are library parts, so a new se
 ## Terminal and browser
 
 - **Terminal:** `refactory ceo` to run any mode with approvals, `refactory optimize` to search, `status` / `steer` / `adopt` to watch and control runs.
-- **Browser:** `uv run refactory ui --port 3081 --no-open`, then open the exact URL it prints, token and all (`http://127.0.0.1:3081/?token=…`); if port 3081 is taken, pick another, such as `--port 3082`. The Modes panel runs and optimizes modes and shows the live graph.
+- **Browser:** start the UI, then open the exact URL it prints, token and all (`http://127.0.0.1:3081/?token=…`); if port 3081 is taken, pick another, such as `--port 3082`. The Modes panel runs and optimizes modes and shows the live graph.
+
+  ```bash
+  uv run refactory ui --port 3081 --no-open
+  ```
 - **Models and workers:** DSH is the default worker; Codex and Claude Code are optional. New workers run with your account's permissions (`skip`); use `--permission-mode default` to keep the backend's own checks. [Models →](refactory/docs/models.md)
 - **Updating:** after `git pull`, run `./install.sh` again and restart `refactory ui`. [More →](refactory/docs/getting-started.md#updating)
 
