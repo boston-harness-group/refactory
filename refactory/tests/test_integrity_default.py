@@ -1,4 +1,5 @@
-"""integrity_judge defaults to 'on' only for strategy 'default'."""
+"""integrity_judge defaults to 'on' only when the optimizer uses a model and the
+strategy is 'default'."""
 from __future__ import annotations
 
 from refactory_dsh import profiles
@@ -35,6 +36,21 @@ def test_resume_keeps_recorded_value():
     assert settings["integrity_judge"] == "on"
     settings2 = profiles.normalize({"strategy": "default", "integrity_judge": "off"})
     assert settings2["integrity_judge"] == "off"
+
+
+def test_random_optimizer_gets_off():
+    settings = profiles.normalize({"optimizer": "random"})
+    assert settings["integrity_judge"] == "off"
+
+
+def test_autoresearch_optimizer_gets_on():
+    settings = profiles.normalize({"optimizer": "autoresearch"})
+    assert settings["integrity_judge"] == "on"
+
+
+def test_explicit_on_with_random_honoured():
+    settings = profiles.normalize({"optimizer": "random", "integrity_judge": "on"})
+    assert settings["integrity_judge"] == "on"
 
 
 def test_resume_keeps_integrity_judge_from_config_json(tmp_path):

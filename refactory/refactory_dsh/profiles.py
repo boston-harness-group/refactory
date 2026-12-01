@@ -147,6 +147,13 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
     result.update({key: value for key, value in settings.items() if value is not None})
     if result.get("strategy", "default") != "default" and "integrity_judge" not in settings:
         result["integrity_judge"] = "off"
+    if "integrity_judge" not in settings:
+        try:
+            optimizer_cls = optim.resolve(result["optimizer"], project)
+        except (ValueError, Exception):
+            optimizer_cls = None
+        if optimizer_cls is not None and not getattr(optimizer_cls, "uses_model", False):
+            result["integrity_judge"] = "off"
     _check_types(result)
     # A new recipe records its effective policy, rather than depending on a
     # future worker default. Explicit native defaults remain a distinct choice.
