@@ -1047,12 +1047,9 @@ class CreateMode(build_loop.LoopLimits, Mode):
             emit_reads=CREATE_EMIT_READS,
             # Create's front has no pitfalls step.
             pitfalls=False,
-            review_notes={"health_checker": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW + CODESPEC_REVIEW,
-                          "code_reviewer": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW + CODESPEC_REVIEW,
+            review_notes={"code_reviewer": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW + CODESPEC_REVIEW,
                           "qa_director": (QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW
-                                          + CODESPEC_REVIEW),
-                          "qa_director_rerun": (QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW
-                                                + CODESPEC_REVIEW)},
+                                          + CODESPEC_REVIEW)},
             report_writes=("create.json",),
             report_produces=("created",),
             # A merged plan's code spec, corrected with the design (C49, TEMPORARY).

@@ -364,9 +364,8 @@ def test_create_does_not_leak_refactory_project_into_os_environ(monkeypatch):
     from refactory_dsh import create as create_mod, edit as edit_mod
     for mod in (create_mod, edit_mod):
         source = inspect.getsource(mod)
-        assert "_prev_project" in source, f"{mod.__name__} must save and restore REFACTORY_PROJECT"
-        assert 'os.environ.pop("REFACTORY_PROJECT"' in source, (
-            f"{mod.__name__} must remove REFACTORY_PROJECT if it was not set before")
+        assert "scoped_project" in source, (
+            f"{mod.__name__} must use scoped_project to avoid leaking REFACTORY_PROJECT")
     assert "REFACTORY_PROJECT" not in os.environ, "conftest._isolate_home must clear it"
 
 
