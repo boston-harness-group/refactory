@@ -452,42 +452,15 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
             "outbound" if confinement.network else "none"), ""
 
 
-_shield_usable: bool | None = None
-
-
-def check_runner(workdir: Path) -> tuple[str, ...] | None:
+def check_runner(workdir: Path) -> tuple[str, ...] | None:  # noqa: ARG001
     """The shield runner for a check command in a confined run, or None.
 
-    Returns None when the shield cannot actually execute (profile directory missing,
-    runner not installed) so check commands fall back to running unshielded.  The
-    usability check is cached per process: the shield either works or it does not.
+    Currently always returns None: check commands rely on `sandbox.run_command`'s
+    environment scrubbing and the checkout backstop instead. The agent that runs
+    before/after the check catches any writes outside the run folder, and
+    ``PYTHONSAFEPATH`` prevents importing from the current directory.
     """
-    global _shield_usable
-    if _shield_usable is False:
-        return None
-    confinement = find(workdir)
-    if confinement is None:
-        return None
-    try:
-        from refactory_dsh.workspace import confinement as runner_for
-        from refactory_dsh.paths import dsh_root
-
-        root = Path(dsh_root()).expanduser().resolve()
-        kind, _ = runner_for({"worker_backend": "dsh"}, root)
-        if not kind:
-            return None
-        runner, _ = shield(kind, root, confinement, Path(workdir).resolve())
-        if runner is None:
-            return None
-        if _shield_usable is None:
-            import subprocess as _sp
-            _shield_usable = _sp.run([*runner, "--", "true"],
-                                     capture_output=True, timeout=10).returncode == 0
-            if not _shield_usable:
-                return None
-        return runner
-    except Exception:  # noqa: BLE001
-        return None
+    return None
 
 
 def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path | None,

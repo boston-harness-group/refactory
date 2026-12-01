@@ -1434,8 +1434,7 @@ def remove_check_copy(target: Path, run_id: str) -> None:
 
 
 def _check_in_worktree(ctx: Any, found: worktree.Worktree, command: str, timeout: float,
-                       *, triage_prep: bool = True,
-                       runner: tuple[str, ...] | None = None) -> Any:
+                       *, triage_prep: bool = True) -> Any:
     """Run the check in the run's worktree, after preparing the environment it needs."""
     budget = getattr(ctx, "budget", None)
     found, env, home, problems, prep_fail = _prepare_in_worktree(ctx, found, timeout)
@@ -1460,7 +1459,7 @@ def _check_in_worktree(ctx: Any, found: worktree.Worktree, command: str, timeout
             "the worktree's environment could not be prepared:\n" + "\n".join(problems)))
     result = sandbox.run_command(command, workdir=Path(found.path), timeout_s=timeout,
                                 budget=budget, env=env, home=home, exact_env=True,
-                                worktree_root=Path(found.path), runner=runner)
+                                worktree_root=Path(found.path))
     if result.cwd_outside:
         target_guard.warn(f"the check's command ended in {result.cwd_outside}, outside "
                           f"the run's worktree {found.path}")
@@ -1502,8 +1501,6 @@ def run_check(ctx: Any, command: str, timeout: float,
         return check_steps(ctx, command, lambda script: run_check(
             ctx, script, timeout, triage_prep=triage_prep, prepared=prepared,
             beside_reviews=beside_reviews), beside_reviews=beside_reviews)
-    from refactory_dsh.run_confine import check_runner
-    runner = check_runner(ctx.workdir)
     found = worktree.recorded(ctx.workdir)
     if found is None:
         root = _artifact_root(str(ctx.facts["name"]))
@@ -1513,7 +1510,7 @@ def run_check(ctx: Any, command: str, timeout: float,
         target_guard.warn_if_moved(ctx.workdir)
         # An artifact built for refactory: its check imports refactory_dsh.
         return sandbox.run_command(command, workdir=root, timeout_s=timeout, budget=getattr(ctx, "budget", None),
-                                   env=sandbox.refactory_env(), exact_env=True, runner=runner)
+                                   env=sandbox.refactory_env(), exact_env=True)
     if beside_reviews:
         if found.head != str(ctx.facts.get("commit")):
             raise ValueError("the worktree is not at the attempt its check was prepared for; "
@@ -1540,7 +1537,7 @@ def run_check(ctx: Any, command: str, timeout: float,
                                          prep_failure=failed, stderr=_stderr)
         result = sandbox.run_command(command, workdir=Path(copy.path), timeout_s=timeout,
                                      budget=getattr(ctx, "budget", None), env=env, home=home,
-                                     exact_env=True, worktree_root=Path(copy.path), runner=runner)
+                                     exact_env=True, worktree_root=Path(copy.path))
         if result.cwd_outside:
             target_guard.warn(f"the check's command ended in {result.cwd_outside}, outside "
                               f"its check copy {copy.path}")
@@ -1555,15 +1552,13 @@ def run_check(ctx: Any, command: str, timeout: float,
         result = sandbox.run_command(command, workdir=Path(found.path), timeout_s=timeout,
                                      budget=getattr(ctx, "budget", None),
                                      env=worktree.check_environment(Path(found.path), home),
-                                     home=home, exact_env=True, worktree_root=Path(found.path),
-                                     runner=runner)
+                                     home=home, exact_env=True, worktree_root=Path(found.path))
         if result.cwd_outside:
             target_guard.warn(f"the check's command ended in {result.cwd_outside}, outside "
                               f"the run's worktree {found.path}")
     else:
         found = _restored_attempt(ctx)
-        result = _check_in_worktree(ctx, found, command, timeout, triage_prep=triage_prep,
-                                     runner=runner)
+        result = _check_in_worktree(ctx, found, command, timeout, triage_prep=triage_prep)
     # _check_in_worktree already warns about cwd escape; do not warn twice.
     _warn_if_shared_changed(found, "while preparing for and running the check")
     # The reviews and the next attempt read the worktree, and edits apply to the
