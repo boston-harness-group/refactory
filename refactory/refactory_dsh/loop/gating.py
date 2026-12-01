@@ -941,21 +941,6 @@ class _GatingMixin:
         strategy_state = self.strategy_state_dict()
         self._journal("strategy_state", state=strategy_state)
 
-    def _bounds_reached(self) -> bool:
-        """Whether the run's limits are met and no more candidates will be scored,
-        so proposing would be wasted.  Epoch limits are not checked: the loop scores
-        the last epoch's proposals after the search ends (`score_last_batch`,
-        `_finish_gated_search`).  Evaluation and rollout limits, and a bound already
-        set by a spent budget, are checked."""
-        if self.bound:
-            return True
-        if self.evaluations >= self.config.max_evaluations:
-            return True
-        if (self.config.max_rollouts is not None
-                and self.rollouts >= self.config.max_rollouts):
-            return True
-        return False
-
     def epoch_step(self, run: Run | None = None) -> bool:
         """One iteration, and whether there is another.
 
@@ -983,7 +968,7 @@ class _GatingMixin:
         self._pre_propose(run or Run(_loop=self))
         candidates: list[Candidate] = []
         rejections: list[Rejection] = []
-        if not early and not self._bounds_reached():
+        if not early:
             candidates, rejections = self.optimizer_step(run)
             kept = self.step([c for c in candidates if self.accepts(run, c)], run=run)
             for candidate in kept:
