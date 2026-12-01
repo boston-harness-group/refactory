@@ -103,14 +103,14 @@ def project(tmp_path, monkeypatch) -> Path:
 
 def test_a_package_create_built_is_confined_and_a_promoted_or_shipped_one_is_not(project, tmp_path):
     suffix = uuid.uuid4().hex[:8]
-    built = _package(project, f"built_{suffix}", {"run_id": "r1", "smoke": "passed"})
+    confined_pkg = _package(project, f"conf_{suffix}", {"run_id": "r1", "smoke": "passed", "confined": True})
     generated = _package(project, f"gen_{suffix}", {"origin": "create-mode", "trust": "generated"})
     promoted = _package(project, f"prom_{suffix}", {"trust": "trusted", "origin": "promoted"})
     plain = _package(project, f"plain_{suffix}", None)
-    for mode, confined in ((built, True), (generated, True), (promoted, False), (plain, False)):
+    for mode, expected in ((confined_pkg, True), (generated, False), (promoted, False), (plain, False)):
         run = tmp_path / "runs" / mode.__module__
-        assert run_confine.mark_run(run, mode) is confined
-        assert (run / run_confine.RECORD).is_file() is confined
+        assert run_confine.mark_run(run, mode) is expected
+        assert (run / run_confine.RECORD).is_file() is expected
 
 
 def test_design_and_every_shipped_hand_written_mode_are_untouched(tmp_path):
@@ -122,10 +122,11 @@ def test_design_and_every_shipped_hand_written_mode_are_untouched(tmp_path):
     assert run_confine.mark_run(run, DesignMode) is False
     assert run_confine.find(run) is None
     shipped = ROOT / "refactory" / "refactory_packages"
-    built = sorted(path.parent.name for path in shipped.glob("*/.origin.json")
-                   if json.loads(path.read_text()).get("trust") != "trusted")
-    # The one shipped example create built; every other shipped package is hand-written.
-    assert built == ["counting_pack"]
+    confined = sorted(path.parent.name for path in shipped.glob("*/.origin.json")
+                      if json.loads(path.read_text()).get("confined") is True)
+    # No shipped package has the confined marker; counting_pack (a main-era generated
+    # package) runs without confinement.
+    assert confined == []
 
 
 def test_a_smoke_record_outlives_the_run_start_that_finds_no_origin(tmp_path):
@@ -138,7 +139,7 @@ def test_a_smoke_record_outlives_the_run_start_that_finds_no_origin(tmp_path):
 
 
 def test_the_walker_records_it_at_the_run_start(project, tmp_path):
-    mode = _package(project, f"walked_{uuid.uuid4().hex[:8]}", {"run_id": "r"})()
+    mode = _package(project, f"walked_{uuid.uuid4().hex[:8]}", {"run_id": "r", "confined": True})()
     result = mode.run(tmp_path / "run")
     assert result.exit_ok, result.error
     assert run_confine.find(tmp_path / "run") is not None
@@ -147,7 +148,7 @@ def test_the_walker_records_it_at_the_run_start(project, tmp_path):
 def test_the_spine_records_it_at_the_run_start(project, tmp_path, monkeypatch):
     from refactory_dsh import dsh_runtime
 
-    mode = _package(project, f"spined_{uuid.uuid4().hex[:8]}", {"run_id": "r"})()
+    mode = _package(project, f"spined_{uuid.uuid4().hex[:8]}", {"run_id": "r", "confined": True})()
     seen = []
 
     def stop(state, workdir, **kwargs):
@@ -163,8 +164,10 @@ def test_the_spine_records_it_at_the_run_start(project, tmp_path, monkeypatch):
 def test_a_persons_run_records_it_at_the_run_start(tmp_path):
     from refactory_dsh import interactive
 
+    # counting_pack (a main-era generated package) has no confined marker, so it is
+    # no longer confined.
     interactive.prepare("counting_pack/fixed_step", workdir=tmp_path / "built", project=ROOT)
-    assert run_confine.find(tmp_path / "built").package == "counting_pack"
+    assert run_confine.find(tmp_path / "built") is None
     interactive.prepare("review_pack/review", workdir=tmp_path / "hand", project=ROOT)
     assert run_confine.find(tmp_path / "hand") is None
 
@@ -194,33 +197,36 @@ def _confined(tmp_path: Path) -> run_confine.Confinement:
     return run_confine.find(run)
 
 
-def test_nothing_to_confine_with_is_refused_in_one_sentence_naming_the_opt_out(tmp_path, monkeypatch):
+def test_nothing_to_confine_with_warns_and_runs_unconfined(tmp_path, monkeypatch, capsys):
     confinement = _confined(tmp_path)
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
-    with pytest.raises(run_confine.ConfinementRefused) as refused:
-        run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
-                          workdir=confinement.run, cwd=None, confine=False, env=None)
-    text = str(refused.value)
-    assert f"{OPT_OUT[0]}={OPT_OUT[1]}" in text and "no runner here" in text
-    assert text.count(". ") == 0 and "\n" not in text
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=None, confine=False, env=None)
+    assert call.confine is False and call.fence == confinement.run
+    text = capsys.readouterr().err
+    assert "can't confine" in text and "no runner here" in text
+    assert "unconfined" in json.loads((confinement.run / run_confine.RECORD).read_text())
 
 
-def test_a_backend_with_its_own_sandbox_settings_is_refused_too(tmp_path, monkeypatch):
+def test_a_backend_with_its_own_sandbox_settings_warns_and_runs_unconfined(tmp_path, monkeypatch, capsys):
     confinement = _confined(tmp_path)
     monkeypatch.delenv(OPT_OUT[0], raising=False)
-    with pytest.raises(run_confine.ConfinementRefused, match="claude_code worker backend"):
-        run_confine.apply(confinement, route={"worker_backend": "claude_code"}, runtime_root=ROOT,
-                          workdir=confinement.run, cwd=None, confine=False, env=None)
+    call = run_confine.apply(confinement, route={"worker_backend": "claude_code"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=None, confine=False, env=None)
+    assert call.confine is False
+    text = capsys.readouterr().err
+    assert "can't confine" in text and "claude_code" in text
 
 
-def test_the_opt_out_runs_it_unconfined_said_and_recorded(tmp_path, monkeypatch, capsys):
+def test_the_opt_out_runs_it_unconfined_silently(tmp_path, monkeypatch, capsys):
     confinement = _confined(tmp_path)
     monkeypatch.setenv(*OPT_OUT)
     call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                              workdir=confinement.run, cwd=None, confine=False, env=None)
     assert call.confine is False and call.fence == confinement.run
-    assert "full access" in capsys.readouterr().err
+    # With the opt-out set, the warning is suppressed.
+    assert capsys.readouterr().err == ""
     assert "unconfined" in json.loads((confinement.run / run_confine.RECORD).read_text())
 
 
@@ -228,6 +234,9 @@ def test_an_agent_in_the_run_is_confined_there_with_its_own_tmp_and_caches(tmp_p
     confinement = _confined(tmp_path)
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    fake_runner = ("/bin/bash", "shield")
+    monkeypatch.setattr(run_confine, "shield",
+                        lambda kind, root, conf, where: (fake_runner, ""))
     passed = confinement.run / "passes" / "data" / "0_a"
     call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                              workdir=passed, cwd=None, confine=False, env=None)
@@ -237,18 +246,25 @@ def test_an_agent_in_the_run_is_confined_there_with_its_own_tmp_and_caches(tmp_p
     assert "HOME" not in call.env
 
 
-def test_a_workspace_keeps_its_own_folder_and_settings(tmp_path, monkeypatch):
+def test_a_workspace_keeps_its_own_folder_and_settings(tmp_path, monkeypatch, capsys):
     confinement = _confined(tmp_path)
     monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    fake_runner = ("/bin/bash", "shield")
+    monkeypatch.setattr(run_confine, "shield",
+                        lambda kind, root, conf, where: (fake_runner, ""))
     place = confinement.run / ".refactory" / "workspaces" / "emit" / "scratch-1"
     call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                              workdir=confinement.run, cwd=place, confine=True,
                              env={"HOME": str(place)})
     assert call.cwd == place and call.confine and not call.in_run
     assert call.env["HOME"] == str(place) and call.env["TMPDIR"] == str(confinement.tmp())
-    with pytest.raises(run_confine.ConfinementRefused):
-        run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
-                          workdir=confinement.run, cwd=place, confine=False, env=None)
+    capsys.readouterr()
+    monkeypatch.setattr(run_confine, "shield",
+                        lambda kind, root, conf, where: (None, "can't shield"))
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=place, confine=False, env=None)
+    assert call.confine is False and "can't confine" in capsys.readouterr().err
 
 
 def test_the_worker_patch_confines_and_fences_and_never_approves(tmp_path):
@@ -394,7 +410,7 @@ def test_each_runtime_confines_a_built_modes_agents_and_no_other(runtime, built,
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
-def test_each_runtime_refuses_a_built_mode_nothing_can_confine(runtime, tmp_path, monkeypatch):
+def test_each_runtime_warns_and_runs_unconfined_when_nothing_can_confine(runtime, tmp_path, monkeypatch):
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     run = tmp_path / runtime
     run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
@@ -404,22 +420,16 @@ def test_each_runtime_refuses_a_built_mode_nothing_can_confine(runtime, tmp_path
 
         monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
         result = execute(_graph(), run, model=dsh.client(), max_steps=400)
-        text = json.dumps(result.facts.get("item_scores")) + str(result.error)
+        assert result.exit_ok, result.error
     else:
-        # The spine's workers are processes of their own: the route they are given says
-        # permission_mode default, which nothing confines, as a machine without a runner.
         monkeypatch.setattr(Recording, "client", lambda self: DshModelClient(
             worker_backend="dsh", provider="p", model="m", dsh_cli=str(self.cli), attempts=1,
             timeout_s=60, permission_mode="default"))
-        try:
-            _spine(run, tmp_path, dsh)
-        except AssertionError:
-            pass
-        text = (run / "facts.json").read_text() if (run / "facts.json").exists() else ""
-        text += "".join(path.read_text() for path in (run / ".refactory").rglob("*.json"))
-        text += "".join(path.read_text() for path in run.rglob("*.jsonl"))
-    assert dsh.calls() == []
-    assert f"{OPT_OUT[0]}={OPT_OUT[1]}" in text
+        _spine(run, tmp_path, dsh)
+    # The run proceeds unconfined instead of being refused.
+    assert dsh.calls() != []
+    recorded = json.loads((run / run_confine.RECORD).read_text())
+    assert "unconfined" in recorded
 
 
 # ── the fence, through DSH's own pieces ───────────────────────────────────────
@@ -1032,7 +1042,7 @@ def test_the_probe_sees_a_folder_given_as_an_options_value(tmp_path, suffix):
                input_probe.findings(case, scripts_by_knob={"script": original}))
 
 
-def test_an_edit_resets_trust_and_a_hand_import_is_confined_as_imported(project, tmp_path, capsys):
+def test_an_edit_resets_trust_and_sets_confined_and_a_hand_import_is_not_confined(project, tmp_path, capsys):
     from refactory_dsh import package_delivery
 
     shared = tmp_path / "shared" / "pkg"
@@ -1040,7 +1050,8 @@ def test_an_edit_resets_trust_and_a_hand_import_is_confined_as_imported(project,
     (shared / registry.ORIGIN).write_text(json.dumps({"trust": "trusted", "promoted_at": "x"}))
     ctx = nn.RunContext(tmp_path / "edit-run", facts={})
     origin = package_delivery._origin(ctx, shared)
-    assert origin["trust"] == "generated" and "promoted_at" not in origin
+    assert origin["trust"] == "generated" and origin["confined"] is True and "promoted_at" not in origin
+    # A hand-imported package has no confined marker, so it runs without confinement.
     source = tmp_path / "hand" / f"hand_{uuid.uuid4().hex[:8]}"
     source.mkdir(parents=True)
     name = source.name
@@ -1049,8 +1060,7 @@ def test_an_edit_resets_trust_and_a_hand_import_is_confined_as_imported(project,
     registry.add(project, source)
     assert registry.provenance(name, project)["trust"] == registry.IMPORTED
     mode = registry.resolve(project, f"{name}/built")[1]
-    assert run_confine.mark_run(tmp_path / "run", mode) is True
-    assert "trust: imported" in capsys.readouterr().err
+    assert run_confine.mark_run(tmp_path / "run", mode) is False
 
 
 # ── the scan is wired into every run of the self-check ────────────────────────
@@ -1069,3 +1079,107 @@ def test_each_run_of_the_self_check_is_scanned(tmp_path, project, inputs, monkey
     result = package_check.check(ctx, attempt="a1")
     assert not result.ok and result.payload["stage"] == stage, (result.payload, result.stdout)
     assert "reached outside its run folder" in result.stdout
+
+
+# ── C45 blocker fixes ───────────────────────────────────────────────────────
+
+def test_warn_and_run_simulating_no_sandbox_and_codex_backend(tmp_path, monkeypatch, capsys):
+    """Item 1: without a sandbox runner or on a Codex backend, the run proceeds
+    with a warning instead of refusing.
+
+    Mutation: restore ConfinementRefused raise in apply() → this test raises."""
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    # No sandbox runner.
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner"))
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=None, confine=False, env=None)
+    assert call.confine is False
+    assert "can't confine" in capsys.readouterr().err
+    # Codex backend.
+    capsys.readouterr()
+    call = run_confine.apply(confinement, route={"worker_backend": "codex"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=None, confine=False, env=None)
+    assert call.confine is False
+    assert "can't confine" in capsys.readouterr().err
+
+
+def test_old_package_not_confined(project, tmp_path):
+    """Item 2: a main-era generated package and counting_pack run without confinement.
+
+    Mutation: revert is_built to check trust != trusted → generated is confined."""
+    suffix = uuid.uuid4().hex[:8]
+    # Main-era generated package (no "confined" key).
+    old = _package(project, f"old_{suffix}", {"origin": "create-mode", "trust": "generated"})
+    run = tmp_path / "runs" / "old"
+    assert run_confine.mark_run(run, old) is False
+    # counting_pack: shipped with trust: generated but no confined marker.
+    shipped = ROOT / "refactory" / "refactory_packages" / "counting_pack"
+    assert shipped.exists()
+    assert not run_confine.is_built(shipped)
+
+
+def test_network_flag_and_env_allow_network(tmp_path, monkeypatch):
+    """Item 3: --network (env REFACTORY_RUN_NETWORK=1) allows outbound network.
+
+    Mutation: remove NETWORK_ENV check in shield() → network stays 'none'."""
+    confinement = _confined(tmp_path)
+    kind = _runner()
+    if not kind:
+        pytest.skip("nothing on this machine can confine a command")
+    # Without the env var, network is "none".
+    runner, _ = run_confine.shield(kind, ROOT, confinement, confinement.run)
+    assert runner is not None and runner[-1] == "none"
+    # With the env var set, network is "outbound".
+    monkeypatch.setenv(run_confine.NETWORK_ENV, "1")
+    runner, why = run_confine.shield(kind, ROOT, confinement, confinement.run)
+    if runner is None:
+        pytest.skip(why)
+    assert runner[-1] == "outbound"
+
+
+def test_network_hint_in_fence_config(tmp_path):
+    """Item 3: the fence config carries the hint when network is off.
+
+    Mutation: remove networkHint from fence_config → missing key."""
+    run = tmp_path / "run"
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN, network=False)
+    config = run_confine.fence_config(run)
+    assert config["networkHint"] == run_confine.NETWORK_HINT
+    # With network on, the hint is empty.
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN, network=True)
+    config = run_confine.fence_config(run)
+    assert config["networkHint"] == ""
+
+
+def test_create_self_check_completes_without_sandbox(tmp_path, project, monkeypatch, capsys):
+    """Item 1: create's own smoke (sandbox.smoke) completes when nothing can confine.
+
+    Mutation: restore ConfinementRefused → smoke raises."""
+    from refactory_dsh import sandbox, toolchain
+
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    seen = []
+    monkeypatch.setattr(toolchain, "tool_env", lambda package, project: {})
+    monkeypatch.setattr(sandbox, "run_sandboxed", lambda code, *, workdir, **kw: seen.append(
+        run_confine.find(workdir)) or sandbox.SandboxResult(ok=True))
+    sandbox.smoke("pkg_x/mode", tmp_path / "smoke", project=tmp_path)
+    assert seen[0] is not None and seen[0].by == run_confine.SMOKE
+
+
+def test_create_from_checkout_after_adopt_goes_to_default_project(tmp_path, monkeypatch):
+    """Item 5: after adopt writes .factory/packages into the checkout, create from
+    the checkout uses ~/refactory-projects/<name> instead of the checkout.
+
+    Mutation: remove refactory_checkouts check in trusted_project → returns checkout."""
+    from refactory_dsh import paths
+    from refactory_dsh.trust import is_trusted
+
+    checkout = ROOT
+    monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
+    # Simulate find_project returning the checkout (as it would after adopt creates
+    # .factory/packages there), and the checkout being trusted.
+    monkeypatch.setattr(paths, "find_project", lambda start=None: checkout)
+    monkeypatch.setattr("refactory_dsh.trust.is_trusted", lambda p: True)
+    result = paths.trusted_project()
+    assert result is None, f"checkout should not be returned as a trusted project, got {result}"

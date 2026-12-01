@@ -24,9 +24,10 @@ model through the same call (`model.DshModelClient.complete`, from the spine's
   stays writable, and only ``TMPDIR`` steers a tool away from it (`reach_scan` reports a
   ``/tmp`` path an agent names).
 
-Nothing falls back silently: where nothing can confine the agent (no runner on the
-machine, or a worker backend that brings its own settings) the run is refused, in one
-sentence that names the opt-in (`workspace.UNCONFINED_OPT_IN`). The network is not cut.
+Where nothing can confine the agent (no runner on the machine, or a worker backend that
+brings its own settings) it runs with full access, said in one line. Network is off for
+confined commands unless the package declares ``NETWORK = True`` or the run passes
+``--network`` / sets ``REFACTORY_RUN_NETWORK=1``.
 
 Which runs: one whose mode comes from a package with a ``.origin.json`` (create and edit
 install one) not promoted to ``trusted`` (`sandbox.promote`), and every run of create's own
@@ -56,6 +57,9 @@ AGENT = Path(".agent")
 #: starts (a spine run's node commands): the record's copy the agent cannot reach, so a
 #: run whose record went missing stays confined (C45 review).
 CONFINED_ENV = "REFACTORY_CONFINED_RUNS"
+#: Override that allows outbound network for a confined run, even when the package does
+#: not declare NETWORK: ``--network`` on the CLI, or this environment variable set to 1.
+NETWORK_ENV = "REFACTORY_RUN_NETWORK"
 #: The environment that names a socket an agent's command could reach a program outside
 #: the run through (tmux, ssh-agent, the session bus, docker): never handed on.
 SOCKET_ENV = ("TMUX", "TMUX_PANE", "TMUX_TMPDIR", "SSH_AUTH_SOCK", "SSH_AGENT_PID",
@@ -154,12 +158,13 @@ def package_root(mode: Any) -> tuple[str, Path | None]:
 
 
 def is_built(root: Path | None) -> bool:
-    """Whether the package in ``root`` was built by create or edit and not promoted: it has
-    a ``.origin.json`` whose ``trust`` is not ``trusted``."""
+    """Whether the package in ``root`` was built by this branch's create or edit: it has
+    a ``.origin.json`` with ``"confined": true``. Packages without this marker (main-era
+    ``generated``, ``imported``, shipped packages like ``counting_pack``) run as before."""
     if root is None:
         return False
     recorded = _origin(root)
-    return recorded is not None and recorded.get("trust") != "trusted"
+    return recorded is not None and recorded.get("confined") is True
 
 
 def _remember(run: Path) -> None:
@@ -414,7 +419,8 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
         return None, f"no socket shield for the {kind} runner"
     import shutil
 
-    if confinement.network and shutil.which("pasta") is None:
+    network = confinement.network or os.environ.get(NETWORK_ENV) == "1"
+    if network and shutil.which("pasta") is None:
         return None, ("this mode declares NETWORK, and nothing here can give its commands the "
                       "network without the host's own services: pasta is not installed")
     root = Path(root).resolve()
@@ -427,7 +433,7 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     script = Path(__file__).with_name("run_shield.sh")
     return ("/bin/bash", str(script), "refactory-shield", kind, launcher, str(os.getuid()),
             str(os.getgid()), ":".join(cover), ":".join(kept),
-            "outbound" if confinement.network else "none"), ""
+            "outbound" if network else "none"), ""
 
 
 def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path | None,
@@ -438,9 +444,8 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     caches, behind the run fence.
 
     Each command it runs goes through the shield (`shield`), unless it is a sealed step,
-    whose seal does more. Raises `ConfinementRefused` when nothing can confine it, or nothing
-    can keep its commands from the sockets outside the run, unless the person opted out
-    (`workspace.UNCONFINED_OPT_IN`): then it runs with full access, said in a warning.
+    whose seal does more. Where nothing can confine it, it runs with full access, said
+    in a one-line warning (suppressed when ``workspace.UNCONFINED_OPT_IN`` is set).
     """
     from refactory_dsh import target_guard
     from refactory_dsh.workspace import confinement as runner_for
@@ -459,10 +464,8 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
         confine = shielded is not None
     if not confine:
         if not _opted_out():
-            raise ConfinementRefused(refusal(confinement, why))
-        target_guard.warn(f"{confinement.package or 'a built mode'}'s agent runs with full access "
-                          f"in {where}: confinement is turned off ({why})")
-        # The run keeps the person's choice beside its record.
+            target_guard.warn(f"This machine can't confine the built tool's agents ({why}); "
+                              "running them with your account's access")
         path = confinement.run / RECORD
         path.write_text(json.dumps({**_read(path), "unconfined": why}, indent=2) + "\n")
     return Call(cwd=where, confine=confine, env=merged, fence=confinement.run, in_run=in_run,
@@ -512,11 +515,17 @@ def copy_inputs_state(workdir: Path, mode: Any, state: dict[str, Any], *,
                                            for name, value in changed.items()}}}
 
 
+NETWORK_HINT = ("Network is off for this tool; the package can set NETWORK = True "
+                "or the run can pass --network / set REFACTORY_RUN_NETWORK=1.")
+
+
 def fence_config(run: Path) -> dict[str, Any]:
     """The run fence's settings (`run_fence_plugin.mjs`): the run, where it logs, and the
     folders inside other runs it may read (`Confinement.allow`)."""
     found = find(run)
+    network = (found is not None and found.network) or os.environ.get(NETWORK_ENV) == "1"
     return {"run": str(Path(run).resolve()), "markers": list(RUN_MARKERS),
             "log": str(Path(run).resolve() / FOLDER / TOOL_LOG),
             "allow": list(found.allow) if found is not None else [],
-            "deny": [str(inputs_store())]}
+            "deny": [str(inputs_store())],
+            "networkHint": "" if network else NETWORK_HINT}

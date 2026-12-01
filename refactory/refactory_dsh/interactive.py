@@ -805,6 +805,8 @@ def main(argv: list[str] | None = None) -> int:
 
     from refactory_dsh.model import ModelChoiceError
 
+    if getattr(args, "network", False):
+        os.environ["REFACTORY_RUN_NETWORK"] = "1"
     workdir = Path(args.workdir) if args.workdir else None
     try:
         code = run(

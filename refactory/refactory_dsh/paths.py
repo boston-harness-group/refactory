@@ -81,12 +81,20 @@ def scoped_project(project: Path) -> Iterator[None]:
 def trusted_project() -> Path | None:
     """The project a person names or stands in, when its code may run: ``REFACTORY_PROJECT``,
     else the project the working directory is in (`find_project`) if the person trusts it
-    (`trust.is_trusted`); None otherwise."""
+    (`trust.is_trusted`); None otherwise.
+
+    A refactory checkout that gained ``.factory/packages`` (through ``adopt``) is not a
+    project: writing packages there would be refused by `project_for_writes`, so it is
+    treated as "no project" here, letting `ensure_project_for_authoring` create one at
+    ``~/refactory-projects/<name>``."""
     named = os.environ.get("REFACTORY_PROJECT")
     if named:
         return Path(named)
     found = find_project()
     if found is not None:
+        for checkout in refactory_checkouts():
+            if _same_path(found, checkout):
+                return None
         from refactory_dsh.trust import is_trusted
 
         if is_trusted(found):

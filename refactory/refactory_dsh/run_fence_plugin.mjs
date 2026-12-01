@@ -153,12 +153,24 @@ export function apply(ctx, config) {
              cwd: exec.agent?.session?.header?.cwd ?? null, ...(refused ? { refused } : {}) })
     return refused
   })
+  const networkHint = config.networkHint ?? ''
+  const NETWORK_PATTERNS = [
+    'Could not resolve host', 'Name or service not known', 'Network is unreachable',
+    'ENETUNREACH', 'ECONNREFUSED', 'Connection refused', 'No route to host',
+    'Temporary failure in name resolution', 'pip install', 'curl:', 'wget:',
+    'Could not fetch URL', 'Failed to establish a new connection',
+  ]
   // What each call came back with, for a denial the sandbox reported.
   ctx.on('tools/result', (exec, result) => {
     const content = Array.isArray(result?.content) ? result.content : []
     const text = content.map(block => (typeof block?.text === 'string' ? block.text : '')).join('\n')
     if (text.includes('[sandbox: file access denied')) {
       record({ tool: exec.name, arguments: exec.arguments ?? {}, denied: text.slice(0, 2000) })
+    }
+    if (networkHint && result && NETWORK_PATTERNS.some(p => text.includes(p))) {
+      if (Array.isArray(result.content)) {
+        result.content.push({ type: 'text', text: '\n' + networkHint })
+      }
     }
   })
 }

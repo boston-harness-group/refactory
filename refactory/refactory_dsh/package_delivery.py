@@ -210,6 +210,7 @@ def _origin(ctx: Any, shared: Path) -> dict[str, Any]:
     # What this run installs is code a model wrote: never trusted until someone promotes
     # it again, whatever the package it revises was (C45 review).
     origin["trust"] = "generated"
+    origin["confined"] = True
     origin.pop("promoted_at", None)
     return origin
 

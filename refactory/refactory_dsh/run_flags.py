@@ -44,7 +44,7 @@ ATTEMPTS = {
 #: What a resume may still be told: its resource limits, and how it is run.
 RESUME_TAKES = frozenset({"resume", "acknowledge_failure", "max_elapsed_s", "max_tokens", "validation_reserve_s",
                           "validation_reserve_tokens", "warn_tokens", "headless", "help", "omit_steering",
-                          "unverified_ok"})
+                          "unverified_ok", "network"})
 #: The message the spine's resume refuses changes with (`interactive.run`).
 RESUME_RETAINS = ("resume retains saved inputs, knobs, instructions and routes; changes require "
                   "explicit invalidation")
@@ -204,6 +204,11 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
         "--omit-steering", action="store_true", default=False,
         help="omit the steering ledger from agent prompts (benchmark runs); gate "
              "routing, correction audits and overwatch enforcement still apply",
+    )
+    parser.add_argument(
+        "--network", action="store_true", default=False,
+        help="allow outbound network for the built tool's confined agents; equivalent to "
+             "REFACTORY_RUN_NETWORK=1",
     )
 
 
@@ -432,4 +437,6 @@ def interactive_options(args: argparse.Namespace) -> list[str]:
         forwarded += ["--omit-steering"]
     if getattr(args, "unverified_ok", False):
         forwarded += ["--unverified-ok"]
+    if getattr(args, "network", False):
+        forwarded += ["--network"]
     return forwarded

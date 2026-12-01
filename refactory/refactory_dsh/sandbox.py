@@ -1773,6 +1773,7 @@ def promote(project: Path, name: str, *, note: str = "") -> dict[str, Any]:
     import datetime
 
     recorded["trust"] = "trusted"
+    recorded.pop("confined", None)
     recorded.setdefault("origin", "promoted")
     recorded["promoted_at"] = datetime.datetime.now(
         datetime.timezone.utc
