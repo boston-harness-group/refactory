@@ -110,7 +110,7 @@ def test_a_probed_claim_without_a_probe_file_is_unverified(tmp_path, monkeypatch
     assert "names no probe file" in results["unverified"][0]["why"]
     assert design_ops.gate_judges(ctx) == "proceed"
     assert any(item.startswith("not verified (advisory): R1")
-               for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["judge"])
+               for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["judge"].values())
     assert "UNVERIFIED R1" in ctx.read_text(probe_rerun.RESULTS_MD)
 
 
@@ -596,7 +596,7 @@ def test_a_non_discriminating_requirement_goes_to_the_judge_and_the_follow_ups_o
     assert "unverified: probes pass on the base too: R1" in design_ops.synthesize_qa(ctx)["qa"]
     ctx.write_text(judges.OVERWATCH_VERDICT, '{"verdict": "pass", "must_fix": [], "follow_ups": [], "corrections": []}')
     assert design_ops.gate_judges(ctx) == "proceed"
-    [line] = [item for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["judge"]
+    [line] = [item for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["judge"].values()
               if "base too" in item]
     assert line.startswith("unverified: probes pass on the base too: R1 (R1-1.py pass with")
     assert "follow-up: unverified: probes pass on the base too: R1" in ctx.read_text("reviews/qa-gate.txt")
@@ -615,7 +615,7 @@ def test_a_requirement_with_only_non_regression_probes_is_reported_as_such(tmp_p
     ctx.write_text(judges.OVERWATCH_VERDICT, '{"verdict": "pass", "must_fix": [], "follow_ups": [], "corrections": []}')
     assert design_ops.gate_judges(ctx) == "proceed"
     assert any(item.startswith("verified by non-regression probes only: R1")
-               for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["judge"])
+               for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["judge"].values())
 
 
 def test_a_probe_the_base_cannot_run_is_base_unavailable_not_discriminating(tmp_path, monkeypatch):
@@ -967,7 +967,7 @@ def test_d2_a_probe_failing_on_its_own_fixture_does_not_send_the_build_back(tmp_
                                       "on them; the probe's fixture is read-only")
     ctx = _qa_round(tmp_path, probe, dismissal)
     assert design_ops.gate_judges(ctx) == "proceed"
-    follow_ups = json.loads(ctx.read_text("reviews/follow-ups.json"))["judge"]
+    follow_ups = json.loads(ctx.read_text("reviews/follow-ups.json"))["judge"].values()
     assert any("verifier probe (advisory)" in line and "smoke passed" in line
                for line in follow_ups)
     assert not ctx.facts.get("review_attempts_used")
@@ -1028,7 +1028,7 @@ def test_at_the_review_limit_the_draft_still_lists_the_brief_conflict(tmp_path, 
                     must_fix=ANOTHER_MUST_FIX)
     assert design_ops.gate_judges(ctx) == "proceed"
     assert ctx.read_text("reviews/qa-gate.txt").startswith("draft: review reloop limit")
-    [line] = [item for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["judge"]
+    [line] = [item for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["judge"].values()
               if "brief conflict" in item]
     assert "reviews/probes/r2-1.py" in line and f'conflicts with the ask "{CLI_ASK}"' in line
 

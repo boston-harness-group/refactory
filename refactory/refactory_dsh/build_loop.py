@@ -474,6 +474,7 @@ OVERWATCH_PROMPT = (
     "object and nothing else that is JSON:\n"
     '{"verdict": "pass" | "redo", "must_fix": [' + MUST_FIX_SHAPE + '], '
     '"follow_ups": ["<a real finding that does not hold the change back>"], '
+    '"fixed_follow_ups": ["<id of a prior follow-up the fix resolved>"], '
     + DISMISSED_SHAPE + ', '
     '"corrections": [{"id": "<its requirement id in authoring-evidence.json, such as '
     'ledger-5>", "met": true | false, "evidence": "<test id or path:line>"}]}\n'

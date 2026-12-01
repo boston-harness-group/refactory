@@ -16,7 +16,7 @@ import shutil
 import sys
 import warnings
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from refactory_dsh import registry
 from refactory_dsh.run import BuildLoopStop
@@ -4137,18 +4137,34 @@ def non_core_ride_along(non_core: list[str]) -> str:
 FOLLOW_UPS = "reviews/follow-ups.json"
 
 
-def record_follow_ups(ctx: Any, gate: str, findings: list[str]) -> None:
-    """Replace ``gate``'s follow-ups with this round's (a fix round's judge only reviews
-    its own items, so follow-ups it does not mention are ones a prior round raised and this
-    round fixed — keeping them would list fixed items on the PR).
+def record_follow_ups(ctx: Any, gate: str, findings: list[str], *,
+                      fixed_ids: Sequence[str] = (), replace: bool = True) -> None:
+    """Record ``gate``'s follow-ups, keyed by id so they survive fix rounds.
 
-    Called on every gate decision — send-back or proceed — so the PR always reflects the
-    latest round's state.
+    *replace* (default, for full rounds): the judge reviewed everything, so its list is
+    complete — prior items are dropped.  When *replace* is false (fix rounds), prior items
+    stay unless their id is in *fixed_ids*: the fix-round judge only reviews its own items
+    and cannot re-list follow-ups it was not asked about.
     """
     recorded = ctx.read_json(FOLLOW_UPS, {}) if ctx.exists(FOLLOW_UPS) else {}
     if not isinstance(recorded, dict):
         recorded = {}
-    recorded[gate] = list(dict.fromkeys(findings))
+    existing = recorded.get(gate, {})
+    if isinstance(existing, list):
+        existing = {f"F{i}": item for i, item in enumerate(existing, 1)}
+    if replace:
+        merged: dict[str, str] = {}
+    else:
+        merged = {k: v for k, v in existing.items() if k not in set(fixed_ids)}
+    max_num = max((int(k[1:]) for k in merged if k.startswith("F") and k[1:].isdigit()),
+                  default=0)
+    seen = set(merged.values())
+    for finding in dict.fromkeys(findings):
+        if finding not in seen:
+            max_num += 1
+            merged[f"F{max_num}"] = finding
+            seen.add(finding)
+    recorded[gate] = merged
     ctx.write_json(FOLLOW_UPS, recorded)
     lines = [f"- {item}" for item in follow_ups(ctx)]
     ctx.write_text("reviews/follow-ups.md",
@@ -4161,8 +4177,26 @@ def follow_ups(ctx: Any) -> list[str]:
     recorded = ctx.read_json(FOLLOW_UPS, {}) if ctx.exists(FOLLOW_UPS) else {}
     if not isinstance(recorded, dict):
         return []
-    return [f"{finding} ({source})" for source, items in recorded.items()
-            if isinstance(items, list) for finding in items]
+    result: list[str] = []
+    for source, items in recorded.items():
+        if isinstance(items, dict):
+            result.extend(f"{text} ({source})" for text in items.values())
+        elif isinstance(items, list):
+            result.extend(f"{text} ({source})" for text in items)
+    return result
+
+
+def prior_follow_ups_text(ctx: Any, gate: str) -> str:
+    """The stored follow-ups for *gate*, formatted as ``- id: text`` for the prompt."""
+    recorded = ctx.read_json(FOLLOW_UPS, {}) if ctx.exists(FOLLOW_UPS) else {}
+    if not isinstance(recorded, dict):
+        return ""
+    items = recorded.get(gate, {})
+    if isinstance(items, list):
+        items = {f"F{i}": text for i, text in enumerate(items, 1)}
+    if not items:
+        return ""
+    return "\n".join(f"- {fid}: {text}" for fid, text in items.items())
 
 
 def _finding_description(finding: str) -> str:

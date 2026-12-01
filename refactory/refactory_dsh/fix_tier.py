@@ -52,7 +52,7 @@ REVIEWER_FACT = {name: f"fix_for_{name}" for name in REVIEWERS}
 #: scope (``fix_round``, its items, files and base, each reviewer's items), and what the
 #: builder fixes now (``fix_now``: the round's items, or a self-check's failures).
 FACTS = ("fix_round", "fix_items", "fix_files", "fix_base", "fix_now", "resume_session_of",
-         *REVIEWER_FACT.values())
+         "prior_follow_ups", *REVIEWER_FACT.values())
 
 #: The builder's node, whose session a fix resumes.
 BUILDER = "emit"
@@ -280,6 +280,10 @@ JUDGE_FIX_NOTE = (
     "Do not judge the rest of the change again; list the person's corrections as before, "
     "met unless the fix diff touches what builds them.\n"
     "{% if fix_items %}{{fix_items}}\n{% endif %}"
+    "{% if prior_follow_ups %}\n## Prior follow-ups\n"
+    "These follow-ups were listed on the PR after the last round. If the fix resolved any, "
+    "list their ids in `fixed_follow_ups`; leave the rest alone.\n"
+    "{{prior_follow_ups}}\n{% endif %}"
     "{% endif %}"
 )
 

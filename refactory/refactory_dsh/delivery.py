@@ -2296,7 +2296,9 @@ def _follow_ups(ctx: Any) -> list[str]:
     recorded = ctx.read_json(FOLLOW_UPS, {}) if ctx.exists(FOLLOW_UPS) else {}
     sources: dict[str, list[str]] = {}
     for source, findings in (recorded.items() if isinstance(recorded, dict) else ()):
-        for finding in findings if isinstance(findings, list) else ():
+        values = findings.values() if isinstance(findings, dict) else (
+            findings if isinstance(findings, list) else ())
+        for finding in values:
             key = " ".join(str(finding).split())
             if source not in sources.setdefault(key, []):
                 sources[key].append(source)

@@ -171,7 +171,7 @@ def test_a_follow_up_a_later_round_fixed_is_not_listed(tmp_path):
     assert run.exit_ok, run.error
     assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 2
     assert json.loads((tmp_path / "run/reviews/follow-ups.json").read_text()) == {
-        "judge": []}
+        "judge": {}}
     assert "## Follow-ups" not in (tmp_path / "run/pull-request.md").read_text()
 
 
@@ -203,7 +203,7 @@ def test_an_overwatch_pass_naming_non_core_findings_delivers_with_them(tmp_path)
     assert run.exit_ok, run.error
     assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 1
     recorded = json.loads((tmp_path / "run/reviews/follow-ups.json").read_text())
-    assert recorded["judge"] == ["README.md: document the tool's output"]
+    assert "README.md: document the tool's output" in recorded["judge"].values()
     assert "document the tool's output" in (tmp_path / "run/pull-request.md").read_text()
 
 
@@ -228,9 +228,10 @@ def test_design_fast_non_core_only_review_proceeds_with_follow_ups(tmp_path, mon
     report = json.loads((tmp_path / "run/fast-report.json").read_text())
     assert report["repairs_used"] == 0
     assert "follow-up: answer.py: add a docstring [non-core]" in report["findings"]
-    assert json.loads((tmp_path / "run/reviews/follow-ups.json").read_text()) == {
-        "focused_qa": ["focused QA check did not pass: module docstring present [non-core]",
-                       "answer.py: add a docstring [non-core]"]}
+    recorded = json.loads((tmp_path / "run/reviews/follow-ups.json").read_text())
+    vals = list(recorded["focused_qa"].values())
+    assert "focused QA check did not pass: module docstring present [non-core]" in vals
+    assert "answer.py: add a docstring [non-core]" in vals
 
 
 CREATE_NAME = "follow_up_pkg"

@@ -107,6 +107,8 @@ class Judgment:
     #: Each item: ``source``, ``where``, ``what``, ``why``, ``kind``, ``severity``, ``breaks``.
     must_fix: tuple[dict[str, str], ...] = ()
     follow_ups: tuple[str, ...] = ()
+    #: Ids of prior-round follow-ups the judge says the fix resolved.
+    fixed_follow_ups: tuple[str, ...] = ()
     #: Findings the judge set aside: ``source``, ``finding``, ``why``; a failing probe it
     #: sets aside also names its ``probe`` file and the brief ask it ``conflicts_with``.
     dismissed: tuple[dict[str, str], ...] = ()
@@ -214,10 +216,14 @@ def parse(text: str, verdicts: tuple[str, ...], *, name: str = "the judge's file
             raise Unreadable(f"{name}: each corrections entry must be an object")
         corrections.append({"id": _text(item.get("id")), "met": _met(item.get("met")),
                             "evidence": _text(item.get("evidence"))})
+    raw_fixed = data.get("fixed_follow_ups", [])
+    if not isinstance(raw_fixed, list):
+        raw_fixed = []
     judgment = Judgment(
         verdict=verdict.strip().lower(),
         must_fix=tuple(_must_fix(item) for item in lists["must_fix"]),
         follow_ups=tuple(text for text in (_follow_up(item) for item in lists["follow_ups"]) if text),
+        fixed_follow_ups=tuple(s for s in (str(x).strip() for x in raw_fixed) if s),
         dismissed=tuple(_record(item, DISMISSED_KEYS, "finding") for item in lists["dismissed"]),
         corrections=tuple(corrections),
     )

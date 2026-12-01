@@ -4538,7 +4538,7 @@ def gate_judges(ctx: Any) -> Any:
     """
     from refactory_dsh import authoring_evidence as evidence
     from refactory_dsh import judges, probe_rerun
-    from refactory_dsh.create_ops import record_follow_ups
+    from refactory_dsh.create_ops import prior_follow_ups_text, record_follow_ups
 
     # ── structural, before the verdict is read ──
     damaged = _judging_input_damage(ctx)
@@ -4556,6 +4556,7 @@ def gate_judges(ctx: Any) -> Any:
                   *(f"correction given after approval, not yet applied: {text}" for text in late or ())]
 
     # ── the verdict ──
+    is_fix_round = ctx.facts.get("fix_round") == "review"
     ow, note = _final_judgment(ctx, judges.OVERWATCH_VERDICT, judges.OVERWATCH_VERDICTS,
                                who=_JUDGE, count="overwatch_rereads")
     stop = judges.unavailable(ow) if ow is not None else ""
@@ -4611,7 +4612,9 @@ def gate_judges(ctx: Any) -> Any:
         routed = _send_back(ctx, "reviews/qa-gate.txt", "qa_gate", reason)
         if str(routed) != "reloop":
             _set_facts(ctx, fix_tier.cleared())
-        record_follow_ups(ctx, _JUDGE, follow)
+        fixed = list(ow.fixed_follow_ups) if ow is not None and is_fix_round else []
+        record_follow_ups(ctx, _JUDGE, follow, replace=not is_fix_round, fixed_ids=fixed)
+        ctx.set_fact("prior_follow_ups", prior_follow_ups_text(ctx, _JUDGE))
         if isinstance(ctx.facts.get("draft_delivery"), dict):
             ctx.set_fact("draft_delivery", {**ctx.facts["draft_delivery"],
                                             "unresolved": _unresolved(ctx)})
@@ -4621,7 +4624,8 @@ def gate_judges(ctx: Any) -> Any:
     # A fix round's reviews answer only their items, not the repository questions.
     narrowed = ctx.facts.get("fix_round") == "review"
     _set_facts(ctx, fix_tier.cleared())
-    record_follow_ups(ctx, _JUDGE, follow)
+    fixed = list(ow.fixed_follow_ups) if ow is not None and is_fix_round else []
+    record_follow_ups(ctx, _JUDGE, follow, replace=not is_fix_round, fixed_ids=fixed)
     advisory = "" if narrowed else _review_questions_advisory(ctx)
     summary = unread or ("the judge passed" if ow.verdict == "pass" else
                          "the judge found nothing that holds the change back")
@@ -4632,7 +4636,8 @@ def gate_judges(ctx: Any) -> Any:
                  + (f" (re-ran: {item['rerun']})" if item.get("rerun") else "")
                  for item in (ow.dismissed if ow is not None else ())]
     if dismissed:
-        record_follow_ups(ctx, _JUDGE, [*follow, *dismissed])
+        record_follow_ups(ctx, _JUDGE, [*follow, *dismissed],
+                          replace=not is_fix_round, fixed_ids=fixed)
     by_hand = evidence.correction_audit_advisories(ctx)
     audit_note = evidence.advisory_correction_audit(by_hand) + "\n" if by_hand else ""
     # The advisory goes last: delivery reads the repository-question advisory to the end.
