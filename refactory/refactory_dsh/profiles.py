@@ -449,6 +449,14 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
                                   profile={key: value for key, value in profile["settings"].items() if key in FIELDS})
         chosen.update(routing["settings"])
     settings = normalize(chosen, project) if validate_settings else {**defaults(), **chosen}
+    if "integrity_judge" not in overrides and validate_settings:
+        from refactory_dsh import optim as _optim
+        try:
+            opt_cls = _optim.resolve(settings["optimizer"], project)
+        except (ValueError, Exception):
+            opt_cls = None
+        if opt_cls is not None and not getattr(opt_cls, "uses_model", False):
+            settings["integrity_judge"] = "off"
     _package, klass = registry.resolve(project, mode_id)
     mode = klass()
     state = mode.state_dict()
