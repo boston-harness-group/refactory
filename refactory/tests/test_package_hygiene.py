@@ -346,13 +346,74 @@ def test_usercustomize_and_pth_are_refused(tmp_path):
     assert "easy-install.pth" in names
 
 
-def test_sys_path_mutation_is_refused(tmp_path):
+def test_sys_path_insert_of_refactory_checkout_is_refused(tmp_path):
+    """Inserting a path to a refactory checkout or refactory_dsh package is blocking."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text(
+        "import sys\nsys.path.insert(0, '/opt/refactory_dsh/lib')\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert len(problems) == 1
+    assert "shadow refactory" in problems[0]
+
+
+def test_sys_path_reassignment_is_refused(tmp_path):
+    """Full reassignment of sys.path is always blocking."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text("import sys\nsys.path = ['/tmp']\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert len(problems) == 1
+    assert "reassigns sys.path" in problems[0]
+
+
+def test_sys_path_insert_of_unrelated_literal_is_advisory(tmp_path):
+    """A static path not targeting refactory is advisory, not blocking."""
     root = tmp_path / "pkg"
     root.mkdir()
     (root / "ops.py").write_text("import sys\nsys.path.insert(0, '/tmp/shadow')\n")
+    advice: list[str] = []
+    problems = hygiene.platform_patch_problems(root, advice=advice)
+    assert problems == []
+    assert len(advice) == 1
+    assert "adds a path to sys.path" in advice[0]
+
+
+def test_sys_path_insert_of_runtime_value_is_advisory(tmp_path):
+    """A runtime-computed path (e.g. sys.argv[1] or os.getcwd()) is advisory."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "reproducer.py").write_text(
+        "import sys\nsys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else 'repo')\n")
+    advice: list[str] = []
+    problems = hygiene.platform_patch_problems(root, advice=advice)
+    assert problems == []
+    assert len(advice) == 1
+    assert "adds a path to sys.path" in advice[0]
+
+
+def test_sys_path_insert_of_getcwd_is_advisory(tmp_path):
+    """The lab's d2_m6 pattern: sys.path.insert(0, os.getcwd()) is advisory."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "check.py").write_text(
+        "import sys, os\nsys.path.insert(0, os.getcwd())\n")
+    advice: list[str] = []
+    problems = hygiene.platform_patch_problems(root, advice=advice)
+    assert problems == []
+    assert len(advice) == 1
+    assert "adds a path to sys.path" in advice[0]
+
+
+def test_sys_path_shadow_blocking_cannot_be_removed(tmp_path):
+    """Mutation check: removing the blocking rule for refactory paths must fail this test."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text(
+        "import sys\nsys.path.insert(0, '/somewhere/refactory_dsh/modules')\n")
     problems = hygiene.platform_patch_problems(root)
-    assert len(problems) == 1
-    assert "modifies sys.path" in problems[0]
+    assert len(problems) == 1, "removing the blocking rule for refactory paths must not pass"
+    assert "shadow refactory" in problems[0]
 
 
 def test_reads_imports_and_subclassing_pass(tmp_path):

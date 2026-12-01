@@ -18,8 +18,9 @@ A hard check must never refuse a correct tool: what these checks cannot be sure 
   number of 2 or more (written in the code, or a module constant) while reading no knob.
 - **Platform patching** (`platform_patch_problems`, blocking): a package that reassigns
   attributes of ``refactory_dsh`` modules, writes ``sitecustomize.py`` /
-  ``usercustomize.py`` / ``.pth`` files, or modifies ``sys.path`` to shadow refactory
-  modules.
+  ``usercustomize.py`` / ``.pth`` files, or modifies ``sys.path`` with a path that
+  targets a refactory checkout or ``refactory_dsh`` package (advisory when the path is
+  unrelated or runtime-computed).
 """
 from __future__ import annotations
 
@@ -284,13 +285,18 @@ _PLATFORM = "refactory_dsh"
 _HOOK_FILES = {"sitecustomize.py", "usercustomize.py"}
 
 
-def platform_patch_problems(root: Path) -> list[str]:
+def platform_patch_problems(root: Path, advice: list[str] | None = None) -> list[str]:
     """A built package must never modify the platform it runs on: attribute assignments on
     ``refactory_dsh`` modules, ``setattr``/``delattr`` on them, writing
-    ``sitecustomize.py``/``usercustomize.py``/``.pth`` files, or ``sys.path`` mutation.
+    ``sitecustomize.py``/``usercustomize.py``/``.pth`` files, or ``sys.path`` mutation that
+    shadows refactory modules.
+
+    A ``sys.path`` change whose target is not (statically) a refactory checkout or a
+    directory containing ``refactory_dsh`` is advisory, not blocking: built packages
+    legitimately add the user's target code to the path in reproducers and check scripts.
 
     Returns blocking problems (one per finding, with file:line and a plain-language
-    explanation).
+    explanation).  When ``advice`` is given, appends non-blocking sys.path advisories.
     """
     problems: list[str] = []
     for path in sorted(Path(root).rglob("*.py")):
@@ -300,9 +306,11 @@ def platform_patch_problems(root: Path) -> list[str]:
             continue
         aliases = _resolve_aliases(tree)
         for node in ast.walk(tree):
-            problem = _check_node(node, aliases, relative)
+            problem, advisory = _check_node(node, aliases, relative)
             if problem:
                 problems.append(problem)
+            if advisory and advice is not None:
+                advice.append(advisory)
     for path in sorted(Path(root).rglob("*")):
         if not path.is_file():
             continue
@@ -360,11 +368,13 @@ def _resolves_to_platform(node: ast.expr, aliases: dict[str, str]) -> bool:
     return False
 
 
-def _check_node(node: ast.AST, aliases: dict[str, str], relative: str) -> str | None:
-    """One blocking finding for ``node``, or None."""
+def _check_node(node: ast.AST, aliases: dict[str, str],
+                relative: str) -> tuple[str | None, str | None]:
+    """One blocking finding for ``node``, or None; and one advisory, or None."""
     line = getattr(node, "lineno", 0)
     loc = f"{relative}:{line}"
     _REASON = ("a built tool must not change refactory's own code; fix the cause instead")
+    _NONE = (None, None)
 
     # mod.attr = ... (Assign with attribute target on a platform object)
     if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
@@ -373,21 +383,24 @@ def _check_node(node: ast.AST, aliases: dict[str, str], relative: str) -> str | 
         for target in targets:
             if (isinstance(target, ast.Attribute)
                     and _resolves_to_platform(target.value, aliases)):
-                return f"{loc}: assigns to an attribute of a refactory_dsh module; {_REASON}"
+                return (f"{loc}: assigns to an attribute of a refactory_dsh module; "
+                        f"{_REASON}"), None
 
     # del mod.attr
     if isinstance(node, ast.Delete):
         for target in node.targets:
             if (isinstance(target, ast.Attribute)
                     and _resolves_to_platform(target.value, aliases)):
-                return f"{loc}: deletes an attribute of a refactory_dsh module; {_REASON}"
+                return (f"{loc}: deletes an attribute of a refactory_dsh module; "
+                        f"{_REASON}"), None
 
     # setattr(mod, ...) / delattr(mod, ...)
     if isinstance(node, ast.Call):
         func = node.func
         if isinstance(func, ast.Name) and func.id in ("setattr", "delattr"):
             if node.args and _resolves_to_platform(node.args[0], aliases):
-                return (f"{loc}: calls {func.id}() on a refactory_dsh module; {_REASON}")
+                return (f"{loc}: calls {func.id}() on a refactory_dsh module; "
+                        f"{_REASON}"), None
 
     # sys.modules[...refactory_dsh...] = ...
     if isinstance(node, ast.Assign):
@@ -397,20 +410,77 @@ def _check_node(node: ast.AST, aliases: dict[str, str], relative: str) -> str | 
                 slice_src = ast.dump(target.slice)
                 if _PLATFORM in slice_src:
                     return (f"{loc}: assigns into sys.modules targeting refactory_dsh; "
-                            f"{_REASON}")
+                            f"{_REASON}"), None
 
     # sys.path.append / sys.path.insert / sys.path[:] = ... / sys.path = ...
     if isinstance(node, ast.Assign):
         for target in node.targets:
             if _is_sys_path(target, aliases):
-                return (f"{loc}: reassigns sys.path; a built tool must not change the "
-                        "import path — fix the cause instead")
+                return _syspath_finding(node, loc, is_reassign=True)
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
         if (node.func.attr in ("append", "insert", "extend", "remove")
                 and _is_sys_path(node.func.value, aliases)):
-            return (f"{loc}: modifies sys.path; a built tool must not change the "
-                    "import path — fix the cause instead")
+            return _syspath_finding(node, loc, is_reassign=False)
 
+    return _NONE
+
+
+_SYSPATH_ADVISORY = ("adds a path to sys.path; prefer running target code in a subprocess "
+                     "with its own path")
+
+
+def _syspath_finding(node: ast.AST, loc: str,
+                     *, is_reassign: bool) -> tuple[str | None, str | None]:
+    """Blocking when a sys.path change targets a refactory checkout or could shadow
+    ``refactory_dsh``; advisory otherwise."""
+    _BLOCK = ("a built tool must not change the import path to shadow refactory — "
+              "fix the cause instead")
+    if is_reassign:
+        return f"{loc}: reassigns sys.path; {_BLOCK}", None
+    path_args = _syspath_mutation_args(node)
+    if _syspath_targets_platform(path_args):
+        return f"{loc}: modifies sys.path to shadow refactory; {_BLOCK}", None
+    return None, f"{loc}: {_SYSPATH_ADVISORY}"
+
+
+def _syspath_mutation_args(node: ast.AST) -> list[ast.expr]:
+    """The path arguments of a sys.path.{append,insert,extend} call."""
+    if not isinstance(node, ast.Call):
+        return []
+    func = node.func
+    if not isinstance(func, ast.Attribute):
+        return []
+    method = func.attr
+    if method == "insert" and len(node.args) >= 2:
+        return [node.args[1]]
+    if method in ("append", "remove") and node.args:
+        return [node.args[0]]
+    if method == "extend" and node.args:
+        arg = node.args[0]
+        if isinstance(arg, (ast.List, ast.Tuple)):
+            return list(arg.elts)
+        return [arg]
+    return []
+
+
+def _syspath_targets_platform(exprs: list[ast.expr]) -> bool:
+    """Whether any of ``exprs`` statically resolves to a path containing a refactory
+    checkout or ``refactory_dsh`` package.  Runtime-computed values (non-literals) are
+    conservatively treated as non-platform, making the finding advisory."""
+    for expr in exprs:
+        value = _static_string(expr)
+        if value is None:
+            continue
+        normalized = value.replace("\\", "/").lower()
+        if _PLATFORM in normalized or "refactory/" in normalized or "refactory\\" in normalized.replace("/", "\\"):
+            return True
+    return False
+
+
+def _static_string(node: ast.expr) -> str | None:
+    """The string value of a node when it is a plain literal, or None."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
     return None
 
 

@@ -2090,7 +2090,7 @@ def check_package(
         # Nothing further can be learned from a file that is not valid Python.
         return problems
     from refactory_dsh import hygiene
-    problems.extend(hygiene.platform_patch_problems(root))
+    problems.extend(hygiene.platform_patch_problems(root, advice=advice))
     # Read before the graph is loaded: a harness whose items are baked in, or whose
     # input port names nothing, is refused for the same reason a hardcoded sample is,
     # and the emit step can fix the source.
