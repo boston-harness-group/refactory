@@ -19,8 +19,8 @@ uv run refactory optimize circle_packing/adaptive \
   "evaluator": "walker",
   "bound": "epochs",
   "evaluations": 8,
-  "seed_score": 0.795,
-  "best_score": 0.875,
+  "seed_score": 0.875,
+  "best_score": 0.955,
   "scoring": {"compared": "raw", ...},
   "holdout": {"status": "not_applicable", "train": 0.955, "holdout": null, "overfit": null,
               "note": "the mode has no data node, so it iterates no items and there is nothing to hold out"},
@@ -34,7 +34,7 @@ Three things to notice:
 
 - **A bound is always named.** `"bound": "epochs"` — a run never ends for an
   unstated reason. The other bound is `max_evaluations`.
-- **The score improved**: seed `0.795` → best `0.875`, in 8 inner runs. The score is the task's raw score with no size penalty. `structural_wins` counts only structural candidates that beat their parent, so it is `0` here.
+- **The score improved**: seed `0.875` → best `0.955`, in 8 inner runs. The score is the task's raw score. `structural_wins` counts only structural candidates that beat their parent, so it is `0` here.
 - **Nothing is held out when there is nothing to hold out.** `circle_packing/adaptive` has no data node and iterates no items, so the audit records `holdout: null` and says why instead of inventing a number. A mode bound to a Task is audited on the items it was not tuned on.
 - **Refusals cost nothing.** `rejection_codes` lists every proposal the validator
   rejected *before* it could be evaluated.
@@ -112,7 +112,7 @@ cat /tmp/tour/run/report.md
 
 Optimizer `random`, 2 epoch(s) of 2, batch 4, 8 inner run(s). Stopped because **epochs** bound the run.
 
-Seed score **0.795** → best **0.875** (raw 0.875 → 0.955). The compared score is the raw one minus 0.01 per node of the candidate's graph.
+Seed score **0.875** → best **0.955**.
 ```
 
 The markdown carries a leaderboard, the structural candidates that scored, and a
