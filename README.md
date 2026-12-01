@@ -39,40 +39,29 @@ cd refactory
 uv run refactory model set --provider <provider> --model <model>
 ```
 
-## Quickstart: three things to try
+## Quickstart
 
-In order, these take about ⟨TODO measured⟩ minutes together.
+Try the offline demo — no model key needed:
 
-**1. Design: build something that passes a check.** Describe a tool and give a command that proves it works. Refactory plans it, builds it on its own branch, checks it, and opens a pull request (with `gh` logged in; otherwise the work stays on the run's branch).
 ```bash
-uv run refactory ceo "Build wordcount.py: print a file's line, word and character counts like wc -l -w -m" \
-  --mode design_fast --name wordcount \
-  --check 'test "$(python wordcount.py sample.txt)" = "$(wc -l -w -m < sample.txt | xargs)"'
-cd <worktree printed by the run> && python wordcount.py sample.txt     # try what it built
-```
-⟨TODO measured: time, check passed first try?, where the files land⟩
+uv run refactory optimize circle_packing/adaptive \
+  --optimizer random --preset knob_only --evaluator walker \
+  --epochs 2 --batch-size 4 --max-evaluations 8 --seed 5 \
+  --runs-root .factory/loop/first-search
 
-**2. Create: turn an idea into a harness.** Describe the job, point it at a task, and get a harness you can run, read and edit.
+uv run refactory leaderboard --run .factory/loop/first-search
+uv run refactory best --run .factory/loop/first-search
+```
+
+8 candidates, score 0.795 → 0.875. Keep the winner as a new package:
+
 ```bash
-uv run refactory ceo "A harness that solves Game of 24 puzzles" --mode create_fast --name game24_pack --task game24
-uv run refactory list                                  # find the new mode
-uv run refactory ceo game24_pack/<mode>                # run it: your baseline score
+uv run refactory adopt --run .factory/loop/first-search --as first_tuned
+uv run refactory package verify first_tuned
+uv run refactory package smoke first_tuned/adaptive
 ```
-⟨TODO measured: time, mode name, baseline accuracy⟩
 
-**3. Outer loop: make the harness better.**
-```bash
-uv run refactory optimize game24_pack/<mode> --optimizer autoresearch \
-  --epochs 3 --max-evaluations ⟨N⟩ --runs-root .factory/loop/game24
-uv run refactory leaderboard --run .factory/loop/game24          # every candidate, its changes and score
-uv run refactory adopt --run .factory/loop/game24 --as game24_better
-uv run refactory ceo game24_better/<mode>                       # run the improved harness
-```
-**Result:** ⟨TODO measured: accuracy before → after, time, and what changed, e.g. "added a step that checks the arithmetic and sends wrong answers back"⟩
-
-## What a harness looks like in code
-
-⟨TODO: the Game of 24 harness above as a short DSL file (~15 lines), kept in `examples/` and run by a test so it can't go stale⟩
+To build your own harness, see [Create mode](refactory/docs/tutorials/03-author-with-a-model.md) in the authoring guide.
 
 ## Optimize your own task
 
@@ -93,29 +82,9 @@ uv run refactory task check my_task.toml
 
 What the loop can change, how it proposes, and how it selects: [Outer-loop reference →](refactory/docs/outer-loop.md) · [Optimization tutorial →](refactory/docs/tutorials/02-optimize-it.md)
 
-⟨TODO verify: `task check` and `--task` accept a card path; show real output⟩
-
 ## Build your own optimizer
 
-Strategies, proposers, parent pickers and rankers are library parts, so a new search method is a small class, not a fork of the system. SkillOpt and GEPA ship as packages built this way.
-
-⟨TODO: a ~15-line, tested example (e.g. a custom ranker or strategy) and the one-line config that uses it⟩
-
-[How to add a strategy →](refactory/docs/outer-loop.md#strategies-and-how-to-add-one)
-
-## Examples
-
-| Example | What it shows | Result |
-|---|---|---|
-| Game of 24 (`game24`) | Create a harness, then let the loop add a checker | ⟨TODO measured⟩ |
-| Circle packing (`circle_packing/adaptive`) | A population search you can tune with no model key (1 min) | 0.795 → 0.875, random search over settings (measured) |
-| Math discovery (`discovery_math`) | Circle packing, Heilbronn and C2 from *When Does the Harness Matter for LLM-Driven Discovery?* | ⟨TODO⟩ |
-| LiveMath (`livemath`) | Multi-step math reasoning over a dataset | ⟨TODO⟩ |
-| SpreadsheetBench (`spreadsheetbench_v2`) | Agents editing real spreadsheets, graded by recalculation | ⟨TODO⟩ |
-
-## Results
-
-⟨Coming soon: measured outer-loop results on public benchmarks, each with its protocol and run record.⟩
+Strategies, proposers, parent pickers and rankers are library parts, so a new search method is a small class, not a fork of the system. SkillOpt and GEPA ship as packages built this way. [How to add a strategy →](refactory/docs/outer-loop.md#strategies-and-how-to-add-one)
 
 ## When to use Refactory
 
@@ -135,4 +104,4 @@ Strategies, proposers, parent pickers and rankers are library parts, so a new se
 
 [Getting started](refactory/docs/getting-started.md) · [Concepts](refactory/docs/concepts.md) · [Tutorials](refactory/docs/tutorials/index.md) · [Architecture](refactory/docs/architecture.md) · [Python API](refactory/docs/api/index.md) · [Contributing](refactory/docs/contributing.md)
 
-**Acknowledgements:** the SkillOpt and GEPA strategies port their authors' methods, and the math discovery tasks derive from SkyDiscover (Apache-2.0). ⟨TODO: license line and citation⟩
+**Acknowledgements:** the SkillOpt and GEPA strategies port their authors' methods, and the math discovery tasks derive from SkyDiscover (Apache-2.0).
