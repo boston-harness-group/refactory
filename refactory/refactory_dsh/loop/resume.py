@@ -137,6 +137,11 @@ class _ResumeMixin:
             # Historical evidence is usable only with the same implementation,
             # input, route and contract. Runtime addressing is deliberately absent.
             if previous.get("context_hash") != snapshot.get("context_hash"):
+                old_settings = (previous.get("settings") or {})
+                if "parsimony" in old_settings and "parsimony" not in (snapshot.get("settings") or {}):
+                    raise LoopError(
+                        "this run was started before scores stopped including "
+                        "the size penalty; start a new run")
                 raise LoopError("evaluation context changed; start a new run instead of reusing cached scores")
             if snapshot.get("profile") and (snapshot.get("evaluation_context", {}).get("routing") or {}).get("status") == "runtime_defaults_unresolved":
                 raise LoopError("the saved profile's inherited model route is unresolved; start a new run with an explicit model before reusing evidence")
