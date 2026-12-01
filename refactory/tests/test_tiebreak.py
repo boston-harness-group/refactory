@@ -241,7 +241,7 @@ def test_pool_faster_candidate_ranks_higher_on_val_and_train_tie(tmp_path, monke
     _scores(monkeypatch, {0: 0.5, 1: 0.4, 2: 0.4, 3: 0.4},
             {0: 0.5, 1: 0.7, 2: 0.7, 3: 0.7})
     loop, _, _ = _run(tmp_path, monkeypatch,
-                      [[(0, 1), (0, 2)], [(1, 3)]], epochs=2,
+                      [[(0, 1), (0, 2)], [(1, 3)]], epochs=3,
                       batch_size=2, selection="pool", pool_size=8)
     # 2 is fast, 3 is slow (1 is the incumbent and stays first)
     _inject_speed(loop, 2, per_item_s=0.2, model_calls=0)
@@ -334,3 +334,35 @@ def test_report_shows_per_item_speed_and_tokens(tmp_path, monkeypatch):
             assert "per_item_s" in row
             assert "tokens_per_item" in row
             break
+
+
+# ── no wasted proposals after last round ────────────────────────────────
+
+
+def test_no_proposals_after_bounds_reached(tmp_path, monkeypatch):
+    """When bounds are reached (e.g. evaluation or budget limit) before proposals,
+    optimizer_step is skipped and the proposer is not called."""
+    from refactory_dsh.loop.forward import _ForwardMixin
+
+    _scores(monkeypatch, {0: 0.5, 1: 0.6}, {0: 0.5, 1: 0.8})
+    plan = [[(0, 1)], [(0, 2)]]
+    proposer = Scripted(plan)
+
+    original_forward = _ForwardMixin.forward
+
+    def forward_then_bound(self, **kw):
+        result = original_forward(self, **kw)
+        if self.epoch == 2:
+            self.bound = "evaluations"
+        return result
+
+    monkeypatch.setattr(_ForwardMixin, "forward", forward_then_bound)
+    with _patch_mode(FitProbe):
+        loop = strategies.create("default", MODE_ID, _config(tmp_path, epochs=3),
+                                 project=Path("."))
+        loop.optimizer = proposer
+        monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
+        loop.run()
+    assert proposer.plan == [[(0, 2)]], (
+        "the second round's proposals should not have been consumed — bounds were reached"
+    )
