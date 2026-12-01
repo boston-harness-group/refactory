@@ -57,53 +57,70 @@ def _uniform_rows(n_labels, n_per_label):
 
 # ── 12-label × 10-item stratified split ───────────────────────────────────
 
-class Test12x10:
-    """12 labels × 10 items = 120 items, val=0.33, test=0.33."""
+_12x10_SPLIT = {"val": 0.33, "test": 0.33, "seed": 0}
 
-    @pytest.fixture()
-    def manifest(self):
-        rows = _uniform_rows(12, 10)
-        t = _make_task(rows, split={"val": 0.33, "test": 0.33, "seed": 0})
-        m = t.parts_manifest()
-        assert m is not None
-        return m
 
-    def test_total_counts(self, manifest):
-        """Each split gets 3 or 4 of every label; totals match fractions."""
-        total = sum(len(v) for v in manifest.values())
-        assert total == 120
-        n_val = len(manifest["val"])
-        n_test = len(manifest["test"])
-        n_train = len(manifest["train"])
-        # 12 groups × 3 items each = 36 for val/test, 12 × 4 = 48 for train
-        assert n_val == 36
-        assert n_test == 36
-        assert n_train == 48
+def _label_counts_per_part(manifest):
+    """Return {part: {label: count}} for the 12×10 ID scheme ``L<n>_<j>``."""
+    return {
+        part: Counter(id_.rsplit("_", 1)[0] for id_ in ids)
+        for part, ids in manifest.items()
+    }
 
-    def test_per_label_representation(self, manifest):
-        """Every label appears in every split with 3 or 4 items."""
-        for part_name, ids in manifest.items():
-            labels = Counter(id_.rsplit("_", 1)[0] for id_ in ids)
-            for label, count in labels.items():
-                assert 3 <= count <= 4, (
-                    f"{part_name}: label {label} has {count} items"
-                )
-            assert len(labels) == 12, (
-                f"{part_name} missing labels: got {len(labels)}"
+
+def _balance_ok(manifest, *, n_labels=12):
+    """True when every label has 3–4 items in every split."""
+    for part, labels in _label_counts_per_part(manifest).items():
+        if len(labels) < n_labels:
+            return False
+        for count in labels.values():
+            if count < 3 or count > 4:
+                return False
+    return True
+
+
+def test_12x10_stratified_balance():
+    """Stratified split: every label gets 3–4 items per split.
+
+    Also proves the plain shuffle with the same seed does NOT meet the
+    property, so a broken ``_stratified_manifest`` is caught.
+    """
+    rows = _uniform_rows(12, 10)
+
+    # Stratified (auto-detected: 12 labels × 10 each qualifies).
+    strat = _make_task(rows, split=_12x10_SPLIT)
+    m_strat = strat.parts_manifest()
+    assert m_strat is not None
+
+    # Totals: 12 groups × (4 train, 3 val, 3 test) = 48/36/36.
+    assert len(m_strat["train"]) == 48
+    assert len(m_strat["val"]) == 36
+    assert len(m_strat["test"]) == 36
+
+    # Every label in every split, 3–4 items each.
+    for part_name, ids in m_strat.items():
+        labels = Counter(id_.rsplit("_", 1)[0] for id_ in ids)
+        assert len(labels) == 12, f"{part_name} missing labels"
+        for label, count in labels.items():
+            assert 3 <= count <= 4, (
+                f"{part_name}: label {label} has {count} items"
             )
 
-    def test_disjoint(self, manifest):
-        train = set(manifest["train"])
-        val = set(manifest["val"])
-        test = set(manifest["test"])
-        assert not train & val
-        assert not train & test
-        assert not val & test
+    # Disjoint.
+    assert not set(m_strat["train"]) & set(m_strat["val"])
+    assert not set(m_strat["train"]) & set(m_strat["test"])
+    assert not set(m_strat["val"]) & set(m_strat["test"])
 
-    def test_covers_all(self, manifest):
-        all_ids = set(manifest["train"]) | set(manifest["val"]) | set(manifest["test"])
-        expected = {f"L{l}_{j}" for l in range(12) for j in range(10)}
-        assert all_ids == expected
+    # Covers all.
+    all_ids = set(m_strat["train"]) | set(m_strat["val"]) | set(m_strat["test"])
+    assert all_ids == {f"L{l}_{j}" for l in range(12) for j in range(10)}
+
+    # Plain shuffle with the same seed MUST break the 3–4 property.
+    plain = _make_task(rows, split={**_12x10_SPLIT, "stratify": False})
+    m_plain = plain.parts_manifest()
+    assert not _balance_ok(m_plain), (
+        "plain shuffle met the balance property — test fixture is not discriminating"
+    )
 
 
 # ── determinism ────────────────────────────────────────────────────────────
@@ -227,28 +244,6 @@ def test_no_split_returns_none():
     assert t.parts_manifest() is None
 
 
-# ── mutation check: removing stratification breaks the 12×10 test ────────
-
-def test_mutation_non_stratified_12x10_fails():
-    """Without stratification, the 12×10 split is uneven (some labels missing)."""
-    rows = _uniform_rows(12, 10)
-    t = _make_task(rows, split={"val": 0.33, "test": 0.33, "seed": 0, "stratify": False})
-    m = t.parts_manifest()
-    assert m is not None
-
-    # With plain shuffle, some labels will have uneven representation.
-    # Check that at least one split has a label with <3 or >4 items.
-    uneven = False
-    for part_name, ids in m.items():
-        labels = Counter(id_.rsplit("_", 1)[0] for id_ in ids)
-        for label, count in labels.items():
-            if count < 3 or count > 4:
-                uneven = True
-                break
-        # Also check if any label is missing from a part
-        if len(labels) < 12:
-            uneven = True
-    assert uneven, "plain shuffle happened to be perfectly even (extremely unlikely)"
 
 
 # ── auto-stratification conditions ───────────────────────────────────────
