@@ -118,13 +118,16 @@ def test_prose_quoting_the_marker_does_not_send_the_change_back(tmp_path):
                      "dismissed": [
                          {"finding_id": "R1", "source": "code_reviewer",
                           "finding": "## 11. BLOCKING: <path>: ...",
-                          "why": "a heading naming the format, not a finding", "not_a_finding": True},
+                          "why": "a heading naming the format, not a finding",
+                          "not_a_finding": True, "rerun": "checked: the heading is a format example"},
                          {"finding_id": "R2", "source": "code_reviewer",
                           "finding": "→ 1 finding",
-                          "why": "prose quoting the marker form", "not_a_finding": True},
+                          "why": "prose quoting the marker form",
+                          "not_a_finding": True, "rerun": "checked: a tally, not a finding"},
                          {"finding_id": "Q1", "source": "qa_director",
                           "finding": "BLOCKING: does NOT contain MARKER_RULE",
-                          "why": "prose quoting the marker form", "not_a_finding": True}]})
+                          "why": "prose quoting the marker form",
+                          "not_a_finding": True, "rerun": "checked: quoting the rule, not a finding"}]})
     model = FakeModel(_answers(_round(_tool("built"),
                                       reviews=(QUOTING_CODE, QUOTING_QA),
                                       verifier=QUOTING_VERIFIER, overwatch=ow)))
@@ -136,7 +139,8 @@ def test_prose_quoting_the_marker_does_not_send_the_change_back(tmp_path):
     assert not result.facts.get("review_attempts_used")
     gate = (run / "reviews/qa-gate.txt").read_text()
     assert gate.startswith("proceed: the judge"), gate
-    assert "dismissed [code_reviewer] R1 ## 11. BLOCKING: <path>: ..." in gate
+    assert "dismissed [code_reviewer] R1" in gate
+    assert "judge:" in gate, "dismissed line must attribute the reason to the judge"
     # The verifier went to the judge whole and was not parsed for findings.
     assert QUOTING_VERIFIER.strip() in (run / "reviews/qa-synthesized.md").read_text()
     assert not (run / "reviews/verification-unresolved.md").exists()
@@ -1131,7 +1135,7 @@ def test_the_qa_tail_runs_node_by_node_on_the_spine(tmp_path, monkeypatch):
                       "what": "no evidence for the ask"}],
         "dismissed": [{"finding_id": "Q1", "source": "qa_director",
                        "finding": "quoted in prose", "why": "not an issue",
-                       "not_a_finding": True}]}))
+                       "rerun": "checked: not a real finding"}]}))
     code, out, err = _on_the_spine(run, monkeypatch, "read_overwatch", "gate", knobs)
     assert code == 0, err
     assert out.split()[-1] == "proceed"
@@ -1149,10 +1153,10 @@ def test_the_qa_tail_runs_node_by_node_on_the_spine(tmp_path, monkeypatch):
         "verdict": "pass", "must_fix": [], "follow_ups": [], "corrections": [],
         "dismissed": [{"finding_id": "R1", "source": "code_reviewer",
                        "finding": "quoted in prose", "why": "not an issue",
-                       "not_a_finding": True},
+                       "rerun": "checked: not a real finding"},
                       {"finding_id": "Q1", "source": "qa_director",
                        "finding": "quoted in prose", "why": "not an issue",
-                       "not_a_finding": True}]}))
+                       "rerun": "checked: not a real finding"}]}))
     code, out, err = _gate_judges_on_the_spine(run, monkeypatch, knobs)
     assert code == 0, err
     assert out.split()[-1] == "proceed"
@@ -1327,10 +1331,10 @@ RERUN = "python -c 'import tool; tool.run([])' -> exit 0, prints built"
                  "must_fix": [{"finding_id": "R1", "where": "tool.py:2",
                                "what": "crashes on an empty list"}]}),
      []),
-    # Marked not_a_finding: accounted for.
+    # Marked not_a_finding alone: NOT accounted for — a core finding needs evidence.
     (json.dumps({"verdict": "pass", "corrections": [],
                  "dismissed": [{**DISMISSAL, "finding_id": "R1", "not_a_finding": True}]}),
-     []),
+     ["R1"]),
 ])
 def test_a_core_finding_is_dismissed_only_with_a_re_run(judgment, unaccounted_ids):
     parsed = judges.parse(judgment, judges.OVERWATCH_VERDICTS, name=judges.OVERWATCH_VERDICT)
