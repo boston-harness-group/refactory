@@ -452,14 +452,19 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
             "outbound" if confinement.network else "none"), ""
 
 
+_shield_usable: bool | None = None
+
+
 def check_runner(workdir: Path) -> tuple[str, ...] | None:
     """The shield runner for a check command in a confined run, or None.
 
     Returns None when the shield cannot actually execute (profile directory missing,
-    runner not installed) so check commands fall back to running unshielded.
+    runner not installed) so check commands fall back to running unshielded.  The
+    usability check is cached per process: the shield either works or it does not.
     """
-    import subprocess as _sp
-
+    global _shield_usable
+    if _shield_usable is False:
+        return None
     confinement = find(workdir)
     if confinement is None:
         return None
@@ -474,8 +479,12 @@ def check_runner(workdir: Path) -> tuple[str, ...] | None:
         runner, _ = shield(kind, root, confinement, Path(workdir).resolve())
         if runner is None:
             return None
-        if _sp.run([*runner, "--", "true"], capture_output=True, timeout=10).returncode != 0:
-            return None
+        if _shield_usable is None:
+            import subprocess as _sp
+            _shield_usable = _sp.run([*runner, "--", "true"],
+                                     capture_output=True, timeout=10).returncode == 0
+            if not _shield_usable:
+                return None
         return runner
     except Exception:  # noqa: BLE001
         return None
