@@ -25,15 +25,44 @@ from .base import (
 )
 from .types import Draft
 
+_TOOL_CALL_CORRECTION = (
+    "You have no tools in this call and cannot read files or run commands; "
+    "everything you need is in this message. Answer now with the requested format.")
+
+
+class _ToolCallGuard:
+    """Wraps a client to detect and retry tool-call markup in text-only calls."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def complete(self, prompt: str, **kwargs: Any) -> str:
+        from refactory_dsh.agent_json import invented_tool_calls
+
+        reply = self._inner.complete(prompt, **kwargs)
+        if not reply or not invented_tool_calls(reply):
+            return reply
+        retry_reply = self._inner.complete(
+            prompt + "\n\n" + reply + "\n\n" + _TOOL_CALL_CORRECTION, **kwargs)
+        return retry_reply
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
 def text_only(model: Any) -> Any:
-    """``model`` with ``tool_policy="none"``, when the client supports one.
+    """``model`` with ``tool_policy="none"`` and a tool-call markup guard.
 
     Every optimizer call -- the proposal and each reader -- is a prompt in and JSON
     out. On an agentic route (``claude_code``) the model would otherwise get tools in a
     working directory next to the run's records. The run's own client is left alone.
+    When the model writes fake tool-call markup instead of JSON, the call is retried
+    once with a correction; a second occurrence is returned as-is for the caller's
+    own error handling.
     """
     with_policy = getattr(model, "with_tool_policy", None)
-    return with_policy("none") if callable(with_policy) else model
+    inner = with_policy("none") if callable(with_policy) else model
+    return _ToolCallGuard(inner)
 
 
 def _client_has_tools(client: Any) -> bool:
@@ -393,11 +422,9 @@ class AutoresearchOptimizer(Optimizer):
         or a missing model choice raise at once (`_fatal`), and a prompt longer than the
         model's context is not asked again at the same length. When every attempt
         fails, the last error is raised: the round then counts as a failed one
-        (``Loop.propose``). A reply that writes out tool-call markup instead of JSON
-        (`agent_json.invented_tool_calls`) is retried with the prior reply and a
-        correction, so the model sees what it wrote and answers with JSON."""
+        (``Loop.propose``). Tool-call markup is caught and retried by the shared
+        ``_ToolCallGuard`` in ``text_only()``."""
         from . import analysts
-        from refactory_dsh.agent_json import invented_tool_calls
 
         prompt = question
         for attempt in range(1, CALL_ATTEMPTS + 1):
@@ -412,18 +439,6 @@ class AutoresearchOptimizer(Optimizer):
                 if (isinstance(exc, _fatal()) or analysts.context_overflow(error)
                         or attempt == CALL_ATTEMPTS):
                     raise
-                if text and invented_tool_calls(text):
-                    prompt = (question + "\n\n" + text + "\n\nYou have no tools; "
-                              "answer with the JSON object now from what this "
-                              "message gives you.")
-                self._wait(retry_delay(attempt - 1))
-                continue
-            if text and invented_tool_calls(text) and attempt < CALL_ATTEMPTS:
-                error = "reply wrote tool-call markup instead of JSON"
-                self.record_call(**call, attempt=attempt, reply=text, proposals=0, error=error)
-                prompt = (question + "\n\n" + text + "\n\nYou have no tools; "
-                          "answer with the JSON object now from what this "
-                          "message gives you.")
                 self._wait(retry_delay(attempt - 1))
                 continue
             return str(text), payload, malformed, attempt
