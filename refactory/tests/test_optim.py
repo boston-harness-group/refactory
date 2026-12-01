@@ -399,6 +399,40 @@ def test_a_proposal_call_that_fails_every_attempt_raises_the_last_error(monkeypa
     assert model.calls == 3 and waits == [1, 2]
 
 
+def test_proposer_system_prompt_says_no_tools_when_client_has_none():
+    """The system prompt includes the no-tools sentence when the model client does not
+    support tool_policy (a plain client, or one wrapped by text_only)."""
+    from refactory_dsh.optim.random_optimizer import _NO_TOOLS
+
+    model = ScriptedModel([ANSWER])
+    optimizer = optim.AutoresearchOptimizer(model, k=1)
+    assert _NO_TOOLS.strip() in optimizer._system
+
+
+def test_tool_markup_reply_retries_with_correction(monkeypatch, tmp_path):
+    """A proposer reply that writes tool-call markup instead of JSON is retried with the
+    prior reply and a correction ('You have no tools; answer with the JSON object now'),
+    so the model sees what it wrote wrong and answers with JSON on the next attempt."""
+    tool_markup = ('<tool_call>{"name": "read_file", "arguments": '
+                   '{"path": "workflow.yaml"}}</tool_call>\n'
+                   '<tool_result>contents here</tool_result>\nI read the file.')
+    mode = _mode()
+    optimizer, model, waits = _proposer(monkeypatch, tmp_path, [tool_markup, ANSWER])
+    prompts: list[str] = []
+    original_complete = model.complete
+
+    def recording_complete(prompt, *, system=""):
+        prompts.append(prompt)
+        return original_complete(prompt, system=system)
+
+    model.complete = recording_complete
+    [proposal] = optimizer.propose(_context(mode), 1, [Candidate.from_state(mode.state_dict())])
+    assert proposal.edit["value"] == "asc"
+    assert model.calls == 2
+    assert "You have no tools" in prompts[1]
+    assert tool_markup[:40] in prompts[1]
+
+
 def test_a_malformed_proposal_answer_is_refused_and_re_asked_not_retried(monkeypatch, tmp_path):
     """A reply whose JSON object is broken is an answer: one call, refused as unreadable
     (the loop asks again with why), never an attempt retry."""

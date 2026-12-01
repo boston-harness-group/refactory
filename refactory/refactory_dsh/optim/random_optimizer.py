@@ -36,6 +36,17 @@ def text_only(model: Any) -> Any:
     return with_policy("none") if callable(with_policy) else model
 
 
+def _client_has_tools(client: Any) -> bool:
+    """Whether ``client`` can give the model tools (not wrapped by `text_only`)."""
+    if not callable(getattr(client, "with_tool_policy", None)):
+        return False
+    return getattr(client, "_tool_policy", "") != "none"
+
+
+_NO_TOOLS = (" You have no tools, cannot read files or run commands; everything you need"
+             " is in this message.")
+
+
 #: How many times one optimizer call is attempted, and how long the loop waits after a
 #: failed attempt: SkillOpt's Claude backend (``retries=3``; ``min(2 ** attempt, 15)``
 #: seconds after each failed attempt, claude_backend.py:314-324), as the SkillOpt port
@@ -255,6 +266,8 @@ class AutoresearchOptimizer(Optimizer):
         self._system = system or (
             "You are the optimizer of a search over workflows. You reply with JSON only."
         )
+        if not _client_has_tools(self._client):
+            self._system += _NO_TOOLS
         #: This round's analysis (``ProposalContext.analysts`` on; `_analyse`), for the
         #: loop to journal; ``None`` when no analyst ran.
         self.last_analysis: dict[str, Any] | None = None
@@ -262,6 +275,10 @@ class AutoresearchOptimizer(Optimizer):
     def bind_model(self, model: Any, *, workdir: Any = None) -> None:
         import inspect
         self._client = text_only(model)
+        base = "You are the optimizer of a search over workflows. You reply with JSON only."
+        if not _client_has_tools(self._client):
+            base += _NO_TOOLS
+        self._system = base
         # Keep the original minimal ModelClient protocol compatible. DSH supports
         # an owned workspace, so its proposer receipts belong to this search.
         if workdir is not None and "workdir" in inspect.signature(model.complete).parameters:
@@ -376,13 +393,17 @@ class AutoresearchOptimizer(Optimizer):
         or a missing model choice raise at once (`_fatal`), and a prompt longer than the
         model's context is not asked again at the same length. When every attempt
         fails, the last error is raised: the round then counts as a failed one
-        (``Loop.propose``)."""
+        (``Loop.propose``). A reply that writes out tool-call markup instead of JSON
+        (`agent_json.invented_tool_calls`) is retried with the prior reply and a
+        correction, so the model sees what it wrote and answers with JSON."""
         from . import analysts
+        from refactory_dsh.agent_json import invented_tool_calls
 
+        prompt = question
         for attempt in range(1, CALL_ATTEMPTS + 1):
             text: str | None = None
             try:
-                text = self._client.complete(question, system=self._system,
+                text = self._client.complete(prompt, system=self._system,
                                              **self._completion_options)
                 payload, malformed = answer_json(text)
             except Exception as exc:
@@ -391,6 +412,18 @@ class AutoresearchOptimizer(Optimizer):
                 if (isinstance(exc, _fatal()) or analysts.context_overflow(error)
                         or attempt == CALL_ATTEMPTS):
                     raise
+                if text and invented_tool_calls(text):
+                    prompt = (question + "\n\n" + text + "\n\nYou have no tools; "
+                              "answer with the JSON object now from what this "
+                              "message gives you.")
+                self._wait(retry_delay(attempt - 1))
+                continue
+            if text and invented_tool_calls(text) and attempt < CALL_ATTEMPTS:
+                error = "reply wrote tool-call markup instead of JSON"
+                self.record_call(**call, attempt=attempt, reply=text, proposals=0, error=error)
+                prompt = (question + "\n\n" + text + "\n\nYou have no tools; "
+                          "answer with the JSON object now from what this "
+                          "message gives you.")
                 self._wait(retry_delay(attempt - 1))
                 continue
             return str(text), payload, malformed, attempt
@@ -669,8 +702,11 @@ class AutoresearchOptimizer(Optimizer):
             clip.update(used)
             return text
 
+        mem_system = memory.MEMORY_SYSTEM
+        if not _client_has_tools(self._client):
+            mem_system += _NO_TOOLS
         found, error, retried, cached = self._ask(
-            ProposalContext(epoch=epoch, generation=generation), memory.MEMORY_SYSTEM, prompt,
+            ProposalContext(epoch=epoch, generation=generation), mem_system, prompt,
             {"kind": "memory"}, memory.parse_note, counts, rebuild=smaller,
             missing='the answer has no "memory" note')
         return {"note": found, "error": error, "context_retry": retried, "cached": cached,
@@ -708,8 +744,11 @@ class AutoresearchOptimizer(Optimizer):
                 clip.update(used)
                 return text
 
+            cmp_system = memory.COMPARE_SYSTEM
+            if not _client_has_tools(self._client):
+                cmp_system += _NO_TOOLS
             found, error, retried, cached = self._ask(
-                ctx, memory.COMPARE_SYSTEM, prompt,
+                ctx, cmp_system, prompt,
                 {"kind": "memory_compare", "part": number, "parts": total, "items": items},
                 memory.parse_observations, counts, rebuild=smaller,
                 missing='the answer has no "observations" list')
@@ -741,8 +780,11 @@ class AutoresearchOptimizer(Optimizer):
             cuts.update(used)
             return text
 
+        syn_system = memory.SYNTHESIS_SYSTEM
+        if not _client_has_tools(self._client):
+            syn_system += _NO_TOOLS
         found, error, retried, cached = self._ask(
-            ctx, memory.SYNTHESIS_SYSTEM, prompt, {"kind": "memory", "parts": total},
+            ctx, syn_system, prompt, {"kind": "memory", "parts": total},
             memory.parse_note, counts, rebuild=smaller,
             missing='the answer has no "memory" note')
         return {**out, "note": found, "error": error, "calls": counts["calls"],
