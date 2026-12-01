@@ -525,6 +525,41 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+def _runtime_summary(payload: dict) -> str:
+    """One-line summary of the runtime context for human readers."""
+    nested = payload.get("nested") or {}
+    provider = nested.get("provider", "")
+    model = nested.get("model", "")
+    source_dict = (payload.get("model_route") or {}).get("source") or {}
+    source = source_dict.get("model") or source_dict.get("provider") or "none"
+    ready = nested.get("ready")
+    ready_word = "yes" if ready is True else "no" if ready is False else "unverified"
+    return f"model: {provider}/{model} ({source}) · ready: {ready_word}"
+
+
+def _runtime_human(argv: list[str]) -> int:
+    """Print a one-line summary before the JSON for ``refactory runtime``."""
+    import contextlib
+    import io as _io
+
+    buf = _io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = _forward('refactory_dsh.console', argv)
+    raw = buf.getvalue()
+    if code != 0:
+        print(raw, end='')
+        return code
+    try:
+        payload = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        print(raw, end='')
+        return code
+    if isinstance(payload, dict):
+        print(_runtime_summary(payload), file=sys.stderr)
+    print(raw, end='')
+    return code
+
+
 def _smoke_without_a_model(identifier: str) -> str:
     """Why `package smoke` cannot check this mode, or the empty string.
 
@@ -745,6 +780,8 @@ def main(argv: list[str] | None = None) -> int:
     READABLE_VERBS = {'status', 'steer', 'graph-control'}
     if argv and argv[0] in READ_VERBS:
         verb = argv[0]
+        if verb == 'runtime' and '--help' not in argv:
+            return _runtime_human(argv)
         if verb in READABLE_VERBS and '--json' in argv:
             forward_argv = [arg for arg in argv if arg != '--json']
             return _forward('refactory_dsh.console', forward_argv)
