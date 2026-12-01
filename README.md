@@ -78,7 +78,7 @@ split = { val = 0.2, test = 0.2, seed = 0 }
 ```bash
 uv run refactory task check my_task.toml
 ```
-**3. Build a harness for it and optimize it,** as in the Quickstart, with `--task my_task.toml`.
+**3. Build a harness for it** with create mode ([authoring guide](refactory/docs/tutorials/03-author-with-a-model.md)), **then optimize it** ([optimization tutorial](refactory/docs/tutorials/02-optimize-it.md)).
 
 What the loop can change, how it proposes, and how it selects: [Outer-loop reference →](refactory/docs/outer-loop.md) · [Optimization tutorial →](refactory/docs/tutorials/02-optimize-it.md)
 
