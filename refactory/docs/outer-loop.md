@@ -1697,7 +1697,7 @@ optimizer's model writes ONE memory note (`optim/memory.py`), as SkillOpt's meta
 SkillOpt port) keeps its own meta skill and runs no pass; an optimizer that asks no
 model (random, a parent policy alone) has none.
 
-### The integrity judge (`integrity_judge`, default `off`)
+### The integrity judge (`integrity_judge`, default `on`)
 
 An optimizer paid by a score finds whatever raises it, and some of that is not the task
 done better but a regularity of how the data, the grader or the environment happens to

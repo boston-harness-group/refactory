@@ -624,18 +624,20 @@ class LoopConfig:
     #: The integrity judge (`optim.integrity`): one call of the optimizer's model per
     #: proposal that became a valid candidate, asking whether its benefit would hold if
     #: the dataset, grader or environment had been built differently, and at the end one
-    #: on the winner's combined change from the seed. ``off`` (the default) makes no
-    #: call and changes nothing. On, every verdict is recorded and shown in the change
-    #: ledger, the next request and the report, and each category has a policy: ``off``
-    #: (not asked about), ``warn`` (shown; the change is still evaluated) or ``veto`` (an
-    #: ``exploit`` or ``suspect`` verdict about what the change adds, naming it, is
-    #: refused before evaluation, ``E-integrity``). An ``inherited`` finding or a failed
-    #: judgement never vetoes. ``on``/``veto`` turn it
-    #: on with every category ``veto`` by default, ``flag``/``warn`` with every one
-    #: ``warn``; ``{"mode": ..., "default": ..., "policy": {category: policy}}`` sets
-    #: categories one by one. A category's policy: the run's own for it, else a Task's
-    #: allowance (``Task.integrity_allowances``: off), else the run's default, else (an
-    #: object with no default) the Tasks' ``integrity_policy``, else veto
+    #: on the winner's combined change from the seed. The operational default is ``on``
+    #: (set in ``profiles.defaults``); the dataclass default is ``off`` so that tests
+    #: creating a bare ``LoopConfig`` without a model do not fail. On, every verdict is
+    #: recorded and shown in the change ledger, the next request and the report, and
+    #: each category has a policy: ``off`` (not asked about), ``warn`` (shown; the
+    #: change is still evaluated) or ``veto`` (an ``exploit`` or ``suspect`` verdict
+    #: about what the change adds, naming it, is refused before evaluation,
+    #: ``E-integrity``). An ``inherited`` finding or a failed judgement never vetoes.
+    #: ``on``/``veto`` turn it on with every category ``veto`` by default,
+    #: ``flag``/``warn`` with every one ``warn``; ``off`` disables it entirely.
+    #: ``{"mode": ..., "default": ..., "policy": {category: policy}}`` sets categories
+    #: one by one. A category's policy: the run's own for it, else a Task's allowance
+    #: (``Task.integrity_allowances``: off), else the run's default, else (an object
+    #: with no default) the Tasks' ``integrity_policy``, else veto
     #: (`optim.integrity.resolve_policy`).
     integrity_judge: str | dict[str, Any] = "off"
     #: Verbatim-copy threshold: refuse a proposal whose new text contains this many

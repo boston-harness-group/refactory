@@ -45,7 +45,9 @@ def digest(value: Any) -> str:
 
 def defaults() -> dict[str, Any]:
     from refactory_dsh.loop import LoopConfig
-    return {k: v for k, v in LoopConfig().to_dict().items() if k not in RUNTIME_FIELDS}
+    d = {k: v for k, v in LoopConfig().to_dict().items() if k not in RUNTIME_FIELDS}
+    d["integrity_judge"] = "on"
+    return d
 
 
 #: The list-valued command-line options that add to a mapping setting, one
@@ -626,7 +628,7 @@ SETTING_HELP = {
                                 "8, SkillOpt's; at least 2)",
     "analyst_max_batches": "with --analysts 1: the most analyst calls per round, failure "
                            "batches first (default: 0, no limit, as SkillOpt)",
-    "integrity_judge": "off (default), on, flag or a JSON object: one optimizer-model call per "
+    "integrity_judge": "on (default), off, flag or a JSON object: one optimizer-model call per "
                        "proposal asks whether its benefit depends on how the data, grader "
                        "or environment happen to be built. on (or veto): an exploit or "
                        "suspect verdict about what the change adds is refused before "
