@@ -436,6 +436,17 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
                 self.optimizer = PickedParent(picker, self.optimizer)  # type: ignore[arg-type]
             except ValueError as exc:
                 raise LoopError(str(exc)) from exc
+        from refactory_dsh.optim.ranking import resolve_ranker, SelfRanker
+        try:
+            ranker_cls = resolve_ranker(self.config.proposal_ranker, self.project)
+        except ValueError as exc:
+            raise LoopError(str(exc)) from exc
+        self._ranker = ranker_cls()
+        if self.config.proposal_ranker != "self" and self.config.proposal_drafts <= 1:
+            import logging
+            logging.getLogger("refactory_dsh").warning(
+                "proposal_ranker %r has no effect with proposal_drafts=%d",
+                self.config.proposal_ranker, self.config.proposal_drafts)
         if self.config.selection not in SELECTIONS:
             raise LoopError(f"unknown selection {self.config.selection!r}; known: "
                             f"{', '.join(s for s in SELECTIONS if s)}")

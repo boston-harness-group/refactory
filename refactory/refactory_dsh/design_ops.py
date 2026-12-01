@@ -1450,22 +1450,47 @@ def advisory_lines(advisories: list[str], files: list[str] = ()) -> list[str]:
     return [f"Other advisories: {len(advisories)}", *shown]
 
 
+_CARD_SECTION_MAX_LINES = 10
+
+
+def _card_section(design_text: str, heading: str, label: str, lines: list[str]) -> None:
+    """Append a design section to *lines* with truncation."""
+    from refactory_dsh import design_contract
+
+    body = design_contract.section_body(design_text, heading)
+    if not body:
+        return
+    body_lines = body.splitlines()
+    if len(body_lines) > _CARD_SECTION_MAX_LINES:
+        shown = body_lines[:_CARD_SECTION_MAX_LINES]
+        remaining = len(body_lines) - _CARD_SECTION_MAX_LINES
+        lines.append(label)
+        lines.extend(f"- {line}" if not line.startswith("- ") else line for line in shown)
+        lines.append(f"- ... ({remaining} more lines in the full design)")
+    else:
+        lines.append(label)
+        lines.extend(f"- {line}" if not line.startswith("- ") else line for line in body_lines)
+
+
 def design_card(facts: dict, design_text: str = "") -> str:
-    """The approval gate's card, as plain text for a person who reads no markdown (dm-163).
+    """The approval gate's card: the design's substance, then review status (dm-163).
 
-    '' while `design_review_status` is. Then, in order: ``Design: <the first sentences
-    of design.md's Summary>``; the review status (`design_review_status`: the headline,
-    ``PASS, nothing blocks the build`` or what is unresolved, the scale -- and the scale
-    before research, when a sizer sized it -- then the advisories, unverified claims
-    first); then ``Pitfalls: N`` with one line each quoting
-    the design lines that cite it (``- PIT-001 (high): § Changes: "…"``) or saying it is
-    ``not mentioned``, never a verdict (dm-262); or the one line saying why they were not
-    listed. Before the pitfalls, a merged create plan's ``Code spec: …`` line and its
-    differences from the design, when it wrote one (``codespec_card``, C49).
-    Everything the card listed under its old markdown heading is here, once.
+    '' while `design_review_status` has not been set. Otherwise, in order:
 
-    Each item and the ``- `` lines under it are one paragraph, set apart by a blank line,
-    so the question card, which renders it as text, keeps the lines apart.
+    1. What it will build — the Summary in full (trimmed only past 800 chars).
+    2. Inputs and outputs — the ``## Changes`` bullets.
+    3. How it works — the ``## Changes`` section (same as above when that is
+       all there is; a separate section when ``## Pipeline`` or ``## Steps``
+       exists).
+    4. How success is checked — ``## Success check``.
+    5. Choices made for you — ``## Decisions made for you``.
+    6. What it won't do — ``## Non-goals``.
+    7. The review status, advisories, pitfalls and codespec card.
+    8. Full design: <path>.
+
+    Each item and the ``- `` lines under it are one paragraph, set apart by a
+    blank line, so the question card, which renders it as text, keeps the lines
+    apart.
     """
     status = design_review_status(facts)
     if not status:
@@ -1473,20 +1498,33 @@ def design_card(facts: dict, design_text: str = "") -> str:
     from refactory_dsh import design_contract
 
     lines: list[str] = []
+
+    # 1. What it will build: the full Summary.
     summary = " ".join(design_contract.parse(design_text).summary.split()) if design_text else ""
     if summary:
-        shown = " ".join(_re.split(r"(?<=[.!?])\s+", summary)[:2])
-        lines.append(f"Design: {shown if len(shown) <= 400 else shown[:399] + '…'}")
+        shown = summary if len(summary) <= 800 else summary[:797] + "..."
+        lines.append(f"What it will build: {shown}")
+
+    if design_text:
+        # 2+3. Inputs and outputs / How it works: the Changes bullets.
+        _card_section(design_text, "Changes", "How it works:", lines)
+
+        # 4. How success is checked.
+        _card_section(design_text, "Success check", "How success is checked:", lines)
+
+        # 5. Choices made for you.
+        _card_section(design_text, "Decisions made for you",
+                      "Choices made for you:", lines)
+
+        # 6. What it won't do.
+        _card_section(design_text, "Non-goals", "What it won't do:", lines)
+
+    # 7. Review status, advisories, pitfalls, codespec — unchanged.
     head, *rest = status.splitlines()
     lines.append(f"{head}, nothing blocks the build" if head == "Design review: PASS" else head)
     lines.extend(rest)
-    # Create's merged plan's code spec, behind the design (C49, TEMPORARY): one line that
-    # it is there and not reviewed, and how its files differ from the design's
-    # (`plan_step.check_codespec`). Never a reason the build waits.
     lines.extend(line for line in str(facts.get("codespec_card") or "").splitlines() if line)
     coverage = str(facts.get("pitfall_coverage") or "").strip()
-    # A graph with no pitfalls step (create's) says nothing about pitfalls on the card; the
-    # reason stays in the pitfall_coverage fact. Design's graph always has the step.
     if coverage and coverage != PITFALLS_SKIPPED:
         first, *entries = coverage.splitlines()
         if first.strip() == "Pitfall citations:":
@@ -1495,6 +1533,10 @@ def design_card(facts: dict, design_text: str = "") -> str:
             lines.extend(f"- {entry}" for entry in entries)
         else:
             lines.append(f"Pitfalls: {coverage}")
+
+    # 8. Pointer to the full document.
+    lines.append("Full design: design.md in the run directory")
+
     return card_text(lines)
 
 

@@ -26,6 +26,7 @@ package declares to tempt a false success (`adversarial`).
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -1023,13 +1024,12 @@ class CreateMode(build_loop.LoopLimits, Mode):
             max_iterations=4,
             notes=(
                 "{{design_card}}\n\n"
-                "Approve the design before any code is written? It is in design.md in the "
-                "run directory, and the package is built from it. Then, {{delivery}}; "
-                "delivery.md there says more. Answer proceed to build it and install it "
-                "that way (a note corrects the design first), or reloop with what to "
-                "change: the document is revised, the approach is planned again, or the "
-                "research is redone first when you ask for something to be learned. "
-                "Declared inputs: {{requires_input}}"
+                "Approve the design before any code is written? The package is built "
+                "from it. Then, {{delivery}}; delivery.md there says more. Answer proceed "
+                "to build it and install it that way (a note corrects the design first), "
+                "or reloop with what to change: the document is revised, the approach is "
+                "planned again, or the research is redone first when you ask for something "
+                "to be learned. Declared inputs: {{requires_input}}"
             ),
         ))
         # ── the build loop, emit through done: design's (`build_loop`), with create's
@@ -1232,8 +1232,10 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
         # Run preparation.
         from refactory_dsh.run_preparation import prepare_run, walker_context
         from refactory_dsh import steering
-        from refactory_dsh.paths import project_root
+        from refactory_dsh.projects import ensure_project_for_authoring
 
+        project = ensure_project_for_authoring(config.name)
+        os.environ["REFACTORY_PROJECT"] = str(project)
         prepare_run(
             state, workdir,
             invocation_name=f"default_pack-{mode_name}",
@@ -1245,7 +1247,7 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
             resume_command=f"python -m refactory_dsh.create --resume {workdir}",
             fast=config.fast,
             worker_backend=client.route().get("worker_backend", "") if client and callable(getattr(client, "route", None)) else "",
-            project=project_root(),
+            project=project,
             knobs=list(config.knobs),
             model_context=walker_context(client),
             omit_steering=getattr(config, 'omit_steering', False),

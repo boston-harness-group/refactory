@@ -1,0 +1,278 @@
+{
+  "task_ref": "refactory_packages.java_build_pack.tasks:JavaBuildTask",
+  "declarations": {
+    "graded_files": [
+      "build.sh"
+    ],
+    "item_files": {},
+    "tool_environment": null,
+    "grader_fields": [],
+    "item_metadata": [],
+    "item_context": []
+  },
+  "parts": {
+    "train/seed_0": {
+      "ids": [
+        "args"
+      ],
+      "items": {
+        "args": {
+          "current_item": {
+            "id": "args",
+            "path": "refactory/refactory_packages/java_build_pack/items/args",
+            "main_class": "Sum",
+            "main_args": "3 4 5"
+          },
+          "begin": {
+            "id": "args",
+            "path": "refactory/refactory_packages/java_build_pack/items/args",
+            "main_class": "Sum",
+            "main_args": "3 4 5"
+          },
+          "item_files": {},
+          "item_meta": {},
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "args": {
+          "empty": {
+            "id": "args",
+            "passed": false,
+            "score": 0.0,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": "the pass wrote no build.sh"
+          }
+        }
+      }
+    },
+    "train/seed_1": {
+      "ids": [
+        "args"
+      ],
+      "items": {
+        "args": {
+          "current_item": {
+            "id": "args",
+            "path": "refactory/refactory_packages/java_build_pack/items/args",
+            "main_class": "Sum",
+            "main_args": "3 4 5"
+          },
+          "begin": {
+            "id": "args",
+            "path": "refactory/refactory_packages/java_build_pack/items/args",
+            "main_class": "Sum",
+            "main_args": "3 4 5"
+          },
+          "item_files": {},
+          "item_meta": {},
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "args": {
+          "empty": {
+            "id": "args",
+            "passed": false,
+            "score": 0.0,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": "the pass wrote no build.sh"
+          }
+        }
+      }
+    },
+    "val/seed_0": {
+      "ids": [
+        "flat"
+      ],
+      "items": {
+        "flat": {
+          "current_item": {
+            "id": "flat",
+            "path": "refactory/refactory_packages/java_build_pack/items/flat",
+            "main_class": "Hello",
+            "main_args": ""
+          },
+          "begin": {
+            "id": "flat",
+            "path": "refactory/refactory_packages/java_build_pack/items/flat",
+            "main_class": "Hello",
+            "main_args": ""
+          },
+          "item_files": {},
+          "item_meta": {},
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "flat": {
+          "empty": {
+            "id": "flat",
+            "passed": false,
+            "score": 0.0,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": "the pass wrote no build.sh"
+          },
+          "correct": {
+            "skipped": "missing javac"
+          },
+          "wrong": {
+            "id": "flat",
+            "passed": false,
+            "score": 0.0,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": "exit 0; printed 'wrong output'; expected 'hello from a flat tree'; stderr ''"
+          }
+        }
+      }
+    },
+    "val/seed_1": {
+      "ids": [
+        "flat"
+      ],
+      "items": {
+        "flat": {
+          "current_item": {
+            "id": "flat",
+            "path": "refactory/refactory_packages/java_build_pack/items/flat",
+            "main_class": "Hello",
+            "main_args": ""
+          },
+          "begin": {
+            "id": "flat",
+            "path": "refactory/refactory_packages/java_build_pack/items/flat",
+            "main_class": "Hello",
+            "main_args": ""
+          },
+          "item_files": {},
+          "item_meta": {},
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "flat": {
+          "empty": {
+            "id": "flat",
+            "passed": false,
+            "score": 0.0,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": "the pass wrote no build.sh"
+          },
+          "correct": {
+            "skipped": "missing javac"
+          },
+          "wrong": {
+            "id": "flat",
+            "passed": false,
+            "score": 0.0,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": "exit 0; printed 'wrong output'; expected 'hello from a flat tree'; stderr ''"
+          }
+        }
+      }
+    },
+    "test/seed_0": {
+      "ids": [
+        "nested"
+      ],
+      "items": {
+        "nested": {
+          "current_item": {
+            "id": "nested",
+            "path": "refactory/refactory_packages/java_build_pack/items/nested",
+            "main_class": "com.example.app.Main",
+            "main_args": ""
+          },
+          "begin": {
+            "id": "nested",
+            "path": "refactory/refactory_packages/java_build_pack/items/nested",
+            "main_class": "com.example.app.Main",
+            "main_args": ""
+          },
+          "item_files": {},
+          "item_meta": {},
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "nested": {
+          "empty": {
+            "id": "nested",
+            "passed": false,
+            "score": 0.0,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": "the pass wrote no build.sh"
+          }
+        }
+      }
+    },
+    "test/seed_1": {
+      "ids": [
+        "nested"
+      ],
+      "items": {
+        "nested": {
+          "current_item": {
+            "id": "nested",
+            "path": "refactory/refactory_packages/java_build_pack/items/nested",
+            "main_class": "com.example.app.Main",
+            "main_args": ""
+          },
+          "begin": {
+            "id": "nested",
+            "path": "refactory/refactory_packages/java_build_pack/items/nested",
+            "main_class": "com.example.app.Main",
+            "main_args": ""
+          },
+          "item_files": {},
+          "item_meta": {},
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "nested": {
+          "empty": {
+            "id": "nested",
+            "passed": false,
+            "score": 0.0,
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "",
+            "label": null,
+            "label_text": null,
+            "fail_reason": "the pass wrote no build.sh"
+          }
+        }
+      }
+    }
+  },
+  "grader_secrets_train": []
+}

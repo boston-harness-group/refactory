@@ -77,7 +77,11 @@ class _PartsMixin:
             self.root.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest)
         if not dest.exists():
-            return
+            manifest_from_task = self._task_parts_manifest()
+            if manifest_from_task is None:
+                return
+            self.root.mkdir(parents=True, exist_ok=True)
+            dest.write_text(json.dumps(manifest_from_task, indent=2))
         # A manifest that cannot be read is refused rather than ignored: falling back
         # to the fraction split would grade the run on items nobody chose, and
         # overlapping parts would let val/test items into the optimizer's train set.
@@ -102,6 +106,37 @@ class _PartsMixin:
                         f"{sorted(shared)}; train, val and test must be disjoint"
                     )
         self._parts_manifest = parts
+
+    def _task_parts_manifest(self) -> dict[str, list[str]] | None:
+        """If the seed graph's data node is bound to a task with a split, return it."""
+        try:
+            seed_state = getattr(self, "_original_seed_state", None) or self.mode.state_dict()
+            graph = self.mode_class(state=seed_state).build()
+        except Exception as exc:
+            raise LoopError(f"cannot build the seed graph: {exc}") from exc
+        result: dict[str, list[str]] | None = None
+        for node in graph.nodes.values():
+            if node.kind != "data" or not node.task_ref:
+                continue
+            try:
+                task = task_module.load_task(node.task_ref, getattr(self, "project", None))
+            except Exception as exc:
+                raise LoopError(
+                    f"cannot load task {node.task_ref!r} for data node {node.id!r}: {exc}"
+                ) from exc
+            pm = getattr(task, "parts_manifest", None)
+            if pm is None:
+                continue
+            manifest = pm()
+            if manifest is None:
+                continue
+            if result is not None and manifest != result:
+                raise LoopError(
+                    "data nodes disagree on the parts manifest; "
+                    "all split tasks in the seed graph must produce the same manifest"
+                )
+            result = manifest
+        return result
 
     def audit_parts(self, winner: Candidate) -> dict[str, Any] | None:
         """Overfit check comparing val vs test scores (like with like).

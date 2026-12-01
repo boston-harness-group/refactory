@@ -55,6 +55,19 @@ from refactory_dsh.loop.config import EpochSummary, NOT_APPLIED, NO_VALIDATION, 
 from refactory_dsh.loop.report import _codes, _edit_record, _yield
 
 
+def _val_occasion_mean(occasions: Sequence[dict[str, Any]]) -> float | None:
+    """Mean of non-budget-stopped val occasion scores, for reporting only.
+
+    Val uses the same items every occasion (same seed), so when every occasion
+    scored every item this equals the mean of per-item means that evidence.py
+    computes. An occasion where a harness incident left items out
+    (evaluate.py) scores fewer items, and then the two can differ slightly.
+    """
+    scores = [o["score"] for o in occasions
+              if not o.get("budget_stopped") and o.get("score") is not None]
+    return sum(scores) / len(scores) if scores else None
+
+
 # ---------------------------------------------------------------------------
 # Pluggable selectors — one per ``selection`` value
 # ---------------------------------------------------------------------------
@@ -588,6 +601,24 @@ class _GatingMixin:
             if any(c.id not in gate.cache for c in wave):
                 return
 
+    def _val_mean(self, candidate_id: str) -> float | None:
+        """Mean of a candidate's non-budget-stopped val occasion scores, for reporting
+        (`_val_occasion_mean`). Selection still uses the gate's own comparisons,
+        unchanged."""
+        return _val_occasion_mean(
+            (self._part_results.get(candidate_id) or {}).get(task_module.VAL) or ()
+        )
+
+    def reported_val(self, candidate_id: str | None, fallback: float | None) -> float | None:
+        """The val score the report and the run's events give for ``candidate_id``:
+        under ``paired``, which re-scores the incumbent on val, the mean of its
+        measurements; otherwise (or with none recorded) ``fallback``, the gate's
+        own score. One function, so every reported figure for the best agrees."""
+        if candidate_id is None or self.selection_mode() != "paired":
+            return fallback
+        mean = self._val_mean(candidate_id)
+        return fallback if mean is None else mean
+
     def best_score_fields(self, winner: Candidate) -> dict[str, Any]:
         """The report's ``best_score`` for ``winner``: with ``val_gate`` its val score,
         said so, with its train score (none when its train run failed) beside it;
@@ -595,7 +626,8 @@ class _GatingMixin:
         if not self.config.val_gate or self._custom_strategy is not None:
             return {"best_score": winner.score}
         gate = self._gate()
-        val = gate.cache.get(winner.id, gate.best_score if winner.id == gate.best_id else None)
+        val = self.reported_val(winner.id, gate.cache.get(
+            winner.id, gate.best_score if winner.id == gate.best_id else None))
         return {"best_score": val, "best_score_basis": "val: the validation gate's score",
                 "best_train_score": winner.score}
 
@@ -863,8 +895,10 @@ class _GatingMixin:
             # raised out of a measurement).
             result = {"status": "skipped",
                       "reason": f"the search did not finish: it ended on {self.bound!r}"}
+        gate = self._gate()
         report: dict[str, Any] = {
-            "best_selection": self._gate().best_score if self._gate().best_id else None,
+            "best_selection": (self.reported_val(gate.best_id, gate.best_score)
+                               if gate.best_id else None),
             "test_eval": result.get("status") or "not_run",
         }
         if result.get("reason"):
@@ -872,6 +906,12 @@ class _GatingMixin:
         for key in ("final_selection", "baseline_test", "best_test", "final_test",
                     "best_test_delta", "final_test_delta"):
             report[key] = result.get(key)
+        # The final candidate reused the best's val score (FinalEvaluation): report it
+        # the same way as the best's, so the two figures agree.
+        if (report["final_selection"] is not None and gate.best_id is not None
+                and gate.current_id == gate.best_id):
+            report["final_selection"] = self.reported_val(gate.best_id,
+                                                          report["final_selection"])
         # A delta taken on the items both were scored on (a harness incident left one
         # out): the raw delta and the items left out, beside it.
         for key in ("best_test_delta", "final_test_delta"):

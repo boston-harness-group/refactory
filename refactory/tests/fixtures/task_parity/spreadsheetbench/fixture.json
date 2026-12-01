@@ -1,0 +1,209 @@
+{
+  "task_ref": "refactory_packages.spreadsheetbench.tasks:SpreadsheetBenchTask",
+  "declarations": {
+    "graded_files": [
+      "pred.xlsx",
+      "final.json"
+    ],
+    "item_files": {
+      "input": "item/input.xlsx"
+    },
+    "tool_environment": {
+      "summary": "python3 (and python) = Python 3.12 with openpyxl 3.1.5, pandas 2.3.3, numpy 2.5.4",
+      "packages": [
+        [
+          "openpyxl",
+          "3.1.5"
+        ],
+        [
+          "pandas",
+          "2.3.3"
+        ],
+        [
+          "numpy",
+          "2.5.4"
+        ]
+      ],
+      "private_tmp": false,
+      "has_hidden": true,
+      "has_reads": false
+    },
+    "grader_fields": [
+      "gold_path",
+      "input_path",
+      "exclude"
+    ],
+    "item_metadata": [
+      "task_type"
+    ],
+    "item_context": []
+  },
+  "parts": {
+    "train/seed_0": {
+      "ids": [
+        "90001",
+        "90002"
+      ],
+      "items": {
+        "90001": {
+          "current_item": "301c6b28bcdca3a01ac9828fa0d03d27047f0b443ff351406b4b7f4dfbf74db3",
+          "begin": "301c6b28bcdca3a01ac9828fa0d03d27047f0b443ff351406b4b7f4dfbf74db3",
+          "item_files": {
+            "input": "7347278f21741adfd32871609a2234a3e2fd1e039b92b5b65e954f6ad8be7f24"
+          },
+          "item_meta": "be0819114e7e143766a7f2e06bf894b8af3e4da3a0b24ae99ca3e07d4be30de6",
+          "item_context": {}
+        },
+        "90002": {
+          "current_item": "7ebe2b559f6ab797d3a8ee75d671620c8df7e73fbb2f682b9307ec37c5224af2",
+          "begin": "7ebe2b559f6ab797d3a8ee75d671620c8df7e73fbb2f682b9307ec37c5224af2",
+          "item_files": {
+            "input": "6a44c530a71aad7134cbde6d1c5149d0c4d6624e85ebddbb10b70e4dadd873fc"
+          },
+          "item_meta": "f3f8f783c9448f5ef99a282dd4dcbad93edf880fa43f1197b97a87e2791d1c93",
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "90001": {
+          "empty": "1a5f3daad33bd1e2191b1d640237f22e13f98899ca0449e67111c1e2afe6bff6",
+          "gold_pred": "acc9349508f2e835a51449b23596cbc8cc09b408cf453ee64a18b93017777883",
+          "wrong_pred": "f76a392a4e0e7226ba939cd8563cd6f27831fbf53ec0e1faf2a97a825a76bac0"
+        },
+        "90002": {
+          "empty": "e3d41e789f166a7c42e8fa78c86358a65d0f7c9fdc0d6fa293cc6479655e9654"
+        }
+      }
+    },
+    "train/seed_1": {
+      "ids": [
+        "90002",
+        "90001"
+      ],
+      "items": {
+        "90002": {
+          "current_item": "7ebe2b559f6ab797d3a8ee75d671620c8df7e73fbb2f682b9307ec37c5224af2",
+          "begin": "7ebe2b559f6ab797d3a8ee75d671620c8df7e73fbb2f682b9307ec37c5224af2",
+          "item_files": {
+            "input": "6a44c530a71aad7134cbde6d1c5149d0c4d6624e85ebddbb10b70e4dadd873fc"
+          },
+          "item_meta": "f3f8f783c9448f5ef99a282dd4dcbad93edf880fa43f1197b97a87e2791d1c93",
+          "item_context": {}
+        },
+        "90001": {
+          "current_item": "301c6b28bcdca3a01ac9828fa0d03d27047f0b443ff351406b4b7f4dfbf74db3",
+          "begin": "301c6b28bcdca3a01ac9828fa0d03d27047f0b443ff351406b4b7f4dfbf74db3",
+          "item_files": {
+            "input": "7347278f21741adfd32871609a2234a3e2fd1e039b92b5b65e954f6ad8be7f24"
+          },
+          "item_meta": "be0819114e7e143766a7f2e06bf894b8af3e4da3a0b24ae99ca3e07d4be30de6",
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "90002": {
+          "empty": "e3d41e789f166a7c42e8fa78c86358a65d0f7c9fdc0d6fa293cc6479655e9654"
+        },
+        "90001": {
+          "empty": "1a5f3daad33bd1e2191b1d640237f22e13f98899ca0449e67111c1e2afe6bff6",
+          "gold_pred": "acc9349508f2e835a51449b23596cbc8cc09b408cf453ee64a18b93017777883",
+          "wrong_pred": "f76a392a4e0e7226ba939cd8563cd6f27831fbf53ec0e1faf2a97a825a76bac0"
+        }
+      }
+    },
+    "val/seed_0": {
+      "ids": [
+        "90003"
+      ],
+      "items": {
+        "90003": {
+          "current_item": "b782deb9c58011a4e61db818541526c5fcb33ec02110e3a930a927db85ed7e91",
+          "begin": "b782deb9c58011a4e61db818541526c5fcb33ec02110e3a930a927db85ed7e91",
+          "item_files": {
+            "input": "adb0384b776473475f1ca13fd2d4bfa293d6461a556655442630c3776c8dc9ef"
+          },
+          "item_meta": "be0819114e7e143766a7f2e06bf894b8af3e4da3a0b24ae99ca3e07d4be30de6",
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "90003": {
+          "empty": "721df877a40c43b49eb6062dca1760c63f6c48bd1f1ffe5ffde21d1551578163"
+        }
+      }
+    },
+    "val/seed_1": {
+      "ids": [
+        "90003"
+      ],
+      "items": {
+        "90003": {
+          "current_item": "b782deb9c58011a4e61db818541526c5fcb33ec02110e3a930a927db85ed7e91",
+          "begin": "b782deb9c58011a4e61db818541526c5fcb33ec02110e3a930a927db85ed7e91",
+          "item_files": {
+            "input": "adb0384b776473475f1ca13fd2d4bfa293d6461a556655442630c3776c8dc9ef"
+          },
+          "item_meta": "be0819114e7e143766a7f2e06bf894b8af3e4da3a0b24ae99ca3e07d4be30de6",
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "90003": {
+          "empty": "721df877a40c43b49eb6062dca1760c63f6c48bd1f1ffe5ffde21d1551578163"
+        }
+      }
+    },
+    "test/seed_0": {
+      "ids": [
+        "90004"
+      ],
+      "items": {
+        "90004": {
+          "current_item": "2b442abbecc7e879b90bbae1d82e4be90b810566a6d993d40e75f8db41858b00",
+          "begin": "2b442abbecc7e879b90bbae1d82e4be90b810566a6d993d40e75f8db41858b00",
+          "item_files": {
+            "input": "adb0384b776473475f1ca13fd2d4bfa293d6461a556655442630c3776c8dc9ef"
+          },
+          "item_meta": "f3f8f783c9448f5ef99a282dd4dcbad93edf880fa43f1197b97a87e2791d1c93",
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "90004": {
+          "empty": "3489b0a7258cb243c09139a76750e17aed88a7071a9a448e5a8f381116ddbc3a"
+        }
+      }
+    },
+    "test/seed_1": {
+      "ids": [
+        "90004"
+      ],
+      "items": {
+        "90004": {
+          "current_item": "2b442abbecc7e879b90bbae1d82e4be90b810566a6d993d40e75f8db41858b00",
+          "begin": "2b442abbecc7e879b90bbae1d82e4be90b810566a6d993d40e75f8db41858b00",
+          "item_files": {
+            "input": "adb0384b776473475f1ca13fd2d4bfa293d6461a556655442630c3776c8dc9ef"
+          },
+          "item_meta": "f3f8f783c9448f5ef99a282dd4dcbad93edf880fa43f1197b97a87e2791d1c93",
+          "item_context": {}
+        }
+      },
+      "verify": {
+        "90004": {
+          "empty": "3489b0a7258cb243c09139a76750e17aed88a7071a9a448e5a8f381116ddbc3a"
+        }
+      }
+    }
+  },
+  "grader_secrets_train": [
+    "3b55bd3677df53287a83c53aec0025a46c3dfdba789526e980f748a0139e164c",
+    "5a9373fe137fb60a811f97fcdbc75187b7effb87bc92406ab2bf9127591ae919",
+    "5d353e43435af3668d99e194dfb7f5bab877c5e5ef1e116b2f59cf99997582d4",
+    "639c690a27afe6ef0c07d75c84b0986c27377776bc95fda194784ecf82ec779c",
+    "6aeca4210818cec086f25ba61438fb0c4f4f2dfb113a77ba59acdd9cd72b46c5",
+    "6b0059b6f786ce7bb67ec889f3b19cbd22ff16511d0cc580e2998dfccbc10972",
+    "90c3fce6ee06a81f6e685e6d8dc50939e67302caa84b7850d7ab848df89377d8",
+    "c3337df19cb7ca9cd1fb8a3d478a0380db259d8d5f73c8ebe390e183515d3877"
+  ]
+}

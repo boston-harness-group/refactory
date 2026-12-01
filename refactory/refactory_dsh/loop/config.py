@@ -541,6 +541,22 @@ class LoopConfig:
     #: on, each with a different seed. 1 (the default) is today's single pass;
     #: more gives a mean and 95% confidence interval in the report.
     test_passes: int = 1
+    #: Self-ranked drafts per proposal call. When K > 1, the model writes K
+    #: genuinely different candidate proposals, critiques each against the
+    #: evidence, ranks them, and returns the best as the normal proposal output.
+    #: The drafts, critiques and ranking are recorded in the optimizer trace for
+    #: analysis but are not shown to later rounds. 1 (the default) is today's
+    #: single-proposal behaviour. At most 5.
+    proposal_drafts: int = 1
+    #: Which ranker chooses among K drafts when ``proposal_drafts > 1``.
+    #: ``"self"`` (the default): the proposer's own choice.  Resolved the way
+    #: ``parent_picker`` is: built-in names plus a package-provided ranker
+    #: (``Package.rankers``).
+    proposal_ranker: str = "self"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.proposal_drafts, int) or not 1 <= self.proposal_drafts <= 5:
+            raise ValueError("proposal_drafts must be an integer from 1 to 5")
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)

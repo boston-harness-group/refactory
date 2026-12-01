@@ -35,7 +35,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from refactory_dsh.task import Task, TaskError, TaskInstance, ToolEnvironment, VerifyResult
+from refactory_dsh.task import TaskError, TaskInstance, ToolEnvironment, VerifyResult
+from refactory_dsh.tasks import Dataset, Task
 
 from . import interpreter, recalc
 # SandboxFailed, like RecalcFailed, must be known as a harness incident wherever a record
@@ -106,6 +107,70 @@ def _tool_hidden(workdir: Path) -> list[str]:
     return ops.tool_hidden(workdir)
 
 
+# ── Dataset ──────────────────────────────────────────────────────────────
+
+
+class SpreadsheetBenchDataset(Dataset):
+    """The 400 items of SpreadsheetBench Verified, loaded from the release."""
+
+    inputs = ("instruction", "instruction_type", "answer_position",
+              "spreadsheet_path", "answer_position_eval", "task_type",
+              "case_no", "input_name")
+
+    def __init__(self, data_root: Path, grader: str) -> None:
+        self._data_root = data_root
+        self._grader = grader
+        self._items: list[TaskInstance] | None = None
+
+    def _load(self) -> list[TaskInstance]:
+        if self._items is not None:
+            return self._items
+        manifest = load_manifest()
+        dataset = self._data_root / "dataset.json"
+        if not str(self._data_root) or not dataset.is_file():
+            raise TaskError(f"SpreadsheetBench data not found: set {DATA_ENV} to the extracted "
+                            f"spreadsheetbench_verified_400 directory ({manifest['source']} at "
+                            f"{manifest['revision']}, {manifest['archive']})")
+        if _sha256(dataset) != manifest["dataset_json_sha256"]:
+            raise TaskError(f"{dataset} is not the release's dataset.json (sha256 differs "
+                            f"from {manifest['dataset_json_sha256']})")
+        if self._grader == "recalc" and not recalc.available():
+            raise TaskError(f"{recalc.GRADER_ENV}=recalc needs LibreOffice: install it, set "
+                            f"{recalc.SOFFICE_ENV}, or set {recalc.GRADER_ENV}=cached")
+        rows = {str(row["id"]): row for row in json.loads(dataset.read_text())}
+        items = []
+        for part in ("train", "val", "test"):
+            for item_id in manifest["parts"][part]:
+                if item_id not in rows:
+                    raise TaskError(f"{part} id {item_id!r} is not in {dataset}")
+                items.append(item_record(rows[item_id], self._data_root))
+        self._items = items
+        return items
+
+    def __len__(self) -> int:
+        return len(self._load())
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        inst = self._load()[index]
+        return {"id": inst.id, **inst.metadata}
+
+    def setup(self, item: dict[str, Any], workspace: Path) -> None:
+        source = item.get("input_path") or ""
+        if source:
+            target = Path(workspace) / INPUT
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+
+    def reference_output(self, item: dict[str, Any]) -> dict[str, Path] | None:
+        gold = item.get("gold_path", "")
+        if not gold:
+            return None
+        return {"pred.xlsx": Path(gold)}
+
+
+# ── Task ─────────────────────────────────────────────────────────────────
+
+
 class SpreadsheetBenchTask(Task):
     """SpreadsheetBench Verified 400, graded as SkillOpt's runs graded it.
 
@@ -127,45 +192,18 @@ class SpreadsheetBenchTask(Task):
                                                       for name in interpreter.NAMED))
     grader_fields = ("gold_path", "input_path", "exclude")
     item_metadata = ("task_type",)
+    _offers_train_feedback = True
 
     def __init__(self, data_root: str | None = None, grader: str | None = None) -> None:
         self.data_root = Path(data_root or os.environ.get(DATA_ENV, "")).expanduser()
         self.grader = recalc.grader(grader)
-        self._items: list[TaskInstance] | None = None
+        super().__init__(
+            SpreadsheetBenchDataset(self.data_root, self.grader),
+            train_feedback=self._offers_train_feedback,
+        )
 
-    def _load(self) -> list[TaskInstance]:
-        if self._items is not None:
-            return self._items
-        manifest = load_manifest()
-        dataset = self.data_root / "dataset.json"
-        if not str(self.data_root) or not dataset.is_file():
-            raise TaskError(f"SpreadsheetBench data not found: set {DATA_ENV} to the extracted "
-                            f"spreadsheetbench_verified_400 directory ({manifest['source']} at "
-                            f"{manifest['revision']}, {manifest['archive']})")
-        if _sha256(dataset) != manifest["dataset_json_sha256"]:
-            raise TaskError(f"{dataset} is not the release's dataset.json (sha256 differs "
-                            f"from {manifest['dataset_json_sha256']})")
-        if self.grader == "recalc" and not recalc.available():
-            raise TaskError(f"{recalc.GRADER_ENV}=recalc needs LibreOffice: install it, set "
-                            f"{recalc.SOFFICE_ENV}, or set {recalc.GRADER_ENV}=cached")
-        rows = {str(row["id"]): row for row in json.loads(dataset.read_text())}
-        items = []
-        for part in ("train", "val", "test"):
-            for item_id in manifest["parts"][part]:
-                if item_id not in rows:
-                    raise TaskError(f"{part} id {item_id!r} is not in {dataset}")
-                items.append(item_record(rows[item_id], self.data_root))
-        self._items = items
-        return items
-
-    def instances(self, *, part: str | None = None, seed: int | None = None) -> list[TaskInstance]:
-        """Every item, train then val then test; the parts manifest picks the part."""
-        return list(self._load())
-
-    def setup(self, instance: TaskInstance, workspace: Path, *, part: str | None = None,
-              seed: int | None = None) -> None:
-        """Copy the item's input into the pass as its item file (nothing for an item with
-        no case)."""
+    def setup(self, instance: TaskInstance, workspace: Path,
+              *, part: str | None = None, seed: int | None = None) -> None:
         source = instance.metadata.get("input_path") or ""
         if source:
             target = Path(workspace) / INPUT
@@ -191,8 +229,6 @@ class SpreadsheetBenchTask(Task):
         try:
             graded = self._grade(instance, pred)
         except recalc.RecalcFailed:
-            # The grader failed, not the attempt: nothing to tell it. The item's grade
-            # meets the same failure and records a harness incident (`verify`).
             return None
         if graded["ok"]:
             return {"passed": True}
@@ -210,7 +246,6 @@ class SpreadsheetBenchTask(Task):
         final_path = Path(workspace) / FINAL
         final = json.loads(final_path.read_text()) if final_path.exists() else {}
         if final.get("backstop"):
-            # The model kept going for the whole limit: its own failure (``backstop``).
             from refactory_dsh.model import HARNESS_BACKSTOP_TEXT, HarnessBackstop
 
             raise HarnessBackstop(f"the item's turns {HARNESS_BACKSTOP_TEXT} "
@@ -219,8 +254,6 @@ class SpreadsheetBenchTask(Task):
         if not meta.get("gold_path"):
             reason = "no-test-cases"
         if reason:
-            # rollout.py:799-812: code that failed to run is shown to the analysts as its
-            # first 500 characters of error under ``## Execution (case N)``.
             error = final.get("exec_error")
             return VerifyResult(passed=False, score=0.0, details=reason, prediction=(
                 f"## Execution (case {meta.get('case_no') or 1})\nERROR: {error}"
@@ -255,6 +288,7 @@ class SpreadsheetBenchAgentTask(SpreadsheetBenchTask):
     inside its target user prompt). The solver's call already carries it in its prompt."""
 
     item_context = ("spreadsheet_preview",)
+    grader_fields = ("gold_path", "input_path", "exclude")
 
     def item_context_values(self, metadata: Any) -> dict[str, Any]:
         sp = str(metadata.get("spreadsheet_path") or "")

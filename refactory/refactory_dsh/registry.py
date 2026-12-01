@@ -323,8 +323,11 @@ def _contribution_kinds() -> dict[str, tuple[type, Any]]:
     from refactory_dsh.optim import Optimizer
     from refactory_dsh.outerloop import OuterLoop
 
+    from refactory_dsh.optim.ranking import DraftRanker, RANKER_REGISTRY
+
     return {"strategies": (OuterLoop, strategies.STRATEGIES),
-            "optimizers": (Optimizer, optim.REGISTRY)}
+            "optimizers": (Optimizer, optim.REGISTRY),
+            "rankers": (DraftRanker, RANKER_REGISTRY)}
 
 
 def survey(attribute: str, project: Path | None = None

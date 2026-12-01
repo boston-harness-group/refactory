@@ -155,6 +155,15 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
         raise ProfileError("repeats must be an integer from 1 to 10")
     if not isinstance(result.get("test_passes", 1), int) or not 1 <= result.get("test_passes", 1) <= 20:
         raise ProfileError("test_passes must be an integer from 1 to 20")
+    if not isinstance(result.get("proposal_drafts", 1), int) or not 1 <= result.get("proposal_drafts", 1) <= 5:
+        raise ProfileError("proposal_drafts must be an integer from 1 to 5")
+    ranker = result.get("proposal_ranker") or "self"
+    from refactory_dsh.nn.package import PackageError as _PE
+    try:
+        optim.resolve_ranker(ranker, project)
+    except (ValueError, _PE) as error:
+        raise ProfileError(str(error)) from error
+    result["proposal_ranker"] = ranker
     for key in ("holdout", "parsimony", "max_elapsed_s", "max_tokens", "validation_reserve_s", "validation_reserve_tokens", "max_rollouts"):
         value = result.get(key)
         if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value < 0):
@@ -388,6 +397,25 @@ def load(project: Path, name: str, version: int | None = None) -> dict[str, Any]
     return _read_profile(root / f"{version or max(versions)}.json")
 
 
+def _card_digest(card_path: Path) -> str:
+    """Hash a TOML card file and its data source for fingerprinting."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib  # type: ignore[no-redef]
+    card_bytes = card_path.read_bytes()
+    h = hashlib.sha256(card_bytes)
+    card_data = tomllib.loads(card_bytes.decode())
+    source_rel = card_data.get("source", "")
+    if source_rel:
+        source_abs = Path(source_rel)
+        if not source_abs.is_absolute():
+            source_abs = card_path.parent / source_abs
+        if source_abs.is_file():
+            h.update(source_abs.read_bytes())
+    return h.hexdigest()
+
+
 def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None = None,
             overrides: dict[str, Any] | None = None, validate_settings: bool = True,
             recipe: dict[str, Any] | None = None, model_client: Any = None) -> dict[str, Any]:
@@ -426,17 +454,27 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
             ref = node.get(key)
             if not isinstance(ref, str) or not ref:
                 continue
+            if key == "task_ref" and ref.endswith(".toml"):
+                card_path = Path(ref)
+                if not card_path.is_absolute() and project is not None:
+                    card_path = project / card_path
+                stable_key = str(card_path.resolve())
+            else:
+                stable_key = ref
             try:
                 if key == "task_ref":
                     from refactory_dsh.task import load_task
                     task = load_task(ref, project)
-                    implementations[ref] = hashlib.sha256(Path(inspect.getfile(type(task))).read_bytes()).hexdigest()
-                    inputs[f"task:{ref}"] = digest(task.instances())
+                    if ref.endswith(".toml"):
+                        implementations[stable_key] = _card_digest(Path(stable_key))
+                    else:
+                        implementations[stable_key] = hashlib.sha256(Path(inspect.getfile(type(task))).read_bytes()).hexdigest()
+                    inputs[f"task:{stable_key}"] = digest(task.instances())
                 elif ":" in ref:
                     module = importlib.import_module(ref.split(":", 1)[0])
                     implementations[ref] = hashlib.sha256(Path(inspect.getfile(module)).read_bytes()).hexdigest()
             except (ValueError, TypeError, OSError, ImportError):
-                implementations[ref] = "unavailable"
+                implementations[stable_key] = "unavailable"
         path = node.get("source_path") if isinstance(node, dict) else None
         if path:
             absolute = Path(path) if Path(path).is_absolute() else project / path
@@ -465,7 +503,11 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
         "run_ledger", "lessons", "step_review", "structure_guidance",
         "analysts", "analyst_group_size", "analyst_merge_batch_size", "analyst_max_batches",
         # Judges proposals and shows or refuses them; it scores nothing (optim.integrity).
-        "integrity_judge")}
+        "integrity_judge",
+        # How many drafts the proposer writes per call; it scores nothing.
+        "proposal_drafts",
+        # Which ranker picks among drafts; it scores nothing.
+        "proposal_ranker")}
     # A run that sets no settings sources digests as it did before the field existed,
     # so a run started then still resumes; one that sets them binds its evidence to them.
     if not evaluation_fields.get("setting_sources"):
@@ -599,6 +641,9 @@ SETTING_HELP = {
     "portfolio": "prompt+pipeline: each round asks the model proposer for one "
                  "prompt/knob-level and one pipeline-level candidate and evaluates both, "
                  "gated in that order (default: off)",
+    "proposal_ranker": "which ranker chooses among K drafts when --proposal-drafts > 1: "
+                       "self (the proposer's own choice), or one a package contributes "
+                       "(default: self)",
 }
 
 

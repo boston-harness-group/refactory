@@ -634,6 +634,34 @@ def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it
             server.close()
 
 
+def test_a_credential_shaped_setenv_name_is_never_forwarded():
+    """run_shield.sh's --setenv loop skips any name that dropped() lists as credential-
+    shaped, so masking can never be bypassed by a variable that also names a cache dir."""
+    shield = Path(__file__).resolve().parent.parent / "refactory_dsh" / "run_shield.sh"
+    script = (
+        "set -u\n"
+        f"eval \"$(sed -n '/^dropped()/,/^}}/p' {shield})\"\n"
+        "export TMPDIR=/tmp\n"
+        "export HF_TOKEN=secret_value\n"
+        "declare -A _dropped=()\n"
+        "for name in $(dropped); do _dropped[$name]=1; done\n"
+        "forwarded=''\n"
+        "for name in TMPDIR TMP TEMP XDG_CACHE_HOME UV_CACHE_DIR PIP_CACHE_DIR "
+        "npm_config_cache npm_config_store_dir HF_TOKEN; do\n"
+        "    [ -n \"${_dropped[$name]:-}\" ] && continue\n"
+        "    [ -n \"${!name:-}\" ] && forwarded=\"$forwarded $name\"\n"
+        "done\n"
+        "echo \"forwarded:$forwarded\"\n"
+    )
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                          env={"PATH": os.environ["PATH"], "TMPDIR": "/tmp",
+                               "HF_TOKEN": "secret_value", "HOME": "/tmp"})
+    assert done.returncode == 0, done.stderr
+    forwarded = done.stdout.strip().split("forwarded:")[1].split()
+    assert "TMPDIR" in forwarded, f"TMPDIR should be forwarded: {forwarded}"
+    assert "HF_TOKEN" not in forwarded, f"HF_TOKEN should not be forwarded: {forwarded}"
+
+
 # ── the tool-call scan ────────────────────────────────────────────────────────
 
 def _log(run: Path, *entries: dict[str, Any]) -> None:

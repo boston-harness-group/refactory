@@ -1,4 +1,5 @@
-"""What a headless run says while it runs: one short line each time its phase changes.
+"""What a headless run says while it runs: one short line each time its phase changes,
+and a heartbeat line about every 60 s while a step keeps working.
 
 A create or design run takes forty minutes to two hours, and a headless one used to print
 nothing until it ended. Both runtimes already record where the run stands: each status
@@ -13,11 +14,15 @@ anyway, and turns them into lines a person can follow:
     refactory: approval done (2 min) · now: building, attempt 1
     refactory: building, attempt 2: the self-check found 2 failing tests, fixing
     refactory: building done (8 min) · now: reviews, 3 running
+      focused_qa: working — 9 model calls, 4m 10s
 
 A *phase* is a group of nodes (`PHASES`; a node of a graph the table does not name is a
 phase of its own, so a built mode's steps narrate as themselves). A line is printed only
 when the phase changes, when the builder starts another attempt, or when the run starts
 waiting for a person: never more than one per change, and never while a phase goes on.
+Between those changes, a heartbeat prints every ``HEARTBEAT_S`` seconds for each step
+still running, with its model calls and elapsed time, so long silent stretches say
+something (`heartbeat`).
 
 `follow` runs a `Narrator` beside a run in the process that waits for it (the headless
 owner of a spine run, `interactive.run`; the walker's mains), so both runtimes narrate
@@ -30,6 +35,7 @@ import contextlib
 import json
 import sys
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator, TextIO
@@ -39,6 +45,9 @@ PREFIX = "refactory: "
 
 #: How often `follow` reads the journal, in seconds.
 INTERVAL_S = 2.0
+
+#: How often a heartbeat line prints for a step that keeps running, in seconds.
+HEARTBEAT_S = 60.0
 
 #: The authoring graphs' nodes, by the phase a person knows them as (create, edit, design
 #: and their fast variants). A node not named here is a phase of its own.
@@ -219,6 +228,12 @@ class Narrator:
         #: A built mode's steps seen, and the round its loop is on (`_built`).
         self._seen: dict[str, int] = {}
         self._round = 1
+        #: Per-node monotonic time of when it entered ``active``.
+        self._node_since: dict[str, float] = {}
+        #: Per-node monotonic time of the last heartbeat printed for it.
+        self._last_heartbeat: dict[str, float] = {}
+        #: Router node ids, loaded once from the checkpoint (`_load_routers`).
+        self._routers_cache: frozenset[str] | None = None
 
     @property
     def config(self) -> dict[str, Any]:
@@ -263,12 +278,21 @@ class Narrator:
                 return [f"{PREFIX}{waiting}"]
             return [self._change(APPROVAL, at, waiting)]
         if status in _ENDED:
+            self._node_since.clear()
+            self._last_heartbeat.clear()
             return self._flush()
         nodes = _ids(record.get("running_nodes")) or _ids(record.get("nodes"))
         if not nodes:
             return []
         self.waiting = None
         started = [node for node in nodes if node not in self.active]
+        now = time.monotonic()
+        for node in started:
+            self._node_since[node] = now
+        for node in list(self._node_since):
+            if node not in nodes:
+                self._node_since.pop(node, None)
+                self._last_heartbeat.pop(node, None)
         self.active = nodes
         if not self.authoring:
             return self._built(started, at)
@@ -322,6 +346,61 @@ class Narrator:
             return [f"{PREFIX}round {self._round}: back at {again}"]
         return []
 
+    @property
+    def routers(self) -> frozenset[str]:
+        """Node ids that are routing-only gates (`steering.ROUTER_MARK`), read once from
+        the spine checkpoint. Returns the empty set when no checkpoint exists (walker)."""
+        if self._routers_cache is None:
+            self._routers_cache = _load_routers(self.workdir)
+        return self._routers_cache
+
+    def _worker_calls(self) -> dict[str, int]:
+        """Model calls per running node, counted from worker receipts on disk."""
+        workers_dir = self.workdir / ".refactory" / "workers"
+        counts: dict[str, int] = {}
+        try:
+            paths = list(workers_dir.glob("*.json"))
+        except OSError:
+            return counts
+        for path in paths:
+            try:
+                record = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(record, dict):
+                continue
+            node = record.get("node_id")
+            if node:
+                counts[node] = counts.get(node, 0) + 1
+        return counts
+
+    def heartbeat(self, now: float) -> list[str]:
+        """Heartbeat lines for active nodes running longer than ``HEARTBEAT_S``."""
+        if not self.active:
+            return []
+        calls = None
+        lines: list[str] = []
+        routers = self.routers
+        for node in self.active:
+            if node in routers or node in _STRUCTURAL:
+                continue
+            started = self._node_since.get(node)
+            if started is None:
+                continue
+            running_s = now - started
+            if running_s < HEARTBEAT_S:
+                continue
+            last = self._last_heartbeat.get(node, started)
+            if now - last < HEARTBEAT_S:
+                continue
+            if calls is None:
+                calls = self._worker_calls()
+            self._last_heartbeat[node] = now
+            n = calls.get(node, 0)
+            call_part = f"{n} model call{'s' if n != 1 else ''}, " if n else ""
+            lines.append(f"  {node}: working — {call_part}{elapsed(running_s)}")
+        return lines
+
     def _running_reviews(self, nodes: list[str]) -> int:
         return len([node for node in nodes if phase_of(node) == REVIEWS and node not in _STRUCTURAL])
 
@@ -340,6 +419,33 @@ class Narrator:
             return f"{PREFIX}started · {now}" if not now.startswith("now: ") else f"{PREFIX}started: {now[5:]}"
         took = f" ({elapsed((at - since).total_seconds())})" if at is not None and since is not None else ""
         return f"{PREFIX}{previous} done{took} · {now}"
+
+
+def _load_routers(workdir: Path) -> frozenset[str]:
+    """Gate nodes whose ``gate_prompt`` starts with ``steering.ROUTER_MARK``, read from
+    the spine checkpoint. Returns the empty set when no checkpoint is available."""
+    from refactory_dsh.steering import ROUTER_MARK
+
+    try:
+        checkpoint = json.loads((workdir / ".refactory" / "spine-checkpoint.json").read_text())
+    except (OSError, ValueError):
+        return frozenset()
+    graph = checkpoint.get("graph")
+    if not isinstance(graph, dict):
+        return frozenset()
+    nodes = graph.get("nodes")
+    if not isinstance(nodes, dict):
+        return frozenset()
+    found: set[str] = set()
+    for node_id, node in nodes.items():
+        if not isinstance(node, dict):
+            continue
+        if node.get("_type") != "GateNode":
+            continue
+        prompt = str(node.get("gate_prompt") or "")
+        if prompt.startswith(ROUTER_MARK):
+            found.add(node_id)
+    return frozenset(found)
 
 
 def _config(workdir: Path) -> dict[str, Any]:
@@ -376,6 +482,8 @@ def follow(workdir: Path, *, stream: TextIO | None = None,
     def say() -> None:
         try:
             for line in narrator.poll():
+                print(line, file=out, flush=True)
+            for line in narrator.heartbeat(time.monotonic()):
                 print(line, file=out, flush=True)
         except Exception:  # noqa: BLE001 -- narration never stops a run
             pass

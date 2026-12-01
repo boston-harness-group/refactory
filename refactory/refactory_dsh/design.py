@@ -764,8 +764,8 @@ class DesignMode(build_loop.LoopLimits, Mode):
             # plain text, as the question card shows it (`design_ops.design_card`, dm-163).
             notes=(
                 "{{design_card}}\n\n"
-                "Approve the design before the artifact is written? It is in design.md "
-                "in the run directory. Then, {{delivery}}; delivery.md there says more. "
+                "Approve the design before the artifact is written? "
+                "Then, {{delivery}}; delivery.md there says more. "
                 "Answer proceed to build and deliver it that way, or reloop to have the "
                 "plan redone."
             ),

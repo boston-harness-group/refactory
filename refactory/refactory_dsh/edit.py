@@ -15,6 +15,7 @@ a mode worse is the failure this exists to prevent.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -113,8 +114,10 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
     with ownership(run_workdir):
         from refactory_dsh.run_preparation import prepare_run, walker_context
         from refactory_dsh import steering
-        from refactory_dsh.paths import project_root
+        from refactory_dsh.projects import ensure_project_for_authoring
 
+        edit_project = ensure_project_for_authoring(config.name)
+        os.environ["REFACTORY_PROJECT"] = str(edit_project)
         prepare_run(
             state, run_workdir,
             invocation_name=f"default_pack-{mode_name}",
@@ -126,7 +129,7 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
             resume_command=f"python -m refactory_dsh.edit --resume {run_workdir}",
             fast=config.fast,
             worker_backend=client.route().get("worker_backend", "") if client and callable(getattr(client, "route", None)) else "",
-            project=project_root(),
+            project=edit_project,
             knobs=list(config.knobs),
             model_context=walker_context(client),
             omit_steering=getattr(config, 'omit_steering', False),

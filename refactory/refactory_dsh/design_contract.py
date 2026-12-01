@@ -127,6 +127,12 @@ def _section_lines(lines: list[str], heading: str) -> list[str]:
     return result
 
 
+def section_body(text: str, heading: str) -> str:
+    """The body of ``## heading`` as a single string, stripped, or ``''``."""
+    body = [line for line in _section_lines(text.splitlines(), heading) if line]
+    return "\n".join(body)
+
+
 def _bullets(lines: list[str]) -> list[str]:
     """Return lines starting with ``- `` or ``* ``."""
     result: list[str] = []
@@ -575,7 +581,10 @@ PACKAGE_WORDING = {
         "- `## Ask mapping` — a table `| Ask (quoted from brief) | Design section | "
         "Test |`, one row per ask, quoting the brief verbatim.\n"
         "- `## Behaviour changes` — for a revision: each behaviour of the package a user "
-        "will see change.\n"),
+        "will see change.\n"
+        "- `## Decisions made for you` — each decision the brief left open and what "
+        "was chosen, one bullet per decision. Shown to the person at the approval "
+        "gate.\n"),
 }
 
 
@@ -619,7 +628,10 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
             "them: the core of the change, and each behaviour a user will see change. Delivery "
             "carries both into the pull request's description as written.\n"
             "- `## Runtime coverage` — which runtimes run the changed code, and how each "
-            "is covered.\n"),
+            "is covered.\n"
+            "- `## Decisions made for you` — each decision the brief left open and what "
+            "was chosen, one bullet per decision. Shown to the person at the approval "
+            "gate.\n"),
         **(wording or {}),
     }
     return (
