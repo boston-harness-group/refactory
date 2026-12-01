@@ -188,17 +188,31 @@ def _build_lock(home: Path) -> Iterator[None]:
 
 def interpreter() -> str:
     """The interpreter model code runs under: ``SB_PYTHON``, else the default
-    environment. Checked against the pins (`check`); a missing one is refused with the
-    command that builds it."""
+    environment. Checked against the pins (`check`); a missing one is built
+    automatically on first use."""
     explicit = os.environ.get(ENV, "").strip()
     python = Path(explicit) if explicit else _venv_python(default_home())
     if not python.exists():
-        raise InterpreterError(
-            f"the pinned interpreter for model code is missing ({python}); build it with "
-            f"`{Path(sys.executable).name} -m refactory_packages.spreadsheetbench.interpreter`"
-            + (f" or unset {ENV}" if explicit else ""))
+        if explicit:
+            raise InterpreterError(
+                f"the pinned interpreter for model code is missing ({python}); build it with "
+                f"`{Path(sys.executable).name} -m refactory_packages.spreadsheetbench.interpreter`"
+                f" or unset {ENV}")
+        python = _auto_provision("spreadsheetbench")
     check(str(python))
     return str(python)
+
+
+def _auto_provision(label: str) -> Path:
+    print(f"building the {label} interpreter (one time, about a minute)…",
+          file=sys.stderr, flush=True)
+    try:
+        return provision()
+    except (InterpreterError, OSError, subprocess.SubprocessError) as exc:
+        raise InterpreterError(
+            f"the interpreter for {label} could not be built automatically: {exc}; "
+            f"build it with `{Path(sys.executable).name} -m "
+            f"refactory_packages.spreadsheetbench.interpreter`") from exc
 
 
 @lru_cache(maxsize=None)

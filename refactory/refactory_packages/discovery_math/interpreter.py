@@ -123,12 +123,26 @@ def interpreter() -> str:
     explicit = os.environ.get(ENV, "").strip()
     python = Path(explicit) if explicit else _venv_python(default_home())
     if not python.exists():
-        raise InterpreterError(
-            f"the interpreter for discovery-math is missing ({python}); build it with "
-            f"`{Path(sys.executable).name} -m refactory_packages.discovery_math.interpreter`"
-            + (f" or unset {ENV}" if explicit else ""))
+        if explicit:
+            raise InterpreterError(
+                f"the interpreter for discovery-math is missing ({python}); build it with "
+                f"`{Path(sys.executable).name} -m refactory_packages.discovery_math.interpreter`"
+                f" or unset {ENV}")
+        python = _auto_provision("discovery-math")
     check(str(python))
     return str(python)
+
+
+def _auto_provision(label: str) -> Path:
+    print(f"building the {label} interpreter (one time, about a minute)…",
+          file=sys.stderr, flush=True)
+    try:
+        return provision()
+    except (InterpreterError, OSError, subprocess.SubprocessError) as exc:
+        raise InterpreterError(
+            f"the interpreter for {label} could not be built automatically: {exc}; "
+            f"build it with `{Path(sys.executable).name} -m "
+            f"refactory_packages.discovery_math.interpreter`") from exc
 
 
 @lru_cache(maxsize=None)
