@@ -318,6 +318,30 @@
       "kind": "discovery",
       "reason": "imports every refactory_packages.<name> including product default_pack and fix_pack; refuses namespace package, so packs cannot live in two repos as they stand",
       "until": "the split \u2014 registry must support namespace packages or packs move to a shared plugin system"
+    },
+    {
+      "source": "refactory/refactory_dsh/run_confine.py",
+      "target": "refactory_dsh.create",
+      "kind": "string-ref",
+      "reason": "_AUTHORING_MODULES: identifies authoring modes by module name to confine their agents without importing product modules"
+    },
+    {
+      "source": "refactory/refactory_dsh/run_confine.py",
+      "target": "refactory_dsh.design",
+      "kind": "string-ref",
+      "reason": "_AUTHORING_MODULES: identifies authoring modes by module name to confine their agents without importing product modules"
+    },
+    {
+      "source": "refactory/refactory_dsh/run_confine.py",
+      "target": "refactory_dsh.edit",
+      "kind": "string-ref",
+      "reason": "_AUTHORING_MODULES: identifies authoring modes by module name to confine their agents without importing product modules"
+    },
+    {
+      "source": "refactory/refactory_dsh/run_confine.py",
+      "target": "refactory_dsh.fast",
+      "kind": "string-ref",
+      "reason": "_AUTHORING_MODULES: identifies authoring modes by module name to confine their agents without importing product modules"
     }
   ],
   "refactory_packages": {

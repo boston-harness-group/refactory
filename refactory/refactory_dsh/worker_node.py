@@ -187,6 +187,8 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
     # A step the person's pause stopped mid-work is told so, with what it had changed
     # (`interruption`), as the walker tells it.
     from refactory_dsh import interruption
+    from refactory_dsh.run_confine import snapshot_checkouts, checkout_backstop
+    _backstop_before = snapshot_checkouts(workdir)
     output, receipt = deliver(
         workdir, node, prompt=interruption.with_notice(with_feedback(render(prompt, context), feedback, previous_output(
             workdir, spec['writes'], sees_run_dir=not tool_policies.no_effect(tool_policy) and not spec.get('workspace'))
@@ -200,6 +202,7 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
         # (`lowering.judge_verdict`), as the walker takes it from the graph.
         verdict=_declared(workdir, node).get('verdict'),
         write_renames=dict(spec['write_renames']) if spec.get('write_renames') else None)
+    checkout_backstop(workdir, _backstop_before)
     for check in spec.get('post_checks', []):
         artifact = _path(workdir, check['path'])
         if check.get('must_exist', True) and not artifact.exists():

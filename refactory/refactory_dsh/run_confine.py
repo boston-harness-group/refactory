@@ -77,6 +77,14 @@ ORIGIN = "origin"
 #: The trust `registry.add` and `registry.import_package` record: a package brought in by
 #: hand, not built by create, and not trusted until someone says so; confined.
 IMPORTED = "imported"  # registry.IMPORTED
+#: ``by`` for a run of an authoring mode (create, design, edit and their fast variants):
+#: its own agents (strategy, builder, reviewers) are confined the same way a built mode's
+#: are, so a builder cannot write into refactory's checkout or the person's home.
+AUTHORING = "authoring"
+#: The modules whose Mode subclasses are authoring modes, by prefix. Checked by module
+#: name so ``run_confine`` (core) never imports a product module.
+_AUTHORING_MODULES = ("refactory_dsh.create", "refactory_dsh.design",
+                      "refactory_dsh.edit", "refactory_dsh.fast")
 
 #: The files a run keeps in its ``.refactory`` folder, on either runtime: a folder holding
 #: one is a run's (the fence and `reach_scan` use the same list).
@@ -162,6 +170,15 @@ def is_built(root: Path | None) -> bool:
     return recorded is not None and recorded.get("trust") != "trusted"
 
 
+def is_authoring(mode: Any) -> bool:
+    """Whether ``mode`` is an authoring mode (create, design, edit or a fast variant): its
+    module starts with one of `_AUTHORING_MODULES`. Checked by module name so this module
+    (core) never imports a product module."""
+    cls = mode if isinstance(mode, type) else type(mode)
+    module = str(getattr(cls, "__module__", ""))
+    return any(module == prefix or module.startswith(prefix + ".") for prefix in _AUTHORING_MODULES)
+
+
 def _remember(run: Path) -> None:
     """Add ``run`` to `CONFINED_ENV`, never removed: the copy of the record the run's agents
     cannot reach, inherited by every process this one starts."""
@@ -208,6 +225,8 @@ def mark_run(workdir: Path, mode: Any) -> bool:
     The record is written for a built package's mode and removed for any other, so a
     folder that once held a built mode's run does not confine the next. A record create's
     smoke wrote (`SMOKE`) is kept: the package it builds has no ``.origin.json`` yet.
+    An authoring mode (create, design, edit and their fast variants) is always confined:
+    its own agents (strategy, builder, reviewers) may not write outside the run.
     Returns whether the run is confined.
     """
     package, root = package_root(mode)
@@ -221,6 +240,11 @@ def mark_run(workdir: Path, mode: Any) -> bool:
             target_guard.warn(f"{package} was added from outside (trust: imported), so its agents run "
                               f"confined to their run folder; to trust it, set \"trust\": \"trusted\" in "
                               f"{root / '.origin.json'} (what sandbox.promote does)")
+        return True
+    if is_authoring(mode):
+        cls = mode if isinstance(mode, type) else type(mode)
+        name = getattr(cls, "name", "") or cls.__name__
+        mark(workdir, package=name, by=AUTHORING)
         return True
     if path.is_file() and _read(path).get("by") == SMOKE:
         _remember(Path(workdir).resolve())
@@ -520,3 +544,67 @@ def fence_config(run: Path) -> dict[str, Any]:
             "log": str(Path(run).resolve() / FOLDER / TOOL_LOG),
             "allow": list(found.allow) if found is not None else [],
             "deny": [str(inputs_store())]}
+
+
+# ── checkout backstop ────────────────────────────────────────────────────────
+
+class CheckoutTampered(RuntimeError):
+    """An agent step left changes in a checkout that is not the run's own."""
+
+
+def _checkout_status(checkout: Path) -> set[str]:
+    """The set of porcelain-format lines from ``git status`` in ``checkout``."""
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(checkout), "status", "--porcelain"],
+            capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if result.returncode != 0:
+        return set()
+    return {line for line in result.stdout.splitlines() if line.strip()}
+
+
+def snapshot_checkouts(workdir: Path) -> dict[str, set[str]]:
+    """Take a snapshot of ``git status`` for every refactory checkout, before an agent step.
+    Returns a mapping of checkout path to its current status lines."""
+    from refactory_dsh.paths import refactory_checkouts
+
+    confinement = find(workdir)
+    if confinement is None:
+        return {}
+    return {str(checkout): _checkout_status(checkout) for checkout in refactory_checkouts(workdir)}
+
+
+def checkout_backstop(workdir: Path, before: dict[str, set[str]]) -> None:
+    """After an agent step of a confined run, verify that no refactory checkout gained new
+    changes compared to the ``before`` snapshot. A planted ``sitecustomize.py`` or any
+    other file the agent wrote into the checkout is caught here and stops the run.
+
+    Changes that existed before the agent step are ignored — this never flags the
+    developer's own uncommitted work.
+    """
+    confinement = find(workdir)
+    if confinement is None:
+        return
+    run = confinement.run
+    for checkout_str, old_lines in before.items():
+        checkout = Path(checkout_str).resolve()
+        now = _checkout_status(checkout)
+        new_lines = now - old_lines
+        for line in new_lines:
+            path_part = line[3:].split(" -> ")[-1].strip()
+            changed = (checkout / path_part).resolve()
+            if changed == run or run in changed.parents:
+                continue
+            if any(p == run for p in changed.parents):
+                continue
+            if changed in run.parents:
+                continue
+            raise CheckoutTampered(
+                f"an agent of this run wrote {changed} inside refactory's checkout "
+                f"({checkout}), which is outside the run folder ({run}); the run is "
+                "stopped — this is the kind of escape the confinement exists to prevent"
+            )

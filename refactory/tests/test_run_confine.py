@@ -113,14 +113,25 @@ def test_a_package_create_built_is_confined_and_a_promoted_or_shipped_one_is_not
         assert (run / run_confine.RECORD).is_file() is confined
 
 
-def test_design_and_every_shipped_hand_written_mode_are_untouched(tmp_path):
+def test_authoring_modes_are_confined_and_shipped_hand_written_modes_are_untouched(tmp_path):
+    from refactory_dsh.create import CreateMode
     from refactory_dsh.design import DesignMode
+    from refactory_dsh.edit import EditMode
+    from refactory_dsh.fast import CreateFastMode, DesignFastMode, EditFastMode
 
-    run = tmp_path / "run"
+    for mode_cls in (CreateMode, DesignMode, EditMode, CreateFastMode, DesignFastMode, EditFastMode):
+        run = tmp_path / f"run-{mode_cls.name}"
+        assert run_confine.mark_run(run, mode_cls) is True
+        found = run_confine.find(run)
+        assert found is not None
+        assert found.by == run_confine.AUTHORING
+
+    # A stale ORIGIN record from a built mode's earlier run in the folder is replaced.
+    run = tmp_path / "run-replace"
     run_confine.mark(run, package="old", by=run_confine.ORIGIN)
-    # A stale record from a built mode's earlier run in the folder is cleared.
-    assert run_confine.mark_run(run, DesignMode) is False
-    assert run_confine.find(run) is None
+    assert run_confine.mark_run(run, DesignMode) is True
+    assert run_confine.find(run).by == run_confine.AUTHORING
+
     shipped = ROOT / "refactory" / "refactory_packages"
     built = sorted(path.parent.name for path in shipped.glob("*/.origin.json")
                    if json.loads(path.read_text()).get("trust") != "trusted")
@@ -129,11 +140,11 @@ def test_design_and_every_shipped_hand_written_mode_are_untouched(tmp_path):
 
 
 def test_a_smoke_record_outlives_the_run_start_that_finds_no_origin(tmp_path):
-    from refactory_dsh.design import DesignMode
+    from refactory_packages.review_pack.mode import Review
 
     run = tmp_path / "smoke"
     run_confine.mark(run, package="pkg", by=run_confine.SMOKE)
-    assert run_confine.mark_run(run, DesignMode) is True
+    assert run_confine.mark_run(run, Review) is True
     assert run_confine.find(run / "passes" / "data" / "0_x").run == run.resolve()
 
 
@@ -1030,3 +1041,95 @@ def test_each_run_of_the_self_check_is_scanned(tmp_path, project, inputs, monkey
     result = package_check.check(ctx, attempt="a1")
     assert not result.ok and result.payload["stage"] == stage, (result.payload, result.stdout)
     assert "reached outside its run folder" in result.stdout
+
+
+# ── authoring mode confinement ───────────────────────────────────────────────
+
+def test_is_authoring_identifies_all_authoring_modes():
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.design import DesignMode
+    from refactory_dsh.edit import EditMode
+    from refactory_dsh.fast import CreateFastMode, DesignFastMode, EditFastMode
+
+    for cls in (CreateMode, DesignMode, EditMode, CreateFastMode, DesignFastMode, EditFastMode):
+        assert run_confine.is_authoring(cls), cls.__name__
+        assert run_confine.is_authoring(cls()), cls.__name__
+
+    from refactory_packages.review_pack.mode import Review
+    assert not run_confine.is_authoring(Review)
+    assert not run_confine.is_authoring(Review())
+
+
+def test_authoring_mode_confinement_applies_on_the_walker(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("bwrap", ""))
+    run_confine.mark(tmp_path / "run", package="design", by=run_confine.AUTHORING)
+    found = run_confine.find(tmp_path / "run")
+    assert found is not None and found.by == run_confine.AUTHORING
+    call = run_confine.apply(found, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=found.run, cwd=None, confine=False, env=None)
+    assert call.confine is True
+    assert call.fence == found.run
+    assert call.in_run is True
+    for name in ("TMPDIR", "XDG_CACHE_HOME"):
+        assert Path(call.env[name]).is_relative_to(found.run)
+
+
+# ── checkout backstop ────────────────────────────────────────────────────────
+
+def test_checkout_backstop_catches_a_planted_change(tmp_path):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    subprocess.run(["git", "-C", str(checkout), "init", "-b", "main"], capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(checkout), "commit", "--allow-empty", "-m", "init"],
+                   capture_output=True, check=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+    run = tmp_path / "run"
+    run_confine.mark(run, package="design", by=run_confine.AUTHORING)
+
+    from unittest.mock import patch
+    with patch("refactory_dsh.paths.refactory_checkouts", return_value=[checkout]):
+        before = run_confine.snapshot_checkouts(run)
+        (checkout / "sitecustomize.py").write_text("# planted")
+        with pytest.raises(run_confine.CheckoutTampered, match="sitecustomize.py"):
+            run_confine.checkout_backstop(run, before)
+
+
+def test_checkout_backstop_ignores_changes_inside_the_run(tmp_path):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    subprocess.run(["git", "-C", str(checkout), "init", "-b", "main"], capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(checkout), "commit", "--allow-empty", "-m", "init"],
+                   capture_output=True, check=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+    run = checkout / "runs" / "r1"
+    run_confine.mark(run, package="design", by=run_confine.AUTHORING)
+
+    from unittest.mock import patch
+    with patch("refactory_dsh.paths.refactory_checkouts", return_value=[checkout]):
+        before = run_confine.snapshot_checkouts(run)
+        (run / "output.txt").write_text("ok")
+        run_confine.checkout_backstop(run, before)
+
+
+def test_checkout_backstop_ignores_preexisting_changes(tmp_path):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    subprocess.run(["git", "-C", str(checkout), "init", "-b", "main"], capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(checkout), "commit", "--allow-empty", "-m", "init"],
+                   capture_output=True, check=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+    run = tmp_path / "run"
+    run_confine.mark(run, package="design", by=run_confine.AUTHORING)
+    (checkout / "my_work.py").write_text("# developer's own work")
+
+    from unittest.mock import patch
+    with patch("refactory_dsh.paths.refactory_checkouts", return_value=[checkout]):
+        before = run_confine.snapshot_checkouts(run)
+        run_confine.checkout_backstop(run, before)
+
+
+def test_checkout_backstop_is_no_op_without_confinement(tmp_path):
+    run_confine.checkout_backstop(tmp_path / "unconfined", {})

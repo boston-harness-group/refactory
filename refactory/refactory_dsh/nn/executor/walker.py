@@ -1297,7 +1297,10 @@ class Executor:
                     self.ctx.set_fact(key, value)
             self._keep_visit(node, produced)
         elif node.kind == "agent":
+            from refactory_dsh.run_confine import snapshot_checkouts, checkout_backstop
+            before = snapshot_checkouts(self.ctx.workdir)
             self._visit_agent(node)
+            checkout_backstop(self.ctx.workdir, before)
         else:
             return self._visit_gate(node, answer)
         out = self.graph.out_edges(node.id)
