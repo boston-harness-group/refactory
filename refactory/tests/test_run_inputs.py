@@ -92,7 +92,7 @@ def _built(project: Path, *, inputs: str = 'INPUTS = ("data_dir", "script")',
     root.mkdir(parents=True)
     (root / "__init__.py").write_text(_INIT.format(name=name, inputs=inputs))
     (root / "mode.py").write_text(_MODE.format(name=name))
-    (root / registry.ORIGIN).write_text(json.dumps(origin or {"run_id": "r", "smoke": "passed"}))
+    (root / registry.ORIGIN).write_text(json.dumps(origin or {"run_id": "r", "smoke": "passed", "confined": True}))
     return registry.resolve(project, f"{name}/runner")[1]()
 
 
@@ -194,6 +194,19 @@ def test_a_large_input_is_copied_and_its_cost_said(project, person, tmp_path, mo
     assert "was copied into the run in" in err and f"{run_inputs.IN_PLACE}=data_dir" in err
 
 
+def test_an_old_package_without_confined_marker_is_not_rewritten(project, person, tmp_path):
+    """A package from main (no ``"confined": true``) is not confined and its inputs are
+    not copied, matching main's behaviour."""
+    folder, script = person
+    mode = _with(_built(project, origin={"run_id": "r", "trust": "generated"}),
+                 data_dir=str(folder), script=str(script))
+    run = (tmp_path / "run").resolve()
+    assert not run_confine.mark_run(run, mode)
+    values = mode.values()
+    assert run_inputs.rewrite(run, mode, values) == values
+    assert not (run / run_inputs.RECORD).exists()
+
+
 # ── a repo_change target ──────────────────────────────────────────────────────
 
 _FIX_INIT = '''\
@@ -231,7 +244,7 @@ def test_a_repo_change_target_points_at_the_runs_snapshot_and_delivery_names_the
     root.mkdir(parents=True)
     (root / "__init__.py").write_text(_FIX_INIT.format(name=name))
     (root / "mode.py").write_text(_FIX_MODE)
-    (root / registry.ORIGIN).write_text('{"run_id": "r"}')
+    (root / registry.ORIGIN).write_text('{"run_id": "r", "confined": true}')
     mode = _with(registry.resolve(project, f"{name}/make_pass")[1](), target=str(folder))
     model = FakeModel([fix, VERIFICATION_ANSWER])
     run = (tmp_path / "run").resolve()
