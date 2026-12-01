@@ -563,7 +563,6 @@ def create_delivery_nodes() -> tuple[Node, Node]:
 
 
 class CreateMode(build_loop.LoopLimits, Mode):
-    AUTHORING = True
     """Emit a package of modes from a brief.
 
     Unscored on purpose: its run is judged by whether the package it produced
@@ -576,6 +575,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
     design, emit, validate. Subclassing to change the intent is cheaper and truer
     than a second copy of the graph.
     """
+
+    AUTHORING = True
 
     name = "create"
     description = "design, emit and validate a whole package from a brief"

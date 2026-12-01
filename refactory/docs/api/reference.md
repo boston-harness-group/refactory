@@ -855,7 +855,7 @@ create-mode: a mode whose output is a whole package.
 
 - **`CreateConfig`** — What to create, and how hard to try.
 - **`CreateError`** — create-mode could not produce a working package.
-- **`CreateMode`** — The build loop's limits that follow a run's knobs, for a `Mode` that calls
+- **`CreateMode`** — Emit a package of modes from a brief.
 - **`CreateResult`** — What the run produced.
 - **`create`** — Run create-mode once. Returns what was created, or raises why it was not.
 - **`create_delivery_nodes`** — create's delivery (`build_loop.wire_build_loop`'s ``deliver`` and
@@ -895,7 +895,7 @@ design-v2: a brief in, a checked software artifact out.
 | function | `design_delivery_nodes` | `() -> 'tuple[Node, Node]'` |
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
 
-- **`DesignMode`** — The build loop's limits that follow a run's knobs, for a `Mode` that calls
+- **`DesignMode`** — Design, emit and check a software artifact.
 - **`design_delivery_nodes`** — Design mode's delivery (`build_loop.wire_build_loop`'s ``deliver`` and
 - **`main`** — ``python -m refactory_dsh.design --name <n> --brief <text> --check <cmd>``.
 
