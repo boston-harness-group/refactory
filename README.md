@@ -2,7 +2,9 @@
 
 ![Refactory — agentic harnesses, built to improve](refactory/docs/assets/refactory-hero.svg)
 
-Refactory is a graph runner and an outer-loop optimizer for agentic harnesses. A harness is a **mode**: an explicit graph of coding agents, deterministic code steps, checks, loops and approval gates, which runs on either of two runtimes: a TypeScript spine that runs steerable sessions from the terminal and browser, and a Python walker that the outer loop uses to evaluate candidates. Run any mode from a terminal or the browser and steer it while it works. The outer loop searches that graph against a task’s scorer (its structure as well as its prompts and knobs) and keeps candidates by validation score and audits the winner on held-out items before adoption. Its parts are a library, so new optimization algorithms are written from the same pieces: PyTorch for harnesses. Create, Edit and Design are modes built on top.
+**Build agentic harnesses as graphs. Let Refactory make them better.**
+
+Refactory lets you lay out how agents work as an explicit graph you can run, watch and steer: who does what, what gets checked, when work loops back. Then point its optimizer at a task and it searches for a better harness — rewriting prompts, tuning settings and reshaping the graph itself, and keeping the changes that score better on your task. Think PyTorch for harnesses: the pieces are a library, so you can compose your own workflows, and even your own optimization algorithms.
 
 [Get started](refactory/docs/getting-started.md) · [Terminal & GUI](refactory/docs/interfaces.md) · [Command reference](refactory/docs/cli.md) · [Write a mode](refactory/docs/tutorials/01-write-a-mode.md) · [Panel guide](refactory/docs/tutorials/07-pick-and-watch-from-the-panel.md) · [Upstream compatibility](refactory/docs/upstream-compatibility.md)
 
@@ -14,6 +16,10 @@ Refactory is a graph runner and an outer-loop optimizer for agentic harnesses. A
 - **An artifact:** Design builds software, files or reports against a brief and a check command.
 
 ![Create and Edit produce reusable modes; Design produces artifacts; scored modes can be run, optimized and adopted](refactory/docs/assets/refactory-flow.svg)
+
+## How it works
+
+A harness is a **mode**: an explicit graph of coding agents, deterministic code steps, checks, loops and approval gates. It runs on two runtimes: a TypeScript spine that runs interactive sessions from the terminal and browser, and a Python walker that the outer loop uses to evaluate candidates. The outer loop searches that graph against a task's scorer (its structure as well as its prompts and knobs) and keeps candidates by validation score and audits the winner on held-out items before adoption. Create, Edit and Design are modes built on top.
 
 ## Why explicit graphs?
 
