@@ -256,6 +256,113 @@ def _train_key(candidate: Candidate) -> float:
     """A candidate's train score for breaking a val tie; a failed train run counts lowest."""
     return float(candidate.score) if candidate.score is not None else float("-inf")
 
+
+def _speed_per_item(candidate: Candidate,
+                    records: Sequence[Mapping[str, Any]] | None = None) -> float | None:
+    """Median per-item seconds from train item records, or ``duration_s / items`` as a
+    fallback.  ``None`` when no timing data exists."""
+    if records:
+        durations = sorted(float(r["duration_s"]) for r in records
+                           if isinstance(r.get("duration_s"), (int, float))
+                           and not isinstance(r.get("duration_s"), bool))
+        if durations:
+            middle = len(durations) // 2
+            return (durations[middle] if len(durations) % 2
+                    else (durations[middle - 1] + durations[middle]) / 2)
+    items = len(records) if records else 0
+    if items and candidate.duration_s > 0:
+        return candidate.duration_s / items
+    return None
+
+
+def _cost_per_item(candidate: Candidate,
+                   records: Sequence[Mapping[str, Any]] | None = None) -> float | None:
+    """Model tokens per item (or cost per item when available).  A candidate with
+    ``model_calls == 0`` counts as zero (code-only).  ``None`` when no data exists."""
+    items = len(records) if records else 0
+    if not items:
+        return None
+    if candidate.model_calls == 0:
+        return 0.0
+    cost = (candidate.measurements or {}).get("cost")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+        return float(cost) / items
+    if candidate.model_calls > 0:
+        return float(candidate.model_calls) / items
+    return None
+
+
+def _speed_bucket(speed: float) -> int:
+    """Quantise a per-item speed so that two values within 10% of each other land in
+    the same bucket.  Uses ``round(log2(speed))`` — bins are powers of two, so a 10%
+    difference never crosses a boundary.  Speeds that differ by more than ~40% are in
+    different bins; the motivating 85x case (0.2 s vs 17 s) is clearly separated."""
+    import math
+    return round(math.log2(max(speed, 1e-9)))
+
+
+def _tiebreak_key(candidate: Candidate,
+                  order: int,
+                  records: Sequence[Mapping[str, Any]] | None = None) -> tuple:
+    """Full tie-break key for ranking candidates beyond val and train scores.
+
+    Returns a tuple that sorts ascending (lower is better for each field):
+      (speed_key, cost_key, order)
+
+    Speed: lower per-item seconds wins.  Two speeds within 10% of each other are
+    treated as a tie (same bucket) so timing noise doesn't decide.
+
+    Cost: lower model tokens (or dollars) per item wins.
+
+    A missing value never wins: ``inf`` pushes the candidate to the end of that
+    criterion, and the final ``order`` (population index) is the deterministic
+    fallback.
+    """
+    speed = _speed_per_item(candidate, records)
+    cost = _cost_per_item(candidate, records)
+    sbucket = _speed_bucket(speed) if speed is not None else float("inf")
+    cost_key = cost if cost is not None else float("inf")
+    return (sbucket, cost_key, order)
+
+
+def _candidate_rank_key(candidate: Candidate,
+                        order: int,
+                        records: Sequence[Mapping[str, Any]] | None = None,
+                        *,
+                        val_score: float | None = None) -> tuple:
+    """Full ranking key: val score (when given), train score, speed, cost, population
+    order.  Sorts ascending -- negate scores so higher is better.
+
+    Used by every ranking and selection site except ``single`` (SkillOpt's strict
+    "beats the incumbent" acceptance rule, unchanged) and ``paired`` (statistical test).
+    """
+    val = -val_score if val_score is not None else 0.0
+    train = -_train_key(candidate)
+    return (val, train, *_tiebreak_key(candidate, order, records))
+
+
+def _tiebreak_reason(winner: Candidate, loser: Candidate,
+                     winner_records: Sequence[Mapping[str, Any]] | None = None,
+                     loser_records: Sequence[Mapping[str, Any]] | None = None) -> str:
+    """Human-readable explanation of which criterion decided between two tied
+    candidates.  Returns an empty string when no tie-break was needed."""
+    wt, lt = _train_key(winner), _train_key(loser)
+    if wt != lt:
+        return ""
+    ws = _speed_per_item(winner, winner_records)
+    ls = _speed_per_item(loser, loser_records)
+    if ws is not None and ls is not None:
+        ratio = max(ws, ls) / max(min(ws, ls), 1e-9)
+        if ratio > 1.1:
+            return (f"tied on val and train; won on speed: "
+                    f"{ws:.1f} s vs {ls:.1f} s per item")
+    wc = _cost_per_item(winner, winner_records)
+    lc = _cost_per_item(loser, loser_records)
+    if wc is not None and lc is not None and wc != lc:
+        return (f"tied on val and train; won on cost: "
+                f"{wc:.2f} vs {lc:.2f} per item")
+    return ""
+
 @dataclass
 class LoopConfig:
     """How a run is shaped."""
@@ -438,21 +545,22 @@ class LoopConfig:
     #: With ``val_gate``, how the validation average selects (``SELECTIONS``):
     #:
     #: - ``checkpoint``: training as in ML. Each round's change is applied (of several,
-    #:   the one with the highest train score, the earlier on a tie) unless its graph is
-    #:   broken: refused by the validator, vetoed by the integrity judge, failing the
-    #:   smoke check after repair, or failing its train run. Only the applied candidate
-    #:   is rolled out on val, once: a checkpoint. The seed's and a round's lone child's val
-    #:   run goes beside its train run, sharing ``max_items_in_flight`` (a round takes
-    #:   about the slower of the two when the limit fits both); val runs after train with
-    #:   several children, ``max_concurrent_evaluations`` 1, a time or token budget, too
-    #:   little ``max_rollouts`` room, its val result already held (a resume), another
-    #:   candidate still waiting for a gate decision (a resume), a parts manifest with no
-    #:   val, or a model client other than ``DshModelClient``. Each run's tokens and cost leave out what
-    #:   the other spent, for workers that write receipts. The winner is
-    #:   the best checkpoint on val (a tie goes to the earlier one); the early stop counts
-    #:   rounds without a new best. No parent is re-scored: train rollouts use one seed
-    #:   for the whole run (the first epoch's), so a child and its parent are compared on
-    #:   the same shuffle.
+    #:   the one with the highest train score; on a tie, the faster per-item, then the
+    #:   cheaper, then the earlier) unless its graph is broken: refused by the validator,
+    #:   vetoed by the integrity judge, failing the smoke check after repair, or failing
+    #:   its train run. Only the applied candidate is rolled out on val, once: a
+    #:   checkpoint. The seed's and a round's lone child's val run goes beside its train
+    #:   run, sharing ``max_items_in_flight`` (a round takes about the slower of the two
+    #:   when the limit fits both); val runs after train with several children,
+    #:   ``max_concurrent_evaluations`` 1, a time or token budget, too little
+    #:   ``max_rollouts`` room, its val result already held (a resume), another candidate
+    #:   still waiting for a gate decision (a resume), a parts manifest with no val, or a
+    #:   model client other than ``DshModelClient``. Each run's tokens and cost leave out
+    #:   what the other spent, for workers that write receipts. The winner is the best
+    #:   checkpoint on val (a tie goes to the faster, then cheaper, then earlier); the
+    #:   early stop counts rounds without a new best. No parent is re-scored: train
+    #:   rollouts use one seed for the whole run (the first epoch's), so a child and its
+    #:   parent are compared on the same shuffle.
     #:   The default loop with a single-parent optimizer only.
     #: - ``single``: SkillOpt's line. A candidate is kept only if its val score strictly
     #:   beats the incumbent's (the gate's current candidate), and the incumbent (with
@@ -461,7 +569,7 @@ class LoopConfig:
     #:   val score (ties at the edge kept). Parents come from the pool, each strategy
     #:   and parent picker choosing among them by val. The incumbent still changes only
     #:   on a strictly higher val score (a tie goes to the higher train score, then the
-    #:   earlier candidate), and it is the winner.
+    #:   faster, then the cheaper, then the earlier candidate), and it is the winner.
     #: - ``paired``: re-scores the incumbent each round and accepts a candidate only
     #:   when a one-sided paired test (McNemar for binary, sign-flip permutation for
     #:   graded) on same-round per-item val scores beats the incumbent, with

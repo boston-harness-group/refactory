@@ -54,7 +54,7 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import HOLDOUT_FILE, LoopConfig, NOT_APPLIED, OVERFIT_THRESHOLD, SEED_WINNER_NOTE, gap_standard_error
+from refactory_dsh.loop.config import HOLDOUT_FILE, LoopConfig, NOT_APPLIED, OVERFIT_THRESHOLD, SEED_WINNER_NOTE, _candidate_rank_key, _cost_per_item, _speed_per_item, _tiebreak_reason, gap_standard_error, item_time_spread
 
 import hashlib
 import subprocess
@@ -468,41 +468,54 @@ class _ReportMixin:
         this one ranking, so a dismissed branch cannot come back as the best answer.
         """
         if self.config.val_gate and self.selection_mode() == "pool":
-            # The pool, the incumbent first: what every choice under ``pool`` reads.
             pool = self._pool()
             return pool[:limit] if limit else pool
+        records = getattr(self, "_train_item_records", {})
         if self.config.val_gate and self.selection_mode() == "checkpoint":
-            # The checkpoints (every applied candidate), the best on val first (the
-            # winner; of a val tie, the earlier), then by val score, then population order.
             gate = self._gate()
             accepted = set(self._gate_accepted)
             order = {c.id: index for index, c in enumerate(self.population)}
             ordered = sorted(
                 [c for c in self._evaluated() if c.id in accepted and c.id not in self.rejected],
-                key=lambda c: (c.id != gate.best_id, -gate.cache.get(c.id, 0.0), order[c.id]))
+                key=lambda c: (c.id != gate.best_id,
+                               *_candidate_rank_key(c, order[c.id], records.get(c.id),
+                                                    val_score=gate.cache.get(c.id, 0.0))))
             return ordered[:limit] if limit else ordered
         if self.config.val_gate:
-            # The candidates the gate accepted, a failed train run included, ranked
-            # by their val score: what the gate selects on, not the train score.
-            gate = self._gate()  # restores the decisions on a resumed or replayed run
+            gate = self._gate()
             accepted = set(self._gate_accepted)
+            order = {c.id: index for index, c in enumerate(self.population)}
             ordered = sorted(
                 [c for c in self._evaluated() if c.id in accepted and c.id not in self.rejected],
-                key=lambda c: (-gate.cache.get(c.id, 0.0), c.id),
+                key=lambda c: _candidate_rank_key(c, order[c.id], records.get(c.id),
+                                                  val_score=gate.cache.get(c.id, 0.0)),
             )
             return ordered[:limit] if limit else ordered
+        order = {c.id: index for index, c in enumerate(self.population)}
         ordered = sorted(
             [
                 c
                 for c in self._evaluated()
                 if c.exit_ok and c.score is not None and c.id not in self.rejected
             ],
-            key=lambda c: (-(c.score or 0.0), c.id),
+            key=lambda c: _candidate_rank_key(c, order[c.id], records.get(c.id)),
         )
         return ordered[:limit] if limit else ordered
 
     def _evaluated(self) -> list[Candidate]:
         return [c for c in self.population if c.evaluated]
+
+    def _winner_tiebreak_reason(self, best: Candidate | None,
+                                board: list[Candidate]) -> str | None:
+        """When the winner and the runner-up tied on score, explain which criterion
+        decided: speed, cost or population order."""
+        if best is None or len(board) < 2:
+            return None
+        second = board[1]
+        records = getattr(self, "_train_item_records", {})
+        reason = _tiebreak_reason(best, second,
+                                  records.get(best.id), records.get(second.id))
+        return reason or None
 
     def _unevaluated(self) -> list[str]:
         """Candidates the run kept but never ran, because it stopped at its bound.
@@ -529,12 +542,16 @@ class _ReportMixin:
             "nodes": nodes,
             "size_cost": round(self.config.parsimony * nodes, 6),
         }
-        # Its measured model cost per train item, when the run measured cost: what a request
-        # whose objective carries a cost term shows beside each candidate.
+        records = self._train_item_records.get(candidate.id) or ()
+        items = len(records)
         cost = (candidate.measurements or {}).get("cost")
-        items = len(self._train_item_records.get(candidate.id) or ())
         if isinstance(cost, (int, float)) and items:
             row["cost_per_item"] = round(float(cost) / items, 6)
+        speed = _speed_per_item(candidate, list(records))
+        if speed is not None:
+            row["per_item_s"] = round(speed, 2)
+        if items and candidate.model_calls:
+            row["tokens_per_item"] = round(candidate.model_calls / items, 1)
         gate = self._gate_decision(candidate.id, detail=detail)
         if gate is not None:
             row["gate"] = gate
@@ -741,6 +758,7 @@ class _ReportMixin:
             "best": self._row(best, detail=True) if best else None,
             "best_score": best.score if best else None,
             "raw_best_score": best.raw_score if best else None,
+            "tiebreak_reason": self._winner_tiebreak_reason(best, board),
             "seed_score": self.population[0].score if self.population and self.population[0].exit_ok else None,
             "seed_raw_score": self.population[0].raw_score if self.population and self.population[0].exit_ok else None,
             "improvement": {"status": "observed" if best and self.population and self.population[0].score is not None and best.score is not None and best.score > self.population[0].score else "none",

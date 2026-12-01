@@ -235,10 +235,12 @@ val score. `selection` says how it selects:
 - **`checkpoint`**: training as in ML. Each round's change is applied unless its graph
   is broken: refused by the validator, vetoed by the integrity judge, failing the smoke
   check after repair (`E-smoke`, below), or failing its train run. Of several children
-  (a batch, a portfolio round) the one with the highest train score is applied, the
-  earlier on a tie. Only the applied candidate is rolled out on val, once: a checkpoint.
-  It becomes current (the next round's only parent, and the candidate the request shows),
-  and the best when its val score beats the best's (a tie keeps the earlier). The winner is the best checkpoint: the
+  (a batch, a portfolio round) the one with the highest train score is applied; on a
+  tie, the faster per item (speeds within 10% count as equal), then the cheaper per
+  item, then the earlier. Only the applied candidate is rolled out on val, once: a
+  checkpoint. It becomes current (the next round's only parent, and the candidate the
+  request shows), and the best when its val score beats the best's (a tie goes to the
+  faster, then cheaper, then earlier). The winner is the best checkpoint: the
   leaderboard lists the checkpoints, the best first, then by val score, then by age,
   and the report, `adopt` and the final evaluation's best name it. The early stop is
   unchanged: `early_stop_patience` counts rounds without a new best. No parent is
@@ -283,7 +285,8 @@ val score. `selection` says how it selects:
   judged candidate a person has not rejected instead, and apply their own rule by val:
   the archive's own limit (12), tournaments, the best of each island, each niche's
   champion, the per-item frontier (below). So a new structure ranked below the pool keeps its niche or island. The incumbent still changes only on a strictly higher val score (a tie
-  goes to the higher train score, then the earlier candidate), and it is the winner. The
+  goes to the higher train score, then the faster per item, then the cheaper per item,
+  then the earlier candidate), and it is the winner. The
   default for every other strategy and for the population optimizers and pickers.
 
 ### The per-item frontier picker (`parent_picker: pareto`)

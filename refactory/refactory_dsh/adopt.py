@@ -34,6 +34,8 @@ from pathlib import Path
 from typing import Any
 
 from refactory_dsh import registry
+from refactory_dsh.loop.config import _cost_per_item, _speed_per_item, _tiebreak_key
+from refactory_dsh.optim import Candidate
 from refactory_dsh.paths import project_for_nodes
 
 #: Where the pinned state and the provenance of an adoption live, beside the mode.
@@ -78,6 +80,36 @@ def _journal_entries(run_root: Path) -> list[dict[str, Any]]:
         if isinstance(loaded, dict):
             entries.append(loaded)
     return entries
+
+
+def _candidate_meta(entries: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Per-candidate metadata from journal events: duration_s, model_calls, measurements,
+    and train item records (for the speed/cost tie-break)."""
+    meta: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        cid = str(entry.get("id") or "")
+        if entry.get("event") == "evaluation" and cid:
+            meta.setdefault(cid, {})
+            meta[cid]["duration_s"] = float(entry.get("duration_s") or 0.0)
+            meta[cid]["model_calls"] = int(entry.get("model_calls") or 0)
+            meta[cid]["measurements"] = dict(entry.get("measurements") or {})
+        elif entry.get("event") == "train_records" and cid:
+            meta.setdefault(cid, {})
+            meta[cid]["records"] = list(entry.get("records") or [])
+    return meta
+
+
+def _adopt_tiebreak(cid: str, order: int, meta: dict[str, dict[str, Any]],
+                    trains: dict[str, float]) -> tuple:
+    """Tie-break key for adopt, matching _candidate_rank_key's order."""
+    m = meta.get(cid, {})
+    c = Candidate.from_state({})
+    c.score = trains.get(cid)
+    c.duration_s = float(m.get("duration_s") or 0.0)
+    c.model_calls = int(m.get("model_calls") or 0)
+    c.measurements = dict(m.get("measurements") or {})
+    records = m.get("records")
+    return _tiebreak_key(c, order, records)
 
 
 def _score_by_id(entries: list[dict[str, Any]]) -> dict[str, float]:
@@ -145,7 +177,9 @@ def best(run_root: Path) -> dict[str, Any]:
     scores = _score_by_id(entries)
     rejected = _rejected_ids(entries)
 
-    scored: list[tuple[float, str, dict[str, Any], list[Any]]] = []
+    meta = _candidate_meta(entries)
+    scored: list[tuple[float, str, dict[str, Any], list[Any], int]] = []
+    order_index = 0
     for entry in entries:
         if entry.get("event") != "candidate":
             continue
@@ -154,19 +188,22 @@ def best(run_root: Path) -> dict[str, Any]:
             continue
         candidate_id = str(entry.get("id") or "")
         if candidate_id in rejected:
+            order_index += 1
             continue
         score = scores.get(candidate_id)
         if score is None:
+            order_index += 1
             continue
-        scored.append((score, candidate_id, state, list(entry.get("edits") or ())))
+        scored.append((score, candidate_id, state, list(entry.get("edits") or ()), order_index))
+        order_index += 1
 
     if not scored:
         raise AdoptionError(
             f"{run_root} recorded no candidate that ran successfully, scored and kept its state; "
             "there is nothing to adopt"
         )
-    winner_score, winner_id, winner_state, winner_edits = min(
-        scored, key=lambda candidate: (-candidate[0], candidate[1])
+    winner_score, winner_id, winner_state, winner_edits, _ = min(
+        scored, key=lambda c: (-c[0], *_adopt_tiebreak(c[1], c[4], meta, scores))
     )
     return {
         "run": str(run_root),
@@ -211,26 +248,26 @@ def _gate_winner(run_root: Path, entries: list[dict[str, Any]]) -> dict[str, Any
             f"{run_root} ran with the validation gate, which accepted no candidate that a "
             "person has not rejected and whose state was recorded; there is nothing to adopt"
         )
+    trains = _score_by_id(entries)
+    meta = _candidate_meta(entries)
+    order = {cid: index for index, cid in enumerate(states)}
     if gate.get("selection") == "checkpoint":
-        # Loop.leaderboard's order under checkpoint: the best checkpoint on val (of a val
-        # tie, the earlier), then val score descending, then the earlier candidate.
-        order = {cid: index for index, cid in enumerate(states)}
         best_id = str(gate.get("best_candidate_id") or "")
         winner_id = min(eligible, key=lambda cid: (
-            cid != best_id, -cache.get(cid, 0.0), order.get(cid, len(order))))
+            cid != best_id, -cache.get(cid, 0.0),
+            -(trains[cid] if trains.get(cid) is not None else float("-inf")),
+            *_adopt_tiebreak(cid, order.get(cid, len(order)), meta, trains)))
     elif pool:
-        # Loop._pool's order: the incumbent first, then val score descending, a tie by
-        # the higher train score (a failed train run lowest), then the earlier candidate.
-        trains = _score_by_id(entries)
-        order = {cid: index for index, cid in enumerate(states)}
         current = str(gate.get("current_candidate_id") or "")
         winner_id = min(eligible, key=lambda cid: (
             cid != current, -cache.get(cid, 0.0),
             -(trains[cid] if trains.get(cid) is not None else float("-inf")),
-            order.get(cid, len(order))))
+            *_adopt_tiebreak(cid, order.get(cid, len(order)), meta, trains)))
     else:
-        # Loop.leaderboard's order under val_gate: val score descending, then id.
-        winner_id = min(eligible, key=lambda cid: (-cache.get(cid, 0.0), cid))
+        winner_id = min(eligible, key=lambda cid: (
+            -cache.get(cid, 0.0),
+            -(trains[cid] if trains.get(cid) is not None else float("-inf")),
+            *_adopt_tiebreak(cid, order.get(cid, len(order)), meta, trains)))
     found = states[winner_id]
     score = cache.get(winner_id, 0.0)
     train = _score_by_id(entries).get(str(winner_id))
