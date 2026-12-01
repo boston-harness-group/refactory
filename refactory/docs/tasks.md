@@ -128,6 +128,42 @@ The loop picks up the manifest automatically before the first evaluation
 (an explicit `config.parts_manifest` overrides it). The same seed always
 gives the same manifest; a different seed gives a different one.
 
+### Stratified splits
+
+The `stratify` key names an item field to stratify by, so every label
+(or bin) appears in every split at roughly the same proportion.
+
+```python
+split = {"val": 0.33, "test": 0.33, "seed": 0, "stratify": "answer"}
+```
+
+```toml
+[split]
+val = 0.33
+test = 0.33
+seed = 0
+stratify = "answer"
+```
+
+**Categorical fields** (string values): each group is shuffled with the
+seed and divided by the fractions using largest-remainder rounding, so
+totals match as closely as possible and every group appears in every split
+when it has at least 3 items.  Groups smaller than 3 items are pooled
+into one remainder group and divided the same way.
+
+**Numeric fields** (int/float values): binned into 5 equal-size quantile
+groups before stratification.
+
+**Default behaviour (classification tasks):** when `stratify` is omitted
+and the answer field is categorical — string answers, at most 50 distinct
+values, each value appearing at least 3 times — the split is stratified
+by the answer automatically.  Tasks scored by a grader with no categorical
+answer (continuous scores, free-form answers, or answers that don't meet
+the thresholds) keep the plain seeded shuffle.
+
+**Disabling:** set `stratify = false` (TOML) or `"stratify": False`
+(Python) to force the plain shuffle even when the answer field qualifies.
+
 ## Checking a task
 
 `refactory task check <task-ref>` runs five cheap (no model calls) checks before
