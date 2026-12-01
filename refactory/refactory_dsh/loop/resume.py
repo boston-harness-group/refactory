@@ -331,7 +331,7 @@ class _ResumeMixin:
                     "with the same package version, or start a new run")
     #: The settings that shape how a run selects, which a resumed run keeps as it
     #: recorded them (``_keep_recorded_run_shape``): the epochs already run selected so.
-    RESUME_KEEPS = ("selection", "pool_size")
+    RESUME_KEEPS = ("selection", "pool_size", "integrity_judge")
 
     def _keep_recorded_run_shape(self) -> None:
         """On resume, put back the run's recorded ``RESUME_KEEPS`` settings from its
@@ -365,6 +365,8 @@ class _ResumeMixin:
                     continue
             if key == "pool_size" and (isinstance(value, bool) or not isinstance(value, int)
                                        or value < 1):
+                continue
+            if key == "integrity_judge" and not isinstance(value, (str, dict)):
                 continue
             current = getattr(self.config, key)
             if self._shape_value(key, current) == self._shape_value(key, value):
