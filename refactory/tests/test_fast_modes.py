@@ -61,6 +61,18 @@ def test_design_catches_known_defect_and_repairs_within_bound(tmp_path, monkeypa
     assert PLAN in client.prompts[1] and PLAN in client.prompts[2]
 
 
+def test_design_fast_validation_fact_reports_check_result(tmp_path, monkeypatch):
+    """The validation fact must report the actual check result, not the placeholder."""
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    good = "===FILE: answer.py===\nassert 1 + 1 == 2\n"
+    client = FakeModel([PLAN, good, QA_PASS, VERIFICATION_ANSWER])
+    run = DesignFastMode().run(tmp_path / "run", model=client,
+                               task={"name": "val_fact", "brief": "assert two", "check": f"{sys.executable} answer.py"})
+    assert run.exit_ok, run.error
+    assert run.facts["validation"] == "(the check passed)", (
+        f"validation fact should report check result, got {run.facts['validation']!r}")
+
+
 def test_a_check_with_no_target_imports_refactory_however_the_shell_path_reads(tmp_path, monkeypatch):
     """An artifact built for refactory is checked with refactory's interpreter, even when the
     launching shell's PATH does not have refactory's venv (as `.venv/bin/refactory` leaves it)."""

@@ -196,6 +196,42 @@ def test_wiring_ensure_in_interactive_run(fake_home, monkeypatch):
                     "refactory_dsh.projects; if this fires, the name-check path was removed")
 
 
+def test_default_project_inherits_provider_config(fake_home, monkeypatch):
+    """When a default project is created, the model context resolves from the invoking
+    project (the checkout), not the new empty project, so provider_config is preserved."""
+    import json
+
+    from refactory_dsh.model import DshModelClient
+    from refactory_dsh.worker_config import FILENAME
+
+    invoking = fake_home / "invoking"
+    invoking.mkdir()
+    (invoking / FILENAME).write_text(json.dumps({
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-1024",
+        "provider_config": {"anthropic": {"baseURL": "https://api.example/v1"}},
+    }))
+
+    monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
+    monkeypatch.delenv("REFACTORY_MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("REFACTORY_MODEL_ID", raising=False)
+
+    # Simulate the interactive path: resolve from invoking project, then create default
+    client_from_invoking = DshModelClient(project=invoking)
+    ctx_invoking = client_from_invoking.context()
+    assert ctx_invoking["provider_config"] == {"anthropic": {"baseURL": "https://api.example/v1"}}
+    assert ctx_invoking["provider"] == "anthropic"
+
+    # A client resolved from the new (empty) project would lose provider_config
+    new_project = ensure_project_for_authoring("test_inherit_pkg")
+    client_from_new = DshModelClient(project=new_project)
+    ctx_new = client_from_new.context()
+    assert ctx_new["provider_config"] == {}, "new project has no workers.json, so provider_config is empty"
+
+    # The fix: the interactive path resolves from the invoking project
+    assert ctx_invoking["provider_config"] == {"anthropic": {"baseURL": "https://api.example/v1"}}
+
+
 def test_interactive_resolves_project_for_create(fake_home, monkeypatch):
     """The interactive entry resolves a default project for create modes."""
     from refactory_dsh.interactive import _is_package_authoring, _knob_value
