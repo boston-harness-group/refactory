@@ -229,6 +229,10 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
                            env={outcomes.PROBE_ENV: outcomes.PROBE_SATISFIED,
                                 outcomes.KEY_ENV: key}, **split)
     written = input_guard.copy_changes(before, input_guard.snapshot_copies(copies))
+    # Confinement (`run_confine`) re-copies inputs into the run; a write there is the same
+    # offence (`run_inputs.copy_changes` checks those copies against the same baseline).
+    from refactory_dsh import run_inputs
+    written = written or run_inputs.copy_changes(workdir, before)
     if check_input:
         input_guard.check(ctx.workdir, at=guard)
     verdict_files = _kept(workdir, outcomes.VERDICT_FILE)
