@@ -657,13 +657,14 @@ def test_card_fingerprint_changes_with_inputs(tmp_path, monkeypatch):
         f'source = "{data.name}"\ninputs = ["q"]\nanswer = "a"\nscorer = "exact_match"\n'
     )
     resolved1 = _resolve_card_fingerprint(tmp_path, monkeypatch, "task.toml")
-    hash1 = resolved1["evaluation_context"]["dependencies"]["task.toml"]
+    abs_key = str((tmp_path / "task.toml").resolve())
+    hash1 = resolved1["evaluation_context"]["dependencies"][abs_key]
 
     card.write_text(
         f'source = "{data.name}"\ninputs = ["q", "extra"]\nanswer = "a"\nscorer = "exact_match"\n'
     )
     resolved2 = _resolve_card_fingerprint(tmp_path, monkeypatch, "task.toml")
-    hash2 = resolved2["evaluation_context"]["dependencies"]["task.toml"]
+    hash2 = resolved2["evaluation_context"]["dependencies"][abs_key]
 
     assert hash1 != hash2, "different inputs must give different dependency hash"
 
@@ -678,11 +679,12 @@ def test_card_fingerprint_changes_with_data_file(tmp_path, monkeypatch):
         f'source = "{data.name}"\ninputs = ["q"]\nanswer = "answer"\nscorer = "exact_match"\n'
     )
     resolved1 = _resolve_card_fingerprint(tmp_path, monkeypatch, "task.toml")
-    hash1 = resolved1["evaluation_context"]["dependencies"]["task.toml"]
+    abs_key = str((tmp_path / "task.toml").resolve())
+    hash1 = resolved1["evaluation_context"]["dependencies"][abs_key]
 
     data.write_text('{"id": "1", "q": "Q?", "answer": "A"}\n{"id": "2", "q": "Q2", "answer": "B"}\n')
     resolved2 = _resolve_card_fingerprint(tmp_path, monkeypatch, "task.toml")
-    hash2 = resolved2["evaluation_context"]["dependencies"]["task.toml"]
+    hash2 = resolved2["evaluation_context"]["dependencies"][abs_key]
 
     assert hash1 != hash2, "changed data file must change the dependency hash"
 

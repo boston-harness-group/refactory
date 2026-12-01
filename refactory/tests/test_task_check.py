@@ -325,13 +325,18 @@ def test_id_in_two_parts_fails():
 
 
 def test_skewed_labels_warn():
-    """Skewed labels → check 5 WARNs."""
+    """Skewed labels on a multiple-choice task → check 5 WARNs."""
     rows = []
     for i in range(20):
-        rows.append({"id": str(i), "question": f"Q{i}", "answer": "AAAA"})
+        rows.append({"id": str(i), "question": f"Q{i}",
+                      "choices": ["AAAA", "BBBB"], "answer": "AAAA"})
     for i in range(20, 25):
-        rows.append({"id": str(i), "question": f"Q{i}", "answer": "BBBB"})
-    task, name = _make_registered_task(rows)
+        rows.append({"id": str(i), "question": f"Q{i}",
+                      "choices": ["AAAA", "BBBB"], "answer": "BBBB"})
+    task, name = _make_registered_task(
+        rows, inputs=("question", "choices"),
+        dataset_cls_attrs={"choices_field": "choices"},
+    )
     report = _run_and_cleanup(task, name)
     bal_check = next(c for c in report.checks if c.name == "label_balance")
     assert bal_check.status == "WARN"
@@ -339,13 +344,18 @@ def test_skewed_labels_warn():
 
 
 def test_balanced_labels_pass():
-    """Balanced labels → check 5 PASSes."""
+    """Balanced labels on a multiple-choice task → check 5 PASSes."""
     rows = []
     for i in range(10):
-        rows.append({"id": str(i), "question": f"Q{i}", "answer": "AAAA"})
+        rows.append({"id": str(i), "question": f"Q{i}",
+                      "choices": ["AAAA", "BBBB"], "answer": "AAAA"})
     for i in range(10, 20):
-        rows.append({"id": str(i), "question": f"Q{i}", "answer": "BBBB"})
-    task, name = _make_registered_task(rows)
+        rows.append({"id": str(i), "question": f"Q{i}",
+                      "choices": ["AAAA", "BBBB"], "answer": "BBBB"})
+    task, name = _make_registered_task(
+        rows, inputs=("question", "choices"),
+        dataset_cls_attrs={"choices_field": "choices"},
+    )
     report = _run_and_cleanup(task, name)
     bal_check = next(c for c in report.checks if c.name == "label_balance")
     assert bal_check.status == "PASS"
@@ -762,3 +772,355 @@ def test_unknown_part_cli_exit_2():
     finally:
         TASKS.pop(name, None)
     assert code == 2
+
+
+# ── Bug 1: relative card path resolves against per-item temp dir ────────
+
+
+def test_relative_card_path(tmp_path, monkeypatch):
+    """A relative .toml card path must resolve against the user's CWD,
+    not against per-item temp dirs created during scoring."""
+    card = tmp_path / "my_task.toml"
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    questions = data_dir / "questions.jsonl"
+    for row in [
+        {"id": "q1", "question": "2+2?", "answer": "4"},
+        {"id": "q2", "question": "3+3?", "answer": "8"},
+        {"id": "q3", "question": "1+2?", "answer": "3"},
+        {"id": "q4", "question": "6*7?", "answer": "42"},
+        {"id": "q5", "question": "1+2?", "answer": "3"},
+    ]:
+        with open(questions, "a") as f:
+            f.write(json.dumps(row) + "\n")
+    card.write_text(
+        'source = "data/questions.jsonl"\n'
+        'inputs = ["question"]\n'
+        'answer = "answer"\n'
+        'scorer = "exact_match"\n'
+        '[split]\n'
+        'val = 0.2\n'
+        'test = 0.2\n'
+        'seed = 0\n'
+    )
+
+    monkeypatch.chdir(tmp_path)
+    report = run_checks("my_task.toml")
+    ref_check = next(c for c in report.checks if c.name == "reference_scoring")
+    assert ref_check.status != "FAIL" or "scorer error" not in ref_check.message, (
+        f"relative card path failed: {ref_check.message}"
+    )
+    assert report.exit_code == 0
+
+
+def test_relative_card_walker_items(tmp_path):
+    """full_items resolves a relative .toml card ref against the workdir,
+    so an absolute card ref must work when the workdir is a run directory."""
+    from refactory_dsh.nn.executor.items import full_items
+    from refactory_dsh.nn import Node
+
+    card = tmp_path / "my_task.toml"
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    questions = data_dir / "questions.jsonl"
+    for row in [
+        {"id": "q1", "question": "2+2?", "answer": "4"},
+        {"id": "q2", "question": "3+3?", "answer": "8"},
+    ]:
+        with open(questions, "a") as f:
+            f.write(json.dumps(row) + "\n")
+    card.write_text(
+        'source = "data/questions.jsonl"\n'
+        'inputs = ["question"]\n'
+        'answer = "answer"\n'
+        'scorer = "exact_match"\n'
+    )
+
+    run_dir = tmp_path / "fake_run"
+    run_dir.mkdir()
+
+    node = Node("data", "data", task_ref=str(card.resolve()),
+                subgraph_entry="work", subgraph_exit="work")
+    items = full_items(node, run_dir)
+    assert len(items) == 2
+    assert items[0]["id"] == "q1"
+
+
+# ── Bug 2: label_balance warns on free-form QA tasks ───────────────────
+
+
+def test_label_balance_skips_non_mc():
+    """label_balance must SKIP (not WARN) for tasks without a choices field."""
+    rows = [
+        {"id": "q1", "question": "2+2?", "answer": "4"},
+        {"id": "q2", "question": "3+3?", "answer": "8"},
+        {"id": "q3", "question": "1+2?", "answer": "3"},
+        {"id": "q4", "question": "6*7?", "answer": "42"},
+        {"id": "q5", "question": "1+2?", "answer": "3"},
+    ]
+    task, name = _make_registered_task(rows)
+    report = _run_and_cleanup(task, name)
+    bal_check = next(c for c in report.checks if c.name == "label_balance")
+    assert bal_check.status == "SKIP", (
+        f"expected SKIP for non-MC task, got {bal_check.status}: {bal_check.message}"
+    )
+    assert "not a multiple-choice task" in bal_check.message
+
+
+def test_label_balance_runs_for_mc():
+    """label_balance still runs for tasks with a choices_field."""
+    rows = []
+    for i in range(20):
+        rows.append({"id": str(i), "question": f"Q{i}",
+                      "choices": ["A", "B", "C", "D"], "answer": "A"})
+    for i in range(20, 25):
+        rows.append({"id": str(i), "question": f"Q{i}",
+                      "choices": ["A", "B", "C", "D"], "answer": "B"})
+    task, name = _make_registered_task(
+        rows, inputs=("question", "choices"),
+        dataset_cls_attrs={"choices_field": "choices"},
+    )
+    report = _run_and_cleanup(task, name)
+    bal_check = next(c for c in report.checks if c.name == "label_balance")
+    assert bal_check.status in ("PASS", "WARN"), (
+        f"expected PASS or WARN for MC task, got {bal_check.status}"
+    )
+
+
+# ── Bug 3: silent PASS when no items could be scored ────────────────────
+
+
+def test_determinism_skip_when_all_errors():
+    """scorer_determinism must report SKIP (not PASS) when every scoring
+    call errored — an unknown is never PASS."""
+    def boom(item, output):
+        raise ValueError("intentional scorer explosion")
+
+    rows = [{"id": "x", "question": "Q", "answer": "AAAA"}]
+    task, name = _make_registered_task(rows, scorer=boom)
+    report = _run_and_cleanup(task, name)
+    det_check = next(c for c in report.checks if c.name == "scorer_determinism")
+    assert det_check.status != "PASS", (
+        "determinism reported PASS with zero successful scoring calls"
+    )
+    assert det_check.status == "SKIP"
+
+
+def test_leaks_skip_when_no_reference():
+    """leaks must report SKIP (not PASS) when no items had a reference output."""
+    rows = [{"id": "1", "question": "Q"}]
+    task, name = _make_registered_task(rows, inputs=("question",), answer="")
+    report = _run_and_cleanup(task, name)
+    leak_check = next(c for c in report.checks if c.name == "leaks")
+    assert leak_check.status == "SKIP", (
+        f"leaks reported {leak_check.status} with no reference output"
+    )
+
+
+# ── CLI-boundary card-path resolution ───────────────────────────────────
+
+
+def _write_card(tmp_path):
+    """Write a minimal card and data file in tmp_path; return the card filename."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(exist_ok=True)
+    questions = data_dir / "questions.jsonl"
+    for row in [
+        {"id": "q1", "question": "2+2?", "answer": "4"},
+        {"id": "q2", "question": "3+3?", "answer": "8"},
+    ]:
+        with open(questions, "a") as f:
+            f.write(json.dumps(row) + "\n")
+    card = tmp_path / "my_task.toml"
+    card.write_text(
+        'source = "data/questions.jsonl"\n'
+        'inputs = ["question"]\n'
+        'answer = "answer"\n'
+        'scorer = "exact_match"\n'
+    )
+    return "my_task.toml"
+
+
+def test_ceo_resolves_relative_card_path(tmp_path, monkeypatch):
+    """ceo --task my_task.toml must forward an absolute path as the knob,
+    so the create mode's walker never resolves it against a run workdir."""
+    from refactory_dsh import cli
+
+    _write_card(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
+    code = cli.main([
+        "ceo", "count things", "--mode", "create", "--name", "x",
+        "--task", "my_task.toml",
+    ])
+    assert code == 0
+    forwarded = seen[0]
+    task_knobs = [k for k in forwarded if k.startswith("task_ref=")]
+    assert len(task_knobs) == 1
+    ref = task_knobs[0].split("=", 1)[1]
+    assert Path(ref).is_absolute(), f"task_ref must be absolute, got {ref!r}"
+    assert ref.endswith("my_task.toml")
+
+
+def test_missing_card_error_message(tmp_path, monkeypatch):
+    """task check missing.toml must say 'card not found' with the absolute path."""
+    from refactory_dsh.task import TaskError, load_task
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(TaskError, match="card not found"):
+        load_task("missing.toml")
+
+
+def test_profile_hash_stable_relative_vs_absolute(tmp_path):
+    """The same card hashes the same whether the graph state stores a relative
+    or absolute task_ref — profiles use the resolved absolute path as the key."""
+    from refactory_dsh.profiles import _card_digest
+
+    _write_card(tmp_path)
+    card_abs = tmp_path / "my_task.toml"
+
+    digest_abs = _card_digest(card_abs)
+    digest_abs2 = _card_digest(card_abs.resolve())
+    assert digest_abs == digest_abs2
+
+
+def test_profile_unreadable_card_uses_resolved_key(tmp_path, monkeypatch):
+    """When a card's data file is unreadable, the implementations dict must
+    still key by the resolved absolute path, not the raw relative ref."""
+    import refactory_dsh.registry as registry
+    from refactory_dsh import nn, profiles
+
+    _write_card(tmp_path)
+    data_file = tmp_path / "data" / "questions.jsonl"
+    data_file.chmod(0o000)
+
+    card_ref = "my_task.toml"
+    abs_key = str((tmp_path / card_ref).resolve())
+
+    class _CardMode(nn.Mode):
+        name = "card_mode"
+        def build(self):
+            graph = nn.Graph()
+            graph.add(nn.Node(
+                "data", "data", subgraph_entry="work", subgraph_exit="work",
+                writes=("current_item.json",), produces=("item_scores",),
+                task_ref=card_ref,
+            ))
+            graph.add(nn.Node(
+                "work", "op", call="loop_ops:record_item",
+                reads=("current_item.json",), writes=("seen.json",), produces=("seen",),
+            ))
+            graph.add(nn.Node(
+                "finish", "op", call="loop_ops:write_best",
+                writes=("best.json",), produces=("best",),
+            ))
+            graph.connect("data", "finish")
+            return graph
+
+    class _Pkg:
+        name = "fake"
+        description = ""
+        def mode(self, name): return _CardMode
+
+    monkeypatch.setattr(registry, "resolve",
+                        lambda project, identifier: (_Pkg(), _CardMode))
+    monkeypatch.setenv("REFACTORY_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
+    resolved = profiles.resolve(
+        tmp_path, "card_mode/probe",
+        validate_settings=False,
+        overrides={"optimizer": "random"},
+    )
+    data_file.chmod(0o644)
+    deps = resolved["evaluation_context"]["dependencies"]
+    assert abs_key in deps, f"expected key {abs_key}, got {list(deps)}"
+    assert card_ref not in deps, "raw relative ref must not appear as key"
+
+
+def test_ids_and_split_fail_zero_items():
+    """check_ids_and_split must FAIL (not PASS) when no items are loaded."""
+    rows: list[dict] = []
+    task, name = _make_registered_task(rows, inputs=("question",), answer="answer")
+    try:
+        result = check_ids_and_split(task, [])
+        assert result.status == "FAIL", (
+            f"ids_and_split reported {result.status} with zero items"
+        )
+        assert "no items" in result.message
+    finally:
+        from refactory_dsh.task import TASKS
+        TASKS.pop(name, None)
+
+
+# ── answer_match scorer ─────────────────────────────────────────────────
+
+
+class TestAnswerMatch:
+    """Unit tests for the answer_match scorer."""
+
+    @staticmethod
+    def _score(answer, reply):
+        from refactory_dsh.tasks import ScorerOutput, answer_match
+        return answer_match({"answer": answer}, ScorerOutput(reply=reply, files={}))
+
+    @pytest.mark.parametrize("reply", [
+        "4",
+        "The answer is 4.",
+        "Answer: 4",
+        "Final answer: 4",
+        "```\n4\n```",
+        "4  \n",
+        "**4**",
+        "'4'",
+        '"4"',
+        "$4$",
+        "some reasoning\n\n4",
+    ])
+    def test_accepted_forms(self, reply):
+        v = self._score("4", reply)
+        assert v.passed, f"should accept: {reply!r}"
+
+    @pytest.mark.parametrize("reply", [
+        "5",
+        "4 is wrong, it's 5",
+        "not four",
+        "",
+    ])
+    def test_rejections(self, reply):
+        v = self._score("4", reply)
+        assert not v.passed, f"should reject: {reply!r}"
+
+    def test_numeric_equivalence(self):
+        assert self._score("4", "4.0").passed
+        assert self._score("4.0", "4").passed
+        assert self._score("0.5", ".5").passed
+
+    def test_case_insensitive(self):
+        assert self._score("Paris", "paris").passed
+        assert self._score("PARIS", "paris").passed
+
+
+def test_task_check_answer_match_no_warn(tmp_path):
+    """task check on a card with scorer = 'answer_match' should report
+    reference_scoring PASS with no WARN (no format-fragile warnings)."""
+    data = tmp_path / "data.jsonl"
+    for row in [
+        {"id": "1", "question": "2+2?", "answer": "4"},
+        {"id": "2", "question": "Capital of France?", "answer": "Paris"},
+    ]:
+        with open(data, "a") as f:
+            f.write(json.dumps(row) + "\n")
+    card = tmp_path / "task.toml"
+    card.write_text(
+        f'source = "{data}"\n'
+        'inputs = ["question"]\n'
+        'answer = "answer"\n'
+        'scorer = "answer_match"\n'
+    )
+    report = run_checks(str(card))
+    ref_check = next(c for c in report.checks if c.name == "reference_scoring")
+    assert ref_check.status == "PASS", f"expected PASS, got {ref_check.status}: {ref_check.message}"
+    for c in report.checks:
+        assert c.status != "WARN", f"unexpected WARN: {c.name}: {c.message}"

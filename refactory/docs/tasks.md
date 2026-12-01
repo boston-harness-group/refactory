@@ -104,6 +104,7 @@ Load with `tasks.load_card("path/to/task.toml")`.
 ## Built-in scorers
 
 - `tasks.exact_match` — score 1 when reply matches the `answer` field
+- `tasks.answer_match` — extracts the final answer, strips prefixes/formatting, compares case-insensitively; numeric equivalence ("4.0" = "4")
 
 ## Split
 
