@@ -1562,3 +1562,31 @@ def test_multiple_data_nodes_disagree_raises(tmp_path):
         )
         with pytest.raises(LoopError, match="disagree"):
             loop.init()
+
+
+# ── test_audit_split_uses_test_under_val_gate ──────────────────────────────
+
+def test_audit_split_uses_test_under_val_gate(tmp_path):
+    """Under val_gate with a test partition, the audit runs on test items.
+
+    The TEST branch in _audit_split returns split='test' and independent=True.
+    Reverting it would fall through to split='val', independent=False, which
+    this test catches.
+    """
+    import dataclasses
+    with _patch_mode(PartsProbe):
+        loop = _make_loop_with_manifest(tmp_path, {
+            "train": ["alpha", "beta", "gamma", "delta"],
+            "val": ["epsilon"],
+            "test": ["zeta"],
+        })
+        loop.init()
+        loop.config = dataclasses.replace(loop.config, val_gate=True)
+
+        split = loop._audit_split()
+        assert split["split"] == task_module.TEST, (
+            f"expected split='test' under val_gate with a test part, got {split['split']!r}"
+        )
+        assert split["independent"] is True, (
+            f"expected independent=True when auditing test items, got {split['independent']!r}"
+        )
