@@ -293,6 +293,10 @@ def test_every_document_the_readme_links_opens():
         )
 
 
+#: Files a document's example builds in the run's own worktree, never in this repository:
+#: matched exactly, so a real path that merely contains the name is still checked.
+_BUILT_BY_EXAMPLES = {"wordcount.py"}
+
 #: Paths that appear in a shipped document but are not part of the repo, and why.
 #: An entry here is a claim that the path is not the reader's to find; anything else
 #: that does not resolve is a document lying about the tree.
@@ -374,6 +378,8 @@ def test_every_path_a_document_names_exists(document):
     missing: list[str] = []
     for token in sorted(_documented_paths(text)):
         if any(token.startswith(skip) or skip in token for skip in _NOT_REPO_PATHS):
+            continue
+        if token in _BUILT_BY_EXAMPLES:
             continue
         if not (ROOT / token).exists() and not (document.parent / token).exists():
             missing.append(token)
