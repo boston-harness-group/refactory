@@ -736,7 +736,7 @@ Running code we did not write.
 | function | `output_tail` | `(stdout: 'str \| None', stderr: 'str \| None', n: 'int') -> 'str'` |
 | function | `promote` | `(project: 'Path', name: 'str', *, note: 'str' = '') -> 'dict[str, Any]'` |
 | function | `refactory_env` | `(env: 'dict[str, str] \| None' = None) -> 'dict[str, str]'` |
-| function | `run_command` | `(command: 'str', *, workdir: 'Path', timeout_s: 'int' = 180, memory_mb: 'int' = 0, cpu_s: 'int \| None' = None, file_mb: 'int' = 16384, env: 'dict[str, str] \| None' = None, budget: 'Any' = None, home: 'Path \| None' = None, exact_env: 'bool' = False, stdin: 'Any' = None, worktree_root: 'Path \| None' = None) -> 'SandboxResult'` |
+| function | `run_command` | `(command: 'str', *, workdir: 'Path', timeout_s: 'int' = 180, memory_mb: 'int' = 0, cpu_s: 'int \| None' = None, file_mb: 'int' = 16384, env: 'dict[str, str] \| None' = None, budget: 'Any' = None, home: 'Path \| None' = None, exact_env: 'bool' = False, stdin: 'Any' = None, worktree_root: 'Path \| None' = None, runner: 'tuple[str, ...] \| None' = None) -> 'SandboxResult'` |
 | function | `run_sandboxed` | `(code: 'str', *, workdir: 'Path', timeout_s: 'int' = 180, memory_mb: 'int' = 2048, cpu_s: 'int' = 120, file_mb: 'int' = 16384, env: 'dict[str, str] \| None' = None, forwarded: 'dict[str, str] \| None' = None, address_space: 'bool' = True, inactivity: 'bool' = False, backstop_s: 'float \| None' = None, nested_watch: 'bool' = False) -> 'SandboxResult'` |
 | function | `scrub` | `(env: 'dict[str, str] \| None' = None) -> 'dict[str, str]'` |
 | function | `smoke` | `(identifier: 'str', workdir: 'Path', *, project: 'Path \| None' = None, model: 'bool' = False, knobs: 'dict[str, Any] \| None' = None, model_context: 'dict[str, str] \| None' = None, smoke_items: 'int' = 0, holdout: 'float \| None' = None, parts_manifest: 'Path \| str \| None' = None, env: 'dict[str, str] \| None' = None, **kwargs: 'Any') -> 'SandboxResult'` |
@@ -855,7 +855,7 @@ create-mode: a mode whose output is a whole package.
 
 - **`CreateConfig`** — What to create, and how hard to try.
 - **`CreateError`** — create-mode could not produce a working package.
-- **`CreateMode`** — Emit a package of modes from a brief.
+- **`CreateMode`** — The build loop's limits that follow a run's knobs, for a `Mode` that calls
 - **`CreateResult`** — What the run produced.
 - **`create`** — Run create-mode once. Returns what was created, or raises why it was not.
 - **`create_delivery_nodes`** — create's delivery (`build_loop.wire_build_loop`'s ``deliver`` and
@@ -895,7 +895,7 @@ design-v2: a brief in, a checked software artifact out.
 | function | `design_delivery_nodes` | `() -> 'tuple[Node, Node]'` |
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
 
-- **`DesignMode`** — Design, emit and check a software artifact.
+- **`DesignMode`** — The build loop's limits that follow a run's knobs, for a `Mode` that calls
 - **`design_delivery_nodes`** — Design mode's delivery (`build_loop.wire_build_loop`'s ``deliver`` and
 - **`main`** — ``python -m refactory_dsh.design --name <n> --brief <text> --check <cmd>``.
 
