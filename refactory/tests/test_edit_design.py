@@ -804,16 +804,18 @@ def test_design_review_gate_marked_site_with_bracket_words_no_problem(tmp_path):
     )
 
 
-def test_design_review_gate_reloop_findings_do_not_claim_pass(tmp_path):
-    """A relooped design's design_review_findings no longer says nothing blocks it."""
+def test_design_review_gate_findings_show_the_problem_since_c42(tmp_path):
+    """C42: a design with missing ## Changes proceeds advisory; the findings name the
+    problem, never claiming nothing blocks (design_review_attempts default 0)."""
     ctx = nn.RunContext(tmp_path)
     ctx.facts.update({"source": str(tmp_path), "design_review_attempts_used": 0})
     ctx.write_text("design.md", _CONTRACT_DESIGN.replace("## Changes\n\n- file.py\n", ""))
     ctx.write_json("brief.json", {"name": "x", "brief": "do a thing"})
     import refactory_dsh.design_ops as ops
     verdict = ops.gate_design_review(ctx)
-    assert verdict == "reloop"
+    assert verdict == "proceed"
     assert "nothing blocks" not in ctx.facts["design_review_findings"]
+    assert "## Changes" in ctx.facts["design_review_findings"]
 
 
 def test_a_design_run_produces_a_checked_artifact():

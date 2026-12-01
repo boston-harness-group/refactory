@@ -144,41 +144,40 @@ def test_an_unverified_claim_is_listed_first_and_costs_no_round(tmp_path):
     assert card[4] == "Claims check (advisory): 1 note"
 
 
-def test_a_design_missing_changes_goes_back_exactly_once(tmp_path):
+def test_a_design_missing_changes_is_advisory_since_c42(tmp_path):
+    """C42: a missing ## Changes no longer sends the design back; the finding is advisory
+    and shown on the person's gate card (design_review_attempts default 0)."""
     without_changes = re.sub(r"## Changes\n\n.*?\n\n(?=## )", "", DESIGN_DOC_ANSWER, flags=re.S)
     without_changes = without_changes.replace("# Do the thing", "# pass_tool")
     assert "## Changes" not in without_changes
-    run, model = _run_to_the_gate(tmp_path, [*FULL_HEAD, without_changes, without_changes])
+    run, model = _run_to_the_gate(tmp_path, [*FULL_HEAD, without_changes])
 
     writes = _writes(model)
-    assert len(writes) == 2
-    assert "the design is missing the section the build needs, or it is empty: ## Changes" \
-        in writes[1]
-    # The rewrite is also shown what is advisory, to fix while it is there.
-    assert "the design's title is the run name" in writes[1]
+    assert len(writes) == 1
     card = _card(run)
     assert card[:2] == ["Design review: FAIL, 1 unresolved",
                         "- the design is missing the section the build needs, or it is "
                         "empty: ## Changes"]
-    assert run.facts["design_review_attempts_used"] == 2
+    assert run.facts["design_review_attempts_used"] == 1
 
 
-def test_a_rewrite_is_counted_not_a_visit(tmp_path):
-    """A design that passed, sent back by the person at gate_strategy, that then has no
-    ## Changes still gets its one rewrite."""
+def test_a_missing_changes_is_advisory_on_revisit_since_c42(tmp_path):
+    """C42: a design sent back by the person at gate_strategy that then has no ## Changes
+    proceeds with the finding advisory (design_review_attempts default 0)."""
     ctx = nn.RunContext(tmp_path)
     ctx.write_text("design.md", DESIGN_DOC_ANSWER)
     assert design_ops.gate_design_review(ctx) == "proceed"
     ctx.write_text("design.md", DESIGN_DOC_ANSWER.replace("## Changes", "## Notes"))
-    assert design_ops.gate_design_review(ctx) == "reloop"
     assert design_ops.gate_design_review(ctx) == "proceed"
-    assert ctx.facts["design_review_rewrites"] == 1
+    assert int(ctx.facts.get("design_review_rewrites", 0)) == 0
+    assert "## Changes" in ctx.facts["design_review_findings"]
 
 
-@pytest.mark.parametrize("changes, verdict", [(True, "proceed"), (False, "reloop")])
-def test_the_gate_runs_through_the_node_runner(tmp_path, monkeypatch, changes, verdict):
+@pytest.mark.parametrize("changes", [True, False], ids=["with-changes", "without-changes"])
+def test_the_gate_runs_through_the_node_runner(tmp_path, monkeypatch, changes):
     """The spine runs gate_design_review as its own process (`refactory_dsh.run`): it
-    reads the claims check's facts, writes the card, and exits 0 on either verdict."""
+    reads the claims check's facts, writes the card, and exits 0.  C42: both cases
+    proceed (design_review_attempts default 0); a missing ## Changes is advisory."""
     from refactory_dsh import lowering
     from refactory_dsh.run import main
 
@@ -202,9 +201,9 @@ def test_the_gate_runs_through_the_node_runner(tmp_path, monkeypatch, changes, v
     code = main(["refactory_dsh.design_ops:gate_design_review", "--node", "gate_design_review"])
 
     assert code == 0, err.getvalue()
-    assert out.getvalue().strip().splitlines()[-1] == verdict
+    assert out.getvalue().strip().splitlines()[-1] == "proceed"
     facts = json.loads((run / "facts.json").read_text())
-    if verdict == "proceed":
+    if changes:
         assert facts["design_review_status"].splitlines()[:6] == [
             "Design review: PASS",
             "Scale: full — no usable footprint in the research",
@@ -213,7 +212,8 @@ def test_the_gate_runs_through_the_node_runner(tmp_path, monkeypatch, changes, v
             "Claims check (advisory): 1 note",
             "- `a.py:3`: cited 3, found at 5"]
     else:
-        assert facts["design_review_findings"] == "(no findings yet)"
+        assert facts["design_review_status"].startswith("Design review: FAIL")
+        assert "## Changes" in facts["design_review_findings"]
 
 
 # ── the light template's consumers ──────────────────────────────────────────────

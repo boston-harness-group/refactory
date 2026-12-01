@@ -1026,9 +1026,9 @@ def test_a_run_without_a_worktree_never_inherits_one_an_earlier_run_left_in_its_
 # ── design-document contract gate check ────────────────────────────────────────
 
 
-def test_a_design_missing_a_contract_part_reloops_before_the_gate(tmp_path):
-    """A contract-format design with an empty ## Changes reloops from gate_design_review
-    (an empty optional section, such as Rule and sites, does not)."""
+def test_a_design_missing_a_contract_part_is_advisory_since_c42(tmp_path):
+    """C42: a contract-format design with an empty ## Changes proceeds with the finding
+    advisory (design_review_attempts default 0); an empty optional section is not flagged."""
     import refactory_dsh.design_ops as ops
 
     design_text = (
@@ -1048,8 +1048,9 @@ def test_a_design_missing_a_contract_part_reloops_before_the_gate(tmp_path):
     ctx.write_text("design.md", design_text)
     ctx.write_json("brief.json", {"name": "b17_clauses", "brief": "split constraints"})
     verdict = ops.gate_design_review(ctx)
-    assert verdict == "reloop"
-    assert "## Changes" in verdict.reason and "Rule and sites" not in verdict.reason
+    assert verdict == "proceed"
+    assert "## Changes" in ctx.facts["design_review_findings"]
+    assert "Rule and sites" not in ctx.facts.get("design_review_blocking", "")
 
 
 def test_a_rule_site_without_a_marker_is_advisory_at_the_gate(tmp_path):

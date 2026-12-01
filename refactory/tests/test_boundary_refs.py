@@ -20,21 +20,25 @@ def _load_references() -> list[dict]:
 
 
 def test_references_exact():
-    """boundary.json's references list contains exactly three entries."""
+    """boundary.json's references list contains exactly the expected entries."""
     refs = _load_references()
-    assert len(refs) == 3, (
-        f"expected exactly 3 references, got {len(refs)}:\n"
+    assert len(refs) == 6, (
+        f"expected exactly 6 references, got {len(refs)}:\n"
         + "\n".join(f"  {r['source']} -> {r['target']}" for r in refs)
     )
 
     # Assert exact source/target pairs.  Each remaining reference and why:
     #   1. spine wf_open error message mentioning console open command (until the split)
     #   2. invocations.py DELIVER_ENTRY_POINTS names the product callable (until the split)
-    #   3. registry discovery imports every refactory_packages.* (until the split)
+    #   3-5. answerer.ts, graph index.ts and spine index.ts mention refactory_dsh.reply
+    #   6. registry discovery imports every refactory_packages.* (until the split)
     pairs = {(r["source"], r["target"]) for r in refs}
     expected = {
         ("packages/workflow/workflow-spine/src/index.ts", "refactory_dsh.console"),
         ("refactory/refactory_dsh/invocations.py", "refactory_dsh.delivery"),
+        ("packages/bundle/graph/src/answerer.ts", "refactory_dsh.reply"),
+        ("packages/bundle/graph/src/index.ts", "refactory_dsh.reply"),
+        ("packages/workflow/workflow-spine/src/index.ts", "refactory_dsh.reply"),
         ("refactory/refactory_dsh/registry.py", "refactory_packages"),
     }
     assert pairs == expected, (

@@ -78,7 +78,7 @@ def _body(*items: OpenItem) -> str:
 
 QA_PROCEED = json.dumps({"verdict": "proceed", "must_fix": [], "follow_ups": [], "dismissed": [],
                          "finish_items": [{"id": "qa-1", "met": True, "evidence": "tests/test_pin.py::test_pin"}]})
-#: A design with no ## Changes: the design review sends it back once, then is out of rewrites.
+#: A design with no ## Changes: C42 makes this advisory (design_review_attempts default 0).
 NO_CHANGES = DESIGN_DOC_ANSWER.replace("## Changes", "## Plan")
 
 
@@ -229,7 +229,7 @@ NOT_BUILT = json.dumps({"items": [{"id": "ask-1", "kind": "ask", "text": "the br
 #: answer beyond `SCRIPT`, and how the finish is driven.
 #: - ``fixed``: a QA finding the QA judge confirms (resolved), a change failure whose test
 #:   still fails (open) and an environment item (resolved).
-#: - ``review``: the design review is out of rewrites, so the gate is left to a person.
+#: - ``review``: the design review is advisory (C42), so the gate is left to a person.
 #: - ``judgment``: --items names a judgment call too, so the gate is left to a person.
 #: - ``rounds``: the early asks judge finds the first build lacking (gate_check sends it
 #:   back: the round), and the second build breaks a test the self-check runs, which would
@@ -353,13 +353,13 @@ def test_a_finish_gets_one_fix_round_on_each_runtime(worlds, runtime):
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
-def test_a_design_review_out_of_rewrites_leaves_the_gate_to_a_person_on_each_runtime(worlds, runtime):
-    """Every item is concrete, but the design review found no ## Changes twice: the gate is
-    not answered, and nobody is there to answer it."""
+def test_a_design_review_advisory_leaves_the_gate_to_a_person_on_each_runtime(worlds, runtime):
+    """C42: a missing ## Changes is advisory (design_review_attempts default 0), so the
+    design is written once; the gate is left to the person because the review did not pass."""
     world = worlds[f"review-{runtime}"]
     facts = _facts(world, runtime)
     assert facts["finish_gate"]["skipped"] is False and "design review" in facts["finish_gate"]["reason"]
-    assert world.nodes().count("design_doc") == 2 and "emit" not in world.nodes()
+    assert world.nodes().count("design_doc") == 1 and "emit" not in world.nodes()
     from refactory_dsh.steering import Ledger
 
     assert not [entry for entry in Ledger(world.run).entries() if entry["kind"] == "verdict"]
