@@ -1033,6 +1033,12 @@ class AutoresearchOptimizer(Optimizer):
         what fixing its mechanics needs, not the whole request; the fixed proposal."""
         return _repair(self, ctx, proposal, reasons, parent)
 
+    def revise(self, ctx: ProposalContext, proposal: Proposal, reasons: Sequence[str],
+               parent: Candidate) -> Proposal | None:
+        """One slim call (`optim.revision`): the proposal refused for its idea
+        (overfit/copy), and the pipeline context; the revised proposal."""
+        return _revise_idea(self, ctx, proposal, reasons, parent)
+
     def review_wiring(self, ctx: ProposalContext, proposal: Proposal, warnings: Sequence[str],
                       parent: Candidate) -> Proposal | None:
         """One slim call (`repair.wiring_request`): the proposal, the wiring warnings its
@@ -1293,6 +1299,33 @@ def _review_wiring(optimizer: AutoresearchOptimizer, ctx: ProposalContext, propo
                           error=None if fixed or not malformed else why,
                           kept=fixed is None, proposals=1 if fixed else 0)
     return fixed
+
+
+def _revise_idea(optimizer: AutoresearchOptimizer, ctx: ProposalContext, proposal: Proposal,
+                 reasons: Sequence[str], parent: Candidate) -> Proposal | None:
+    """`AutoresearchOptimizer.revise`: one slim call (`revision.revision_request`),
+    recorded in the trace (kind ``revision``); the revised proposal, or ``None``
+    when the call fails or carries no revised edits."""
+    from . import revision
+
+    text = revision.revision_request(
+        proposal, reasons, parent.state, catalogue=ctx.catalogue, code_nodes=ctx.code_nodes,
+        person_gates=ctx.person_gates, protected=ctx.protected, max_edits=ctx.max_edits)
+    call = {"kind": "revision", "epoch": ctx.epoch, "generation": ctx.generation,
+            "parent": parent.id, "refused": list(reasons), "system": optimizer._system,
+            "prompt": text}
+    reply, error, _overflow, made = optimizer._complete(call, text, optimizer._system)
+    if reply is None:
+        return None
+    try:
+        payload, malformed = answer_json(reply)
+    except Exception as exc:
+        payload, malformed = {}, f"{type(exc).__name__}: {exc}"
+    revised, why = (None, f"malformed answer: {malformed}") if malformed else \
+        revision.revised_proposal(payload, proposal)
+    optimizer.record_call(**call, attempt=made, reply=reply, error=None if revised else why,
+                          proposals=1 if revised else 0)
+    return revised
 
 
 def _rank_value(value: Any) -> int:

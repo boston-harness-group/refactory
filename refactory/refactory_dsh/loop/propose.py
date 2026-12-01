@@ -793,6 +793,8 @@ class _ProposeMixin:
                     if isinstance(outcome, list):
                         repaired_from = list(outcome)
                         outcome = self._repair(run, proposal, parent, outcome)
+                if outcome is None and repaired_from:
+                    outcome = self._revise(run, proposal, parent, repaired_from)
                 if isinstance(outcome, Candidate):
                     if outcome.id in accepted_ids:
                         # Two proposals in one batch that reach the same state. The
@@ -909,3 +911,43 @@ class _ProposeMixin:
             protected=list(self.protected), preset=self.config.edit_preset,
             code_nodes=self._code_nodes_offered(self._sandbox_answer()),
             person_gates=False, max_edits=MAX_EDITS_PER_PROPOSAL)
+
+    def _revise(self, run: Run, proposal: Proposal, parent: Candidate,
+                reasons: list[str]) -> Candidate | None:
+        """One revision attempt for an idea-level refusal (``E-copy``, ``E-integrity``
+        with ``train_overfit`` or ``answer_leak``). The revised proposal goes through
+        every check the original had to (`Run.attempt`). At most one revision per
+        proposal; if refused again, the proposal falls through to a fresh one.
+
+        On success the proposal's rejection names the candidate it became (``revised``).
+        When the revision is refused, the revision's refusal is appended to the
+        rejection's reasons. Each epoch's call count is journaled
+        (``revision_calls``)."""
+        index = len(self.rejections) - 1
+        if index < 0:
+            return None
+
+        def attempt(revised: Proposal) -> Candidate | list[str]:
+            refused = proposal_refusal(revised, permitted=self.permitted_ops(),
+                                       max_edits=MAX_EDITS_PER_PROPOSAL,
+                                       parent_state=parent.state)
+            return refused or run.attempt(revised, parent, record=False)
+
+        before = self.optimizer.revisions_used(self.epoch) if hasattr(self.optimizer, "revisions_used") else 0
+        revised = self.optimizer.revise_refused(self._repair_context(), proposal, reasons, parent,
+                                                attempt)
+        used = self.optimizer.revisions_used(self.epoch) if hasattr(self.optimizer, "revisions_used") else 0
+        if used != before:
+            self._journal("revision_calls", epoch=self.epoch, calls=used)
+        if revised is not None:
+            self.rejections[index] = dataclasses.replace(
+                self.rejections[index], repaired=revised.id)
+        else:
+            after = list(getattr(self.optimizer, "last_revision_refusal", None) or ())
+            if after:
+                self.rejections[index] = dataclasses.replace(
+                    self.rejections[index],
+                    reasons=[*self.rejections[index].reasons,
+                             *(f"{reason} [the proposal as a revision fixed it]"
+                               for reason in after)])
+        return revised
