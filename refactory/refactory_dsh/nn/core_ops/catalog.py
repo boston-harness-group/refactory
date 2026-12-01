@@ -293,7 +293,8 @@ OPERATORS: dict[str, dict[str, Any]] = {
         "reads_as": ('parallel',),
         "fields": ("steps", "copies", "after", "new", "sees", "context"),
         "line": "run consecutive 'steps' at once, or one step beside 'copies' of itself, or "
-                "'new' steps after 'after', between a fork and a join",
+                "'new' steps after 'after', between a fork and a join"
+                "; a new agent step knows what the step(s) it comes from were asked to do (their instruction knobs, unless 'sees' overrides or 'context' false)",
         "example": {"op": "parallelize", "steps": ["<step>"], "copies": 2},
     },
     "serialize": {
@@ -308,7 +309,7 @@ OPERATORS: dict[str, dict[str, Any]] = {
                    "tools", "sealed", "produces", "writes", "context"),
         "line": "a new step as another branch of a fork ('optional': true lets it fail "
                 "without failing the item; 'sees' names its inputs: \"task\", step ids, or "
-                "single fact or file names there before the fork; 'system' as insert's); "
+                "single fact or file names there before the fork; 'system' as insert's); a new agent step knows what the step(s) it comes from were asked to do (their instruction knobs, unless 'sees' overrides or 'context' false); "
                 + REACHES.format(where="after the join") + STEP_TOOLS + STEP_SEALED,
         "example": {"op": "branch", "fork": "<fork>", "kind": "agent",
                     "text": "<what this branch does>"},
@@ -380,7 +381,7 @@ OPERATORS: dict[str, dict[str, Any]] = {
         "fields": ("steps", "kind", "text", "system", "id", "route", "tools", "sealed",
                    "context"),
         "line": "two consecutive steps as one, with the first's inputs and the second's "
-                "outputs; 'system' as insert's" + MERGE_TOOLS + STEP_SEALED,
+                "outputs; 'system' as insert's; a new agent step knows what the step(s) it comes from were asked to do (their instruction knobs, unless 'sees' overrides or 'context' false)" + MERGE_TOOLS + STEP_SEALED,
         "example": {"op": "merge", "steps": ["<step>", "<next step>"],
                     "text": "<what the merged step does>"},
     },
@@ -414,7 +415,7 @@ OPERATORS: dict[str, dict[str, Any]] = {
                 "says what to do with one element; 'combine' (a step as in insert) sees every "
                 "result and writes one output, placed as insert's is; 'system' as insert's, "
                 "for each run" + MAP_TOOLS + "; remove the elements step or the combine and the whole map "
-                "goes",
+                "goes; a new agent step knows what the step(s) it comes from were asked to do (their instruction knobs, unless 'sees' overrides or 'context' false)",
         "example": {"op": "map", "after": "<step>", "over": "<step>",
                     "text": "<what to do with one element>",
                     "combine": {"kind": "agent", "text": "<how to combine the results>"}},
