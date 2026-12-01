@@ -5716,6 +5716,17 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "required": false,
       "type": "string"
     },
+    "network": {
+      "default": false,
+      "description": "allow outbound network for the built tool's confined agents; equivalent to REFACTORY_RUN_NETWORK=1",
+      "flags": [
+        "--network"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
     "no_graph": {
       "default": false,
       "description": "design only: skip the code knowledge graph build (also REFACTORY_CODE_GRAPH=0, or \"code_graph\": {\"enabled\": false} in refactory.workers.json)",
@@ -6046,7 +6057,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-  "reviewed_schema": "55f99d1aa20a774b9d2d4cb5ffb334c4c3319d17860ea5c366a133cb2f8e6f3b"
+  "reviewed_schema": "341670a59876913afbd96afed75b2d03d53e23db18e7d86af6916fb7dfb81f44"
 }
 ```
 
