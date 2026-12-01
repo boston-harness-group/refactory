@@ -639,7 +639,7 @@
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "solve Game of 24 puzzles: combine four numbers with +-\u00d7\u00f7 to make 24. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
-      "reviewed_schema": "409b6e06823aeac997eb0e9e1f13a05b49c0c6a9a60838a989ac20ff6a9d9134"
+      "reviewed_schema": "1be3837b6bec7f53aab825c6f5998af23a64798f74db571a9a35764c30bad2fa"
     }
   },
   "operations": {
