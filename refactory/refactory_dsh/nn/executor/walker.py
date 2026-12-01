@@ -1531,9 +1531,9 @@ class Executor:
             verdict = ledger.take_verdict(node.id, ledger.visit(node.id, node.reads), labels)
             if verdict == "reloop":
                 # A send-back's words go with it, as the spine's gate bridge returns them.
-                from refactory_dsh.design_ops import _gate_reloop_feedback
+                from refactory_dsh.steering import gate_reloop_feedback
 
-                feedback = _gate_reloop_feedback(self.ctx.workdir, node.id)
+                feedback = gate_reloop_feedback(self.ctx.workdir, node.id)
                 if feedback:
                     verdict = Verdict(verdict, reason=feedback)
         if not verdict:

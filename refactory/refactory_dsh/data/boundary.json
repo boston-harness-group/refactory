@@ -10,6 +10,7 @@
     "refactory_dsh.attempt_processes",
     "refactory_dsh.budgets",
     "refactory_dsh.control",
+    "refactory_dsh.delegation",
     "refactory_dsh.dsh_profile",
     "refactory_dsh.dsh_runtime",
     "refactory_dsh.emitted_paths",
@@ -24,6 +25,7 @@
     "refactory_dsh.history",
     "refactory_dsh.incidents",
     "refactory_dsh.install_guard",
+    "refactory_dsh.interruption",
     "refactory_dsh.invocations",
     "refactory_dsh.ir",
     "refactory_dsh.items",
@@ -200,6 +202,7 @@
     "refactory_dsh.projects",
     "refactory_dsh.readable",
     "refactory_dsh.replay_harness",
+    "refactory_dsh.reply",
     "refactory_dsh.repo_change",
     "refactory_dsh.run_flags",
     "refactory_dsh.run_inputs",
@@ -230,6 +233,12 @@
     "refactory_dsh.narration"
   ],
   "allowed_leaks": {
+    "refactory_dsh.steering": [
+      {
+        "imports": "refactory_dsh.reply",
+        "reason": "the gate bridge (main, _gate_reply) uses the reply reader to read and apply the person's words at a user gate; moves to a product bridge module after the split"
+      }
+    ],
     "refactory_dsh.run": [
       {
         "imports": "refactory_dsh.base_check",
@@ -251,6 +260,27 @@
       "kind": "string-ref",
       "reason": "DELIVER_ENTRY_POINTS names the product callable as a string",
       "until": "the split \u2014 the string becomes a cross-repo entry point identifier"
+    },
+    {
+      "source": "packages/bundle/graph/src/answerer.ts",
+      "target": "refactory_dsh.reply",
+      "kind": "string-ref",
+      "reason": "comment naming the reply module — documentation only",
+      "until": "the split"
+    },
+    {
+      "source": "packages/bundle/graph/src/index.ts",
+      "target": "refactory_dsh.reply",
+      "kind": "string-ref",
+      "reason": "comments naming the reply module — documentation only",
+      "until": "the split"
+    },
+    {
+      "source": "packages/workflow/workflow-spine/src/index.ts",
+      "target": "refactory_dsh.reply",
+      "kind": "string-ref",
+      "reason": "comments naming the reply module — documentation only",
+      "until": "the split"
     },
     {
       "source": "refactory/refactory_dsh/registry.py",

@@ -1003,6 +1003,74 @@ def strip_steering(text: str) -> str:
     return text[:start].rstrip() + text[end + len(STEERING_END):]
 
 
+def _ledger_field(entry: dict[str, Any], name: str) -> str:
+    """One ``name: value`` line of a ledger decision entry, or ``""``."""
+    found = re.search(rf'^{name}:\s*(.+)$', str(entry.get("text") or ""), re.MULTILINE)
+    return found.group(1).strip() if found else ""
+
+
+def _said_since_written(recent: list[dict[str, Any]], visit: dict[str, Any]) -> list[dict[str, Any]]:
+    """Of the person's corrections since the last answer, those given once what the gate
+    shows was last written (the visit's ``written``, `Ledger.visit`): said to this design,
+    though before its question was put. None for a visit that recorded no time."""
+    written = _ledger_field(visit, "written")
+    if not written:
+        return []
+    found: list[dict[str, Any]] = []
+    for entry in recent:
+        if str(entry.get("at") or "") >= written and entry["text"] not in {e["text"] for e in found}:
+            found.append(entry)
+    return found
+
+
+def gate_reloop_feedback(workdir: Path, gate: str) -> str:
+    """The person's reloop feedback for ``gate``: their correction and constraint entries
+    for its latest reloop verdict. Returns the person's exact words.
+
+    Those recorded while the gate asked -- from its visit (the first ``gate-visit`` since
+    the last verdict, as `gate_corrections_due` reads it) to the reloop verdict -- and
+    those recorded after the verdict, until the next verdict or the gate's next ask. A
+    person who types what is wrong and then answers reloop means it for that reloop
+    (C26); a note given before the gate asked belongs to an earlier step."""
+    ledger_path = Path(workdir) / LEDGER
+    if not ledger_path.exists():
+        return ""
+    entries = parse_entries(ledger_path.read_text())
+
+    latest: list[str] = []
+    current: list[str] | None = None
+    asking = False
+    asked: list[str] = []
+    recent: list[dict[str, Any]] = []
+    elsewhere = False
+    for entry in entries:
+        kind = entry.get("kind", "")
+        if kind == "gate-visit":
+            if _ledger_field(entry, "gate") == gate and not asking:
+                asking, current = True, None
+                asked = [said["text"] for said in _said_since_written(recent, entry)]
+            elif _ledger_field(entry, "gate") != gate:
+                recent, elsewhere = [], True
+            continue
+        if kind == "verdict":
+            if (_ledger_field(entry, "gate") == gate
+                    and _ledger_field(entry, "verdict").lower() == "reloop"):
+                current = latest = list(asked)
+            else:
+                current = None
+            asking, asked, recent, elsewhere = False, [], [], False
+            continue
+        if kind in ("correction", "constraint"):
+            if entry.get("scope") == "product" and entry.get("source") == "user-relayed":
+                if current is not None:
+                    current.append(entry["text"])
+                elif asking:
+                    asked.append(entry["text"])
+                elif not elsewhere:
+                    recent.append(entry)
+    return "\n".join(latest)
+
+
 __all__ = [
     "CITATION",
     "KINDS",
@@ -1022,6 +1090,7 @@ __all__ = [
     "citations",
     "fidelity",
     "for_run",
+    "gate_reloop_feedback",
     "interactive",
     "outputs_in",
     "strip_steering",
@@ -1080,9 +1149,7 @@ def main() -> int:
                 # A send-back given before the question was put (a steer, or a send-back
                 # while the run worked): its words are the feedback the reloop carries,
                 # as an answer at the question carries its own.
-                from refactory_dsh.design_ops import _gate_reloop_feedback
-
-                result["feedback"] = _gate_reloop_feedback(Path.cwd(), gate)
+                result["feedback"] = gate_reloop_feedback(Path.cwd(), gate)
         elif request["action"] in ("read", "confirm"):
             # The person's own words at the question (`reply`): read, then applied at once
             # with the review it was asked for, or kept waiting for their yes.

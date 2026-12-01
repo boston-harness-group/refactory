@@ -198,7 +198,10 @@ def test_a_light_refine_relooped_at_its_gate_keeps_the_pull_request_in_the_next_
     _assert_shows_the_pull_request(design)
 
     Ledger(run).verdict("gate_strategy", "proceed")
-    third = FakeModel(_build({"tool.py": "def main():\n    print('one')\n\n\nmain()\n"}))
+    third = FakeModel([
+        "Applied corrections: put the printing in a function.",
+        *_build({"tool.py": "def main():\n    print('one')\n\n\nmain()\n"}),
+    ])
     done = DesignMode.resume(run, model=third)
     assert done.exit_ok, done.error
     assert _steps(third.prompts)["research"] == 0

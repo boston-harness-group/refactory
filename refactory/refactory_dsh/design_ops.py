@@ -829,53 +829,8 @@ def route_gate_reloop(ctx: Any, scopes: tuple[str, ...], *,
 
 
 def _gate_reloop_feedback(workdir: Path, gate: str) -> str:
-    """The person's reloop feedback for ``gate``: their correction and constraint entries
-    for its latest reloop verdict. Returns the person's exact words.
-
-    Those recorded while the gate asked -- from its visit (the first ``gate-visit`` since
-    the last verdict, as `gate_corrections_due` reads it) to the reloop verdict -- and
-    those recorded after the verdict, until the next verdict or the gate's next ask. A
-    person who types what is wrong and then answers reloop means it for that reloop
-    (C26); a note given before the gate asked belongs to an earlier step."""
-    from refactory_dsh.steering import LEDGER, parse_entries
-
-    ledger_path = Path(workdir) / LEDGER
-    if not ledger_path.exists():
-        return ""
-    entries = parse_entries(ledger_path.read_text())
-
-    latest: list[str] = []  # the latest reloop's feedback
-    current: list[str] | None = None  # the reloop being collected after its verdict
-    asking = False  # the gate has asked since the last verdict
-    asked: list[str] = []  # what the person said while it asked
-    recent: list[dict[str, Any]] = []  # said since the last answer, before the gate asked
-    elsewhere = False  # another gate has asked since the last answer
-    for entry in entries:
-        kind = entry.get("kind", "")
-        if kind == "gate-visit":
-            if _field(entry, "gate") == gate and not asking:
-                asking, current = True, None
-                asked = [said["text"] for said in _said_since_written(recent, entry)]
-            elif _field(entry, "gate") != gate:
-                recent, elsewhere = [], True  # said while another question asks: that one's
-            continue
-        if kind == "verdict":
-            if (_field(entry, "gate") == gate
-                    and _field(entry, "verdict").lower() == "reloop"):
-                current = latest = list(asked)
-            else:
-                current = None
-            asking, asked, recent, elsewhere = False, [], [], False
-            continue
-        if kind in ("correction", "constraint"):
-            if entry.get("scope") == "product" and entry.get("source") == "user-relayed":
-                if current is not None:
-                    current.append(entry["text"])
-                elif asking:
-                    asked.append(entry["text"])
-                elif not elsewhere:
-                    recent.append(entry)
-    return "\n".join(latest)
+    from refactory_dsh.steering import gate_reloop_feedback
+    return gate_reloop_feedback(workdir, gate)
 
 
 #: Why a graph without a pitfalls step lists no pitfalls (the ``pitfall_coverage`` fact).

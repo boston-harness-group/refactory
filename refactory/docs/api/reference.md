@@ -420,6 +420,7 @@ Steering a run while *using* it: the intent ledger, and the transform that adds 
 | function | `citations` | `(text: 'str') -> 'list[str]'` |
 | function | `fidelity` | `(ledger: 'Ledger', outputs: 'Mapping[str, str] \| None' = None, *, deliveries: 'Mapping[str, Any] \| None' = None, completed_nodes: 'frozenset[str] \| set[str] \| None' = None) -> 'list[str]'` |
 | function | `for_run` | `(workflow: 'Any', workdir: 'Path', *, omit_steering: 'bool \| None' = None) -> 'Any'` |
+| function | `gate_reloop_feedback` | `(workdir: 'Path', gate: 'str') -> 'str'` |
 | function | `interactive` | `(state: 'dict[str, Any]', workdir: 'Path', *, request: 'str' = '', name: 'str' = '', description: 'str' = '') -> 'tuple[Any, Ledger]'` |
 | function | `outputs_in` | `(run_root: 'Path') -> 'dict[str, str]'` |
 | function | `strip_steering` | `(text: 'str') -> 'str'` |
@@ -431,6 +432,7 @@ Steering a run while *using* it: the intent ledger, and the transform that adds 
 - **`citations`** — The ledger entries a piece of work says it serves, in the order it names them.
 - **`fidelity`** — What is wrong with a ledger a run is about to be judged against.
 - **`for_run`** — Fold the run directory's ledger into a workflow about to run.
+- **`gate_reloop_feedback`** — The person's reloop feedback for ``gate``: their correction and constraint entries
 - **`interactive`** — Lower a mode for a person to *use*, with the steering layer attached.
 - **`outputs_in`** — What each agent node wrote, read back so the citation chain can be checked.
 - **`strip_steering`** — Remove the STEERING_START/STEERING_END block from a prompt string.
