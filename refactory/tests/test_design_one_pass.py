@@ -63,13 +63,15 @@ ELLIPSIS = "`pkg/sub/engine.py:36`: `return total … # final count`"
 BARE_NAME = "`helper()` at `helpers.py:3`: `def helper():`"
 
 
-def _run_to_the_gate(tmp_path, answers):
+def _run_to_the_gate(tmp_path, answers, *, extra_knobs=None):
     """Run the design graph until the approval gate, which has no verdict here."""
     repo = _target(tmp_path / "repo")
     model = FakeModel(answers)
     mode = DesignMode()
     state = mode.state_dict()
     state["knobs"]["pr"]["value"] = False
+    for name, value in (extra_knobs or {}).items():
+        state["knobs"][name]["value"] = value
     mode.load_state_dict(state)
     run = mode.run(tmp_path / "run", model=model,
                    task={"name": "pass_tool", "brief": "a tool",
@@ -171,6 +173,40 @@ def test_a_missing_changes_is_advisory_on_revisit_since_c42(tmp_path):
     assert design_ops.gate_design_review(ctx) == "proceed"
     assert int(ctx.facts.get("design_review_rewrites", 0)) == 0
     assert "## Changes" in ctx.facts["design_review_findings"]
+
+
+def test_the_rewrite_also_shows_the_advisories(tmp_path):
+    """With design_review_attempts=1, a design missing ## Changes is sent back for one
+    rewrite, and the rewrite prompt includes the advisory findings."""
+    without_changes = re.sub(r"## Changes\n\n.*?\n\n(?=## )", "", DESIGN_DOC_ANSWER, flags=re.S)
+    without_changes = without_changes.replace("# Do the thing", "# pass_tool")
+    assert "## Changes" not in without_changes
+    run, model = _run_to_the_gate(
+        tmp_path, [*FULL_HEAD, without_changes, without_changes],
+        extra_knobs={"design_review_attempts": 1})
+
+    writes = _writes(model)
+    assert len(writes) == 2
+    assert "the design is missing the section the build needs, or it is empty: ## Changes" \
+        in writes[1]
+    assert "the design's title is the run name" in writes[1]
+    card = _card(run)
+    assert card[:2] == ["Design review: FAIL, 1 unresolved",
+                        "- the design is missing the section the build needs, or it is "
+                        "empty: ## Changes"]
+    assert run.facts["design_review_attempts_used"] == 2
+
+
+def test_a_rewrite_is_counted_not_a_visit(tmp_path):
+    """A design that passed, sent back by the person at gate_strategy, that then has no
+    ## Changes still gets its one rewrite (design_review_attempts=1)."""
+    ctx = nn.RunContext(tmp_path, knobs={"design_review_attempts": 1})
+    ctx.write_text("design.md", DESIGN_DOC_ANSWER)
+    assert design_ops.gate_design_review(ctx) == "proceed"
+    ctx.write_text("design.md", DESIGN_DOC_ANSWER.replace("## Changes", "## Notes"))
+    assert design_ops.gate_design_review(ctx) == "reloop"
+    assert design_ops.gate_design_review(ctx) == "proceed"
+    assert ctx.facts["design_review_rewrites"] == 1
 
 
 @pytest.mark.parametrize("changes", [True, False], ids=["with-changes", "without-changes"])
