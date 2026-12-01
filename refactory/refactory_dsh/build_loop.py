@@ -251,7 +251,7 @@ FINDING_PATH_RULE = (
     "with that document's path."
 )
 
-#: What holds a change back, for both judges: remote-factory design-v2's rule. The
+#: What holds a change back, for the judge: remote-factory design-v2's rule. The
 #: reviews report; a judge decides on substance, so a review's wording or markers decide
 #: nothing, and its gate applies the same rule to what the judge names (`judges.blocks`).
 JUDGE_RULE = (
@@ -353,9 +353,8 @@ CORRECTION_SITES_RULE = (
 )
 
 
-#: How both judges treat a failing probe (a verifier's probe file the runtime reran): the
-#: same rule for each, so that, judging in parallel, neither relies on the other's word.
-#: The gate clears a failing probe only when both dismissed it as a brief conflict
+#: How the judge treats a failing probe (a verifier's probe file the runtime reran).
+#: The gate clears a failing probe only when the judge dismissed it as a brief conflict
 #: (`design_ops.gate_judges`).
 PROBE_CONFLICT_RULE = (
     "A failing probe blocks; dismiss one only when meeting it breaks another brief ask, "
@@ -685,7 +684,7 @@ def wire_judged_qa(
         resource_role="final_validation",
         notes="the verifier repairs its broken probes, in a clone of the attempt",
     ))
-    # ── the reviews report, and two judges decide (refactory_dsh.judges) ──
+    # ── the reviews report, and the judge decides (refactory_dsh.judges) ──
     graph.add(Node(
         "synthesize_qa", "op", call=f"{OPS}:synthesize_qa",
         reads=("reviews/code-review.md", "reviews/qa.md", "reviews/verification.md",
@@ -896,8 +895,8 @@ def wire_build_loop(
     self_check_produces = (*check_produces, *repo_change.CHECK_PRODUCES,
                            "review_feedback", "review_baseline",
                            "self_check_fixup_count", "total_self_check_fixups_used",
-                           "builder_tests", "draft_delivery", "early_asks_rereads",
-                           "early_asks_reread", "finish_rounds", "fix_now",
+                           "builder_tests", "draft_delivery",
+                           "finish_rounds", "fix_now",
                            "resume_session_of")
     graph.add(Node(
         "prepare_check", "gate", evaluator=f"{OPS}:prepare_check", role="validation",
@@ -1003,7 +1002,7 @@ def wire_build_loop(
             "parsing to the delivered artifact: count/role binding, signs, units, and "
             "unsupported input must preserve the request or explicitly reject it. "
             "A matching number elsewhere in prose is not evidence for the requested "
-            "field.\n\n" + HEALTH_DUTIES + "{% endif %}"
+            "field.\n\n{% endif %}" + HEALTH_DUTIES +
             "Record findings, and every command with its exact output, in "
             "`reviews/code-review.md`. A defect that would stop the artifact working, or "
             "anything above that fails, is written as BLOCKING: <path>: <description> "
@@ -1165,17 +1164,18 @@ def wire_build_loop(
 
 def narrow_reviews(graph: Graph) -> None:
     """In a narrow round (C51, `fix_tier`), each reviewer re-reviews only the items it
-    raised, against the fix diff, and the verifier and the early asks judge have nothing to
-    do. Wrapped around the whole prompt once `wire_reviews` has added its context, so a
-    narrow round's prompt carries none of the full review's."""
+    raised, against the fix diff, and the verifier has nothing to do. Wrapped around the
+    whole prompt once `wire_reviews` has added its context, so a narrow round's prompt
+    carries none of the full review's."""
     from dataclasses import replace
 
     from refactory_dsh import fix_tier
 
     for name in fix_tier.REVIEWERS:
         node = graph.nodes[name]
+        extra = QA_LIVE_RUN if name == "qa_director" else ""
         graph.nodes[name] = replace(node, prompt_template=fix_tier.reviewer_template(
-            name, node.prompt_template, node.writes[0]))
+            name, node.prompt_template, node.writes[0], fix_extra=extra))
     idle = {"verifier": ("reviews/verification.md",
                          "the line `A fix round: the verifier did not run.`", "")}
     for name, (writes, line, who) in idle.items():

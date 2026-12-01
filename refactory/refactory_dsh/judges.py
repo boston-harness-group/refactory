@@ -8,10 +8,10 @@ calls it in-process and the spine runs it as ``python -m refactory_dsh.run``, so
 runtimes take the same decision from the same file, and a scripted model drives it in
 tests.
 
-Design mode has two judges (``refactory_dsh.design``): ``qa_judge`` and ``overwatch``,
-which judge the same reviews in parallel (C52). Each has a read gate that rereads an
-unreadable verdict (``design_ops.read_qa_judge``, ``design_ops.read_overwatch``), and one
-gate decides from both (``design_ops.gate_judges``).
+Design mode has one judge (``refactory_dsh.design``): ``overwatch``, which reads all
+reviews (C62). Its read gate rereads an unreadable verdict or one that leaves a core
+finding unaccounted for (``design_ops.read_overwatch``), and ``design_ops.gate_judges``
+decides from its verdict.
 
 What holds a change back is remote-factory design-v2's rule: an ask or approved
 correction that was not built, the check failing, or a critical or high defect in product
@@ -307,12 +307,13 @@ def conflict_for(item: dict[str, str], conflicts: dict[str, dict[str, str]],
 
 def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     """The finding ids (``ids``, `design_ops.design_findings`) the verdict does not account
-    for (C62): a finding is accounted for when a must-fix item names it (``finding_id``),
-    or a ``dismissed`` entry names it with the check the judge re-ran (``rerun``), or marks
-    it ``not_a_finding``. A dismissal or a demotion without a re-run does not account for
-    it, and a follow-up line never does: the judge may not dismiss or demote a reviewer's
-    core finding on reading alone."""
-    kept = {item.get("finding_id", "").strip() for item in judgment.must_fix}
+    for (C62): a finding is accounted for when a must-fix item names it (``finding_id``)
+    and blocks (`blocks`), or a ``dismissed`` entry names it with the check the judge
+    re-ran (``rerun``), or marks it ``not_a_finding``. A dismissal or a demotion without a
+    re-run does not account for it, and a follow-up line never does: the judge may not
+    dismiss or demote a reviewer's core finding on reading alone."""
+    kept = {item.get("finding_id", "").strip() for item in judgment.must_fix
+            if blocks(item)}
     set_aside = {item.get("finding_id", "").strip() for item in judgment.dismissed
                  if str(item.get("rerun") or "").strip() or _met(item.get("not_a_finding"))}
     return [key for key in ids if key not in kept | set_aside]

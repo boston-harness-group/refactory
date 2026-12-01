@@ -867,8 +867,7 @@ def window_damage(ctx: Any, attempt: str, stage: str) -> str:
 
 
 def review_window_damage(ctx: Any, attempt: str) -> str:
-    """`window_damage` of the attempt's review round (`design_ops.gate_check`, a fast
-    mode's ``gate_qa``)."""
+    """`window_damage` of the attempt's review round (`design_ops.gate_check`)."""
     return window_damage(ctx, attempt, "reviews")
 
 

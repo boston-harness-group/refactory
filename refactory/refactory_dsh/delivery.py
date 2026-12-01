@@ -2364,8 +2364,8 @@ def _check_line(ctx: Any, found: worktree.Worktree, ev_data: dict[str, Any] | No
 
 
 def _audit_passed(ctx: Any) -> bool:
-    """Whether the acceptance audit passed: a design run's overwatch judged the evidence map
-    and the correction audit (`design_ops.gate_overwatch`), so its pass is the audit's;
+    """Whether the acceptance audit passed: a design run's judge judged the evidence map
+    and the correction audit (`design_ops.read_overwatch`), so its pass is the audit's;
     without its verdict, the audit's own rows decide."""
     from refactory_dsh import authoring_evidence as evidence
     from refactory_dsh import judges

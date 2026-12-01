@@ -661,6 +661,10 @@ def test_which_failures_are_crashes():
     from refactory_dsh.model import is_transport_failure
     assert not is_transport_failure("output limit reached after 142903 output tokens")
     assert is_transport_failure("status 429 too many requests")
+    # DNS-level ENOTFOUND is transport; Python errors that contain it are not.
+    assert is_transport_failure("getaddrinfo ENOTFOUND api.example.com")
+    assert not is_transport_failure("ModuleNotFoundError: No module named 'foo'")
+    assert not is_transport_failure("FileNotFoundError: [Errno 2] No such file or directory")
 
 
 def test_the_optimizer_is_told_what_a_crash_does():

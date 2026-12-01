@@ -466,10 +466,14 @@ def is_transport_failure(text: str) -> bool:
     """Whether a failed completion was a transport failure rather than a bad answer.
 
     A bare status code counts only as a number of its own: "after 142903 output tokens"
-    is not an HTTP 429."""
+    is not an HTTP 429. Single-word markers use word boundaries so ``enotfound`` does not
+    match inside ``ModuleNotFoundError``."""
     lowered = (text or "").lower()
-    return any(re.search(rf"(?<!\d){marker}(?!\d)", lowered) if marker.isdigit() else marker in lowered
-               for marker in TRANSPORT_MARKERS)
+    return any(
+        re.search(rf"(?<!\d){marker}(?!\d)", lowered) if marker.isdigit()
+        else re.search(rf"\b{re.escape(marker)}\b", lowered) if marker.isalnum()
+        else marker in lowered
+        for marker in TRANSPORT_MARKERS)
 
 
 #: What a failure says when the next session would fail the same way: a key, a model

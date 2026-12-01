@@ -233,9 +233,10 @@ FIX_DIFF = ("{% if fix_base %}(`git diff {{fix_base}}..HEAD` at the artifact pat
             "{% else %}(the last commit at the artifact path){% endif %}")
 
 
-def reviewer_template(name: str, full: str, writes: str) -> str:
+def reviewer_template(name: str, full: str, writes: str, fix_extra: str = "") -> str:
     """A reviewer's prompt: in a narrow round, its own items against the fix diff, or one
-    line saying it has none; the full review otherwise."""
+    line saying it has none; the full review otherwise. ``fix_extra`` is included in the
+    fix-round prompt before the items (the QA director's live-run requirement)."""
     fact = REVIEWER_FACT[name]
     return (
         "{% if fix_round %}"
@@ -247,6 +248,7 @@ def reviewer_template(name: str, full: str, writes: str) -> str:
         "each item, say whether it is fixed, with the command or path:line that shows it; "
         "anything the fix diff breaks is a new finding. Your last report's other findings "
         "stand as they were.\n\n"
+        + fix_extra +
         "## Your items\n{{" + fact + "}}\n\n"
         "Write `" + writes + "` with each item's result. An item not fixed, or a new "
         "defect, is written as BLOCKING: <path>: <description>.\n"

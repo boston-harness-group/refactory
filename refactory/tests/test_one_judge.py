@@ -87,6 +87,8 @@ def test_no_findings_no_section(tmp_path):
     ([], [], ["R1", "R2", "Q1"]),
     # a must-fix that names no id accounts for nothing
     ([{**_keep("R1"), "finding_id": ""}], [], ["R1", "R2", "Q1"]),
+    # a must-fix demoted to low severity does not account for the finding
+    ([{**_keep("R1"), "severity": "low", "breaks": "none"}, _keep("R2"), _keep("Q1")], [], ["R1"]),
 ])
 def test_a_finding_is_accounted_for_only_when_kept_or_set_aside_with_a_rerun(must_fix, dismissed, left):
     judgment = judges.parse(json.dumps({"verdict": "pass", "must_fix": must_fix, "follow_ups": [
@@ -125,6 +127,19 @@ def test_one_still_unaccounted_for_after_the_reread_goes_to_the_builder_as_must_
     assert "ignores the --limit knob" in sent and "the output file is empty" in sent
     # R1 was kept, but its pass names nothing that blocks; what the judge left out does.
     assert sent.count("did not account for") == 2, sent
+
+
+def test_no_verdict_sends_all_findings_back_to_the_builder(tmp_path):
+    """When the verdict is unreadable after the reread, every core finding goes back as
+    must-fix: a missing verdict never lets findings pass silently."""
+    ctx = _ctx(tmp_path, overwatch_rereads=1)
+    ctx.write_text(judges.OVERWATCH_VERDICT, "garbled nonsense")
+    assert design_ops.read_overwatch(ctx) == "proceed", "one reread only"
+    routed = design_ops.gate_judges(ctx)
+    assert str(routed) == "reloop"
+    sent = ctx.read_text("reviews/overwatch-gate.txt")
+    assert "divides by zero" in sent and "ignores the --limit knob" in sent
+    assert "the output file is empty" in sent
 
 
 def test_with_no_reread_allowed_the_gate_sends_it_back_at_once(tmp_path):
@@ -193,6 +208,54 @@ def test_one_judge_two_reviewers_and_no_early_asks_judge(mode):
     assert "README" in review and "knob" in review and "git diff" in review
     assert "end to end at least once" in graph.nodes["qa_director"].prompt_template
     assert "advisory" in graph.nodes["verifier"].prompt_template
+
+
+@pytest.mark.parametrize("mode", [DesignMode, CreateMode, EditMode])
+def test_health_duties_are_in_the_code_review_for_every_deliverable_kind(mode):
+    """HEALTH_DUTIES (the three-things check) must not be inside the deliverable_kind
+    conditional: a repository change needs them too."""
+    prompt = mode().build().nodes["code_reviewer"].prompt_template
+    assert "check three things a person checks first" in prompt
+    idx_endif = prompt.index("{% endif %}", prompt.index("deliverable_kind"))
+    idx_health = prompt.index("check three things a person checks first")
+    assert idx_health > idx_endif, "health duties must come after the deliverable_kind endif"
+
+
+def test_qa_directors_fix_round_prompt_includes_the_live_run():
+    """The QA director must run the pipeline end to end even in a fix round."""
+    prompt = DesignMode().build().nodes["qa_director"].prompt_template
+    fix_section = prompt.split("{% if fix_round %}")[1].split("{% endif %}{% else %}")[0]
+    assert "end to end" in fix_section
+
+
+def test_dismissed_findings_appear_in_the_follow_ups(tmp_path):
+    """When the judge dismisses a finding with a rerun, the dismissal is listed as a
+    follow-up so it appears on the pull request for transparency."""
+    from refactory_dsh.create_ops import FOLLOW_UPS
+
+    ctx = _ctx(tmp_path, json.dumps({
+        "verdict": "pass", "must_fix": [], "follow_ups": ["minor"], "corrections": [],
+        "dismissed": [_set_aside("R1", rerun="re-ran: fine"),
+                      _set_aside("R2", rerun="checked limit: passes"),
+                      _set_aside("Q1", not_a_finding=True)]}))
+    assert design_ops.read_overwatch(ctx) == "proceed"
+    assert design_ops.gate_judges(ctx) == "proceed"
+    recorded = ctx.read_json(FOLLOW_UPS, {})
+    combined = " ".join(recorded.get("judge", []))
+    assert "dismissed" in combined and "re-ran" in combined
+
+
+def test_follow_ups_are_merged_across_rounds_not_replaced(tmp_path):
+    """A fix round's judge only sees fix items; earlier follow-ups about the broader change
+    must survive into the final pull request."""
+    from refactory_dsh.create_ops import record_follow_ups, FOLLOW_UPS
+
+    ctx = nn.RunContext(tmp_path, facts={})
+    record_follow_ups(ctx, "judge", ["finding A from round 1", "finding B from round 1"])
+    record_follow_ups(ctx, "judge", ["finding C from round 2"])
+    recorded = ctx.read_json(FOLLOW_UPS, {})
+    assert recorded["judge"] == [
+        "finding A from round 1", "finding B from round 1", "finding C from round 2"]
 
 
 def test_a_round_asks_four_agents_not_seven():

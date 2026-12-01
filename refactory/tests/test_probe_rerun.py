@@ -1375,6 +1375,140 @@ def test_a_real_failure_beside_a_probes_own_mistake_is_still_a_defect(tmp_path):
     assert len(probe_rerun.defects(results)) == 1
 
 
+def test_a_selective_rerun_merges_previous_results_for_other_probes(tmp_path, monkeypatch):
+    """When only repaired probes are re-run, results for probes not in the repair are
+    kept from the previous run (the merge block)."""
+    ctx = _setup(tmp_path, monkeypatch, "", {
+        "R1-1.py": "# R1: old\nassert False\n",
+        "R2-1.py": "# R2: double\nfrom calc import double\nassert double(3) == 6\n",
+    })
+    probe_rerun.rerun_probes(ctx)
+    first = probe_rerun.read_results(ctx)
+    assert len(first["probes"]) == 2
+
+    repaired = Path(ctx.workdir) / ROOT / probe_rerun.REPAIR_NODE / "repo" / probe_rerun.PROBES
+    repaired.mkdir(parents=True)
+    (repaired / "R1-1.py").write_text(
+        "# R1: repaired\nfrom calc import double\nassert double(3) == 6\n")
+    head = json.loads((Path(ctx.workdir) / worktree.RECORD).read_text())["head"]
+    ctx.facts.update({
+        "commit": head, "probe_repairs_used": 1, "probe_repairs_commit": head,
+        "probe_repair_ask": "repair `reviews/probes/R1-1.py`: probe broken",
+    })
+
+    probe_rerun.rerun_probes(ctx)
+    merged = probe_rerun.read_results(ctx)
+    files = {e["file"]: e["status"] for e in merged["probes"]}
+    assert files["R1-1.py"] == "pass", "repaired probe passes"
+    assert "R2-1.py" in files, "previous result for R2 is kept by the merge block"
+
+
+# ── product defects that _crash_fault must not hide ───────────────────────────────────
+
+@pytest.mark.parametrize("probe", [
+    "# R1: strict mode\nfrom calc import double\ndouble(3, strict=True)\n",
+    "# R1: strict mode\nfrom calc import double\n\n\ndef test_strict():\n    double(3, strict=True)\n",
+], ids=["script", "pytest"])
+def test_typeerror_unexpected_keyword_is_a_defect(tmp_path, monkeypatch, probe):
+    """prepare(3, strict=True) when the product lacks the strict keyword."""
+    ctx = _run(tmp_path, monkeypatch, REPORT.format("reviews/probes/R1-1.py"), {"R1-1.py": probe})
+    entry = probe_rerun.read_results(ctx)["probes"][0]
+    assert entry["status"] == "fail", entry
+    assert "probe_error" not in entry, f"should be defect: {entry.get('probe_error')}"
+
+
+@pytest.mark.parametrize("probe", [
+    "# R1: load returns dict\nfrom calc import double\nresult = double(3)\nresult['value']\n",
+    ("# R1: load returns dict\nfrom calc import double\n\n\n"
+     "def test_subscript():\n    result = double(3)\n    result['value']\n"),
+], ids=["script", "pytest"])
+def test_typeerror_subscript_none_is_a_defect(tmp_path, monkeypatch, probe):
+    """load()['value'] when the product returns None (or here, an int)."""
+    ctx = _run(tmp_path, monkeypatch, REPORT.format("reviews/probes/R1-1.py"), {"R1-1.py": probe})
+    entry = probe_rerun.read_results(ctx)["probes"][0]
+    assert entry["status"] == "fail", entry
+    assert "probe_error" not in entry, f"should be defect: {entry.get('probe_error')}"
+
+
+@pytest.mark.parametrize("probe", [
+    "# R1: has total\nfrom calc import double\nresult = double(3)\nresult.total()\n",
+    ("# R1: has total\nfrom calc import double\n\n\n"
+     "def test_total():\n    result = double(3)\n    result.total()\n"),
+], ids=["script", "pytest"])
+def test_attributeerror_on_product_object_is_a_defect(tmp_path, monkeypatch, probe):
+    """make().total() when the method is missing (AttributeError on an object)."""
+    ctx = _run(tmp_path, monkeypatch, REPORT.format("reviews/probes/R1-1.py"), {"R1-1.py": probe})
+    entry = probe_rerun.read_results(ctx)["probes"][0]
+    assert entry["status"] == "fail", entry
+    assert "probe_error" not in entry, f"should be defect: {entry.get('probe_error')}"
+
+
+@pytest.mark.parametrize("probe", [
+    ("# R1: config is valid\nimport json, tempfile\nfrom calc import double\n"
+     "with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:\n"
+     "    f.write('{broken')\n    name = f.name\n"
+     "with open(name) as f:\n    json.load(f)\n"),
+    ("# R1: config is valid\nimport json, tempfile\nfrom calc import double\n\n\n"
+     "def test_json():\n"
+     "    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:\n"
+     "        f.write('{broken')\n        name = f.name\n"
+     "    with open(name) as f:\n        json.load(f)\n"),
+], ids=["script", "pytest"])
+def test_json_decode_error_from_product_output_is_a_defect(tmp_path, monkeypatch, probe):
+    """The product writes broken config.json, and the probe's json.load raises."""
+    ctx = _run(tmp_path, monkeypatch, REPORT.format("reviews/probes/R1-1.py"), {"R1-1.py": probe})
+    entry = probe_rerun.read_results(ctx)["probes"][0]
+    assert entry["status"] == "fail", entry
+    assert "probe_error" not in entry, f"should be defect: {entry.get('probe_error')}"
+
+
+@pytest.mark.parametrize("probe", [
+    ("# R1: CLI works\nimport subprocess, sys\n"
+     "subprocess.run([sys.executable, '-c', 'import sys; sys.exit(1)'], check=True)\n"),
+    ("# R1: CLI works\nimport subprocess, sys\n\n\n"
+     "def test_cli():\n"
+     "    subprocess.run([sys.executable, '-c', 'import sys; sys.exit(1)'], check=True)\n"),
+], ids=["script", "pytest"])
+def test_called_process_error_is_a_defect(tmp_path, monkeypatch, probe):
+    """The product's CLI exits non-zero under subprocess.run(check=True)."""
+    ctx = _run(tmp_path, monkeypatch, REPORT.format("reviews/probes/R1-1.py"), {"R1-1.py": probe})
+    entry = probe_rerun.read_results(ctx)["probes"][0]
+    assert entry["status"] == "fail", entry
+    assert "probe_error" not in entry, f"should be defect: {entry.get('probe_error')}"
+
+
+# ── mutation tests for _INSTALLED and _module_is_product ──────────────────────────────
+
+def test_installed_code_frames_are_not_product(tmp_path):
+    """Removing the _INSTALLED check would count installed-code frames as product frames,
+    turning a probe's own NameError into a defect."""
+    checkout = tmp_path
+    (checkout / "calc.py").write_text("x = 1\n")
+    venv = checkout / ".venv" / "lib" / "python" / "site-packages" / "pytest" / "__init__.py"
+    venv.parent.mkdir(parents=True)
+    venv.write_text("x = 1\n")
+    tb = (f'File "{checkout / "reviews/probes/R1-1.py"}", line 2, in test_it\n'
+          f'    assert undefined_name == 3\n'
+          f'File "{venv}", line 1, in <module>\n'
+          f'    x = 1\n'
+          f'NameError: name \'undefined_name\' is not defined')
+    result = probe_rerun._crash_fault("NameError", "name 'undefined_name' is not defined",
+                                      tb, checkout, [checkout], [])
+    assert result.startswith("probe broken:"), f"should be probe broken: {result}"
+
+
+def test_module_is_product_identifies_checkout_modules(tmp_path):
+    """Narrowing _module_is_product would miss product modules in the checkout."""
+    roots = [tmp_path]
+    (tmp_path / "ops.py").write_text("x = 1\n")
+    (tmp_path / "mypkg").mkdir()
+    (tmp_path / "mypkg" / "__init__.py").write_text("x = 1\n")
+    assert probe_rerun._module_is_product("ops", roots)
+    assert probe_rerun._module_is_product("mypkg", roots)
+    assert not probe_rerun._module_is_product("json", roots)
+    assert not probe_rerun._module_is_product("os", roots)
+
+
 def test_only_a_probe_failing_for_the_product_on_the_run_s_copy_is_confirmed(tmp_path, monkeypatch):
     """`confirmed_on_run_copies` (C52's interface): true only for a probe this rerun found
     failing for the product's reason on the run's own copy of the attempt -- an

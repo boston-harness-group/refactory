@@ -3786,7 +3786,7 @@ def _report_artifact(ctx: Any, require: Any) -> dict[str, Any]:
     return {"designed": json.dumps(payload, default=str)}
 
 
-# ── design mode's QA tail: the reviews report, two judges decide ─────────────
+# ── design mode's QA tail: the reviews report, the judge decides ─────────────
 #
 # The review fork's reports are prose, and reading a decision out of prose by its
 # markers ended runs whose reviewers only quoted a finding's format (b37b, measure4-
@@ -3930,7 +3930,7 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
                   else "")
     if probe_text:
         body += (f"\n\n## {RESULTS_MD} (the verifier's probe files, rerun by the runtime)\n\n"
-                 "A failing probe is a defect the gate sends back unless both judges name "
+                 "A failing probe is a defect the gate sends back unless the judge names "
                  "it a brief conflict; a PROBED claim with no probe file of its own is "
                  "UNVERIFIED; a requirement whose probes all pass on the base too is "
                  "listed for the person (advisory).\n\n" + probe_text + "\n")
@@ -4346,12 +4346,17 @@ def _round_findings(ctx: Any) -> list[dict[str, str]]:
 
 
 def _unaccounted(ctx: Any, judgment: Any) -> list[dict[str, str]]:
-    """The round's findings the judge's verdict does not account for (`judges.unaccounted`)."""
+    """The round's findings the judge's verdict does not account for (`judges.unaccounted`).
+
+    When no verdict exists, every finding is unaccounted for: a missing verdict never lets
+    findings pass silently."""
     from refactory_dsh import judges
 
     findings = _round_findings(ctx)
-    if judgment is None or not findings:
+    if not findings:
         return []
+    if judgment is None:
+        return findings
     left = set(judges.unaccounted(judgment, [item["id"] for item in findings]))
     return [item for item in findings if item["id"] in left]
 
@@ -4615,6 +4620,8 @@ def gate_judges(ctx: Any) -> Any:
                  f"{item['finding']} — {item['why']}"
                  + (f" (re-ran: {item['rerun']})" if item.get("rerun") else "")
                  for item in (ow.dismissed if ow is not None else ())]
+    if dismissed:
+        record_follow_ups(ctx, _JUDGE, [*follow, *dismissed])
     by_hand = evidence.correction_audit_advisories(ctx)
     audit_note = evidence.advisory_correction_audit(by_hand) + "\n" if by_hand else ""
     # The advisory goes last: delivery reads the repository-question advisory to the end.
