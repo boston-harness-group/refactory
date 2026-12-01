@@ -671,14 +671,9 @@ Rules:
   continuation. For example, `items` with subgraph_entry=`solve` and
   subgraph_exit=`publish` has per-item edges solve -> execute -> explain -> publish
   and one outer edge items -> finish. Do not add items -> solve or publish -> finish.
-  When the requested harness is Task-bound, its start node is the data node.
-  A Task-bound data node should declare a `data_parallelism` knob so items run
-  concurrently: add `"data_parallelism"` to the knobs list with
-  `{"name": "data_parallelism", "kind": "int", "default": 8, "lo": 1, "hi": 64,
-  "frozen": true, "description": "concurrent items"}`, and set `parallelism_knob:
-  "data_parallelism"` on the data node. Use default 1 instead when items share one
-  mutable target (e.g. a repo-change tool editing one checkout) or the brief says
-  serial; write the reason in the knob description.
+  When the requested harness is Task-bound, its start node is the data node
+  and it needs `parallelism_knob: "data_parallelism"` with a frozen int knob
+  (default 8, lo 1, hi 64). Default 1 when items share a mutable target.
 {% endif %}- A `fork` declares `targets` naming its branch entries. A `join` declares `sources`
   naming the branch exits it waits for. These fields connect the parallel branches;
   do not replace them with extra ordinary edges from the fork or to the join.

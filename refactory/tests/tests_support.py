@@ -331,12 +331,16 @@ class Chore(nn.Mode):
 
     @classmethod
     def declare(cls):
-        return {{"min_items": nn.Knob(1, "int", lo=1, hi=10)}}
+        return {{"min_items": nn.Knob(1, "int", lo=1, hi=10),
+                 "data_parallelism": nn.Knob(8, "int", lo=1, hi=64, frozen=True,
+                                             description="concurrent items")}}
 
     def build(self):
         graph = nn.Graph()
         graph.add(nn.Node("data", "data", subgraph_entry="work", subgraph_exit="work",
                           task_ref=TASK, writes=("current_item.json",),
+                          parallelism_knob="data_parallelism",
+                          knobs=("data_parallelism",),
                           produces=("item_scores",)))
         graph.add(nn.Node("work", "op", call=OPS + ":record", knobs=("min_items",),
                           reads=("current_item.json",), writes=("seen.json",),
