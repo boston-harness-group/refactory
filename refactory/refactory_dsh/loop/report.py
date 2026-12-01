@@ -106,7 +106,7 @@ def _parts_manifest_hash(manifest: dict[str, list[str]] | None) -> dict[str, str
 
 
 def node_count(state: dict[str, Any]) -> int:
-    """How many nodes a candidate's graph holds, which is what the size cost counts."""
+    """How many nodes a candidate's graph holds."""
     graph = state.get("graph") or {}
     return len(graph.get("nodes") or {})
 
@@ -600,11 +600,10 @@ class _ReportMixin:
         return "not gated"
 
     def scoring(self) -> dict[str, Any]:
-        """How a candidate's score is built: the task's raw score, with no size cost."""
+        """How a candidate's score is built."""
         return {
             "compared": "raw",
-            "detail": "candidates are ranked by the task's raw score; "
-                      "there is no size cost",
+            "detail": "candidates are ranked by the task's raw score",
         }
 
     def _run_record(self, end_time: float) -> dict[str, Any]:
@@ -829,11 +828,8 @@ class _ReportMixin:
         """Re-evaluate the winner on the items no candidate saw, once.
 
         The search evaluated every candidate on the train part, so this is the only
-        place the harness meets the held-out part. The train score is the winner's own
-        recorded score and is not penalised: the size cost is a search preference,
-        while this is a measurement of the same mode on items it was not tuned
-        against. A winner that only works on its training items is reported rather
-        than rewarded.
+        place the harness meets the held-out part. A winner that only works on its
+        training items is reported rather than rewarded.
 
         When ``winner`` is provided (e.g. by a custom strategy's
         ``best_candidate``), it overrides the leaderboard's first entry.

@@ -356,8 +356,6 @@ class ProposalContext:
     #: ``MAX_EDITS_PER_PROPOSAL`` in a run). 1 asks for single edits only, and the
     #: request does not mention bundling.
     max_edits: int = 1
-    #: The run's size cost per node (``LoopConfig.parsimony``), stated in the answer
-    #: rules with what it means in score units; ``None`` says nothing about it.
     parsimony: float | None = None
     #: Whether the score is the mean of the items' scores (``Loop`` checks every train
     #: evaluation); only then does the size cost line compare a node with one item.

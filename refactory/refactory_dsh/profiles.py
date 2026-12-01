@@ -368,7 +368,7 @@ def save(project: Path, name: str, spec: dict[str, Any]) -> dict[str, Any]:
     if unknown:
         raise ProfileError(f"unsupported contract fields: {', '.join(sorted(unknown))}; the mode owns scoring and invariants")
     rule = contract.get("selection_rule", SELECTION_RULE)
-    if rule not in (SELECTION_RULE, "max_valid_mean_score_minus_parsimony"):
+    if rule != SELECTION_RULE:
         raise ProfileError(f"supported selection_rule is {SELECTION_RULE}; latency and cost are reported, not ranked")
     required = contract.get("required_artifacts") or []
     if not isinstance(required, list) or any(not isinstance(p, str) or Path(p).is_absolute() or ".." in Path(p).parts for p in required):

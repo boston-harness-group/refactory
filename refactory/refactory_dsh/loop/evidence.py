@@ -36,7 +36,7 @@ class ScoreEvidence:
     se: float | None
     per_eval_means: tuple[float, ...]
 
-    def fmt(self, parsimony_cost: float = 0.0) -> str:
+    def fmt(self) -> str:
         """Format as ``'0.270 ± 0.030 (n=4)'`` or ``'0.318 (n=1)'``."""
         base = f"{self.aggregate_score:.3f}"
         if self.se is not None:
