@@ -13142,6 +13142,114 @@ Change a repository until a failing check passes, on a branch of its own, throug
 }
 ```
 
+## game24/solve
+
+solve Game of 24 puzzles: combine four numbers with +-×÷ to make 24. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.
+
+```json
+{
+  "description": "solve Game of 24 puzzles: combine four numbers to make 24",
+  "edges": [
+    {
+      "condition": null,
+      "source": "data",
+      "target": "finish"
+    },
+    {
+      "condition": null,
+      "source": "prepare",
+      "target": "solve"
+    }
+  ],
+  "gates": [],
+  "guidance": "",
+  "id": "game24/solve",
+  "nodes": [
+    {
+      "call": "",
+      "id": "data",
+      "kind": "data",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.game24.ops:done",
+      "id": "finish",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.game24.ops:prepare",
+      "id": "prepare",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "solve",
+      "kind": "agent",
+      "knobs": [
+        "instruction",
+        "solve__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    }
+  ],
+  "parameters": {
+    "instruction": {
+      "default": "Make 24 from these four numbers using + - * / and parentheses, each number exactly once. Write only the expression on the last line of answer.txt.",
+      "description": "the instruction given to the solver agent",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "Make 24 from these four numbers using + - * / and parentheses, each number exactly once. Write only the expression on the last line of answer.txt.",
+      "values": []
+    },
+    "solve__system_prompt": {
+      "default": "",
+      "description": "system prompt for solve",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    }
+  },
+  "ports": [],
+  "scored": true,
+  "usage": {
+    "doc": "refactory/docs/tasks.md",
+    "examples": [
+      {
+        "explanation": "Default configuration: one agent step per puzzle, no tools.",
+        "knobs": {
+          "instruction": "Make 24 from these four numbers using + - * / and parentheses, each number exactly once. Write only the expression on the last line of answer.txt."
+        }
+      }
+    ],
+    "interfaces": {
+      "chat": "wf_open mode=game24/solve; use refactory help topic=game24/solve first",
+      "cli": "refactory ceo game24/solve",
+      "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
+    },
+    "purpose": "solve Game of 24 puzzles: combine four numbers with +-\u00d7\u00f7 to make 24. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
+    "reviewed_schema": "409b6e06823aeac997eb0e9e1f13a05b49c0c6a9a60838a989ac20ff6a9d9134"
+  }
+}
+```
+
 ## java_build_pack/build
 
 write a build script that compiles and runs any small Java tree. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.
