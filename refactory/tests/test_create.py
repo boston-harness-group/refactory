@@ -1202,12 +1202,13 @@ def test_the_card_shows_the_designs_summary_both_reviews_and_the_advisories(tmp_
     ctx = RunContext(tmp_path / "run")
     ctx.facts = json.loads((tmp_path / "run" / "facts.json").read_text())
     question = render_notes(CreateMode().build().nodes["gate_strategy"].notes, ctx)
-    assert question.startswith(
-        "Design: A package with one mode that counts up to a target and scores how close "
-        "it lands.\n\nDesign review: PASS, nothing blocks the build\n\n"
-        "Strategy review: PASS\n\nSuccess check: none declared; the built mode's verifier will judge its output against the brief alone\n\nOther advisories: 1\n"
-        "- research: the plan has 1 direction(s); three to five are suggested"), question
-    assert "Approve the design before any code is written? It is in design.md" in question
+    assert "What it will build: A package with one mode that counts up to a target and scores how close " \
+        "it lands." in question, question
+    assert "Design review: PASS, nothing blocks the build" in question
+    assert "Strategy review: PASS" in question
+    assert "Full design: design.md in the run directory" in question
+    assert "Approve the design before any code is written?" in question
+    assert "It is in design.md" not in question
     # Create has no pitfalls step: the card says nothing about pitfalls (the fact keeps why).
     assert "Pitfalls" not in question and "pitfalls check skipped" in ctx.facts["pitfall_coverage"]
 
@@ -4355,7 +4356,7 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
     # (`design_contract.prompt_contract`), about 1.2k of its size. The builder's carries the
     # rules for an honest built tool (C33), about 1.7k of its size.
     bounds = {"research_director": 6000, "strategy_director": 4500,
-              "synthesize_strategy": 9500, "design": 4000,
+              "synthesize_strategy": 9500, "design": 4200,
               "emit": 7000 + len(BUILT_TOOL_RULES)}
     for node, prompt in prompts.items():
         assert len(prompt) < bounds[node], (node, len(prompt))

@@ -490,12 +490,13 @@ def test_scripted_create_run_finding_coverage(tmp_path, monkeypatch):
     ctx.facts = json.loads((workdir / "facts.json").read_text())
     question = render(CreateMode().build().nodes["gate_strategy"].notes, ctx)
     # Design's card, after the design (C36-3): the summary, both reviews, the advisory.
-    assert question.startswith(
-        "Design: A package with one mode that counts up to a target and scores how close "
-        "it lands.\n\nDesign review: PASS, nothing blocks the build\n\n"
-        "Strategy review: PASS\n\nSuccess check: none declared; the built mode's verifier will judge its output against the brief alone\n\nOther advisories: 1\n"
-        "- research: 1 finding not mapped to a node or knob, nor set aside "
-        "(FND-api-surface-1; strategy-review.txt lists each)"), question
+    assert "What it will build: A package with one mode that counts up to a target and scores how close " \
+        "it lands." in question, question
+    assert "Design review: PASS, nothing blocks the build" in question
+    assert "Strategy review: PASS" in question
+    assert "Full design: design.md in the run directory" in question
+    assert "- research: 1 finding not mapped to a node or knob, nor set aside " \
+        "(FND-api-surface-1; strategy-review.txt lists each)" in question
     assert "Approve the design before any code is written?" in question
 
 
