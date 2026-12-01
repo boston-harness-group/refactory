@@ -4502,6 +4502,32 @@ def _held_suffix(judgment: Any) -> str:
     return " (the judge passed with this listed as must-fix)"
 
 
+def _set_delta_facts_full(ctx: Any, blocking: list[dict[str, str]]) -> None:
+    """Set delta-round facts for the next review cycle in full modes.
+
+    Uses the C62 finding IDs (R1, Q1, ...) from the round's findings."""
+    from refactory_dsh import delta_review
+
+    findings = _round_findings(ctx)
+    if not findings:
+        return
+    prior_counts: dict[str, int] = {}
+    raw = ctx.facts.get(delta_review.NOT_FIXED_COUNTS)
+    if isinstance(raw, dict):
+        prior_counts = {str(k): int(v) for k, v in raw.items()}
+    facts = delta_review.delta_facts(findings, prior_counts=prior_counts)
+    _set_facts(ctx, facts)
+    ctx.set_fact("delta_findings_text", delta_review.format_prior_findings(findings))
+
+
+def _clear_delta_facts_full(ctx: Any) -> None:
+    """Clear delta-round facts when no more delta rounds are needed."""
+    from refactory_dsh import delta_review
+
+    _set_facts(ctx, delta_review.cleared())
+    ctx.set_fact("delta_findings_text", "")
+
+
 def _set_facts(ctx: Any, facts: dict[str, Any]) -> None:
     for name, value in facts.items():
         ctx.set_fact(name, value)
@@ -4615,9 +4641,12 @@ def gate_judges(ctx: Any) -> Any:
         reason += f"\n{'A fix round' if narrow else 'A full round'}: {why}."
         ctx.write_text("reviews/overwatch-gate.txt", reason + "\n")
         ctx.set_fact("overwatch_review", "(the judge's items are in the list above)")
+        # Set delta-round facts so reviewers get their prior findings by ID.
+        _set_delta_facts_full(ctx, blocking)
         routed = _send_back(ctx, "reviews/qa-gate.txt", "qa_gate", reason)
         if str(routed) != "reloop":
             _set_facts(ctx, fix_tier.cleared())
+            _clear_delta_facts_full(ctx)
         fixed = list(ow.fixed_follow_ups) if ow is not None and is_fix_round else []
         record_follow_ups(ctx, _JUDGE, follow, replace=not is_fix_round, fixed_ids=fixed)
         ctx.set_fact("prior_follow_ups", prior_follow_ups_text(ctx, _JUDGE))
@@ -4630,6 +4659,7 @@ def gate_judges(ctx: Any) -> Any:
     # A fix round's reviews answer only their items, not the repository questions.
     narrowed = ctx.facts.get("fix_round") == "review"
     _set_facts(ctx, fix_tier.cleared())
+    _clear_delta_facts_full(ctx)
     fixed = list(ow.fixed_follow_ups) if ow is not None and is_fix_round else []
     record_follow_ups(ctx, _JUDGE, follow, replace=not is_fix_round, fixed_ids=fixed)
     advisory = "" if narrowed else _review_questions_advisory(ctx)

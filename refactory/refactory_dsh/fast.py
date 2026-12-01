@@ -130,7 +130,8 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False, package: bo
             'e.g. pkg/mod.py::Class.method>", "duplicates":"...", '
             '"callers":"...", "shared_state":"..."}]}',
         )
-    focused_qa_prompt = (
+    from refactory_dsh.delta_review import delta_reviewer_prompt
+    full_qa_prompt = (
         qa_prompt + "\nEach entry in `findings` is a BLOCKING finding. " + SEVERITY_RULE + " " + MARKER_RULE
         + " A check of something non-core that fails ends its name with `[non-core]`.\n"
         + (TEST_REVIEW_RULES if design else "")
@@ -138,8 +139,9 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False, package: bo
         + (PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW if package else "")
         + ("{{review_instructions}}\nChanged functions:\n{{changed_functions}}\n\n"
            if design else "")
-        + (REVIEW_CONTEXT if design else QA_DIRECTOR_FAST_REVIEW_CONTEXT) + AUDIT_INSTRUCTIONS
+        + (REVIEW_CONTEXT if design else QA_DIRECTOR_FAST_REVIEW_CONTEXT)
     )
+    focused_qa_prompt = delta_reviewer_prompt(full_qa_prompt, "focused-qa.json") + AUDIT_INSTRUCTIONS
 
     # Not test-guardedness.json: only a worktree run writes it, and a declared input must
     # exist before the worker is dispatched, so a worktree-off run would stop here (dm-152).
@@ -164,8 +166,10 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False, package: bo
         + (("changed-functions.json", "reviews/verification.md", "emit.txt", "verifier-response.md")
            if design else ())
     )
+    from refactory_dsh.delta_review import FACTS as _DELTA_FACTS
     gate_qa_produces = ("repair_feedback", "repairs_used", "check_repairs_used",
-                        "review_repairs_used", "qa_passed", "finish_rounds")
+                        "review_repairs_used", "qa_passed", "finish_rounds",
+                        *_DELTA_FACTS)
     gate_qa_writes = (
         ("fast-report.json", "repair.txt",
          "site-revert-results.json", "correction-audit.json",
