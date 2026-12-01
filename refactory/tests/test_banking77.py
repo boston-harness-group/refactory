@@ -223,3 +223,28 @@ def test_walker_wrong_answer(tmp_path):
     assert result.exit_ok, result.error
     scores = [e["score"] for e in result.facts.get("item_scores", [])]
     assert all(s == 0.0 for s in scores), f"unexpected non-zero scores: {scores}"
+
+
+def test_instruction_lists_every_intent():
+    """The naive instruction names all 12 labels, so a dropped intent can't go unnoticed."""
+    from refactory_packages.banking77.mode import Route
+    from refactory_packages.banking77.tasks import INTENTS
+
+    instruction = Route.declare()["instruction"].default
+    assert len(INTENTS) == 12
+    for intent in INTENTS:
+        assert intent in instruction, intent
+
+
+def test_card_keeps_the_qid_ids():
+    """The TOML card names `id = "qid"`; its items keep those ids, the same as the class's."""
+    from pathlib import Path
+
+    from refactory_dsh.tasks import load_card
+    from refactory_packages.banking77.tasks import Banking77Task
+
+    card = load_card(Path(__file__).parents[1] / "refactory_packages" / "banking77" / "task.toml")
+    card_ids = [item.id for item in card.instances()]
+    class_ids = [item.id for item in Banking77Task().instances()]
+    assert card_ids[:3] == ["b77_000", "b77_001", "b77_002"]
+    assert sorted(card_ids) == sorted(class_ids)

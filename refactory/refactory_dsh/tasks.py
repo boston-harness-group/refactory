@@ -431,9 +431,11 @@ class _CardDataset(Dataset):
         self.inputs = inputs
         self.answer = answer
         if id_field != "id":
+            # The card names the id field, so it wins over the row-number id that
+            # `read_jsonl`/`read_csv` assign to every row that has no `id` of its own.
             for row in self.rows:
-                if id_field in row and "id" not in row:
-                    row["id"] = row[id_field]
+                if id_field in row:
+                    row["id"] = str(row[id_field])
 
     def __len__(self) -> int:
         return len(self.rows)
