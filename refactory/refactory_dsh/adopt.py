@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from refactory_dsh import registry
-from refactory_dsh.loop.config import _cost_per_item, _speed_per_item, _tiebreak_key
+from refactory_dsh.loop.config import _tiebreak_key
 from refactory_dsh.optim import Candidate
 from refactory_dsh.paths import project_for_nodes
 
@@ -202,9 +202,16 @@ def best(run_root: Path) -> dict[str, Any]:
             f"{run_root} recorded no candidate that ran successfully, scored and kept its state; "
             "there is nothing to adopt"
         )
-    winner_score, winner_id, winner_state, winner_edits, _ = min(
-        scored, key=lambda c: (-c[0], *_adopt_tiebreak(c[1], c[4], meta, scores))
-    )
+    try:
+        strategy = json.loads((run_root / "config.json").read_text()).get("strategy", "default")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        strategy = "default"
+    if strategy == "default":
+        winner_score, winner_id, winner_state, winner_edits, _ = min(
+            scored, key=lambda c: (-c[0], *_adopt_tiebreak(c[1], c[4], meta, scores)))
+    else:
+        winner_score, winner_id, winner_state, winner_edits, _ = min(
+            scored, key=lambda c: (-c[0], c[1]))
     return {
         "run": str(run_root),
         "candidate": winner_id,
@@ -249,25 +256,41 @@ def _gate_winner(run_root: Path, entries: list[dict[str, Any]]) -> dict[str, Any
             "person has not rejected and whose state was recorded; there is nothing to adopt"
         )
     trains = _score_by_id(entries)
-    meta = _candidate_meta(entries)
-    order = {cid: index for index, cid in enumerate(states)}
-    if gate.get("selection") == "checkpoint":
-        best_id = str(gate.get("best_candidate_id") or "")
-        winner_id = min(eligible, key=lambda cid: (
-            cid != best_id, -cache.get(cid, 0.0),
-            -(trains[cid] if trains.get(cid) is not None else float("-inf")),
-            *_adopt_tiebreak(cid, order.get(cid, len(order)), meta, trains)))
-    elif pool:
-        current = str(gate.get("current_candidate_id") or "")
-        winner_id = min(eligible, key=lambda cid: (
-            cid != current, -cache.get(cid, 0.0),
-            -(trains[cid] if trains.get(cid) is not None else float("-inf")),
-            *_adopt_tiebreak(cid, order.get(cid, len(order)), meta, trains)))
+    strategy = config.get("strategy", "default")
+    if strategy == "default":
+        meta = _candidate_meta(entries)
+        order = {cid: index for index, cid in enumerate(states)}
+        if gate.get("selection") == "checkpoint":
+            best_id = str(gate.get("best_candidate_id") or "")
+            winner_id = min(eligible, key=lambda cid: (
+                cid != best_id, -cache.get(cid, 0.0),
+                -(trains[cid] if trains.get(cid) is not None else float("-inf")),
+                *_adopt_tiebreak(cid, order.get(cid, len(order)), meta, trains)))
+        elif pool:
+            current = str(gate.get("current_candidate_id") or "")
+            winner_id = min(eligible, key=lambda cid: (
+                cid != current, -cache.get(cid, 0.0),
+                -(trains[cid] if trains.get(cid) is not None else float("-inf")),
+                *_adopt_tiebreak(cid, order.get(cid, len(order)), meta, trains)))
+        else:
+            winner_id = min(eligible, key=lambda cid: (
+                -cache.get(cid, 0.0),
+                -(trains[cid] if trains.get(cid) is not None else float("-inf")),
+                *_adopt_tiebreak(cid, order.get(cid, len(order)), meta, trains)))
     else:
-        winner_id = min(eligible, key=lambda cid: (
-            -cache.get(cid, 0.0),
-            -(trains[cid] if trains.get(cid) is not None else float("-inf")),
-            *_adopt_tiebreak(cid, order.get(cid, len(order)), meta, trains)))
+        order = {cid: index for index, cid in enumerate(states)}
+        if gate.get("selection") == "checkpoint":
+            best_id = str(gate.get("best_candidate_id") or "")
+            winner_id = min(eligible, key=lambda cid: (
+                cid != best_id, -cache.get(cid, 0.0), order.get(cid, len(order))))
+        elif pool:
+            current = str(gate.get("current_candidate_id") or "")
+            winner_id = min(eligible, key=lambda cid: (
+                cid != current, -cache.get(cid, 0.0),
+                -(trains[cid] if trains.get(cid) is not None else float("-inf")),
+                order.get(cid, len(order))))
+        else:
+            winner_id = min(eligible, key=lambda cid: (-cache.get(cid, 0.0), cid))
     found = states[winner_id]
     score = cache.get(winner_id, 0.0)
     train = _score_by_id(entries).get(str(winner_id))
