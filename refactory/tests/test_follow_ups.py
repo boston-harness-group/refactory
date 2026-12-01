@@ -131,7 +131,7 @@ def test_non_core_findings_ride_along_with_a_core_defect(tmp_path):
         # defect would be a fix round, C51, carrying only what holds the change back).
         overwatch_judgment("redo", must_fix=[{**MUST_FIX, "kind": "ask", "finding_id": "R1"}],
                           follow_ups=[FOLLOW_UP]),
-        REBUILT, *_round(), overwatch_judgment("pass")])
+        REBUILT, *_round(), overwatch_judgment("pass", fixed_follow_ups=["F1"])])
 
     assert run.exit_ok, run.error
     builders = [p for p in model.prompts if BUILDER in p or FIX_MARK in p]
@@ -139,7 +139,7 @@ def test_non_core_findings_ride_along_with_a_core_defect(tmp_path):
     assert "prints nothing when run as a script" in builders[1]
     assert "Follow-ups (fix them only if it is cheap" in builders[1]
     assert "add a test for an empty input file" in builders[1]
-    # The second round's judge listed nothing, so nothing is left to follow up.
+    # The second round's judge marked the follow-up fixed; nothing left.
     assert "## Follow-ups" not in (tmp_path / "run/pull-request.md").read_text()
 
 
