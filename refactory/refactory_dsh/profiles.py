@@ -145,6 +145,8 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
     if unknown:
         raise ProfileError(f"unknown search settings: {', '.join(sorted(unknown))}")
     result.update({key: value for key, value in settings.items() if value is not None})
+    if result.get("strategy", "default") != "default" and "integrity_judge" not in settings:
+        result["integrity_judge"] = "off"
     _check_types(result)
     # A new recipe records its effective policy, rather than depending on a
     # future worker default. Explicit native defaults remain a distinct choice.
