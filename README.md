@@ -46,7 +46,7 @@ uv run refactory model set --provider deepseek-official --model deepseek-v4-pro
 uv run refactory doctor      # should report "local configuration ready"
 ```
 
-For Anthropic, OpenAI and other providers, or to manage keys in the browser, see [Models](refactory/docs/models.md).
+That stored choice is the model every run uses. CLI runs choose their model with `--provider` and `--model` for one run instead (pass both), and `uv run refactory runtime` shows which model a run here would use. For Anthropic, OpenAI and other providers, or to manage keys in the browser, see [Models](refactory/docs/models.md).
 
 ## Quickstart
 
@@ -60,7 +60,14 @@ uv run refactory ceo \
   --check 'test "$(python wordcount.py sample.txt)" = "$(wc -l -w -m < sample.txt | xargs)"'
 ```
 
-Each step prints one line as it finishes; a step that is waiting on the model can be quiet for a few minutes, which is normal. The run ends with a summary whose `artifact` field names the worktree with the result; `cd` there and run `python wordcount.py sample.txt` to try it.
+Each step prints one line as it finishes; a step that is waiting on the model can be quiet for a few minutes, which is normal. The run ends with a summary whose `artifact` field names the worktree with the result. To try what it built:
+
+```bash
+cd <the artifact path from the summary>
+python wordcount.py sample.txt
+```
+
+`design_fast` keeps its work on the run's branch. The full `design` mode opens a pull request when you have run `gh auth login`; without it, the work stays on the run's branch and `delivery.json` lists the commands that publish it.
 
 **2. Watch the outer loop work** (seconds, no model key needed): a small search over the settings of a shipped circle-packing harness.
 
@@ -129,7 +136,7 @@ Strategies, proposers, parent pickers and rankers are library parts, so a new se
 ## Terminal and browser
 
 - **Terminal:** `refactory ceo` to run any mode with approvals, `refactory optimize` to search, `status` / `steer` / `adopt` to watch and control runs.
-- **Browser:** `uv run refactory ui --port 3081 --no-open`, then open the URL it prints (if port 3081 is taken, pick another, such as `--port 3082`). The Modes panel runs and optimizes modes and shows the live graph.
+- **Browser:** `uv run refactory ui --port 3081 --no-open`, then open the exact URL it prints, token and all (`http://127.0.0.1:3081/?token=…`); if port 3081 is taken, pick another, such as `--port 3082`. The Modes panel runs and optimizes modes and shows the live graph.
 - **Models and workers:** DSH is the default worker; Codex and Claude Code are optional. New workers run with your account's permissions (`skip`); use `--permission-mode default` to keep the backend's own checks. [Models →](refactory/docs/models.md)
 - **Updating:** after `git pull`, run `./install.sh` again and restart `refactory ui`. [More →](refactory/docs/getting-started.md#updating)
 

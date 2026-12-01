@@ -45,7 +45,9 @@ def test_every_documented_knob_value_is_one_its_mode_accepts():
                 shown += [(mode[1], name, value) for name, value in re.findall(r"--knob (\w+)=(\S+)", command)]
         for mode, pairs in re.findall(r"Open (\w+/\w+) with ((?:\w+=\w+(?:,? and |, )?)+)", document.read_text()):
             shown += [(mode, name, value) for name, value in re.findall(r"(\w+)=(\w+)", pairs)]
-    assert len(shown) >= 6, shown
+    # The README's counting examples moved out with its rewrite (2026-12-01); the getting-started
+    # guide keeps them, so at least its two commands must be found and checked.
+    assert len(shown) >= 2, shown
     for mode, name, value in shown:
         state = registry.resolve(ROOT, mode)[1]().state_dict()
         configure(state, name, int(value) if value.isdigit() else value)
@@ -85,7 +87,8 @@ def test_the_gui_commands_say_how_to_reach_the_page():
     say to open that URL, token and all."""
     launches = [command for document in FIRST_RUN for command in _commands(document)
                 if "refactory ui" in command or command.startswith("./refactory-dsh")]
-    assert len(launches) >= 3, launches
+    # The README keeps one launch; `./refactory-dsh --additive` moved to interfaces.md (2026-12-01).
+    assert len(launches) >= 1, launches
     assert all("--no-open" in command for command in launches), launches
     for document in FIRST_RUN:
         assert "?token=" in document.read_text(), document.name

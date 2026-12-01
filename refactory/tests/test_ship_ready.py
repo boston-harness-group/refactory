@@ -300,6 +300,8 @@ def test_every_document_the_readme_links_opens():
 _NOT_REPO_PATHS = (
     # Written at run time by the loop, the hooks, or a mode.
     ".factory/",
+    # Built by the README's design example in the run's own worktree.
+    "wordcount.py",
     ".venv/",
     "~",
     "/tmp",
