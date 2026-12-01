@@ -238,18 +238,56 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+_UI_DEFAULT_PORT = 3081
+
+
 def cmd_ui(args: argparse.Namespace) -> int:
     """The GUI, launched from this checkout (the panel and the tool both live here)."""
     launcher = _launcher()
     if not launcher.exists():
         print(f"refactory: no launcher at {launcher}", file=sys.stderr)
         return 2
+    port = args.port or _UI_DEFAULT_PORT
+    problem = _port_in_use(port)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 1
     forwarded = [str(launcher)]
     if args.port:
         forwarded += ["--port", str(args.port)]
     if args.no_open:
         forwarded.append("--no-open")
     return subprocess.call(forwarded, cwd=str(REPO_ROOT))
+
+
+def _port_in_use(port: int) -> str:
+    """If ``port`` is bound, return an error message suggesting the next free one."""
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            suggestion = _next_free_port(port + 1)
+            hint = f" e.g. --port {suggestion}" if suggestion else ""
+            return f"refactory: port {port} is in use; pick another with --port,{hint}"
+    return ""
+
+
+def _next_free_port(start: int, limit: int = 10) -> int | None:
+    """The first free port at or above ``start``, checking up to ``limit`` ports."""
+    import socket
+
+    for candidate in range(start, start + limit):
+        if candidate > 65535:
+            break
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind(("127.0.0.1", candidate))
+                return candidate
+            except OSError:
+                continue
+    return None
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
