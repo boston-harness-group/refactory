@@ -50,7 +50,7 @@ For Anthropic, OpenAI and other providers, or to manage keys in the browser, see
 
 ## Quickstart
 
-**1. Build something that passes a check** (about 6 minutes; about $0.13 on DeepSeek). Design plans the change, builds it on its own branch in a git worktree, and checks it:
+**1. Build something that passes a check** (about 6–10 minutes; about $0.12 on DeepSeek). Design plans the change, builds it on its own branch in a git worktree, and checks it:
 
 ```bash
 (mkdir -p ~/wordcount && cd ~/wordcount && git init -q && git commit -q --allow-empty -m init)
@@ -60,7 +60,7 @@ uv run refactory ceo \
   --check 'test "$(python wordcount.py sample.txt)" = "$(wc -l -w -m < sample.txt | xargs)"'
 ```
 
-Each step prints one line as it finishes. The last line names the worktree with the result; `cd` there and run `python wordcount.py sample.txt` to try it.
+Each step prints one line as it finishes. The run ends with a summary whose `artifact` field names the worktree with the result; `cd` there and run `python wordcount.py sample.txt` to try it.
 
 **2. Watch the outer loop work** (seconds, no model key needed): a small search over the settings of a shipped circle-packing harness.
 
@@ -82,17 +82,7 @@ uv run refactory package verify first_tuned
 uv run refactory package smoke first_tuned/adaptive
 ```
 
-**3. Create a harness from a description** (about 20 minutes; about $0.65 on DeepSeek). Run create from a folder of your own; Refactory keeps its own checkout read-only:
-
-```bash
-mkdir -p ~/my-harnesses && cd ~/my-harnesses
-uv run --project ~/refactory refactory ceo \
-  "A harness that solves Game of 24 puzzles: given four numbers, combine all four with + - * / and parentheses to make exactly 24" \
-  --mode create_fast --name game24_pack --task refactory_packages.game24.tasks:Game24Task
-uv run --project ~/refactory refactory list | grep game24_pack     # your new mode
-```
-
-Create plans the graph, builds it, runs it before accepting it, and saves it as a package under `.factory/packages/game24_pack/`. [Authoring guide →](refactory/docs/tutorials/03-author-with-a-model.md)
+To build a harness of your own from a description, see [Create mode](refactory/docs/tutorials/03-author-with-a-model.md) in the authoring guide.
 
 ## Optimize your own task
 
@@ -139,7 +129,7 @@ Strategies, proposers, parent pickers and rankers are library parts, so a new se
 ## Terminal and browser
 
 - **Terminal:** `refactory ceo` to run any mode with approvals, `refactory optimize` to search, `status` / `steer` / `adopt` to watch and control runs.
-- **Browser:** `uv run refactory ui --port 3081 --no-open`, then open the URL it prints. The Modes panel runs and optimizes modes and shows the live graph.
+- **Browser:** `uv run refactory ui --port 3081 --no-open`, then open the URL it prints (if port 3081 is taken, pick another, such as `--port 3082`). The Modes panel runs and optimizes modes and shows the live graph.
 - **Models and workers:** DSH is the default worker; Codex and Claude Code are optional. New workers run with your account's permissions (`skip`); use `--permission-mode default` to keep the backend's own checks. [Models →](refactory/docs/models.md)
 - **Updating:** after `git pull`, run `./install.sh` again and restart `refactory ui`. [More →](refactory/docs/getting-started.md#updating)
 
