@@ -2,9 +2,9 @@
 
 ![Refactory — agentic harnesses, built to improve](refactory/docs/assets/refactory-hero.svg)
 
-**Build agent harnesses as graphs. Then let an outer loop improve them.**
+**A language for building agent harnesses, and an outer loop that improves them.**
 
-An agent harness is everything around the model that turns it into a working system: which agents run, in what order, what gets checked, and when work goes back for another try. Refactory makes the harness a graph — a set of steps connected by the flow of work — that you can read, run, watch and steer. Because the harness is a graph rather than a pile of prompts and scripts, Refactory can also improve it: point its outer loop at a task with a score, and it proposes changes to the harness, tries them, and keeps the ones that score better. Think of it as PyTorch for harnesses: a graph runner, an outer-loop optimizer, and a library of parts for building your own workflows and your own optimization methods.
+An agent harness is everything around the model that turns it into a working system: which agents run, in what order, what gets checked, and when work goes back for another try. Refactory gives harnesses a language. You write a harness as a graph — a set of steps connected by the flow of work — in [Refactory's DSL](refactory/docs/tutorials/01-write-a-mode.md), and that graph runs, shows its progress and takes your steering as it works. Because the harness is written in a language rather than scattered across prompts and scripts, it can be improved like code. Refactory's outer loop takes a task with a score, rewrites the harness in that same language, tries the result, and keeps what measurably does better. The same language builds your workflows, runs them, and writes the optimizers that improve them, so a new search method is a few parts composed, not a new system.
 
 [Get started](refactory/docs/getting-started.md) · [Terminal & GUI](refactory/docs/interfaces.md) · [Command reference](refactory/docs/cli.md) · [Write a mode](refactory/docs/tutorials/01-write-a-mode.md) · [Panel guide](refactory/docs/tutorials/07-pick-and-watch-from-the-panel.md) · [Upstream compatibility](refactory/docs/upstream-compatibility.md)
 
