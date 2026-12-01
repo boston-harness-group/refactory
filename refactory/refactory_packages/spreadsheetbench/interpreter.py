@@ -21,12 +21,15 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
+
+from refactory_packages._sealed_build import (
+    build_lock,
+    host_tag,
+    remove_dead_builds,
+)
 
 #: The interpreter's minor version, and every package SkillOpt's code saw, at the
 #: versions the lab's ``~/skillopt/.venv`` (plus ``pylib``) reports.
@@ -76,7 +79,7 @@ def _venv_python(home: Path) -> Path:
     return home / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
-def provision(home: Path | None = None) -> Path:
+def provision(home: Path | None = None, *, label: str = "") -> Path:
     """Build the pinned environment with ``uv`` (once) and return its interpreter.
 
     An environment whose probe reports something other than the pins
@@ -88,7 +91,7 @@ def provision(home: Path | None = None) -> Path:
     Each build has a directory of its own, named by host and pid, and is moved into
     place under a lock, so builds that run at once (test workers, parallel runs) never
     write into one another's; one a killed build left behind is removed by the next
-    build on its host (`_remove_dead_builds`).
+    build on its host (`remove_dead_builds`).
     """
     home = Path(home or default_home())
     python = _venv_python(home)
@@ -98,11 +101,14 @@ def provision(home: Path | None = None) -> Path:
     if uv is None:
         raise InterpreterError("building the pinned interpreter needs uv (https://docs.astral.sh/uv/)")
     home.parent.mkdir(parents=True, exist_ok=True)
-    with _build_lock(home):
+    with build_lock(home, prefix="sb", label=label):
         if _usable(python):
             return python  # built by another process while this one waited
-        _remove_dead_builds(home)
-        build = f"{_host()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        remove_dead_builds(home)
+        if label:
+            print(f"building the {label} interpreter (one time, about a minute)…",
+                  file=sys.stderr, flush=True)
+        build = f"{host_tag()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         partial = home.with_name(f"{home.name}.partial-{build}")
         stale = home.with_name(f"{home.name}.stale-{build}")
         try:
@@ -135,56 +141,6 @@ def _usable(python: Path) -> bool:
     return True
 
 
-def _host() -> str:
-    """This machine's name as a build directory carries it: the cache can be a mount
-    other machines build into, whose pids say nothing here."""
-    import socket
-
-    return "".join(c if c.isalnum() else "_" for c in socket.gethostname()) or "host"
-
-
-def _remove_dead_builds(home: Path) -> None:
-    """Remove the build directories (``.partial-``, ``.stale-``) a build on this host left
-    when it was killed before its own cleanup: those whose pid is not running. One whose
-    pid runs, or that another host made, is left alone. Called under the build lock."""
-    host = _host()
-    for kind in ("partial", "stale"):
-        for path in home.parent.glob(f"{home.name}.{kind}-{host}-*"):
-            pid = path.name[len(f"{home.name}.{kind}-{host}-"):].split("-", 1)[0]
-            if not pid.isdigit() or _running(int(pid)):
-                continue
-            shutil.rmtree(path, ignore_errors=True)
-
-
-def _running(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-@contextmanager
-def _build_lock(home: Path) -> Iterator[None]:
-    """Hold this machine's lock on building ``home``. The lock file is in the local
-    temporary directory, since the cache directory can be a network or FUSE mount that
-    refuses locks; without ``fcntl`` (Windows), or when the lock is refused, builds still
-    use directories of their own and keep the first one finished."""
-    try:
-        import fcntl
-    except ImportError:
-        yield
-        return
-    key = hashlib.sha256(str(home).encode()).hexdigest()[:16]
-    with open(Path(tempfile.gettempdir()) / f"refactory-sb-interpreter-{key}.lock", "a") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-        except OSError:
-            pass
-        yield
-
 
 def interpreter() -> str:
     """The interpreter model code runs under: ``SB_PYTHON``, else the default
@@ -204,10 +160,8 @@ def interpreter() -> str:
 
 
 def _auto_provision(label: str) -> Path:
-    print(f"building the {label} interpreter (one time, about a minute)…",
-          file=sys.stderr, flush=True)
     try:
-        return provision()
+        return provision(label=label)
     except (InterpreterError, OSError, subprocess.SubprocessError) as exc:
         raise InterpreterError(
             f"the interpreter for {label} could not be built automatically: {exc}; "

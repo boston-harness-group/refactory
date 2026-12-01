@@ -1,8 +1,5 @@
 """The interpreter discovery-math candidate programs run under.
 
-Follows the same provisioning pattern as ``spreadsheetbench/interpreter.py``;
-a later change can share them.
-
 A virtual environment with numpy and scipy, built once with ``uv``::
 
     python -m refactory_packages.discovery_math.interpreter
@@ -18,12 +15,15 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
+
+from refactory_packages._sealed_build import (
+    build_lock,
+    host_tag,
+    remove_dead_builds,
+)
 
 PYTHON = "3.12"
 PINS: dict[str, str] = {
@@ -56,7 +56,7 @@ def _venv_python(home: Path) -> Path:
     return home / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
-def provision(home: Path | None = None) -> Path:
+def provision(home: Path | None = None, *, label: str = "") -> Path:
     home = Path(home or default_home())
     python = _venv_python(home)
     if _usable(python):
@@ -65,10 +65,14 @@ def provision(home: Path | None = None) -> Path:
     if uv is None:
         raise InterpreterError("building the interpreter needs uv")
     home.parent.mkdir(parents=True, exist_ok=True)
-    with _build_lock(home):
+    with build_lock(home, prefix="dm", label=label):
         if _usable(python):
             return python
-        build = f"{_host()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        remove_dead_builds(home)
+        if label:
+            print(f"building the {label} interpreter (one time, about a minute)…",
+                  file=sys.stderr, flush=True)
+        build = f"{host_tag()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         partial = home.with_name(f"{home.name}.partial-{build}")
         stale = home.with_name(f"{home.name}.stale-{build}")
         try:
@@ -98,26 +102,6 @@ def _usable(python: Path) -> bool:
     return True
 
 
-def _host() -> str:
-    import socket
-    return "".join(c if c.isalnum() else "_" for c in socket.gethostname()) or "host"
-
-
-@contextmanager
-def _build_lock(home: Path) -> Iterator[None]:
-    try:
-        import fcntl
-    except ImportError:
-        yield
-        return
-    key = hashlib.sha256(str(home).encode()).hexdigest()[:16]
-    with open(Path(tempfile.gettempdir()) / f"refactory-dm-interpreter-{key}.lock", "a") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-        except OSError:
-            pass
-        yield
-
 
 def interpreter() -> str:
     explicit = os.environ.get(ENV, "").strip()
@@ -134,10 +118,8 @@ def interpreter() -> str:
 
 
 def _auto_provision(label: str) -> Path:
-    print(f"building the {label} interpreter (one time, about a minute)…",
-          file=sys.stderr, flush=True)
     try:
-        return provision()
+        return provision(label=label)
     except (InterpreterError, OSError, subprocess.SubprocessError) as exc:
         raise InterpreterError(
             f"the interpreter for {label} could not be built automatically: {exc}; "

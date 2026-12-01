@@ -26,7 +26,7 @@ def test_dm_auto_provision_calls_provision_once(tmp_path: Path) -> None:
     fake_python = tmp_path / "bin" / "python"
     calls: list[str] = []
 
-    def fake_provision(home: Path | None = None) -> Path:
+    def fake_provision(home: Path | None = None, *, label: str = "") -> Path:
         calls.append("provision")
         fake_python.parent.mkdir(parents=True, exist_ok=True)
         fake_python.touch()
@@ -44,13 +44,15 @@ def test_dm_auto_provision_calls_provision_once(tmp_path: Path) -> None:
     assert calls == ["provision"]
 
 
-def test_dm_auto_provision_prints_message(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
-    """The auto-build prints a one-line progress message to stderr."""
+def test_dm_auto_provision_passes_label(tmp_path: Path) -> None:
+    """_auto_provision passes the label to provision so it prints the right message."""
     from refactory_packages.discovery_math import interpreter as dm_interp
 
     fake_python = tmp_path / "bin" / "python"
+    labels: list[str] = []
 
-    def fake_provision(home: Path | None = None) -> Path:
+    def fake_provision(home: Path | None = None, *, label: str = "") -> Path:
+        labels.append(label)
         fake_python.parent.mkdir(parents=True, exist_ok=True)
         fake_python.touch()
         return fake_python
@@ -63,9 +65,7 @@ def test_dm_auto_provision_prints_message(tmp_path: Path, capsys: pytest.Capture
     ):
         dm_interp.interpreter()
 
-    captured = capsys.readouterr()
-    assert "building the discovery-math interpreter" in captured.err
-    assert "one time" in captured.err
+    assert labels == ["discovery-math"]
 
 
 def test_dm_auto_provision_concurrent_callers(tmp_path: Path) -> None:
@@ -78,7 +78,7 @@ def test_dm_auto_provision_concurrent_callers(tmp_path: Path) -> None:
     calls: list[str] = []
     barrier = threading.Barrier(3, timeout=5)
 
-    def fake_provision(home: Path | None = None) -> Path:
+    def fake_provision(home: Path | None = None, *, label: str = "") -> Path:
         barrier.wait()
         calls.append("provision")
         fake_python.parent.mkdir(parents=True, exist_ok=True)
@@ -125,7 +125,7 @@ def test_dm_auto_provision_build_failure(tmp_path: Path) -> None:
     """When provision() fails, the error includes the build's own message."""
     from refactory_packages.discovery_math import interpreter as dm_interp
 
-    def failing_provision(home: Path | None = None) -> Path:
+    def failing_provision(home: Path | None = None, *, label: str = "") -> Path:
         raise dm_interp.InterpreterError("uv not found")
 
     with (
@@ -146,7 +146,7 @@ def test_sb_auto_provision_calls_provision_once(tmp_path: Path) -> None:
     fake_python = tmp_path / "bin" / "python"
     calls: list[str] = []
 
-    def fake_provision(home: Path | None = None) -> Path:
+    def fake_provision(home: Path | None = None, *, label: str = "") -> Path:
         calls.append("provision")
         fake_python.parent.mkdir(parents=True, exist_ok=True)
         fake_python.touch()
@@ -164,12 +164,14 @@ def test_sb_auto_provision_calls_provision_once(tmp_path: Path) -> None:
     assert calls == ["provision"]
 
 
-def test_sb_auto_provision_prints_message(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+def test_sb_auto_provision_passes_label(tmp_path: Path) -> None:
     from refactory_packages.spreadsheetbench import interpreter as sb_interp
 
     fake_python = tmp_path / "bin" / "python"
+    labels: list[str] = []
 
-    def fake_provision(home: Path | None = None) -> Path:
+    def fake_provision(home: Path | None = None, *, label: str = "") -> Path:
+        labels.append(label)
         fake_python.parent.mkdir(parents=True, exist_ok=True)
         fake_python.touch()
         return fake_python
@@ -182,9 +184,7 @@ def test_sb_auto_provision_prints_message(tmp_path: Path, capsys: pytest.Capture
     ):
         sb_interp.interpreter()
 
-    captured = capsys.readouterr()
-    assert "building the spreadsheetbench interpreter" in captured.err
-    assert "one time" in captured.err
+    assert labels == ["spreadsheetbench"]
 
 
 def test_sb_explicit_env_still_raises(tmp_path: Path) -> None:
