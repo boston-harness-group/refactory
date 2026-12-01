@@ -55,6 +55,7 @@ class Solve(nn.Mode):
             writes=("answer.txt",),
             produces=("answer",),
             role="solver",
+            tool_policy="none",
         ))
         graph.add(nn.Node(
             "finish", "op", call=f"{OPS}:done",
