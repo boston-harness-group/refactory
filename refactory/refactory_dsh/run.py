@@ -37,6 +37,12 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from refactory_dsh.nn import RunContext
 
+
+def resolve(target: str) -> Any:
+    from refactory_dsh.nn.resolve import resolve as _resolve
+    return _resolve(target)
+
+
 DECLARATIONS = ".refactory/declarations.json"
 KNOBS_ENV = "REFACTORY_KNOBS"
 
@@ -472,8 +478,6 @@ def run_node(
     guessing the target would silently look up nothing and stop enforcing the
     declarations the node declares.
     """
-    from refactory_dsh.nn.resolve import resolve
-
     install_workspace_packages()
     manifest = _manifest()
     from refactory_dsh.paths import project_for_nodes
