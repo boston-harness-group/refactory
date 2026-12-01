@@ -238,8 +238,6 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
-_UI_DEFAULT_PORT = 3081
-
 
 def cmd_ui(args: argparse.Namespace) -> int:
     """The GUI, launched from this checkout (the panel and the tool both live here)."""
@@ -247,8 +245,9 @@ def cmd_ui(args: argparse.Namespace) -> int:
     if not launcher.exists():
         print(f"refactory: no launcher at {launcher}", file=sys.stderr)
         return 2
-    port = args.port or _UI_DEFAULT_PORT
-    problem = _port_in_use(port)
+    # Only a port the person named is checked: without --port the launcher takes the
+    # profile's own port, which this command does not know.
+    problem = _port_in_use(args.port) if args.port else ""
     if problem:
         print(problem, file=sys.stderr)
         return 1
@@ -268,12 +267,20 @@ def _port_in_use(port: int) -> str:
     """
     import socket
 
+    import errno
+
     for family, addr in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
-        with socket.socket(family, socket.SOCK_STREAM) as sock:
+        try:
+            sock = socket.socket(family, socket.SOCK_STREAM)
+        except OSError:
+            continue  # this family is not available here (e.g. no IPv6): nothing to check
+        with sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 sock.bind((addr, port))
-            except OSError:
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE:
+                    continue  # e.g. ::1 not assigned: not evidence the port is taken
                 suggestion = _next_free_port(port + 1)
                 hint = f" e.g. --port {suggestion}" if suggestion else ""
                 return f"refactory: port {port} is in use; pick another with --port,{hint}"

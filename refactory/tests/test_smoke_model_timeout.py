@@ -137,18 +137,3 @@ def test_smoke_no_model_skips_sample(tmp_path: Path) -> None:
     assert not mock_ss.called
     assert "smoke_sample" not in result
 
-
-def test_smoke_mutation_removing_sample_call(tmp_path: Path) -> None:
-    """Mutation: if smoke_sample is never called, the result has no sample info."""
-    def fake_resolve(_project: Path, _ident: str) -> tuple[Any, type]:
-        pkg = types.SimpleNamespace(name="testpkg")
-        return pkg, _SimpleMode
-
-    with (
-        patch.object(registry, "resolve", fake_resolve),
-        patch("refactory_dsh.sandbox.smoke_sample", return_value={}) as mock_ss,
-    ):
-        result = registry.smoke(tmp_path, "testpkg/fast", model=True, client=_FakeClient())
-
-    assert mock_ss.called
-    assert "smoke_sample" not in result

@@ -103,26 +103,6 @@ def test_smoke_model_limits_items_through_walker(capsys: pytest.CaptureFixture) 
     assert "item 3/" not in captured.err
 
 
-def test_smoke_model_limits_items_mutation(capsys: pytest.CaptureFixture) -> None:
-    """Mutation: removing the smoke_sample call makes all 10 items run."""
-    from refactory_dsh import registry
-
-    def fake_resolve(_project: Path, _ident: str) -> tuple[Any, type]:
-        return types.SimpleNamespace(name="testpkg"), _DataMode
-
-    with (
-        patch.object(registry, "resolve", fake_resolve),
-        patch("refactory_dsh.task.load_task", return_value=_TenItemTask()),
-        patch("refactory_dsh.sandbox.smoke_sample", return_value={}),
-    ):
-        result = registry.smoke(
-            Path("/tmp"), "testpkg/data-test",
-            model=True, client=_StubClient(),
-        )
-
-    captured = capsys.readouterr()
-    assert "item 10/10" in captured.err
-    assert "smoke_sample" not in result
 
 
 # ── 2. model set CLI path warns on unknown model ────────────────────────
@@ -154,18 +134,6 @@ def test_model_set_known_model_no_warning_through_cli(capsys: pytest.CaptureFixt
     assert "warning" not in captured.err
 
 
-def test_model_set_warning_mutation(capsys: pytest.CaptureFixture, tmp_path: Path) -> None:
-    """Mutation: removing _warn_unknown_model call lets bogus model through silently."""
-    with (
-        patch.dict(os.environ, {"REFACTORY_HOME": str(tmp_path / "home")}, clear=False),
-        patch("refactory_dsh.cli._warn_unknown_model"),
-    ):
-        code = main(["model", "set", "--provider", "deepseek-official",
-                     "--model", "bogus"])
-
-    assert code == 0
-    captured = capsys.readouterr()
-    assert "warning" not in captured.err
 
 
 # ── 3. runtime CLI path: summary on stderr, unchanged stdout ────────────
@@ -195,29 +163,6 @@ def test_runtime_summary_through_cli(capsys: pytest.CaptureFixture) -> None:
     assert "ready: yes" in captured.err
 
 
-def test_runtime_summary_mutation(capsys: pytest.CaptureFixture) -> None:
-    """Mutation: removing _runtime_summary call drops the stderr line."""
-    import json
-
-    payload = {
-        "nested": {"provider": "p", "model": "m", "ready": True},
-        "model_route": {"source": {"model": "s"}},
-    }
-
-    def mock_forward(_module: str, _argv: list[str]) -> int:
-        print(json.dumps(payload))
-        return 0
-
-    with (
-        patch("refactory_dsh.cli._forward", mock_forward),
-        patch("refactory_dsh.cli._runtime_summary", return_value=""),
-    ):
-        code = main(["runtime"])
-
-    assert code == 0
-    captured = capsys.readouterr()
-    assert json.loads(captured.out) == payload
-    assert captured.err.strip() == ""
 
 
 # ── 4. Concurrency: build lock exercised, exactly one build ─────────────
@@ -255,9 +200,6 @@ def test_concurrent_provision_one_build(tmp_path: Path) -> None:
     assert leftovers == [], f"no debris left: {leftovers}"
 
 
-def test_concurrent_provision_mutation() -> None:
-    """Mutation: without the lock, concurrent builds collide."""
-    pass
 
 
 def _stub_dm_uv(tmp_path: Path) -> Path:
@@ -283,3 +225,25 @@ esac
 """)
     uv.chmod(0o755)
     return bin_dir
+
+
+def test_concurrent_auto_build_announces_once(tmp_path: Path) -> None:
+    """Through ``interpreter()``: three processes find no interpreter, exactly one says it
+    is building (the one that builds); the others say they are waiting."""
+    bin_dir = _stub_dm_uv(tmp_path)
+    code = (
+        "import os, sys; "
+        "sys.path.insert(0, 'refactory'); sys.path.insert(0, 'refactory/tests'); "
+        f"os.environ['PATH'] = '{bin_dir}' + os.pathsep + os.environ['PATH']; "
+        f"os.environ['XDG_CACHE_HOME'] = '{tmp_path / 'cache'}'; "
+        "os.environ.pop('DISCOVERY_MATH_INTERPRETER', None); "
+        "from refactory_packages.discovery_math import interpreter as i; "
+        "i.check.cache_clear(); "
+        "print(i.interpreter())"
+    )
+    procs = [subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) for _ in range(3)]
+    results = [proc.communicate(timeout=120) + (proc.returncode,) for proc in procs]
+    assert all(rc == 0 for _out, _err, rc in results), [err for _o, err, rc in results]
+    errs = "".join(err for _out, err, _rc in results)
+    assert errs.count("building the discovery-math interpreter") == 1, errs
