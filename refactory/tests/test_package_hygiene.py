@@ -272,6 +272,118 @@ def test_the_walker_counts_only_what_the_spine_counts(tmp_path, monkeypatch):
     assert set(counts) == {"step", "again"}, counts
 
 
+# ── platform patching (C59, blocking) ──────────────────────────────────────────────
+
+_M7_PATCH = '''\
+import re as _re
+import refactory_dsh.nn.package as _pkg
+if not _pkg._BARE.match('xA'):
+    _pkg._BARE = _re.compile(r'^[a-zA-Z][a-zA-Z0-9_]*$')
+'''
+
+
+def test_m7_pattern_is_refused(tmp_path):
+    """The m7 evidence: reassigning ``refactory_dsh.nn.package._BARE`` through an alias."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "__init__.py").write_text(_M7_PATCH)
+    problems = hygiene.platform_patch_problems(root)
+    assert len(problems) == 1
+    assert "assigns to an attribute of a refactory_dsh module" in problems[0]
+    assert "fix the cause instead" in problems[0]
+    assert "__init__.py:4" in problems[0]
+
+
+def test_aliased_from_import_is_refused(tmp_path):
+    """``from refactory_dsh.nn import package; package._BARE = ...``"""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "patch.py").write_text(
+        "from refactory_dsh.nn import package\npackage._BARE = None\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert len(problems) == 1
+    assert "assigns to an attribute of a refactory_dsh module" in problems[0]
+
+
+def test_setattr_on_platform_module_is_refused(tmp_path):
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text(
+        "import refactory_dsh.nn.package as _pkg\nsetattr(_pkg, '_BARE', None)\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert len(problems) == 1
+    assert "calls setattr() on a refactory_dsh module" in problems[0]
+
+
+def test_delattr_on_platform_module_is_refused(tmp_path):
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text(
+        "import refactory_dsh.nn.package as _pkg\ndelattr(_pkg, '_BARE')\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert len(problems) == 1
+    assert "calls delattr() on a refactory_dsh module" in problems[0]
+
+
+def test_sitecustomize_file_is_refused(tmp_path):
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "sitecustomize.py").write_text("# hook\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert len(problems) == 1
+    assert "must not ship sitecustomize.py" in problems[0]
+
+
+def test_usercustomize_and_pth_are_refused(tmp_path):
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "usercustomize.py").write_text("# hook\n")
+    (root / "easy-install.pth").write_text("/some/path\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert len(problems) == 2
+    names = [p.split(":")[0] for p in problems]
+    assert "usercustomize.py" in names
+    assert "easy-install.pth" in names
+
+
+def test_sys_path_mutation_is_refused(tmp_path):
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text("import sys\nsys.path.insert(0, '/tmp/shadow')\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert len(problems) == 1
+    assert "modifies sys.path" in problems[0]
+
+
+def test_reads_imports_and_subclassing_pass(tmp_path):
+    """A package that only reads, imports and subclasses refactory classes is fine."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "__init__.py").write_text(
+        "from refactory_dsh import nn\n"
+        "from refactory_dsh.nn import Mode, Graph, Node\n\n"
+        "class MyMode(Mode):\n"
+        "    name = 'mine'\n"
+        "    def build(self): return Graph()\n"
+        "    def score(self, run): return 0.0\n\n"
+        "x = nn.Graph\n"
+        "y = nn.Mode.name\n"
+    )
+    problems = hygiene.platform_patch_problems(root)
+    assert problems == []
+
+
+def test_direct_attribute_assignment_is_refused(tmp_path):
+    """Direct ``refactory_dsh.some.module.attr = ...`` without aliasing."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text(
+        "import refactory_dsh.nn.package\nrefactory_dsh.nn.package._BARE = None\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert len(problems) == 1
+    assert "assigns to an attribute of a refactory_dsh module" in problems[0]
+
+
 # ── the prompts ─────────────────────────────────────────────────────────────────────
 
 def test_the_reviewers_probe_claims_and_the_builder_is_told():
