@@ -494,14 +494,18 @@ class _ResumeMixin:
 
     def _manifest_val_ids(self) -> list[str]:
         """The val ids of the parts manifest this run will load (``parts_manifest``, else
-        the run root's ``parts.json``); empty when there is none or it cannot be read
-        (``_load_parts_manifest`` then refuses an unreadable one)."""
+        the run root's ``parts.json``, else the task's own split); empty when there is
+        none or it cannot be read (``_load_parts_manifest`` then refuses an unreadable
+        one)."""
         source = (Path(self.config.parts_manifest) if self.config.parts_manifest
                   else self.root / task_module.MANIFEST)
         try:
             data = json.loads(source.read_text())
         except (OSError, ValueError):
-            return []
+            manifest = self._task_parts_manifest()
+            if manifest is None:
+                return []
+            data = manifest
         ids = data.get(task_module.VAL) if isinstance(data, dict) else None
         return [str(item) for item in ids] if isinstance(ids, list) else []
 

@@ -246,6 +246,53 @@ def test_validation_selection_is_on_by_default_when_the_run_has_val_items(tmp_pa
     assert "holds up" not in rendered and "— overfit" not in rendered
 
 
+def test_task_provided_val_test_split_turns_the_gate_on(tmp_path, monkeypatch):
+    """When no parts_manifest file is given, but the task's Dataset declares a split
+    with val and test items, the gate turns on and config.json records it.  The audit
+    runs on the test part (independent of the val selection)."""
+    task_manifest = {
+        "train": [f"t{i}" for i in range(1, 9)],
+        "val": [f"v{i}" for i in range(1, 5)],
+        "test": [f"x{i}" for i in range(1, 4)],
+    }
+    monkeypatch.setattr(
+        "refactory_dsh.loop.parts._PartsMixin._task_parts_manifest",
+        lambda self: task_manifest,
+    )
+    with _patch_mode(FitProbe):
+        loop = Loop(MODE_ID, _config(
+            tmp_path, val_gate=None, holdout=0.3, parts_manifest="",
+        ), project=Path("."))
+        report = loop.run()
+    assert loop.config.val_gate is True
+    assert json.loads((loop.root / "config.json").read_text())["val_gate"] is True
+    assert report["selection"]["val_gate_basis"] == "the parts manifest has val items"
+    holdout = report["holdout"]
+    assert holdout["split"] == "test" and holdout["independent"] is True
+    assert "test" in holdout.get("split_note", "")
+
+
+def test_task_provided_val_test_split_resumes(tmp_path, monkeypatch):
+    """A run whose val_gate was decided from a task split resumes with the same gate."""
+    task_manifest = {
+        "train": [f"t{i}" for i in range(1, 9)],
+        "val": [f"v{i}" for i in range(1, 5)],
+        "test": [f"x{i}" for i in range(1, 4)],
+    }
+    monkeypatch.setattr(
+        "refactory_dsh.loop.parts._PartsMixin._task_parts_manifest",
+        lambda self: task_manifest,
+    )
+    _scores(monkeypatch, {0: 0.5, 1: 0.6}, {0: 0.5, 1: 0.7})
+    loop, _, _ = _run(tmp_path, monkeypatch, [[(0, 1)]], epochs=1,
+                      val_gate=None, parts_manifest="", selection="pool", pool_size=4)
+    assert loop.config.val_gate is True
+    resumed, _, _ = _run(tmp_path, monkeypatch, [[(1, 2)]], epochs=2,
+                         val_gate=None, parts_manifest="", selection="pool",
+                         pool_size=4, resume=True)
+    assert resumed.config.val_gate is True
+
+
 @pytest.mark.parametrize("where", ["manifest without val", "no manifest"])
 def test_a_run_without_val_items_selects_on_train_and_warns(tmp_path, where):
     """No val items (a manifest with none, or only the --holdout fraction): train

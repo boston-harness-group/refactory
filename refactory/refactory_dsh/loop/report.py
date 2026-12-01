@@ -867,10 +867,9 @@ class _ReportMixin:
         )
         manifest = self._parts_manifest
         if manifest is not None:
-            # The parts manifest decides the parts: the search ran its train ids,
-            # the audit runs its val ids, and its test ids are never touched here.
-            # The fraction then only says whether to audit: holdout 0 turns it off.
-            held = (task_module.manifest_part_ids(manifest, task_module.HOLDOUT) or ()
+            audit_info = self._audit_split()
+            audit_part = audit_info.get("split", task_module.HOLDOUT)
+            held = (task_module.manifest_part_ids(manifest, audit_part) or ()
                     if self.config.holdout > 0 else ())
             instances: dict[str, int | None] = {
                 task_module.TRAIN: len(task_module.manifest_part_ids(manifest, task_module.TRAIN) or ()),
