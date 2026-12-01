@@ -34,10 +34,12 @@ def prepare(ctx: Any) -> dict[str, Any]:
     the pattern before any model call: the lines found are what the report must cover."""
     task = dict(getattr(ctx, "task", {}) or {})
     target = str(task.get("target") or ctx.knob("target", "") or "").strip()
-    folder = Path(target).expanduser() if target else None
+    from refactory_dsh import run_inputs
+    check_target = run_inputs.original(ctx.workdir, run_inputs.TARGET) or target
+    folder = Path(check_target).expanduser() if check_target else None
     if folder is None or not folder.is_dir() or not any(
             path.is_file() for path in folder.rglob("*") if ".git" not in path.parts):
-        raise ValueError(f"report needs a folder with files in it; target {target!r} is missing or empty")
+        raise ValueError(f"report needs a folder with files in it; target {check_target!r} is missing or empty")
     question = str(ctx.knob("question", "") or "").strip()
     pattern = str(ctx.knob("pattern", "") or "").strip()
     if not question or not pattern:
@@ -47,7 +49,7 @@ def prepare(ctx: Any) -> dict[str, Any]:
         wanted = re.compile(pattern)
     except re.error as exc:
         raise ValueError(f"pattern {pattern!r} is not a regular expression: {exc}") from exc
-    located = repo_change.locate(ctx, "input_report", {**task, "target": target})
+    located = repo_change.locate(ctx, "input_report", {**task, "target": check_target})
     copy = Path(worktree.recorded(ctx.workdir).path)
     files = sorted(p for p in copy.rglob("*") if p.is_file() and ".git" not in p.parts)
     matches = []

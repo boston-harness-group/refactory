@@ -27,11 +27,17 @@ CONFIG = frozenset({"conftest.py", "pytest.ini", "tox.ini", "setup.cfg", "pyproj
 TEST_DIRS = frozenset({"test", "tests", "testing"})
 
 
-def protected(path: str) -> bool:
-    """A test file, a file under a test folder, or a file that configures how tests run."""
+def protected(path: str, *, claim_target: str = "") -> bool:
+    """A test file, a file under a test folder, a file that configures how tests run, or a
+    source ``__init__.py`` (unless the claim's target names it)."""
     name = PurePosixPath(path)
-    return (name.name in CONFIG or name.name.startswith("test_") or name.name.endswith("_test.py")
-            or any(part in TEST_DIRS for part in name.parts[:-1]))
+    if name.name in CONFIG or name.name.startswith("test_") or name.name.endswith("_test.py"):
+        return True
+    if any(part in TEST_DIRS for part in name.parts[:-1]):
+        return True
+    if name.name == "__init__.py" and str(name) not in claim_target:
+        return True
+    return False
 
 
 def prepare(ctx: Any) -> dict[str, Any]:
@@ -39,19 +45,23 @@ def prepare(ctx: Any) -> dict[str, Any]:
     change: the claim ("this test fails") is checked, and kept, before a model is called."""
     task = dict(getattr(ctx, "task", {}) or {})
     target = str(task.get("target") or ctx.knob("target", "") or "").strip()
-    folder = Path(target).expanduser() if target else None
+    from refactory_dsh import run_inputs
+    check_target = run_inputs.original(ctx.workdir, run_inputs.TARGET) or target
+    folder = Path(check_target).expanduser() if check_target else None
     if folder is None or not folder.is_dir() or not any(
             path.is_file() for path in folder.rglob("*") if ".git" not in path.parts):
-        raise ValueError(f"fix needs a repository with code in it; target {target!r} is missing or empty")
+        raise ValueError(f"fix needs a repository with code in it; target {check_target!r} is missing or empty")
     test = str(ctx.knob("test", "") or "").strip()
     if not test:
         raise ValueError("fix needs the failing test (the `test` knob), e.g. tests/test_calc.py::test_add")
-    located = repo_change.locate(ctx, "fix_repro", {**task, "target": target})
+    located = repo_change.locate(ctx, "fix_repro", {**task, "target": check_target})
     copy = Path(worktree.recorded(ctx.workdir).path)
     files = sorted(str(p.relative_to(copy)) for p in copy.rglob("*") if p.is_file() and ".git" not in p.parts)
     ctx.write_text("study.md", "# The repository's files\n\n" + "\n".join(f"- {f}" for f in files) + "\n")
+    original_target = Path(check_target).expanduser()
+    claim_cwd = original_target if original_target.is_dir() else copy
     before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.claim_from_tests(
-        run_tests([*QUIET, test], cwd=copy, env=ENV, judge=[test])))
+        run_tests([*QUIET, test], cwd=claim_cwd, env=ENV, judge=[test])))
     if before.crashed:
         raise ValueError(f"the test crashes on today's code, so it shows nothing to fix: {before.detail}")
     said = before.output[-4000:]
@@ -87,7 +97,8 @@ def judge(ctx: Any) -> Any:
     changes = [line.split("\t") for line in worktree.git(
         Path(found.path), "diff", "--name-status", "--no-renames", found.base, "HEAD").splitlines() if line]
     refused_paths = [path for status, path in changes
-                     if status.startswith("D") or protected(path) or not path.endswith(".py")]
+                     if status.startswith("D") or protected(path, claim_target=test)
+                     or not path.endswith(".py")]
     if refused_paths or not changes:
         return _again(ctx, "only source files may change (no test, conftest.py, pytest "
                            f"configuration or deletion); this attempt changed {refused_paths or 'nothing'}")

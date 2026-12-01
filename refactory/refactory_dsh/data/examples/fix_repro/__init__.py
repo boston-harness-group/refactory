@@ -22,3 +22,4 @@ PACKAGE = Package(
     modes=(Fix,),
     ops=("refactory_packages.fix_repro.ops", "refactory_dsh.repo_change"),
 )
+INPUTS = ("target",)

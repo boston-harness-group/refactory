@@ -21,3 +21,4 @@ PACKAGE = Package(
     modes=(Report,),
     ops=("refactory_packages.input_report.ops", "refactory_dsh.repo_change"),
 )
+INPUTS = ("target",)

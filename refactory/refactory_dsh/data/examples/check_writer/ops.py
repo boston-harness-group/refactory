@@ -29,10 +29,12 @@ def prepare(ctx: Any) -> dict[str, Any]:
     not already applied (it would then apply in reverse)."""
     task = dict(getattr(ctx, "task", {}) or {})
     target = str(task.get("target") or ctx.knob("target", "") or "").strip()
-    folder = Path(target).expanduser() if target else None
+    from refactory_dsh import run_inputs
+    check_target = run_inputs.original(ctx.workdir, run_inputs.TARGET) or target
+    folder = Path(check_target).expanduser() if check_target else None
     if folder is None or not folder.is_dir() or not any(
             path.is_file() for path in folder.rglob("*") if ".git" not in path.parts):
-        raise ValueError(f"write_check needs a repository with code in it; target {target!r} is missing or empty")
+        raise ValueError(f"write_check needs a repository with code in it; target {check_target!r} is missing or empty")
     patch = Path(str(ctx.knob("fix_patch", "") or "")).expanduser()
     if not patch.is_file() or not patch.read_text().strip():
         raise ValueError(f"write_check needs the fix as a patch file; fix_patch {str(patch)!r} is missing or empty")
@@ -43,7 +45,7 @@ def prepare(ctx: Any) -> dict[str, Any]:
     if PurePosixPath(check).parts[:1] != (FOLDER,) or not check.endswith(".py"):
         raise ValueError(f"check_file {check!r} must be a .py file under {FOLDER}/")
     ctx.write_text("fix.patch", patch.read_text())
-    located = repo_change.locate(ctx, "check_writer", {**task, "target": target})
+    located = repo_change.locate(ctx, "check_writer", {**task, "target": check_target})
     copy = Path(worktree.recorded(ctx.workdir).path)
     files = sorted(str(p.relative_to(copy)) for p in copy.rglob("*") if p.is_file() and ".git" not in p.parts)
     ctx.write_text("study.md", "# The repository's files\n\n" + "\n".join(f"- {f}" for f in files) + "\n")

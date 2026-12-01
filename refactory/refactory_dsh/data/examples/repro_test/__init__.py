@@ -22,3 +22,4 @@ PACKAGE = Package(
     modes=(WriteTest,),
     ops=("refactory_packages.repro_test.ops", "refactory_dsh.repo_change"),
 )
+INPUTS = ("target", "fix_patch")

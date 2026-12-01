@@ -385,6 +385,11 @@ def test_the_fixers_protected_files_and_the_test_writers_tie(tmp_path):
                                       "setup.cfg", "pyproject.toml", "test_x.py", "src/x_test.py",
                                       "tests/helpers.py", "sitecustomize.py"))
     assert not any(protected(p) for p in ("calc.py", "src/pkg/core.py", "latest.py"))
+    # Source __init__.py is protected unless the claim's target names it.
+    assert protected("pkg/__init__.py")
+    assert protected("src/pkg/__init__.py")
+    assert not protected("pkg/__init__.py", claim_target="pkg/__init__.py::test_api")
+    assert protected("other/__init__.py", claim_target="pkg/__init__.py::test_api")
     tied_tests = _ops("repro_test").tied_tests
     (tmp_path / "calc.py").write_text("def add(a, b):\n    return a - b\n")
     source = ("import pytest\nfrom calc import add\n\n"
