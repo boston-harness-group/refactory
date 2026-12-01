@@ -294,13 +294,13 @@ def test_every_document_the_readme_links_opens():
         )
 
 
-#: Paths that appear in a shipped document but are not part of the repo, and why.
-#: An entry here is a claim that the path is not the reader's to find; anything else
-#: that does not resolve is a document lying about the tree.
 #: Files a document's example builds in the run's own worktree, never in this repository:
 #: matched exactly, so a real path that merely contains the name is still checked.
 _BUILT_BY_EXAMPLES = {"wordcount.py"}
 
+#: Paths that appear in a shipped document but are not part of the repo, and why.
+#: An entry here is a claim that the path is not the reader's to find; anything else
+#: that does not resolve is a document lying about the tree.
 _NOT_REPO_PATHS = (
     # Written at run time by the loop, the hooks, or a mode.
     ".factory/",
