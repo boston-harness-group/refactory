@@ -1,0 +1,72 @@
+{"qid": "b77_000", "message": "I made a transfer a few hours ago from a UK banking account.  I do not yet see the transfer.  Please check on this for me.", "answer": "balance_not_updated_after_bank_transfer"}
+{"qid": "b77_001", "message": "I did a transfer to my account but it doesn't show up", "answer": "balance_not_updated_after_bank_transfer"}
+{"qid": "b77_002", "message": "Hello I made a bank transfer couple hours ago from my UK account but it doesn't show up yet. Can you please check if everything is alright with it?", "answer": "balance_not_updated_after_bank_transfer"}
+{"qid": "b77_003", "message": "I transferred some money but it is yet to arrive.", "answer": "balance_not_updated_after_bank_transfer"}
+{"qid": "b77_004", "message": "Why doesn't it show that I did a balance transfer?", "answer": "balance_not_updated_after_bank_transfer"}
+{"qid": "b77_005", "message": "After the transfer, the balance did not update.", "answer": "balance_not_updated_after_bank_transfer"}
+{"qid": "b77_006", "message": "My card does not work", "answer": "card_not_working"}
+{"qid": "b77_007", "message": "My actual card isn't working.", "answer": "card_not_working"}
+{"qid": "b77_008", "message": "How can i check if my card is working?", "answer": "card_not_working"}
+{"qid": "b77_009", "message": "Is my card broken?", "answer": "card_not_working"}
+{"qid": "b77_010", "message": "My card is broke, what do I do?", "answer": "card_not_working"}
+{"qid": "b77_011", "message": "My card isn't working", "answer": "card_not_working"}
+{"qid": "b77_012", "message": "I have a strange payment in my statement", "answer": "card_payment_not_recognised"}
+{"qid": "b77_013", "message": "I have an unauthorized transaction on my statement", "answer": "card_payment_not_recognised"}
+{"qid": "b77_014", "message": "What should I do to get transactions off of my account if I didn't make them?  My card must have been compromised and I need to freeze it asap!", "answer": "card_payment_not_recognised"}
+{"qid": "b77_015", "message": "I found an unauthorized card payment", "answer": "card_payment_not_recognised"}
+{"qid": "b77_016", "message": "I see a charge on my account that I don't recall making. I feel like my account may have been compromised.", "answer": "card_payment_not_recognised"}
+{"qid": "b77_017", "message": "Can you freeze my account?  I just saw there are transactions on my account that I don't recognize.  How can I fix this?", "answer": "card_payment_not_recognised"}
+{"qid": "b77_018", "message": "Someone I don't know has used my card without permission.", "answer": "compromised_card"}
+{"qid": "b77_019", "message": "Someone has my card number, freeze my account.", "answer": "compromised_card"}
+{"qid": "b77_020", "message": "There are transactions I didn't make, someone else must have used my card.", "answer": "compromised_card"}
+{"qid": "b77_021", "message": "Someone else is using my card, freeze it.", "answer": "compromised_card"}
+{"qid": "b77_022", "message": "My card is being used online to make a bunch of purchases! Someone else is using it fraudulently. Can you help me freeze it?", "answer": "compromised_card"}
+{"qid": "b77_023", "message": "Can I use app to freeze account and dispute fraud?", "answer": "compromised_card"}
+{"qid": "b77_024", "message": "Fix my contactless", "answer": "contactless_not_working"}
+{"qid": "b77_025", "message": "For some reason my contactless has stopped working. I don't know what the problem is. What can I do?", "answer": "contactless_not_working"}
+{"qid": "b77_026", "message": "How do I get the contactless feature to work for my card?", "answer": "contactless_not_working"}
+{"qid": "b77_027", "message": "When I tried to pay for my bus ride, the contactless payment wouldn't work. How can I prevent this in the future?", "answer": "contactless_not_working"}
+{"qid": "b77_028", "message": "I tried to pay contactless at the bus today and it didn't work. Any ideas why?", "answer": "contactless_not_working"}
+{"qid": "b77_029", "message": "How do I check my security settings to allow contactless pay?", "answer": "contactless_not_working"}
+{"qid": "b77_030", "message": "Card payment declined?", "answer": "declined_card_payment"}
+{"qid": "b77_031", "message": "Why did it decline my payment?", "answer": "declined_card_payment"}
+{"qid": "b77_032", "message": "Why are you declining my payment? Everything was fine.", "answer": "declined_card_payment"}
+{"qid": "b77_033", "message": "Why is my debit card being declined when I have money?", "answer": "declined_card_payment"}
+{"qid": "b77_034", "message": "Why has my card payment been declined?", "answer": "declined_card_payment"}
+{"qid": "b77_035", "message": "How do you fix  my card payment?", "answer": "declined_card_payment"}
+{"qid": "b77_036", "message": "why was my transfer declined", "answer": "declined_transfer"}
+{"qid": "b77_037", "message": "The card got declined twice when I tried to use it to buy something online yesterday.", "answer": "declined_transfer"}
+{"qid": "b77_038", "message": "Trouble transferring transaction contact for help", "answer": "declined_transfer"}
+{"qid": "b77_039", "message": "You keep declining my transfers? It's always been working really well so far, but when I tried to buy something just now the card got declined. I tried couple times already but same thing.", "answer": "declined_transfer"}
+{"qid": "b77_040", "message": "Why would my transfer be declined? I've checked that I've put in all the right details, but it is still declined.", "answer": "declined_transfer"}
+{"qid": "b77_041", "message": "How can I fix my card, it got declined twice.", "answer": "declined_transfer"}
+{"qid": "b77_042", "message": "What are your policies for card transfers?", "answer": "failed_transfer"}
+{"qid": "b77_043", "message": "can you tell me why my transfer failed?", "answer": "failed_transfer"}
+{"qid": "b77_044", "message": "My transfer didn't go through.", "answer": "failed_transfer"}
+{"qid": "b77_045", "message": "My attempted transfer failed.", "answer": "failed_transfer"}
+{"qid": "b77_046", "message": "help me with my transfer", "answer": "failed_transfer"}
+{"qid": "b77_047", "message": "Why couldn't I complete a transfer?", "answer": "failed_transfer"}
+{"qid": "b77_048", "message": "I had a payment that I made and it's been some amount of time and would like to know when it's suppose to go though.", "answer": "pending_card_payment"}
+{"qid": "b77_049", "message": "what does pending mean?", "answer": "pending_card_payment"}
+{"qid": "b77_050", "message": "What does a pending transaction mean?", "answer": "pending_card_payment"}
+{"qid": "b77_051", "message": "My payment still hasn't processed!", "answer": "pending_card_payment"}
+{"qid": "b77_052", "message": "Why would I have a pending payment?", "answer": "pending_card_payment"}
+{"qid": "b77_053", "message": "I was double charged, and the second charge is showing as \"pending\". How long will it be before I get my money back once the second charge has been refunded?", "answer": "pending_card_payment"}
+{"qid": "b77_054", "message": "I am waiting for a pending money transfer to process.", "answer": "pending_transfer"}
+{"qid": "b77_055", "message": "When will my transfer go through?", "answer": "pending_transfer"}
+{"qid": "b77_056", "message": "My transfer is still pending and I know the account numbers are correct.  Please help.", "answer": "pending_transfer"}
+{"qid": "b77_057", "message": "I did transfer, why is it pending", "answer": "pending_transfer"}
+{"qid": "b77_058", "message": "I have a transfer that's pending and wanted to know how long it is going to take to process?", "answer": "pending_transfer"}
+{"qid": "b77_059", "message": "I made a transfer 12 hours ago. Why is it still listed as pending?", "answer": "pending_transfer"}
+{"qid": "b77_060", "message": "The day before yesterday, I performed a transfer which was within this country. It still hasn't gone through. Can you check on that? The account number is definitely correct, as I've checked and double checked.", "answer": "transfer_not_received_by_recipient"}
+{"qid": "b77_061", "message": "I'm having a problem with a money transfer.  I sent some money to a friend a couple of hours ago, and they haven't received it yet.  Why hasn't it gotten to them? How long do transfers need to go through?", "answer": "transfer_not_received_by_recipient"}
+{"qid": "b77_062", "message": "Why hasn't my recipient received their money?", "answer": "transfer_not_received_by_recipient"}
+{"qid": "b77_063", "message": "Hey, I need some help figuring out way my transfer is not complete yet. My Landlord hasn't got the money yet.She should have received it by now.", "answer": "transfer_not_received_by_recipient"}
+{"qid": "b77_064", "message": "I am still awaiting the completion of the transaction.", "answer": "transfer_not_received_by_recipient"}
+{"qid": "b77_065", "message": "The transfer I did hasn't arrived", "answer": "transfer_not_received_by_recipient"}
+{"qid": "b77_066", "message": "My disposable virtual card doesn't seem to work", "answer": "virtual_card_not_working"}
+{"qid": "b77_067", "message": "Why can't I get my virtual card to work?", "answer": "virtual_card_not_working"}
+{"qid": "b77_068", "message": "How do I get my disposable virtual card to work?", "answer": "virtual_card_not_working"}
+{"qid": "b77_069", "message": "What do I do if my virtual card won't work.", "answer": "virtual_card_not_working"}
+{"qid": "b77_070", "message": "Why is my virtual card is being declined?", "answer": "virtual_card_not_working"}
+{"qid": "b77_071", "message": "My virtual card won't work.", "answer": "virtual_card_not_working"}

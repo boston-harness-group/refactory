@@ -7158,6 +7158,128 @@ hill-climb a greedy circle packing by accepting non-worsening moves. Inspect dec
 }
 ```
 
+## banking77/route
+
+classify bank customer messages into one of 12 confusable intents. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.
+
+```json
+{
+  "description": "classify bank customer messages into one of 12 confusable intents",
+  "edges": [
+    {
+      "condition": null,
+      "source": "data",
+      "target": "finish"
+    },
+    {
+      "condition": null,
+      "source": "prepare",
+      "target": "solve"
+    }
+  ],
+  "gates": [],
+  "guidance": "",
+  "id": "banking77/route",
+  "nodes": [
+    {
+      "call": "",
+      "id": "data",
+      "kind": "data",
+      "knobs": [
+        "data_parallelism"
+      ],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.banking77.ops:done",
+      "id": "finish",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.banking77.ops:prepare",
+      "id": "prepare",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "solve",
+      "kind": "agent",
+      "knobs": [
+        "instruction",
+        "solve__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    }
+  ],
+  "parameters": {
+    "data_parallelism": {
+      "default": 8,
+      "description": "concurrent items",
+      "frozen": true,
+      "kind": "int",
+      "range": [
+        1,
+        64
+      ],
+      "value": 8,
+      "values": []
+    },
+    "instruction": {
+      "default": "Classify this bank customer message into one of these intents: balance_not_updated_after_bank_transfer, card_not_working, card_payment_not_recognised, compromised_card, contactless_not_working, declined_card_payment, declined_transfer, failed_transfer, pending_card_payment, pending_transfer, transfer_not_received_by_recipient, virtual_card_not_working. Reply with only the intent label.",
+      "description": "the instruction given to the classifier agent",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "Classify this bank customer message into one of these intents: balance_not_updated_after_bank_transfer, card_not_working, card_payment_not_recognised, compromised_card, contactless_not_working, declined_card_payment, declined_transfer, failed_transfer, pending_card_payment, pending_transfer, transfer_not_received_by_recipient, virtual_card_not_working. Reply with only the intent label.",
+      "values": []
+    },
+    "solve__system_prompt": {
+      "default": "",
+      "description": "system prompt for solve",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    }
+  },
+  "ports": [],
+  "scored": true,
+  "usage": {
+    "doc": "refactory/docs/tasks.md",
+    "examples": [
+      {
+        "explanation": "Default configuration: one agent step per message, no tools, 8 items in parallel.",
+        "knobs": {
+          "instruction": "Classify this bank customer message into one of these intents: balance_not_updated_after_bank_transfer, card_not_working, card_payment_not_recognised, compromised_card, contactless_not_working, declined_card_payment, declined_transfer, failed_transfer, pending_card_payment, pending_transfer, transfer_not_received_by_recipient, virtual_card_not_working. Reply with only the intent label."
+        }
+      }
+    ],
+    "interfaces": {
+      "chat": "wf_open mode=banking77/route; use refactory help topic=banking77/route first",
+      "cli": "refactory ceo banking77/route",
+      "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
+    },
+    "purpose": "classify bank customer messages into one of 12 confusable intents. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
+    "reviewed_schema": "fba9498111e4b6ddafe568a74b361a0df170c539b4ca01314324d766f6d43381"
+  }
+}
+```
+
 ## circle_packing/adaptive
 
 population search over circle placements with a budget gate. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.

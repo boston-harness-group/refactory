@@ -1,0 +1,225 @@
+"""Tests for the Banking77 intent-classification task (refactory_packages.banking77)."""
+from __future__ import annotations
+
+from typing import Any
+
+from refactory_dsh import nn
+from refactory_dsh.task import node_item
+from refactory_dsh.tasks import ScorerOutput, answer_match
+
+
+# ── dataset ───────────────────────────────────────────────────────────
+
+
+def test_dataset_loads_72_items():
+    from refactory_packages.banking77.tasks import Banking77Task
+
+    task = Banking77Task()
+    instances = task.instances()
+    assert len(instances) == 72
+
+
+def test_dataset_items_have_expected_fields():
+    from refactory_packages.banking77.tasks import Banking77Task
+
+    task = Banking77Task()
+    for inst in task.instances():
+        item = {"id": inst.id, **inst.metadata}
+        assert "message" in item
+        assert "answer" in item
+        assert item["answer"] in {
+            "balance_not_updated_after_bank_transfer",
+            "card_not_working",
+            "card_payment_not_recognised",
+            "compromised_card",
+            "contactless_not_working",
+            "declined_card_payment",
+            "declined_transfer",
+            "failed_transfer",
+            "pending_card_payment",
+            "pending_transfer",
+            "transfer_not_received_by_recipient",
+            "virtual_card_not_working",
+        }
+
+
+def test_dataset_6_per_intent():
+    from refactory_packages.banking77.tasks import Banking77Task
+
+    task = Banking77Task()
+    counts: dict[str, int] = {}
+    for inst in task.instances():
+        label = inst.metadata["answer"]
+        counts[label] = counts.get(label, 0) + 1
+    assert len(counts) == 12
+    for label, count in counts.items():
+        assert count == 6, f"{label}: expected 6, got {count}"
+
+
+# ── splits ────────────────────────────────────────────────────────────
+
+
+def test_splits_disjoint_and_deterministic():
+    from refactory_packages.banking77.tasks import Banking77Task
+
+    task = Banking77Task()
+    manifest = task.parts_manifest()
+    assert manifest is not None
+    train = set(manifest["train"])
+    val = set(manifest["val"])
+    test = set(manifest["test"])
+    assert len(train) + len(val) + len(test) == 72
+    assert not (train & val)
+    assert not (train & test)
+    assert not (val & test)
+    assert len(train) > 0
+    assert len(val) > 0
+    assert len(test) > 0
+
+
+def test_splits_each_has_items():
+    from refactory_packages.banking77.tasks import Banking77Task
+
+    task = Banking77Task()
+    manifest = task.parts_manifest()
+    for part_name in ("train", "val", "test"):
+        assert len(manifest[part_name]) > 0, f"{part_name} split is empty"
+
+
+# ── answer hidden from nodes ──────────────────────────────────────────
+
+
+def test_answer_hidden_from_nodes():
+    from refactory_packages.banking77.tasks import Banking77Task
+
+    task = Banking77Task()
+    for inst in task.instances():
+        item = {"id": inst.id, **inst.metadata}
+        visible = node_item(item, task)
+        assert "answer" not in visible, f"answer leaked in item {inst.id}"
+        assert "message" in visible
+
+
+# ── scorer ────────────────────────────────────────────────────────────
+
+
+def test_scorer_exact_match():
+    item = {"answer": "card_not_working"}
+    v = answer_match(item, ScorerOutput(reply="card_not_working", files={}))
+    assert v.score == 1.0 and v.passed
+
+
+def test_scorer_case_insensitive():
+    item = {"answer": "card_not_working"}
+    v = answer_match(item, ScorerOutput(reply="Card_Not_Working", files={}))
+    assert v.score == 1.0 and v.passed
+
+
+def test_scorer_wrong_intent():
+    item = {"answer": "card_not_working"}
+    v = answer_match(item, ScorerOutput(reply="declined_card_payment", files={}))
+    assert v.score == 0.0 and not v.passed
+
+
+# ── task check ────────────────────────────────────────────────────────
+
+
+def test_task_check():
+    from refactory_dsh.task_check import run_checks
+
+    report = run_checks("refactory_packages.banking77.tasks:Banking77Task")
+    for check in report.checks:
+        assert check.status in ("PASS", "SKIP"), (
+            f"check {check.name!r} {check.status}: {check.message}"
+        )
+
+
+# ── mode validates ────────────────────────────────────────────────────
+
+
+def test_mode_validates():
+    from refactory_packages.banking77.mode import Route
+
+    mode = Route()
+    state = mode.state_dict()
+    errors = nn.validate_state(state)
+    assert not errors, errors
+
+
+def test_solve_node_tool_policy_none():
+    from refactory_packages.banking77.mode import Route
+
+    mode = Route()
+    graph = mode.graph()
+    assert graph.nodes["solve"].tool_policy == "none"
+
+
+def test_data_node_parallelism_8():
+    from refactory_packages.banking77.mode import Route
+
+    mode = Route()
+    graph = mode.graph()
+    assert graph.nodes["data"].parallelism_knob == "data_parallelism"
+    knobs = mode.parameters()
+    assert knobs["data_parallelism"].default == 8
+
+
+# ── end-to-end walker ────────────────────────────────────────────────
+
+
+class _FakeModel:
+    def __init__(self, answer: str = "wrong_intent") -> None:
+        self.answer = answer
+
+    def complete(self, prompt: str, *, system: str = "", **kwargs: Any) -> str:
+        return self.answer
+
+    def with_tool_policy(self, policy: Any) -> "_FakeModel":
+        return self
+
+    def route(self) -> dict[str, Any]:
+        return {"model": "fake", "max_turns": 1}
+
+
+class _CorrectModel:
+    def __init__(self) -> None:
+        from refactory_packages.banking77.tasks import Banking77Task
+
+        task = Banking77Task()
+        self._lookup: dict[str, str] = {}
+        for inst in task.instances():
+            self._lookup[inst.metadata["message"]] = inst.metadata["answer"]
+
+    def complete(self, prompt: str, *, system: str = "", **kwargs: Any) -> str:
+        for msg, answer in self._lookup.items():
+            if msg in prompt:
+                return answer
+        return "unknown"
+
+    def with_tool_policy(self, policy: Any) -> "_CorrectModel":
+        return self
+
+    def route(self) -> dict[str, Any]:
+        return {"model": "fake", "max_turns": 1}
+
+
+def test_walker_correct_answer(tmp_path):
+    from refactory_packages.banking77.mode import Route
+
+    mode = Route()
+    model = _CorrectModel()
+    result = mode.evaluate(tmp_path, model=model)
+    assert result.exit_ok, result.error
+    scores = [e["score"] for e in result.facts.get("item_scores", [])]
+    assert all(s == 1.0 for s in scores), f"not all scores 1.0: {scores}"
+
+
+def test_walker_wrong_answer(tmp_path):
+    from refactory_packages.banking77.mode import Route
+
+    mode = Route()
+    model = _FakeModel("wrong_intent")
+    result = mode.evaluate(tmp_path, model=model)
+    assert result.exit_ok, result.error
+    scores = [e["score"] for e in result.facts.get("item_scores", [])]
+    assert all(s == 0.0 for s in scores), f"unexpected non-zero scores: {scores}"
