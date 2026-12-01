@@ -1163,10 +1163,18 @@ RECORD_FIELDS = ("id", "passed", "score", "prediction", "label", "label_text", "
 def compact_record(record: Mapping[str, Any]) -> dict[str, Any]:
     """A train record trimmed for the judge: operational fields plus every
     metadata field that is not an answer/label key (the item's inputs, whatever
-    the task calls them)."""
+    the task calls them).  Only scalar strings and numbers are kept, each
+    clipped to ``TRAIN_INPUT_ITEM_CHARS``."""
     meta = record.get("metadata") if isinstance(record.get("metadata"), Mapping) else {}
     out = {name: record[name] for name in RECORD_FIELDS if name in record}
-    kept = {k: v for k, v in meta.items() if k not in _ANSWER_KEYS}
+    kept: dict[str, Any] = {}
+    for k, v in meta.items():
+        if k in _ANSWER_KEYS:
+            continue
+        if isinstance(v, str):
+            kept[k] = v[:TRAIN_INPUT_ITEM_CHARS]
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            kept[k] = v
     if kept:
         out["metadata"] = kept
     return out

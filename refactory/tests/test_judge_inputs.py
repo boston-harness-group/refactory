@@ -70,6 +70,27 @@ def test_compact_record_keeps_message():
     assert "label_text" not in meta
 
 
+def test_compact_record_drops_nested_values():
+    """compact_record keeps only scalar strings and numbers, not dicts or lists."""
+    record = {"id": "nested-1", "metadata": {
+        "text": "hello", "count": 42, "nested": {"a": 1},
+        "tags": ["x", "y"], "flag": True}}
+    compact = compact_record(record)
+    meta = compact.get("metadata", {})
+    assert meta["text"] == "hello"
+    assert meta["count"] == 42
+    assert "nested" not in meta
+    assert "tags" not in meta
+    assert "flag" not in meta
+
+
+def test_compact_record_clips_long_strings():
+    """compact_record clips string values to TRAIN_INPUT_ITEM_CHARS."""
+    record = {"id": "long-1", "metadata": {"context": "A" * 2000}}
+    compact = compact_record(record)
+    assert len(compact["metadata"]["context"]) == TRAIN_INPUT_ITEM_CHARS
+
+
 # ── budget enforcement ────────────────────────────────────────────────
 
 def test_total_budget_holds_on_long_inputs():
