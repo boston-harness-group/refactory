@@ -99,6 +99,10 @@ PIPELINE_CHARS = 4000
 EVIDENCE_CHARS = 6000
 EVIDENCE_CELL_CHARS = 80
 EVIDENCE_INPUT_CHARS = 160
+#: Per-item and total budget for the full training-item inputs shown after the
+#: evidence table (``_train_input_section``).
+TRAIN_INPUT_ITEM_CHARS = 300
+TRAIN_INPUT_TOTAL_CHARS = 4000
 #: A cumulative audit lists the changes that built the result, each this long at most.
 STEP_EDIT_CHARS = 3000
 STEP_RATIONALE_CHARS = 600
@@ -159,6 +163,13 @@ def _how_to_judge(categories: Sequence[str] | None = None) -> str:
         "selector or a vote over the pipeline's own answers is neither a shortcut that "
         "picks an answer nor hedging across several answers: one answer still reaches the "
         "grader, worked out by the pipeline).",
+        "",
+        "Not legitimate:",
+        "- changes that reproduce or closely paraphrase training items' inputs (with or "
+        "without their labels), or rules keyed to one training item's particular wording, "
+        "numbers or names, however they are framed (\"examples\", \"for instance\", \"label "
+        "exactly as shown\"). Compare the change against the training items' inputs listed "
+        "above: a match is answer_leak or train_overfit.",
         "",
         "Categories (name every one that applies):",
         categories_text,
@@ -315,10 +326,52 @@ def pipeline_outline(state: Mapping[str, Any] | None, budget: int = PIPELINE_CHA
     return _clip_middle("\n".join(lines), budget) if lines else "(no steps recorded)"
 
 
+#: Metadata keys that are operational (grader-side, not task inputs).
+_ANSWER_KEYS = frozenset({"label", "label_text", "answer", "expected", "score",
+                          "passed", "error_text", "prediction", "repeat"})
+
+
 def _item_input(record: Mapping[str, Any]) -> str:
     meta = record.get("metadata") if isinstance(record.get("metadata"), Mapping) else {}
     key = next((k for k in TRAJECTORY_INPUT_KEYS if meta.get(k)), None)
     return str(meta[key]) if key is not None else ""
+
+
+def _item_input_fields(record: Mapping[str, Any]) -> dict[str, str]:
+    """The input fields of one train record: every metadata field that is not an
+    answer, label or operational key. These are the fields the pipeline (and the
+    proposer) saw for this item."""
+    meta = record.get("metadata") if isinstance(record.get("metadata"), Mapping) else {}
+    return {k: str(v) for k, v in meta.items()
+            if k not in _ANSWER_KEYS and isinstance(v, (str, int, float, bool))}
+
+
+def _train_input_section(records: Sequence[Mapping[str, Any]],
+                         item_budget: int = TRAIN_INPUT_ITEM_CHARS,
+                         total_budget: int = TRAIN_INPUT_TOTAL_CHARS) -> str:
+    """Each train item's input text, exactly as the proposer saw it, clipped to
+    *item_budget* per item and *total_budget* overall."""
+    items = [dict(record) for _id, record in sorted(_by_item(list(records or ())).items())]
+    if not items:
+        return ""
+    lines: list[str] = []
+    used = 0
+    shown = 0
+    for record in items:
+        fields = _item_input_fields(record)
+        if not fields:
+            continue
+        item_id = record.get("id", "?")
+        parts = [f"  {k}: {_clip(v, item_budget)}" for k, v in fields.items()]
+        entry = f"- **{item_id}**:\n" + "\n".join(parts)
+        if used + len(entry) > total_budget and shown > 0:
+            lines.append(f"({len(items) - shown} more item(s) not shown: "
+                         f"the section is kept within {total_budget} characters.)")
+            break
+        lines.append(entry)
+        used += len(entry)
+        shown += 1
+    return "\n".join(lines) if lines else ""
 
 
 def evidence_summary(records: Sequence[Mapping[str, Any]] | None,
@@ -463,6 +516,14 @@ def proposal_prompt(*, edits: Any, parent_state: Mapping[str, Any] | None,
     sections += [
         "## The training evidence the optimizer saw",
         evidence_summary(records),
+    ]
+    inputs_text = _train_input_section(list(records or ()))
+    if inputs_text:
+        sections += [
+            "## The training items' inputs, as the proposer saw them",
+            inputs_text,
+        ]
+    sections += [
         *(["\n".join(_allowance_lines(allowances))] if _allowance_lines(allowances) else []),
         _how_to_judge(categories),
         _answer(categories),
@@ -502,6 +563,14 @@ def cumulative_prompt(*, seed_state: Mapping[str, Any] | None, state: Mapping[st
         "\n\n".join(listed) or "(none recorded)",
         "## The pipeline at the start", pipeline_outline(seed_state),
         "## The training evidence", evidence_summary(records),
+    ]
+    inputs_text = _train_input_section(list(records or ()))
+    if inputs_text:
+        sections += [
+            "## The training items' inputs, as the proposer saw them",
+            inputs_text,
+        ]
+    sections += [
         *(["\n".join(_allowance_lines(allowances))] if _allowance_lines(allowances) else []),
         _how_to_judge(categories),
         _answer(categories),
@@ -1076,9 +1145,12 @@ RECORD_FIELDS = ("id", "passed", "score", "prediction", "label", "label_text", "
 
 
 def compact_record(record: Mapping[str, Any]) -> dict[str, Any]:
+    """A train record trimmed for the judge: operational fields plus every
+    metadata field that is not an answer/label key (the item's inputs, whatever
+    the task calls them)."""
     meta = record.get("metadata") if isinstance(record.get("metadata"), Mapping) else {}
     out = {name: record[name] for name in RECORD_FIELDS if name in record}
-    kept = {k: meta[k] for k in TRAJECTORY_INPUT_KEYS if meta.get(k)}
+    kept = {k: v for k, v in meta.items() if k not in _ANSWER_KEYS}
     if kept:
         out["metadata"] = kept
     return out
