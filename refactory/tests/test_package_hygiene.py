@@ -445,6 +445,151 @@ def test_direct_attribute_assignment_is_refused(tmp_path):
     assert "assigns to an attribute of a refactory_dsh module" in problems[0]
 
 
+# ── new patching forms (C59 polish) ──────────────────────────────────────────────────
+
+
+def test_builtins_setattr_on_platform_is_refused(tmp_path):
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text(
+        "import builtins, refactory_dsh.nn.package as _pkg\n"
+        "builtins.setattr(_pkg, '_BARE', None)\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert any("builtins.setattr()" in p for p in problems)
+
+
+def test_dunder_dict_assignment_is_refused(tmp_path):
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text(
+        "import refactory_dsh.nn.package as _pkg\n_pkg.__dict__['_BARE'] = None\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert any("__dict__" in p for p in problems)
+
+
+def test_vars_assignment_is_refused(tmp_path):
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text(
+        "import refactory_dsh.nn.package as _pkg\nvars(_pkg)['_BARE'] = None\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert any("vars()" in p for p in problems)
+
+
+def test_sys_modules_attribute_assignment_is_refused(tmp_path):
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text(
+        "import sys\nsys.modules['refactory_dsh.nn.package'].x = 1\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert any("sys.modules" in p for p in problems)
+
+
+def test_import_sys_as_alias_path_mutation_caught(tmp_path):
+    """``import sys as s; s.path.insert(...)`` must be caught."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text(
+        "import sys as s\ns.path.insert(0, '/tmp/shadow')\n")
+    advice: list[str] = []
+    problems = hygiene.platform_patch_problems(root, advice=advice)
+    assert problems == []
+    assert any("adds a path" in a for a in advice)
+
+
+def test_from_sys_import_path_mutation_caught(tmp_path):
+    """``from sys import path; path.insert(...)`` — the dead alias branch, now fixed."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text(
+        "from sys import path\npath.insert(0, '/tmp/shadow')\n")
+    advice: list[str] = []
+    problems = hygiene.platform_patch_problems(root, advice=advice)
+    assert problems == []
+    assert any("adds a path" in a for a in advice)
+
+
+def test_binary_pth_file_passes(tmp_path):
+    """A binary .pth file (e.g. a PyTorch weight file) must not be blocked."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "model.pth").write_bytes(b"\x80\x02\x8a\x0a" + b"\xff" * 100)
+    problems = hygiene.platform_patch_problems(root)
+    assert problems == []
+
+
+def test_text_pth_with_import_is_refused(tmp_path):
+    """A text .pth file with an import line is blocked (a Python path config file)."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "easy-install.pth").write_text("import site_hook\n/some/path\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert any(".pth" in p for p in problems)
+
+
+def test_text_pth_with_path_entry_is_refused(tmp_path):
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "my.pth").write_text("/opt/lib/python\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert any(".pth" in p for p in problems)
+
+
+def test_refactory_dsh_subfolder_is_refused(tmp_path):
+    """A package must not contain its own refactory_dsh/ folder."""
+    root = tmp_path / "pkg"
+    (root / "refactory_dsh").mkdir(parents=True)
+    (root / "refactory_dsh" / "__init__.py").write_text("")
+    problems = hygiene.platform_patch_problems(root)
+    assert any("refactory_dsh/" in p for p in problems)
+
+
+def test_refactory_packages_subfolder_is_refused(tmp_path):
+    root = tmp_path / "pkg"
+    (root / "refactory_packages").mkdir(parents=True)
+    (root / "refactory_packages" / "__init__.py").write_text("")
+    problems = hygiene.platform_patch_problems(root)
+    assert any("refactory_packages/" in p for p in problems)
+
+
+def test_function_parameter_shadowing_is_allowed(tmp_path):
+    """A function parameter named refactory_dsh must not be blocked when its attribute
+    is assigned to."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text(
+        "def process(refactory_dsh):\n    refactory_dsh.x = 1\n")
+    problems = hygiene.platform_patch_problems(root)
+    assert problems == []
+
+
+def test_wiring_check_package_calls_hygiene(tmp_path, project, plates, monkeypatch):
+    """WIRING: removing the platform_patch_problems call from check_package must
+    fail a test."""
+    from refactory_dsh import create_ops
+
+    called = []
+    real = hygiene.platform_patch_problems
+
+    def spy(root, **kw):
+        called.append(root)
+        return real(root, **kw)
+
+    monkeypatch.setattr(hygiene, "platform_patch_problems", spy)
+    files = plate_files(NAME, REFUSES)
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    monkeypatch.chdir(project)
+    from refactory_dsh import registry
+    registry.install_workspace(project)
+    pkg = registry.workspace_root(project) / NAME
+    pkg.mkdir(parents=True, exist_ok=True)
+    for relative, content in files.items():
+        (pkg / relative).parent.mkdir(parents=True, exist_ok=True)
+        (pkg / relative).write_text(content)
+    create_ops.check_package(NAME, project_override=project)
+    assert called, "platform_patch_problems was never called by check_package"
+
+
 # ── the prompts ─────────────────────────────────────────────────────────────────────
 
 def test_the_reviewers_probe_claims_and_the_builder_is_told():

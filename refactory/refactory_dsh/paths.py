@@ -9,12 +9,14 @@ layouts.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import os
 import re
 import shutil
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 # this package's directory: …/<repo>/refactory/refactory_dsh/paths.py
@@ -60,6 +62,20 @@ def project_root() -> Path:
     `refactory list`, which also find the trusted project they stand in.
     """
     return Path(os.environ.get("REFACTORY_PROJECT") or REPO_ROOT)
+
+
+@contextlib.contextmanager
+def scoped_project(project: Path) -> Iterator[None]:
+    """Set ``REFACTORY_PROJECT`` for the duration of a block, then restore."""
+    old = os.environ.get("REFACTORY_PROJECT")
+    os.environ["REFACTORY_PROJECT"] = str(project)
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop("REFACTORY_PROJECT", None)
+        else:
+            os.environ["REFACTORY_PROJECT"] = old
 
 
 def trusted_project() -> Path | None:

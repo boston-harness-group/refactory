@@ -103,7 +103,8 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False, package: bo
                 "test-guardedness.json", "timeout-output.txt")
                + (("check.txt", *repo_change.CHECK_WRITES) if artifact else ())
                + (PACKAGE_CHECK_WRITES if package else ()),
-        produces=("focused_check", "output_path", "review_files", "runtime_evidence",
+        produces=("focused_check", "output_path", "review_files", "validation",
+                  "runtime_evidence",
                   "base_unavailable",
                   "check_failures_history",
                   "check_blocker_history",

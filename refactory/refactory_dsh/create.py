@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from refactory_dsh import build_loop, design_contract, plan_step, registry, repo_change, steering
-from refactory_dsh.paths import project_root, project_for_nodes
+from refactory_dsh.paths import project_root, project_for_nodes, scoped_project
 from refactory_dsh.create_ops import (API_FILE, CREATE_RESEARCH_SCHEMA, CREATION_DIRECTIVE,
                                       REFERENCE_FILE, STRATEGY_SCHEMA, STRATEGY_SENDBACKS_CAP,
                                       SURVEY_FILE)
@@ -1047,9 +1047,12 @@ class CreateMode(build_loop.LoopLimits, Mode):
             emit_reads=CREATE_EMIT_READS,
             # Create's front has no pitfalls step.
             pitfalls=False,
-            review_notes={"code_reviewer": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW + CODESPEC_REVIEW,
+            review_notes={"health_checker": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW + CODESPEC_REVIEW,
+                          "code_reviewer": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW + CODESPEC_REVIEW,
                           "qa_director": (QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW
-                                          + CODESPEC_REVIEW)},
+                                          + CODESPEC_REVIEW),
+                          "qa_director_rerun": (QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW
+                                                + CODESPEC_REVIEW)},
             report_writes=("create.json",),
             report_produces=("created",),
             # A merged plan's code spec, corrected with the design (C49, TEMPORARY).
@@ -1235,9 +1238,7 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
         from refactory_dsh.projects import ensure_project_for_authoring
 
         project = ensure_project_for_authoring(config.name)
-        _prev_project = os.environ.get("REFACTORY_PROJECT")
-        os.environ["REFACTORY_PROJECT"] = str(project)
-        try:
+        with scoped_project(project):
             prepare_run(
                 state, workdir,
                 invocation_name=f"default_pack-{mode_name}",
@@ -1276,11 +1277,6 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
                 resource_limits=config.resource_limits,
                 enable_recovery=enable_recovery,
             )
-        finally:
-            if _prev_project is None:
-                os.environ.pop("REFACTORY_PROJECT", None)
-            else:
-                os.environ["REFACTORY_PROJECT"] = _prev_project
     if run.gate_stop:
         return RunResult(exit_ok=False, error=run.error, gate_stop=run.gate_stop, workdir=workdir)
     if run.halted:
@@ -1289,13 +1285,11 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
         raise CreateError(f"creating {config.name!r} failed: {run.error}")
 
     name = str(run.facts.get("name") or config.name)
-    package = registry.load(name, project_for_nodes())
-    # The report node owns create.json and derives its contract from the emitted
-    # package. Preparation facts describe the request, not necessarily the result.
+    package = registry.load(name, project)
     return CreateResult(
         package=name,
         mode=package.ids()[0],
-        path=registry.where(name, project_for_nodes()) or registry.workspace_root(project_for_nodes()) / name,
+        path=registry.where(name, project) or registry.workspace_root(project) / name,
         files=list(run.facts.get("files") or []),
         smoke_score=run.facts.get("smoke_score"),
         iterations=run.iterations,

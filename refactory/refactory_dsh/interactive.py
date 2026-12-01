@@ -412,21 +412,25 @@ def run(
         # run started from a folder inside a project finds the packages installed there.
         # Create and edit write packages into a project; when the person names none, a new
         # one is made in ~/refactory-projects/<name> (the same folder design uses).
+        # Resolve the model from the person's current project before an authoring
+        # project may replace it: a new project has no refactory.workers.json, so
+        # provider_config (the endpoint the provider needs) would be lost.
+        invoking_project = Path(project or person_project())
         if project is None and _is_package_authoring(identifier):
             pkg_name = _knob_value(knobs, "name")
             if pkg_name:
                 from refactory_dsh.projects import ensure_project_for_authoring
                 project = ensure_project_for_authoring(pkg_name)
-        project = route_project = Path(project or person_project())
+        project = Path(project or person_project())
         if model_context is None:
             from refactory_dsh.model import DshModelClient
             timeout_kwargs = {"timeout_s": model_timeout_s} if model_timeout_s is not None else {}
-            model_context = DshModelClient(project=route_project, provider=provider, model=model, worker_backend=worker_backend,
+            model_context = DshModelClient(project=invoking_project, provider=provider, model=model, worker_backend=worker_backend,
                                            effort=effort, permission_mode=permission_mode,
                                            setting_sources=setting_sources,
                                            claude_executable=claude_executable,
                                            role_routes=role_routes, node_routes=node_routes, **timeout_kwargs).context()
-        run_mode = registry.resolve(route_project, identifier)[1]()
+        run_mode = registry.resolve(invoking_project, identifier)[1]()
         state = with_knobs(run_mode.state_dict(), list(knobs or []))
         needed = not headless or calls_models(state)
         if needed:

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from refactory_dsh import registry
-from refactory_dsh.paths import project_for_nodes
+from refactory_dsh.paths import project_for_nodes, scoped_project
 from refactory_dsh.create import (
     CreateConfig, CreateError, CreateMode, parse_verdicts,
 )
@@ -117,9 +117,7 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
         from refactory_dsh.projects import ensure_project_for_authoring
 
         edit_project = ensure_project_for_authoring(config.name)
-        _prev_project = os.environ.get("REFACTORY_PROJECT")
-        os.environ["REFACTORY_PROJECT"] = str(edit_project)
-        try:
+        with scoped_project(edit_project):
             prepare_run(
                 state, run_workdir,
                 invocation_name=f"default_pack-{mode_name}",
@@ -150,8 +148,6 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
                     "brief": config.brief,
                     "extends": config.extends or config.mode,
                     "mode": config.mode,
-                    # Persisted with the run, including across resume. The canonical smoke
-                    # refuses if the source state changed during authoring.
                     "revision_of_state": source_state,
                     "intent": EditMode.intent,
                 },
@@ -159,11 +155,6 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
                 resource_limits=config.resource_limits,
                 enable_recovery=enable_recovery,
             )
-        finally:
-            if _prev_project is None:
-                os.environ.pop("REFACTORY_PROJECT", None)
-            else:
-                os.environ["REFACTORY_PROJECT"] = _prev_project
     if run.gate_stop:
         return {"exit_ok": False, "error": run.error, "gate_stop": run.gate_stop}
     if run.halted:

@@ -271,6 +271,9 @@ class Narrator:
             if gate == self.waiting:
                 return []
             self.waiting = gate
+            self.active = []
+            self._node_since.clear()
+            self._last_heartbeat.clear()
             waiting = (f"waiting for you at the gate {gate}: approve it and continue with "
                        f"`{steer_command(self.workdir, gate, self.resume_command)}` (add --note "
                        "\"...\" to correct it)")
@@ -352,7 +355,10 @@ class Narrator:
         """Node ids that are routing-only gates (`steering.ROUTER_MARK`), read once from
         the spine checkpoint. Returns the empty set when no checkpoint exists (walker)."""
         if self._routers_cache is None:
-            self._routers_cache = _load_routers(self.workdir)
+            found = _load_routers(self.workdir)
+            if found:
+                self._routers_cache = found
+            return found
         return self._routers_cache
 
     def _worker_calls(self) -> dict[str, int]:
@@ -377,7 +383,7 @@ class Narrator:
 
     def heartbeat(self, now: float) -> list[str]:
         """Heartbeat lines for active nodes running longer than ``HEARTBEAT_S``."""
-        if not self.active:
+        if not self.active or self.waiting:
             return []
         calls = None
         lines: list[str] = []

@@ -1453,6 +1453,15 @@ def advisory_lines(advisories: list[str], files: list[str] = ()) -> list[str]:
 _CARD_SECTION_MAX_LINES = 10
 
 
+def _card_line(line: str) -> str:
+    """Format a design section line for the card: lines that are already markdown
+    structure (bullets, indented, subheadings, code fences, blank) stay as-is."""
+    if (line.startswith("- ") or line.startswith("  ") or line.startswith("#")
+            or line.startswith("```") or not line.strip()):
+        return line
+    return f"- {line}"
+
+
 def _card_section(design_text: str, heading: str, label: str, lines: list[str]) -> None:
     """Append a design section to *lines* with truncation."""
     from refactory_dsh import design_contract
@@ -1465,11 +1474,11 @@ def _card_section(design_text: str, heading: str, label: str, lines: list[str]) 
         shown = body_lines[:_CARD_SECTION_MAX_LINES]
         remaining = len(body_lines) - _CARD_SECTION_MAX_LINES
         lines.append(label)
-        lines.extend(f"- {line}" if not line.startswith("- ") else line for line in shown)
+        lines.extend(_card_line(line) for line in shown)
         lines.append(f"- ... ({remaining} more lines in the full design)")
     else:
         lines.append(label)
-        lines.extend(f"- {line}" if not line.startswith("- ") else line for line in body_lines)
+        lines.extend(_card_line(line) for line in body_lines)
 
 
 def design_card(facts: dict, design_text: str = "") -> str:
@@ -1478,15 +1487,12 @@ def design_card(facts: dict, design_text: str = "") -> str:
     '' while `design_review_status` has not been set. Otherwise, in order:
 
     1. What it will build — the Summary in full (trimmed only past 800 chars).
-    2. Inputs and outputs — the ``## Changes`` bullets.
-    3. How it works — the ``## Changes`` section (same as above when that is
-       all there is; a separate section when ``## Pipeline`` or ``## Steps``
-       exists).
-    4. How success is checked — ``## Success check``.
-    5. Choices made for you — ``## Decisions made for you``.
-    6. What it won't do — ``## Non-goals``.
-    7. The review status, advisories, pitfalls and codespec card.
-    8. Full design: <path>.
+    2. How it works — the ``## Changes`` section.
+    3. How success is checked — ``## Success check``.
+    4. Choices made for you — ``## Decisions made for you``.
+    5. What it won't do — ``## Non-goals``.
+    6. The review status, advisories, pitfalls and codespec card.
+    7. Full design: design.md in the run directory.
 
     Each item and the ``- `` lines under it are one paragraph, set apart by a
     blank line, so the question card, which renders it as text, keeps the lines

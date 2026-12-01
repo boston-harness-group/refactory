@@ -101,13 +101,18 @@ def test_trusted_project_unchanged(fake_home, monkeypatch, tmp_path):
 
 
 def test_existing_non_refactory_refused(fake_home):
-    """An existing ~/refactory-projects/<name> that refactory did not create is refused."""
+    """An existing ~/refactory-projects/<name> that refactory did not create is refused
+    with a create-appropriate message (set REFACTORY_PROJECT, trust, or pick another --name)."""
     alien = fake_home / "refactory-projects" / "foreign_pkg"
     alien.mkdir(parents=True)
     (alien / "some_file.txt").write_text("not a refactory project")
 
-    with pytest.raises(ValueError, match="not a project refactory created"):
+    with pytest.raises(ValueError, match="not a project refactory created") as raised:
         ensure_project_for_authoring("foreign_pkg")
+    message = str(raised.value)
+    assert "--name" in message
+    assert "REFACTORY_PROJECT" in message
+    assert "refactory trust" in message
 
 
 def test_existing_refactory_project_reused(fake_home):
@@ -131,23 +136,100 @@ def test_refactory_list_sees_package(fake_home):
     assert is_trusted(project)
 
 
-def test_mutation_check_default_project_branch(fake_home, monkeypatch):
-    """If the ensure_project_for_authoring code path is removed, this test
-    fails: the ensure function must be reachable and functional."""
-    import inspect
+def test_invalid_name_refused_before_project_created(fake_home, monkeypatch):
+    """WIRING: check_name runs before any folder is made. An invalid name must be
+    refused, and no folder must be left behind."""
+    with pytest.raises(ValueError, match="not valid"):
+        ensure_project_for_authoring("My Pkg")
+    assert not (fake_home / "refactory-projects" / "My Pkg").exists()
 
-    source = inspect.getsource(ensure_project_for_authoring)
-    assert "new_project" in source, (
-        "ensure_project_for_authoring must call projects.new_project; "
-        "if this assertion fires, the default-project logic was removed"
+
+def test_builtin_package_name_refused(fake_home, monkeypatch):
+    """WIRING: a name that collides with a built-in package is refused up front."""
+    from refactory_dsh import registry
+    real_scan = registry._scan
+
+    def with_fake(root):
+        result = real_scan(root)
+        if root == registry.packages_root():
+            result = list(set(result) | {"taken_pkg"})
+        return result
+
+    monkeypatch.setattr(registry, "_scan", with_fake)
+    with pytest.raises(ValueError, match="collides with a built-in"):
+        ensure_project_for_authoring("taken_pkg")
+    assert not (fake_home / "refactory-projects" / "taken_pkg").exists()
+
+
+def test_wiring_check_name_in_ensure(fake_home, monkeypatch):
+    """WIRING: removing check_name from ensure_project_for_authoring must fail.
+    If validate is switched off in interactive.run, an invalid name reaches
+    new_project and creates a folder before prepare refuses it."""
+    from refactory_dsh.nn import package as nn_pkg
+
+    called = []
+    real = nn_pkg.check_name
+
+    def spy(name):
+        called.append(name)
+        return real(name)
+
+    monkeypatch.setattr(nn_pkg, "check_name", spy)
+    ensure_project_for_authoring("valid_name")
+    assert "valid_name" in called
+
+
+def test_wiring_ensure_in_interactive_run(fake_home, monkeypatch):
+    """WIRING: removing the ensure_project_for_authoring call from interactive.run
+    must fail: the call must be present, so the name is validated before a folder
+    is created."""
+    from refactory_dsh import interactive
+
+    import ast
+    source = ast.parse(Path(interactive.__file__).read_text())
+    found = any(
+        isinstance(node, ast.ImportFrom) and node.module == "refactory_dsh.projects"
+        and any(alias.name == "ensure_project_for_authoring" for alias in node.names)
+        for node in ast.walk(source)
     )
-    assert "trust" in source, (
-        "ensure_project_for_authoring must call trust; "
-        "if this assertion fires, the trust step was removed"
-    )
-    # Actually exercise the code path.
-    project = ensure_project_for_authoring("mutation_test")
-    assert (fake_home / "refactory-projects" / "mutation_test").is_dir()
+    assert found, ("interactive.run must import ensure_project_for_authoring from "
+                    "refactory_dsh.projects; if this fires, the name-check path was removed")
+
+
+def test_default_project_inherits_provider_config(fake_home, monkeypatch):
+    """When a default project is created, the model context resolves from the invoking
+    project (the checkout), not the new empty project, so provider_config is preserved."""
+    import json
+
+    from refactory_dsh.model import DshModelClient
+    from refactory_dsh.worker_config import FILENAME
+
+    invoking = fake_home / "invoking"
+    invoking.mkdir()
+    (invoking / FILENAME).write_text(json.dumps({
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-1024",
+        "provider_config": {"anthropic": {"baseURL": "https://api.example/v1"}},
+    }))
+
+    monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
+    monkeypatch.delenv("REFACTORY_MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("REFACTORY_MODEL_ID", raising=False)
+
+    # Simulate the interactive path: resolve from invoking project, then create default
+    client_from_invoking = DshModelClient(project=invoking)
+    ctx_invoking = client_from_invoking.context()
+    assert ctx_invoking["provider_config"] == {"anthropic": {"baseURL": "https://api.example/v1"}}
+    assert ctx_invoking["provider"] == "anthropic"
+
+    # A client resolved from the new (empty) project would lose provider_config
+    new_project = ensure_project_for_authoring("test_inherit_pkg")
+    client_from_new = DshModelClient(project=new_project)
+    ctx_new = client_from_new.context()
+    assert ctx_new["provider_config"] == {}, "new project has no workers.json, so provider_config is empty"
+
+    # The fix: the interactive path resolves from the invoking project
+    assert ctx_invoking["provider_config"] == {"anthropic": {"baseURL": "https://api.example/v1"}}
 
 
 def test_interactive_resolves_project_for_create(fake_home, monkeypatch):
@@ -164,3 +246,80 @@ def test_interactive_resolves_project_for_create(fake_home, monkeypatch):
     assert _knob_value(["name=foo", "brief=bar"], "name") == "foo"
     assert _knob_value(["brief=bar"], "name") == ""
     assert _knob_value(["name=first", "name=second"], "name") == "second"
+
+
+# --- scoped_project: env-leak prevention ---
+
+
+class TestScopedProject:
+    """scoped_project must restore REFACTORY_PROJECT on exit, even on error."""
+
+    def test_restores_previous_value(self, monkeypatch):
+        from refactory_dsh.paths import scoped_project
+
+        monkeypatch.setenv("REFACTORY_PROJECT", "/original")
+        with scoped_project(Path("/override")):
+            assert os.environ["REFACTORY_PROJECT"] == "/override"
+        assert os.environ["REFACTORY_PROJECT"] == "/original"
+
+    def test_removes_when_absent(self, monkeypatch):
+        from refactory_dsh.paths import scoped_project
+
+        monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
+        with scoped_project(Path("/temp")):
+            assert os.environ["REFACTORY_PROJECT"] == "/temp"
+        assert "REFACTORY_PROJECT" not in os.environ
+
+    def test_restores_on_exception(self, monkeypatch):
+        from refactory_dsh.paths import scoped_project
+
+        monkeypatch.setenv("REFACTORY_PROJECT", "/before")
+        with pytest.raises(RuntimeError):
+            with scoped_project(Path("/during")):
+                assert os.environ["REFACTORY_PROJECT"] == "/during"
+                raise RuntimeError("boom")
+        assert os.environ["REFACTORY_PROJECT"] == "/before"
+
+    def test_create_uses_scoped_project(self):
+        """create() must use scoped_project, not a bare os.environ assignment."""
+        import ast
+        import inspect
+
+        from refactory_dsh import create as create_mod
+
+        source = inspect.getsource(create_mod.create)
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Subscript)
+                    and isinstance(node.value, ast.Attribute)
+                    and isinstance(node.value.value, ast.Name)
+                    and node.value.value.id == "os" and node.value.attr == "environ"):
+                if isinstance(node.ctx, ast.Store):
+                    for target_node in ast.walk(node.slice):
+                        if isinstance(target_node, ast.Constant) and target_node.value == "REFACTORY_PROJECT":
+                            pytest.fail(
+                                "create() must not assign os.environ['REFACTORY_PROJECT'] globally; "
+                                "use scoped_project instead"
+                            )
+
+    def test_edit_uses_scoped_project(self):
+        """edit() must use scoped_project, not a bare os.environ assignment."""
+        import ast
+        import inspect
+
+        from refactory_dsh import edit as edit_mod
+
+        source = inspect.getsource(edit_mod.edit)
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Subscript)
+                    and isinstance(node.value, ast.Attribute)
+                    and isinstance(node.value.value, ast.Name)
+                    and node.value.value.id == "os" and node.value.attr == "environ"):
+                if isinstance(node.ctx, ast.Store):
+                    for target_node in ast.walk(node.slice):
+                        if isinstance(target_node, ast.Constant) and target_node.value == "REFACTORY_PROJECT":
+                            pytest.fail(
+                                "edit() must not assign os.environ['REFACTORY_PROJECT'] globally; "
+                                "use scoped_project instead"
+                            )

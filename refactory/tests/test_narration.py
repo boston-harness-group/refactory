@@ -326,6 +326,44 @@ def test_heartbeat_mutation_check_calls_must_increase(tmp_path):
     assert count_2 > count_1, f"call count must increase: {count_1} -> {count_2}"
 
 
+@pytest.mark.parametrize("shape", [_spine, _walker], ids=["spine", "walker"])
+def test_no_heartbeat_while_waiting_at_a_gate(tmp_path, shape):
+    """While a run waits at a gate, heartbeat must return nothing: the person sees
+    'waiting for you', not 'working — 3 min'."""
+    narrator = narration.Narrator(_run(tmp_path))
+    _said(narrator, [shape("executing", "design", minute=0)])
+    _write_worker(tmp_path, "design")
+    t0 = narrator._node_since["design"]
+    assert narrator.heartbeat(t0 + 70) == ["  design: working — 1 model call, 1 min"]
+    _said(narrator, [shape("waiting_user", "gate_strategy", minute=5)])
+    assert narrator.waiting == "gate_strategy"
+    assert narrator.active == []
+    assert narrator.heartbeat(t0 + 200) == []
+
+
+def test_follow_calls_heartbeat(tmp_path):
+    """WIRING: `follow` must call `heartbeat` on each tick — removing the call must
+    fail this test."""
+    _run(tmp_path)
+    out = io.StringIO()
+    called = []
+    real_heartbeat = narration.Narrator.heartbeat
+
+    def spy(self, now):
+        called.append(now)
+        return real_heartbeat(self, now)
+
+    narration.Narrator.heartbeat = spy
+    try:
+        with narration.follow(tmp_path, stream=out, interval=0.05):
+            deadline = time.monotonic() + 5
+            while not called and time.monotonic() < deadline:
+                time.sleep(0.05)
+        assert called, "heartbeat was never called by follow"
+    finally:
+        narration.Narrator.heartbeat = real_heartbeat
+
+
 def test_follow_never_fails_the_run(tmp_path, monkeypatch):
     def broken(*_args, **_kwargs):
         raise OSError("the journal is unreadable")

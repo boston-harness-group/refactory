@@ -636,8 +636,20 @@ def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it
 
 def test_a_credential_shaped_setenv_name_is_never_forwarded():
     """run_shield.sh's --setenv loop skips any name that dropped() lists as credential-
-    shaped, so masking can never be bypassed by a variable that also names a cache dir."""
+    shaped, so masking can never be bypassed by a variable that also names a cache dir.
+
+    Uses the shield's own code (the dropped() function and the setenv loop) rather than
+    duplicating them, so changes to the shield are tested."""
     shield = Path(__file__).resolve().parent.parent / "refactory_dsh" / "run_shield.sh"
+    shield_text = shield.read_text()
+    setenv_loop = ""
+    for line in shield_text.splitlines():
+        stripped = line.strip()
+        if "for name in TMPDIR TMP TEMP" in stripped:
+            setenv_loop = stripped
+            break
+    assert setenv_loop, "cannot find the setenv loop in run_shield.sh"
+    name_list = setenv_loop.split("for name in ")[1].split("; do")[0]
     script = (
         "set -u\n"
         f"eval \"$(sed -n '/^dropped()/,/^}}/p' {shield})\"\n"
@@ -646,8 +658,7 @@ def test_a_credential_shaped_setenv_name_is_never_forwarded():
         "declare -A _dropped=()\n"
         "for name in $(dropped); do _dropped[$name]=1; done\n"
         "forwarded=''\n"
-        "for name in TMPDIR TMP TEMP XDG_CACHE_HOME UV_CACHE_DIR PIP_CACHE_DIR "
-        "npm_config_cache npm_config_store_dir HF_TOKEN; do\n"
+        f"for name in {name_list} HF_TOKEN; do\n"
         "    [ -n \"${_dropped[$name]:-}\" ] && continue\n"
         "    [ -n \"${!name:-}\" ] && forwarded=\"$forwarded $name\"\n"
         "done\n"

@@ -380,7 +380,7 @@ def focused_check(ctx: Any) -> dict[str, Any]:
                     payload["robustness_notes"] = (stuck_notice + "\n\n" + existing_notes).strip()
 
                 ctx.write_json("focused-check.json", payload)
-                ctx.write_json("check-record.json", {
+                _prepass_cr = {
                     "status": "fail",
                     "command": prepass.targeted_command,
                     "digest": prepass.digest_text,
@@ -390,7 +390,9 @@ def focused_check(ctx: Any) -> dict[str, Any]:
                     "targeted_command": prepass.targeted_command,
                     "inherited": list(prev_record.get("inherited", [])),
                     "commit": str(ctx.facts.get("commit", "")),
-                })
+                }
+                ctx.write_json("check-record.json", _prepass_cr)
+                ctx.set_fact("validation", _prepass_cr["validation"])
                 outcome = {"status": "code_failure", "focused_check": payload,
                             "check_mode": "targeted", "targeted_command": prepass.targeted_command}
                 evidence.record(ctx, outcome)
@@ -454,6 +456,7 @@ def focused_check(ctx: Any) -> dict[str, Any]:
     elif cr_status == "pass":
         cr_record["validation"] = "(the check passed)"
     ctx.write_json("check-record.json", cr_record)
+    ctx.set_fact("validation", cr_record.get("validation") or f"check {cr_status} (exit {payload.get('returncode')})")
 
     from refactory_dsh import base_check
     guardedness = None
@@ -526,6 +529,7 @@ def focused_check(ctx: Any) -> dict[str, Any]:
                 "command": _ccp.get("command"),
                 "commit": str(ctx.facts.get("commit", "")),
             })
+            ctx.set_fact("validation", _prep_detail[:4000])
             if worktree.recorded(ctx.workdir) is not None:
                 _review_files = sorted(ctx.facts.get("files") or [])
             else:
@@ -575,10 +579,12 @@ def focused_check(ctx: Any) -> dict[str, Any]:
                 # Rewrite check-record.json so the next reloop sees status=pass (correction item 2).
                 cr_record.update({
                     "status": "pass",
+                    "validation": "(the check passed)",
                     "inherited": sorted(filtered.inherited),
                     "commit": str(ctx.facts.get("commit", "")),
                 })
                 ctx.write_json("check-record.json", cr_record)
+                ctx.set_fact("validation", "(the check passed)")
                 ctx.write_json("focused-check.json", payload)
                 # ── enforce guardedness on excused pass too (R3) ──
                 unexempted = enforce_guardedness(ctx)
@@ -738,6 +744,7 @@ def _package_focused_check(ctx: Any, output: str) -> dict[str, Any]:
     else:
         record["validation"] = "(the check passed)"
     ctx.write_json("check-record.json", record)
+    ctx.set_fact("validation", record.get("validation") or f"check {payload['status']}")
     ctx.write_text("check.txt", (payload.get("digest") or "(the check passed)") + "\n")
     evidence.record(ctx, {"status": "pass" if payload["status"] == "pass" else "code_failure",
                           "focused_check": payload, "smoke": ctx.read_json("smoke.json", {}),
