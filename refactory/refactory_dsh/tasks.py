@@ -565,14 +565,7 @@ class Task(_BaseTask):
                 f"split fractions must sum to less than 1: val={val_frac} + test={test_frac} = {val_frac + test_frac}"
             )
 
-        stratify_raw = split.get("stratify", _UNSET)
-        if stratify_raw is _UNSET:
-            strat_field = _auto_stratify_field(self._dataset, instances)
-        elif stratify_raw is False or not stratify_raw:
-            strat_field = None
-        else:
-            strat_field = str(stratify_raw)
-
+        strat_field = self._effective_stratify()
         if strat_field:
             return _stratified_manifest(
                 instances, strat_field, val_frac, test_frac, rng,

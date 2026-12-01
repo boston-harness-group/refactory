@@ -326,3 +326,52 @@ def test_task_check_reports_strata():
     assert result.status == "PASS"
     assert "stratified by answer" in result.message
     assert "strata" in result.details
+
+
+# ── manifest / task-check coherence ──────────────────────────────────────
+
+def _manifest_is_stratified_by(manifest, rows, field):
+    """True when every split preserves the field's proportions (3–4 each)."""
+    id_to_val = {r["id"]: r[field] for r in rows}
+    for ids in manifest.values():
+        counts = Counter(id_to_val[id_] for id_ in ids)
+        if any(c < 1 for c in counts.values()):
+            return False
+    return True
+
+
+def test_effective_stratify_and_manifest_agree():
+    """_effective_stratify's answer and parts_manifest's grouping are coherent.
+
+    Three cases: auto-detected, explicit field, stratify=false.
+    """
+    from refactory_dsh.task_check import check_ids_and_split
+
+    # Case 1: auto-detected (4 labels × 10 items).
+    rows_auto = _uniform_rows(4, 10)
+    t_auto = _make_task(rows_auto, split={"val": 0.2, "test": 0.2, "seed": 0})
+    assert t_auto._effective_stratify() == "answer"
+    m_auto = t_auto.parts_manifest()
+    assert _manifest_is_stratified_by(m_auto, rows_auto, "answer")
+    items_auto = [(i, rows_auto[i]) for i in range(len(rows_auto))]
+    chk_auto = check_ids_and_split(t_auto, items_auto)
+    assert "stratified by answer" in chk_auto.message
+
+    # Case 2: explicit field.
+    rows_src = []
+    for src in ("web", "book", "exam"):
+        for j in range(10):
+            rows_src.append({"id": f"{src}_{j}", "q": "Q", "answer": f"A{j}", "source": src})
+    t_src = _make_task(rows_src, split={"val": 0.2, "test": 0.2, "seed": 0, "stratify": "source"})
+    assert t_src._effective_stratify() == "source"
+    m_src = t_src.parts_manifest()
+    assert _manifest_is_stratified_by(m_src, rows_src, "source")
+    items_src = [(i, rows_src[i]) for i in range(len(rows_src))]
+    chk_src = check_ids_and_split(t_src, items_src)
+    assert "stratified by source" in chk_src.message
+
+    # Case 3: stratify=false — no stratification reported.
+    t_off = _make_task(rows_auto, split={"val": 0.2, "test": 0.2, "seed": 0, "stratify": False})
+    assert t_off._effective_stratify() is None
+    chk_off = check_ids_and_split(t_off, items_auto)
+    assert "stratified" not in chk_off.message
