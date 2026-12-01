@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from refactory_dsh import build_loop, design_contract, plan_step, registry, repo_change, steering
-from refactory_dsh.paths import project_root, project_for_nodes
+from refactory_dsh.paths import project_root, project_for_nodes, scoped_project
 from refactory_dsh.create_ops import (API_FILE, CREATE_RESEARCH_SCHEMA, CREATION_DIRECTIVE,
                                       REFERENCE_FILE, STRATEGY_SCHEMA, STRATEGY_SENDBACKS_CAP,
                                       SURVEY_FILE)
@@ -1238,45 +1238,45 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
         from refactory_dsh.projects import ensure_project_for_authoring
 
         project = ensure_project_for_authoring(config.name)
-        os.environ["REFACTORY_PROJECT"] = str(project)
-        prepare_run(
-            state, workdir,
-            invocation_name=f"default_pack-{mode_name}",
-            mode_id=f"default_pack/{mode_name}",
-            intent=config.brief,
-            transform=lambda workflow, stage_dir=None: steering.for_run(workflow, stage_dir or workdir),
-            runtime="walker",
-            command=f"python -m refactory_dsh.create",
-            resume_command=f"python -m refactory_dsh.create --resume {workdir}",
-            fast=config.fast,
-            worker_backend=client.route().get("worker_backend", "") if client and callable(getattr(client, "route", None)) else "",
-            project=project,
-            knobs=list(config.knobs),
-            model_context=walker_context(client),
-            omit_steering=getattr(config, 'omit_steering', False),
-        )
+        with scoped_project(project):
+            prepare_run(
+                state, workdir,
+                invocation_name=f"default_pack-{mode_name}",
+                mode_id=f"default_pack/{mode_name}",
+                intent=config.brief,
+                transform=lambda workflow, stage_dir=None: steering.for_run(workflow, stage_dir or workdir),
+                runtime="walker",
+                command=f"python -m refactory_dsh.create",
+                resume_command=f"python -m refactory_dsh.create --resume {workdir}",
+                fast=config.fast,
+                worker_backend=client.route().get("worker_backend", "") if client and callable(getattr(client, "route", None)) else "",
+                project=project,
+                knobs=list(config.knobs),
+                model_context=walker_context(client),
+                omit_steering=getattr(config, 'omit_steering', False),
+            )
 
-        # Persist up-front verdicts as run-scoped ledger entries.
-        ledger = steering.Ledger(workdir)
-        for gate, value in config.verdicts.items():
-            ledger.verdict(gate, value, approval=True)
+            # Persist up-front verdicts as run-scoped ledger entries.
+            ledger = steering.Ledger(workdir)
+            for gate, value in config.verdicts.items():
+                ledger.verdict(gate, value, approval=True)
 
-        run = mode.run(
-            workdir,
-            model=client,
-            task={
-                "name": config.name,
-                "brief": config.brief,
-                "extends": config.extends,
-                "task_ref": config.task_ref,
-                "single_shot": config.single_shot,
-                "data_node": config.data_node,
-                "requires_input": config.requires_input,
-            },
-            max_steps=config.max_steps,
-            resource_limits=config.resource_limits,
-            enable_recovery=enable_recovery,
-        )
+            run = mode.run(
+                workdir,
+                model=client,
+                task={
+                    "name": config.name,
+                    "brief": config.brief,
+                    "extends": config.extends,
+                    "task_ref": config.task_ref,
+                    "single_shot": config.single_shot,
+                    "data_node": config.data_node,
+                    "requires_input": config.requires_input,
+                },
+                max_steps=config.max_steps,
+                resource_limits=config.resource_limits,
+                enable_recovery=enable_recovery,
+            )
     if run.gate_stop:
         return RunResult(exit_ok=False, error=run.error, gate_stop=run.gate_stop, workdir=workdir)
     if run.halted:
@@ -1285,13 +1285,11 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
         raise CreateError(f"creating {config.name!r} failed: {run.error}")
 
     name = str(run.facts.get("name") or config.name)
-    package = registry.load(name, project_for_nodes())
-    # The report node owns create.json and derives its contract from the emitted
-    # package. Preparation facts describe the request, not necessarily the result.
+    package = registry.load(name, project)
     return CreateResult(
         package=name,
         mode=package.ids()[0],
-        path=registry.where(name, project_for_nodes()) or registry.workspace_root(project_for_nodes()) / name,
+        path=registry.where(name, project) or registry.workspace_root(project) / name,
         files=list(run.facts.get("files") or []),
         smoke_score=run.facts.get("smoke_score"),
         iterations=run.iterations,

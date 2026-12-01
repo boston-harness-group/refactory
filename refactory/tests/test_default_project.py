@@ -164,3 +164,80 @@ def test_interactive_resolves_project_for_create(fake_home, monkeypatch):
     assert _knob_value(["name=foo", "brief=bar"], "name") == "foo"
     assert _knob_value(["brief=bar"], "name") == ""
     assert _knob_value(["name=first", "name=second"], "name") == "second"
+
+
+# --- scoped_project: env-leak prevention ---
+
+
+class TestScopedProject:
+    """scoped_project must restore REFACTORY_PROJECT on exit, even on error."""
+
+    def test_restores_previous_value(self, monkeypatch):
+        from refactory_dsh.paths import scoped_project
+
+        monkeypatch.setenv("REFACTORY_PROJECT", "/original")
+        with scoped_project(Path("/override")):
+            assert os.environ["REFACTORY_PROJECT"] == "/override"
+        assert os.environ["REFACTORY_PROJECT"] == "/original"
+
+    def test_removes_when_absent(self, monkeypatch):
+        from refactory_dsh.paths import scoped_project
+
+        monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
+        with scoped_project(Path("/temp")):
+            assert os.environ["REFACTORY_PROJECT"] == "/temp"
+        assert "REFACTORY_PROJECT" not in os.environ
+
+    def test_restores_on_exception(self, monkeypatch):
+        from refactory_dsh.paths import scoped_project
+
+        monkeypatch.setenv("REFACTORY_PROJECT", "/before")
+        with pytest.raises(RuntimeError):
+            with scoped_project(Path("/during")):
+                assert os.environ["REFACTORY_PROJECT"] == "/during"
+                raise RuntimeError("boom")
+        assert os.environ["REFACTORY_PROJECT"] == "/before"
+
+    def test_create_uses_scoped_project(self):
+        """create() must use scoped_project, not a bare os.environ assignment."""
+        import ast
+        import inspect
+
+        from refactory_dsh import create as create_mod
+
+        source = inspect.getsource(create_mod.create)
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Subscript)
+                    and isinstance(node.value, ast.Attribute)
+                    and isinstance(node.value.value, ast.Name)
+                    and node.value.value.id == "os" and node.value.attr == "environ"):
+                if isinstance(node.ctx, ast.Store):
+                    for target_node in ast.walk(node.slice):
+                        if isinstance(target_node, ast.Constant) and target_node.value == "REFACTORY_PROJECT":
+                            pytest.fail(
+                                "create() must not assign os.environ['REFACTORY_PROJECT'] globally; "
+                                "use scoped_project instead"
+                            )
+
+    def test_edit_uses_scoped_project(self):
+        """edit() must use scoped_project, not a bare os.environ assignment."""
+        import ast
+        import inspect
+
+        from refactory_dsh import edit as edit_mod
+
+        source = inspect.getsource(edit_mod.edit)
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Subscript)
+                    and isinstance(node.value, ast.Attribute)
+                    and isinstance(node.value.value, ast.Name)
+                    and node.value.value.id == "os" and node.value.attr == "environ"):
+                if isinstance(node.ctx, ast.Store):
+                    for target_node in ast.walk(node.slice):
+                        if isinstance(target_node, ast.Constant) and target_node.value == "REFACTORY_PROJECT":
+                            pytest.fail(
+                                "edit() must not assign os.environ['REFACTORY_PROJECT'] globally; "
+                                "use scoped_project instead"
+                            )

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from refactory_dsh import registry
-from refactory_dsh.paths import project_for_nodes
+from refactory_dsh.paths import project_for_nodes, scoped_project
 from refactory_dsh.create import (
     CreateConfig, CreateError, CreateMode, parse_verdicts,
 )
@@ -117,46 +117,44 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
         from refactory_dsh.projects import ensure_project_for_authoring
 
         edit_project = ensure_project_for_authoring(config.name)
-        os.environ["REFACTORY_PROJECT"] = str(edit_project)
-        prepare_run(
-            state, run_workdir,
-            invocation_name=f"default_pack-{mode_name}",
-            mode_id=f"default_pack/{mode_name}",
-            intent=config.brief,
-            transform=lambda workflow, stage_dir=None: steering.for_run(workflow, stage_dir or run_workdir),
-            runtime="walker",
-            command="python -m refactory_dsh.edit",
-            resume_command=f"python -m refactory_dsh.edit --resume {run_workdir}",
-            fast=config.fast,
-            worker_backend=client.route().get("worker_backend", "") if client and callable(getattr(client, "route", None)) else "",
-            project=edit_project,
-            knobs=list(config.knobs),
-            model_context=walker_context(client),
-            omit_steering=getattr(config, 'omit_steering', False),
-        )
+        with scoped_project(edit_project):
+            prepare_run(
+                state, run_workdir,
+                invocation_name=f"default_pack-{mode_name}",
+                mode_id=f"default_pack/{mode_name}",
+                intent=config.brief,
+                transform=lambda workflow, stage_dir=None: steering.for_run(workflow, stage_dir or run_workdir),
+                runtime="walker",
+                command="python -m refactory_dsh.edit",
+                resume_command=f"python -m refactory_dsh.edit --resume {run_workdir}",
+                fast=config.fast,
+                worker_backend=client.route().get("worker_backend", "") if client and callable(getattr(client, "route", None)) else "",
+                project=edit_project,
+                knobs=list(config.knobs),
+                model_context=walker_context(client),
+                omit_steering=getattr(config, 'omit_steering', False),
+            )
 
-        # Persist up-front verdicts as run-scoped ledger entries.
-        ledger = steering.Ledger(run_workdir)
-        for gate, value in config.verdicts.items():
-            ledger.verdict(gate, value, approval=True)
+            # Persist up-front verdicts as run-scoped ledger entries.
+            ledger = steering.Ledger(run_workdir)
+            for gate, value in config.verdicts.items():
+                ledger.verdict(gate, value, approval=True)
 
-        run = mode.run(
-            run_workdir,
-            model=client,
-            task={
-                "name": config.name,
-                "brief": config.brief,
-                "extends": config.extends or config.mode,
-                "mode": config.mode,
-                # Persisted with the run, including across resume. The canonical smoke
-                # refuses if the source state changed during authoring.
-                "revision_of_state": source_state,
-                "intent": EditMode.intent,
-            },
-            max_steps=config.max_steps,
-            resource_limits=config.resource_limits,
-            enable_recovery=enable_recovery,
-        )
+            run = mode.run(
+                run_workdir,
+                model=client,
+                task={
+                    "name": config.name,
+                    "brief": config.brief,
+                    "extends": config.extends or config.mode,
+                    "mode": config.mode,
+                    "revision_of_state": source_state,
+                    "intent": EditMode.intent,
+                },
+                max_steps=config.max_steps,
+                resource_limits=config.resource_limits,
+                enable_recovery=enable_recovery,
+            )
     if run.gate_stop:
         return {"exit_ok": False, "error": run.error, "gate_stop": run.gate_stop}
     if run.halted:
