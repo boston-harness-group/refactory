@@ -904,12 +904,11 @@ def _cmd_task(args: argparse.Namespace) -> int:
     return 2
 
 
-# Sync with docs/models.md — the canonical list lives in DSH's npm route packages.
+# Sync with @deepseek-ai/dsh-llm-deepseek DEFAULT_MODELS (lib/index.js).
 KNOWN_MODELS: dict[str, tuple[str, ...]] = {
     "deepseek-official": (
-        "deepseek-v4-flash",
+        "deepseek-flash",
         "deepseek-v4-pro",
-        "deepseek-v4-flash-vision-exp",
     ),
 }
 
