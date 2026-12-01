@@ -261,16 +261,22 @@ def cmd_ui(args: argparse.Namespace) -> int:
 
 
 def _port_in_use(port: int) -> str:
-    """If ``port`` is bound, return an error message suggesting the next free one."""
+    """If ``port`` is bound by a live listener, return an error message.
+
+    Uses SO_REUSEADDR so a socket in TIME_WAIT (the normal state right after the
+    UI stops) does not trigger a false positive.  Checks both IPv4 and IPv6.
+    """
     import socket
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        try:
-            sock.bind(("127.0.0.1", port))
-        except OSError:
-            suggestion = _next_free_port(port + 1)
-            hint = f" e.g. --port {suggestion}" if suggestion else ""
-            return f"refactory: port {port} is in use; pick another with --port,{hint}"
+    for family, addr in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind((addr, port))
+            except OSError:
+                suggestion = _next_free_port(port + 1)
+                hint = f" e.g. --port {suggestion}" if suggestion else ""
+                return f"refactory: port {port} is in use; pick another with --port,{hint}"
     return ""
 
 
@@ -282,6 +288,7 @@ def _next_free_port(start: int, limit: int = 10) -> int | None:
         if candidate > 65535:
             break
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 sock.bind(("127.0.0.1", candidate))
                 return candidate
