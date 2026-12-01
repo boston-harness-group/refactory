@@ -1018,7 +1018,7 @@ def test_the_reviewers_and_the_qa_judge_see_the_tests_the_builder_says_it_update
     assert "A test weakened to pass" in synthesis
     assert "must-fix" not in synthesis and "BLOCKING" not in synthesis
     assert "`kind` `test`" in synthesis
-    [judge] = [prompt for prompt in model.prompts if "You are the QA judge." in prompt]
+    [judge] = [prompt for prompt in model.prompts if "You are the judge." in prompt]
     assert "A test that was updated to pass after failing" in judge
     weakened = judge.split("A test that was updated to pass after failing", 1)[1].split("\n\n", 1)[0]
     assert "must-fix" not in weakened and "BLOCKING" not in weakened

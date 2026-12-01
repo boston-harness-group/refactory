@@ -143,7 +143,7 @@ def _correction_sites(cwd: Path, answer: str) -> str:
     return answer.rstrip() + "\n\n```json\n" + json.dumps({"correction_sites": rows}) + "\n```\n"
 
 
-def _correction_overwatch(cwd: Path) -> None:
+def _correction_overwatch(cwd: Path, *, met_by_scenario: bool = False) -> None:
     # The overwatch writes the evidence map too (C52).
     _intent_audit(cwd)
     run = _run_dir(cwd)

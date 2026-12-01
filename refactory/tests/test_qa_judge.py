@@ -996,7 +996,7 @@ def test_an_unreadable_overwatch_verdict_is_read_again_then_goes_on_with_a_note(
 
 def test_the_audit_writes_its_file_every_round_even_with_nothing_to_measure(tmp_path):
     """A round with nothing to audit still writes this round's audit, for the overwatch."""
-    ctx = nn.RunContext(tmp_path)
+    ctx = nn.RunContext(tmp_path, facts={"brief": "a tool"})
     ctx.write_json("correction-audit.json", [{"id": "ledger-9", "clauses": []}])
     produced = design_ops.audit_corrections(ctx)
     assert json.loads((tmp_path / "correction-audit.json").read_text()) == []

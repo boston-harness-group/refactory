@@ -1005,8 +1005,8 @@ def wire_build_loop(
             "parsing to the delivered artifact: count/role binding, signs, units, and "
             "unsupported input must preserve the request or explicitly reject it. "
             "A matching number elsewhere in prose is not evidence for the requested "
-            "field.\n\n" + HEALTH_DUTIES
-            + "Record findings, and every command with its exact output, in "
+            "field.\n\n" + HEALTH_DUTIES + "{% endif %}"
+            "Record findings, and every command with its exact output, in "
             "`reviews/code-review.md`. A defect that would stop the artifact working, or "
             "anything above that fails, is written as BLOCKING: <path>: <description> "
             + FINDING_PATH_RULE + " A check you did not run is not a check that passed.\n"            + SEVERITY_RULE + " " + MARKER_RULE + "\n"

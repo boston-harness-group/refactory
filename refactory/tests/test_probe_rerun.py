@@ -1043,7 +1043,7 @@ def test_the_judge_is_told_how_to_dismiss_a_failing_probe_once():
     flat = " ".join(prompt.split())
     assert "its fixture, its permissions or its environment differ" in flat
     assert "A review's form is never a finding" in flat
-    assert "a PROBED line that names no probe file, a probe that checks nothing" in flat
+    assert "a PROBED line that names no probe file, or a step reported without its transcript" in flat
 
 
 def _gate_on(runtime: str, ctx: nn.RunContext) -> str:
@@ -1356,9 +1356,10 @@ def test_a_package_runs_its_probes_on_refactorys_interpreter(tmp_path, monkeypat
 
 
 def test_the_verifier_is_told_not_to_stub_refactory_modules_and_the_repair_too():
-    from refactory_dsh.verification import DESIGN_VERIFIER_PROMPT
+    from refactory_dsh.verification import DESIGN_VERIFIER_PROMPT, STUB_WARNING
 
-    assert "Never stub refactory modules in a probe" in DESIGN_VERIFIER_PROMPT
+    assert "{{stub_warning}}" in DESIGN_VERIFIER_PROMPT
+    assert "Never stub refactory modules in a probe" in STUB_WARNING
     assert "never stub or replace `refactory_dsh`" in probe_rerun.PROBE_REPAIR_PROMPT
     graph = DesignMode().graph()
     assert graph.nodes["repair_probes"].prompt_template == probe_rerun.PROBE_REPAIR_PROMPT
