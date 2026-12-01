@@ -261,12 +261,15 @@ OPERATORS: dict[str, dict[str, Any]] = {
     "insert": {
         "reads_as": ('step',),
         "fields": ("after", "before", "kind", "text", "system", "sees", "to", "id", "call",
-                   "reads", "tools", "takes_over", "route", "sealed", "produces", "writes"),
+                   "reads", "tools", "takes_over", "route", "sealed", "produces", "writes",
+                   "context"),
         "line": "a new step after (or before) a step; 'before' puts it on every "
                 "edge into that step, so 'sees' must name only what every path carries "
                 "there: 'kind' agent (text = its prompt; "
                 "'system' its system prompt), code (text = Python) or op (with 'call' and "
-                "'reads'); it sees what that step sees plus its outputs; "
+                "'reads'); a new agent step sees what that step sees plus its outputs and "
+                "knows what that step was asked to do (its instruction knobs, unless 'sees' "
+                "overrides or 'context' false); "
                 + REACHES.format(where="after it")
                 + INSERT_TOOLS
                 + SEALED_CODE
@@ -288,7 +291,7 @@ OPERATORS: dict[str, dict[str, Any]] = {
     },
     "parallelize": {
         "reads_as": ('parallel',),
-        "fields": ("steps", "copies", "after", "new", "sees"),
+        "fields": ("steps", "copies", "after", "new", "sees", "context"),
         "line": "run consecutive 'steps' at once, or one step beside 'copies' of itself, or "
                 "'new' steps after 'after', between a fork and a join",
         "example": {"op": "parallelize", "steps": ["<step>"], "copies": 2},
@@ -302,7 +305,7 @@ OPERATORS: dict[str, dict[str, Any]] = {
     "branch": {
         "reads_as": ('parallel',),
         "fields": ("fork", "kind", "text", "system", "sees", "optional", "id", "to", "route",
-                   "tools", "sealed", "produces", "writes"),
+                   "tools", "sealed", "produces", "writes", "context"),
         "line": "a new step as another branch of a fork ('optional': true lets it fail "
                 "without failing the item; 'sees' names its inputs: \"task\", step ids, or "
                 "single fact or file names there before the fork; 'system' as insert's); "
@@ -323,7 +326,7 @@ OPERATORS: dict[str, dict[str, Any]] = {
     "loop": {
         "reads_as": ('loop',),
         "fields": ("step", "back_to", "judge", "text", "sees", "tools", "max_iterations", "id",
-                   "target", "gate", "sealed"),
+                   "target", "gate", "sealed", "context"),
         "line": "a judge after a step that can send it back with its reason -- or, with "
                 "'back_to', send the work back to an earlier agent step, so every step from "
                 "there to the judge runs again (a fork in between whole); 'back_to' is one "
@@ -331,9 +334,11 @@ OPERATORS: dict[str, dict[str, Any]] = {
                 "branch: 'judge' agent "
                 "(text = what to check; its answer starts with proceed or reloop, then why), "
                 "code (text = Python returning {'verdict': 'proceed' or 'reloop', 'reason': "
-                "why}) or a callable. The judge is handed what the step read and wrote, "
+                "why}) or a callable. The agent judge is handed what the step read and wrote "
+                "and what the step was asked to do (its instruction knobs), "
                 "unless 'sees' says otherwise, as text (a binary or very long file only "
-                "named)" + JUDGE_TOOLS + SEALED_JUDGE_CODE + ". The reason reaches the "
+                "named); 'context' false turns the instructions off"
+                + JUDGE_TOOLS + SEALED_JUDGE_CODE + ". The reason reaches the "
                 "step sent "
                 "back, with that "
                 "step's own last output; it is sent "
@@ -347,10 +352,12 @@ OPERATORS: dict[str, dict[str, Any]] = {
     },
     "route": {
         "reads_as": ('route',),
-        "fields": ("after", "judge", "text", "to", "sees", "tools", "id", "sealed"),
+        "fields": ("after", "judge", "text", "to", "sees", "tools", "id", "sealed", "context"),
         "line": "a judge after a step chooses one labelled next step ('to': label -> step id "
                 "or a new step, whose 'takes_over' rewrites an earlier step's outputs on that "
-                "way); the branches rejoin; with no 'to', proceed or redo the step in place"
+                "way); the judge and new steps know what the anchor was asked to do (its "
+                "instruction knobs, unless 'sees' overrides or 'context' false); the branches "
+                "rejoin; with no 'to', proceed or redo the step in place"
                 + ROUTE_JUDGE_TOOLS,
         "example": {"op": "route", "after": "<step>", "judge": "agent",
                     "text": "<how to choose>",
@@ -359,16 +366,19 @@ OPERATORS: dict[str, dict[str, Any]] = {
     },
     "split": {
         "reads_as": ('step',),
-        "fields": ("step", "into", "target"),
+        "fields": ("step", "into", "target", "context"),
         "line": "replace a step by two new steps run in turn ('into' two), or by one ('into' "
-                "one: replace); the last takes over its outputs",
+                "one: replace); each piece knows what the original was asked to do (its "
+                "instruction knobs, unless 'sees' overrides or 'context' false); the last "
+                "takes over its outputs",
         "example": {"op": "split", "step": "<step>",
                     "into": [{"kind": "agent", "text": "<first part>"},
                              {"kind": "agent", "text": "<second part>"}]},
     },
     "merge": {
         "reads_as": ('step',),
-        "fields": ("steps", "kind", "text", "system", "id", "route", "tools", "sealed"),
+        "fields": ("steps", "kind", "text", "system", "id", "route", "tools", "sealed",
+                   "context"),
         "line": "two consecutive steps as one, with the first's inputs and the second's "
                 "outputs; 'system' as insert's" + MERGE_TOOLS + STEP_SEALED,
         "example": {"op": "merge", "steps": ["<step>", "<next step>"],
@@ -377,13 +387,15 @@ OPERATORS: dict[str, dict[str, Any]] = {
     "fallback": {
         "reads_as": ('fallback',),
         "fields": ("step", "kind", "text", "system", "sees", "id", "call", "reads", "tools",
-                   "route", "sealed"),
+                   "route", "sealed", "context"),
         "line": "a step run instead when 'step' (one run per item) fails -- it raises, "
                 "crashes past its retries, hits its output limit, its turn cap, its prompt "
                 "limit, or is still writing at the session time limit (backstop); never for "
                 "a timeout (the harness's, a declared wall or the step's own) or a harness "
                 "fault: it writes that step's outputs, so what reads them still "
-                "gets an answer; 'kind' as in insert; it sees what 'step' sees; when the step "
+                "gets an answer; 'kind' as in insert; it sees what 'step' sees and knows what "
+                "it was asked to do (its instruction knobs, unless 'sees' overrides or "
+                "'context' false); when the step "
                 "writes more than one file, the fallback must be a code step"
                 + FALLBACK_TOOLS + " (a plain agent writes only its reply)"
                 + STEP_SEALED,
@@ -393,7 +405,7 @@ OPERATORS: dict[str, dict[str, Any]] = {
     "map": {
         "reads_as": ('map',),
         "fields": ("after", "over", "text", "system", "sees", "max", "combine", "id", "to",
-                   "route", "tools"),
+                   "route", "tools", "context"),
         "line": "after a step, a new agent step run once per element of 'over' (a list there: "
                 "a fact, a file or a step's output), one model call each, all at once: a JSON "
                 "array gives its items, a bulleted, numbered or lettered list its items, other "
@@ -668,7 +680,7 @@ def lost_inputs(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | No
 #: What a new step written inside an operator ('new', 'into', a route's 'to') may say;
 #: anything else it would ignore, so it is refused (`_unknown_fields`).
 STEP_FIELDS = ("kind", "text", "system", "sees", "id", "to", "call", "reads", "tools", "route",
-               "sealed", "produces", "writes")
+               "sealed", "produces", "writes", "context")
 
 
 def _tools_refusal(tools: Any) -> str | None:

@@ -14,7 +14,7 @@
       "inline_items": [],
       "subgraph_entry": "prepare",
       "subgraph_exit": "solve",
-      "parallelism": 1,
+      "parallelism": 8,
       "split": "all",
       "shuffle": false,
       "shuffle_seed": null,
@@ -60,6 +60,15 @@
       "timeout": null,
       "max_iterations": 1,
       "post_checks": [],
+      "retry": {
+        "on": [
+          "crash"
+        ],
+        "times": 2,
+        "timeout_factor": 1
+      },
+      "missing_on_crash": true,
+      "tool_policy": "none",
       "_type": "AgentNode"
     }
   },
@@ -79,6 +88,7 @@
   "terminal": true,
   "knob_values": {
     "instruction": "Make 24 from these four numbers using + - * / and parentheses, each number exactly once. Write only the expression on the last line of answer.txt.",
+    "data_parallelism": 8.0,
     "solve__system_prompt": ""
   },
   "knob_specs": {
@@ -91,6 +101,17 @@
       "values": [],
       "frozen": false,
       "description": "the instruction given to the solver agent",
+      "required": false
+    },
+    "data_parallelism": {
+      "default": 8,
+      "kind": "int",
+      "lo": 1,
+      "hi": 64,
+      "enum": [],
+      "values": [],
+      "frozen": true,
+      "description": "concurrent items",
       "required": false
     },
     "solve__system_prompt": {

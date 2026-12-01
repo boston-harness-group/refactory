@@ -54,8 +54,15 @@ def _expand_branch(edit: dict, state: dict) -> list[dict]:
         view = _task_inputs(graph, state)
     spec = _branch_spec(edit, graph, fork, state)
     node_id = spec.get("id") or _fresh(graph, f"{fork.id}_branch")
+    br_anchor = None
+    if edit.get("context") is not False:
+        for pred in preds:
+            if graph.nodes[pred].kind == "agent":
+                br_anchor = graph.nodes[pred]
+                break
     nodes = _step_nodes(graph, state, spec, node_id,
-                        _seen(graph, state, there, view, spec.get("sees")))
+                        _seen(graph, state, there, view, spec.get("sees")),
+                        anchor=br_anchor)
     head, end = _chain(nodes)
     # Given at all, 'optional' is a setting the search can move: the branch's first step
     # binds it to a knob of its own (`Graph.optional_targets_of`), and what reads the

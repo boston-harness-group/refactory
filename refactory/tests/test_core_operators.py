@@ -378,6 +378,113 @@ def test_loop_never_makes_a_gate_a_person_or_an_agent_answers():
         assert all(n.gate_kind == "fn" for n in _graph(out).nodes.values() if n.kind == "gate")
 
 
+# ── anchor instructions (G8) ────────────────────────────────────────────
+
+
+def _prompt(candidate: Candidate, node_id: str) -> str:
+    return str(_graph(candidate).nodes[node_id].prompt_template or "")
+
+
+def test_loop_judge_sees_anchor_instructions():
+    """An agent loop judge's prompt includes the anchor step's instruction knobs."""
+    _a, out = _ok("fuzz_draft_review", {"op": "loop", "step": "draft", "judge": "agent"})
+    prompt = _prompt(out, "draft_check_judge")
+    assert "## What `draft` was asked to do" in prompt
+    assert "Write a first answer to:" in prompt
+
+
+def test_loop_judge_anchor_instructions_suppressed_by_context_false():
+    _a, out = _ok("fuzz_draft_review", {"op": "loop", "step": "draft", "judge": "agent",
+                                         "context": False})
+    prompt = _prompt(out, "draft_check_judge")
+    assert "## What `draft` was asked to do" not in prompt
+
+
+def test_loop_judge_anchor_instructions_suppressed_by_explicit_sees():
+    _a, out = _ok("fuzz_draft_review",
+                   {"op": "loop", "step": "draft", "judge": "agent", "sees": ["task"]})
+    prompt = _prompt(out, "draft_check_judge")
+    assert "## What `draft` was asked to do" not in prompt
+
+
+def test_insert_new_step_sees_anchor_instructions():
+    _a, out = _ok("fuzz_draft_review",
+                   {"op": "insert", "after": "draft", "kind": "agent", "text": "List issues."})
+    prompt = _prompt(out, "draft_next")
+    assert "## What `draft` was asked to do" in prompt
+    assert "Write a first answer to:" in prompt
+
+
+def test_insert_context_false_suppresses_anchor_instructions():
+    _a, out = _ok("fuzz_draft_review",
+                   {"op": "insert", "after": "draft", "kind": "agent", "text": "List issues.",
+                    "context": False})
+    prompt = _prompt(out, "draft_next")
+    assert "## What `draft` was asked to do" not in prompt
+
+
+def test_route_judge_and_new_branches_see_anchor_instructions():
+    _a, out = _built("fuzz_data_pass",
+                      {"op": "route", "after": "solve", "judge": "agent", "text": "Which way?",
+                       "to": {"proceed": "check",
+                              "revise": {"kind": "agent", "text": "Try again."}}})
+    judge_prompt = _prompt(out, "solve_route_judge")
+    assert "## What `solve` was asked to do" in judge_prompt
+    revise_prompt = _prompt(out, "solve_revise")
+    assert "## What `solve` was asked to do" in revise_prompt
+
+
+def test_split_pieces_see_anchor_instructions():
+    _a, out = _ok("fuzz_draft_review", {"op": "split", "step": "finalize", "into": [
+        {"kind": "agent", "text": "Outline."},
+        {"kind": "agent", "text": "Write out."}]})
+    for step_id in ("finalize_a", "finalize_b"):
+        if step_id in _graph(out).nodes:
+            prompt = _prompt(out, step_id)
+            assert "## What `finalize` was asked to do" in prompt
+
+
+def test_fallback_step_sees_anchor_instructions():
+    _a, out = _ok("fuzz_data_pass",
+                   {"op": "fallback", "step": "solve", "kind": "agent", "text": "Try another way."})
+    prompt = _prompt(out, "solve_fallback")
+    assert "## What `solve` was asked to do" in prompt
+
+
+def test_branch_no_anchor_when_no_agent_predecessor():
+    """A branch from a fork whose predecessors are all ops gets no anchor instructions."""
+    _a, out = _ok("livemath_skill_graph",
+                   {"op": "branch", "fork": "step_fork", "kind": "agent", "text": "Elaborate."})
+    new_id = next(n for n in _graph(out).nodes if n.startswith("step_fork_branch"))
+    prompt = _prompt(out, new_id)
+    assert "## What " not in prompt
+
+
+def test_parallelize_new_branches_see_anchor_instructions():
+    _a, out = _built("fuzz_data_pass",
+                      {"op": "parallelize", "after": "solve",
+                       "new": [{"kind": "agent", "text": "Rethink."},
+                               {"kind": "agent", "text": "Elaborate."}]})
+    prompt = _prompt(out, "solve_branch1")
+    assert "## What `solve` was asked to do" in prompt
+    prompt2 = _prompt(out, "solve_branch2")
+    assert "## What `solve` was asked to do" in prompt2
+
+
+def test_merge_sees_anchor_instructions():
+    _a, out = _ok("fuzz_draft_review",
+                   {"op": "merge", "steps": ["review", "finalize"]})
+    prompt = _prompt(out, "review_finalize")
+    assert "## What " in prompt
+
+
+def test_anchor_instructions_mutation_check(monkeypatch):
+    """With ``_anchor_instructions`` switched off, the judge no longer sees the anchor's task."""
+    _breaks(monkeypatch, "_anchor_instructions", lambda anchor, state: "",
+            "fuzz_draft_review", {"op": "loop", "step": "draft", "judge": "agent"},
+            lambda c: "## What `draft` was asked to do" in _prompt(c, "draft_check_judge"))
+
+
 # ── route ─────────────────────────────────────────────────────────────────
 
 
