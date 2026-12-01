@@ -33,15 +33,36 @@ The proposer reads what went wrong on each item, so changes target real failures
 Requires Git, [Node.js](https://nodejs.org/) `^22.19` or `>=24`, and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone https://github.com/boston-harness-group/refactory.git
-cd refactory
-./install.sh                 # about 1 minute (measured on a fresh clone with a fast connection)
-uv run refactory model set --provider <provider> --model <model>
+git clone https://github.com/boston-harness-group/refactory.git ~/refactory
+cd ~/refactory
+./install.sh                 # about 1 minute
 ```
+
+Then choose a model and save its key. With a DeepSeek key, for example:
+
+```bash
+mkdir -p ~/.dsh && echo 'DEEPSEEK_API_KEY=sk-your-key' >> ~/.dsh/.env
+uv run refactory model set --provider deepseek-official --model deepseek-v4-pro
+uv run refactory doctor      # should end with "local configuration ready"
+```
+
+For Anthropic, OpenAI and other providers, or to manage keys in the browser, see [Models](refactory/docs/models.md).
 
 ## Quickstart
 
-Try the offline demo — no model key needed:
+**1. Build something that passes a check** (about 6 minutes; about $0.13 on DeepSeek). Design plans the change, builds it on its own branch in a git worktree, and checks it:
+
+```bash
+(mkdir -p ~/wordcount && cd ~/wordcount && git init -q && git commit -q --allow-empty -m init)
+uv run refactory ceo \
+  "Build wordcount.py, which prints a file's line, word and character counts as wc -l -w -m counts them, as three numbers separated by spaces, and a plain-ASCII sample.txt" \
+  --mode design_fast --name wordcount --target ~/wordcount \
+  --check 'test "$(python wordcount.py sample.txt)" = "$(wc -l -w -m < sample.txt | xargs)"'
+```
+
+Each step prints one line as it finishes. The last line names the worktree with the result; `cd` there and run `python wordcount.py sample.txt` to try it.
+
+**2. Watch the outer loop work** (seconds, no model key needed): a small search over a shipped example.
 
 ```bash
 uv run refactory optimize circle_packing/adaptive \
@@ -65,19 +86,31 @@ To build your own harness, see [Create mode](refactory/docs/tutorials/03-author-
 
 ## Optimize your own task
 
-**1. Describe the task:** items plus a scorer. The quickest form is a TOML card; subclass `tasks.Dataset` for anything custom ([Tasks →](refactory/docs/tasks.md)):
-```toml
+**1. Describe the task:** items plus a scorer. The quickest form is a TOML card next to a JSONL file of items; subclass `tasks.Dataset` for anything custom ([Tasks →](refactory/docs/tasks.md)):
+```bash
+mkdir -p ~/my_task/data && cd ~/my_task
+cat > data/questions.jsonl <<'EOF'
+{"qid": "q1", "question": "What is 7 * 8?", "answer": "56"}
+{"qid": "q2", "question": "What is the capital of France?", "answer": "Paris"}
+{"qid": "q3", "question": "How many sides does a hexagon have?", "answer": "6"}
+{"qid": "q4", "question": "What is 15% of 200?", "answer": "30"}
+{"qid": "q5", "question": "Which planet is closest to the Sun?", "answer": "Mercury"}
+EOF
+cat > my_task.toml <<'EOF'
 source = "data/questions.jsonl"
 id = "qid"
 inputs = ["question"]
 answer = "answer"
-scorer = "exact_match"
+scorer = "answer_match"
 split = { val = 0.2, test = 0.2, seed = 0 }
+EOF
 ```
+`answer_match` compares the reply's final answer with the gold one, ignoring case, formatting such as "The answer is …", and `4` vs `4.0`.
 **2. Check it** before spending anything on it: a correct answer must pass, empty or garbage output must fail, the answer must not be readable from what the harness sees, and IDs and splits must be sound.
 ```bash
-uv run refactory task check my_task.toml
+uv run --project ~/refactory refactory task check my_task.toml
 ```
+Every line should read PASS or SKIP (label balance applies only to multiple-choice tasks).
 **3. Build a harness for it** with create mode ([authoring guide](refactory/docs/tutorials/03-author-with-a-model.md)), **then optimize it** ([optimization tutorial](refactory/docs/tutorials/02-optimize-it.md)).
 
 What the loop can change, how it proposes, and how it selects: [Outer-loop reference →](refactory/docs/outer-loop.md) · [Optimization tutorial →](refactory/docs/tutorials/02-optimize-it.md)
