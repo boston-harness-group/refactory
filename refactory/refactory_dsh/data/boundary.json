@@ -255,6 +255,7 @@
     "circle_packing": "core",
     "counting_pack": "core",
     "dataset_probe": "core",
+    "discovery_math": "core",
     "java_build_pack": "core",
     "lean_pack": "core",
     "loop_mode": "core",

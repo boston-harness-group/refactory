@@ -147,6 +147,33 @@ for file-based tasks. The default returns `item[self.answer]` as a string.
 Accepted gold case names: **`gold`**, **`gold_pred`** (the name SpreadsheetBench
 V2 recorded cases use). The first match wins.
 
+## Discovery tasks (`discovery_math`)
+
+Three single-item math discovery tasks from Jia et al., "When Does the Harness
+Matter for LLM-Driven Discovery?" (2025). Each task is a sealed-script mode: the
+candidate program runs in a provisioned Python 3.12 environment (numpy, scipy)
+and writes `construction.json`; the scorer validates and normalises against the
+best-known value.
+
+| Task | Mode name | Objective | Best known |
+|------|-----------|-----------|------------|
+| Circle packing (26 in [0,1]^2) | `circle_packing` | sum of radii | 2.6359830849 |
+| Heilbronn (13 pts, convex) | `heilbronn` | min triangle / hull area | 0.030936889 |
+| C2 (second autocorrelation) | `c2` | ||f*f||\_2^2 / (||f*f||\_1 ||f*f||\_inf) | 0.96359 |
+
+Scorer design:
+
+- **Circle packing**: tolerance 1e-9 (stricter than SkyDiscover's 1e-6).
+- **Heilbronn**: exact rational arithmetic via `fractions.Fraction` on the
+  submitted float coordinates. Scale-invariant by definition (ratio of areas).
+- **C2**: rescales values by max amplitude before computing the autocorrelation
+  norms, ensuring amplitude invariance over the full float range.
+
+Starting programs adapted from SkyDiscover (Apache-2.0,
+[google-deepmind/alphaevolve\_results](https://github.com/google-deepmind/alphaevolve_results)).
+The C2 starting program is a constant function (`[1.0]*50`), not SkyDiscover's
+original (which requires jax/optax, unavailable in the pinned environment).
+
 ## Rulings (new-API only)
 
 1. **Limit**: a data node's `limit` caps new-API Task items (old-API ignores it).
