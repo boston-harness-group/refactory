@@ -559,17 +559,16 @@ def _runtime_human(argv: list[str]) -> int:
     with contextlib.redirect_stdout(buf):
         code = _forward('refactory_dsh.console', argv)
     raw = buf.getvalue()
-    if code != 0:
-        print(raw, end='')
-        return code
     try:
+        if code != 0:
+            return code
         payload = json.loads(raw)
+        if isinstance(payload, dict):
+            print(_runtime_summary(payload), file=sys.stderr)
     except (json.JSONDecodeError, TypeError):
+        pass
+    finally:
         print(raw, end='')
-        return code
-    if isinstance(payload, dict):
-        print(_runtime_summary(payload), file=sys.stderr)
-    print(raw, end='')
     return code
 
 
@@ -793,7 +792,7 @@ def main(argv: list[str] | None = None) -> int:
     READABLE_VERBS = {'status', 'steer', 'graph-control'}
     if argv and argv[0] in READ_VERBS:
         verb = argv[0]
-        if verb == 'runtime' and '--help' not in argv:
+        if verb == 'runtime' and '--help' not in argv and '-h' not in argv:
             return _runtime_human(argv)
         if verb in READABLE_VERBS and '--json' in argv:
             forward_argv = [arg for arg in argv if arg != '--json']
