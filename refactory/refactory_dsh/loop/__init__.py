@@ -14,12 +14,10 @@ materialize the mode from the state, execute its graph, and score the run. An
 invalid candidate never reaches ``forward`` at all, so it costs no budget — it is
 refused by the optimizer's loop with a reason, and that reason is reported.
 
-Two things shape what a candidate is worth. It is evaluated on the part of its
-Task's items the run directory names, never on all of them, so the search cannot be
-examined on the items it was tuned against; and what it scores is the evaluator's
-number minus ``parsimony`` per node of its graph, so a search with no size cost does
-not grow the harness for free. Both numbers are recorded, and once the search is
-over the winner is re-evaluated on the items no candidate saw.
+A candidate is evaluated on the part of its Task's items the run directory names,
+never on all of them, so the search cannot be examined on the items it was tuned
+against. What it scores is the evaluator's own number, the task's raw score. Once
+the search is over the winner is re-evaluated on the items no candidate saw.
 """
 
 

@@ -7,13 +7,12 @@
   facts the proposal request already shows, never a validation score; bounded, newest
   first, the cut said. Without it a pass with nothing kept wrote "no changes made",
   though candidates had been tried and refused.
-- **The optimizer is told the real objective.** With parsimony 0 every optimizer
-  request (proposal, analysts, merges, memory) says the score is the task's own score
-  and that inference cost, latency and step count are not part of it unless the task's
-  own score measures them, and -- when the score is the items' mean -- the proposal
-  request's trace table drops its ``cost`` row (gradient.json keeps it). Under the
-  validation gate each also says how the gate decides. With parsimony
-  above 0 the size cost is said as it is scored.
+- **The optimizer is told the real objective.** Every optimizer request (proposal,
+  analysts, merges, memory) says the score is the task's own score and that inference
+  cost, latency and step count are not part of it unless the task's own score measures
+  them, and -- when the score is the items' mean -- the proposal request's trace table
+  drops its ``cost`` row (gradient.json keeps it). Under the validation gate each also
+  says how the gate decides.
 
 Each test fails when the behaviour it names is reverted.
 """
@@ -253,25 +252,18 @@ def test_with_no_size_cost_the_request_says_cost_is_not_scored_and_drops_the_cos
     assert "validation gate" not in _section(other, "## What the score measures")
 
 
-def test_with_a_size_cost_the_request_says_it_as_scored_and_keeps_the_cost_row():
-    text = ProposalContext(parsimony=0.01, traces=[GRADIENT], score_is_item_mean=True).render()
+def test_no_size_cost_in_the_objective_text():
+    text = ProposalContext(parsimony=0.0, traces=[GRADIENT], score_is_item_mean=True).render()
     said = _section(text, "## What the score measures")
-    assert "minus a size cost of 0.01 per node" in said and "raw score - 0.01 x nodes" in said
-    assert "nothing else" not in said and "the number of steps" not in said
-    assert "| cost |" in _section(text, "## Evidence from the traces")
-    gated = objective_text(0.01, gated=True)
-    assert ("it keeps a candidate only when that score beats the current candidate's, and "
-            "that score carries no size cost; a train score, size cost included, only breaks "
-            "a tie between candidates that beat the current one by the same validation score; "
-            "a tie with the current candidate is rejected.") in gated
-    assert "Apart from that size cost, inference cost, latency and the number of model " \
-           f"calls {UNLESS}." in gated
+    assert "size cost" not in said
+    assert "nothing else" in said
     plain = objective_text(0.0, gated=True)
+    assert "size cost" not in plain
     assert ("it keeps a candidate only when that score beats the current candidate's; a "
             "train score only breaks a tie between candidates that beat the current one by "
-            "the same validation score") in plain and "size cost" not in plain
+            "the same validation score") in plain
     unknown = ProposalContext(traces=[GRADIENT]).render()
-    assert "## What the score measures" not in unknown and "| cost |" in unknown
+    assert "## What the score measures" not in unknown
 
 
 def test_analysts_and_merges_are_told_the_objective():
@@ -288,7 +280,7 @@ def test_analysts_and_merges_are_told_the_objective():
 
 def test_the_memory_request_is_told_the_objective_and_the_run_keeps_the_cost(
         tmp_path, monkeypatch):
-    loop, proposer = _run(tmp_path, monkeypatch, [[(5, 7)], []], parsimony=0.0)
+    loop, proposer = _run(tmp_path, monkeypatch, [[(5, 7)], []])
     prompt = proposer.asked[0]["prompt"]
     assert "## What the score measures\nThe score is the task's own score" in prompt
     assert "are not part of the score unless the task's own score measures them" in prompt and "a tie with the current candidate is rejected" in prompt
@@ -298,9 +290,6 @@ def test_the_memory_request_is_told_the_objective_and_the_run_keeps_the_cost(
     assert ("| cost |" in request) is not ctx.score_is_item_mean
     gradient = json.loads((loop.root / "gradient.json").read_text())
     assert gradient["cost"]["n"] >= 1, "the run's own record keeps the cost"
-    _, proposer2 = _run(tmp_path / "b", monkeypatch, [[(5, 7)], []], parsimony=0.05)
-    assert "size cost of 0.05 per node" in proposer2.asked[0]["prompt"]
-    assert "| cost |" in proposer2.contexts[-1].render()
 
 
 def test_no_edit_is_dropped_and_the_cut_is_said():

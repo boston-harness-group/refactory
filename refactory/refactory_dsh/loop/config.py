@@ -378,11 +378,6 @@ class LoopConfig:
     #: the winner. One instance cannot be split, which the audit records as a fact
     #: instead of failing the run.
     holdout: float = task_module.DEFAULT_HOLDOUT
-    #: What each node of a candidate's graph costs its score. The reference's
-    #: coefficient: without a size cost a search has no reason not to grow the
-    #: harness, and the report would not say whether a candidate won on merit or on
-    #: size.
-    parsimony: float = 0.01
     runs_root: Path = Path(".factory/loop")
     #: Wall-clock ceiling for one inner run, enforced by the executor's step cap.
     max_steps: int = 2000

@@ -18,7 +18,7 @@ from typing import Any
 SCHEMA_VERSION = 1
 PROFILE_ROOT = Path(".factory/profiles")
 SNAPSHOT = "resolved-profile.json"
-SELECTION_RULE = "max_valid_mean_score_minus_parsimony"
+SELECTION_RULE = "max_valid_mean_score"
 #: ``LoopConfig`` fields that are not search settings: where and how a run is
 #: driven, and ``val_gate``, which the run decides from its parts manifest (on when
 #: it has val items, for a built-in strategy) and records in ``config.json``.
@@ -32,7 +32,7 @@ RUNTIME_FIELDS = {"runs_root", "resume", "progress", "print_events", "verbose",
 #: a new step's tools always run sealed, so ``allow_new_node_tools`` has no switch;
 #: whether a new step may have tools at all is ``new_step_tools``).
 OBSOLETE_SETTINGS = frozenset({"fresh_evidence", "max_edits_per_proposal", "val_gate",
-                               "allow_new_node_tools"})
+                               "allow_new_node_tools", "parsimony"})
 
 
 class ProfileError(ValueError):
@@ -168,7 +168,7 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
     except (ValueError, _PE) as error:
         raise ProfileError(str(error)) from error
     result["proposal_ranker"] = ranker
-    for key in ("holdout", "parsimony", "max_elapsed_s", "max_tokens", "validation_reserve_s", "validation_reserve_tokens", "max_rollouts"):
+    for key in ("holdout", "max_elapsed_s", "max_tokens", "validation_reserve_s", "validation_reserve_tokens", "max_rollouts"):
         value = result.get(key)
         if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value < 0):
             raise ProfileError(f"{key} must be a finite nonnegative number")
@@ -367,7 +367,8 @@ def save(project: Path, name: str, spec: dict[str, Any]) -> dict[str, Any]:
     unknown = set(contract) - {"objective", "required_artifacts", "selection_rule"}
     if unknown:
         raise ProfileError(f"unsupported contract fields: {', '.join(sorted(unknown))}; the mode owns scoring and invariants")
-    if contract.get("selection_rule", SELECTION_RULE) != SELECTION_RULE:
+    rule = contract.get("selection_rule", SELECTION_RULE)
+    if rule not in (SELECTION_RULE, "max_valid_mean_score_minus_parsimony"):
         raise ProfileError(f"supported selection_rule is {SELECTION_RULE}; latency and cost are reported, not ranked")
     required = contract.get("required_artifacts") or []
     if not isinstance(required, list) or any(not isinstance(p, str) or Path(p).is_absolute() or ".." in Path(p).parts for p in required):
@@ -663,7 +664,7 @@ def add_arguments(parser: Any) -> None:
         if key in ("knobs", "frozen", "allowed_ops", "role_routes", "node_routes", "provider_config", "strategy_options"):
             continue
         # A path given as ~/... is stored expanded: a route's executable is absolute.
-        kind = os.path.expanduser if key == "claude_executable" else float if key in ("holdout", "parsimony", "max_elapsed_s", "validation_reserve_s") else int if isinstance(value, int) or key in ("max_tokens", "max_rollouts", "max_items_in_flight") else str
+        kind = os.path.expanduser if key == "claude_executable" else float if key in ("holdout", "max_elapsed_s", "validation_reserve_s") else int if isinstance(value, int) or key in ("max_tokens", "max_rollouts", "max_items_in_flight") else str
         parser.add_argument(flag, dest=key, type=kind, default=None, help=SETTING_HELP.get(key))
     parser.add_argument("--knob", action="append", default=None, metavar="NAME=VALUE")
     parser.add_argument("--frozen", action="append", default=None, metavar="KNOB")

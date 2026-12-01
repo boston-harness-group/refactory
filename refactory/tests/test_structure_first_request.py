@@ -10,7 +10,7 @@ cost -- words our own request supplied. So the request now:
   fixable rather than as a wall of refusals;
 - words its guidance kind-neutrally (no "few changes", and no sentence that raised the
   bar a new step has to clear);
-- states the compute policy from the scoring settings (parsimony 0: extra steps and
+- states the compute policy from the scoring settings (no size cost: extra steps and
   model calls per item are not penalised);
 - says in plain words what the run has done with structure ("no structural change has
   been tried in this run yet"), not ``structural_yield: n/a``;
@@ -177,7 +177,7 @@ def test_the_structure_guidance_paragraph_is_kind_neutral():
 # ── (c) the compute policy follows the scoring settings ───────────────────────
 
 
-def test_the_compute_policy_follows_parsimony():
+def test_the_compute_policy_says_no_size_cost():
     def said(**fields: Any) -> str:
         text = ProposalContext(**fields).render()
         return _section(text, "What the score measures") if "## What the score measures" in text else ""
@@ -185,22 +185,11 @@ def test_the_compute_policy_follows_parsimony():
     mean = said(parsimony=0.0, score_is_item_mean=True)
     assert ("Compute policy: cost is not a reason for or against a change in this run; "
             "per-item cost is reported separately.") in mean
+    assert "size cost" not in mean
     other = said(parsimony=0.0)
     assert "Compute policy: cost is not a reason for or against a change in this run." in other
-    # The score text says the parsimony; the policy line does not say it again.
-    assert other.count("parsimony is 0") == 1
-    sized = said(parsimony=0.01, score_is_item_mean=True)
-    assert ("Compute policy: apart from the size cost, inference cost, latency and the "
-            "number of model calls are no reason for or against a change in this run, unless "
-            "the task's own score measures them.") in sized
-    assert "size cost of 0.01 per node" in sized
-    # Said once: the score text leaves its own cost line to the policy.
-    assert "Apart from that size cost" not in sized and sized.count("latency") == 1
-    gated = said(parsimony=0.01, selection="validation")
-    assert "Compute policy: apart from the size cost in the train scores," in gated
-    assert gated.count("latency") == 1
+    assert "size cost" not in other
     assert said() == "", "unknown scoring settings say nothing"
-    # The objective's own text carries no policy; `objective_with_policy` adds it, once.
     assert "Compute policy" not in base.objective_text(0.0, item_mean=True)
     assert base.objective_with_policy(0.0).count("Compute policy") == 1
 
@@ -215,34 +204,32 @@ def test_every_call_that_weighs_a_change_says_the_same_compute_policy(tmp_path):
     from refactory_dsh.loop import LoopConfig
     from refactory_dsh.optim import memory as memory_mod
 
-    for parsimony in (0.0, 0.01):
-        policy = base.compute_policy(parsimony, item_mean=True, gated=True)
-        ctx = ProposalContext(parsimony=parsimony, score_is_item_mean=True, mode_name="m",
-                              selection="validation")
-        requests = [analysts.analyst_prompt(ctx, kind, 1, 1, [_rec("i1", 0.0)], "pipeline")
-                    for kind in ("failure", "success")]
-        requests += [analysts.merge_prompt(ctx, step, [[], []], 1, "pipeline")
-                     for step in ("failure", "success", "final")]
-        requests.append(feedback.review_prompt(
-            {"step": "s", "candidate": "c", "kind": "insert", "samples": []}, "m",
-            policy=policy))
-        # The memory pass is handed the loop's objective (`Loop._objective`).
-        loop = strategies.create("default", "livemath/solver", LoopConfig(
-            epochs=1, batch_size=1, optimizer="random", seed=1, runs_root=tmp_path,
-            parsimony=parsimony), project=Path("."))
-        memory_text = memory_mod.build_prompt(
-            epoch=1, mode_name="m", prev={"id": "a"}, curr={"id": "a"}, changes=[],
-            previous_note="", entries=[], objective=loop._objective())[0]
-        assert memory_text.count(base.compute_policy(
-            parsimony, item_mean=bool(loop._score_is_item_mean),
-            gated=bool(loop.selection_mode()))) == 1
-        for text in [*requests, memory_text]:
-            assert text.count("Compute policy") == 1, text[:300]
-        for text in requests:
-            assert text.count(policy) == 1, text[:300]
-        said = ProposalContext(parsimony=parsimony, score_is_item_mean=True,
-                               selection="validation").render()
-        assert said.count(policy) == 1
+    policy = base.compute_policy(0.0, item_mean=True, gated=True)
+    ctx = ProposalContext(parsimony=0.0, score_is_item_mean=True, mode_name="m",
+                          selection="validation")
+    requests = [analysts.analyst_prompt(ctx, kind, 1, 1, [_rec("i1", 0.0)], "pipeline")
+                for kind in ("failure", "success")]
+    requests += [analysts.merge_prompt(ctx, step, [[], []], 1, "pipeline")
+                 for step in ("failure", "success", "final")]
+    requests.append(feedback.review_prompt(
+        {"step": "s", "candidate": "c", "kind": "insert", "samples": []}, "m",
+        policy=policy))
+    loop = strategies.create("default", "livemath/solver", LoopConfig(
+        epochs=1, batch_size=1, optimizer="random", seed=1, runs_root=tmp_path,
+        ), project=Path("."))
+    memory_text = memory_mod.build_prompt(
+        epoch=1, mode_name="m", prev={"id": "a"}, curr={"id": "a"}, changes=[],
+        previous_note="", entries=[], objective=loop._objective())[0]
+    assert memory_text.count(base.compute_policy(
+        0.0, item_mean=bool(loop._score_is_item_mean),
+        gated=bool(loop.selection_mode()))) == 1
+    for text in [*requests, memory_text]:
+        assert text.count("Compute policy") == 1, text[:300]
+    for text in requests:
+        assert text.count(policy) == 1, text[:300]
+    said = ProposalContext(parsimony=0.0, score_is_item_mean=True,
+                           selection="validation").render()
+    assert said.count(policy) == 1
     assert "Do not propose changes" in analysts.system("success")
     assert "Compute policy" not in analysts.system("success")
 
@@ -399,7 +386,7 @@ def test_every_model_proposer_strategy_gets_the_graph_first_request(
 
     monkeypatch.setattr(ComboModel, "complete", complete)
     model = ComboModel()
-    loop = _run(name, tmp_path, model, val_gate=None, epochs=3, parsimony=0.0,
+    loop = _run(name, tmp_path, model, val_gate=None, epochs=3,
                 parts_manifest=str(_parts(tmp_path)), analysts=True, analyst_group_size=2,
                 **overrides)
     assert loop.optimizer.proposal_failures == []
@@ -415,7 +402,7 @@ def test_every_model_proposer_strategy_gets_the_graph_first_request(
         assert "Parameters you may move" not in text
         assert "Few well-argued changes" not in text
         assert "neither kind is the safer default" in " ".join(text.split())
-        assert "Compute policy:" in text, "this run has parsimony 0"
+        assert "Compute policy:" in text
     evidence = [_section(r.text, "Evidence from the traces") for r in model.requests]
     assert any("| structural changes |" in e for e in evidence), name
     assert all("structural_yield" not in e for e in evidence), name

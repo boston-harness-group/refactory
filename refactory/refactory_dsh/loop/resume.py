@@ -643,12 +643,11 @@ class _ResumeMixin:
         rescore_measurements = 0
 
         def apply_score(candidate: Candidate, record: dict[str, Any]) -> None:
-            candidate.score = record.get("score")
-            # A journal written before the size cost existed has no `raw_score`;
-            # its `score` is the evaluator's own number, which is then the raw
-            # one too.
+            # Old journals may carry a penalized `score` and an unpenalized
+            # `raw_score`; use raw_score (the task's own score) for both.
             raw = record.get("raw_score", record.get("score"))
             candidate.raw_score = None if raw is None else float(raw)
+            candidate.score = candidate.raw_score
             # Old records without an explicit outcome cannot establish a
             # successful run. Keep them inspectable but ineligible, matching
             # adoption and console winner selection.

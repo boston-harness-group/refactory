@@ -843,41 +843,33 @@ items are shown, picked or analysed does not change.
   and a checkable prediction -- the kind chosen by the diagnosed cause, neither kind the
   safer default. Nothing asks for structure for its own sake. A new node is written from
   the node schema; the mode's blocks, when it declares any, may be used verbatim, and a
-  mode with none says so ("New nodes"). The size cost states the run's parsimony per
-  node; only when every train evaluation's score was the mean of its items' scores
-  (the loop checks) does it add what one item is worth (1/N), since a mode's score may
-  be any metric of the run; otherwise it says to compare it with the score differences
-  between candidates.
+  mode with none says so ("New nodes").
   The template carries no task or domain vocabulary (`test_proposal_presentation`).
 - **What the score measures.** Said from the run's settings (`objective_text`), under
-  the request's first line and in every analyst, merge and memory call. With
-  `parsimony` 0: the score is the task's own score and nothing else; the loop adds no
-  cost term, so inference cost, latency and the number of steps or model calls are not
-  part of the score unless the task's own score measures them. When, in addition, the
-  score is the items' mean, the "Evidence from the traces" table leaves out its `cost`
-  row (seconds and inner model calls per candidate), which gradient.json, the journal
-  and the report keep. With `parsimony` above 0 it states the size cost as scored (raw
-  score minus parsimony per node); the `cost` row stays. Under the validation gate,
-  either way, it says how the gate decides (the analyst, merge and memory calls carry no
-  gate note of their own): on the task's validation score, which carries no size cost,
-  keeping a candidate only when it beats the current one; a train score only breaks a
-  tie between candidates that beat the current one by the same validation score, and a
-  tie with the current candidate is rejected. Under `checkpoint` it says instead that each
-  round's change is applied unless its train run fails (of several, the one with the
-  highest train score), and that the validation score only picks the winner and when the
-  run stops; the results' gate note says what `current`, `kept` and `not applied` mean,
-  "Every change so far" says its `gate` column is whether a change was applied, and "Your
-  earlier reasoning" shows the latest not-applied candidate where it would show the latest
-  rejected one. Nothing val-derived reaches the proposer, the analysts, the memory pass or
-  the step review: the request's first line gives the current candidate's train score
-  (not the best checkpoint's), and "Recent results" lists the current candidate and the
-  newest checkpoints, never the val ranking. The proposal request (not the analyst,
-  merge or memory calls) adds the run's **compute policy**, only what the score text
-  does not already say: with `parsimony` 0, cost is not a reason for or against a change
-  (and, when the score is the items' mean, per-item cost is reported separately). With
-  `parsimony` above 0 the size-cost lines stand alone. Nothing steers toward any kind of
-  change. The validation gate's rule is said here once; the results' gate note points to
-  it.
+  the request's first line and in every analyst, merge and memory call. The score is the
+  task's own score and nothing else; the loop adds no cost term, so inference cost,
+  latency and the number of steps or model calls are not part of the score unless the
+  task's own score measures them. When the score is the items' mean, the "Evidence from
+  the traces" table leaves out its `cost` row (seconds and inner model calls per
+  candidate), which gradient.json, the journal and the report keep. Under the validation
+  gate it says how the gate decides (the analyst, merge and memory calls carry no gate
+  note of their own): on the task's validation score, keeping a candidate only when it
+  beats the current one; a train score only breaks a tie between candidates that beat the
+  current one by the same validation score, and a tie with the current candidate is
+  rejected. Under `checkpoint` it says instead that each round's change is applied unless
+  its train run fails (of several, the one with the highest train score), and that the
+  validation score only picks the winner and when the run stops; the results' gate note
+  says what `current`, `kept` and `not applied` mean, "Every change so far" says its
+  `gate` column is whether a change was applied, and "Your earlier reasoning" shows the
+  latest not-applied candidate where it would show the latest rejected one. Nothing
+  val-derived reaches the proposer, the analysts, the memory pass or the step review:
+  the request's first line gives the current candidate's train score (not the best
+  checkpoint's), and "Recent results" lists the current candidate and the newest
+  checkpoints, never the val ranking. The proposal request (not the analyst, merge or
+  memory calls) adds the run's **compute policy**: cost is not a reason for or against a
+  change (and, when the score is the items' mean, per-item cost is reported separately).
+  Nothing steers toward any kind of change. The validation gate's rule is said here once;
+  the results' gate note points to it.
 
 - **Order.** Items answered wrong come first, then those that failed with an error
   (with their error, whether or not any step ran; they are in the cause table too),
@@ -2727,10 +2719,8 @@ new or gone). Two facts are said in numbers: "Time per item" (how long the edite
 candidate's train items took each -- median, 90th percentile and
 longest, from each item record's own `duration_s`, which both runtimes stamp from the
 item's pass starting (`items.item_duration`), over the items the harness did not time out;
-never its wall time over its items, which its slowest item sets), and cost: with no cost
-term (parsimony 0),
-that cost is not a reason for or against a change; with one, a "cost per item" column of
-each candidate's measured model cost over its train items.
+never its wall time over its items, which its slowest item sets), and cost: cost is not a
+reason for or against a change.
 
 **A harness timeout is not a target.** An item the harness ended for time
 (`base.harness_timeout`: an `error_kind`, or a step's `missing_steps` cause, of `timeout`

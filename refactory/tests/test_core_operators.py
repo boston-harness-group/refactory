@@ -840,15 +840,10 @@ def test_one_timeout_moves_the_longest_never_the_median():
     assert (spread["per_item_p90_s"], spread["per_item_max_s"]) == (9, 10)
 
 
-def test_cost_is_plainly_no_reason_without_a_cost_term_and_shown_per_item_with_one():
+def test_cost_is_plainly_no_reason_without_a_cost_term():
     zero = _context("fuzz_draft_review", parsimony=0.0).render()
     assert "cost is not a reason for or against a change in this run." in zero
     assert "cost per item" not in zero
-    row = {"id": "c1", "parent": None, "score": 0.5, "structural": False, "edits": [],
-           "cost_per_item": 0.0123}
-    priced = _context("fuzz_draft_review", parsimony=0.01, leaderboard=[row]).render()
-    assert "cost per item" in priced and "0.0123" in priced
-    assert "cost is not a reason for or against" not in priced
 
 
 def test_the_time_facts_are_of_one_candidate_when_no_parent_was_selected():

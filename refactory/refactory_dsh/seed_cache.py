@@ -99,7 +99,6 @@ SEARCH_ONLY_FIELDS = {
     "parts_manifest": "decides which items each part holds; the item sets are checked per part",
     "train_minibatch": "decides which train items are scored; a train item set other than "
                        "the cached one is measured for real",
-    "parsimony": "taken off after the measurement: the cache holds the raw score",
     "max_concurrent_evaluations": "how many evaluations run at once, not what they score",
     "max_items_in_flight": "how many items run at once, not what they score",
     **dict.fromkeys(

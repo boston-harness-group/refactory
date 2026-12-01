@@ -554,15 +554,13 @@ class ProposalContext:
         return [_table(
             ["id", "parent", "score",
              *(["evidence"] if has_evidence else []),
-             "structural", *(["edits"] if missing else []), *gate,
-             *(["cost per item"] if self.parsimony else [])],
+             "structural", *(["edits"] if missing else []), *gate],
             [[c["id"], c.get("parent"), fmt_score(c.get("score")),
               *([c.get("evidence", "")] if has_evidence else []),
               c.get("structural"),
               *([compact_edits(c.get("edits"), self.seed_knob_values)
                  if c.get("id") not in listed else "(below)"] if missing else []),
-              *([c.get("gate", "")] if gate else []),
-              *([_cost_cell(c.get("cost_per_item"))] if self.parsimony else [])]
+              *([c.get("gate", "")] if gate else [])]
              for c in self.leaderboard])]
 
     def _tried_lines(self) -> list[str]:
@@ -589,7 +587,7 @@ class ProposalContext:
             "## Recent results",
             *_gate_note(self.leaderboard, self.history, val_items=self.val_items,
                         selection=self.selection, population=self.population_parents),
-            *_cost_note(self.parsimony),
+            *_cost_note(None),
             *self._leaderboard_lines(),
             "",
             "## What this run has already tried",
@@ -616,7 +614,7 @@ class ProposalContext:
             "## Evidence from the traces",
             _table(["what", "value"], _evidence_rows(_trace_rows(
                 self.traces, omit=UNSCORED_TRACE_KEYS
-                if self.parsimony == 0 and self.score_is_item_mean else (),
+                if self.score_is_item_mean else (),
                 current={k.get("name"): k.get("value") for k in self.knobs},
                 seed=self.seed_knob_values),
                 [] if self.history_truncated else self.history)),

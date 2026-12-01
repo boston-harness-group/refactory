@@ -142,7 +142,7 @@ class _ContextMixin:
             analysts=self._analyst_settings(),
             integrity=self._integrity_feedback(),
             max_edits=MAX_EDITS_PER_PROPOSAL,
-            parsimony=float(self.config.parsimony),
+            parsimony=0.0,
             code_nodes=self._code_nodes_offered(sandbox),
             sandbox=sandbox,
             score_is_item_mean=bool(self._score_is_item_mean),
@@ -966,7 +966,7 @@ class _ContextMixin:
         optimizer request says it."""
         from refactory_dsh.optim.base import objective_with_policy
 
-        return objective_with_policy(float(self.config.parsimony),
+        return objective_with_policy(0.0,
                                      item_mean=bool(self._score_is_item_mean),
                                      gated=self.selection_mode() or False)
 

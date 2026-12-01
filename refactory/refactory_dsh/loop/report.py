@@ -242,20 +242,15 @@ def _headline(payload: dict[str, Any]) -> list[str]:
     """The report's score line. Under ``checkpoint`` (``seed_val`` is there) like with
     like: the seed's val checkpoint against the winner's, and the seed's train score
     against the winner's; otherwise the seed's score against the best's, as before."""
-    parsimony = (f"The compared score is the raw one minus "
-                 f"{payload['scoring']['parsimony']} per node of the candidate's graph.")
     if "seed_val" not in payload:
-        return [f"Seed score **{payload['seed_score']}** → best **{payload['best_score']}**"
-                f" (raw {payload['seed_raw_score']} → {payload['raw_best_score']}). "
-                + parsimony]
+        return [f"Seed score **{payload['seed_score']}** → best **{payload['best_score']}**."]
     seed_val = "n/a" if payload["seed_val"] is None else payload["seed_val"]
     train = ("Train, on different samples (each epoch's own `train_minibatch` items)"
              if payload.get("train_samples_differ") else "Train")
     return [f"Val checkpoint: seed **{seed_val}** → best "
             f"**{payload['best_score']}** (the winner is the best checkpoint on val). "
             f"{train}: seed **{payload['seed_score']}** → winner "
-            f"**{payload.get('best_train_score')}** (raw {payload['seed_raw_score']} → "
-            f"{payload['raw_best_score']}). " + parsimony]
+            f"**{payload.get('best_train_score')}**."]
 
 def _analysts_section(report: dict[str, Any]) -> list[str]:
     if not report:
@@ -533,18 +528,16 @@ class _ReportMixin:
         return [c.id for c in self.population if not c.evaluated]
 
     def _row(self, candidate: Candidate, *, detail: bool = False) -> dict[str, Any]:
-        """One candidate as a reader sees it: both scores, and what its size cost.
+        """One candidate as a reader sees it.
 
         The leaderboard, the lineage and the records the optimizer reads all go
-        through here, so none of them reports a score without the cost that was
-        taken off it. ``detail``: the gate's pool labels (``_gate_decision``), for the
+        through here. ``detail``: the gate's pool labels (``_gate_decision``), for the
         report, ``state.json`` and the log only; never for anything the optimizer reads.
         """
         nodes = node_count(candidate.state)
         row = {
             **candidate.describe(),
             "nodes": nodes,
-            "size_cost": round(self.config.parsimony * nodes, 6),
         }
         records = self._train_item_records.get(candidate.id) or ()
         items = len(records)
@@ -563,10 +556,9 @@ class _ReportMixin:
         ev = compute_evidence(candidate.id, self._train_item_records,
                               self._records_by_epoch)
         if ev is not None and ev.n >= 1:
-            cost = self.config.parsimony * nodes
-            row["evidence"] = ev.fmt(cost)
+            row["evidence"] = ev.fmt()
             row["evidence_n"] = ev.n
-            row["evidence_aggregate"] = round(ev.aggregate_score - cost, 6)
+            row["evidence_aggregate"] = round(ev.aggregate_score, 6)
             if ev.se is not None:
                 row["evidence_se"] = ev.se
         return row
@@ -608,24 +600,11 @@ class _ReportMixin:
         return "not gated"
 
     def scoring(self) -> dict[str, Any]:
-        """How a candidate's score is built, said where the numbers are recorded: the
-        evaluator's raw number when there is no size cost (``parsimony`` 0), else that
-        number minus the size cost."""
-        if not self.config.parsimony:
-            return {
-                "compared": "raw",
-                "parsimony": self.config.parsimony,
-                "detail": "candidates are ranked by raw_score: parsimony is 0, so there "
-                          "is no size cost and score equals raw_score",
-            }
+        """How a candidate's score is built: the task's raw score, with no size cost."""
         return {
-            "compared": "penalized",
-            "parsimony": self.config.parsimony,
-            "detail": (
-                "candidates are ranked by raw_score - parsimony * nodes; every row "
-                "carries both, so a candidate that won on merit is told from one "
-                "that won on size"
-            ),
+            "compared": "raw",
+            "detail": "candidates are ranked by the task's raw score; "
+                      "there is no size cost",
         }
 
     def _run_record(self, end_time: float) -> dict[str, Any]:
@@ -885,7 +864,7 @@ class _ReportMixin:
                 if items
                 else {task_module.TRAIN: None, task_module.HOLDOUT: None}
             )
-        train = winner.raw_score if winner is not None else None
+        train = winner.score if winner is not None else None
         holdout: float | None = None
         note = ""
         status = "unavailable"
@@ -1138,12 +1117,12 @@ class _ReportMixin:
             "## Leaderboard",
             "",
             _md_table(
-                ["id", "parent", "score", "raw",
+                ["id", "parent", "score",
                  *(["evidence"] if any(c.get("evidence") for c in payload["leaderboard"]) else []),
                  "nodes", "structural", "edits", "ok"],
                 [
                     [
-                        c["id"], c.get("parent"), c.get("score"), c.get("raw_score"),
+                        c["id"], c.get("parent"), c.get("score"),
                         *([c.get("evidence", "")] if any(
                             r.get("evidence") for r in payload["leaderboard"]) else []),
                         c.get("nodes"), c.get("structural"),
@@ -1159,10 +1138,10 @@ class _ReportMixin:
                "the train score.", ""] if (payload.get("selection") or {}).get("setting")
               in ("single", "pool") else []),
             _md_table(
-                ["id", "score", "raw", "nodes",
+                ["id", "score", "nodes",
                  *(["val", "parent val"] if any("val" in c for c in payload["structural_wins"])
                    else []), "edits"],
-                [[c["id"], c.get("score"), c.get("raw_score"), c.get("nodes"),
+                [[c["id"], c.get("score"), c.get("nodes"),
                   *([c.get("val"), c.get("parent_val")]
                     if any("val" in w for w in payload["structural_wins"]) else []),
                   json.dumps(c.get("edits"), default=str)]
@@ -1250,12 +1229,12 @@ class _ReportMixin:
             "## Proposal versus outcome",
             "",
             _md_table(
-                ["id", "origin", "parent_score", "score", "delta", "raw_score",
-                 "raw_delta", "changes", "rationale"],
+                ["id", "origin", "parent_score", "score", "delta",
+                 "changes", "rationale"],
                 [
                     [
                         p["id"], p.get("origin"), p.get("parent_score"), p.get("score"),
-                        p.get("delta"), p.get("raw_score"), p.get("raw_delta"),
+                        p.get("delta"),
                         _changes_cell(p.get("edit_count")),
                         (p.get("rationale") or "")[:80],
                     ]
@@ -1267,8 +1246,8 @@ class _ReportMixin:
             "## Lineage of the best",
             "",
             _md_table(
-                ["id", "score", "raw", "nodes", "edits"],
-                [[c["id"], c.get("score"), c.get("raw_score"), c.get("nodes"),
+                ["id", "score", "nodes", "edits"],
+                [[c["id"], c.get("score"), c.get("nodes"),
                   json.dumps(c.get("edits"), default=str)]
                  for c in payload["lineage"]],
             ),

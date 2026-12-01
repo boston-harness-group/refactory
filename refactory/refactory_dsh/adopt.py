@@ -311,24 +311,17 @@ def _number(value: float) -> str:
 
 
 def _score_basis(entries: list[dict[str, Any]], candidate_id: str, score: float) -> dict[str, Any]:
-    """What a winner's score is: the search's, with its cost penalty, beside the raw one.
+    """What a winner's score is: the task's raw score.
 
-    `package smoke` reports the mode's own (raw) score, so without this the adopted
-    package's two numbers disagree with no reason given (0.875 here, 0.955 there).
+    `package smoke` reports the mode's own score, so without this the adopted
+    package's two numbers disagree with no reason given.
     """
     detail = next((entry for entry in reversed(entries) if entry.get("event") == "score"
                    and str(entry.get("id")) == candidate_id), {})
     raw = detail.get("raw_score")
     if not isinstance(raw, (int, float)) or isinstance(raw, bool):
-        # A journal from before the cost penalty: its score is the evaluator's own.
         return {"score_note": f"{_number(score)} as the run recorded it; no raw score to compare"}
-    if round(float(raw) - float(score), 9) == 0:
-        return {"raw_score": raw, "score_note": f"{_number(score)} raw; the search took no cost penalty"}
-    penalty = ""
-    if isinstance(detail.get("parsimony"), (int, float)) and isinstance(detail.get("nodes"), int):
-        penalty = f" ({_number(detail['parsimony'])} x {detail['nodes']} nodes)"
-    return {"raw_score": raw,
-            "score_note": f"{_number(score)} with the cost penalty{penalty}; raw {_number(raw)}"}
+    return {"raw_score": raw, "score_note": f"{_number(score)} raw"}
 
 
 def _mode_source(
