@@ -66,8 +66,8 @@ def test_one_line_per_phase_change_with_how_long_the_last_one_took(tmp_path, sha
         shape("executing", "emit", minute=14),
         shape("executing", "materialise", minute=20),
         shape("executing", "prepare_check", minute=20),
-        shape("executing", "check", "health_checker", "code_reviewer", minute=22),
-        shape("executing", "qa_judge", minute=30),
+        shape("executing", "check", "code_reviewer", minute=22),
+        shape("executing", "overwatch", minute=30),
         shape("executing", "report", minute=31),
         shape("done", minute=33),
     ]
@@ -106,7 +106,7 @@ def test_reviews_sending_the_build_back_is_a_new_attempt(tmp_path):
     lines = _said(narration.Narrator(_run(tmp_path)), [
         _spine("executing", "emit", minute=0),
         _spine("executing", "fork_qa", minute=5),
-        _spine("executing", "check", "health_checker", minute=5),
+        _spine("executing", "check", "code_reviewer", minute=5),
         _spine("executing", "gate_check", minute=9),
         _spine("executing", "pick_corrections", minute=9),
         _spine("executing", "emit", minute=10),

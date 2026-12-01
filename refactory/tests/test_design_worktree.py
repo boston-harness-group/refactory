@@ -31,7 +31,7 @@ def test_creates_judging_edges_are_designs():
     gate after both judges sends a redo to the builder through the loop's entry."""
     graph = CreateModeForGraph().build()
     assert {e.condition: e.target for e in graph.out_edges("read_overwatch")} == {
-        "reread": "overwatch", "proceed": "join_judges"}
+        "reread": "overwatch", "proceed": "gate_judges"}
     assert {e.condition: e.target for e in graph.out_edges("gate_judges")} == {
         "reloop": "pick_corrections", "proceed": "report"}
 
@@ -573,9 +573,9 @@ def test_a_refused_emit_is_redone_from_a_fresh_emit_txt(repo, tmp_path):
     git(worktree.recorded(run).path, "checkout", "--", "app.py")
 
     redone = DesignMode.resume(run, model=StaleEmitModel([render({"tool.py": "print('redone')\n"}),
-                                                          *REVIEW_ANSWERS[:3],
+                                                          *REVIEW_ANSWERS[:2],
                                                           VERIFICATION_ANSWER,
-                                                          REVIEW_ANSWERS[3]]))
+                                                          REVIEW_ANSWERS[2]]))
     assert redone.error is None
     # The redo's emission is derived from its workspace's diff: the file it wrote, whole.
     assert (run / "emit.txt").read_text() == "===FILE: tool.py===\nprint('redone')\n"

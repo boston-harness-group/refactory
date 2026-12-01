@@ -164,7 +164,7 @@ def test_an_unverified_requirement_costs_no_agent_call_on_the_walker(tmp_path, m
         repo = git_repo(tmp_path / name / "repo")
         model = model_class([RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
                              DESIGN_DOC_ANSWER, render({"tool.py": "print('built')\n"}),
-                             "health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER])
+                             "code review: ok", "qa: ok", VERIFICATION_ANSWER])
         mode = DesignMode()
         state = mode.state_dict()
         state["knobs"]["pr"]["value"] = False

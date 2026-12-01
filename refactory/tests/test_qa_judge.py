@@ -35,14 +35,14 @@ NAME = "judged_tool"
 EMIT_MARK = "Write the artifact `"
 
 #: Passing reviews, in the order the review fork asks for them, then the verifier's.
-HEALTH, CODE, QA = "health: ran it, it prints built", "code review: matches the design", "qa: ok"
+CODE, QA = "code review: matches the design", "qa: ok"
 
 
 #: A design run plans its delivery by asking gh for its login, so it asks the fake (dm-271).
 pytestmark = pytest.mark.usefixtures("fake_gh")
 
 
-def _round(emission: str, *, reviews: tuple[str, str, str] = (HEALTH, CODE, QA),
+def _round(emission: str, *, reviews: tuple[str, str] = (CODE, QA),
            verifier: str = VERIFICATION_ANSWER, judge: str | list[str] | None = None,
            overwatch: str | list[str] | None = None) -> list[str]:
     """One attempt's answers: the emission, the reviews and the verifier beside the
@@ -94,12 +94,10 @@ def _tool(word: str, code: int = 0) -> str:
 #: Lines from b37b's own reviews, which the parser read as blocking findings (a heading
 #: naming the format, and a sentence that wraps onto a line starting with the marker),
 #: and a tally line of the kind measure4-dm149's reviewers wrote.
-QUOTING_HEALTH = (
-    "# Health check\n\n"
-    "## 11. BLOCKING: <path>: format preserved in all prompts\n\n"
-    "**Check:** every reviewer prompt still contains the format.\n\n**Result:** PASS\n")
 QUOTING_CODE = (
     "# Code review\n\n"
+    "## 11. BLOCKING: <path>: format preserved in all prompts\n\n"
+    "**Check:** every reviewer prompt still contains the format.\n\n**Result:** PASS\n\n"
     "Ran the parser over each marker form:\n"
     "- `BLOCKING:` → 1 finding ✓\n"
     "- `**BLOCKING:**` → 1 finding ✓\n\n"
@@ -128,7 +126,7 @@ def test_prose_quoting_the_marker_does_not_send_the_change_back(tmp_path):
                           "finding": "BLOCKING: does NOT contain MARKER_RULE",
                           "why": "prose quoting the marker form", "not_a_finding": True}]})
     model = FakeModel(_answers(_round(_tool("built"),
-                                      reviews=(QUOTING_HEALTH, QUOTING_CODE, QUOTING_QA),
+                                      reviews=(QUOTING_CODE, QUOTING_QA),
                                       verifier=QUOTING_VERIFIER, overwatch=ow)))
     run = tmp_path / "run"
     result = _design(run, model, repo)
@@ -143,7 +141,7 @@ def test_prose_quoting_the_marker_does_not_send_the_change_back(tmp_path):
     assert QUOTING_VERIFIER.strip() in (run / "reviews/qa-synthesized.md").read_text()
     assert not (run / "reviews/verification-unresolved.md").exists()
     # The same text through the parser the QA gate used: core findings, so a reloop.
-    for text in (QUOTING_HEALTH, QUOTING_CODE, QUOTING_QA):
+    for text in (QUOTING_CODE, QUOTING_QA):
         core, _ = create_ops.split_core(create_ops.blocking_findings(text))
         assert core, text
 
@@ -518,7 +516,7 @@ def test_the_one_judge_runs_after_the_correction_audit(mode):
     assert {(e.target, e.condition) for e in graph.out_edges("gate_judges")} == {
         ("pick_corrections", "reloop"), ("report", "proceed")}
     for gone in ("qa_judge", "read_qa_judge", "fork_judges", "join_judges",
-                 "health_checker", "early_asks_check",
+                 "early_asks_check",
                  "gate_qa", "gate_overwatch", "qa_director_rerun"):
         assert gone not in graph.nodes
     knob = mode.declare()["judge_rereads"]
@@ -825,7 +823,7 @@ def test_a_weakened_test_does_not_cost_a_build_round(tmp_path):
     a finding that may well be the edit the brief required."""
     repo = git_repo(tmp_path / "repo")
     model = FakeModel(_answers(
-        _round(_tool("bilt"), judge=qa_judgment("redo", must_fix=[TAUTOLOGY])),
+        _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=[TAUTOLOGY])),
         _round(_tool("built"), overwatch=overwatch_judgment("pass"))))
     run = tmp_path / "run"
     result = _design(run, model, repo)
@@ -860,7 +858,7 @@ def test_an_unbuilt_ask_still_sends_the_change_back(tmp_path):
                "brief asks for is not built", "why": "an ask", "kind": "ask", "severity": "low",
                "breaks": "ask"}
     model = FakeModel(_answers(
-        _round(_tool("bilt"), judge=qa_judgment("redo", must_fix=[unbuilt])),
+        _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=[unbuilt])),
         _round(_tool("built"), overwatch=overwatch_judgment("pass"))))
     result = _design(tmp_path / "run", model, repo)
     assert result.exit_ok, result.error
@@ -873,7 +871,7 @@ def test_a_high_severity_product_defect_still_sends_the_change_back(tmp_path):
     crash = {"source": "qa_director", "where": "tool.py:2", "what": "crashes on empty input",
              "why": "data loss", "kind": "defect", "severity": "high", "breaks": "none"}
     model = FakeModel(_answers(
-        _round(_tool("bilt"), judge=qa_judgment("redo", must_fix=[crash])),
+        _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=[crash])),
         _round(_tool("built"), overwatch=overwatch_judgment("pass"))))
     result = _design(tmp_path / "run", model, repo)
     assert result.exit_ok, result.error
@@ -1208,8 +1206,8 @@ def test_a_judge_that_answers_in_its_message_is_captured_into_its_verdict_file(
     from refactory_dsh.model import DshModelClient
     from refactory_dsh.worker_node import execute
 
-    verdict = (qa_judgment("proceed") if node == "qa_judge" else overwatch_judgment("pass")
-               if mode is DesignMode else "Every ask has evidence.\n\nVERDICT: PASS")
+    verdict = (overwatch_judgment("pass") if mode is DesignMode
+               else "Every ask has evidence.\n\nVERDICT: PASS")
 
     def complete(self, prompt, *, system="", workdir=None):
         if other:

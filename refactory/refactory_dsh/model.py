@@ -659,6 +659,9 @@ NOT_INFRASTRUCTURE_MARKERS = (
     "category: output-limit",
     "category: context-limit",
     "refusal",
+    # Python's ModuleNotFoundError contains "enotfound" (a DNS marker) as a
+    # substring; an import error is local, never infrastructure.
+    "modulenotfounderror",
 )
 
 

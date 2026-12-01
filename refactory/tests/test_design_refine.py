@@ -77,7 +77,7 @@ def _asked(prompts: list[str], step: str) -> list[str]:
 
 def _build(emit: dict[str, str]) -> list[str]:
     """What a run answers after its gate: the code, then the reviews and the judges."""
-    return [render(emit), *REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, REVIEW_ANSWERS[3]]
+    return [render(emit), *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
 
 
 def _refine(url: str) -> dict[str, str]:

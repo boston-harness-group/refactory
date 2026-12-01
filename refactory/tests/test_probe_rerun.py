@@ -1112,7 +1112,7 @@ def _design_run_with_verifier(tmp_path: Path, verifier_answer: str):
     repo = git_repo(tmp_path / "repo")
     model = Model([RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan", DESIGN_DOC_ANSWER,
                    render({"tool.py": "def build():\n    print('built')\n"}),
-                   "health: ok", "code review: ok", "qa: ok", verifier_answer])
+                   "code review: ok", "qa: ok", verifier_answer])
     mode = DesignMode()
     state = mode.state_dict()
     state["knobs"]["pr"]["value"] = False

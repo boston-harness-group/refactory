@@ -849,9 +849,9 @@ def test_unverified_claims_reach_the_card_through_graph(tmp_path):
         "one plan",                                    # synthesize_strategy
         _BAD_DESIGN,                                   # design_doc (once)
         render({"tool.py": "print('built')\n"}),       # emit
-        *REVIEW_ANSWERS[:3],                           # health, code, qa
+        *REVIEW_ANSWERS[:2],                           # code, qa
         VERIFICATION_ANSWER,                           # verifier
-        REVIEW_ANSWERS[3],                             # overwatch
+        REVIEW_ANSWERS[2],                             # overwatch
     ]
     model = FakeModel(answers)
     result = DesignMode().run(

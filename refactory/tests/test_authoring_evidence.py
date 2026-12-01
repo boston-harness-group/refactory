@@ -32,7 +32,7 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
         # samples before any review (`design_ops._package_self_check`): the failing attempt
         # goes back to the builder as a fix-up, and only the fixed one is reviewed.
         from tests_support import OVERWATCH_PASS, REVIEW_ANSWERS, VERIFICATION_ANSWER
-        reviews = [*REVIEW_ANSWERS[:3], VERIFICATION_ANSWER]
+        reviews = [*REVIEW_ANSWERS[:2], VERIFICATION_ANSWER]
         answers = [*create_script(name, [])[:4], render(bad), render(good), *reviews,
                    OVERWATCH_PASS]
     client = FakeModel(answers)
@@ -65,7 +65,7 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
     if not is_fast:
         # The runtime failure cost a self-check fix-up, not a review round: one round of
         # reviews, one attempt, and the fix-up names the smoke as what failed.
-        assert sum("You are the health checker" in prompt for prompt in client.prompts) == 1
+        assert sum("check three things" in prompt for prompt in client.prompts) == 1
         assert int(run.facts.get("attempts_used") or 0) == 0
         records = [json.loads(line) for line in
                    (tmp_path / "run/self-check-record.jsonl").read_text().splitlines()]
@@ -845,16 +845,16 @@ def test_full_qa_repair_cannot_spend_final_validation_reserve(tmp_path, monkeypa
     from refactory_dsh.budgets import RunBudget
 
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    from tests_support import VERIFICATION_ANSWER, qa_judgment
+    from tests_support import VERIFICATION_ANSWER, overwatch_judgment
 
-    # The build (60 tokens), then the review round on design's loop (5 each: three reviews,
-    # the verifier, the early asks judge and the QA judge), whose redo would need a second
+    # The build (60 tokens), then the review round on design's loop (5 each: two reviews,
+    # the verifier and the overwatch), whose redo would need a second
     # build: work may not spend the 20-token validation reserve.
-    redo = qa_judgment("redo", must_fix=[{"source": "health_checker", "where": "ops.py:1",
-                                          "what": "intentional check defect", "why": "the brief",
-                                          "kind": "defect", "severity": "high", "breaks": "ask"}])
+    redo = overwatch_judgment("redo", must_fix=[{"source": "code_reviewer", "where": "ops.py:1",
+                                                 "what": "intentional check defect", "why": "the brief",
+                                                 "kind": "defect", "severity": "high", "breaks": "ask"}])
     answers = [*create_script("full_reserved", [])[:4], render(good_files("full_reserved")),
-               "BLOCKING: ops.py: intentional check defect", "code review passed", "QA passed",
+               "BLOCKING: ops.py: intentional check defect\n\ncode review passed", "QA passed",
                VERIFICATION_ANSWER, redo]
 
     class MeteredModel(FakeModel):

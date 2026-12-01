@@ -516,10 +516,9 @@ DESIGN_ANSWER = (
     "- `modes/counter.py`: the counting mode and its knobs.\n\n"
     "## Tests\n\n- The package check runs the mode on its sample and reads its score.\n"
 )
-#: The three reviews and the overwatch pass. Overwatch states its verdict because
+#: The two reviews and the overwatch pass. Overwatch states its verdict because
 #: the gate reads that line rather than trusting the review's own summary.
 REVIEW_ANSWERS = [
-    "health: the package imports, registers and smoke-scores",
     "code review: the ops, nodes and knobs agree with the design",
     "qa: every acceptance criterion has a check and they hold",
     "VERDICT: PASS",

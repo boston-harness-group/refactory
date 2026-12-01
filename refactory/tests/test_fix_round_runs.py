@@ -15,7 +15,7 @@ from refactory_dsh.design import DesignMode
 from refactory_dsh.run import main as runner_main
 from tests_support import (DESIGN_DOC_ANSWER, OVERWATCH_JUDGE_MARK, PITFALLS_ANSWER,
                            RESEARCH_ANSWER, VERIFICATION_ANSWER, FakeModel,
-                           git_repo, overwatch_judgment, qa_judgment, render)
+                           git_repo, overwatch_judgment, render)
 
 pytestmark = pytest.mark.usefixtures("fake_gh")
 
@@ -23,16 +23,16 @@ NAME = "fixed_tool"
 EMIT_MARK = "Write the artifact `"
 NARROW_REVIEW = "## A fix round: re-review only these"
 IDLE_REVIEW = "No finding of mine was fixed this round."
-HEALTH, CODE, QA = "health: ran it, it prints built", "code review: matches the design", "qa: ok"
+CODE, QA = "code review: matches the design", "qa: ok"
 
 
 def _tool(word: str) -> str:
     return render({"tool.py": f"print({word!r})\n"})
 
 
-def _round(emission: str, *, judge: str | None = None, overwatch: str | None = None) -> list[str]:
-    return [emission, HEALTH, CODE, QA, VERIFICATION_ANSWER,
-            *([judge] if judge else []), *([overwatch] if overwatch else [])]
+def _round(emission: str, *, overwatch: str | None = None) -> list[str]:
+    return [emission, CODE, QA, VERIFICATION_ANSWER,
+            *([overwatch] if overwatch else [])]
 
 
 def _design(tmp_path: Path, *rounds: list[str], **knobs: int):
@@ -66,7 +66,7 @@ def test_an_exact_send_back_is_a_fix_round_with_narrow_reviews_and_judges(tmp_pa
     the verifier and the early asks judge stand down, the check runs in full, and both judges
     confirm the item. One review attempt is spent, as for any send-back."""
     result, model, run = _design(
-        tmp_path, _round(_tool("bilt"), judge=qa_judgment("redo", must_fix=[DEFECT])),
+        tmp_path, _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=[DEFECT])),
         _round(_tool("built"), overwatch=overwatch_judgment("pass")))
     assert result.exit_ok, result.error
     full = _asked(model, EMIT_MARK)
@@ -90,7 +90,7 @@ def test_an_exact_send_back_is_a_fix_round_with_narrow_reviews_and_judges(tmp_pa
 
 def test_a_design_level_send_back_is_a_full_round(tmp_path):
     result, model, _ = _design(
-        tmp_path, _round(_tool("bilt"), judge=qa_judgment("redo", must_fix=[UNBUILT])),
+        tmp_path, _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=[UNBUILT])),
         _round(_tool("built"), overwatch=overwatch_judgment("pass")))
     assert result.exit_ok, result.error
     assert len(_asked(model, EMIT_MARK)) == 2 and not _asked(model, fix_tier.FIX_MARK)
@@ -99,8 +99,8 @@ def test_a_design_level_send_back_is_a_full_round(tmp_path):
 
 def test_a_fix_round_sent_back_again_is_followed_by_a_full_round(tmp_path):
     result, model, _ = _design(
-        tmp_path, _round(_tool("bilt"), judge=qa_judgment("redo", must_fix=[DEFECT])),
-        _round(_tool("bilt!"), judge=qa_judgment("redo", must_fix=[DEFECT])),
+        tmp_path, _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=[DEFECT])),
+        _round(_tool("bilt!"), overwatch=overwatch_judgment("redo", must_fix=[DEFECT])),
         _round(_tool("built"), overwatch=overwatch_judgment("pass")))
     assert result.exit_ok, result.error
     prompts = [prompt for prompt in model.prompts
@@ -112,8 +112,8 @@ def test_a_fix_round_sent_back_again_is_followed_by_a_full_round(tmp_path):
 def test_the_fix_round_counts_against_fix_rounds(tmp_path):
     """With one fix round, a narrow round spends it; the round after is a draft."""
     result, model, _ = _design(
-        tmp_path, _round(_tool("bilt"), judge=qa_judgment("redo", must_fix=[DEFECT])),
-        _round(_tool("bilt!"), judge=qa_judgment("redo", must_fix=[DEFECT])),
+        tmp_path, _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=[DEFECT])),
+        _round(_tool("bilt!"), overwatch=overwatch_judgment("redo", must_fix=[DEFECT])),
         fix_rounds=1)
     assert result.exit_ok, result.error
     assert len(_asked(model, fix_tier.FIX_MARK)) == 1
@@ -255,10 +255,10 @@ def test_a_create_run_takes_a_fix_round_too(tmp_path, monkeypatch):
     files = good_files(name)
     fixed = {"ops.py": files["ops.py"] + "\n# the wrong word, fixed\n"}
     defect = {**DEFECT, "where": "ops.py:1", "what": "reports the wrong word"}
-    reviews = ["health: the package runs", "code review: it matches the design",
+    reviews = ["code review: it matches the design",
                "qa: every criterion holds", VERIFICATION_ANSWER]
     model = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(name), DESIGN_ANSWER,
-                       render(files), *reviews, qa_judgment("redo", must_fix=[defect]),
+                       render(files), *reviews, overwatch_judgment("redo", must_fix=[defect]),
                        render(fixed), *reviews, OVERWATCH_PASS])
     create_module.create(CreateConfig(name=name, brief="count to a target",
                                       workdir=tmp_path / "run",

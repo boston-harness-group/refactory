@@ -198,7 +198,7 @@ def test_consecutive_refusals_end_the_build_loop(tmp_path):
     answers = [
         RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
         DESIGN_DOC_ANSWER,
-        emission, *REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, redo,
+        emission, *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, redo,
         emission, emission, emission, emission,
     ]
     model = FakeModel(answers)
@@ -241,7 +241,7 @@ def test_interleaved_refusals_and_successes_converge(tmp_path):
         RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
         DESIGN_DOC_ANSWER,
         emit1, emit2, emit3,
-        *REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, REVIEW_ANSWERS[3],
+        *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2],
     ]
     model = FakeModel(answers)
     mode = DesignMode()
@@ -412,7 +412,7 @@ def test_a_design_check_limit_ends_the_walker_run_in_a_check_failing_draft(tmp_p
     emits = [render({"tool.py": f"print({i})\n"}) for i in range(12)]
     answers = [RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
                DESIGN_DOC_ANSWER, *emits,
-               *REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, REVIEW_ANSWERS[3]]
+               *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
     result = _design_mode(check_attempts=2, check_attempt_cap=0).run(
         tmp_path / "run", model=FakeModel(answers), verdicts={"gate_strategy": "proceed"},
         task={"name": "stop_tool", "brief": "a tool", "check": "exit 1", "target": str(repo)})

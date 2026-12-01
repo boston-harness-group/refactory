@@ -26,8 +26,8 @@ from refactory_dsh.run import BuildLoopStop
 from refactory_dsh.steering import Ledger
 import delivery_fakes
 from _delivery_support import (  # noqa: F401  (_stage, _opened_golden and opened_pull are the fake GitHub's fixtures)
+    OVERWATCH_JUDGE_MARK,
     QA_HELD,
-    QA_JUDGE_MARK,
     _attempt,
     _child,
     _child_patches,
@@ -42,7 +42,7 @@ from _delivery_support import (  # noqa: F401  (_stage, _opened_golden and opene
     github,
     opened_pull,
 )
-from tests_support import DESIGN_DOC_ANSWER, FakeModel, git, qa_judgment, render
+from tests_support import DESIGN_DOC_ANSWER, FakeModel, git, overwatch_judgment, render
 
 QA = OpenItem("qa-1", "qa_finding", "tool.py prints one where the brief asks for two",
               ("tool.py:1", "tests/test_tool.py::test_prints_two"))
@@ -747,9 +747,9 @@ def _with_items(opened, *items: OpenItem) -> str:
     return body
 
 
-def _confirms(*ids: str, verdict: str = "proceed", must_fix: list | None = None) -> str:
-    """A QA judge's answer that confirms ``ids`` met."""
-    return json.dumps({**json.loads(qa_judgment(verdict, must_fix=must_fix)),
+def _confirms(*ids: str, verdict: str = "pass", must_fix: list | None = None) -> str:
+    """The overwatch's answer that confirms ``ids`` met."""
+    return json.dumps({**json.loads(overwatch_judgment(verdict, must_fix=must_fix)),
                        "finish_items": [{"id": name, "met": True, "evidence": "tool.py:1"} for name in ids]})
 
 
@@ -788,7 +788,7 @@ def test_a_finish_fixes_its_items_and_updates_the_same_pull_request(opened_pull,
     _with_items(opened_pull, QA, ENV, JUDGMENT, CF9)
     run = tmp_path / "finish"
     model = _TicksDuringTheRun(
-        [DESIGN_DOC_ANSWER, *_attempt(render({"tool.py": "print('two')\n"}), judge=_confirms("qa-1"))],
+        [DESIGN_DOC_ANSWER, *_attempt(render({"tool.py": "print('two')\n"}), overwatch=_confirms("qa-1"))],
         opened_pull.github)
     result, model = _finish(run, opened_pull, [], model=model, finish_items="qa-1,env-1")
     assert result.exit_ok, (result.error, result.gate_stop)
@@ -846,13 +846,13 @@ def test_a_finish_gets_one_fix_round_across_its_gates(opened_pull, tmp_path):
     The builder is asked twice, never three times, and the items stay open on the draft."""
     _with_items(opened_pull, QA, ENV)
     run = tmp_path / "finish"
-    redo = qa_judgment("redo", must_fix=[QA_HELD])
+    redo = overwatch_judgment("redo", must_fix=[QA_HELD])
     failing = render({"tool.py": "raise SystemExit(3)\n"})
-    result, model = _finish(run, opened_pull, [*_attempt(render({"tool.py": "print('built')\n"}), judge=redo),
+    result, model = _finish(run, opened_pull, [*_attempt(render({"tool.py": "print('built')\n"}), overwatch=redo),
                                                *_attempt(failing)])
     assert result.exit_ok, (result.error, result.gate_stop)
     assert sum(WRITE_ARTIFACT in p or FIX_MARK in p for p in model.prompts) == 2
-    assert sum(QA_JUDGE_MARK in p for p in model.prompts) == 1
+    assert sum(OVERWATCH_JUDGE_MARK in p for p in model.prompts) == 1
     assert finish.ROUND_SPENT in result.facts["draft_delivery"]["reason"]
     assert result.facts["finish_rounds"] == 1
     [pull] = _pulls(opened_pull.github, "acme/app")
@@ -884,8 +884,8 @@ def test_a_self_check_round_then_a_review_send_back_is_one_round(opened_pull, tm
     run = tmp_path / "finish"
     broken = render({"tests/test_tool.py": "def test_ok():\n    assert False\n", "tool.py": "print('two')\n"})
     fixed = render({"tests/test_tool.py": "def test_ok():\n    assert True\n"})
-    redo = qa_judgment("redo", must_fix=[QA_HELD])
-    result, model = _finish(run, opened_pull, [broken, *_attempt(fixed, judge=redo)],
+    redo = overwatch_judgment("redo", must_fix=[QA_HELD])
+    result, model = _finish(run, opened_pull, [broken, *_attempt(fixed, overwatch=redo)],
                             check="python -m pytest -q tests")
     assert result.exit_ok, (result.error, result.gate_stop)
     assert sum(WRITE_ARTIFACT in p or FIX_MARK in p for p in model.prompts) == 2
@@ -901,7 +901,7 @@ def test_a_legacy_description_gets_only_its_results(opened_pull, tmp_path):
     _describe(opened_pull.github, "acme/app", legacy)
     run = tmp_path / "finish"
     result, _model = _finish(run, opened_pull, _attempt(render({"tool.py": "print('two')\n"}),
-                                                        judge=_confirms("qa-1")))
+                                                        overwatch=_confirms("qa-1")))
     assert result.exit_ok, (result.error, result.gate_stop)
     [pull] = _pulls(opened_pull.github, "acme/app")
     removed, added = _changed(legacy, pull["body"])
@@ -920,7 +920,7 @@ def test_the_finish_section_and_items_are_kept_when_the_branch_cannot_be_pushed(
     _child().setattr(delivery, "_push", delivery_fakes.push_fails, error="push refused by GitHub")
     run = tmp_path / "finish"
     result, _model = _finish(run, opened_pull, _attempt(render({"tool.py": "print('two')\n"}),
-                                                        judge=_confirms("qa-1")))
+                                                        overwatch=_confirms("qa-1")))
     assert result.exit_ok, (result.error, result.gate_stop)
     assert _record(run)["status"] == "kept local", _record(run)
     assert result.facts["delivery_result"].startswith("not delivered: push refused by GitHub")

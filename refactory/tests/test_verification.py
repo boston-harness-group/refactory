@@ -220,11 +220,11 @@ def test_verification_pass_proceeds_to_reviews_full_mode(tmp_path, monkeypatch):
         RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}),
-        # fork_qa: health_checker, code_reviewer, qa_director, verifier
-        "health: passed", "code review: passed", "qa: passed",
+        # fork_qa: code_reviewer, qa_director, verifier
+        "code review: passed", "qa: passed",
         VERIFICATION_PASS,
-        # overwatch
-        "VERDICT: PASS",
+        # overwatch (the judge)
+        '{"verdict": "pass", "must_fix": [], "follow_ups": [], "dismissed": []}',
     ]
     result = DesignMode().run(
         tmp_path / "run", model=FakeModel(answers),
@@ -235,27 +235,27 @@ def test_verification_pass_proceeds_to_reviews_full_mode(tmp_path, monkeypatch):
 
 
 def test_verifier_findings_go_to_the_qa_judge_unparsed_and_the_pr_not_a_round(tmp_path, monkeypatch):
-    """Design mode: the verifier's report goes, whole, to the QA judge with the reviews,
+    """Design mode: the verifier's report goes, whole, to the overwatch with the reviews,
     and is not parsed. A judge that lists its finding as a follow-up costs no builder
     round, and the pull request lists it."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from tests_support import (DESIGN_DOC_ANSWER,
                                PITFALLS_ANSWER, RESEARCH_ANSWER,
-                               FakeModel, overwatch_judgment, qa_judgment, render)
+                               FakeModel, render)
     VERIFICATION_FAIL = "BLOCKING: tool.py:1: negative values accepted\n\nVERDICT: FAIL"
     answers = [
         RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}),
-        "health: passed", "code: passed", "qa: passed",
+        "code: passed", "qa: passed",
         VERIFICATION_FAIL,
         # Demoted to a follow-up with the check the judge re-ran: it stands (a demotion
         # without one would send the finding back, `judges.unproven`).
-        qa_judgment("proceed", follow_ups=["tool.py:1: negative values accepted (verifier)"],
-                    dismissed=[{"source": "verifier", "finding": "tool.py:1: negative values accepted",
-                                "why": "only a warning case", "demoted_to": "follow-up",
-                                "rerun": "python tool.py -5 -> exit 2, 'negative not allowed'"}]),
-        overwatch_judgment("pass"),
+        json.dumps({"verdict": "pass", "must_fix": [],
+                    "follow_ups": ["tool.py:1: negative values accepted (verifier)"],
+                    "dismissed": [{"source": "verifier", "finding": "tool.py:1: negative values accepted",
+                                   "why": "only a warning case", "demoted_to": "follow-up",
+                                   "rerun": "python tool.py -5 -> exit 2, 'negative not allowed'"}]}),
     ]
     model = FakeModel(answers)
     mode = DesignMode()
@@ -294,10 +294,10 @@ def test_overwatch_sends_back_a_verifier_finding_that_breaks_an_ask(tmp_path, mo
         RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}),
-        "health: passed", "code: passed", "qa: passed", VERIFICATION_FAIL,
+        "code: passed", "qa: passed", VERIFICATION_FAIL,
         OVERWATCH_REDO,
         render({"tool.py": "print('built v2')\n"}),
-        "health: passed", "code: passed", "qa: passed",
+        "code: passed", "qa: passed",
         "No blocking findings.\n\nVERDICT: PASS",
         overwatch_judgment("pass"),
     ]
@@ -315,26 +315,26 @@ def test_overwatch_sends_back_a_verifier_finding_that_breaks_an_ask(tmp_path, mo
 
 
 def test_joint_fix_round(tmp_path, monkeypatch):
-    """A QA finding and a verifier finding the QA judge both must-fix: one reloop with both."""
+    """A QA finding and a verifier finding the overwatch must-fixes: one reloop with both."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from tests_support import (DESIGN_DOC_ANSWER,
                                PITFALLS_ANSWER, RESEARCH_ANSWER,
-                               FakeModel, overwatch_judgment, qa_judgment, render)
+                               FakeModel, overwatch_judgment, render)
     VERIFICATION_FAIL = "BLOCKING: tool.py:1: noise\n\nVERDICT: FAIL"
     QA_FAIL = "BLOCKING: tool.py:5: missing feature\n\nVERDICT: FAIL"
     answers = [
         RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
         DESIGN_DOC_ANSWER,
-        # Round 1: QA and verifier both report, and the judge must-fixes both
+        # Round 1: QA and verifier both report, and the overwatch must-fixes both
         render({"tool.py": "print('built')\n"}),
-        "health: passed", "code: passed", QA_FAIL,
+        "code: passed", QA_FAIL,
         VERIFICATION_FAIL,
-        qa_judgment("redo", must_fix=[
+        overwatch_judgment("redo", must_fix=[
             {"source": "qa_director", "where": "tool.py:5", "what": "missing feature", "why": "ask 1"},
             {"source": "verifier", "where": "tool.py:1", "what": "noise", "why": "ask 2"}]),
         # Reloop → emit (combined feedback)
         render({"tool.py": "print('fixed')\n"}),
-        "health: passed", "code: passed", "qa: passed",
+        "code: passed", "qa: passed",
         "No blocking findings.\n\nVERDICT: PASS",
         overwatch_judgment("pass"),
     ]
@@ -353,29 +353,29 @@ def test_joint_fix_round(tmp_path, monkeypatch):
 
 
 def test_fix_round_budget_delivers_draft_with_open_items(tmp_path, monkeypatch):
-    """A non-finish design run with fix_rounds=1: the QA judge sends back once (the round),
+    """A non-finish design run with fix_rounds=1: the overwatch sends back once (the round),
     then its next blocking finding becomes a draft with Open items."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from refactory_dsh import finish, open_items
     from tests_support import (DESIGN_DOC_ANSWER,
                                PITFALLS_ANSWER, RESEARCH_ANSWER,
-                               FakeModel, overwatch_judgment, qa_judgment, render)
+                               FakeModel, overwatch_judgment, render)
     QA_REVIEW_FAIL = "BLOCKING: tool.py:5: missing feature\n\nVERDICT: FAIL"
-    QA_REDO = qa_judgment("redo", must_fix=[
+    REDO = overwatch_judgment("redo", must_fix=[
         {"source": "qa_director", "where": "tool.py:5", "what": "missing feature", "why": "ask 1"}])
     answers = [
         RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
         DESIGN_DOC_ANSWER,
-        # First build: check passes, QA review fails, judge says redo (fix round spent)
+        # First build: check passes, QA review fails, overwatch says redo (fix round spent)
         render({"tool.py": "print('v1')\n"}),
-        "health: passed", "code: passed", QA_REVIEW_FAIL,
+        "code: passed", QA_REVIEW_FAIL,
         "No blocking findings.\n\nVERDICT: PASS",
-        QA_REDO,
+        REDO,
         # Reloop → second build: same QA failure
         render({"tool.py": "print('v2')\n"}),
-        "health: passed", "code: passed", QA_REVIEW_FAIL,
+        "code: passed", QA_REVIEW_FAIL,
         "No blocking findings.\n\nVERDICT: PASS",
-        QA_REDO,
+        REDO,
         # Fix round budget spent → draft, then overwatch judges the draft
         overwatch_judgment("pass"),
     ]
@@ -410,8 +410,8 @@ def test_verifier_branch_failure(tmp_path, monkeypatch):
         RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('ok')\n"}),
-        # fork_qa: 3 reviews pass, verifier returns empty
-        "health: passed", "code: passed", "qa: passed",
+        # fork_qa: 2 reviews pass, verifier returns empty
+        "code: passed", "qa: passed",
         VERIFICATION_EMPTY,
         # overwatch
         "VERDICT: PASS",
@@ -423,10 +423,10 @@ def test_verifier_branch_failure(tmp_path, monkeypatch):
         task={"name": "empty_verifier", "brief": "a tool", "check": "python tool.py"},
     )
     assert result.exit_ok, result.error
-    # Design mode: a verifier that left nothing is simply absent from the QA judge's input.
+    # Design mode: a verifier that left nothing is simply absent from the overwatch's input.
     synthesis = (tmp_path / "run" / "reviews" / "qa-synthesized.md").read_text()
     assert "verifier" not in synthesis
-    assert synthesis.startswith("# QA synthesis\n\n3 of 3 reviews reported.\n")
+    assert synthesis.startswith("# QA synthesis\n\n2 of 2 reviews reported.\n")
 
 
 class _CrashingModel:
@@ -454,7 +454,7 @@ def test_crashed_branch_full_mode(tmp_path, monkeypatch, crash, survives):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from tests_support import (DESIGN_DOC_ANSWER,
                                PITFALLS_ANSWER, RESEARCH_ANSWER, REVIEW_ANSWERS, render)
-    reviews = REVIEW_ANSWERS[:3] + (["No blocking findings.\n\nVERDICT: PASS"] if not survives else [])
+    reviews = REVIEW_ANSWERS[:2] + (["No blocking findings.\n\nVERDICT: PASS"] if not survives else [])
     if not survives:
         reviews = reviews[1:]
     model = _CrashingModel([RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
@@ -697,7 +697,7 @@ def test_a_repository_change_gives_the_verifier_only_the_unshared_methods(tmp_pa
     model = FakeModel([RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
                        DESIGN_DOC_ANSWER,
                        render({"tool.py": "def build():\n    print('built')\n"}),
-                       "health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER,
+                       "code review: ok", "qa: ok", VERIFICATION_ANSWER,
                        "VERDICT: PASS"])
     mode = DesignMode()
     state = mode.state_dict()

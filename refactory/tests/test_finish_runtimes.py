@@ -76,7 +76,7 @@ def _body(*items: OpenItem) -> str:
             + open_items.render(list(items)))
 
 
-QA_PROCEED = json.dumps({"verdict": "proceed", "must_fix": [], "follow_ups": [], "dismissed": [],
+QA_PROCEED = json.dumps({"verdict": "pass", "must_fix": [], "follow_ups": [], "dismissed": [],
                          "finish_items": [{"id": "qa-1", "met": True, "evidence": "tests/test_pin.py::test_pin"}]})
 #: A design with no ## Changes: the design review sends it back once, then is out of rewrites.
 NO_CHANGES = DESIGN_DOC_ANSWER.replace("## Changes", "## Plan")
@@ -92,8 +92,8 @@ SCRIPT: dict[str, list[Any]] = {
     "design_doc": [DESIGN_DOC_ANSWER],
     "emit": [_files({"tool.py": "VERSION = 2\n",
                      "tests/test_pin.py": "import tool\n\n\ndef test_pin():\n    assert tool.VERSION == 2\n"})],
-    "code_reviewer": [{"text": REVIEW_ANSWERS[1], "repo_questions": True}],
-    "qa_director": [{"text": REVIEW_ANSWERS[2], "repo_questions": True}],
+    "code_reviewer": [{"text": REVIEW_ANSWERS[0], "repo_questions": True}],
+    "qa_director": [{"text": REVIEW_ANSWERS[1], "repo_questions": True}],
     "verifier": [VERIFICATION_ANSWER],
     "overwatch": [{"text": QA_PROCEED, "judge": "intent_audit"}],
     # Never asked: a finish skips them. An answer is here so a run that wrongly asks one
@@ -119,7 +119,7 @@ class World:
         (self.dsh / "scenario.json").write_text(json.dumps({**SCRIPT, **(script or {})}))
         (self.dsh / "owner-script.json").write_text(json.dumps({"answers": []}))
         launcher = self.dsh / "dsh"
-        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_DSH}" --scenario "{self.dsh}" '
+        launcher.write_text(f'#!/bin/sh\nexec "{PYTHON}" "{FAKE_DSH}" --scenario "{self.dsh}" '
                             f'--owner "{OWNER}" --node-bin "{NODE}" "$@"\n')
         launcher.chmod(0o755)
         self.env = {key: value for key, value in os.environ.items()

@@ -19,7 +19,7 @@ from refactory_dsh.fix_tier import FIX_MARK
 from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE, is_non_core, split_core
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
                            RESEARCH_ANSWER, VERIFICATION_ANSWER, FakeModel, git_repo,
-                           overwatch_judgment, qa_judgment, render)
+                           overwatch_judgment, render)
 
 BUILT = render({"tool.py": "def build():\n    print('built')\n"})
 # A later round must change something: an emission identical to the last is refused.
@@ -46,8 +46,8 @@ def _design_run(tmp_path, answers):
     return run, model
 
 
-def _round(health="health: ok", code="code review: ok", qa="qa: ok"):
-    return [health, code, qa, VERIFICATION_ANSWER]
+def _round(code="code review: ok", qa="qa: ok"):
+    return [code, qa, VERIFICATION_ANSWER]
 
 
 def _planning():
@@ -94,7 +94,7 @@ def test_a_non_core_only_round_delivers_with_follow_ups(tmp_path):
     run, model = _design_run(tmp_path, [
         *_planning(), BUILT,
         *_round(code=f"code review: the code matches the design.\n\n{NON_CORE}"),
-        qa_judgment("proceed", follow_ups=[FOLLOW_UP]), overwatch_judgment("pass")])
+        overwatch_judgment("pass", follow_ups=[FOLLOW_UP])])
 
     assert run.exit_ok, run.error
     assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 1
@@ -115,7 +115,7 @@ def test_a_blocking_tag_in_a_design_review_decides_nothing(tmp_path):
     run, model = _design_run(tmp_path, [
         *_planning(), BUILT,
         *_round(code=f"code review: a defect.\n\n{untagged}"),
-        qa_judgment("proceed"), overwatch_judgment("pass")])
+        overwatch_judgment("pass")])
 
     assert run.exit_ok, run.error
     assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 1
@@ -128,7 +128,7 @@ def test_non_core_findings_ride_along_with_a_core_defect(tmp_path):
         *_round(code=f"code review: two findings.\n\n{CORE}\n\n{NON_CORE}"),
         # An unbuilt ask, so a full round, whose builder gets the follow-ups too (an exact
         # defect would be a fix round, C51, carrying only what holds the change back).
-        qa_judgment("redo", must_fix=[{**MUST_FIX, "kind": "ask"}], follow_ups=[FOLLOW_UP]),
+        overwatch_judgment("redo", must_fix=[{**MUST_FIX, "kind": "ask"}], follow_ups=[FOLLOW_UP]),
         REBUILT, *_round(), overwatch_judgment("pass")])
 
     assert run.exit_ok, run.error
@@ -145,9 +145,9 @@ def test_a_judge_redo_holds_the_change_back_whatever_the_tags_say(tmp_path):
     """Two reviewers tag one finding differently; the judge's verdict decides."""
     run, model = _design_run(tmp_path, [
         *_planning(), BUILT,
-        *_round(health="health: one gap.\n\nBLOCKING: tool.py: no test for unicode input [non-core]",
+        *_round(code="code review: one gap.\n\nBLOCKING: tool.py: no test for unicode input [non-core]",
                 qa="qa: one gap.\n\nBLOCKING: tool.py: no test for unicode input [core: brief]"),
-        qa_judgment("redo", must_fix=[{"source": "qa_director", "where": "tool.py",
+        overwatch_judgment("redo", must_fix=[{"source": "qa_director", "where": "tool.py",
                                        "what": "unicode input crashes", "why": "the brief"}]),
         REBUILT, *_round(), overwatch_judgment("pass")])
 
@@ -162,7 +162,7 @@ def test_a_follow_up_a_later_round_fixed_is_not_listed(tmp_path):
     run, model = _design_run(tmp_path, [
         *_planning(), BUILT,
         *_round(code=f"code review: one gap.\n\n{NON_CORE}"),
-        qa_judgment("proceed", follow_ups=[FOLLOW_UP]), overwatch_redo,
+        overwatch_redo,
         REBUILT, *_round(), overwatch_judgment("pass")])
 
     assert run.exit_ok, run.error
@@ -180,7 +180,7 @@ def test_follow_ups_stay_out_of_the_repository_questions_advisory(tmp_path):
     run, model = _design_run(tmp_path, [
         *_planning(), BUILT,
         *_round(code=bad_code_review),      # one review pass; no re-run for the questions
-        qa_judgment("proceed", follow_ups=[FOLLOW_UP]), overwatch_judgment("pass")])
+        overwatch_judgment("pass", follow_ups=[FOLLOW_UP])])
 
     assert run.exit_ok, run.error
     pull_request = (tmp_path / "run/pull-request.md").read_text()
@@ -248,14 +248,14 @@ def test_create_non_core_only_review_proceeds_with_follow_ups(tmp_path, _clean_c
     run proceeds and installs the package, and the follow-up is recorded."""
     from refactory_dsh import create as create_module
     from refactory_dsh.create import CreateConfig
-    from tests_support import (OVERWATCH_PASS, REVIEW_ANSWERS, VERIFICATION_ANSWER,
-                               create_script, good_files, qa_judgment, render)
+    from tests_support import (REVIEW_ANSWERS, VERIFICATION_ANSWER,
+                               create_script, good_files, overwatch_judgment, render)
 
     finding = "reviews/code-review.md: ops.py: add a docstring [non-core]"
     answers = [*create_script(CREATE_NAME, [])[:4], render(good_files(CREATE_NAME)),
-               REVIEW_ANSWERS[0], REVIEW_ANSWERS[1] + "\n\nBLOCKING: ops.py: add a docstring [non-core]",
-               REVIEW_ANSWERS[2], VERIFICATION_ANSWER,
-               qa_judgment("proceed", follow_ups=[finding]), OVERWATCH_PASS]
+               REVIEW_ANSWERS[0] + "\n\nBLOCKING: ops.py: add a docstring [non-core]",
+               REVIEW_ANSWERS[1], VERIFICATION_ANSWER,
+               overwatch_judgment("pass", follow_ups=[finding])]
     model = FakeModel(answers)
     result = create_module.create(
         CreateConfig(verdicts={"gate_strategy": "proceed"}, single_shot=True,

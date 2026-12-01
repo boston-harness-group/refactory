@@ -82,7 +82,7 @@ def _with_outcomes(files: dict[str, str]) -> dict[str, str]:
 
 
 FILES = _with_outcomes(good_files(NAME))
-QA_PROCEED = json.dumps({"verdict": "proceed", "must_fix": [], "follow_ups": [], "dismissed": []})
+QA_PROCEED = json.dumps({"verdict": "pass", "must_fix": [], "follow_ups": [], "dismissed": []})
 
 #: d2_m6's probe shape (C50): it stands in an empty module for `refactory_dsh`, so the
 #: package's mode fails on the stand-in at import, before reaching anything it checks.
@@ -119,15 +119,12 @@ SCRIPT: dict[str, list[Any]] = {
     "repair_strategy": [ONE_APPROACH],
     "design": [NO_CHANGES],
     "emit": [render(FILES)],
-    "early_asks_check": [{"judge": "early_asks"}],
-    "health_checker": [REVIEW_ANSWERS[0]],
-    "code_reviewer": [REVIEW_ANSWERS[1]],
-    "qa_director": [REVIEW_ANSWERS[2]],
+    "code_reviewer": [{"text": REVIEW_ANSWERS[0], "repo_questions": True}],
+    "qa_director": [{"text": REVIEW_ANSWERS[1], "repo_questions": True}],
     "verifier": [{"text": VERIFICATION_ANSWER, "files": {"reviews/probes/R1-1.py": BROKEN_PROBE}}],
     "repair_probes": [{"text": "R1-1.py: imports the real refactory_dsh",
                        "files": {"reviews/probes/R1-1.py": REPAIRED_PROBE}}],
-    "qa_judge": [{"text": QA_PROCEED, "judge": "intent_audit"}],
-    "overwatch": [{"judge": "correction_overwatch"}],
+    "overwatch": [{"text": QA_PROCEED, "judge": "intent_audit"}],
 }
 
 
@@ -144,7 +141,7 @@ class World:
         (self.dsh / "scenario.json").write_text(json.dumps(SCRIPT))
         (self.dsh / "owner-script.json").write_text(json.dumps({"answers": ["proceed"]}))
         launcher = self.dsh / "dsh"
-        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_DSH}" --scenario "{self.dsh}" '
+        launcher.write_text(f'#!/bin/sh\nexec "{PYTHON}" "{FAKE_DSH}" --scenario "{self.dsh}" '
                             f'--owner "{OWNER}" --node-bin "{NODE}" "$@"\n')
         launcher.chmod(0o755)
         self.project.mkdir()
@@ -222,7 +219,7 @@ def test_a_create_run_builds_once_checks_reviews_and_installs(worlds, runtime):
     world = worlds[runtime]
     nodes = [call["node"] for call in world.calls()]
     assert nodes.count("emit") == 1, nodes
-    for reviewer in ("health_checker", "code_reviewer", "qa_director", "qa_judge", "overwatch"):
+    for reviewer in ("code_reviewer", "qa_director", "overwatch"):
         assert nodes.count(reviewer) == 1, (reviewer, nodes)
     # The builder worked in its workspace, a clone of the run's scratch repository.
     emit = next(call for call in world.calls() if call["node"] == "emit")

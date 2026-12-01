@@ -22,7 +22,7 @@ import delivery_fakes
 from refactory_dsh import cli, console, delivery, nn, projects, worktree
 from refactory_dsh.design import DesignMode
 from refactory_dsh.projects import projects_dir
-from tests_support import DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER, VERIFICATION_ANSWER, REVIEW_ANSWERS, FakeModel, git, git_repo, overwatch_judgment, qa_judgment, render, stub
+from tests_support import DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER, VERIFICATION_ANSWER, REVIEW_ANSWERS, FakeModel, git, git_repo, overwatch_judgment, render, stub
 
 NAME = "delivered_tool"
 FAKE_GH = Path(__file__).resolve().parent / "fake_gh.py"
@@ -185,7 +185,7 @@ def _answers(*emits: str) -> list[str]:
     """
     return [RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
             DESIGN_DOC_ANSWER, *emits,
-            *REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, REVIEW_ANSWERS[3]]
+            *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
 
 
 def _mode(**knobs) -> DesignMode:
@@ -245,15 +245,15 @@ OVERWATCH_HELD_LINE = "[overwatch] tool.py:1: nothing a user runs shows it (why:
 #: An emission materialise refuses: an edit to a file the last attempt does not have.
 REFUSED = "===EDIT: missing.py===\n<<<<<<< SEARCH\nnot there\n=======\nx\n>>>>>>> REPLACE\n"
 BUILT = render({"tool.py": "print('built')\n"})
-QA_JUDGE_MARK = "You are the QA judge."
+QA_JUDGE_MARK = "You are the judge."
 OVERWATCH_JUDGE_MARK = "Write `overwatch-verdict.json`"
 
 
-def _attempt(emission: str, *, judge: str | None = None, overwatch: str | None = None) -> list[str]:
+def _attempt(emission: str, *, overwatch: str | None = None) -> list[str]:
     """One attempt's answers: the emission, the reviews and the verifier beside the check,
-    then the judges' verdicts (the QA judge proceeds and the overwatch passes when not given)."""
-    return [emission, *REVIEW_ANSWERS[:3], VERIFICATION_ANSWER,
-            *([judge] if judge else []), *([overwatch] if overwatch else [])]
+    then the overwatch's verdict (C62: single judge)."""
+    return [emission, *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER,
+            *([overwatch] if overwatch else [])]
 
 
 def _limited(run: Path, *attempts: list[str], check: str = "python tool.py",

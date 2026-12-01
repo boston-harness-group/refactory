@@ -47,7 +47,7 @@ NAME = "created_pkg"
 
 #: A passing review round on the build loop: the three reviews and the verifier, then
 #: the overwatch's verdict (the QA judge proceeds by default, `tests_support.FakeModel`).
-LOOP_REVIEWS = [*REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, OVERWATCH_PASS]
+LOOP_REVIEWS = [*REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, OVERWATCH_PASS]
 
 #: The Task the per-item fixture binds to: the one `dataset_probe` ships, so the
 #: binding is to a real class of work rather than to a string in a prompt.
@@ -3607,7 +3607,7 @@ def test_every_reviewer_carries_the_acceptance_baseline():
     from refactory_dsh.design import _ACCEPTANCE_BASELINE
 
     graph = CreateMode().build()
-    for node_id in ("health_checker", "code_reviewer", "qa_director"):
+    for node_id in ("code_reviewer", "qa_director"):
         prompt = graph.nodes[node_id].prompt_template
         assert _ACCEPTANCE_BASELINE in prompt, (
             f"{node_id} must carry the acceptance baseline from design.py"
@@ -3811,14 +3811,14 @@ def test_reask_qa_walker_routes_through_rerun_node(tmp_path):
 
 
 def test_reask_qa_capped_by_qa_reasks_counter(tmp_path):
-    """What ends a run whose reviews keep failing is the build loop's own bound: a QA judge
+    """What ends a run whose reviews keep failing is the build loop's own bound: the overwatch
     that always says redo sends the build back within ``fix_rounds``, then the run stops
     as a draft, and nothing is installed."""
-    from tests_support import qa_judgment
+    from tests_support import overwatch_judgment
 
-    redo = qa_judgment("redo", must_fix=[{"source": "qa_director", "where": "mode.py:1",
-                                          "what": "it never counts", "why": "the brief",
-                                          "kind": "ask", "severity": "high", "breaks": "ask"}])
+    redo = overwatch_judgment("redo", must_fix=[{"source": "qa_director", "where": "mode.py:1",
+                                                 "what": "it never counts", "why": "the brief",
+                                                 "kind": "ask", "severity": "high", "breaks": "ask"}])
     rounds = []
     for n in range(4):
         rounds += [render({"ops.py": good_files(NAME)["ops.py"] + f"\n# try {n}\n"}),

@@ -2444,6 +2444,8 @@ def prepare_check(ctx: Any) -> Any:
                 verdict = finish.sent_back(ctx, verdict)
         return verdict
     except BuildLoopStop as stop:
+        if finish.fact(ctx) is not None and not finish.allows_round(ctx):
+            stop = BuildLoopStop(f"{finish.round_spent_reason(ctx)}: {stop}")
         if _draft_for_stop(ctx, stop, check_failing=True) is None:
             raise
         return "draft"

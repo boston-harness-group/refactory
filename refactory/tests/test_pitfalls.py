@@ -422,9 +422,9 @@ def test_new_project_design_run_passes_pitfalls_gate(tmp_path):
         "one plan",
         design_doc,
         render({"tool.py": "print('built')\n"}),
-        *REVIEW_ANSWERS[:3],
+        *REVIEW_ANSWERS[:2],
         VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[3],
+        REVIEW_ANSWERS[2],
     ]
     result = DesignMode().run(
         tmp_path / "run",

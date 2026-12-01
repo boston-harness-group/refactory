@@ -161,7 +161,7 @@ def test_a_check_beside_the_reviews_stopped_for_inactivity_ends_in_a_draft(tmp_p
     state = mode.state_dict()
     state["knobs"]["pr"]["value"] = False
     mode.load_state_dict(state)
-    reviews = ["health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER]
+    reviews = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
     model = FakeModel([SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
                        render({"tool.py": SILENT_TOOL}), *reviews, *[""] * 10])
     run = mode.run(tmp_path / "run", model=model, verdicts={"gate_strategy": "proceed"},
@@ -620,7 +620,7 @@ def test_the_check_beside_the_reviews_runs_in_its_own_copy(tmp_path, monkeypatch
 IN_COPY = 'case "$(basename "$(pwd)")" in check-*) true;; *) false;; esac'
 STUB_EMIT = "Write the artifact `stub_install`"
 STUB_FRONT = [SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER]
-STUB_REVIEWS = ["health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER]
+STUB_REVIEWS = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
 PACKAGE = '{"name": "stub-test", "dependencies": {}}\n'
 UPDATED = render({"app.py": "print('updated')\n"})
 #: A long installer error: the draft keeps 500 characters of what the check said.

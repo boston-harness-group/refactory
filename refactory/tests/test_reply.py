@@ -424,7 +424,7 @@ def test_a_correction_after_the_approval_is_built_before_the_next_round(tmp_path
     from refactory_dsh.design_ops import CORRECTIONS_PICKED, unapplied_corrections
     from refactory_dsh.steering import Ledger
 
-    run = _working_run(tmp_path, nodes=("health_checker",))
+    run = _working_run(tmp_path, nodes=("code_reviewer",))
     ledger = Ledger(run)
     review = ledger.visit("gate_strategy", READS)
     entry = ledger.verdict("gate_strategy", "proceed", review=review, answered=True)

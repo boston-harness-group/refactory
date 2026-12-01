@@ -2394,10 +2394,10 @@ def _reviews_line(ctx: Any, check_passed: bool, left: list[str]) -> str:
     if not (check_passed and _audit_passed(ctx)):
         return "**Reviews:** not all review steps completed."
     if left:
-        return ("**Reviews:** the health check, code review, independent verification, QA and "
+        return ("**Reviews:** the code review, independent verification, QA and "
                 f"overwatch audit found no core defect; {len(left)} non-core finding(s) are "
                 "listed under Follow-ups.")
-    return ("**Reviews:** the health check, code review, independent verification and QA found "
+    return ("**Reviews:** the code review, independent verification and QA found "
             "nothing blocking, and the overwatch audit passed.")
 
 

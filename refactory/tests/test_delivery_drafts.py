@@ -182,7 +182,7 @@ def test_pr_reviews_line_passed_on_excluded_row_with_valid_user_change(tmp_path)
     from types import SimpleNamespace
     found = SimpleNamespace(path=str(tmp_path), base=base, head=head, branch="refactory/run-test")
     body = delivery._body(ctx, found)
-    assert "the health check, code review, independent verification and QA found nothing blocking" in body
+    assert "the code review, independent verification and QA found nothing blocking" in body
     assert "not all review steps completed" not in body
 
 
@@ -192,24 +192,22 @@ def test_a_review_limit_at_gate_judges_with_a_passing_attempt_delivers_a_draft(g
     unresolved, with the attempts that named it. The overwatch judged beside it each round
     (C52)."""
     run = tmp_path / "run"
-    redo = qa_judgment("redo", must_fix=[QA_HELD], follow_ups=["document the --json flag"])
-    result, model = _limited(run, _attempt(BUILT, judge=redo),
-                             _attempt(render({"tool.py": "print('built!')\n"}), judge=redo,
-                                      overwatch=overwatch_judgment("pass")),
+    redo = overwatch_judgment("redo", must_fix=[QA_HELD], follow_ups=["document the --json flag"])
+    result, model = _limited(run, _attempt(BUILT, overwatch=redo),
+                             _attempt(render({"tool.py": "print('built!')\n"}), overwatch=redo),
                              review_attempts=2, fix_rounds=10)
     assert result.exit_ok, result.error
     assert result.facts["draft_delivery"] == {
         "reason": "review reloop limit reached after 2 review cycle(s)",
-        "unresolved": [{"text": QA_HELD_LINE, "source": "QA judge", "rounds": [1, 2]}]}
-    # The audit ran before both judges, and the overwatch judged beside the QA judge on
-    # each of the two rounds.
+        "unresolved": [{"text": QA_HELD_LINE, "source": "overwatch", "rounds": [1, 2]}]}
+    # The overwatch judged each of the two rounds.
     assert (run / "correction-audit.json").exists() and _asked(model, OVERWATCH_JUDGE_MARK) == 2
     assert result.facts["review_attempts_used"] == 2
     pull = _draft_pull(github)
     assert pull["draft"] is True and pull["title"] == "Do the thing"
     assert pull["body"].startswith(f"{delivery.DRAFT_MADE}\n{delivery.DRAFT_HEADING}\n"), pull["body"]
     assert "**Reason:** review reloop limit reached after 2 review cycle(s)" in pull["body"]
-    assert _draft_items(pull["body"]) == [f"- {QA_HELD_LINE} (source: QA judge) (rounds: 1, 2)"]
+    assert _draft_items(pull["body"]) == [f"- {QA_HELD_LINE} (source: overwatch) (rounds: 1, 2)"]
     assert delivery.BODY_START in pull["body"].split(delivery.DRAFT_END, 1)[1]
     assert result.facts["delivery_result"].startswith(f"draft: https://github.com/{LOGIN}/{NAME}/pull/1")
     assert _record(run)["draft"] is True and _record(run)["check_passed"] is True
@@ -230,7 +228,7 @@ def test_a_check_that_still_fails_at_its_limit_delivers_a_draft_marked_check_fai
     fact = result.facts["draft_delivery"]
     assert "check failures exhausted" in fact["reason"]
     assert fact["check_failing"] is True and fact["check_failure"] and fact["unresolved"] == []
-    assert _asked(model, QA_JUDGE_MARK) == 0 and _asked(model, OVERWATCH_JUDGE_MARK) == 0
+    assert _asked(model, OVERWATCH_JUDGE_MARK) == 0
     assert not (run / "correction-audit.json").exists()
     pull = _draft_pull(github)
     assert pull["draft"] is True and pull["title"] == "[check failing] Do the thing"
@@ -260,7 +258,7 @@ def test_the_refusal_bound_after_an_applied_commit_delivers_that_commit_as_a_dra
     are then refused until the bound. Attempt 1 goes to the report as a draft, listing the
     QA judge's item, and the refusals' rewrite of check.txt does not make its evidence stale."""
     run = tmp_path / "run"
-    result, model = _limited(run, _attempt(BUILT, judge=qa_judgment("redo", must_fix=[QA_HELD])),
+    result, model = _limited(run, _attempt(BUILT, overwatch=overwatch_judgment("redo", must_fix=[QA_HELD])),
                              [REFUSED], [REFUSED], refusal_attempts=2, review_attempts=3)
     assert result.exit_ok, result.error
     fact = result.facts["draft_delivery"]
@@ -269,11 +267,11 @@ def test_the_refusal_bound_after_an_applied_commit_delivers_that_commit_as_a_dra
     assert fact["reason"].startswith("emissions refused 2 consecutive times: your workspace at")
     assert "has no change from the last attempt" in fact["reason"]
     assert "check_failing" not in fact
-    assert fact["unresolved"] == [{"text": QA_HELD_LINE, "source": "QA judge", "rounds": [1]}]
+    assert fact["unresolved"] == [{"text": QA_HELD_LINE, "source": "overwatch", "rounds": [1]}]
     assert _asked(model, OVERWATCH_JUDGE_MARK) == 1  # beside the QA judge (C52)
     pull = _draft_pull(github)
     assert pull["draft"] is True and pull["title"] == "Do the thing"
-    assert _draft_items(pull["body"]) == [f"- {QA_HELD_LINE} (source: QA judge) (rounds: 1)"]
+    assert _draft_items(pull["body"]) == [f"- {QA_HELD_LINE} (source: overwatch) (rounds: 1)"]
     assert _remote_head(github, f"{LOGIN}/{NAME}", pull["head"]) == result.facts["commit"]
 
 
@@ -292,16 +290,15 @@ def test_an_overwatch_redo_at_the_review_limit_delivers_a_draft(github, tmp_path
 
 
 def test_both_judges_items_go_back_as_one_and_join_one_draft_at_the_limit(github, tmp_path):
-    """C52: the QA judge and the overwatch both send the change back on the same round. One
+    """C62: the overwatch sends the change back with both items on the same round. One
     send-back carries both items and spends one attempt; at the limit both join one draft."""
     run = tmp_path / "run"
-    result, _ = _limited(run, _attempt(BUILT, judge=qa_judgment("redo", must_fix=[QA_HELD]),
-                                       overwatch=overwatch_judgment("redo", must_fix=[OVERWATCH_HELD])),
+    result, _ = _limited(run, _attempt(BUILT, overwatch=overwatch_judgment("redo", must_fix=[QA_HELD, OVERWATCH_HELD])),
                          review_attempts=1)
     assert result.exit_ok, result.error
     assert result.facts["review_attempts_used"] == 1 and result.facts["attempts_used"] == 1
     assert result.facts["draft_delivery"]["unresolved"] == [
-        {"text": QA_HELD_LINE, "source": "QA judge", "rounds": [1]},
+        {"text": QA_HELD_LINE, "source": "overwatch", "rounds": [1]},
         {"text": OVERWATCH_HELD_LINE, "source": "overwatch", "rounds": [1]}]
     assert (run / "reviews/qa-gate.txt").read_text().startswith("draft: ")
     assert len(_draft_items(_draft_pull(github)["body"])) == 2
@@ -399,15 +396,14 @@ def test_the_overall_limit_on_a_review_send_back_drafts_through_the_overwatch(gi
     # The rebuild differs from attempt 1, or materialise reads it as no change.
     rebuilt = render({"tool.py": "print(\u0027built\u0027)\n# rebuilt after the QA send-back\n"})
     result, model = _limited(run,
-                             _attempt(BUILT, judge=qa_judgment("redo", must_fix=[QA_HELD])),
-                             _attempt(rebuilt, judge=qa_judgment("redo", must_fix=[QA_HELD]),
-                                      overwatch=overwatch_judgment("pass")),
+                             _attempt(BUILT, overwatch=overwatch_judgment("redo", must_fix=[QA_HELD])),
+                             _attempt(rebuilt, overwatch=overwatch_judgment("redo", must_fix=[QA_HELD])),
                              check_attempts=2, review_attempts=3, check_attempt_cap=0, fix_rounds=10)
     assert result.exit_ok, result.error
     fact = result.facts["draft_delivery"]
     assert fact["reason"] == "authoring unresolved after 2 attempt(s)" and "check_failing" not in fact
     # The same item was named in both attempts, so both rounds are recorded.
-    assert fact["unresolved"] == [{"text": QA_HELD_LINE, "source": "QA judge", "rounds": [1, 2]}]
+    assert fact["unresolved"] == [{"text": QA_HELD_LINE, "source": "overwatch", "rounds": [1, 2]}]
     assert _asked(model, OVERWATCH_JUDGE_MARK) == 2 and (run / "correction-audit.json").exists()
     pull = _draft_pull(github)
     assert pull["draft"] is True and pull["title"] == "Do the thing"
@@ -421,14 +417,14 @@ def test_the_overall_limit_on_a_check_failure_drafts_straight_to_the_report(gith
     failings = [[render({"tool.py": f"print('built')\nraise SystemExit({i})\n"})]
                 for i in range(1, 12)]
     result, model = _limited(run,
-                             _attempt(BUILT, judge=qa_judgment("redo", must_fix=[QA_HELD])),
+                             _attempt(BUILT, overwatch=overwatch_judgment("redo", must_fix=[QA_HELD])),
                              *failings,
                              check_attempts=5, review_attempts=3, check_attempt_cap=0)
     assert result.exit_ok, result.error
     fact = result.facts["draft_delivery"]
     assert "check failures exhausted" in fact["reason"] and fact["check_failing"] is True
     # Both judges judged attempt 1 (C52); the check-failing attempts reach neither.
-    assert _asked(model, QA_JUDGE_MARK) == 1 and _asked(model, OVERWATCH_JUDGE_MARK) == 1
+    assert _asked(model, OVERWATCH_JUDGE_MARK) == 1
     pull = _draft_pull(github)
     assert pull["draft"] is True and pull["title"] == "[check failing] Do the thing"
     assert _remote_head(github, f"{LOGIN}/{NAME}", pull["head"]) == result.facts["commit"]
@@ -449,11 +445,11 @@ def test_the_refusal_bound_after_a_failing_check_is_a_check_failing_draft(github
 
 
 def test_a_later_qa_proceed_clears_the_earlier_qa_items_from_an_overwatch_draft(github, tmp_path):
-    """Attempt 1: the QA judge sends it back. Attempt 2: the QA judge proceeds and the
-    overwatch sends it back at the review limit. The draft lists only the overwatch's item."""
+    """Attempt 1: the overwatch sends it back. Attempt 2: the overwatch sends it back
+    with a different item at the review limit. The draft lists only the second item."""
     run = tmp_path / "run"
     held = overwatch_judgment("redo", must_fix=[OVERWATCH_HELD])
-    result, _ = _limited(run, _attempt(BUILT, judge=qa_judgment("redo", must_fix=[QA_HELD])),
+    result, _ = _limited(run, _attempt(BUILT, overwatch=overwatch_judgment("redo", must_fix=[QA_HELD])),
                          _attempt(render({"tool.py": "print('built!')\n"}), overwatch=held),
                          review_attempts=2)
     assert result.exit_ok, result.error

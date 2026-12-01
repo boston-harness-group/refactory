@@ -50,9 +50,9 @@ PRE_GATE = [
 
 POST_GATE_PROCEED = [
     render({"tool.py": "print('built')\n"}),
-    *REVIEW_ANSWERS[:3],
+    *REVIEW_ANSWERS[:2],
     VERIFICATION_ANSWER,
-    REVIEW_ANSWERS[3],
+    REVIEW_ANSWERS[2],
 ]
 
 POST_GATE_RELOOP = [

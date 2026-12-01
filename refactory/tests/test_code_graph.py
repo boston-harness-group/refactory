@@ -663,7 +663,7 @@ def _design_run_with_knobs(tmp_path, brief, answers, extra_knobs=None):
 
 
 BUILD = [render({"tool.py": "def build():\n    print('built')\n"}),
-        "health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+        "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
 
 
 def _graph_paragraph_in(prompt: str) -> bool:
@@ -952,9 +952,9 @@ def test_usage_counts_queries_per_node_from_the_run_s_events(tmp_path):
         _event(410, "pitfalls_researcher", "node_started"),
         _event(500, "pitfalls_researcher", "node_completed"),
         # Two nodes at once (a fork): a query then names no single node.
-        _event(600, "health_checker", "worker", "starting"),
+        _event(600, "code_reviewer", "worker", "starting"),
         _event(650, "verifier", "worker", "starting"),
-        _event(700, "health_checker", "worker", "budget_exhausted"),
+        _event(700, "code_reviewer", "worker", "budget_exhausted"),
         _event(800, "verifier", "worker", "completed"),
         # Still running when the report reads the log.
         _event(900, "design_doc", "node_started"),

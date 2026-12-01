@@ -361,7 +361,8 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     const s = new Spine(graph)
     toTheJudge(s)
     s.complete('overwatch')
-    s.verdict('read_overwatch', 'reread', 'overwatch-verdict.json holds no JSON object')    expect(ids(s)).toEqual(['overwatch'])
+    s.verdict('read_overwatch', 'reread', 'overwatch-verdict.json holds no JSON object')
+    expect(ids(s)).toEqual(['overwatch'])
     s.complete('overwatch')
     s.verdict('read_overwatch', 'proceed')
     s.verdict('gate_judges', 'proceed')
@@ -374,7 +375,8 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     s.complete('overwatch')
     s.verdict('read_overwatch', 'proceed')
     s.verdict('gate_judges', 'reloop', 'the judge sent it back')
-    toTheBuilder(s)    const reopened = s.state().completed as string[]
+    toTheBuilder(s)
+    const reopened = s.state().completed as string[]
     for (const n of ['overwatch', 'read_overwatch', 'audit_corrections']) expect(reopened).not.toContain(n)
   })
 

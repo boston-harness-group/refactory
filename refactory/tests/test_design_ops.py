@@ -566,8 +566,8 @@ def test_on_the_walker_a_correction_given_during_the_reviews_is_built_before_del
 
     second = render({"tool.py": "VERSION = 1\nNAME = 'tool'\nreconnects = 0\n"})
     first = render({"tool.py": "VERSION = 1\nNAME = 'tool'\n"})
-    model = Steered([*T._answers(first), corrected, second, *REVIEW_ANSWERS[:3],
-                     VERIFICATION_ANSWER, REVIEW_ANSWERS[3]])
+    model = Steered([*T._answers(first), corrected, second, *REVIEW_ANSWERS[:2],
+                     VERIFICATION_ANSWER, REVIEW_ANSWERS[2]])
     result = T._design(run, model, T._target(tmp_path / "repo", T.PINNED))
     assert result.exit_ok, result.error
     applied = [p for p in model.prompts if "corrections when approving the design, or since" in p]
@@ -666,13 +666,13 @@ def test_on_the_walker_design_send_backs_reopen_the_whole_round_and_only_it():
     graph = DesignMode().build()
     before = ["gate_strategy", "pick_corrections", "apply_corrections", "emit", "materialise",
               "prepare_check", "fork_qa", "code_reviewer", "check", "join_qa", "gate_check",
-              "synthesize_qa", "audit_corrections", "fork_judges", "qa_judge", "read_qa_judge",
-              "overwatch", "read_overwatch", "join_judges", "gate_judges", "report", "deliver"]
+              "synthesize_qa", "audit_corrections",
+              "overwatch", "read_overwatch", "gate_judges", "report", "deliver"]
     after_check = _reopened(graph, before, "gate_check", "pick_corrections")
     assert {"fork_qa", "code_reviewer", "check", "join_qa", "emit"} <= set(after_check)
     assert not {"gate_strategy", "report", "deliver", "synthesize_qa"} & set(after_check)
     after_delivery = _reopened(graph, before, "delivery_gate", "pick_corrections")
-    assert {"report", "deliver", "emit", "gate_judges", "qa_judge", "overwatch"} <= set(after_delivery)
+    assert {"report", "deliver", "emit", "gate_judges", "overwatch"} <= set(after_delivery)
     assert "gate_strategy" not in after_delivery
 
 

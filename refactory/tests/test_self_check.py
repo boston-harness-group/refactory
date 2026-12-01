@@ -31,11 +31,11 @@ from refactory_dsh.paths import REPO_ROOT
 from refactory_dsh.run import main as node_main
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
                            RESEARCH_ANSWER, REVIEW_ANSWERS, VERIFICATION_ANSWER, FakeModel,
-                           early_asks_judgment, git, git_repo, render)
+                           git, git_repo, render)
 
 NAME = "selfcheck_tool"
 CHECK = "python -m pytest -q tests"
-HEALTH = "You are the health checker."
+HEALTH = "And check three things a person checks first"
 EMIT = "Write the artifact `"
 
 
@@ -90,7 +90,7 @@ PINNED = {
 def _answers(*emits: str) -> list[str]:
     return [RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
             DESIGN_DOC_ANSWER, *emits,
-            *REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, REVIEW_ANSWERS[3]]
+            *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
 
 
 def _mode(**knobs) -> DesignMode:

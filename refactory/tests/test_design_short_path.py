@@ -125,7 +125,7 @@ def _design_run(tmp_path, brief, answers):
 
 
 BUILD = [render({"tool.py": "def build():\n    print('built')\n"}),
-         "health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+         "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
 
 
 def test_a_scoped_change_runs_the_short_path_end_to_end(tmp_path, monkeypatch):

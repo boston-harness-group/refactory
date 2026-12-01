@@ -28,7 +28,7 @@ NAME = "looped_pkg"
 BUILDER = "Write the package `"
 
 #: What the three reviews and the verifier answer on a passing round.
-PASSING_REVIEWS = ["health: the package runs", "code review: it matches the design",
+PASSING_REVIEWS = ["code review: it matches the design",
                    "qa: every criterion holds", VERIFICATION_ANSWER]
 
 
@@ -128,7 +128,7 @@ def test_a_failing_package_check_sends_one_fix_up_with_its_reason(tmp_path, proj
     from refactory_dsh import fix_tier
     assert fix_tier.FIX_MARK in builds[1] and BUILDER not in builds[1]
     # The fix-up ran no review: one review round, after the second build.
-    reviews = [i for i, prompt in enumerate(model.prompts) if "You are the health checker." in prompt]
+    reviews = [i for i, prompt in enumerate(model.prompts) if "check three things" in prompt]
     assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])
     assert (registry.workspace_root(project) / NAME / "README.md").read_text() == readme
 
@@ -400,10 +400,10 @@ def test_refactorys_own_rules_never_reach_a_packages_reviewers(mode):
 
 
 class _QaJudgeWritesInput(_ReviewerWritesInput):
-    """The QA judge runs the package on the person's own input on round 1, and says redo."""
+    """The overwatch runs the package on the person's own input on round 1, and says redo."""
 
     def complete(self, prompt, *, system="", workdir=None, cwd=None, env=None, confine=False):
-        if "You are the QA judge." in prompt and not self.wrote:
+        if "overwatch-verdict.json" in prompt and not self.wrote:
             (self.plates / "p1.csv").write_text("well,value\nA1,9\n")
             self.wrote = True
         return FakeModel.complete(self, prompt, system=system, workdir=workdir, cwd=cwd,
@@ -416,16 +416,16 @@ def test_a_write_by_a_judge_that_sends_the_build_back_is_caught(tmp_path, projec
     window first, so the builder is told, the damage is the run's record, and nothing is
     installed over it unnoticed."""
     from test_empty_input_check import REFUSES, plate_files
-    from tests_support import qa_judgment
+    from tests_support import overwatch_judgment
 
     plates = tmp_path / "plates"
     plates.mkdir()
     (plates / "p1.csv").write_text("well,value\nA1,0.1\nA2,0.2\n")
     files = plate_files(NAME, REFUSES)
     retouched = {"README.md": files["README.md"] + "\nIt never writes into its input.\n"}
-    redo = qa_judgment("redo", must_fix=[{"source": "qa_director", "where": "ops.py:1",
-                                          "what": "say more", "why": "the brief", "kind": "ask",
-                                          "severity": "high", "breaks": "ask"}])
+    redo = overwatch_judgment("redo", must_fix=[{"source": "qa_director", "where": "ops.py:1",
+                                                 "what": "say more", "why": "the brief", "kind": "ask",
+                                                 "severity": "high", "breaks": "ask"}])
     model = _QaJudgeWritesInput([*script()[:4], render(files), *PASSING_REVIEWS, redo,
                                  render(retouched), *PASSING_REVIEWS, OVERWATCH_PASS], plates)
     create_module.create(_config(tmp_path, requires_input="input_dir",
@@ -544,7 +544,7 @@ def test_a_mode_that_fails_on_the_sample_is_fixed_before_any_review(tmp_path, pr
     # It also wrote into its copy of the sample (C33): the builder is told both at once.
     assert "wrote into its copy of the input" in told and "touched.txt" in told
     # The fix-up ran no review; the one review round followed the fixed build.
-    reviews = [i for i, p in enumerate(model.prompts) if "You are the health checker." in p]
+    reviews = [i for i, p in enumerate(model.prompts) if "check three things" in p]
     assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])
     run = tmp_path / "run"
     records = [json.loads(line) for line in (run / "self-check-record.jsonl").read_text().splitlines()]
@@ -637,7 +637,7 @@ def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path,
     assert "on its adversarial cases, all at once, before any review" in builds[0]
     told = _told(builds[1])
     assert "the case 'a folder with no plate CSV', declared to fail" in told
-    reviews = [i for i, p in enumerate(model.prompts) if "You are the health checker." in p]
+    reviews = [i for i, p in enumerate(model.prompts) if "check three things" in p]
     assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])
     run = tmp_path / "run"
     records = [json.loads(line) for line in (run / "self-check-record.jsonl").read_text().splitlines()]
