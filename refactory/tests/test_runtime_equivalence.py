@@ -648,8 +648,12 @@ def _normalise_patch_content(patches: list) -> list:
     """Decode each patch's content string to a Python object so both sides serialise the same."""
     result = []
     for path, content in patches:
+        if not isinstance(content, str):
+            result.append([path, content])
+            continue
+        sanitised = re.sub(r"(?<=: )<[A-Z]+>(?=[,\n\r}\] ])", r'"\g<0>"', content)
         try:
-            entries = json.loads(content) if isinstance(content, str) else content
+            entries = json.loads(sanitised)
         except (json.JSONDecodeError, TypeError):
             result.append([path, content])
             continue
@@ -667,9 +671,8 @@ def _strip_confinement_patches(aspect: str, key: str, side: str, value: str | No
     """
     if aspect != "routes" or value is None:
         return value
-    sanitised = re.sub(r"(?<=: )<[A-Z]+>(?=[,\n\r}\] ])", '"\\g<0>"', value)
     try:
-        route = json.loads(sanitised)
+        route = json.loads(value)
     except (json.JSONDecodeError, TypeError):
         return value
     patches = route.get("patches")
