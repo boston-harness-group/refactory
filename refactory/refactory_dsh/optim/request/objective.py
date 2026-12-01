@@ -123,6 +123,27 @@ def objective_lines(parsimony: float | None, *, item_mean: bool = False,
     return ["## What the score measures", *text.split("\n"), ""] if text else []
 
 
+def generalisation_lines(*, gated: bool | str = False) -> list[str]:
+    """Guidance for writing changes that generalise to unseen items."""
+    if gated:
+        selects = ("A change is kept only if it scores better on held-out validation "
+                   "items the optimizer never sees.")
+    else:
+        selects = ("A change is kept only if it scores better on the train items shown "
+                   "here; there is no separate validation set.")
+    return [
+        "## Writing changes that generalise",
+        selects,
+        "Write rules that would help on NEW items of the task, motivated by patterns "
+        "across several failures where possible, not by a single item. "
+        "Never quote or closely paraphrase item inputs or expected answers in an edit: "
+        "a rule that embeds a specific item's text will not generalise. "
+        "Before proposing a rule, check it against the PASSING items shown — a rule "
+        "that would flip a passing item is a regression.",
+        "",
+    ]
+
+
 def objective_with_policy(parsimony: float | None, *, item_mean: bool = False,
                           gated: bool | str = False) -> str:
     """What the score measures (`objective_text`) and, on its own line, the run's compute

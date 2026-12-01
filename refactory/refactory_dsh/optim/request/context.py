@@ -712,7 +712,7 @@ class ProposalContext:
         from .composition import REFERENCE_HEADING, REFERENCE_POINTER, _blocks_section, _fit_state, _item_count, composition_section, operation_lines, pipeline_view_lines
         from .edits import _available_section
         from .items import _item_evidence, _trajectories
-        from .objective import _rules_text, _table, answer_instructions, bundle_instructions, fmt_score, objective_lines, time_lines
+        from .objective import _rules_text, _table, answer_instructions, bundle_instructions, fmt_score, generalisation_lines, objective_lines, time_lines
         self.omissions.clear()
         self.fit_sizes.clear()
         sections = [
@@ -732,6 +732,7 @@ class ProposalContext:
             "",
             *objective_lines(self.parsimony, item_mean=self.score_is_item_mean,
                              gated=self.selection),
+            *generalisation_lines(gated=self.selection),
             *time_lines(self.time_facts),
             *([self.steering, ""] if self.steering.strip() else []),
             *_summary_section(self.summary),

@@ -348,3 +348,18 @@ def test_a_tiny_room_keeps_the_cut_marker_whole():
     short = _shrunk_edit(None, part, "[set_knob k]", 30)
     assert short.endswith("middle cut]…") and short.startswith("[set_knob k]")
     assert f"[{len(part)} chars, middle cut]" in short
+
+
+def test_the_request_includes_generalisation_guidance_under_val_gate():
+    text = ProposalContext(parsimony=0.0, selection="single").render()
+    assert "## Writing changes that generalise" in text
+    assert "held-out validation items the optimizer never sees" in text
+    assert "Never quote or closely paraphrase" in text
+    assert "check it against the PASSING items" in text
+
+
+def test_the_request_includes_generalisation_guidance_without_val_gate():
+    text = ProposalContext(parsimony=0.0, selection="").render()
+    assert "## Writing changes that generalise" in text
+    assert "train items shown here" in text
+    assert "no separate validation set" in text
