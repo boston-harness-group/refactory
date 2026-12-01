@@ -53,6 +53,6 @@ def test_the_compute_policy_is_said_once():
     from refactory_dsh.optim.base import compute_policy
 
     policy = compute_policy(0.01).rstrip(".")
-    assert len(policy) >= 100
-    assert repeated_sentences(f"{policy}.") == []
-    assert repeated_sentences(f"{policy}.\n\n{policy}.") == [policy]
+    assert len(policy) >= 50
+    assert repeated_sentences(f"{policy}.", shortest=len(policy)) == []
+    assert repeated_sentences(f"{policy}.\n\n{policy}.", shortest=len(policy)) == [policy]

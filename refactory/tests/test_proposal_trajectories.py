@@ -652,8 +652,12 @@ def test_text_only_keeps_the_budget_guard():
         def require_usage_capability(self, available: bool) -> None:
             pass
 
+    from refactory_dsh.optim.random_optimizer import _ToolCallGuard
+
     guarded = text_only(_UnmeteredModel(Inner(), Budget()))
-    assert isinstance(guarded, _UnmeteredModel) and guarded._model.policy == "none"
+    assert isinstance(guarded, _ToolCallGuard)
+    inner = guarded._inner
+    assert isinstance(inner, _UnmeteredModel) and inner._model.policy == "none"
     with pytest.raises(BudgetExhausted):
         guarded.complete("p")
 
