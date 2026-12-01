@@ -665,6 +665,10 @@ def test_which_failures_are_crashes():
     assert is_transport_failure("getaddrinfo ENOTFOUND api.example.com")
     assert not is_transport_failure("ModuleNotFoundError: No module named 'foo'")
     assert not is_transport_failure("FileNotFoundError: [Errno 2] No such file or directory")
+    # is_infrastructure_failure: enotfound must not match inside FileNotFoundError.
+    from refactory_dsh.model import is_infrastructure_failure
+    assert is_infrastructure_failure("getaddrinfo ENOTFOUND api.example.com")
+    assert not is_infrastructure_failure("FileNotFoundError: [Errno 2] No such file or directory")
 
 
 def test_the_optimizer_is_told_what_a_crash_does():

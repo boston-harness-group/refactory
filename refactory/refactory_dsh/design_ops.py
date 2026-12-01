@@ -1744,9 +1744,6 @@ def _refused_verdict(ctx: Any) -> Verdict | None:
         val = ctx.facts.get(key, "")
         if val:
             review_findings.append(f"{key}: {val}")
-    for item in ctx.facts.get("early_asks_not_built", []):
-        if item:
-            review_findings.append(f"early_asks: {item}")
 
     # Only track fingerprints for genuine empty/no-change emissions.
     # Malformed edits (search text not found, bad headers, etc.) are the model
@@ -4324,6 +4321,17 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
     return found
 
 
+def verifier_findings(ctx: Any) -> list[dict[str, str]]:
+    """The verifier's findings with ids (``V1``, ``V2``...): advisory, never blocking alone."""
+    from refactory_dsh.create_ops import blocking_findings, split_core
+
+    if not ctx.exists(VERIFICATION):
+        return []
+    core, _ = split_core(blocking_findings(ctx.read_text(VERIFICATION)))
+    return [{"id": f"V{n}", "source": "verifier", "text": text}
+            for n, text in enumerate(dict.fromkeys(core), 1)]
+
+
 def _findings_section(findings: list[dict[str, str]]) -> str:
     """``## Findings to account for`` in the synthesis: each core finding with its id."""
     if not findings:
@@ -4581,7 +4589,9 @@ def gate_judges(ctx: Any) -> Any:
                 for item in (ow.unjudged if ow is not None and ow.verdict != "redo" else ())),
               *(f"correction {key}: the judge did not judge it"
                 for key in required if ow is not None and key not in judged),
-              *([unread] if unread else []), *not_on_base, *_unverified_follow_ups(ctx)]
+              *([unread] if unread else []), *not_on_base, *_unverified_follow_ups(ctx),
+              *(f"verifier finding (advisory): {f['id']} — {f['text']}"
+                for f in verifier_findings(ctx))]
 
     if lines:
         body = ["The judge sent the change back. Fix each of these:", *(f"- {line}" for line in lines)]
@@ -4601,9 +4611,8 @@ def gate_judges(ctx: Any) -> Any:
         routed = _send_back(ctx, "reviews/qa-gate.txt", "qa_gate", reason)
         if str(routed) != "reloop":
             _set_facts(ctx, fix_tier.cleared())
+        record_follow_ups(ctx, _JUDGE, follow)
         if isinstance(ctx.facts.get("draft_delivery"), dict):
-            # On as a draft: what holds nothing back still goes to the pull request.
-            record_follow_ups(ctx, _JUDGE, follow)
             ctx.set_fact("draft_delivery", {**ctx.facts["draft_delivery"],
                                             "unresolved": _unresolved(ctx)})
         return routed
@@ -4616,8 +4625,10 @@ def gate_judges(ctx: Any) -> Any:
     advisory = "" if narrowed else _review_questions_advisory(ctx)
     summary = unread or ("the judge passed" if ow.verdict == "pass" else
                          "the judge found nothing that holds the change back")
+    findings_by_id = {f["id"]: f["text"] for f in _round_findings(ctx)}
     dismissed = [f"dismissed [{item['source']}] {item.get('finding_id') or ''} "
-                 f"{item['finding']} — {item['why']}"
+                 f"{findings_by_id.get(item.get('finding_id', ''), item['finding'])} "
+                 f"— judge: {item['why']}"
                  + (f" (re-ran: {item['rerun']})" if item.get("rerun") else "")
                  for item in (ow.dismissed if ow is not None else ())]
     if dismissed:

@@ -309,13 +309,14 @@ def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     """The finding ids (``ids``, `design_ops.design_findings`) the verdict does not account
     for (C62): a finding is accounted for when a must-fix item names it (``finding_id``)
     and blocks (`blocks`), or a ``dismissed`` entry names it with the check the judge
-    re-ran (``rerun``), or marks it ``not_a_finding``. A dismissal or a demotion without a
-    re-run does not account for it, and a follow-up line never does: the judge may not
-    dismiss or demote a reviewer's core finding on reading alone."""
+    re-ran (``rerun``). ``not_a_finding`` alone does not account for a core finding: only
+    evidence from a re-run does. A dismissal or a demotion without a re-run does not
+    account for it, and a follow-up line never does: the judge may not dismiss or demote
+    a reviewer's core finding on reading alone."""
     kept = {item.get("finding_id", "").strip() for item in judgment.must_fix
             if blocks(item)}
     set_aside = {item.get("finding_id", "").strip() for item in judgment.dismissed
-                 if str(item.get("rerun") or "").strip() or _met(item.get("not_a_finding"))}
+                 if str(item.get("rerun") or "").strip()}
     return [key for key in ids if key not in kept | set_aside]
 
 

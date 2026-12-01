@@ -53,6 +53,8 @@ def _isolate_home(patch: pytest.MonkeyPatch, home: Path) -> None:
     patch.setenv("GH_CONFIG_DIR", str(home / "gh"))
     for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
         patch.delenv(name, raising=False)
+    # A prior create/edit call may have set this; a test must not inherit it.
+    patch.delenv("REFACTORY_PROJECT", raising=False)
     # A person's own Claude Code choice would change every claude_code worker's route.
     patch.delenv("REFACTORY_CLAUDE_EXECUTABLE", raising=False)
     patch.delenv("REFACTORY_BACKGROUND_QUIET_S", raising=False)

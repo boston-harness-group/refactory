@@ -4138,16 +4138,17 @@ FOLLOW_UPS = "reviews/follow-ups.json"
 
 
 def record_follow_ups(ctx: Any, gate: str, findings: list[str]) -> None:
-    """Merge ``gate``'s follow-ups with its previous ones (a fix round's judge only sees
-    its own items, so earlier follow-ups about the broader change must be kept).
+    """Replace ``gate``'s follow-ups with this round's (a fix round's judge only reviews
+    its own items, so follow-ups it does not mention are ones a prior round raised and this
+    round fixed — keeping them would list fixed items on the PR).
 
-    Called only when the gate proceeds, so ``reviews/follow-ups.md`` always says what the
-    delivered change leaves.
+    Called on every gate decision — send-back or proceed — so the PR always reflects the
+    latest round's state.
     """
     recorded = ctx.read_json(FOLLOW_UPS, {}) if ctx.exists(FOLLOW_UPS) else {}
     if not isinstance(recorded, dict):
         recorded = {}
-    recorded[gate] = list(dict.fromkeys([*recorded.get(gate, []), *findings]))
+    recorded[gate] = list(dict.fromkeys(findings))
     ctx.write_json(FOLLOW_UPS, recorded)
     lines = [f"- {item}" for item in follow_ups(ctx)]
     ctx.write_text("reviews/follow-ups.md",

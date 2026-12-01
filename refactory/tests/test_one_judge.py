@@ -81,7 +81,10 @@ def test_no_findings_no_section(tmp_path):
 @pytest.mark.parametrize("must_fix, dismissed, left", [
     ([_keep("R1"), _keep("R2"), _keep("Q1")], [], []),
     ([_keep("R1")], [_set_aside("R2", rerun="pytest -k limit: passes"),
-                     _set_aside("Q1", not_a_finding=True)], []),
+                     _set_aside("Q1", rerun="re-ran: not real")], []),
+    # not_a_finding alone does not account for a core finding: evidence required
+    ([_keep("R1")], [_set_aside("R2", rerun="pytest -k limit: passes"),
+                     _set_aside("Q1", not_a_finding=True)], ["Q1"]),
     # set aside on reading alone, or demoted with no re-run: not accounted for
     ([_keep("R1")], [_set_aside("R2"), _set_aside("Q1", demoted_to="follow_up")], ["R2", "Q1"]),
     ([], [], ["R1", "R2", "Q1"]),
@@ -230,32 +233,113 @@ def test_qa_directors_fix_round_prompt_includes_the_live_run():
 
 def test_dismissed_findings_appear_in_the_follow_ups(tmp_path):
     """When the judge dismisses a finding with a rerun, the dismissal is listed as a
-    follow-up so it appears on the pull request for transparency."""
+    follow-up so it appears on the pull request for transparency. The PR shows the
+    reviewer's original finding text, not the judge's paraphrase."""
     from refactory_dsh.create_ops import FOLLOW_UPS
 
     ctx = _ctx(tmp_path, json.dumps({
         "verdict": "pass", "must_fix": [], "follow_ups": ["minor"], "corrections": [],
         "dismissed": [_set_aside("R1", rerun="re-ran: fine"),
                       _set_aside("R2", rerun="checked limit: passes"),
-                      _set_aside("Q1", not_a_finding=True)]}))
+                      _set_aside("Q1", rerun="re-ran sample: works")]}))
     assert design_ops.read_overwatch(ctx) == "proceed"
     assert design_ops.gate_judges(ctx) == "proceed"
     recorded = ctx.read_json(FOLLOW_UPS, {})
     combined = " ".join(recorded.get("judge", []))
     assert "dismissed" in combined and "re-ran" in combined
+    assert "divides by zero" in combined, "PR must show the reviewer's finding text"
+    assert "judge:" in combined, "PR must attribute the reason to the judge"
 
 
-def test_follow_ups_are_merged_across_rounds_not_replaced(tmp_path):
-    """A fix round's judge only sees fix items; earlier follow-ups about the broader change
-    must survive into the final pull request."""
+def test_follow_ups_are_replaced_per_round_so_fixed_items_drop(tmp_path):
+    """Each round replaces follow-ups: a fix round that fixes A and adds B leaves only B."""
     from refactory_dsh.create_ops import record_follow_ups, FOLLOW_UPS
 
     ctx = nn.RunContext(tmp_path, facts={})
     record_follow_ups(ctx, "judge", ["finding A from round 1", "finding B from round 1"])
-    record_follow_ups(ctx, "judge", ["finding C from round 2"])
+    record_follow_ups(ctx, "judge", ["finding B from round 1", "finding C from round 2"])
     recorded = ctx.read_json(FOLLOW_UPS, {})
-    assert recorded["judge"] == [
-        "finding A from round 1", "finding B from round 1", "finding C from round 2"]
+    assert recorded["judge"] == ["finding B from round 1", "finding C from round 2"]
+    assert "finding A from round 1" not in recorded["judge"], "fixed item must not survive"
+
+
+def test_not_a_finding_without_rerun_does_not_account_for_a_core_finding(tmp_path):
+    """not_a_finding alone is the judge's reading — a core finding needs evidence from a
+    re-run to be set aside. Without it, the finding stays unaccounted."""
+    ctx = _ctx(tmp_path, json.dumps({
+        "verdict": "pass", "must_fix": [_keep("R1"), _keep("R2")], "follow_ups": [],
+        "corrections": [], "dismissed": [_set_aside("Q1", not_a_finding=True)]}),
+        overwatch_rereads=1)
+    assert design_ops.read_overwatch(ctx) == "proceed"
+    routed = design_ops.gate_judges(ctx)
+    assert str(routed) == "reloop", "Q1 dismissed with not_a_finding alone must come back"
+    sent = ctx.read_text("reviews/overwatch-gate.txt")
+    assert "the output file is empty" in sent, "Q1's reviewer text must appear"
+
+
+def test_send_back_then_proceed_replaces_follow_ups(tmp_path):
+    """Full flow: round 1 sends back with follow-up A; round 2 fixes A and adds B.
+    The PR lists only B, not A."""
+    from refactory_dsh.create_ops import FOLLOW_UPS
+
+    # Round 1: judge keeps R1 (sends back), follow-up A.
+    ctx = _ctx(tmp_path, overwatch_judgment(
+        "redo", must_fix=[_keep("R1"), _keep("R2"), _keep("Q1")],
+        follow_ups=["follow-up A from round 1"]), overwatch_rereads=1)
+    assert design_ops.read_overwatch(ctx) == "proceed"
+    routed = design_ops.gate_judges(ctx)
+    assert str(routed) == "reloop"
+    r1 = ctx.read_json(FOLLOW_UPS, {})
+    assert any("follow-up A" in s for s in r1.get("judge", [])), "round 1 must record A"
+
+    # Round 2: judge passes, follow-up B (A was fixed).
+    ctx.write_text(judges.OVERWATCH_VERDICT, json.dumps({
+        "verdict": "pass", "must_fix": [_keep("R1"), _keep("R2"), _keep("Q1")],
+        "follow_ups": ["follow-up B from round 2"], "corrections": [], "dismissed": []}))
+    ctx.write_json(design_ops.FINDINGS_FILE, design_ops.design_findings(ctx))
+    ctx.set_fact("overwatch_rereads", 1)
+    assert design_ops.gate_judges(ctx) == "proceed"
+    r2 = ctx.read_json(FOLLOW_UPS, {})
+    judge_follow = r2.get("judge", [])
+    assert any("follow-up B" in s for s in judge_follow), "round 2 must record B"
+    assert not any("follow-up A" in s for s in judge_follow), "A was fixed: must not survive"
+
+
+def test_verifier_findings_get_ids_and_appear_as_advisories(tmp_path):
+    """The verifier's BLOCKING findings get V-prefixed ids and appear on the PR as
+    advisory follow-ups. They never block alone."""
+    from refactory_dsh.create_ops import FOLLOW_UPS
+
+    verification = "# Verification\n\nBLOCKING: tool.py:5: crashes on empty input\n"
+    ctx = _ctx(tmp_path, json.dumps({
+        "verdict": "pass", "must_fix": [_keep("R1"), _keep("R2"), _keep("Q1")],
+        "follow_ups": [], "corrections": [], "dismissed": []}))
+    ctx.write_text("reviews/verification.md", verification)
+    assert design_ops.read_overwatch(ctx) == "proceed"
+    assert design_ops.gate_judges(ctx) == "proceed"
+    recorded = ctx.read_json(FOLLOW_UPS, {})
+    combined = " ".join(recorded.get("judge", []))
+    assert "V1" in combined, "verifier finding must have an id"
+    assert "advisory" in combined, "verifier finding must be listed as advisory"
+    assert "crashes on empty input" in combined
+
+    vf = design_ops.verifier_findings(ctx)
+    assert vf[0]["id"] == "V1" and vf[0]["source"] == "verifier"
+
+
+def test_create_does_not_leak_refactory_project_into_os_environ(monkeypatch):
+    """create() and edit() must not leave REFACTORY_PROJECT in os.environ after returning:
+    a long-lived process (console, GUI server) would point later runs at the wrong project."""
+    import os
+    monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
+    import inspect
+    from refactory_dsh import create as create_mod, edit as edit_mod
+    for mod in (create_mod, edit_mod):
+        source = inspect.getsource(mod)
+        assert "_prev_project" in source, f"{mod.__name__} must save and restore REFACTORY_PROJECT"
+        assert 'os.environ.pop("REFACTORY_PROJECT"' in source, (
+            f"{mod.__name__} must remove REFACTORY_PROJECT if it was not set before")
+    assert "REFACTORY_PROJECT" not in os.environ, "conftest._isolate_home must clear it"
 
 
 def test_a_round_asks_four_agents_not_seven():

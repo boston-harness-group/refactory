@@ -1235,45 +1235,52 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
         from refactory_dsh.projects import ensure_project_for_authoring
 
         project = ensure_project_for_authoring(config.name)
+        _prev_project = os.environ.get("REFACTORY_PROJECT")
         os.environ["REFACTORY_PROJECT"] = str(project)
-        prepare_run(
-            state, workdir,
-            invocation_name=f"default_pack-{mode_name}",
-            mode_id=f"default_pack/{mode_name}",
-            intent=config.brief,
-            transform=lambda workflow, stage_dir=None: steering.for_run(workflow, stage_dir or workdir),
-            runtime="walker",
-            command=f"python -m refactory_dsh.create",
-            resume_command=f"python -m refactory_dsh.create --resume {workdir}",
-            fast=config.fast,
-            worker_backend=client.route().get("worker_backend", "") if client and callable(getattr(client, "route", None)) else "",
-            project=project,
-            knobs=list(config.knobs),
-            model_context=walker_context(client),
-            omit_steering=getattr(config, 'omit_steering', False),
-        )
+        try:
+            prepare_run(
+                state, workdir,
+                invocation_name=f"default_pack-{mode_name}",
+                mode_id=f"default_pack/{mode_name}",
+                intent=config.brief,
+                transform=lambda workflow, stage_dir=None: steering.for_run(workflow, stage_dir or workdir),
+                runtime="walker",
+                command=f"python -m refactory_dsh.create",
+                resume_command=f"python -m refactory_dsh.create --resume {workdir}",
+                fast=config.fast,
+                worker_backend=client.route().get("worker_backend", "") if client and callable(getattr(client, "route", None)) else "",
+                project=project,
+                knobs=list(config.knobs),
+                model_context=walker_context(client),
+                omit_steering=getattr(config, 'omit_steering', False),
+            )
 
-        # Persist up-front verdicts as run-scoped ledger entries.
-        ledger = steering.Ledger(workdir)
-        for gate, value in config.verdicts.items():
-            ledger.verdict(gate, value, approval=True)
+            # Persist up-front verdicts as run-scoped ledger entries.
+            ledger = steering.Ledger(workdir)
+            for gate, value in config.verdicts.items():
+                ledger.verdict(gate, value, approval=True)
 
-        run = mode.run(
-            workdir,
-            model=client,
-            task={
-                "name": config.name,
-                "brief": config.brief,
-                "extends": config.extends,
-                "task_ref": config.task_ref,
-                "single_shot": config.single_shot,
-                "data_node": config.data_node,
-                "requires_input": config.requires_input,
-            },
-            max_steps=config.max_steps,
-            resource_limits=config.resource_limits,
-            enable_recovery=enable_recovery,
-        )
+            run = mode.run(
+                workdir,
+                model=client,
+                task={
+                    "name": config.name,
+                    "brief": config.brief,
+                    "extends": config.extends,
+                    "task_ref": config.task_ref,
+                    "single_shot": config.single_shot,
+                    "data_node": config.data_node,
+                    "requires_input": config.requires_input,
+                },
+                max_steps=config.max_steps,
+                resource_limits=config.resource_limits,
+                enable_recovery=enable_recovery,
+            )
+        finally:
+            if _prev_project is None:
+                os.environ.pop("REFACTORY_PROJECT", None)
+            else:
+                os.environ["REFACTORY_PROJECT"] = _prev_project
     if run.gate_stop:
         return RunResult(exit_ok=False, error=run.error, gate_stop=run.gate_stop, workdir=workdir)
     if run.halted:

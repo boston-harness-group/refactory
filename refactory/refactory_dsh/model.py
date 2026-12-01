@@ -679,7 +679,10 @@ def is_infrastructure_failure(cause: str) -> bool:
     if any(re.search(rf"(?<!\d){marker}(?!\d)", lowered) if marker.isdigit() else marker in lowered
            for marker in NOT_INFRASTRUCTURE_MARKERS) or _NON_GATEWAY_STATUS.search(lowered):
         return False
-    return (any(marker in lowered for marker in INFRASTRUCTURE_MARKERS)
+    return (any(
+                re.search(rf"\b{re.escape(marker)}\b", lowered) if marker.isalnum()
+                else marker in lowered
+                for marker in INFRASTRUCTURE_MARKERS)
             or any(pattern.search(lowered) for pattern in INFRASTRUCTURE_PATTERNS))
 
 
@@ -1494,8 +1497,8 @@ class DshModelClient:
             client._budget.require_usage_capability(self._worker_backend == "dsh")
         client._worker_receipt = workers.begin(run_dir, self.route(), node=self._node_id, role=self._role,
                                                tool_policy=getattr(self, '_tool_policy', ''))
-        client._resume_session = _adopt_session(client) if original_workdir is not None else ""
         try:
+            client._resume_session = _adopt_session(client) if original_workdir is not None else ""
             try:
                 result = client._complete(prompt, system=system, workdir=run_dir, target_workdir=original_workdir)
             except CompletionFailed as error:
