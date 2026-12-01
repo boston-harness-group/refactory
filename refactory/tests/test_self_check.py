@@ -885,10 +885,10 @@ def test_the_self_check_runs_its_selection_and_the_builder_runs_only_its_own_tes
     first_emit, second_emit = [prompt for prompt in model.prompts if _is_emit(prompt)]
     assert "refactory-targeted-tests" not in first_emit
     assert TEST_SCOPE.rstrip() in first_emit
-    told = ("Before you stop, run `refactory-targeted-tests` and fix what fails. It runs exactly "
-            "what the self-check will run for your change. ")
+    assert "refactory-targeted-tests" not in second_emit
+    assert TEST_SCOPE.rstrip() in second_emit
     seconds = max(1, round(first["duration_s"]))
-    assert f"{told}The last self-check's tests took about {seconds} s.\n" in second_emit
+    assert f"The last self-check's tests took about {seconds} s." in second_emit
     assert "{{builder_tests}}" not in first_emit + second_emit
 
 

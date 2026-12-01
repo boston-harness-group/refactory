@@ -86,7 +86,9 @@ def test_a_builder_that_rewrites_its_failing_case_is_told_to_fix_the_tool(tmp_pa
         ("fixup", "adversarial"), ("fixup", "structure"), ("pass", "pass")]
     builds = _builder_prompts(model)
     assert len(builds) == 3
-    told = builds[2].split("## What went wrong last time", 1)[1].split("## What the reviews", 1)[0]
+    fix = builds[2]
+    assert "## What to fix\n" in fix, "third prompt is a self-check fix"
+    told = fix.split("## What to fix\n", 1)[1].split("\n\nChange the files", 1)[0]
     assert f"the case {CASE['name']!r} was changed, but {adversarial.LOCKED}" in told
     assert json.loads((run / adversarial.LOCKS).read_text()).keys() == {CASE["name"]}
     assert json.loads((run / "create.json").read_text())["installed"] is True

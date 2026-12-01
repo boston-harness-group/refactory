@@ -205,10 +205,8 @@ WORKSPACE_STOP = (
 )
 
 #: Which tests a builder runs (design's and create's): narrow, as remote-factory's.
-TEST_SCOPE = (
-    "Run only the tests of the code you touched (its modules' test files) and your new "
-    "tests: no wider sweeps, no revert-and-rerun proofs. Later checks run those.\n"
-)
+#: Defined in ``fix_tier`` so the fix prompt uses the same instruction.
+from refactory_dsh.fix_tier import TEST_SCOPE
 
 WORKSPACE_BRIEFING = WORKSPACE_INTRO + TEST_SCOPE + (
     "Run the brief's own example or CLI path there too.\n"

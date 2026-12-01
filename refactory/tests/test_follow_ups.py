@@ -110,12 +110,13 @@ def test_a_non_core_only_round_delivers_with_follow_ups(tmp_path):
 
 
 def test_a_blocking_tag_in_a_design_review_decides_nothing(tmp_path):
-    """An untagged finding, core to the parser, with a judge that proceeds: no round."""
+    """An untagged finding, core to the parser, with a judge that dismisses it: no round."""
     untagged = "BLOCKING: tool.py: build() prints nothing when run as a script"
     run, model = _design_run(tmp_path, [
         *_planning(), BUILT,
         *_round(code=f"code review: a defect.\n\n{untagged}"),
-        overwatch_judgment("pass")])
+        overwatch_judgment("pass", dismissed=[
+            {"finding_id": "R1", "not_a_finding": True}])])
 
     assert run.exit_ok, run.error
     assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 1
@@ -128,7 +129,8 @@ def test_non_core_findings_ride_along_with_a_core_defect(tmp_path):
         *_round(code=f"code review: two findings.\n\n{CORE}\n\n{NON_CORE}"),
         # An unbuilt ask, so a full round, whose builder gets the follow-ups too (an exact
         # defect would be a fix round, C51, carrying only what holds the change back).
-        overwatch_judgment("redo", must_fix=[{**MUST_FIX, "kind": "ask"}], follow_ups=[FOLLOW_UP]),
+        overwatch_judgment("redo", must_fix=[{**MUST_FIX, "kind": "ask", "finding_id": "R1"}],
+                          follow_ups=[FOLLOW_UP]),
         REBUILT, *_round(), overwatch_judgment("pass")])
 
     assert run.exit_ok, run.error
@@ -148,7 +150,8 @@ def test_a_judge_redo_holds_the_change_back_whatever_the_tags_say(tmp_path):
         *_round(code="code review: one gap.\n\nBLOCKING: tool.py: no test for unicode input [non-core]",
                 qa="qa: one gap.\n\nBLOCKING: tool.py: no test for unicode input [core: brief]"),
         overwatch_judgment("redo", must_fix=[{"source": "qa_director", "where": "tool.py",
-                                       "what": "unicode input crashes", "why": "the brief"}]),
+                                       "what": "unicode input crashes", "why": "the brief",
+                                       "finding_id": "Q1"}]),
         REBUILT, *_round(), overwatch_judgment("pass")])
 
     assert run.exit_ok, run.error

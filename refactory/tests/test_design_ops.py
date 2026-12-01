@@ -573,7 +573,7 @@ def test_on_the_walker_a_correction_given_during_the_reviews_is_built_before_del
     applied = [p for p in model.prompts if "corrections when approving the design, or since" in p]
     assert len(applied) == 1 and LATE in applied[0]
     assert sum(T.EMIT in p for p in model.prompts) == 2
-    assert sum("You are the overwatch." in p for p in model.prompts) == 2
+    assert sum("You are the judge." in p for p in model.prompts) == 2
     assert LATE in result.facts["gate_corrections"]
     assert LATE in (run / "design.md").read_text()
     assert f"- {LATE}" in (run / "pull-request.md").read_text()

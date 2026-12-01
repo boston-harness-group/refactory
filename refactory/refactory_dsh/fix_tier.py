@@ -180,6 +180,12 @@ def _raised_by(item: dict[str, Any], reviewer: str) -> bool:
 
 # ── the builder's fix prompt ─────────────────────────────────────────────────────
 
+#: Which tests a builder runs (design's and create's): narrow, as remote-factory's.
+TEST_SCOPE = (
+    "Run only the tests of the code you touched (its modules' test files) and your new "
+    "tests: no wider sweeps, no revert-and-rerun proofs. Later checks run those.\n"
+)
+
 #: What marks the builder's fix prompt among a run's prompts.
 FIX_MARK = "Fix only what is listed below"
 
@@ -206,12 +212,8 @@ FIX_PROMPT = (
 #: self-check's own selection for a test check (with how long it took, when a self-check
 #: measured it), the package's structure check for a package.
 HOW_TO_CHECK = {
-    "tests": ("Before you stop, run `refactory-targeted-tests` and fix what fails. It runs "
-              "exactly what the self-check will run for your change. "
-              "{% if builder_tests %}{{builder_tests}}{% endif %}\n"
-              "Do not run the whole test suite: the full check runs after you finish, beside "
-              "the reviews. Do not wrap `refactory-targeted-tests` in `timeout`. Each command is "
-              "already bounded.\n"),
+    "tests": (TEST_SCOPE
+              + "{% if builder_tests %}{{builder_tests}}{% endif %}\n"),
     "package": ("Before you stop, run `refactory-package-check` in your workspace and fix "
                 "what it reports.\n"),
 }

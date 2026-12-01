@@ -660,7 +660,8 @@ def _stub_run(tmp_path, target: Path, answers: list[str], **task: str):
     run = mode.run(tmp_path / "run", model=model, verdicts={"gate_strategy": "proceed"},
                    task={"name": "stub_install", "brief": "Update app.py",
                          "check": f"{sys.executable} app.py", "target": str(target), **task})
-    return run, [p for p in model.prompts if STUB_EMIT in p]
+    from refactory_dsh.fix_tier import FIX_MARK
+    return run, [p for p in model.prompts if STUB_EMIT in p or FIX_MARK in p]
 
 
 def _spine_node(run_dir: Path, call: str, node_id: str, kind: str, monkeypatch

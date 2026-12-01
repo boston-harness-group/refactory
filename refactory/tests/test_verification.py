@@ -330,7 +330,8 @@ def test_joint_fix_round(tmp_path, monkeypatch):
         "code: passed", QA_FAIL,
         VERIFICATION_FAIL,
         overwatch_judgment("redo", must_fix=[
-            {"source": "qa_director", "where": "tool.py:5", "what": "missing feature", "why": "ask 1"},
+            {"source": "qa_director", "where": "tool.py:5", "what": "missing feature",
+             "why": "ask 1", "finding_id": "Q1"},
             {"source": "verifier", "where": "tool.py:1", "what": "noise", "why": "ask 2"}]),
         # Reloop → emit (combined feedback)
         render({"tool.py": "print('fixed')\n"}),
@@ -362,7 +363,8 @@ def test_fix_round_budget_delivers_draft_with_open_items(tmp_path, monkeypatch):
                                FakeModel, overwatch_judgment, render)
     QA_REVIEW_FAIL = "BLOCKING: tool.py:5: missing feature\n\nVERDICT: FAIL"
     REDO = overwatch_judgment("redo", must_fix=[
-        {"source": "qa_director", "where": "tool.py:5", "what": "missing feature", "why": "ask 1"}])
+        {"source": "qa_director", "where": "tool.py:5", "what": "missing feature",
+         "why": "ask 1", "finding_id": "Q1"}])
     answers = [
         RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
         DESIGN_DOC_ANSWER,

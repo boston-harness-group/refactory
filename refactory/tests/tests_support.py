@@ -673,10 +673,12 @@ def qa_judgment(verdict: str = "proceed", must_fix: list | None = None,
 
 
 def overwatch_judgment(verdict: str = "pass", must_fix: list | None = None,
-                       follow_ups: list | None = None, corrections: list | None = None) -> str:
+                       follow_ups: list | None = None, corrections: list | None = None,
+                       dismissed: list | None = None) -> str:
     """A scripted design overwatch's answer: the JSON it writes to overwatch-verdict.json."""
     return json.dumps({"verdict": verdict, "must_fix": must_fix or [],
-                       "follow_ups": follow_ups or [], "corrections": corrections or []})
+                       "follow_ups": follow_ups or [], "corrections": corrections or [],
+                       "dismissed": dismissed or []})
 
 
 def early_asks_judgment(*items: dict, prompt: str = "") -> str:

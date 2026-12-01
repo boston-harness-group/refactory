@@ -634,7 +634,7 @@ def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path,
 
     builds = _builder_prompts(model)
     assert len(builds) == 2
-    assert "on its adversarial cases, all at once, before any review" in builds[0]
+    assert "on its adversarial cases and with its input scripts swapped for a probe, all at once, before any review" in builds[0]
     told = _told(builds[1])
     assert "the case 'a folder with no plate CSV', declared to fail" in told
     reviews = [i for i, p in enumerate(model.prompts) if "check three things" in p]

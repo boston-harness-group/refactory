@@ -61,10 +61,10 @@ UNBUILT = {**DEFECT, "kind": "ask", "what": "the --quiet flag the brief asks for
 
 
 def test_an_exact_send_back_is_a_fix_round_with_narrow_reviews_and_judges(tmp_path):
-    """The QA judge sends back one exact defect: the builder's next session is the short fix
-    prompt, the code reviewer that raised it re-reviews only it, the others write one line,
-    the verifier and the early asks judge stand down, the check runs in full, and both judges
-    confirm the item. One review attempt is spent, as for any send-back."""
+    """The overwatch sends back one exact defect: the builder's next session is the short fix
+    prompt, the code reviewer that raised it re-reviews only it, the other reviewer writes
+    one line, the verifier stands down, the check runs in full, and the overwatch confirms
+    the item. One review attempt is spent, as for any send-back."""
     result, model, run = _design(
         tmp_path, _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=[DEFECT])),
         _round(_tool("built"), overwatch=overwatch_judgment("pass")))
@@ -79,8 +79,8 @@ def test_an_exact_send_back_is_a_fix_round_with_narrow_reviews_and_judges(tmp_pa
     assert len(body.encode()) < 2048 and "## Your workspace" not in body
     narrow = _asked(model, NARROW_REVIEW)
     assert len(narrow) == 1 and "prints the wrong word" in narrow[0]
-    assert len(_asked(model, IDLE_REVIEW)) == 2
-    assert len(_asked(model, "A fix round: nothing for you to do.")) == 2
+    assert len(_asked(model, IDLE_REVIEW)) == 1
+    assert len(_asked(model, "A fix round: nothing for you to do.")) == 1
     last = _asked(model, OVERWATCH_JUDGE_MARK)[-1]
     assert "## A fix round" in last and "prints the wrong word" in last
     assert result.facts["review_attempts_used"] == 1 and result.facts["finish_rounds"] == 1
@@ -268,7 +268,7 @@ def test_a_create_run_takes_a_fix_round_too(tmp_path, monkeypatch):
     fixes = _asked(model, fix_tier.FIX_MARK)
     assert len(fixes) == 1 and "reports the wrong word" in fixes[0]
     assert len(_asked(model, "Write the package `")) == 1
-    assert len(_asked(model, NARROW_REVIEW)) == 1 and len(_asked(model, IDLE_REVIEW)) == 2
+    assert len(_asked(model, NARROW_REVIEW)) == 1 and len(_asked(model, IDLE_REVIEW)) == 1
     # The fix round's self-check ran the structure only: the smoke ran beside the reviews.
     checks = [json.loads(line) for line in (run / "self-check-record.jsonl").read_text().splitlines()]
     assert checks[-1].get("stage") == "pass"
