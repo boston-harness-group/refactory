@@ -473,13 +473,21 @@ def render_catalogue(project: Path) -> str:
     return "\n".join(lines) + "\n" if lines else "no packages installed\n"
 
 
+SMOKE_ITEMS = 2
+
+
 def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = None) -> dict[str, Any]:
     """Run one mode once, so a package can be checked rather than merely imported.
 
     ``model`` supplies a model client to the run: a mode with an `agent` node cannot be
     scored without one, and most modes have one. ``client`` is that client, when the
     caller already settled its route; otherwise one is built on the stored choice.
+
+    When ``model`` is true, :func:`~refactory_dsh.sandbox.smoke_sample` limits each
+    data node to :data:`SMOKE_ITEMS` items so the smoke checks the package works
+    without running the whole dataset.
     """
+    import sys
     import tempfile
 
     package, mode_class = resolve(Path(project), identifier)
@@ -490,8 +498,32 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
         from refactory_dsh.model import DshModelClient
 
         client = DshModelClient()
+
+    on_item = None
+    sample: dict[str, Any] = {}
+    if model:
+        route = client.route() if callable(getattr(client, "route", None)) else {}
+        provider = route.get("provider", "")
+        model_id = route.get("model", "")
+        print(f"refactory: smoke {identifier} with {provider}/{model_id}",
+              file=sys.stderr, flush=True)
+
+        def on_item(event: str, _node_id: str, item_id: str, index: int, total: int, **kw: Any) -> None:
+            if event == "start":
+                print(f"  item {index + 1}/{total} ({item_id})…",
+                      file=sys.stderr, flush=True)
+            elif event == "finish":
+                ok = kw.get("ok", True)
+                tag = "ok" if ok else "failed"
+                print(f"  item {index + 1}/{total} ({item_id}) {tag}",
+                      file=sys.stderr, flush=True)
+
     with tempfile.TemporaryDirectory(prefix="refactory-smoke-") as tmp:
-        result = mode.evaluate(Path(tmp), model=client)
+        if model:
+            from refactory_dsh.sandbox import smoke_sample
+
+            sample = smoke_sample(mode, Path(tmp), SMOKE_ITEMS)
+        result = mode.evaluate(Path(tmp), model=client, on_item=on_item)
     # A person who fixed a package whose run's smoke failed clears the listing's mark by
     # smoking it here; a package with nothing recorded is left as it is (dm-264).
     if result.exit_ok and smoke_state(package.name, Path(project)) != SMOKE_PASSED:
@@ -511,6 +543,8 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
                        if isinstance(result.score, (int, float)) and not isinstance(result.score, bool)
                        else "not scored"),
         "iterations": result.iterations,
+        **({"smoke_sample": f"{len(sample.get('items', []))} items (limit {sample['item_limit']})"}
+           if sample else {}),
     }
 
 

@@ -249,6 +249,7 @@
     }
   ],
   "refactory_packages": {
+    "_sealed_build": "core",
     "default_pack": "product",
     "fix_pack": "product",
     "annealing_pack": "core",

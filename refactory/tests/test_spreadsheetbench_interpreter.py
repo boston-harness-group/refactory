@@ -121,7 +121,8 @@ def test_a_killed_build_s_directory_is_removed_by_the_next_build(stub_env):
     home.parent.mkdir(parents=True)
     gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"],
                           capture_output=True, text=True, check=True).stdout.strip()
-    host = interpreter._host()
+    from refactory_packages._sealed_build import host_tag
+    host = host_tag()
     dead = [home.with_name(f"{home.name}.partial-{host}-{gone}-aaaa1111"),
             home.with_name(f"{home.name}.stale-{host}-{gone}-bbbb2222")]
     alive = [home.with_name(f"{home.name}.partial-{host}-{os.getpid()}-cccc3333"),
