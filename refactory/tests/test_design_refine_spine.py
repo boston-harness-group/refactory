@@ -299,7 +299,7 @@ def test_widening_on_the_spine(tmp_path):
     assert spine.node("widen_research") == "proceed"
     assert spine.facts()["research_widenings_used"] == 1
     assert _pitfalls(spine) == "proceed"
-    strategy = spine.agent("synthesize_strategy", {"strategy.json": "{}", "strategy-plan.json": "[]\n"}, {"strategy": "{}"})
+    strategy = spine.agent("synthesize_strategy", {"strategy.json": "{}"}, {"strategy": "{}"})
     assert f"Before research: scoped — {ONE_FUNCTION}\n" in strategy
     assert "Research was widened after a lean pass: changes a shared engine: app.py:1\n" in strategy
     assert "After research: full — changes a shared engine: app.py:1\n" in strategy
@@ -317,7 +317,7 @@ def test_full_sizing_on_the_spine_keeps_the_strategy_depth(tmp_path):
     _research(spine, RESEARCH_ANSWER)
     assert spine.node("widen_research") == "proceed"
     assert _pitfalls(spine) == "proceed"
-    strategy = spine.agent("synthesize_strategy", {"strategy.json": "{}", "strategy-plan.json": "[]\n"}, {"strategy": "{}"})
+    strategy = spine.agent("synthesize_strategy", {"strategy.json": "{}"}, {"strategy": "{}"})
     assert "Before research: full — changes a shared engine: app.py:1\n" in strategy
     assert SMALL_CHANGE not in strategy and "short file" not in strategy
     assert not UNRENDERED.findall(strategy) and "{%" not in strategy

@@ -881,7 +881,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
             reads=("brief.json", "survey.json", "research-plan.json",
                    "strategy-review.txt",
                    "research/", SURVEY_FILE, REFERENCE_FILE),
-            writes=("strategy.json", "strategy-plan.json", "strategy/"),
+            writes=("strategy.json",),
             produces=("strategy",),
             notes="spawn perspectives if needed, then compile them into one strategy",
         ))

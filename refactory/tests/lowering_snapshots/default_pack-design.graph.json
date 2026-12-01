@@ -884,9 +884,7 @@
         "research/"
       ],
       "writes": [
-        "strategy-plan.json",
-        "strategy.json",
-        "strategy/"
+        "strategy.json"
       ],
       "blocking": true,
       "role": "ceo",

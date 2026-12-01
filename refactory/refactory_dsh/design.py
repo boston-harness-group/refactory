@@ -630,7 +630,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
             ),
             reads=("brief.json", "research-plan.json", "pitfalls.json",
                    "research/", GRAPH_CONTEXT),
-            writes=("strategy.json", "strategy-plan.json", "strategy/"),
+            writes=("strategy.json",),
             produces=("strategy",),
             notes="spawn perspectives if needed, then compile them into one strategy",
         ))
