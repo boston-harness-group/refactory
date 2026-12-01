@@ -1,7 +1,7 @@
 """Banking77: Dataset and Task for intent classification.
 
-120 items (10 per intent x 12 confusable intents) selected from the Banking77
-test split (Casanueva et al. 2020).  Scored by ``answer_match``: the model's
+480 items (40 per intent x 12 confusable intents) — the full test split for
+12 confusable intents from Banking77 (Casanueva et al. 2020).  Scored by ``answer_match``: the model's
 reply must name the intent label exactly (case-insensitive, whitespace-
 collapsed).
 """
@@ -47,7 +47,7 @@ def _load_items() -> list[dict[str, Any]]:
 class Banking77Dataset(Dataset):
     inputs = ("message",)
     answer = "answer"
-    split = {"val": 0.33, "test": 0.33, "seed": 0}
+    split = {"val": 0.33, "test": 0.33, "seed": 0, "stratify": "answer"}
 
     def __init__(self) -> None:
         self._items = _load_items()

@@ -8,3 +8,4 @@ scorer = "answer_match"
 val = 0.33
 test = 0.33
 seed = 0
+stratify = "answer"

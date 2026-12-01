@@ -11,12 +11,12 @@ from refactory_dsh.tasks import ScorerOutput, answer_match
 # ── dataset ───────────────────────────────────────────────────────────
 
 
-def test_dataset_loads_120_items():
+def test_dataset_loads_480_items():
     from refactory_packages.banking77.tasks import Banking77Task
 
     task = Banking77Task()
     instances = task.instances()
-    assert len(instances) == 120
+    assert len(instances) == 480
 
 
 def test_dataset_items_have_expected_fields():
@@ -43,7 +43,7 @@ def test_dataset_items_have_expected_fields():
         }
 
 
-def test_dataset_10_per_intent():
+def test_dataset_40_per_intent():
     from refactory_packages.banking77.tasks import Banking77Task
 
     task = Banking77Task()
@@ -53,7 +53,7 @@ def test_dataset_10_per_intent():
         counts[label] = counts.get(label, 0) + 1
     assert len(counts) == 12
     for label, count in counts.items():
-        assert count == 10, f"{label}: expected 10, got {count}"
+        assert count == 40, f"{label}: expected 40, got {count}"
 
 
 # ── splits ────────────────────────────────────────────────────────────
@@ -68,7 +68,7 @@ def test_splits_disjoint_and_deterministic():
     train = set(manifest["train"])
     val = set(manifest["val"])
     test = set(manifest["test"])
-    assert len(train) + len(val) + len(test) == 120
+    assert len(train) + len(val) + len(test) == 480
     assert not (train & val)
     assert not (train & test)
     assert not (val & test)

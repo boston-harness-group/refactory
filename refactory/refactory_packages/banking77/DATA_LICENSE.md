@@ -8,6 +8,5 @@ Sentence Encoders", arXiv:2003.04807.
 
 **License:** Creative Commons Attribution 4.0 International (CC BY 4.0).
 
-**Modifications:** A subset of 120 items (10 per intent, 12 intents) was
-selected from the original test split with a fixed random seed. The message
-texts are unchanged.
+**Modifications:** All 480 items (40 per intent, 12 intents) from the
+original test split were selected. The message texts are unchanged.
