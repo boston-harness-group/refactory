@@ -137,6 +137,8 @@ class Run:
 
         Before that judge, the wiring warnings the edit adds are shown to the proposer
         (``Loop._wiring_check``), which may fix them or keep the change; never a refusal.
+        Then a deterministic verbatim-copy gate (``Loop._copy_check``, ``E-copy``): refused
+        when the new text copies ``copy_match_threshold``+ words from a train item's input.
 
         Then, in the default loop, the smoke check (``Loop._smoke_check``): the candidate
         is run on up to two of its parent's train items, and a run that fails with an
@@ -148,6 +150,9 @@ class Run:
         wiring = getattr(self._loop, "_wiring_check", None)
         if not isinstance(outcome, list) and callable(wiring):
             outcome = wiring(self, proposal, parent, outcome)
+        copy = getattr(self._loop, "_copy_check", None)
+        if not isinstance(outcome, list) and callable(copy):
+            outcome = copy(proposal, parent, outcome)
         check = getattr(self._loop, "_integrity_check", None)
         if not isinstance(outcome, list) and callable(check):
             outcome = check(proposal, parent, outcome)
