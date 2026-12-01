@@ -601,12 +601,56 @@ def check_ids_and_split(
                 list(dict.fromkeys(overlap_items)),
             )
 
-        details = {p: len(ids) for p, ids in manifest.items()}
-        return CheckResult(
-            "ids_and_split", "PASS",
-            f"{len(all_ids)} items, {len(manifest)} parts",
-            details={"part_sizes": details},
+        details: dict[str, Any] = {
+            "part_sizes": {p: len(ids) for p, ids in manifest.items()},
+        }
+
+        strat_field = (
+            task._effective_stratify()
+            if isinstance(task, DsTask) and hasattr(task, "_effective_stratify")
+            else None
         )
+        warn_msg = ""
+        if strat_field:
+            id_to_stratum: dict[str, str] = {}
+            for ds_idx, item in items:
+                id_ = str(item.get("id", ds_idx))
+                val = item.get(strat_field)
+                id_to_stratum[id_] = str(val) if val is not None else "__none__"
+
+            overall = Counter(id_to_stratum.values())
+            total = sum(overall.values())
+            overall_pct = {k: 100.0 * v / total for k, v in overall.items()}
+
+            strata_detail: dict[str, dict[str, int]] = {}
+            skewed_parts: list[str] = []
+            for part_name, pid_set in part_ids.items():
+                part_counts: dict[str, int] = Counter(
+                    id_to_stratum[id_] for id_ in pid_set if id_ in id_to_stratum
+                )
+                strata_detail[part_name] = dict(part_counts)
+                part_total = sum(part_counts.values())
+                if part_total > 0:
+                    for stratum, cnt in part_counts.items():
+                        part_pct = 100.0 * cnt / part_total
+                        if abs(part_pct - overall_pct.get(stratum, 0)) > 10:
+                            skewed_parts.append(part_name)
+                            break
+
+            details["strata"] = strata_detail
+            if skewed_parts:
+                warn_msg = (
+                    f"stratum shares in {', '.join(sorted(skewed_parts))} "
+                    f"differ from overall by >10pp"
+                )
+
+        msg = f"{len(all_ids)} items, {len(manifest)} parts"
+        if strat_field:
+            msg += f", stratified by {strat_field}"
+        status = "WARN" if warn_msg else "PASS"
+        if warn_msg:
+            msg += f" — {warn_msg}"
+        return CheckResult("ids_and_split", status, msg, details=details)
 
     return CheckResult(
         "ids_and_split", "PASS",
