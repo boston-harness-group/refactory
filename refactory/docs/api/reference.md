@@ -420,6 +420,7 @@ Steering a run while *using* it: the intent ledger, and the transform that adds 
 | function | `citations` | `(text: 'str') -> 'list[str]'` |
 | function | `fidelity` | `(ledger: 'Ledger', outputs: 'Mapping[str, str] \| None' = None, *, deliveries: 'Mapping[str, Any] \| None' = None, completed_nodes: 'frozenset[str] \| set[str] \| None' = None) -> 'list[str]'` |
 | function | `for_run` | `(workflow: 'Any', workdir: 'Path', *, omit_steering: 'bool \| None' = None) -> 'Any'` |
+| function | `gate_reloop_feedback` | `(workdir: 'Path', gate: 'str') -> 'str'` |
 | function | `interactive` | `(state: 'dict[str, Any]', workdir: 'Path', *, request: 'str' = '', name: 'str' = '', description: 'str' = '') -> 'tuple[Any, Ledger]'` |
 | function | `outputs_in` | `(run_root: 'Path') -> 'dict[str, str]'` |
 | function | `strip_steering` | `(text: 'str') -> 'str'` |
@@ -431,6 +432,7 @@ Steering a run while *using* it: the intent ledger, and the transform that adds 
 - **`citations`** — The ledger entries a piece of work says it serves, in the order it names them.
 - **`fidelity`** — What is wrong with a ledger a run is about to be judged against.
 - **`for_run`** — Fold the run directory's ledger into a workflow about to run.
+- **`gate_reloop_feedback`** — The person's reloop feedback for ``gate``: their correction and constraint entries
 - **`interactive`** — Lower a mode for a person to *use*, with the steering layer attached.
 - **`outputs_in`** — What each agent node wrote, read back so the citation chain can be checked.
 - **`strip_steering`** — Remove the STEERING_START/STEERING_END block from a prompt string.
@@ -724,6 +726,7 @@ Running code we did not write.
 | class | `SandboxResult` | `(ok: 'bool', payload: 'dict[str, Any]' = <factory>, returncode: 'int' = 0, stdout: 'str' = '', stderr: 'str' = '', timed_out: 'bool' = False, timeout_s: 'int \| None' = None, elapsed_s: 'float \| None' = None, progress: 'dict[str, Any]' = <factory>, prep_failure: 'dict[str, Any] \| None' = None, cwd_outside: 'str \| None' = None, change_caused_prep: 'dict[str, Any] \| None' = None, timeout_kind: 'str \| None' = None, output_bytes: 'int \| None' = None) -> None` |
 | function | `ast_check` | `(name: 'str', project: 'Path \| None' = None) -> 'list[str]'` |
 | function | `describe_package` | `(name: 'str', *, project: 'Path \| None' = None, include_contracts: 'bool' = False, **kwargs: 'Any') -> 'SandboxResult'` |
+| function | `git_config_env` | `(source: 'dict[str, str]', kept: 'dict[str, str]') -> 'dict[str, str]'` |
 | function | `is_secret` | `(name: 'str') -> 'bool'` |
 | function | `is_signal_crash` | `(result: 'SandboxResult') -> 'tuple[bool, str]'` |
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
@@ -736,7 +739,7 @@ Running code we did not write.
 | function | `run_command` | `(command: 'str', *, workdir: 'Path', timeout_s: 'int' = 180, memory_mb: 'int' = 0, cpu_s: 'int \| None' = None, file_mb: 'int' = 16384, env: 'dict[str, str] \| None' = None, budget: 'Any' = None, home: 'Path \| None' = None, exact_env: 'bool' = False, stdin: 'Any' = None, worktree_root: 'Path \| None' = None) -> 'SandboxResult'` |
 | function | `run_sandboxed` | `(code: 'str', *, workdir: 'Path', timeout_s: 'int' = 180, memory_mb: 'int' = 2048, cpu_s: 'int' = 120, file_mb: 'int' = 16384, env: 'dict[str, str] \| None' = None, forwarded: 'dict[str, str] \| None' = None, address_space: 'bool' = True, inactivity: 'bool' = False, backstop_s: 'float \| None' = None, nested_watch: 'bool' = False) -> 'SandboxResult'` |
 | function | `scrub` | `(env: 'dict[str, str] \| None' = None) -> 'dict[str, str]'` |
-| function | `smoke` | `(identifier: 'str', workdir: 'Path', *, project: 'Path \| None' = None, model: 'bool' = False, knobs: 'dict[str, Any] \| None' = None, model_context: 'dict[str, str] \| None' = None, smoke_items: 'int' = 0, holdout: 'float \| None' = None, parts_manifest: 'Path \| str \| None' = None, **kwargs: 'Any') -> 'SandboxResult'` |
+| function | `smoke` | `(identifier: 'str', workdir: 'Path', *, project: 'Path \| None' = None, model: 'bool' = False, knobs: 'dict[str, Any] \| None' = None, model_context: 'dict[str, str] \| None' = None, smoke_items: 'int' = 0, holdout: 'float \| None' = None, parts_manifest: 'Path \| str \| None' = None, env: 'dict[str, str] \| None' = None, **kwargs: 'Any') -> 'SandboxResult'` |
 | function | `smoke_backstop_s` | `(timeout_s: 'float') -> 'float'` |
 | function | `smoke_sample` | `(mode: 'Any', workdir: 'Path', items: 'int', *, holdout: 'float \| None' = None, parts_manifest: 'Path \| str \| None' = None) -> 'dict[str, Any]'` |
 | function | `smoke_wall_s` | `(timeout_s: 'float') -> 'float'` |
@@ -749,6 +752,7 @@ Running code we did not write.
 - **`SandboxResult`** — What a sandboxed run produced.
 - **`ast_check`** — Everything wrong with a package that can be seen without importing it.
 - **`describe_package`** — A package's manifest and mode ids, read without importing it here.
+- **`git_config_env`** — ``kept`` with git's environment configuration whole or not at all (C63).
 - **`is_secret`** — Whether an environment name looks like a credential, which a sandboxed run never sees.
 - **`is_signal_crash`** — Whether a sandbox result is a signal crash that survived run_command's retry.
 - **`main`** — ``python -m refactory_dsh.sandbox --ast <pkg> | --smoke <pkg>/<mode>``.
@@ -910,7 +914,7 @@ The build loop: from the builder's emission to delivery, shared by the modes tha
 | function | `judge_rule` | `(runtime_rules: 'bool' = True) -> 'str'` |
 | function | `narrow_reviews` | `(graph: 'Graph') -> 'None'` |
 | function | `prepare_check_iterations` | `(knobs: 'dict[str, Any]') -> 'int'` |
-| function | `wire_build_loop` | `(graph: 'Graph', *, emit_prompt: 'str', report: 'str', deliver: 'Node', delivery_gate: 'Node', acceptance: 'str', defaults: 'Mapping[str, Any]', values: 'Mapping[str, Any]', emit_reads: 'tuple[str, ...]' = ('brief.json', 'design.md', 'check.txt', 'check-record.json', 'graph-context.md'), pitfalls: 'bool' = True, review_notes: 'Mapping[str, str] \| None' = None, report_writes: 'tuple[str, ...]' = ('design.json',), report_produces: 'tuple[str, ...]' = ('designed',)) -> 'None'` |
+| function | `wire_build_loop` | `(graph: 'Graph', *, emit_prompt: 'str', report: 'str', deliver: 'Node', delivery_gate: 'Node', acceptance: 'str', defaults: 'Mapping[str, Any]', values: 'Mapping[str, Any]', emit_reads: 'tuple[str, ...]' = ('brief.json', 'design.md', 'check.txt', 'check-record.json', 'graph-context.md'), pitfalls: 'bool' = True, review_notes: 'Mapping[str, str] \| None' = None, report_writes: 'tuple[str, ...]' = ('design.json',), report_produces: 'tuple[str, ...]' = ('designed',), codespec: 'bool' = False) -> 'None'` |
 | function | `wire_judged_qa` | `(graph: 'Graph', *, back_to: 'str', report: 'str', runtime_rules: 'bool' = True) -> 'None'` |
 
 - **`LoopLimits`** — The build loop's limits that follow a run's knobs, for a `Mode` that calls
