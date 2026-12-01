@@ -638,7 +638,7 @@ def wire_judged_qa(
     (``authoring_evidence``) must run after this function: it adds the review context,
     the evidence map (the judge writes it) and the evidence reads to these nodes by name.
     """
-    from refactory_dsh import fix_tier
+    from refactory_dsh import delta_review, fix_tier
     from refactory_dsh.authoring_evidence import CORRECTION_SITES
 
     # ── the verifier's probe files, rerun by deterministic code (refactory_dsh.probe_rerun) ──
@@ -745,7 +745,8 @@ def wire_judged_qa(
         writes=("reviews/qa-gate.txt", "reviews/overwatch-gate.txt", "reviews/follow-ups.json",
                 "reviews/follow-ups.md"),
         produces=("qa_gate", "overwatch_review", "draft_delivery", "qa_unresolved",
-                  "overwatch_unresolved", "finish_rounds", *fix_tier.FACTS),
+                  "overwatch_unresolved", "finish_rounds", *fix_tier.FACTS,
+                  *delta_review.FACTS),
         knobs=("fix_rounds",),
         max_iterations=6,
         notes="decide from the judge's verdict: what it holds the change back for, and "
@@ -845,7 +846,7 @@ def wire_build_loop(
     if unknown:
         raise ValueError(f"review notes for {', '.join(unknown)}, which are not reviewers: "
                          + ", ".join(REVIEWERS))
-    from refactory_dsh import fix_tier
+    from refactory_dsh import delta_review, fix_tier
 
     graph.add(Node(
         "emit", "agent",
@@ -936,7 +937,7 @@ def wire_build_loop(
         writes=(*check_writes, *repo_change.CHECK_WRITES),
         produces=(*check_produces, *repo_change.CHECK_PRODUCES, "draft_delivery",
                   "combined_sendback_count",
-                  "finish_rounds", *fix_tier.FACTS),
+                  "finish_rounds", *fix_tier.FACTS, *delta_review.FACTS),
         knobs=(*check_knobs, "fix_rounds"), max_iterations=8,
         notes="compose one send-back from check failures and review findings without "
               "spending an attempt; the combined send-back names every failing test "
@@ -1165,18 +1166,23 @@ def wire_build_loop(
 
 def narrow_reviews(graph: Graph) -> None:
     """In a narrow round (C51, `fix_tier`), each reviewer re-reviews only the items it
-    raised, against the fix diff, and the verifier has nothing to do. Wrapped around the
-    whole prompt once `wire_reviews` has added its context, so a narrow round's prompt
-    carries none of the full review's."""
+    raised, against the fix diff, and the verifier has nothing to do. In a delta round,
+    reviewers get their prior findings by ID and must answer fixed/not_fixed/rebutted.
+    Wrapped around the whole prompt once `wire_reviews` has added its context, so a narrow
+    round's prompt carries none of the full review's."""
     from dataclasses import replace
 
     from refactory_dsh import fix_tier
+    from refactory_dsh.delta_review import RISKIEST_FIRST, delta_reviewer_prompt_full
 
     for name in fix_tier.REVIEWERS:
         node = graph.nodes[name]
         extra = QA_LIVE_RUN if name == "qa_director" else ""
-        graph.nodes[name] = replace(node, prompt_template=fix_tier.reviewer_template(
-            name, node.prompt_template, node.writes[0], fix_extra=extra))
+        # Layer: fix_tier (narrow) wraps the full prompt, then delta wraps the result.
+        fix_wrapped = fix_tier.reviewer_template(
+            name, node.prompt_template, node.writes[0], fix_extra=extra)
+        graph.nodes[name] = replace(node, prompt_template=delta_reviewer_prompt_full(
+            name, fix_wrapped, node.writes[0]))
     idle = {"verifier": ("reviews/verification.md",
                          "the line `A fix round: the verifier did not run.`", "")}
     for name, (writes, line, who) in idle.items():

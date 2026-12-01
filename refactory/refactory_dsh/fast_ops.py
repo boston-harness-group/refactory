@@ -920,6 +920,8 @@ def gate_qa(ctx: Any) -> str:
         _write_finding_sources_fast(ctx, qa, verifier_filtered)
         if non_core:
             findings.append(create_ops.non_core_ride_along(non_core))
+        # ── delta round: set findings with IDs for the next focused_qa ──
+        _set_delta_facts(ctx, findings, check_failed=check_failed)
         return _repair(ctx, findings, kind='check' if check_failed else 'review')
 
     # Case 2: Only verifier findings, QA passed. The verifier never gets a builder
@@ -928,6 +930,7 @@ def gate_qa(ctx: Any) -> str:
     create_ops.record_verification_unresolved(ctx, verifier_filtered, verifier_rebuttals)
 
     # Case 3: No core defect — proceed, with any non-core findings as follow-ups
+    _clear_delta_facts(ctx)
     create_ops.record_follow_ups(ctx, "focused_qa", non_core)
     not_measured = evidence.correction_audit_advisories(ctx)
     if not_measured:
@@ -938,6 +941,48 @@ def gate_qa(ctx: Any) -> str:
     ctx.write_json("fast-report.json", _report(
         ctx, "qa_passed", advisory + [FOLLOW_UP + finding for finding in non_core]))
     return "proceed"
+
+
+def _set_delta_facts(ctx: Any, findings: list[str], *, check_failed: bool) -> None:
+    """Set delta-round facts so the next focused_qa gets its prior findings by ID."""
+    from refactory_dsh import delta_review
+
+    prior_counts: dict[str, int] = {}
+    raw = ctx.facts.get(delta_review.NOT_FIXED_COUNTS)
+    if isinstance(raw, dict):
+        prior_counts = {str(k): int(v) for k, v in raw.items()}
+
+    # Assign stable IDs to this round's findings (F1, F2, ...).
+    labelled: list[dict[str, str]] = []
+    for i, text in enumerate(findings, 1):
+        labelled.append({"id": f"F{i}", "source": "focused_qa", "text": text})
+
+    # Check for two-strike unresolved findings.
+    unresolved: list[str] = []
+    for item in labelled:
+        if delta_review.is_unresolved(item["id"], prior_counts):
+            unresolved.append(f"UNRESOLVED (not fixed {delta_review.MAX_NOT_FIXED} times): {item['text']}")
+
+    if unresolved:
+        raise BuildLoopStop(
+            "findings unresolved after repeated repair attempts: "
+            + "; ".join(unresolved)
+        )
+
+    facts = delta_review.delta_facts(labelled, prior_counts=prior_counts)
+    ctx.set_fact(delta_review.DELTA_ROUND, facts[delta_review.DELTA_ROUND])
+    ctx.set_fact(delta_review.DELTA_FINDINGS, facts[delta_review.DELTA_FINDINGS])
+    ctx.set_fact(delta_review.NOT_FIXED_COUNTS, facts[delta_review.NOT_FIXED_COUNTS])
+    ctx.set_fact("delta_findings_text", delta_review.format_prior_findings(labelled))
+
+
+def _clear_delta_facts(ctx: Any) -> None:
+    """Clear delta-round facts when proceeding (no more delta rounds)."""
+    from refactory_dsh import delta_review
+
+    for key, value in delta_review.cleared().items():
+        ctx.set_fact(key, value)
+    ctx.set_fact("delta_findings_text", "")
 
 
 def _finding_description(finding: str) -> str:
