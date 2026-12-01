@@ -89,10 +89,19 @@ def _output_renames(source: Node, facts: Sequence[str], files: Sequence[str]
     return out or None
 
 
-def _anchor_instructions(anchor: Node, state: Mapping[str, Any]) -> str:
-    """The text of every knob that reaches ``anchor``: bound text fields and knobs
-    referenced as ``{{name}}`` in its templates, formatted as a section a new step
-    can read.  Empty when no text knob reaches it."""
+def _anchor_instructions(anchor: Node, state: Mapping[str, Any]
+                         ) -> tuple[str, list[str]]:
+    """Live references to every leaf knob that reaches ``anchor``.
+
+    Returns ``(section, knob_names)`` where *section* uses ``{{name}}``
+    placeholders so the rendered prompt tracks the current knob value, and
+    *knob_names* lists the knobs to add to the new node's ``knobs``.
+
+    A knob whose value is itself a template (contains ``{{name}}`` slots)
+    is skipped: ``render`` does one pass, so an inner slot would stay
+    literal.  The leaf knobs those templates reference are included
+    instead.
+    """
     from refactory_dsh.nn.validate import template_names
 
     values = {name: (entry or {}).get("value") if isinstance(entry, Mapping) else entry
@@ -109,14 +118,18 @@ def _anchor_instructions(anchor: Node, state: Mapping[str, Any]) -> str:
             if slot in anchor.knobs and slot not in bound_set \
                     and isinstance(values.get(slot), str) and slot not in seen_knobs:
                 seen_knobs.append(slot)
-    parts: list[str] = []
-    for knob in dict.fromkeys(seen_knobs):
-        text = str(values.get(knob) or "")
-        if text.strip():
-            parts.append(text.strip())
-    if not parts:
-        return ""
-    return f"## What `{anchor.id}` was asked to do\n" + "\n\n".join(parts)
+    live: list[str] = []
+    for k in dict.fromkeys(seen_knobs):
+        val = str(values.get(k) or "")
+        if not val.strip():
+            continue
+        if template_names(val):
+            continue
+        live.append(k)
+    if not live:
+        return "", []
+    refs = "\n\n".join(f"{{{{{k}}}}}" for k in live)
+    return f"## What `{anchor.id}` was asked to do\n{refs}", list(live)
 
 
 def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str,
@@ -158,8 +171,9 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
                                     notes=f"Hands {node_id} the files it sees."))
             facts = [*facts, gather]
         text = _with_sections(text, facts)
+        anchor_knobs: list[str] = []
         if anchor is not None and spec.get("sees") is None:
-            context = _anchor_instructions(anchor, state)
+            context, anchor_knobs = _anchor_instructions(anchor, state)
             if context:
                 text = f"{text}\n\n{context}"
         if verdict:
@@ -207,8 +221,9 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             # Wired by default, so given the item's input files by default too.
             _default_wired(node_id)
         carried = _carried_knobs("agent", text, node["system_prompt_template"], knobs)
-        if carried:
-            node["knobs"] = carried
+        all_knobs = list(dict.fromkeys(carried + anchor_knobs))
+        if all_knobs:
+            node["knobs"] = all_knobs
         out.append(node)
         return out
     if kind == "code":

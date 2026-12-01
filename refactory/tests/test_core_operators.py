@@ -386,11 +386,11 @@ def _prompt(candidate: Candidate, node_id: str) -> str:
 
 
 def test_loop_judge_sees_anchor_instructions():
-    """An agent loop judge's prompt includes the anchor step's instruction knobs."""
+    """An agent loop judge's prompt includes live references to the anchor's leaf knobs."""
     _a, out = _ok("fuzz_draft_review", {"op": "loop", "step": "draft", "judge": "agent"})
     prompt = _prompt(out, "draft_check_judge")
     assert "## What `draft` was asked to do" in prompt
-    assert "Write a first answer to:" in prompt
+    assert "{{draft__system_prompt}}" in prompt
 
 
 def test_loop_judge_anchor_instructions_suppressed_by_context_false():
@@ -412,7 +412,7 @@ def test_insert_new_step_sees_anchor_instructions():
                    {"op": "insert", "after": "draft", "kind": "agent", "text": "List issues."})
     prompt = _prompt(out, "draft_next")
     assert "## What `draft` was asked to do" in prompt
-    assert "Write a first answer to:" in prompt
+    assert "{{draft__system_prompt}}" in prompt
 
 
 def test_insert_context_false_suppresses_anchor_instructions():
@@ -478,9 +478,53 @@ def test_merge_sees_anchor_instructions():
     assert "## What " in prompt
 
 
+def test_anchor_instructions_are_live_references():
+    """A set_knob on the anchor's instruction knob changes what the judge's rendered
+    prompt shows, because the section holds ``{{name}}`` references, not a copy."""
+    from refactory_packages.game24.mode import Solve
+    from refactory_dsh.nn.edits import apply
+
+    state = Solve().state_dict()
+    looped = apply({"op": "loop", "step": "solve"}, state)
+    graph = Graph.from_state(looped["graph"])
+    judge = graph.nodes["solve_check_judge"]
+    assert "{{instruction}}" in judge.prompt_template
+    assert "instruction" in judge.knobs
+
+    updated = apply({"op": "set_knob", "name": "instruction", "value": "NEW TASK TEXT"}, looped)
+    knobs = {name: (entry or {}).get("value") if isinstance(entry, dict) else entry
+             for name, entry in (updated.get("knobs") or {}).items()}
+    template = Graph.from_state(updated["graph"]).nodes["solve_check_judge"].bound(
+        "prompt_template", knobs)
+    import re
+    rendered = re.sub(r"\{\{\s*([A-Za-z_]\w*)\s*\}\}",
+                      lambda m: str(knobs.get(m.group(1), m.group(0))), template)
+    assert "NEW TASK TEXT" in rendered
+    assert "Make 24" not in rendered
+
+
+def test_anchor_instructions_lowered_as_reference():
+    """The lowered graph carries ``{{instruction}}`` in the judge's prompt, not a copy."""
+    from pathlib import Path
+    from refactory_packages.game24.mode import Solve
+    from refactory_dsh.nn.edits import apply
+    from refactory_dsh import lowering
+    import json
+    import tempfile
+
+    state = Solve().state_dict()
+    looped = apply({"op": "loop", "step": "solve"}, state)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path, _ = lowering.write_mode_graph(looped, Path(tmpdir), name="game24-loop")
+        graph_json = json.loads(path.read_text())
+    prompt = graph_json["nodes"]["solve_check_judge"]["prompt_template"]
+    assert "{{instruction}}" in prompt
+    assert "Make 24" not in prompt
+
+
 def test_anchor_instructions_mutation_check(monkeypatch):
-    """With ``_anchor_instructions`` switched off, the judge no longer sees the anchor's task."""
-    _breaks(monkeypatch, "_anchor_instructions", lambda anchor, state: "",
+    """With ``_anchor_instructions`` returning no references, the live-update test fails."""
+    _breaks(monkeypatch, "_anchor_instructions", lambda anchor, state: ("", []),
             "fuzz_draft_review", {"op": "loop", "step": "draft", "judge": "agent"},
             lambda c: "## What `draft` was asked to do" in _prompt(c, "draft_check_judge"))
 

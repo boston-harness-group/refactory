@@ -119,8 +119,9 @@ def _expand_map(edit: dict, state: dict) -> list[dict]:
     # Every run's system prompt: the edit's 'system', as insert's, else the default.
     run_system = edit.get("system") or "You are one step of a pipeline."
     map_context = ""
+    map_anchor_knobs: list[str] = []
     if anchor.kind == "agent" and edit.get("context") is not False and edit.get("sees") is None:
-        map_context = _anchor_instructions(anchor, state)
+        map_context, map_anchor_knobs = _anchor_instructions(anchor, state)
     branch = []
     systems = []
     for copy in copies:
@@ -135,10 +136,11 @@ def _expand_map(edit: dict, state: dict) -> list[dict]:
         prompt = MAP_ELEMENT_PROMPT
         if map_context:
             prompt = f"{prompt}\n\n{map_context}"
+        element_knobs = [system, *map_anchor_knobs]
         node: dict[str, Any] = {
             "id": copy, "kind": "agent", "prompt_template": prompt,
             "system_prompt_template": run_system,
-            "knobs": [system], "field_bindings": [["system_prompt_template", system]],
+            "knobs": element_knobs, "field_bindings": [["system_prompt_template", system]],
             "reads": [element], "writes": [f"{copy}.txt"], "tool_policy": "none"}
         if tools:
             # Sealed tools, as insert's (`workspace.SEALED_TOOLS`): a fresh workspace
