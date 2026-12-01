@@ -31,7 +31,8 @@ from types import MappingProxyType
 from typing import Any
 
 from refactory_dsh.model import HARNESS_INCIDENT_TEXT
-from refactory_dsh.task import Task, TaskError, TaskInstance, ToolEnvironment, VerifyResult
+from refactory_dsh.task import TaskError, TaskInstance, ToolEnvironment, VerifyResult
+from refactory_dsh.tasks import Dataset, Task
 
 from refactory_packages.spreadsheetbench import interpreter, recalc
 from refactory_packages.spreadsheetbench import sandbox  # noqa: F401 - SandboxFailed known
@@ -102,6 +103,81 @@ class RecalcFailed(recalc.RecalcFailed):
     """LibreOffice failed on a known-good workbook while grading: the grader's failure."""
 
 
+# ── Dataset ──────────────────────────────────────────────────────────────
+
+
+class SpreadsheetBenchV2Dataset(Dataset):
+    """The 277 file-graded tasks of SpreadsheetBench 2."""
+
+    inputs = ("instruction", "category", "answer_position", "input_name", "input_rel")
+
+    def __init__(self, data_root: Path) -> None:
+        self._data_root = data_root
+        self._items: list[dict[str, Any]] | None = None
+        self.excluded: dict[str, str] = {}
+
+    def _load(self) -> list[dict[str, Any]]:
+        if self._items is not None:
+            return self._items
+        if not str(self._data_root) or not (self._data_root / prepare.PREPARED_FILE).is_file():
+            raise TaskError(f"SpreadsheetBench 2 data not prepared: set {DATA_ENV} to a directory "
+                            "written by `python -m refactory_packages.spreadsheetbench_v2.prepare "
+                            "prepare SOURCE OUT`")
+        manifest = prepare.load_manifest()
+        try:
+            record = prepare.check(self._data_root)
+            self.excluded = prepare.excluded_ids(record, manifest)
+        except prepare.PrepareError as exc:
+            raise TaskError(f"{DATA_ENV}: {exc}") from exc
+        if not open_spreadsheet.available():
+            raise TaskError(f"grading recalculates the output with LibreOffice: install it or set "
+                            f"{recalc.SOFFICE_ENV}")
+        rows = {row["id"]: row for row in
+                json.loads((self._data_root / prepare.TASKS_FILE).read_text(encoding="utf-8"))}
+        items = []
+        for part in ("train", "val", "test"):
+            for item_id in manifest["parts"][part]:
+                if item_id in self.excluded:
+                    continue
+                if item_id not in rows:
+                    raise TaskError(f"{part} id {item_id!r} is not in {prepare.TASKS_FILE}")
+                items.append(self._record(rows[item_id]))
+        self._items = items
+        return items
+
+    def _record(self, row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "instruction": row["instruction"],
+            "category": row["category"],
+            "answer_position": row["answer_position"],
+            "input_name": INPUT_NAME,
+            "input_rel": row["input"],
+            "input_path": str(self._data_root / row["input"]),
+            "gold_path": str(self._data_root / row["golden"]),
+        }
+
+    def __len__(self) -> int:
+        return len(self._load())
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        return self._load()[index]
+
+    def setup(self, item: dict[str, Any], workspace: Path) -> None:
+        target = Path(workspace) / INPUT
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(item["input_path"], target)
+
+    def reference_output(self, item: dict[str, Any]) -> dict[str, Path] | None:
+        gold = item.get("gold_path", "")
+        if not gold:
+            return None
+        return {"pred.xlsx": Path(gold)}
+
+
+# ── Task ─────────────────────────────────────────────────────────────────
+
+
 class SpreadsheetBenchV2Task(Task):
     """SpreadsheetBench 2's 277 file-graded tasks, graded by V2's pipeline."""
 
@@ -120,63 +196,16 @@ class SpreadsheetBenchV2Task(Task):
 
     def __init__(self, data_root: str | None = None) -> None:
         self.data_root = Path(data_root or os.environ.get(DATA_ENV, "")).expanduser()
-        self._items: list[TaskInstance] | None = None
-        self.excluded: dict[str, str] = {}
+        dataset = SpreadsheetBenchV2Dataset(self.data_root)
+        super().__init__(dataset)
 
-    def _load(self) -> list[TaskInstance]:
-        if self._items is not None:
-            return self._items
-        if not str(self.data_root) or not (self.data_root / prepare.PREPARED_FILE).is_file():
-            raise TaskError(f"SpreadsheetBench 2 data not prepared: set {DATA_ENV} to a directory "
-                            "written by `python -m refactory_packages.spreadsheetbench_v2.prepare "
-                            "prepare SOURCE OUT`")
-        manifest = prepare.load_manifest()
-        try:
-            record = prepare.check(self.data_root)
-            #: Tasks left out, with why (a golden that fails against itself).
-            self.excluded = prepare.excluded_ids(record, manifest)
-        except prepare.PrepareError as exc:
-            raise TaskError(f"{DATA_ENV}: {exc}") from exc
-        if not open_spreadsheet.available():
-            raise TaskError(f"grading recalculates the output with LibreOffice: install it or set "
-                            f"{recalc.SOFFICE_ENV}")
-        rows = {row["id"]: row for row in
-                json.loads((self.data_root / prepare.TASKS_FILE).read_text(encoding="utf-8"))}
-        items = []
-        for part in ("train", "val", "test"):
-            for item_id in manifest["parts"][part]:
-                if item_id in self.excluded:
-                    continue
-                if item_id not in rows:
-                    raise TaskError(f"{part} id {item_id!r} is not in {prepare.TASKS_FILE}")
-                items.append(self._record(rows[item_id]))
-        self._items = items
-        return items
+    @property
+    def excluded(self) -> dict[str, str]:
+        return self._dataset.excluded
 
-    def _record(self, row: dict[str, Any]) -> TaskInstance:
-        return TaskInstance(id=row["id"], metadata={
-            "instruction": row["instruction"],
-            "category": row["category"],
-            "answer_position": row["answer_position"],
-            "input_name": INPUT_NAME,
-            # Where the preview is read from (`item_context_values`); the prepared input's
-            # own path in the dataset, as the release's spreadsheet_path is in SB.
-            "input_rel": row["input"],
-            # Grader-only (`grader_fields`).
-            "input_path": str(self.data_root / row["input"]),
-            "gold_path": str(self.data_root / row["golden"]),
-        })
-
-    def instances(self, *, part: str | None = None, seed: int | None = None) -> list[TaskInstance]:
-        """Every item, train then val then test; the parts manifest picks the part."""
-        return list(self._load())
-
-    def setup(self, instance: TaskInstance, workspace: Path, *, part: str | None = None,
-              seed: int | None = None) -> None:
-        """Copy the item's prepared input into the pass as its item file."""
-        target = Path(workspace) / INPUT
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(instance.metadata["input_path"], target)
+    @excluded.setter
+    def excluded(self, value: dict[str, str]) -> None:
+        self._dataset.excluded = value
 
     def item_context_values(self, metadata: Any) -> dict[str, Any]:
         rel = str(metadata.get("input_rel") or "")
