@@ -59,6 +59,24 @@ def with_knobs(state: dict[str, Any], overrides: list[str]) -> dict[str, Any]:
     return state
 
 
+#: Mode identifiers whose runs write packages into a project.
+_PACKAGE_AUTHORING_PREFIXES = ("default_pack/create", "default_pack/edit")
+
+
+def _is_package_authoring(identifier: str) -> bool:
+    return any(identifier.startswith(prefix) for prefix in _PACKAGE_AUTHORING_PREFIXES)
+
+
+def _knob_value(knobs: list[str] | None, name: str) -> str:
+    """The last value of ``name`` in a knob list, or ``""``."""
+    value = ""
+    for pair in knobs or []:
+        key, sep, val = str(pair).partition("=")
+        if sep and key.strip() == name:
+            value = val.strip()
+    return value
+
+
 def calls_models(state: Any) -> bool:
     """Whether a mode's graph has an agent node anywhere, nested bodies included."""
     if isinstance(state, dict):
@@ -392,6 +410,13 @@ def run(
         # The project is settled once, here: the lowering, the knobs the DSH argv carries
         # and the run's `REFACTORY_PROJECT` all resolve the mode against the same one, so a
         # run started from a folder inside a project finds the packages installed there.
+        # Create and edit write packages into a project; when the person names none, a new
+        # one is made in ~/refactory-projects/<name> (the same folder design uses).
+        if project is None and _is_package_authoring(identifier):
+            pkg_name = _knob_value(knobs, "name")
+            if pkg_name:
+                from refactory_dsh.projects import ensure_project_for_authoring
+                project = ensure_project_for_authoring(pkg_name)
         project = route_project = Path(project or person_project())
         if model_context is None:
             from refactory_dsh.model import DshModelClient

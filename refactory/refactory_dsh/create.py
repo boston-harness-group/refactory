@@ -26,6 +26,7 @@ package declares to tempt a false success (`adversarial`).
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -1235,8 +1236,10 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
         # Run preparation.
         from refactory_dsh.run_preparation import prepare_run, walker_context
         from refactory_dsh import steering
-        from refactory_dsh.paths import project_root
+        from refactory_dsh.projects import ensure_project_for_authoring
 
+        project = ensure_project_for_authoring(config.name)
+        os.environ["REFACTORY_PROJECT"] = str(project)
         prepare_run(
             state, workdir,
             invocation_name=f"default_pack-{mode_name}",
@@ -1248,7 +1251,7 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
             resume_command=f"python -m refactory_dsh.create --resume {workdir}",
             fast=config.fast,
             worker_backend=client.route().get("worker_backend", "") if client and callable(getattr(client, "route", None)) else "",
-            project=project_root(),
+            project=project,
             knobs=list(config.knobs),
             model_context=walker_context(client),
             omit_steering=getattr(config, 'omit_steering', False),

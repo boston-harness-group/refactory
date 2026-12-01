@@ -204,6 +204,28 @@ def new_project(name: str) -> Path:
     return worktree.repository_root(path)
 
 
+def ensure_project_for_authoring(name: str) -> Path:
+    """The project a create or edit run writes its package into.
+
+    When the person names one (``REFACTORY_PROJECT`` or a trusted project they stand in),
+    that is the project, as always.  When they do not — a fresh clone, nothing named —
+    a new project is created at ``~/refactory-projects/<name>`` (the same folder design
+    mode uses via ``new_project``), trusted so its packages run, and announced on stderr.
+    An existing ``~/refactory-projects/<name>`` that refactory created is reused; one
+    that is not a refactory project is refused.
+    """
+    from refactory_dsh.paths import trusted_project
+    from refactory_dsh.trust import trust
+
+    existing = trusted_project()
+    if existing is not None:
+        return existing
+    project = new_project(name)
+    trust(project)
+    print(f"No project named; creating your package in {project}", file=sys.stderr)
+    return Path(project)
+
+
 def status(project: dict[str, Any], note: dict[str, Any]) -> str:
     """How a run stands now: its note, unless it ended without saying so.
 

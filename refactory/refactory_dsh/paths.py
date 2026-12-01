@@ -98,6 +98,7 @@ def person_project() -> Path:
     return trusted_project() or REPO_ROOT
 
 
+
 def project_for_nodes() -> Path:
     """The project a **node command** resolves packages against.
 
