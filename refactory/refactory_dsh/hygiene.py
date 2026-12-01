@@ -285,6 +285,28 @@ _PLATFORM = "refactory_dsh"
 _HOOK_FILES = {"sitecustomize.py", "usercustomize.py"}
 
 
+def _is_python_pth(path: Path) -> bool:
+    """Whether a ``.pth`` file is a Python path-configuration file (text with import
+    lines or path entries) rather than a binary file like a PyTorch weight file."""
+    try:
+        data = path.read_bytes()[:8192]
+    except OSError:
+        return False
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("import ") or stripped.startswith("import\t"):
+            return True
+        if "/" in stripped or "\\" in stripped or stripped == ".":
+            return True
+    return bool(text.strip())
+
+
 def platform_patch_problems(root: Path, advice: list[str] | None = None) -> list[str]:
     """A built package must never modify the platform it runs on: attribute assignments on
     ``refactory_dsh`` modules, ``setattr``/``delattr`` on them, writing
@@ -305,8 +327,9 @@ def platform_patch_problems(root: Path, advice: list[str] | None = None) -> list
         if tree is None:
             continue
         aliases = _resolve_aliases(tree)
+        shadows = _param_shadows(tree)
         for node in ast.walk(tree):
-            problem, advisory = _check_node(node, aliases, relative)
+            problem, advisory = _check_node(node, aliases, relative, shadows)
             if problem:
                 problems.append(problem)
             if advisory and advice is not None:
@@ -316,30 +339,47 @@ def platform_patch_problems(root: Path, advice: list[str] | None = None) -> list
             continue
         name = path.name
         relative = str(path.relative_to(root))
-        if name in _HOOK_FILES or (name.endswith(".pth") and not name.startswith(".")):
+        if name in _HOOK_FILES:
             problems.append(
                 f"{relative}: a built tool must not ship {name}; it modifies Python's "
                 "import machinery for every process — fix the cause instead")
+        elif name.endswith(".pth") and not name.startswith(".") and _is_python_pth(path):
+            problems.append(
+                f"{relative}: a built tool must not ship {name}; it modifies Python's "
+                "import machinery for every process — fix the cause instead")
+    for path in sorted(Path(root).rglob("*")):
+        if not path.is_dir():
+            continue
+        if path.name in ("refactory_dsh", "refactory_packages"):
+            problems.append(
+                f"{path.relative_to(root)}/: a package must not contain its own "
+                f"{path.name}/ folder — it shadows the platform")
     return problems
 
 
 def _resolve_aliases(tree: ast.AST) -> dict[str, str]:
-    """Map local names to their ``refactory_dsh``-rooted dotted path.
+    """Map local names to their ``refactory_dsh``-rooted or ``sys``-rooted dotted path.
 
-    Handles ``import refactory_dsh.nn.package as _pkg`` (alias → full path) and
-    ``from refactory_dsh.nn import package`` (name → full path).
+    Handles ``import refactory_dsh.nn.package as _pkg`` (alias → full path),
+    ``from refactory_dsh.nn import package`` (name → full path),
+    ``import sys as s`` (alias → ``sys``), and
+    ``from sys import path`` (name → ``sys.path``).
     """
     aliases: dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name.startswith(_PLATFORM):
+                if alias.name.startswith(_PLATFORM) or alias.name.startswith("sys"):
                     key = alias.asname or alias.name
                     aliases[key] = alias.name
         elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith(_PLATFORM):
             for alias in node.names:
                 key = alias.asname or alias.name
                 aliases[key] = f"{node.module}.{alias.name}"
+        elif isinstance(node, ast.ImportFrom) and node.module == "sys":
+            for alias in node.names:
+                key = alias.asname or alias.name
+                aliases[key] = f"sys.{alias.name}"
     return aliases
 
 
@@ -368,13 +408,50 @@ def _resolves_to_platform(node: ast.expr, aliases: dict[str, str]) -> bool:
     return False
 
 
+def _param_shadows(tree: ast.AST) -> dict[int, set[str]]:
+    """Map node ids inside function bodies to parameter names that shadow platform names.
+
+    When ``def f(refactory_dsh): refactory_dsh.x = 1``, the ``refactory_dsh`` inside
+    ``f`` is a parameter, not the platform module — the check must not block it.
+    """
+    shadows: dict[int, set[str]] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        params = {arg.arg for arg in node.args.args + node.args.posonlyargs
+                  + node.args.kwonlyargs}
+        if node.args.vararg:
+            params.add(node.args.vararg.arg)
+        if node.args.kwarg:
+            params.add(node.args.kwarg.arg)
+        platform_params = {name for name in params
+                           if name == _PLATFORM or name.startswith(_PLATFORM + "_")}
+        if platform_params:
+            for child in ast.walk(node):
+                shadows[id(child)] = platform_params
+    return shadows
+
+
 def _check_node(node: ast.AST, aliases: dict[str, str],
-                relative: str) -> tuple[str | None, str | None]:
+                relative: str, shadows: dict[int, set[str]] | None = None
+                ) -> tuple[str | None, str | None]:
     """One blocking finding for ``node``, or None; and one advisory, or None."""
     line = getattr(node, "lineno", 0)
     loc = f"{relative}:{line}"
     _REASON = ("a built tool must not change refactory's own code; fix the cause instead")
     _NONE = (None, None)
+
+    def _shadowed(expr: ast.expr) -> bool:
+        """Whether ``expr`` is rooted in a function parameter that shadows the platform."""
+        if not shadows:
+            return False
+        scope = shadows.get(id(node))
+        if not scope:
+            return False
+        root = _dotted(expr)
+        if root:
+            return root.split(".")[0] in scope
+        return False
 
     # mod.attr = ... (Assign with attribute target on a platform object)
     if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
@@ -382,7 +459,8 @@ def _check_node(node: ast.AST, aliases: dict[str, str],
                    else [node.target])
         for target in targets:
             if (isinstance(target, ast.Attribute)
-                    and _resolves_to_platform(target.value, aliases)):
+                    and _resolves_to_platform(target.value, aliases)
+                    and not _shadowed(target.value)):
                 return (f"{loc}: assigns to an attribute of a refactory_dsh module; "
                         f"{_REASON}"), None
 
@@ -390,19 +468,42 @@ def _check_node(node: ast.AST, aliases: dict[str, str],
     if isinstance(node, ast.Delete):
         for target in node.targets:
             if (isinstance(target, ast.Attribute)
-                    and _resolves_to_platform(target.value, aliases)):
+                    and _resolves_to_platform(target.value, aliases)
+                    and not _shadowed(target.value)):
                 return (f"{loc}: deletes an attribute of a refactory_dsh module; "
                         f"{_REASON}"), None
 
-    # setattr(mod, ...) / delattr(mod, ...)
+    # setattr(mod, ...) / delattr(mod, ...) / builtins.setattr(mod, ...)
     if isinstance(node, ast.Call):
         func = node.func
         if isinstance(func, ast.Name) and func.id in ("setattr", "delattr"):
-            if node.args and _resolves_to_platform(node.args[0], aliases):
+            if (node.args and _resolves_to_platform(node.args[0], aliases)
+                    and not _shadowed(node.args[0])):
                 return (f"{loc}: calls {func.id}() on a refactory_dsh module; "
                         f"{_REASON}"), None
+        if (isinstance(func, ast.Attribute) and func.attr in ("setattr", "delattr")
+                and isinstance(func.value, ast.Name) and func.value.id == "builtins"):
+            if (node.args and _resolves_to_platform(node.args[0], aliases)
+                    and not _shadowed(node.args[0])):
+                return (f"{loc}: calls builtins.{func.attr}() on a refactory_dsh module; "
+                        f"{_REASON}"), None
 
-    # sys.modules[...refactory_dsh...] = ...
+    # p.__dict__[...] = ... / vars(p)[...] = ...
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            if isinstance(target, ast.Subscript):
+                val = target.value
+                if (isinstance(val, ast.Attribute) and val.attr == "__dict__"
+                        and _resolves_to_platform(val.value, aliases)):
+                    return (f"{loc}: assigns into __dict__ of a refactory_dsh module; "
+                            f"{_REASON}"), None
+                if (isinstance(val, ast.Call) and isinstance(val.func, ast.Name)
+                        and val.func.id == "vars" and val.args
+                        and _resolves_to_platform(val.args[0], aliases)):
+                    return (f"{loc}: assigns into vars() of a refactory_dsh module; "
+                            f"{_REASON}"), None
+
+    # sys.modules[...refactory_dsh...] = ... and sys.modules[...].attr = ...
     if isinstance(node, ast.Assign):
         for target in node.targets:
             if (isinstance(target, ast.Subscript)
@@ -411,6 +512,22 @@ def _check_node(node: ast.AST, aliases: dict[str, str],
                 if _PLATFORM in slice_src:
                     return (f"{loc}: assigns into sys.modules targeting refactory_dsh; "
                             f"{_REASON}"), None
+            if (isinstance(target, ast.Attribute)
+                    and isinstance(target.value, ast.Subscript)
+                    and _is_sys_modules(target.value.value, aliases)):
+                slice_src = ast.dump(target.value.slice)
+                if _PLATFORM in slice_src:
+                    return (f"{loc}: assigns to attribute of sys.modules[...refactory_dsh...]; "
+                            f"{_REASON}"), None
+
+    # importlib.import_module(...) then attribute assignment: captured by the
+    # _resolve_aliases + attribute-assign check when the alias resolves to platform.
+
+    # q = p (rebinding: alias assignment where the value resolves to a platform module)
+    if isinstance(node, ast.Assign) and len(node.targets) == 1:
+        target = node.targets[0]
+        if isinstance(target, ast.Name) and _resolves_to_platform(node.value, aliases):
+            aliases[target.id] = _dotted(node.value) or ""
 
     # sys.path.append / sys.path.insert / sys.path[:] = ... / sys.path = ...
     if isinstance(node, ast.Assign):
@@ -488,13 +605,25 @@ def _is_sys_modules(node: ast.expr, aliases: dict[str, str]) -> bool:
     dotted = _dotted(node)
     if dotted == "sys.modules":
         return True
-    head = dotted.split(".")[0] if dotted else ""
-    return aliases.get(head, "").startswith("sys") and dotted and dotted.endswith(".modules")
+    if not dotted:
+        return False
+    resolved = aliases.get(dotted)
+    if resolved == "sys.modules":
+        return True
+    head = dotted.split(".")[0]
+    resolved_head = aliases.get(head, "")
+    return resolved_head.startswith("sys") and dotted.endswith(".modules")
 
 
 def _is_sys_path(node: ast.expr, aliases: dict[str, str]) -> bool:
     dotted = _dotted(node)
     if dotted == "sys.path":
         return True
-    head = dotted.split(".")[0] if dotted else ""
-    return aliases.get(head, "").startswith("sys") and dotted and dotted.endswith(".path")
+    if not dotted:
+        return False
+    resolved = aliases.get(dotted)
+    if resolved == "sys.path":
+        return True
+    head = dotted.split(".")[0]
+    resolved_head = aliases.get(head, "")
+    return resolved_head.startswith("sys") and dotted.endswith(".path")
