@@ -14,31 +14,24 @@ An agent harness is everything around the model that turns it into a working sys
 
 Build software, files or reports against a brief and a check command. Design works on its own branch in a git worktree and delivers a pull request when `gh` is logged in. Use `design_fast` for a smaller graph with one coder, one QA agent and one repair.
 
-```bash
-uv run refactory ceo "Build wordcount.py, which prints a file's line, word and character counts as wc -l -w -m counts them, as three numbers separated by spaces, and a plain-ASCII sample.txt" \
-  --mode design --name wordcount \
-  --check 'test "$(python wordcount.py sample.txt)" = "$(wc -l -w -m < sample.txt | xargs)"'
-```
+<!-- TODO(measured example): design_fast example, command + measured time, from the outer-loop session -->
+_Example coming: a measured `design_fast` run._
 
 [Authoring guide →](refactory/docs/tutorials/03-author-with-a-model.md)
 
 ### Create: turn a brief into a reusable harness
 
-Create builds a package of modes from a brief — a single-run harness, or one bound to a dataset of inputs with `--task module:TaskClass`. Edit revises an existing mode with provenance and optional score comparison.
+Create builds a package of modes from a brief — a single-run harness, or one bound to a dataset of inputs. Edit revises an existing mode with provenance and optional score comparison.
 
-```bash
-uv run refactory ceo "Draft and check a project README from a supplied brief" \
-  --mode create --name readme_pack --single
-```
+<!-- TODO(measured example): Game of 24: create builds a harness, command + measured time, from the outer-loop session -->
+_Game of 24: `create` builds a harness — measured example coming._
 
 ### Outer loop: improve a harness against a task
 
 Point the optimizer at a scored mode and a task. It proposes changes, evaluates candidates and keeps what measurably does better. [How it searches ↓](#outer-loop-in-detail)
 
-```bash
-uv run refactory optimize circle_packing/adaptive \
-  --optimizer autoresearch --evaluator walker --epochs 3
-```
+<!-- TODO(measured example): Game of 24: optimize improves the harness, command + measured result, from the outer-loop session -->
+_Game of 24: `optimize` improves the harness — measured example coming._
 
 ## Quickstart
 
@@ -51,7 +44,10 @@ cd refactory
 uv run refactory list
 ```
 
-Start with a small **offline** search over a shipped example:
+<!-- TODO(measured example): first real result in 10–15 min (Game of 24 create + optimize), with timed install -->
+_Coming: your first real result in 10–15 minutes._
+
+**No key needed — a 1-minute look at the mechanics.**
 
 ```bash
 uv run refactory optimize circle_packing/adaptive \
@@ -77,7 +73,7 @@ The original package remains available. [Continue the walkthrough →](refactory
 
 ## Create mode in detail
 
-Create produces a package of modes from a brief. Use `--single` for a one-off harness, or `--task module:TaskClass` to bind a [Task](refactory/docs/datasets.md) for repeated items. Generated packages live in `.factory/packages/`.
+Create produces a package of modes from a brief — a single-run harness, or one bound to a [Task](refactory/docs/datasets.md) for repeated items. Generated packages live in `.factory/packages/`.
 
 For small tasks, `create_fast` and `edit_fast` use one coder and one QA agent sequentially, with one repair by default. Full modes add research, reviewer fan-out, separate health/code/adversarial reviews and Overwatch. Canonical smoke runs inside bounded repair before QA sign-off; reviewers need evidence from that run. [Fast modes and budgets](refactory/docs/budgets-fast-modes.md)
 
