@@ -491,15 +491,19 @@ class _ReportMixin:
                                                   val_score=gate.cache.get(c.id, 0.0)),
             )
             return ordered[:limit] if limit else ordered
-        order = {c.id: index for index, c in enumerate(self.population)}
-        ordered = sorted(
-            [
-                c
-                for c in self._evaluated()
-                if c.exit_ok and c.score is not None and c.id not in self.rejected
-            ],
-            key=lambda c: _candidate_rank_key(c, order[c.id], records.get(c.id)),
-        )
+        evaluated = [
+            c
+            for c in self._evaluated()
+            if c.exit_ok and c.score is not None and c.id not in self.rejected
+        ]
+        if self.config.strategy == "default":
+            order = {c.id: index for index, c in enumerate(self.population)}
+            ordered = sorted(
+                evaluated,
+                key=lambda c: _candidate_rank_key(c, order[c.id], records.get(c.id)),
+            )
+        else:
+            ordered = sorted(evaluated, key=lambda c: (-(c.score or 0.0), c.id))
         return ordered[:limit] if limit else ordered
 
     def _evaluated(self) -> list[Candidate]:
