@@ -672,6 +672,13 @@ Rules:
   subgraph_exit=`publish` has per-item edges solve -> execute -> explain -> publish
   and one outer edge items -> finish. Do not add items -> solve or publish -> finish.
   When the requested harness is Task-bound, its start node is the data node.
+  A Task-bound data node should declare a `data_parallelism` knob so items run
+  concurrently: add `"data_parallelism"` to the knobs list with
+  `{"name": "data_parallelism", "kind": "int", "default": 8, "lo": 1, "hi": 64,
+  "frozen": true, "description": "concurrent items"}`, and set `parallelism_knob:
+  "data_parallelism"` on the data node. Use default 1 instead when items share one
+  mutable target (e.g. a repo-change tool editing one checkout) or the brief says
+  serial; write the reason in the knob description.
 {% endif %}- A `fork` declares `targets` naming its branch entries. A `join` declares `sources`
   naming the branch exits it waits for. These fields connect the parallel branches;
   do not replace them with extra ordinary edges from the fork or to the join.
@@ -1819,6 +1826,61 @@ def unfeedable_data_node_problems(root: Path) -> list[str]:
     return problems
 
 
+def missing_parallelism_knob_advice(root: Path) -> list[str]:
+    """Advisory for every Task-bound data node that declares no parallelism knob.
+
+    A Task-bound data node with no ``parallelism_knob`` (and no ``parallelism`` field
+    binding) runs one item at a time, which is correct when items share a mutable
+    target but costs minutes per candidate in an optimize run otherwise. The check
+    reads the source because the driver must not import model-written code, and it
+    judges only a ``Node(...)`` call whose kind is the literal ``"data"``.
+    """
+    import ast
+
+    advice: list[str] = []
+    for path in sorted(Path(root).rglob("*.py")):
+        try:
+            tree = ast.parse(path.read_text(), filename=str(path))
+        except (SyntaxError, OSError):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if ast.unparse(node.func).rsplit(".", 1)[-1] != "Node":
+                continue
+            kind = ""
+            if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
+                kind = str(node.args[1].value)
+            for keyword in node.keywords:
+                if keyword.arg == "kind" and isinstance(keyword.value, ast.Constant):
+                    kind = str(keyword.value.value)
+            if kind != "data":
+                continue
+            fields = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+            task_ref = fields.get("task_ref")
+            if task_ref is None or _empty_literal(task_ref):
+                continue
+            if "parallelism_knob" in fields and not _empty_literal(fields["parallelism_knob"]):
+                continue
+            knobs_node = fields.get("knobs")
+            has_binding = False
+            if isinstance(knobs_node, (ast.Tuple, ast.List)):
+                for elt in knobs_node.elts:
+                    if isinstance(elt, ast.Constant) and str(elt.value).endswith("_parallelism"):
+                        has_binding = True
+            if has_binding:
+                continue
+            line = int(getattr(node, "lineno", 0))
+            advice.append(
+                f"{path.name}:{line} declares a Task-bound `data` node with no "
+                "`parallelism_knob`; it runs one item at a time — declare a "
+                "`data_parallelism` knob (default 8, lo=1, hi=64, frozen=True) and "
+                "set `parallelism_knob=\"data_parallelism\"` on the node, or default "
+                "1 with a reason when items share a mutable target"
+            )
+    return advice
+
+
 def readme_problems(root: Path) -> list[str]:
     """Every reason a package's README is not fit for admission (C13).
 
@@ -2118,6 +2180,7 @@ def check_package(
     # reviewers, never a refusal (a check that cannot be sure must not refuse a sound tool).
     if advice is not None:
         advice.extend(hygiene.knob_advice(root, checked.payload.get("knob_use") or {}))
+        advice.extend(missing_parallelism_knob_advice(root))
     modes = checked.payload.get("modes") if checked.ok else None
     problems.extend(readme_command_problems(root, name, modes, required=is_new))
     problems.extend(adversarial.problems(root, required=requires_adversarial, modes=modes,

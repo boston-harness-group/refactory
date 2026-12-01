@@ -141,6 +141,12 @@ TASK_BINDING_RULES = (
     "assume nothing about a particular one. Treat the Task input's documented JSON "
     "values and strings as data; do not reject ordinary quoted prose just because it "
     "resembles Python syntax.\n\n"
+    "A Task-bound `data` node should declare a `data_parallelism` knob "
+    "(`nn.Knob(8, \"int\", lo=1, hi=64, frozen=True, description=\"concurrent items\")`) "
+    "and set `parallelism_knob=\"data_parallelism\"` on the node, with the knob in its "
+    "`knobs` tuple, so items run concurrently. Use default 1 instead when items share one "
+    "mutable target (e.g. a repo-change tool editing one checkout) or the brief says "
+    "serial; write the reason in the knob description.\n\n"
     "{% endif %}"
 )
 

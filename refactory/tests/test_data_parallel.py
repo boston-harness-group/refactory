@@ -1702,6 +1702,84 @@ def test_twenty_items_complete_on_walker(tmp_path, monkeypatch, parallelism):
     assert len(list(visited_dir.glob("*"))) == N
 
 
+# ── knob-driven parallelism ───────────────────────────────────────────────
+
+def _knob_data_graph(
+    body_call: str,
+    body_fn: str,
+    *,
+    items: tuple[dict[str, Any], ...],
+    knob_default: int = 8,
+) -> nn.Graph:
+    """data(parallelism_knob="data_parallelism") -> [body_op] -> report."""
+    graph = nn.Graph()
+    graph.add(nn.Node(
+        "data", "data",
+        subgraph_entry="body",
+        subgraph_exit="body",
+        writes=(CURRENT_ITEM,),
+        produces=("item_scores",),
+        inline_items=tuple(dict(item) for item in items),
+        parallelism_knob="data_parallelism",
+        knobs=("data_parallelism",),
+    ))
+    graph.add(nn.Node(
+        "body", "op", call=f"{body_call}:{body_fn}",
+        reads=(CURRENT_ITEM,), produces=("counted",),
+    ))
+    graph.add(nn.Node(
+        "report", "op", call="loop_ops:write_best",
+        writes=("best.json",), produces=("best",),
+    ))
+    graph.connect("data", "report")
+    return graph
+
+
+def test_knob_driven_parallelism_overlaps(tmp_path, monkeypatch):
+    """A data_parallelism knob set to K makes K items overlap in time."""
+    K = 3
+    items = tuple({"id": str(i)} for i in range(K))
+    barrier_dir = tmp_path / "barrier"
+    barrier_dir.mkdir()
+    monkeypatch.setenv("BARRIER_DIR", str(barrier_dir))
+    monkeypatch.setenv("BARRIER_K", str(K))
+
+    graph = _knob_data_graph("_ops_data_parallel", "barrier_op", items=items)
+    result = execute(graph, tmp_path / "run", max_steps=200,
+                     knobs={"data_parallelism": K})
+    assert result.exit_ok, result.error
+
+    ready_files = list(barrier_dir.glob("ready_*"))
+    done_files = list(barrier_dir.glob("done_*"))
+    assert len(ready_files) == K
+    assert len(done_files) == K
+    ready_times = [float(f.read_text()) for f in ready_files]
+    done_times = [float(f.read_text()) for f in done_files]
+    assert max(ready_times) <= min(done_times), "items did not overlap in time"
+
+
+def test_knob_override_to_one_runs_serial(tmp_path, monkeypatch):
+    """Setting data_parallelism=1 makes items run one at a time."""
+    K = 3
+    items = tuple({"id": str(i), "delay": "0.05"} for i in range(K))
+    barrier_dir = tmp_path / "barrier"
+    barrier_dir.mkdir()
+    monkeypatch.setenv("BARRIER_DIR", str(barrier_dir))
+
+    graph = _knob_data_graph("_ops_data_parallel", "sleep_op", items=items)
+    result = execute(graph, tmp_path / "run", max_steps=200,
+                     knobs={"data_parallelism": 1})
+    assert result.exit_ok, result.error
+
+    starts = sorted(
+        float((barrier_dir / f"start_{i}").read_text()) for i in range(K))
+    ends = sorted(
+        float((barrier_dir / f"end_{i}").read_text()) for i in range(K))
+    for i in range(1, K):
+        assert starts[i] >= ends[i - 1], (
+            f"item {i} started before item {i-1} ended: serial not enforced")
+
+
 def test_twenty_items_finish_on_spine_loader(tmp_path):
     """D9 — command_finish returns valid JSON with 20 items (the spine parses it)."""
     from refactory_dsh.items import (

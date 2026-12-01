@@ -115,6 +115,10 @@ one of them shares.
   one of them a crash. When the brief binds a Task (`task_ref`), do NOT write adversarial
   cases: the Task's scorer decides success, the harness has no scoring logic of its own,
   and no case can tempt a false success.
+- When the mode has a Task-bound `data` node, declare a `data_parallelism` knob
+  (`nn.Knob(8, "int", lo=1, hi=64, frozen=True, description="concurrent items")`) and
+  set `parallelism_knob="data_parallelism"` on the node, so items run concurrently.
+  Use default 1 when items share one mutable target; write the reason in the description.
 """
 
 

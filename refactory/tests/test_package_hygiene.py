@@ -599,3 +599,96 @@ def test_the_reviewers_probe_claims_and_the_builder_is_told():
     assert "misses conftest.py or pytest config is unbacked" in \
         graph.nodes["qa_director"].prompt_template
     assert "declares `output_scope`" in graph.nodes["emit"].prompt_template
+
+
+# ── missing parallelism knob advisory (C59) ─────────────────────────────────────
+
+def test_task_bound_data_node_without_parallelism_knob_is_advice(tmp_path):
+    """A Task-bound data node with no parallelism_knob is an advisory."""
+    from refactory_dsh.create_ops import missing_parallelism_knob_advice
+
+    (tmp_path / "mode.py").write_text(
+        "from refactory_dsh import nn\n"
+        "class M(nn.Mode):\n"
+        "    name = 'slow'\n"
+        "    def build(self):\n"
+        "        g = nn.Graph()\n"
+        "        g.add(nn.Node('data', 'data', subgraph_entry='op',\n"
+        "              subgraph_exit='op', task_ref='some:Task',\n"
+        "              writes=('current_item.json',), produces=('item_scores',)))\n"
+        "        return g\n"
+    )
+    advice = missing_parallelism_knob_advice(tmp_path)
+    assert len(advice) == 1
+    assert "parallelism_knob" in advice[0]
+    assert "one item at a time" in advice[0]
+
+
+def test_task_bound_data_node_with_parallelism_knob_is_silent(tmp_path):
+    """A Task-bound data node with parallelism_knob produces no advisory."""
+    from refactory_dsh.create_ops import missing_parallelism_knob_advice
+
+    (tmp_path / "mode.py").write_text(
+        "from refactory_dsh import nn\n"
+        "class M(nn.Mode):\n"
+        "    name = 'fast'\n"
+        "    def build(self):\n"
+        "        g = nn.Graph()\n"
+        "        g.add(nn.Node('data', 'data', subgraph_entry='op',\n"
+        "              subgraph_exit='op', task_ref='some:Task',\n"
+        "              parallelism_knob='data_parallelism',\n"
+        "              knobs=('data_parallelism',),\n"
+        "              writes=('current_item.json',), produces=('item_scores',)))\n"
+        "        return g\n"
+    )
+    advice = missing_parallelism_knob_advice(tmp_path)
+    assert advice == []
+
+
+def test_non_task_bound_data_node_is_silent(tmp_path):
+    """A data node with no task_ref produces no advisory."""
+    from refactory_dsh.create_ops import missing_parallelism_knob_advice
+
+    (tmp_path / "mode.py").write_text(
+        "from refactory_dsh import nn\n"
+        "class M(nn.Mode):\n"
+        "    name = 'inline'\n"
+        "    def build(self):\n"
+        "        g = nn.Graph()\n"
+        "        g.add(nn.Node('data', 'data', subgraph_entry='op',\n"
+        "              subgraph_exit='op',\n"
+        "              inline_items=({'id': '1'},),\n"
+        "              writes=('current_item.json',), produces=('item_scores',)))\n"
+        "        return g\n"
+    )
+    advice = missing_parallelism_knob_advice(tmp_path)
+    assert advice == []
+
+
+def test_serial_exception_with_default_one_is_silent(tmp_path):
+    """A Task-bound node with parallelism_knob but default 1 is not flagged."""
+    from refactory_dsh.create_ops import missing_parallelism_knob_advice
+
+    (tmp_path / "mode.py").write_text(
+        "from refactory_dsh import nn\n"
+        "class M(nn.Mode):\n"
+        "    name = 'serial'\n"
+        "    def build(self):\n"
+        "        g = nn.Graph()\n"
+        "        g.add(nn.Node('data', 'data', subgraph_entry='op',\n"
+        "              subgraph_exit='op', task_ref='some:Task',\n"
+        "              parallelism_knob='data_parallelism',\n"
+        "              knobs=('data_parallelism',),\n"
+        "              writes=('current_item.json',), produces=('item_scores',)))\n"
+        "        return g\n"
+    )
+    advice = missing_parallelism_knob_advice(tmp_path)
+    assert advice == []
+
+
+def test_builder_guidance_mentions_parallelism_knob():
+    """The strategy schema tells the builder about parallelism_knob."""
+    from refactory_dsh.create_ops import STRATEGY_SCHEMA
+
+    assert "parallelism_knob" in STRATEGY_SCHEMA
+    assert "data_parallelism" in STRATEGY_SCHEMA
