@@ -667,8 +667,9 @@ def _strip_confinement_patches(aspect: str, key: str, side: str, value: str | No
     """
     if aspect != "routes" or value is None:
         return value
+    sanitised = re.sub(r"(?<=: )<[A-Z]+>(?=[,\n\r}\] ])", '"\\g<0>"', value)
     try:
-        route = json.loads(value)
+        route = json.loads(sanitised)
     except (json.JSONDecodeError, TypeError):
         return value
     patches = route.get("patches")
