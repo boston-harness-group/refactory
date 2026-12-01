@@ -237,7 +237,7 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     expect(scoped).toContain('gate_design_review')
     expect(scoped).not.toContain('strategy_director')
     const full = advance(new Spine(graph), 'emit', 'proceed')
-    expect(full).toContain('strategy_director')
+    expect(full).not.toContain('strategy_director')
     for (const visited of [scoped, full]) {
       const design = visited.indexOf('design_doc')
       expect(visited.slice(design, visited.indexOf('gate_strategy'))).toEqual(

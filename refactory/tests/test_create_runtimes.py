@@ -112,10 +112,9 @@ def test_the_mode_builds():
 
 SCRIPT: dict[str, list[Any]] = {
     "research_director": [RESEARCH_ANSWER],
-    "strategy_director": [{"text": PERSPECTIVES_ANSWER, "files": {
+    "synthesize_strategy": [{"text": UNWIRED, "files": {
         "strategy/simplest.md": "### FND-simplest-1 — the simplest thing\n\n# simplest\n\nDetails.\n",
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],
-    "synthesize_strategy": [UNWIRED],
     "repair_strategy": [ONE_APPROACH],
     "design": [NO_CHANGES],
     "emit": [render(FILES)],

@@ -56,7 +56,7 @@ _SENTINEL = object()
 #: Planning steps that must not change the target or the worktree (#347).
 #: They write only into the run directory; a change they make to the target
 #: or the worktree fails the step and names what changed.
-PLANNING_STEPS = ('size_change', 'research_director', 'pitfalls_researcher', 'strategy_director', 'synthesize_strategy', 'design_doc')
+PLANNING_STEPS = ('size_change', 'research_director', 'pitfalls_researcher', 'synthesize_strategy', 'design_doc')
 
 #: The op design's materialise node called before it moved to `repo_change` (#330): a run
 #: lowered then, such as one waiting at its approval gate, still names it.

@@ -854,28 +854,6 @@
       "post_checks": [],
       "_type": "AgentNode"
     },
-    "strategy_director": {
-      "id": "strategy_director",
-      "reads": [
-        "brief.json",
-        "graph-context.md",
-        "pitfalls.json",
-        "research-plan.json"
-      ],
-      "writes": [
-        "strategy-plan.json",
-        "strategy/"
-      ],
-      "blocking": true,
-      "role": "ceo",
-      "model": "",
-      "prompt_template": "Artifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}; read what is there before choosing.\n\n## Pitfalls\n{{pitfalls}}\n\n{% if graph_context %}## Code context\n{{graph_context}}\n{% endif %}## What the research found\n{{research}}\n\n## Research scope\n{{research_scope}}\n\n{% if presize_scope %}{% if presize_scope_reason %}Before research: {{presize_scope}} \u2014 {{presize_scope_reason}}\n{% endif %}{% endif %}{% if research_widened %}Research was widened after a lean pass: {{research_widened}}\n{% endif %}After research: {{research_scope}} \u2014 {{research_scope_reason}}\n\n{% if presize_scope == 'scoped' %}{% if research_widened == '' %}A small, contained change usually needs few perspectives, and short ones; the simplest-thing and what-the-check-misses angles may be one perspective. Tell each subagent the scale and its reason, and ask for a short file that states only findings that change what gets built. You decide how many perspectives and how long.\n\n{% endif %}{% endif %}You are the strategy director. From the research, choose between two and five perspectives on how this artifact could be built \u2014 including the simplest thing that could pass the check, and one that says what the check will not catch. Spawn one subagent per perspective and have it write `strategy/<slug>.md` under the run directory, with each finding as a heading `### FND-<slug>-<n> \u2014 <the finding>`, numbered from 1 within the file. Then write `strategy-plan.json` as an array of `{\"perspective\", \"slug\", \"intent_items\", \"ids\"}` objects, where `intent_items` lists the asks from the brief that perspective covers and `ids` lists the `FND-<slug>-<n>` ids from that perspective's file. Every ask must be covered.",
-      "tools": [],
-      "timeout": null,
-      "max_iterations": 1,
-      "post_checks": [],
-      "_type": "AgentNode"
-    },
     "synthesize_qa": {
       "id": "synthesize_qa",
       "reads": [
@@ -908,12 +886,14 @@
         "strategy/"
       ],
       "writes": [
-        "strategy.json"
+        "strategy-plan.json",
+        "strategy.json",
+        "strategy/"
       ],
       "blocking": true,
       "role": "ceo",
       "model": "",
-      "prompt_template": "Artifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}.\nThe check, run from {{check_root}}:\n    {{check}}\n\n## Pitfalls\n{{pitfalls}}\n\n{% if graph_context %}## Code context\n{{graph_context}}\n{% endif %}## What the research found\n{{research}}\n\n## The perspectives\n{{strategy_plan}}\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope.\n\nCompile the perspectives into one plan: what will be built, which files it needs, how the check will pass, and what is deliberately out of scope with the user's agreement. Every remaining ask in the brief must appear in the plan; an unmet ask remains unresolved. For each ask distinguish what the supplied check establishes from what still needs independent evidence. Plan executable semantic checks for the gaps; a successful command or an existing output file does not establish that the output means what the user requested.{% if deliverable_kind != 'repository_change' %} For exchange formats, plan acceptance by an established consuming application or independent format reader, not just a parser the artifact author writes.{% endif %}\n\nThe research detail files (`research/*.md`) and strategy detail files (`strategy/*.md`) are available as reads. Each carries finding ids (`FND-<slug>-<n>`). Use the findings that change what will be built, citing their ids; the rest stay in those files for the design to read.",
+      "prompt_template": "Artifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}; read what is there before choosing.\nThe check, run from {{check_root}}:\n    {{check}}\n\n## Pitfalls\n{{pitfalls}}\n\n{% if graph_context %}## Code context\n{{graph_context}}\n{% endif %}## What the research found\n{{research}}\n\n{% if strategy_plan %}## The perspectives\n{{strategy_plan}}\n\n{% else %}## Research scope\n{{research_scope}}\n\n{% if presize_scope %}{% if presize_scope_reason %}Before research: {{presize_scope}} \u2014 {{presize_scope_reason}}\n{% endif %}{% endif %}{% if research_widened %}Research was widened after a lean pass: {{research_widened}}\n{% endif %}After research: {{research_scope}} \u2014 {{research_scope_reason}}\n\n{% if presize_scope == 'scoped' %}{% if research_widened == '' %}A small, contained change usually needs few perspectives, and short ones; the simplest-thing and what-the-check-misses angles may be one perspective. Tell each subagent the scale and its reason, and ask for a short file that states only findings that change what gets built. You decide how many perspectives and how long.\n\n{% endif %}{% endif %}You are the strategy director. From the research, choose between two and five perspectives on how this artifact could be built \u2014 including the simplest thing that could pass the check, and one that says what the check will not catch. Spawn one subagent per perspective and have it write `strategy/<slug>.md` under the run directory, with each finding as a heading `### FND-<slug>-<n> \u2014 <the finding>`, numbered from 1 within the file. Then write `strategy-plan.json` as an array of `{\"perspective\", \"slug\", \"intent_items\", \"ids\"}` objects, where `intent_items` lists the asks from the brief that perspective covers and `ids` lists the `FND-<slug>-<n>` ids from that perspective's file. Every ask must be covered.\n\nOnce you have written the perspectives and `strategy-plan.json`, compile them into the strategy.\n\n{% endif %}Acceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope.\n\nCompile the perspectives into one plan: what will be built, which files it needs, how the check will pass, and what is deliberately out of scope with the user's agreement. Every remaining ask in the brief must appear in the plan; an unmet ask remains unresolved. For each ask distinguish what the supplied check establishes from what still needs independent evidence. Plan executable semantic checks for the gaps; a successful command or an existing output file does not establish that the output means what the user requested.{% if deliverable_kind != 'repository_change' %} For exchange formats, plan acceptance by an established consuming application or independent format reader, not just a parser the artifact author writes.{% endif %}\n\nThe research detail files (`research/*.md`) and strategy detail files (`strategy/*.md`) are available as reads. Each carries finding ids (`FND-<slug>-<n>`). Use the findings that change what will be built, citing their ids; the rest stay in those files for the design to read.",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -1248,7 +1228,7 @@
     },
     {
       "source": "route_strategy",
-      "target": "strategy_director",
+      "target": "synthesize_strategy",
       "condition": "proceed"
     },
     {
@@ -1265,11 +1245,6 @@
       "source": "scope_reloop",
       "target": "synthesize_strategy",
       "condition": "approach"
-    },
-    {
-      "source": "strategy_director",
-      "target": "synthesize_strategy",
-      "condition": null
     },
     {
       "source": "synthesize_qa",
@@ -1338,7 +1313,6 @@
     "repair_probes__system_prompt": "",
     "research_director__system_prompt": "",
     "size_change__system_prompt": "",
-    "strategy_director__system_prompt": "",
     "synthesize_strategy__system_prompt": "",
     "verifier__system_prompt": ""
   },
@@ -1818,17 +1792,6 @@
       "values": [],
       "frozen": false,
       "description": "system prompt for size_change",
-      "required": false
-    },
-    "strategy_director__system_prompt": {
-      "default": "",
-      "kind": "str",
-      "lo": null,
-      "hi": null,
-      "enum": [],
-      "values": [],
-      "frozen": false,
-      "description": "system prompt for strategy_director",
       "required": false
     },
     "synthesize_strategy__system_prompt": {

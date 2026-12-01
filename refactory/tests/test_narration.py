@@ -59,7 +59,7 @@ def test_one_line_per_phase_change_with_how_long_the_last_one_took(tmp_path, sha
         shape("executing", "survey", minute=1),
         shape("executing", "research_director", minute=2),
         shape("executing", "record_findings", minute=5),
-        shape("executing", "strategy_director", minute=5),
+        shape("executing", "synthesize_strategy", minute=5),
         shape("executing", "design", minute=9),
         shape("executing", "gate_design_review", minute=12),
         shape("executing", "pick_corrections", minute=14),

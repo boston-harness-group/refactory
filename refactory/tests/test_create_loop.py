@@ -21,7 +21,7 @@ from refactory_dsh import input_guard, package_delivery
 from refactory_dsh.create import CreateConfig, CreateMode
 from refactory_dsh.edit import EditConfig, EditMode
 from refactory_dsh.paths import project_for_nodes
-from tests_support import (DESIGN_ANSWER, OVERWATCH_PASS, PERSPECTIVES_ANSWER, RESEARCH_ANSWER,
+from tests_support import (DESIGN_ANSWER, OVERWATCH_PASS, RESEARCH_ANSWER,
                            VERIFICATION_ANSWER, FakeModel, good_files, render, strategy_answer)
 
 NAME = "looped_pkg"
@@ -46,7 +46,7 @@ def script(*emits: str, reviews_per_round: int = 1) -> list[str]:
     rounds = []
     for emitted in emits:
         rounds += [emitted, *PASSING_REVIEWS]
-    return [RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME), DESIGN_ANSWER,
+    return [RESEARCH_ANSWER, strategy_answer(NAME), DESIGN_ANSWER,
             *rounds, OVERWATCH_PASS]
 
 
@@ -274,10 +274,10 @@ def test_a_correction_given_before_the_approval_reaches_apply_corrections(tmp_pa
     the proceed verdict, after the gate asked, and apply_corrections still gets it."""
     from refactory_dsh import console
     from test_walker_gate_core import _patch_model
-    from tests_support import DESIGN_ANSWER, PERSPECTIVES_ANSWER, RESEARCH_ANSWER, strategy_answer
+    from tests_support import DESIGN_ANSWER, RESEARCH_ANSWER, strategy_answer
 
     run = tmp_path / "run"
-    model = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME)])
+    model = FakeModel([RESEARCH_ANSWER, strategy_answer(NAME)])
     _patch_model(monkeypatch, model)
     assert create_module.main(["--name", NAME, "--brief", "count to a target", "--single",
                                "--workdir", str(run)]) == 2

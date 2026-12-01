@@ -287,7 +287,7 @@ def test_a_finish_updates_the_same_pull_request_on_each_runtime(worlds, runtime)
     # A light refine: one design, one build, no research, pitfalls or strategy agent.
     nodes = world.nodes()
     assert nodes.count("design_doc") == 1 and nodes.count("emit") == 1, nodes
-    assert not {"research_director", "pitfalls_researcher", "strategy_director", "synthesize_strategy"} & set(nodes)
+    assert not {"research_director", "pitfalls_researcher", "synthesize_strategy"} & set(nodes)
     [design] = world.prompts("design_doc")
     [build] = world.prompts("emit")
     assert QA.summary in design and finish.FIX_PLAN in design

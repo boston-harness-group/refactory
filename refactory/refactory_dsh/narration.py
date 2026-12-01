@@ -61,7 +61,7 @@ PHASES: dict[str, str] = {
         "presize_scale", "clear_sizing", "pitfalls_researcher", "gate_pitfalls",
     ), "research"),
     **dict.fromkeys((
-        "strategy_director", "synthesize_strategy", "review", "route_strategy",
+        "synthesize_strategy", "review", "route_strategy",
         "design", "design_doc", "check_design_claims",
         "gate_design_review", "classify_reloop", "scope_reloop", "strategy",
     ), "design"),

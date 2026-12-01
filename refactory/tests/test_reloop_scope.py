@@ -345,5 +345,3 @@ def test_on_create_feedback_before_the_reloop_reaches_the_replanned_strategy(tmp
     assert len(plans) == 2
     assert "PROBE count in steps of two" not in plans[0]
     assert "## Approval gate feedback\nPROBE count in steps of two" in plans[1]
-    # The perspectives were not fanned out again: the approach is planned from them.
-    assert len(prompts_of(fake.prompts, graph, "strategy_director")) == 1

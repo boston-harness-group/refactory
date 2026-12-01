@@ -121,10 +121,9 @@ SCRIPT: dict[str, list[Any]] = {
                                  "cross_cutting": []}])],
     "research_director": [LEAN_RESEARCH],
     "pitfalls_researcher": [{"text": PITFALLS_ANSWER, "files": {"pitfalls.md": "# Pitfalls\n\n(scripted)\n"}}],
-    "strategy_director": [{"text": "perspectives", "files": {
+    "synthesize_strategy": [{"text": "one plan", "files": {
         "strategy/simplest.md": "### FND-simplest-1 — the simplest thing\n\n# simplest\n\nDetails.\n",
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],
-    "synthesize_strategy": ["one plan"],
     "design_doc": [DESIGN_DOC_ANSWER],
     "apply_corrections": [DESIGN_DOC_ANSWER.replace("## Changes\n\n- tool.py\n",
                                                     "## Changes\n\n- tool.py, with a NAME constant\n")],
@@ -736,9 +735,9 @@ def test_each_run_went_through_the_whole_scenario(runs, runtime):
     assert "fork_size branches: size_change=completed" in visits, visits
     assert "widen_research: proceed" in visits, visits
     assert visits.count("research_director: completed") == 1, visits
-    assert "strategy_director: completed" in visits, visits
+    assert "synthesize_strategy: completed" in visits, visits
     calls = [json.loads(line) for line in (runs["worlds"][runtime].dsh / "calls.jsonl").read_text().splitlines()]
-    [strategy] = [call["prompt"] for call in calls if call["node"] == "strategy_director"]
+    [strategy] = [call["prompt"] for call in calls if call["node"] == "synthesize_strategy"]
     assert "Before research: scoped — touches 1 existing function(s)" in strategy
     assert "A small, contained change usually needs few perspectives" in strategy
     assert "NAME constant" in observed["artifacts"]["design.md"]

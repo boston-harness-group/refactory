@@ -89,7 +89,7 @@ def test_today_is_the_proceed_path_through_every_router(tmp_path):
     taken = {(edge.source, edge.condition): edge.target for edge in graph.edges
              if edge.source in plan_step.ROUTERS}
     assert taken == {
-        ("route_perspectives", "proceed"): "strategy_director",
+        ("route_perspectives", "proceed"): "route_plan",
         ("route_perspectives", "skip"): "route_plan",
         ("route_plan", "proceed"): "synthesize_strategy",
         ("route_plan", "merged"): "plan",
@@ -119,7 +119,7 @@ def test_every_send_back_that_went_to_a_planning_step_goes_through_a_router():
     assert edges[("scope_reloop", "research")] == "research_director"
     assert edges[("plan", None)] == "check_codespec"
     assert edges[("check_codespec", None)] == "review"
-    assert edges[("strategy_director", None)] == "route_plan"
+    assert edges[("synthesize_strategy", None)] == "review"
     assert edges[("gate_research", "proceed")] == "route_perspectives"
 
 

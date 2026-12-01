@@ -43,15 +43,12 @@ def test_the_design_graph_routes_on_the_scale():
     assert ("classify_scale", "widen_research", None) in edges
     assert ("widen_research", "pitfalls_researcher", "proceed") in edges
     assert ("gate_pitfalls", "route_strategy", "proceed") in edges
-    assert ("route_strategy", "strategy_director", "proceed") in edges
+    assert ("route_strategy", "synthesize_strategy", "proceed") in edges
     assert ("route_strategy", "synthesize_strategy", "scoped") in edges
     # The same design path at every scale: no reviewer between the design and the person.
     assert ("check_design_claims", "gate_design_review", None) in edges
     assert ("gate_design_review", "gate_strategy", "proceed") in edges
     assert "design_review" not in graph.nodes and "route_design_review" not in graph.nodes
-    # No other way into the step a scoped change skips.
-    assert {e for e in edges if e[1] == "strategy_director"} == {
-        ("route_strategy", "strategy_director", "proceed")}
 
 
 def test_the_spine_gets_the_same_routes():
@@ -218,7 +215,7 @@ def test_the_sizing_chain_sits_before_research():
             ("gate_research", "research_director", "reloop"),
             ("gate_research", "classify_scale", "proceed")}
         assert {e for e in edges if e[0] == "route_strategy"} == {
-            ("route_strategy", "strategy_director", "proceed"),
+            ("route_strategy", "synthesize_strategy", "proceed"),
             ("route_strategy", "synthesize_strategy", "scoped")}
         # The sizer is reached through its fork, not an edge.
         assert not {e for e in edges if "size_change" in e[:2] or "explore_code" in e[:2]}
