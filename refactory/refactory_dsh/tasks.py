@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import csv as _csv
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -122,6 +123,61 @@ def exact_match(item: dict[str, Any], output: ScorerOutput) -> Verdict:
     expected = str(item.get("answer", "")).strip()
     actual = output.reply.strip()
     ok = actual == expected
+    return Verdict(score=1.0 if ok else 0.0, passed=ok, prediction=actual)
+
+
+_ANSWER_PREFIX = re.compile(
+    r"^(?:final\s+answer\s*:|the\s+answer\s+is\s*|answer\s*:)\s*",
+    re.IGNORECASE,
+)
+_STRIP_CHARS = "`'\"$*"
+
+
+_FENCE = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
+
+
+def _normalize_answer(text: str) -> str:
+    """Extract and normalize a final answer from text."""
+    stripped = text.strip()
+    fence = _FENCE.search(stripped)
+    if fence:
+        stripped = fence.group(1).strip()
+    lines = stripped.splitlines()
+    final = ""
+    for line in reversed(lines):
+        line = line.strip()
+        if line:
+            final = line
+            break
+    final = _ANSWER_PREFIX.sub("", final)
+    final = final.strip(_STRIP_CHARS + " ")
+    final = final.rstrip(".")
+    return " ".join(final.split()).lower()
+
+
+def _as_number(s: str) -> float | None:
+    try:
+        return float(s)
+    except (ValueError, OverflowError):
+        return None
+
+
+def answer_match(item: dict[str, Any], output: ScorerOutput) -> Verdict:
+    """Score 1 when the reply's final answer matches the item's answer.
+
+    Strips common answer prefixes, surrounding formatting, and trailing
+    periods; compares case-insensitively with whitespace collapsed.
+    Numeric values are compared by value (``"4.0"`` equals ``"4"``).
+    """
+    expected_raw = str(item.get("answer", "")).strip()
+    expected = _normalize_answer(expected_raw)
+    actual = _normalize_answer(output.reply)
+    if actual == expected:
+        ok = True
+    else:
+        en = _as_number(expected)
+        an = _as_number(actual)
+        ok = en is not None and an is not None and en == an
     return Verdict(score=1.0 if ok else 0.0, passed=ok, prediction=actual)
 
 
@@ -362,6 +418,7 @@ class Task(_BaseTask):
 
 _SCORERS: dict[str, Callable] = {
     "exact_match": exact_match,
+    "answer_match": answer_match,
 }
 
 

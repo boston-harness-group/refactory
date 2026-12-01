@@ -255,6 +255,7 @@
     "circle_packing": "core",
     "counting_pack": "core",
     "dataset_probe": "core",
+    "discovery_math": "core",
     "java_build_pack": "core",
     "lean_pack": "core",
     "loop_mode": "core",
@@ -264,7 +265,8 @@
     "spreadsheetbench_v2": "core",
     "skillopt": "core",
     "gepa": "core",
-    "sympy_pack": "core"
+    "sympy_pack": "core",
+    "game24": "core"
   },
   "typescript_core_packages": [
     "@deepseek-ai/dsh-workflow-spine",

@@ -1,0 +1,77 @@
+{
+  "name": "discovery_math-c2",
+  "nodes": {
+    "construct": {
+      "id": "construct",
+      "reads": [
+        "current_item.json"
+      ],
+      "writes": [
+        "construction.json"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_dsh.snippet:run",
+      "callable_name": "refactory_dsh.snippet:run",
+      "notes": "",
+      "_type": "FnNode"
+    },
+    "data": {
+      "id": "data",
+      "reads": [],
+      "writes": [
+        "current_item.json"
+      ],
+      "blocking": true,
+      "task_ref": "refactory_packages.discovery_math.tasks:C2Task",
+      "source_path": null,
+      "source_format": null,
+      "inline_items": [],
+      "subgraph_entry": "construct",
+      "subgraph_exit": "construct",
+      "parallelism": 1,
+      "split": "all",
+      "shuffle": false,
+      "shuffle_seed": null,
+      "limit": null,
+      "max_items": 500,
+      "_type": "DataNode"
+    },
+    "finish": {
+      "id": "finish",
+      "reads": [],
+      "writes": [
+        "result.json"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.discovery_math.ops:finish",
+      "callable_name": "refactory_packages.discovery_math.ops:finish",
+      "notes": "",
+      "_type": "FnNode"
+    }
+  },
+  "edges": [
+    {
+      "source": "data",
+      "target": "finish",
+      "condition": null
+    }
+  ],
+  "start_node": "data",
+  "terminal": true,
+  "knob_values": {
+    "program": "import numpy as np, json\n\ndef main(inp):\n    n = 50\n    values = [1.0] * n\n    content = json.dumps({\"values\": values, \"length\": n})\n    return {\"facts\": {}, \"files\": {\"construction.json\": content}}\n"
+  },
+  "knob_specs": {
+    "program": {
+      "default": "import numpy as np, json\n\ndef main(inp):\n    n = 50\n    values = [1.0] * n\n    content = json.dumps({\"values\": values, \"length\": n})\n    return {\"facts\": {}, \"files\": {\"construction.json\": content}}\n",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "the candidate Python program (defines main(inp) and writes construction.json)",
+      "required": true
+    }
+  }
+}

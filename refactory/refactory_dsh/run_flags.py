@@ -303,7 +303,10 @@ def knobs(args: argparse.Namespace, mode_id: str | None, *, brief: str | None = 
     if name:
         found.append(f"name={name}")
     if getattr(args, "task_ref", None):
-        found.append(f"task_ref={args.task_ref}")
+        _tr = args.task_ref
+        if _tr.endswith(".toml") and not Path(_tr).is_absolute():
+            _tr = str(Path.cwd().joinpath(_tr).resolve())
+        found.append(f"task_ref={_tr}")
     if getattr(args, "single_shot", False):
         found.append("single_shot=1")
     if args.check:

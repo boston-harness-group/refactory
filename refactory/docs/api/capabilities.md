@@ -12581,6 +12581,246 @@ Revise a small mode package with a coder and focused QA after canonical validati
 }
 ```
 
+## discovery_math/c2
+
+sealed-script candidate for C2 (second autocorrelation inequality). The candidate program constructs a sampled nonnegative function and writes construction.json; the scorer computes C2(f) normalised against the best known value (0.96359).
+
+```json
+{
+  "description": "sealed-script candidate for C2 (second autocorrelation inequality)",
+  "edges": [
+    {
+      "condition": null,
+      "source": "data",
+      "target": "finish"
+    }
+  ],
+  "gates": [],
+  "guidance": "",
+  "id": "discovery_math/c2",
+  "nodes": [
+    {
+      "call": "refactory_dsh.snippet:run",
+      "id": "construct",
+      "kind": "op",
+      "knobs": [
+        "program"
+      ],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "data",
+      "kind": "data",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.discovery_math.ops:finish",
+      "id": "finish",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    }
+  ],
+  "parameters": {
+    "program": {
+      "default": "import numpy as np, json\n\ndef main(inp):\n    n = 50\n    values = [1.0] * n\n    content = json.dumps({\"values\": values, \"length\": n})\n    return {\"facts\": {}, \"files\": {\"construction.json\": content}}\n",
+      "description": "the candidate Python program (defines main(inp) and writes construction.json)",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "import numpy as np, json\n\ndef main(inp):\n    n = 50\n    values = [1.0] * n\n    content = json.dumps({\"values\": values, \"length\": n})\n    return {\"facts\": {}, \"files\": {\"construction.json\": content}}\n",
+      "values": []
+    }
+  },
+  "ports": [],
+  "scored": true,
+  "usage": {
+    "doc": "refactory/docs/tasks.md",
+    "examples": [
+      {
+        "explanation": "Run the starting program (constant function) on the C2 task.",
+        "knobs": {}
+      }
+    ],
+    "interfaces": {
+      "chat": "wf_open mode=discovery_math/c2",
+      "cli": "refactory ceo discovery_math/c2",
+      "panel": "Mode picker; sealed-script candidate for the second autocorrelation inequality."
+    },
+    "purpose": "sealed-script candidate for C2 (second autocorrelation inequality). The candidate program constructs a sampled nonnegative function and writes construction.json; the scorer computes C2(f) normalised against the best known value (0.96359).",
+    "reviewed_schema": "a384f2d63f24cf7dd09ac528ef37822bc219579c7fcd815f465c6fd6f51aecef"
+  }
+}
+```
+
+## discovery_math/circle_packing
+
+sealed-script candidate for circle packing (26 circles in [0,1]^2, maximise sum of radii). The candidate program constructs circles and writes construction.json; the scorer validates geometry (tolerance 1e-9) and normalises against the best known value (2.6359830849).
+
+```json
+{
+  "description": "sealed-script candidate for circle packing (26 circles in [0,1]^2)",
+  "edges": [
+    {
+      "condition": null,
+      "source": "data",
+      "target": "finish"
+    }
+  ],
+  "gates": [],
+  "guidance": "",
+  "id": "discovery_math/circle_packing",
+  "nodes": [
+    {
+      "call": "refactory_dsh.snippet:run",
+      "id": "construct",
+      "kind": "op",
+      "knobs": [
+        "program"
+      ],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "data",
+      "kind": "data",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.discovery_math.ops:finish",
+      "id": "finish",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    }
+  ],
+  "parameters": {
+    "program": {
+      "default": "import numpy as np, json\n\ndef main(inp):\n    n = 26\n    centers = np.zeros((n, 2))\n    centers[0] = [0.5, 0.5]\n    for i in range(8):\n        angle = 2 * np.pi * i / 8\n        centers[i + 1] = [0.5 + 0.3 * np.cos(angle), 0.5 + 0.3 * np.sin(angle)]\n    for i in range(16):\n        angle = 2 * np.pi * i / 16\n        centers[i + 9] = [0.5 + 0.7 * np.cos(angle), 0.5 + 0.7 * np.sin(angle)]\n    centers = np.clip(centers, 0.01, 0.99)\n    radii = np.ones(n)\n    for i in range(n):\n        x, y = centers[i]\n        radii[i] = min(x, y, 1 - x, 1 - y)\n    for i in range(n):\n        for j in range(i + 1, n):\n            dist = np.sqrt(np.sum((centers[i] - centers[j]) ** 2))\n            if radii[i] + radii[j] > dist:\n                scale = dist / (radii[i] + radii[j])\n                radii[i] *= scale\n                radii[j] *= scale\n    circles = [[float(centers[i][0]), float(centers[i][1]), float(radii[i])]\n               for i in range(n)]\n    content = json.dumps({\"circles\": circles})\n    return {\"facts\": {}, \"files\": {\"construction.json\": content}}\n",
+      "description": "the candidate Python program (defines main(inp) and writes construction.json)",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "import numpy as np, json\n\ndef main(inp):\n    n = 26\n    centers = np.zeros((n, 2))\n    centers[0] = [0.5, 0.5]\n    for i in range(8):\n        angle = 2 * np.pi * i / 8\n        centers[i + 1] = [0.5 + 0.3 * np.cos(angle), 0.5 + 0.3 * np.sin(angle)]\n    for i in range(16):\n        angle = 2 * np.pi * i / 16\n        centers[i + 9] = [0.5 + 0.7 * np.cos(angle), 0.5 + 0.7 * np.sin(angle)]\n    centers = np.clip(centers, 0.01, 0.99)\n    radii = np.ones(n)\n    for i in range(n):\n        x, y = centers[i]\n        radii[i] = min(x, y, 1 - x, 1 - y)\n    for i in range(n):\n        for j in range(i + 1, n):\n            dist = np.sqrt(np.sum((centers[i] - centers[j]) ** 2))\n            if radii[i] + radii[j] > dist:\n                scale = dist / (radii[i] + radii[j])\n                radii[i] *= scale\n                radii[j] *= scale\n    circles = [[float(centers[i][0]), float(centers[i][1]), float(radii[i])]\n               for i in range(n)]\n    content = json.dumps({\"circles\": circles})\n    return {\"facts\": {}, \"files\": {\"construction.json\": content}}\n",
+      "values": []
+    }
+  },
+  "ports": [],
+  "scored": true,
+  "usage": {
+    "doc": "refactory/docs/tasks.md",
+    "examples": [
+      {
+        "explanation": "Run the starting program (greedy grid packing) on the circle packing task.",
+        "knobs": {}
+      }
+    ],
+    "interfaces": {
+      "chat": "wf_open mode=discovery_math/circle_packing",
+      "cli": "refactory ceo discovery_math/circle_packing",
+      "panel": "Mode picker; sealed-script candidate for circle packing in the unit square."
+    },
+    "purpose": "sealed-script candidate for circle packing (26 circles in [0,1]^2, maximise sum of radii). The candidate program constructs circles and writes construction.json; the scorer validates geometry (tolerance 1e-9) and normalises against the best known value (2.6359830849).",
+    "reviewed_schema": "e4ae32887f2f21b59a2d5d0c35a820cac44d4a4e1a9927181dfea7977597b1c7"
+  }
+}
+```
+
+## discovery_math/heilbronn
+
+sealed-script candidate for Heilbronn (13 points in a convex region, maximise min triangle area / hull area). The candidate program places points and writes construction.json; the scorer uses exact rational arithmetic and normalises against the best known value (0.030936889).
+
+```json
+{
+  "description": "sealed-script candidate for Heilbronn (13 points, convex)",
+  "edges": [
+    {
+      "condition": null,
+      "source": "data",
+      "target": "finish"
+    }
+  ],
+  "gates": [],
+  "guidance": "",
+  "id": "discovery_math/heilbronn",
+  "nodes": [
+    {
+      "call": "refactory_dsh.snippet:run",
+      "id": "construct",
+      "kind": "op",
+      "knobs": [
+        "program"
+      ],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "data",
+      "kind": "data",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.discovery_math.ops:finish",
+      "id": "finish",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    }
+  ],
+  "parameters": {
+    "program": {
+      "default": "import numpy as np, json\n\ndef main(inp):\n    rng = np.random.default_rng(seed=42)\n    points = rng.random((13, 2))\n    pts = [[float(p[0]), float(p[1])] for p in points]\n    content = json.dumps({\"points\": pts})\n    return {\"facts\": {}, \"files\": {\"construction.json\": content}}\n",
+      "description": "the candidate Python program (defines main(inp) and writes construction.json)",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "import numpy as np, json\n\ndef main(inp):\n    rng = np.random.default_rng(seed=42)\n    points = rng.random((13, 2))\n    pts = [[float(p[0]), float(p[1])] for p in points]\n    content = json.dumps({\"points\": pts})\n    return {\"facts\": {}, \"files\": {\"construction.json\": content}}\n",
+      "values": []
+    }
+  },
+  "ports": [],
+  "scored": true,
+  "usage": {
+    "doc": "refactory/docs/tasks.md",
+    "examples": [
+      {
+        "explanation": "Run the starting program (random seed=42) on the Heilbronn task.",
+        "knobs": {}
+      }
+    ],
+    "interfaces": {
+      "chat": "wf_open mode=discovery_math/heilbronn",
+      "cli": "refactory ceo discovery_math/heilbronn",
+      "panel": "Mode picker; sealed-script candidate for the Heilbronn problem (13 points, convex)."
+    },
+    "purpose": "sealed-script candidate for Heilbronn (13 points in a convex region, maximise min triangle area / hull area). The candidate program places points and writes construction.json; the scorer uses exact rational arithmetic and normalises against the best known value (0.030936889).",
+    "reviewed_schema": "dcbaefc8d184463c2deacf17f303324f531bc6c5ae7909fd3dc63344418562c6"
+  }
+}
+```
+
 ## fix_pack/make_pass
 
 Change a repository until a failing check passes, on a branch of its own, through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.
@@ -12898,6 +13138,114 @@ Change a repository until a failing check passes, on a branch of its own, throug
     },
     "purpose": "Change a repository until a failing check passes, on a branch of its own, through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.",
     "reviewed_schema": "47d4d25f3daa636409047c8bd946eabc22f26e22cea667d889807bdec5313dd2"
+  }
+}
+```
+
+## game24/solve
+
+solve Game of 24 puzzles: combine four numbers with +-×÷ to make 24. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.
+
+```json
+{
+  "description": "solve Game of 24 puzzles: combine four numbers to make 24",
+  "edges": [
+    {
+      "condition": null,
+      "source": "data",
+      "target": "finish"
+    },
+    {
+      "condition": null,
+      "source": "prepare",
+      "target": "solve"
+    }
+  ],
+  "gates": [],
+  "guidance": "",
+  "id": "game24/solve",
+  "nodes": [
+    {
+      "call": "",
+      "id": "data",
+      "kind": "data",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.game24.ops:done",
+      "id": "finish",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.game24.ops:prepare",
+      "id": "prepare",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "solve",
+      "kind": "agent",
+      "knobs": [
+        "instruction",
+        "solve__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    }
+  ],
+  "parameters": {
+    "instruction": {
+      "default": "Make 24 from these four numbers using + - * / and parentheses, each number exactly once. Write only the expression on the last line of answer.txt.",
+      "description": "the instruction given to the solver agent",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "Make 24 from these four numbers using + - * / and parentheses, each number exactly once. Write only the expression on the last line of answer.txt.",
+      "values": []
+    },
+    "solve__system_prompt": {
+      "default": "",
+      "description": "system prompt for solve",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    }
+  },
+  "ports": [],
+  "scored": true,
+  "usage": {
+    "doc": "refactory/docs/tasks.md",
+    "examples": [
+      {
+        "explanation": "Default configuration: one agent step per puzzle, no tools.",
+        "knobs": {
+          "instruction": "Make 24 from these four numbers using + - * / and parentheses, each number exactly once. Write only the expression on the last line of answer.txt."
+        }
+      }
+    ],
+    "interfaces": {
+      "chat": "wf_open mode=game24/solve; use refactory help topic=game24/solve first",
+      "cli": "refactory ceo game24/solve",
+      "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
+    },
+    "purpose": "solve Game of 24 puzzles: combine four numbers with +-\u00d7\u00f7 to make 24. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
+    "reviewed_schema": "409b6e06823aeac997eb0e9e1f13a05b49c0c6a9a60838a989ac20ff6a9d9134"
   }
 }
 ```
