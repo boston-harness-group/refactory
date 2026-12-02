@@ -5568,6 +5568,17 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "required": false,
       "type": "boolean"
     },
+    "force_fast": {
+      "default": false,
+      "description": "override the automatic routing from create_fast to full create when the brief targets a repository or folder",
+      "flags": [
+        "--force-fast"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
     "generate": {
       "default": "",
       "description": "design and design_fast: a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
@@ -6033,7 +6044,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-  "reviewed_schema": "341670a59876913afbd96afed75b2d03d53e23db18e7d86af6916fb7dfb81f44"
+  "reviewed_schema": "670698278c515cfb87d7f3de199ce2d4d4035d4eb8171ef832f7c4ec126040bb"
 }
 ```
 
@@ -9020,15 +9031,15 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "values": []
     },
     "fix_rounds": {
-      "default": 1,
-      "description": "how many fix rounds the builder gets after the first build; every gate's send-back counts against this shared budget, and the run delivers a draft when it is spent",
+      "default": 5,
+      "description": "hard cap on repair rounds; a round is granted while the run makes progress (findings fixed or changed), and denied when stuck or at this cap",
       "frozen": false,
       "kind": "int",
       "range": [
         0,
         10
       ],
-      "value": 1,
+      "value": 5,
       "values": []
     },
     "holdout": {
@@ -9391,7 +9402,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "44dd697143eaa8d0f2f051951497c4036d4798d6590e5393213fdb648f421e0e"
+    "reviewed_schema": "afe32d65c6d679c61955db3558e4438c223662ce0a43a20e44975c35f0550b2a"
   }
 }
 ```
@@ -9926,12 +9937,12 @@ Build a small reusable package with a strategist, a workspace coder and focused 
     },
     "repair_attempts": {
       "default": 2,
-      "description": "total repairs across admission, runtime validation and focused QA",
+      "description": "base repair limit; extra rounds up to 4 are granted while making progress",
       "frozen": false,
       "kind": "int",
       "range": [
         0,
-        3
+        10
       ],
       "value": 2,
       "values": []
@@ -10077,7 +10088,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-    "reviewed_schema": "258b23e91a2b090d05942e2e19e20f1f8df83a4f5ae342c30375b5a804a9bf42"
+    "reviewed_schema": "7973c533b84093eec713c92926a6a508cd50525e4a242f566aa339d2e426ce9c"
   }
 }
 ```
@@ -11203,15 +11214,15 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "values": []
     },
     "fix_rounds": {
-      "default": 1,
-      "description": "how many fix rounds the builder gets after the first build; every gate's send-back counts against this shared budget, and the run delivers a draft when it is spent",
+      "default": 5,
+      "description": "hard cap on repair rounds; a round is granted while the run makes progress (findings fixed or changed), and denied when stuck or at this cap",
       "frozen": false,
       "kind": "int",
       "range": [
         0,
         10
       ],
-      "value": 1,
+      "value": 5,
       "values": []
     },
     "generate": {
@@ -11546,7 +11557,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt \u2014 first or fix-up \u2014 runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch; a `target` that is a plain folder, in no git repository, is snapshotted into the run and only read, and its change comes back as result/changes.patch and the changed files under result/files/, with no pull request), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the \"code_graph\" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.",
-    "reviewed_schema": "fc9eeda6952d0754fc3ffa01498f6eb8cfcca8a4bbebbdee5284fa5f4cdbc978"
+    "reviewed_schema": "b2ee2ad855791346362c203cd1fcdc80be938bebd7a986bbed0f75f6c0fa6fcc"
   }
 }
 ```
@@ -11952,15 +11963,15 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "values": []
     },
     "fix_rounds": {
-      "default": 1,
-      "description": "how many fix rounds the builder gets after the first build; every gate's send-back counts against this shared budget, and the run delivers a draft when it is spent",
+      "default": 5,
+      "description": "hard cap on repair rounds; a round is granted while the run makes progress (findings fixed or changed), and denied when stuck or at this cap",
       "frozen": false,
       "kind": "int",
       "range": [
         0,
         10
       ],
-      "value": 1,
+      "value": 5,
       "values": []
     },
     "focused_qa__system_prompt": {
@@ -12025,12 +12036,12 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
     },
     "repair_attempts": {
       "default": 2,
-      "description": "total repairs, for an emission materialise could not apply, a failed check or focused QA",
+      "description": "base repair limit; extra rounds up to 4 are granted while making progress",
       "frozen": false,
       "kind": "int",
       "range": [
         0,
-        3
+        10
       ],
       "value": 2,
       "values": []
@@ -12149,7 +12160,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small artifact with one sequential strategist, coder and QA agent, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none (`worktree=0` writes .factory/artifacts instead; `source_project` copies a directory there). The check runs in that worktree before focused QA. It has no approval gate, so it opens no pull request: the branch is left for you to push. The coder works in a prepared clone of the last attempt, whose diff becomes the attempt.",
-    "reviewed_schema": "6eec415bdfb5a0b5ca32f469decd2e33bbd4a9515083cd027e87ae91bf74ad4f"
+    "reviewed_schema": "22e662ade1782c98d254bbd0235be380b3d9f75321590451328bdf7a94a87e51"
   }
 }
 ```
@@ -13195,15 +13206,15 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "values": []
     },
     "fix_rounds": {
-      "default": 1,
-      "description": "how many fix rounds the builder gets after the first build; every gate's send-back counts against this shared budget, and the run delivers a draft when it is spent",
+      "default": 5,
+      "description": "hard cap on repair rounds; a round is granted while the run makes progress (findings fixed or changed), and denied when stuck or at this cap",
       "frozen": false,
       "kind": "int",
       "range": [
         0,
         10
       ],
-      "value": 1,
+      "value": 5,
       "values": []
     },
     "holdout": {
@@ -13566,7 +13577,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "c31f31b5c2c18879c57f1c568b7ad466342870b1da8d7bedfffa0bf2eafbd384"
+    "reviewed_schema": "7318042201fc7d1daa95d4b95814428d0c582c5e63826f1b4a239c423c85d146"
   }
 }
 ```
@@ -13998,12 +14009,12 @@ Revise a small mode package with a workspace coder that starts from its files, t
     },
     "repair_attempts": {
       "default": 2,
-      "description": "total repairs across admission, runtime validation and focused QA",
+      "description": "base repair limit; extra rounds up to 4 are granted while making progress",
       "frozen": false,
       "kind": "int",
       "range": [
         0,
-        3
+        10
       ],
       "value": 2,
       "values": []
@@ -14125,7 +14136,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-    "reviewed_schema": "c1e5e822551d68bd1542882909a70dee9e4ca8578a075d530bb1bbc28b2e6fa2"
+    "reviewed_schema": "8d7dc85cf0e115d6665fad825bc3048a9d27ae0736e7997f064d095586cc5337"
   }
 }
 ```
