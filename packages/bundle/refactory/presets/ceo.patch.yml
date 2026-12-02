@@ -348,15 +348,3 @@
               steerCommand: !!js process.cwd() + '/.venv/bin/python'
               steerArgs: ['-m', 'refactory_dsh.console', 'steer', '--run']
               commandTimeoutMs: 3600000
-              ceoDeny:
-                - bash
-                - pwsh
-                - write
-                - edit
-                - str_replace_editor
-                - web_search
-                - web_fetch
-                - skill
-                - ralph
-                - workflow
-                - read_image

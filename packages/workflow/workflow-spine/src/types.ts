@@ -5,6 +5,16 @@
  * @module @deepseek-ai/dsh-workflow-spine/types
  */
 
+/**
+ * Run status names the spine writes to `spine-status.json` and the Python
+ * side (`run_state.py`, `recovery.py`) reads.  The Python-side sets import
+ * and test against these so the two sides cannot drift.
+ */
+export const RUN_STATUS_TERMINAL = ['done', 'cancelled', 'failed'] as const
+export const RUN_STATUS_PAUSED = ['halted', 'paused', 'waiting_user', 'refused'] as const
+export const RUN_STATUS_ALL = ['ready', 'executing', ...RUN_STATUS_TERMINAL, ...RUN_STATUS_PAUSED] as const
+export type RunStatus = typeof RUN_STATUS_ALL[number]
+
 /** The tool policies an agent node may declare (Python's `refactory_dsh.tool_policy.POLICIES`). */
 export const TOOL_POLICIES = ['none', 'refused'] as const
 /** One of {@link TOOL_POLICIES}: a step whose model can change nothing. */

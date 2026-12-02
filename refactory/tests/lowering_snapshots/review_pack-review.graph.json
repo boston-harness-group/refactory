@@ -25,6 +25,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.review_pack.ops:check",
+      "command_timeout_s": 3600,
       "gate_prompt": "reloop while the draft is too thin to be worth a person's time",
       "max_iterations": 3,
       "_type": "GateNode"
@@ -41,6 +42,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.review_pack.ops:draft",
       "callable_name": "refactory_packages.review_pack.ops:draft",
       "notes": "write one draft",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "publish": {
@@ -55,6 +57,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.review_pack.ops:publish",
       "callable_name": "refactory_packages.review_pack.ops:publish",
       "notes": "publish the draft the person approved",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "reject": {
@@ -69,6 +72,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.review_pack.ops:reject",
       "callable_name": "refactory_packages.review_pack.ops:reject",
       "notes": "record that the person did not approve",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "task_input": {
@@ -81,6 +85,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.review_pack.ops:task_input",
       "callable_name": "refactory_packages.review_pack.ops:task_input",
       "notes": "materialize the task, so the draft has a subject",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     }
   },

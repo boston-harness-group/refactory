@@ -11,6 +11,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.loop_mode.ops:again",
+      "command_timeout_s": 3600,
       "gate_prompt": "loop back to forward, or leave for the report",
       "max_iterations": 64,
       "_type": "GateNode"
@@ -28,6 +29,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.loop_mode.ops:backward",
       "callable_name": "refactory_packages.loop_mode.ops:backward",
       "notes": "read the traces into the gradient the proposal step receives",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "forward": {
@@ -46,6 +48,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.loop_mode.ops:forward",
       "callable_name": "refactory_packages.loop_mode.ops:forward",
       "notes": "run the batch; the only step that spends evaluation budget",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "init": {
@@ -60,6 +63,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.loop_mode.ops:init",
       "callable_name": "refactory_packages.loop_mode.ops:init",
       "notes": "seed the population; the only step that reads the settings",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "loss": {
@@ -75,6 +79,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.loop_mode.ops:loss",
       "callable_name": "refactory_packages.loop_mode.ops:loss",
       "notes": "turn the batch into one number",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "optimizer": {
@@ -92,6 +97,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.loop_mode.ops:optimizer",
       "callable_name": "refactory_packages.loop_mode.ops:optimizer",
       "notes": "propose the next batch, validated before anything is run",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "report": {
@@ -109,6 +115,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.loop_mode.ops:report",
       "callable_name": "refactory_packages.loop_mode.ops:report",
       "notes": "write the report, the visibility surface",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "scheduler": {
@@ -125,6 +132,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.loop_mode.ops:scheduler",
       "callable_name": "refactory_packages.loop_mode.ops:scheduler",
       "notes": "close the epoch and say what bound the run",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "step": {
@@ -141,6 +149,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.loop_mode.ops:step",
       "callable_name": "refactory_packages.loop_mode.ops:step",
       "notes": "install the offspring that are genuinely new points",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     }
   },

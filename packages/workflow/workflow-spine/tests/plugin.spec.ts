@@ -256,11 +256,11 @@ describe('workflow-spine real composition', () => {
     expect(spineSection).toBeDefined()
     expect(spineSection!.text).toContain('orchestrator')
     expect(spineSection!.text).toContain('Delegate')
-    expect(spineSection!.text).toContain('Never take over')
+    expect(spineSection!.text).toContain('Never\ntake over')
     // Verify tool prefix is used, not hardcoded 'wf_'
     expect(spineSection!.text).toContain('x_edit')
     expect(spineSection!.text).toContain('x_redo')
-    expect(spineSection!.text).toContain('review nodes')
+    expect(spineSection!.text).toContain('review\nnodes')
     expect(spineSection!.text).toContain('not a reason to skip')
     expect(spineSection!.text).toContain('Never claim, restate, or re-apply a person')
     expect(spineSection!.text).toContain('user gate is answered only by the person')
