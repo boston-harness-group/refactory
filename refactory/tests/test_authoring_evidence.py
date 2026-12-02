@@ -887,6 +887,7 @@ def test_unresolved_runtime_defect_stops_at_shared_repair_bound(tmp_path, monkey
     mode = CreateFastMode()
     state = mode.state_dict()
     state["knobs"]["single_shot"]["value"] = True
+    state["knobs"]["repair_attempts"]["value"] = 1
     mode.load_state_dict(state)
     again = {**files, "mode.py": files["mode.py"] + "# tried again\n"}
     client = FakeModel([PLAN, render(files), render(again)])
