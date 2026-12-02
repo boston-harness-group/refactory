@@ -75,7 +75,14 @@ The default walker evaluates the graph in Python and supplies a model client to 
 
 Permitted edits can include knobs, prompts, nodes and edges, subject to the selected preset and invariants. A proposal is validated before it can spend candidate evaluation budget. Execution failures are recorded but cannot win.
 
-For Task-bound modes, candidates are evaluated on the training partition. When the task declares a val split (and the run uses a validation gate), the search selects on val scores and the winner is audited on test items; without a test part, the audit uses val items but notes that it is not independent of the selection. Without a val split, selection uses train scores and the audit runs on the holdout fraction. A mode without a data node reports holdout as not applicable.
+For Task-bound modes, candidates are evaluated on the training partition. The audit split depends on the run configuration:
+
+- **Val split with a validation gate and a test part**: the search selects on val scores; the winner is audited on test items (independent of the selection).
+- **Val split with a validation gate, no test part**: the audit is not applicable — the val part the search selected on is not independent, and no test part exists.
+- **Val split with a custom strategy** (e.g. SkillOpt): the audit runs on val items; independence is unknown because the strategy keeps its own selection, which may read val scores.
+- **Val split, no validation gate, no custom strategy**: selection uses train scores; the audit runs on the val part, which is independent of the selection.
+- **No val split**: selection uses train scores; the audit runs on the holdout fraction of the Task's items, which nothing selected on.
+- **No data node**: holdout is reported as not applicable.
 
 A [profile](optimization-profiles.md) versions the search settings and objective; each run retains its own resolved snapshot. Opt-in repeats report actual trial count and variability, while shared budgets account for proposals, evaluations and validation. Adoption writes the exact eligible winner into a new package with its profile and audit provenance. It does not alter the source package or guarantee a future stochastic run will reproduce the same outputs. No-improvement searches are valid outcomes.
 

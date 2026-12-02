@@ -115,15 +115,23 @@ def test_the_documents_name_only_modules_that_import(path):
         __import__(module)
 
 
-def test_concepts_describes_the_val_test_selection_path():
-    """Since #839, a task with a val split selects on val and audits on test.
-    The concepts page must say so, not claim everything uses training+holdout."""
+def test_concepts_describes_every_audit_selection_path():
+    """The concepts page must describe each audit split case from loop/parts.py."""
     text = (DOCS / "concepts.md").read_text()
-    assert "selects on val" in text or "selected on val" in text, (
-        "concepts.md must describe the val-based selection path introduced in #839"
+    assert "val scores" in text and "audited on test" in text, (
+        "must describe: val gate + test part → selects on val, audits on test"
     )
-    assert "audited on test" in text or "audit on test" in text or "audited on test items" in text, (
-        "concepts.md must describe the test-part audit for tasks with a val split"
+    assert "not applicable" in text.lower() or "not an independent" in text, (
+        "must describe: val gate + no test part → audit is not applicable"
+    )
+    assert "custom strategy" in text.lower() or "SkillOpt" in text, (
+        "must describe: custom strategy → audit on val, independence unknown"
+    )
+    assert "holdout fraction" in text or "holdout" in text.lower(), (
+        "must describe: no val split → audit on holdout fraction"
+    )
+    assert "no data node" in text.lower() or "not applicable" in text.lower(), (
+        "must describe: no data node → holdout not applicable"
     )
 
 

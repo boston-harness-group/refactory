@@ -1136,3 +1136,19 @@ def test_ceo_refuses_a_target_with_no_commits_before_any_model_call(tmp_path, mo
     captured = capsys.readouterr()
     assert "has no commits" in captured.err
     assert "git user.name" in captured.err
+
+
+def test_ceo_refuses_a_broken_git_target_without_traceback(tmp_path, monkeypatch, capsys):
+    """A .git that points nowhere must produce a one-line error, not a traceback."""
+    broken = tmp_path / "broken-repo"
+    broken.mkdir()
+    (broken / ".git").write_text("gitdir: /nonexistent/path")
+
+    forwarded = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: forwarded.append(argv) or 0)
+    code = cli.main(["ceo", "do something", "--target", str(broken), "--check", "true"])
+    assert code == 2, "expected exit code 2 for a broken .git"
+    assert forwarded == [], "the model should not have been called"
+    captured = capsys.readouterr()
+    assert "refactory:" in captured.err
+    assert "\nTraceback" not in captured.err

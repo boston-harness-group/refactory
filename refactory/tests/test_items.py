@@ -193,25 +193,25 @@ def test_end_folds_the_task_verdict_into_the_run_facts(tmp_path):
     assert facts["item_scores"][1]["score"] == 0.5
 
 
-def test_a_node_that_declares_no_item_scores_still_writes_them(tmp_path):
-    """item_scores always reach the run's facts, declared or not."""
+def test_task_bound_node_auto_adds_item_scores_to_produces(tmp_path):
+    """A Task-bound data node gets item_scores via __post_init__ auto-add."""
     _probe_task()
-    graph = _data_graph(task_ref="counting")
-    graph.nodes["data"].produces = ()
-    node = _declared(graph, tmp_path)
-
-    items.command_end(node, tmp_path, 0)
-    facts = json.loads((tmp_path / "facts.json").read_text())
-    assert "item_scores" in facts
-    assert facts["item_scores"][0]["id"] == "alpha"
+    node = nn.Node("data", "data", subgraph_entry="work", subgraph_exit="work",
+                   writes=(CURRENT_ITEM,), task_ref="counting")
+    assert "item_scores" in node.produces, "auto-add must add item_scores for Task-bound nodes"
 
 
-def test_undeclared_item_scores_reach_facts_on_both_runtimes(tmp_path):
-    """A data node's item_scores must reach the run's facts even when the
-    node does not declare produces=("item_scores",). Both runtimes must agree."""
+def test_auto_added_item_scores_reach_facts_on_both_runtimes(tmp_path):
+    """Auto-added item_scores (no explicit produces) work on both runtimes."""
     _probe_task()
-    graph = _data_graph(task_ref="counting")
-    graph.nodes["data"].produces = ()
+    graph = nn.Graph()
+    graph.add(nn.Node("data", "data", subgraph_entry="work", subgraph_exit="work",
+                      writes=(CURRENT_ITEM,), task_ref="counting"))
+    graph.add(nn.Node("work", "op", call="loop_ops:record_item",
+                      reads=(CURRENT_ITEM,), writes=("seen.json",), produces=("seen",)))
+    graph.add(nn.Node("report", "op", call="loop_ops:write_best",
+                      writes=("best.json",), produces=("best",)))
+    graph.connect("data", "report")
 
     walked = tmp_path / "walked"
     result = execute(graph, walked)
@@ -229,6 +229,103 @@ def test_undeclared_item_scores_reach_facts_on_both_runtimes(tmp_path):
     assert driven_facts["item_scores"][0]["id"] == "alpha"
 
     assert untimed(driven_facts["item_scores"]) == untimed(result.facts["item_scores"])
+
+
+def _other_task():
+    """A second Task for multi-node tests."""
+    class Other(task_module.Task):
+        name = "other"
+        def instances(self):
+            return [task_module.TaskInstance(id="x1", metadata={"split": "train"})]
+        def setup(self, instance, workspace):
+            pass
+        def verify(self, instance, workspace):
+            return task_module.VerifyResult(passed=False, score=0.0)
+    task_module.register_task("other", Other)
+    return Other
+
+
+def _two_data_graph(a_decl, b_decl, a_task=True, b_task=True):
+    """A graph with two data nodes: A then B."""
+    if a_task:
+        _probe_task()
+    if b_task:
+        _other_task()
+    g = nn.Graph()
+    akw = {"task_ref": "counting"} if a_task else {"inline_items": ({"id": "a1"},)}
+    g.add(nn.Node("A", "data", subgraph_entry="wa", subgraph_exit="wa",
+                  writes=(CURRENT_ITEM,),
+                  produces=("item_scores",) if a_decl else (), **akw))
+    g.add(nn.Node("wa", "op", call="loop_ops:noop"))
+    bkw = {"task_ref": "other"} if b_task else {"inline_items": ({"id": "b1"},)}
+    g.add(nn.Node("B", "data", subgraph_entry="wb", subgraph_exit="wb",
+                  writes=(CURRENT_ITEM,),
+                  produces=("item_scores",) if b_decl else (), **bkw))
+    g.add(nn.Node("wb", "op", call="loop_ops:noop"))
+    g.add(nn.Node("report", "op", call="loop_ops:noop"))
+    g.connect("A", "B")
+    g.connect("B", "report")
+    return g
+
+
+def test_both_task_bound_nodes_both_own_scores(tmp_path):
+    """Two Task-bound data nodes both get item_scores via auto-add; B writes last."""
+    graph = _two_data_graph(a_decl=False, b_decl=False, a_task=True, b_task=True)
+    result = execute(graph, tmp_path / "walked")
+    assert result.exit_ok, result.error
+    scores = result.facts.get("item_scores")
+    assert scores is not None, "item_scores must exist (both Task-bound nodes own it)"
+    ids = [s["id"] for s in scores]
+    assert "x1" in ids, "B writes last, so its items are in the final scores"
+
+
+def test_a_declared_b_undeclared_no_task_keeps_as_scores_on_both_runtimes(tmp_path):
+    """A declared, B undeclared without a Task: both runtimes keep A's scores."""
+    graph = _two_data_graph(a_decl=True, b_decl=False, b_task=False)
+    walked = tmp_path / "walked"
+    result = execute(graph, walked)
+    assert result.exit_ok, result.error
+    walker_scores = result.facts.get("item_scores")
+    assert walker_scores is not None, "walker must have item_scores from A"
+    assert any(s["id"] == "alpha" for s in walker_scores)
+
+    driven = tmp_path / "driven"
+    lowering.write_declarations({"graph": graph.to_state()}, driven)
+    node_a = items.data_node(driven, "A")
+    count_a = items.command_list(node_a, driven)["count"]
+    for i in range(count_a):
+        items.command_begin(node_a, driven, i)
+        items.command_end(node_a, driven, i)
+    node_b = items.data_node(driven, "B")
+    count_b = items.command_list(node_b, driven)["count"]
+    for i in range(count_b):
+        items.command_begin(node_b, driven, i)
+        items.command_end(node_b, driven, i)
+    spine_facts = json.loads((driven / "facts.json").read_text())
+    assert spine_facts.get("item_scores") is not None, "spine must have item_scores from A"
+    spine_ids = {s["id"] for s in spine_facts["item_scores"]}
+    walker_ids = {s["id"] for s in walker_scores}
+    assert spine_ids == walker_ids, "both runtimes produce the same item ids"
+
+
+def test_no_task_bound_no_declaration_gives_no_scores(tmp_path):
+    """Neither node is Task-bound or declares item_scores: no scores in facts."""
+    graph = _two_data_graph(a_decl=False, b_decl=False, a_task=False, b_task=False)
+    result = execute(graph, tmp_path / "walked")
+    assert result.exit_ok, result.error
+    assert result.facts.get("item_scores") is None, (
+        "no node owns item_scores, so no scores should be written"
+    )
+
+
+def test_parallel_walker_respects_node_owns_scores(tmp_path):
+    """The parallel walker path (walker.py ~380) also uses node_owns_scores."""
+    _probe_task()
+    graph = _data_graph(task_ref="counting", parallelism=2)
+    result = execute(graph, tmp_path)
+    assert result.exit_ok, result.error
+    assert "item_scores" in result.facts
+    assert len(result.facts["item_scores"]) == 2
 
 
 def test_a_task_with_no_opinion_adds_no_score(tmp_path):

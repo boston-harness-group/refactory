@@ -167,9 +167,9 @@ def cmd_ceo(args: argparse.Namespace) -> int:
                 from refactory_dsh.worktree import repository_root
                 repository_root(_target_path)
             except ValueError as exc:
-                if "has no commits" not in str(exc):
-                    raise
-                hint = " On a new machine, set git user.name and user.email first."
+                hint = ""
+                if "has no commits" in str(exc):
+                    hint = " On a new machine, set git user.name and user.email first."
                 print(f"refactory: {exc}{hint}", file=sys.stderr)
                 return 2
 

@@ -439,7 +439,8 @@ def check_determinism(
             continue
 
         score1, passed1, err1 = _score_reply(task, item, ref_output, tmpdir, state, ds_index)
-        score2, passed2, err2 = _score_reply(task, item, ref_output, tmpdir, state, ds_index)
+        fresh_task = type(task)()
+        score2, passed2, err2 = _score_reply(fresh_task, item, ref_output, tmpdir, state, ds_index)
 
         if err1 or err2:
             continue

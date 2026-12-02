@@ -627,6 +627,8 @@ class Node:
                     f"data node {self.id!r} needs subgraph_entry and subgraph_exit, "
                     "which say which part of the graph runs once per item"
                 )
+            if self.task_ref and "item_scores" not in self.produces:
+                self.produces = (*self.produces, "item_scores")
         if self.optional_targets:
             if self.kind != "fork":
                 raise GraphError(f"node {self.id!r} is not a fork but declares optional_targets")
@@ -825,7 +827,8 @@ class Node:
             raise GraphError(f"unknown node field(s): {unknown}")
         if "id" not in state or "kind" not in state:
             raise GraphError("a node state needs 'id' and 'kind'")
-        return cls(
+        stated_produces = tuple(state.get("produces") or ())
+        node = cls(
             id=str(state["id"]),
             kind=str(state["kind"]),
             call=str(state.get("call", "")),
@@ -835,7 +838,7 @@ class Node:
             reads=tuple(state.get("reads") or ()),
             required_reads=tuple(state.get("required_reads") or ()),
             writes=tuple(state.get("writes") or ()),
-            produces=tuple(state.get("produces") or ()),
+            produces=stated_produces,
             prompt_template=str(state.get("prompt_template", "")),
             system_prompt_template=str(state.get("system_prompt_template", "")),
             role=str(state.get("role", "ceo")),
@@ -878,6 +881,8 @@ class Node:
             renames=state.get("renames"),
             sealed_script=bool(state.get("sealed_script", False)),
         )
+        node.produces = stated_produces
+        return node
 
     def bound_knob(self, field_name: str) -> str:
         """The knob a field binding ties ``field_name`` to, or ``""`` when none does."""

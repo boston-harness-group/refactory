@@ -63,6 +63,21 @@ FACTS = "facts.json"
 #: The fact a data node's per-item verdicts are collected under.
 SCORES_FACT = "item_scores"
 
+def node_owns_scores(node: Node) -> bool:
+    """Whether *node* should write, reset and read ``item_scores``.
+
+    True when the node declares ``item_scores`` in its ``produces``.  A
+    Task-bound data node gets ``item_scores`` added to its ``produces`` at
+    construction time (see ``Node.__post_init__``), so a mode that binds a
+    Task without naming ``item_scores`` still gets scores written, while an
+    unscored node in a multi-node graph does not clobber or wipe scores from
+    the scored one.
+
+    Both runtimes must call this — not test ``produces`` independently — so
+    they cannot drift.
+    """
+    return SCORES_FACT in node.produces
+
 #: The declaration key the data node's own fields travel under.
 DATA_KEY = "data"
 
@@ -1188,8 +1203,9 @@ def _reset_node(node: Node, workdir: Path) -> None:
     """Start a data node clean: pass state, stale ``item_scores``, old passes and
     the aliases of an earlier visit's items."""
     _write_pass_state(workdir, node.id, {"processed": 0, "failed": 0})
-    from refactory_dsh.run import edit_facts
-    edit_facts(workdir, lambda facts: facts.pop(SCORES_FACT, None))
+    if node_owns_scores(node):
+        from refactory_dsh.run import edit_facts
+        edit_facts(workdir, lambda facts: facts.pop(SCORES_FACT, None))
     passes_dir = workdir / "passes" / node.id
     if passes_dir.exists():
         shutil.rmtree(passes_dir)
@@ -1248,8 +1264,9 @@ def command_finish(node: Node, workdir: Path, *, partial: bool = False) -> dict[
         if index not in unfinished:
             merge_pass_results(workdir, pass_dir_of(workdir, node.id, str(item.get("id") or index), index),
                                node.produces)
-    from refactory_dsh.run import edit_facts
-    edit_facts(workdir, lambda facts: facts.__setitem__(SCORES_FACT, list(records)))
+    if node_owns_scores(node):
+        from refactory_dsh.run import edit_facts
+        edit_facts(workdir, lambda facts: facts.__setitem__(SCORES_FACT, list(records)))
     if partial:
         return {"records": records}
     failed = sum(1 for record in records if record.get("error_text") is not None)
@@ -1329,7 +1346,7 @@ def command_begin(node: Node, workdir: Path, index: int, *, concurrent: bool = F
         except Exception as exc:
             record = make_item_record(str(item.get("id") or index), None, error=exc,
                                       pass_dir=pass_dir)
-            if record is not None:
+            if record is not None and node_owns_scores(node):
                 _write_facts(workdir, SCORES_FACT, [record])
             # Do NOT increment failed here: the subsequent `end --failed`
             # call from the spine will increment it exactly once (Ask 1).
@@ -1423,9 +1440,9 @@ def command_end(
             # command_begin's setup-failure handler already wrote one for
             # this item id (Ask 1 — preserve the original error_kind).
             existing = _existing_item_record(workdir, item_id)
-            if existing is None:
+            if existing is None and node_owns_scores(node):
                 _write_facts(workdir, SCORES_FACT, [record])
-            else:
+            elif existing is not None:
                 # Use the original record so error_kind stays the
                 # actual exception class (e.g. ValueError), not
                 # RuntimeError from the end --failed wrapper.
@@ -1474,7 +1491,7 @@ def command_end(
             label_text=str(instance.metadata.get("label_text", "")) if instance.metadata.get("label_text") is not None else None,
             metadata=metadata, pass_dir=pass_dir,
         )
-        if record is not None:
+        if record is not None and node_owns_scores(node):
             _write_facts(workdir, SCORES_FACT, [record])
         # Track failed count in pass state (locked for concurrent items).
         _locked_pass_state_update(
@@ -1513,7 +1530,7 @@ def command_end(
         metadata=metadata,
         pass_dir=pass_dir,
     )
-    if record is not None:
+    if record is not None and node_owns_scores(node):
         _write_facts(workdir, SCORES_FACT, [record])
     # Merge declared produces from the pass directory to the run directory.
     _merge_unless_concurrent(workdir, pass_dir, node.produces, concurrent)
