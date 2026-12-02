@@ -20,6 +20,7 @@ from refactory_dsh.create import (BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, HARNESS_R
                                   CreateMode, DESIGN_LAYOUT, DESIGN_TASK, STRATEGY_TASK,
                                   create_delivery_nodes)
 from refactory_dsh.create_ops import STRATEGY_SCHEMA
+from refactory_dsh.skeleton import SKELETON_BUILDER_ADDENDUM, SKELETON_PROMPT
 from refactory_dsh.design import TEST_REVIEW_RULES, TEST_RULES, DesignMode
 from refactory_dsh.design_contract import prompt_contract
 from refactory_dsh.edit import EditMode
@@ -409,6 +410,7 @@ class CreateFastMode(CreateMode):
                 + PACKAGE_RULES
                 + BUILT_TOOL_RULES
                 + STRUCTURAL_OPS_GUIDANCE
+                + SKELETON_BUILDER_ADDENDUM
                 + WORKSPACE_INTRO_FAST
                 + PACKAGE_SELF_CHECK_FAST
                 + WORKSPACE_STOP
@@ -441,6 +443,41 @@ class CreateFastMode(CreateMode):
         graph.add(install_gate)
         graph.add(Node("done", "op", call="refactory_dsh.design_ops:noop",
                        notes="terminal node after the package is installed"))
+        # ── skeleton step (behind structure_via_operators knob) ──
+        if self.values().get("structure_via_operators"):
+            from refactory_dsh.skeleton import OPERATOR_PLAN_FILE, SKELETON_STATE_FILE
+            from refactory_dsh import steering
+            SKELETON = "refactory_dsh.skeleton"
+            graph.add(Node(
+                "route_skeleton", "gate",
+                evaluator=f"{SKELETON}:route_skeleton",
+                knobs=("structure_via_operators",),
+                max_iterations=2,
+                notes=(steering.ROUTER_MARK + " route to skeleton builder or straight "
+                       "to emit based on structure_via_operators"),
+            ))
+            graph.add(Node(
+                "plan_skeleton", "agent",
+                prompt_template=SKELETON_PROMPT,
+                reads=("brief.json",) + (("implementation-plan.txt",) if self.plan_first else ()),
+                writes=(OPERATOR_PLAN_FILE,),
+                produces=("operator_plan",),
+                tool_policy="none",
+                notes="translate the brief into a sequence of structural operators",
+            ))
+            graph.add(Node(
+                "apply_skeleton", "op",
+                call=f"{SKELETON}:build_skeleton",
+                reads=(OPERATOR_PLAN_FILE,),
+                writes=(SKELETON_STATE_FILE,),
+                produces=("skeleton_built", "skeleton_status", "skeleton_applied",
+                          "skeleton_refused", "skeleton_refused_detail"),
+                notes="apply the operator plan to a minimal seed and produce the skeleton state",
+            ))
+            emit = graph.nodes["emit"]
+            graph.nodes["emit"] = replace(emit,
+                                          knobs=emit.knobs + ("structure_via_operators",),
+                                          reads=emit.reads + (SKELETON_STATE_FILE,))
 
         # ── edges ──
         graph.connect("prepare", "survey")
@@ -448,96 +485,16 @@ class CreateFastMode(CreateMode):
         # wire_front_end_short wired: short_research → short_design →
         # check_design_claims → gate_design_review → gate_strategy,
         # gate_strategy → short_design (reloop).
-        graph.connect(APPROVAL, "emit", condition="proceed")
-        for source, target in (("emit", "materialise"),
-                               ("materialise", "gate_emit"), ("report", "install"),
-                               ("install", "install_gate")):
-            graph.connect(source, target)
-        graph.connect("gate_emit", "focused_check", condition="proceed")
-        graph.connect("gate_emit", "emit", condition="reloop")
-        graph.connect("gate_qa", "report", condition="proceed")
-        graph.connect("install_gate", "done", condition="proceed")
-        graph.connect("install_gate", "emit", condition="reloop")
-        return graph
-
-
-class EditFastMode(CreateFastMode):
-    """edit_fast: a small package revision directly — no research, no design, just the
-    coder, the package check, one focused QA, and create's install."""
-    name = "edit_fast"
-    description = "make a small package revision directly with one coder, focused QA and regression validation"
-    intent = EditMode.intent
-
-    @classmethod
-    def declare(cls) -> dict[str, Knob]:
-        knobs = super().declare()
-        knobs.pop("design_review_attempts", None)
-        return knobs
-
-    def build(self) -> Graph:
-        full = CreateMode().build()
-        graph = Graph()
-        graph.add(replace(full.nodes["prepare"], call=f"{OPS}:prepare_package",
-                          resource_role="work",
-                          writes=(*full.nodes["prepare"].writes, "repair.txt"),
-                          produces=(*full.nodes["prepare"].produces, "repair_feedback", "repairs_used")))
-        graph.add(replace(full.nodes["survey"], call=f"{OPS}:survey_package", resource_role="work",
-                          writes=("survey.json",),
-                          notes="record only the explicitly requested reference; fast mode does not research other packages"))
-        from refactory_dsh.build_loop import (BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_INTRO_FAST,
-                                              WORKSPACE_STOP)
-        graph.add(Node(
-            "emit", "agent", role="builder", resource_role="work",
-            prompt_template=(
-                "Current stage: write the package in your workspace.\n"
-                + self.intent + "\nPackage name: {{name}}\nBrief: {{brief}}\n"
-                "Class of work: {{class_of_work}}\nInputs: {{requires_input}}\n"
-                "API: {{api}}\nSelected reference: {{survey}}\nReference source: {{reference}}\n"
-                + REFERENCE_LINE +
-                "Last check: {{validation}}\nRepair findings: {{repair_feedback}}\n"
-                "Implement the smallest complete reusable package that satisfies the brief. "
-                "Use the supplied API and reference source directly. Inspect reference files "
-                "only to resolve a concrete missing dependency or detail; do not search for "
-                "other packages, read framework internals, delivery receipts or prior "
-                "acceptance histories. Preserve Task bindings, feedable inputs and required "
-                "artifact invariants. "
-                "The package check and one focused QA stage follow.\n\n"
-                + HARNESS_RULES
-                + PACKAGE_RULES
-                + BUILT_TOOL_RULES
-                + WORKSPACE_INTRO_FAST
-                + PACKAGE_SELF_CHECK_FAST
-                + WORKSPACE_STOP
-            ), reads=("brief.json", "survey.json", "repair.txt", "check-record.json", "api.md",
-                      "reference.md"),
-            writes=(repo_change.EMIT_FILE,), produces=("emit",),
-            feedback_keys=("repair_feedback",),
-            workspace=dict(BUILDER_WORKSPACE),
-            timeout_s=BUILDER_TIMEOUT_S,
-            notes="write the package in a clone of the last attempt; its diff is the emission",
-        ))
-        graph.add(repo_change.materialise_node(
-            call=f"{OPS}:materialise_artifact", resource_role="work",
-            knobs=("refusal_attempts",),
-        ))
-        graph.add(Node(
-            "gate_emit", "gate", evaluator=f"{OPS}:gate_emit", resource_role="work",
-            knobs=("repair_attempts",), writes=("fast-report.json", "repair.txt"),
-            produces=("repair_feedback", "repairs_used", "empty_emission_fingerprint"), max_iterations=4,
-            notes="send an emission materialise could not apply back to emit, within the repair bound",
-        ))
-        _qa_nodes(graph, artifact=True, package=True)
-        graph.add(Node(
-            "report", "op", call=f"{OPS}:report_package", resource_role="final_validation",
-            reads=("focused-qa.json", "focused-check.json"), writes=("create.json", "fast-report.json"),
-            produces=("created",), notes="report only observed checks and the actual repair limit",
-        ))
-        install, install_gate = create_delivery_nodes()
-        graph.add(install)
-        graph.add(install_gate)
-        graph.add(Node("done", "op", call="refactory_dsh.design_ops:noop",
-                       notes="terminal node after the package is installed"))
-        graph.connect("survey", "emit")
+        if self.values().get("structure_via_operators"):
+            graph.connect(APPROVAL, "route_skeleton", condition="proceed")
+            graph.connect("route_skeleton", "emit", condition="proceed")
+            graph.connect("route_skeleton", "plan_skeleton", condition="skeleton")
+            graph.connect("plan_skeleton", "apply_skeleton")
+            graph.connect("apply_skeleton", "emit")
+        else:
+            graph.connect(APPROVAL, "emit", condition="proceed")
+            emit = graph.nodes["emit"]
+            graph.nodes["emit"] = replace(emit, knobs=emit.knobs + ("structure_via_operators",))
         for source, target in (("prepare", "survey"), ("emit", "materialise"),
                                ("materialise", "gate_emit"), ("report", "install"),
                                ("install", "install_gate")):

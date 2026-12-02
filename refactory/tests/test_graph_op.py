@@ -8,9 +8,7 @@ mutation-check that validation is applied.
 from __future__ import annotations
 
 import contextlib
-import copy
 import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,7 +16,6 @@ import pytest
 from refactory_dsh import registry
 from refactory_dsh.graph_op import GraphOpError, apply_graph_op, _frozen_knobs
 from refactory_dsh.nn import Graph, Knob, Mode, Node
-from refactory_dsh.nn.validate import Invariant
 from refactory_dsh.optim.base import Optimizer
 from refactory_dsh.optim.types import Candidate, Proposal
 
@@ -162,6 +159,43 @@ def test_fallback_adds_a_fallback():
     assert any("fallback" in nid for nid in agent_ids)
 
 
+def test_loop_then_route_produces_valid_state():
+    """Applying loop then route sequentially yields a valid state dict.
+
+    This is the runtime parity test: the state must pass validation, which both
+    the walker and the spine enforce before running.
+    """
+    from refactory_dsh.graph_op import attempt_op
+    from refactory_dsh.nn.validate import validate_state
+
+    mode = FixtureMode()
+    state = mode.state_dict()
+
+    loop_edit = {"op": "loop", "step": "work", "judge": "agent",
+                 "text": "Is the output correct? Say proceed or reloop."}
+    result = attempt_op(state, loop_edit)
+    assert isinstance(result, Candidate), f"loop refused: {result}"
+    state_after_loop = result.state
+
+    route_edit = {"op": "route", "after": "work", "judge": "agent",
+                  "text": "Pick the branch.",
+                  "to": {"proceed": "review",
+                         "revise": {"kind": "agent", "text": "Fix it.",
+                                    "takes_over": "work"}}}
+    result2 = attempt_op(state_after_loop, route_edit)
+    assert isinstance(result2, Candidate), f"route refused: {result2}"
+
+    final_state = result2.state
+    graph = Graph.from_state(final_state["graph"])
+    gates = [n for n in graph.nodes if graph.nodes[n].kind == "gate"]
+    assert len(gates) >= 2, "loop + route should add at least two gates"
+    agents = [n for n in graph.nodes if graph.nodes[n].kind == "agent"]
+    assert len(agents) >= 2, "route should add an agent branch"
+
+    issues = validate_state(final_state, resolve_calls=False)
+    assert issues == [], f"state after loop+route has validation issues: {issues}"
+
+
 # ── refusal tests ─────────────────────────────────────────────────────────
 
 
@@ -264,6 +298,7 @@ def test_apply_graph_op_writes_state_and_origin(tmp_path, monkeypatch):
     assert "Edited" in mode_py
 
     origin = json.loads((pkg_dir / ".origin.json").read_text())
+    assert origin["revision_of"] == "test_pkg/fixture"
     assert "graph_ops" in origin
     assert len(origin["graph_ops"]) == 1
     assert origin["graph_ops"][0]["op"] == "insert"
@@ -277,9 +312,12 @@ def test_origin_accumulates_ops(tmp_path, monkeypatch):
     pkg_dir.mkdir()
     (pkg_dir / "__init__.py").write_text("pass\n")
     (pkg_dir / "mode.py").write_text("pass\n")
-    (pkg_dir / ".origin.json").write_text(json.dumps({"graph_ops": [
-        {"op": "insert", "after": "x", "kind": "agent", "text": "earlier"},
-    ]}))
+    (pkg_dir / ".origin.json").write_text(json.dumps({
+        "revision_of": "test_pkg/fixture",
+        "graph_ops": [
+            {"op": "insert", "after": "x", "kind": "agent", "text": "earlier"},
+        ],
+    }))
 
     monkeypatch.setattr(registry, "resolve",
                         lambda project, ident: (None, FixtureMode))
@@ -289,6 +327,7 @@ def test_origin_accumulates_ops(tmp_path, monkeypatch):
     }, dry_run=False, project=tmp_path)
 
     origin = json.loads((pkg_dir / ".origin.json").read_text())
+    assert origin["revision_of"] == "test_pkg/fixture"
     assert len(origin["graph_ops"]) == 2
     assert origin["graph_ops"][0]["op"] == "insert"
     assert origin["graph_ops"][1]["op"] == "loop"
@@ -346,3 +385,156 @@ def test_attempt_validates_not_just_precheck():
     # If it passes, the state is valid; if refused, E-unread is in the reasons.
     if isinstance(result, list):
         assert any("E-" in r for r in result)
+
+
+# ── skeleton: build_seed_state + apply_operator_plan ───────────────────────
+
+
+def test_skeleton_seed_with_data_node_has_data_and_work():
+    """build_seed_state with a task_ref creates data → work."""
+    from refactory_dsh.skeleton import build_seed_state
+
+    state = build_seed_state(task_ref=TASK_REF, data_node=True)
+    graph = Graph.from_state(state["graph"])
+    assert "data" in graph.nodes
+    assert "work" in graph.nodes
+    assert graph.nodes["data"].kind == "data"
+    assert graph.nodes["work"].kind == "agent"
+
+
+def test_skeleton_seed_without_data_node_has_work_only():
+    """build_seed_state without task or data node creates just work."""
+    from refactory_dsh.skeleton import build_seed_state
+
+    state = build_seed_state()
+    graph = Graph.from_state(state["graph"])
+    assert "work" in graph.nodes
+    assert "data" not in graph.nodes
+
+
+def test_skeleton_apply_loop_and_route_produces_valid_graph():
+    """A skeleton with loop + route judge yields a valid state dict."""
+    from refactory_dsh.skeleton import build_seed_state, apply_operator_plan
+    from refactory_dsh.nn.validate import validate_state
+
+    seed = build_seed_state(task_ref=TASK_REF, data_node=True)
+    ops_simple = [
+        {"op": "loop", "step": "work", "judge": "agent",
+         "text": "Is the output correct? Say proceed or reloop."},
+    ]
+    state, applied, refused = apply_operator_plan(seed, ops_simple)
+    assert len(applied) == 1
+    assert len(refused) == 0
+    graph = Graph.from_state(state["graph"])
+    gates = [n for n in graph.nodes if graph.nodes[n].kind == "gate"]
+    assert len(gates) >= 1, "loop should add a gate"
+    issues = validate_state(state, resolve_calls=False)
+    assert issues == [], f"skeleton state has validation issues: {issues}"
+
+
+def test_skeleton_refused_ops_are_reported():
+    """Operators that fail validation appear in the refused list."""
+    from refactory_dsh.skeleton import build_seed_state, apply_operator_plan
+
+    seed = build_seed_state()
+    ops = [
+        {"op": "insert", "after": "nonexistent", "kind": "agent",
+         "text": "Should fail."},
+    ]
+    state, applied, refused = apply_operator_plan(seed, ops)
+    assert len(applied) == 0
+    assert len(refused) == 1
+    assert "nonexistent" in str(refused[0]["reasons"]).lower() or any("E-" in r for r in refused[0]["reasons"])
+
+
+def test_skeleton_partial_success_reports_both():
+    """A mix of valid and invalid ops yields partial results."""
+    from refactory_dsh.skeleton import build_seed_state, apply_operator_plan
+
+    seed = build_seed_state(task_ref=TASK_REF, data_node=True)
+    ops = [
+        {"op": "loop", "step": "work", "judge": "agent",
+         "text": "Is the output correct?"},
+        {"op": "insert", "after": "nonexistent", "kind": "agent",
+         "text": "Should fail."},
+    ]
+    state, applied, refused = apply_operator_plan(seed, ops)
+    assert len(applied) == 1
+    assert len(refused) == 1
+
+
+def test_build_skeleton_op_writes_state_file(tmp_path):
+    """build_skeleton reads operator-plan.json and writes skeleton-state.json."""
+    from refactory_dsh.skeleton import (
+        build_skeleton, OPERATOR_PLAN_FILE, SKELETON_STATE_FILE,
+    )
+
+    plan = [{"op": "loop", "step": "work", "judge": "agent",
+             "text": "Check it."}]
+    (tmp_path / OPERATOR_PLAN_FILE).write_text(json.dumps(plan))
+
+    class FakeCtx:
+        workdir = tmp_path
+        class facts:
+            @staticmethod
+            def get(key):
+                return TASK_REF if key == "task_ref" else None
+
+    result = build_skeleton(FakeCtx())
+    assert result["skeleton_built"] is True
+    assert result["skeleton_applied"] == 1
+    assert (tmp_path / SKELETON_STATE_FILE).exists()
+    state = json.loads((tmp_path / SKELETON_STATE_FILE).read_text())
+    graph = Graph.from_state(state["graph"])
+    gates = [n for n in graph.nodes if graph.nodes[n].kind == "gate"]
+    assert len(gates) >= 1
+
+
+def test_build_skeleton_op_reports_failure_on_empty_plan(tmp_path):
+    """build_skeleton reports no skeleton when the plan is empty."""
+    from refactory_dsh.skeleton import build_skeleton, OPERATOR_PLAN_FILE
+
+    (tmp_path / OPERATOR_PLAN_FILE).write_text("[]")
+
+    class FakeCtx:
+        workdir = tmp_path
+        class facts:
+            @staticmethod
+            def get(key):
+                return None
+
+    result = build_skeleton(FakeCtx())
+    assert result["skeleton_built"] is False
+    assert "empty" in result["skeleton_status"]
+
+
+def test_build_skeleton_op_reports_failure_on_missing_plan(tmp_path):
+    """build_skeleton handles a missing operator-plan.json gracefully."""
+    from refactory_dsh.skeleton import build_skeleton
+
+    class FakeCtx:
+        workdir = tmp_path
+        class facts:
+            @staticmethod
+            def get(key):
+                return None
+
+    result = build_skeleton(FakeCtx())
+    assert result["skeleton_built"] is False
+    assert "no operator plan" in result["skeleton_status"]
+
+
+def test_route_skeleton_respects_knob():
+    """route_skeleton returns 'skeleton' when knob is ON, 'proceed' when OFF."""
+    from refactory_dsh.skeleton import route_skeleton
+
+    class FakeCtxOn:
+        def knob(self, name, default=None):
+            return True if name == "structure_via_operators" else default
+
+    class FakeCtxOff:
+        def knob(self, name, default=None):
+            return False if name == "structure_via_operators" else default
+
+    assert route_skeleton(FakeCtxOn()) == "skeleton"
+    assert route_skeleton(FakeCtxOff()) == "proceed"

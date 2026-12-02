@@ -34,6 +34,33 @@ def _frozen_knobs(state: dict[str, Any]) -> list[str]:
             if (entry.get("spec") or {}).get("frozen")]
 
 
+def attempt_op(
+    state: dict[str, Any],
+    edit: dict[str, Any],
+    *,
+    invariants: tuple = (),
+    frozen: list[str] | None = None,
+    protected: tuple[str, ...] = (),
+    graders: tuple[str, ...] = (),
+) -> Candidate | list[str]:
+    """Apply one operator edit to a state dict and return the result.
+
+    Returns a ``Candidate`` on success, or a list of refusal reasons on failure.
+    Does not touch the registry or disk — suitable for building a skeleton from
+    a sequence of operators.
+    """
+    if frozen is None:
+        frozen = _frozen_knobs(state)
+    parent = Candidate.from_state(state)
+    proposal = Proposal(edit=edit)
+    optimizer = Optimizer()
+    optimizer.answered_gates = True
+    return optimizer.attempt(
+        proposal, parent, invariants, True, frozen, [parent.id],
+        seed_state=state, protected=protected, graders=graders, record=False,
+    )
+
+
 def apply_graph_op(
     mode_id: str,
     op_name: str,
@@ -164,6 +191,8 @@ def _write_state(
             origin = json.loads(origin_path.read_text())
         except (json.JSONDecodeError, OSError):
             pass
+    if "revision_of" not in origin:
+        origin["revision_of"] = mode_id
     ops_log = origin.get("graph_ops", [])
     ops_log.append(copy.deepcopy(edit))
     origin["graph_ops"] = ops_log

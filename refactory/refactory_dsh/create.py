@@ -45,8 +45,10 @@ from refactory_dsh.model import DEFAULT_TIMEOUT_S
 from refactory_dsh.design_ops import DESIGN_RELOOP_SCOPES, reloop_classifier_prompt
 from refactory_dsh.sandbox import DEFAULT_MODEL_SMOKE_TIMEOUT_S
 from refactory_dsh.nn import Graph, Knob, Mode, Node, RunResult
+from refactory_dsh.skeleton import SKELETON_BUILDER_ADDENDUM, SKELETON_PROMPT
 
 OPS = "refactory_dsh.create_ops"
+SKELETON = "refactory_dsh.skeleton"
 
 #: What an edit's design writer is told about citing the package it revises, so design's
 #: claims check can confirm each claim (C36-3; design's wording, said of a package).
@@ -483,6 +485,7 @@ PACKAGE_SELF_CHECK_FAST = (
 )
 
 STRUCTURAL_OPS_GUIDANCE = (
+    "{% if structure_via_operators %}"
     "## Structural changes\n"
     "For structural changes — a judge with a send-back, a retry loop, parallel "
     "steps, a fallback, an extra agent step — use `refactory graph-op` from the "
@@ -504,7 +507,8 @@ STRUCTURAL_OPS_GUIDANCE = (
     "refactory graph-op my_pkg/my_mode loop --args '{...}' --dry-run\n"
     "```\n\n"
     "Hand-write only the step contents (prompts, op functions, code). The "
-    "operator handles wiring, knob declarations, and edge placement.\n\n"
+    "operator handles wiring, knob declarations, and edge placement.\n"
+    "{% endif %}"
 )
 
 #: How create's builder uses a merged plan's code spec (C49, TEMPORARY): its first round
@@ -578,6 +582,7 @@ CREATE_EMIT_PROMPT = (
     + PACKAGE_RULES
     + BUILT_TOOL_RULES
     + STRUCTURAL_OPS_GUIDANCE
+    + SKELETON_BUILDER_ADDENDUM
     + WORKSPACE_INTRO
     + PACKAGE_SELF_CHECK
     + WORKSPACE_STOP
@@ -777,6 +782,13 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 False, "bool",
                 description="for an edit: skip original-mode execution and score comparison; "
                             "still validate the revised mode (default false)",
+            ),
+            "structure_via_operators": Knob(
+                False, "bool",
+                description="build the graph skeleton from validated structural operators "
+                            "instead of hand-writing the graph. The builder fills only "
+                            "step contents (prompts, op functions, scorer). OFF by default; "
+                            "ON adds a skeleton step after the design gate",
             ),
         }
 
@@ -1019,7 +1031,40 @@ class CreateMode(build_loop.LoopLimits, Mode):
         graph.connect("route_redesign", "plan", condition="merged")
         graph.connect("scope_reloop", "route_redesign", condition="document")
         graph.connect("scope_reloop", "route_plan", condition="approach")
-        graph.connect(APPROVAL, build_loop.ENTRY, condition="proceed")
+        # ── skeleton step (behind structure_via_operators knob) ──
+        graph.add(Node(
+            "route_skeleton", "gate",
+            evaluator=f"{SKELETON}:route_skeleton",
+            knobs=("structure_via_operators",),
+            max_iterations=2,
+            notes=(steering.ROUTER_MARK + " route to skeleton builder or straight "
+                   "to the build loop based on structure_via_operators"),
+        ))
+        from refactory_dsh.skeleton import OPERATOR_PLAN_FILE, SKELETON_STATE_FILE
+        graph.add(Node(
+            "plan_skeleton", "agent",
+            prompt_template=SKELETON_PROMPT,
+            reads=("design.md", "brief.json"),
+            writes=(OPERATOR_PLAN_FILE,),
+            produces=("operator_plan",),
+            tool_policy="none",
+            notes="translate the approved design into a sequence of structural operators",
+        ))
+        graph.add(Node(
+            "apply_skeleton", "op",
+            call=f"{SKELETON}:build_skeleton",
+            reads=(OPERATOR_PLAN_FILE,),
+            writes=(SKELETON_STATE_FILE,),
+            produces=("skeleton_built", "skeleton_status", "skeleton_applied",
+                      "skeleton_refused", "skeleton_refused_detail"),
+            notes="apply the operator plan to a minimal seed and produce the skeleton state",
+        ))
+
+        graph.connect(APPROVAL, "route_skeleton", condition="proceed")
+        graph.connect("route_skeleton", build_loop.ENTRY, condition="proceed")
+        graph.connect("route_skeleton", "plan_skeleton", condition="skeleton")
+        graph.connect("plan_skeleton", "apply_skeleton")
+        graph.connect("apply_skeleton", build_loop.ENTRY)
         return graph
 
 

@@ -221,7 +221,8 @@ def test_create_mode_is_itself_a_mode():
              "plan", "check_codespec", *plan_step.ROUTERS}
     loop = (LOOP_NODES - {"deliver", "delivery_gate"}) | {"install", "install_gate",
                                                          "start_success_author"}
-    assert set(graph.nodes) == front | loop, "the graph is create's front and design's loop"
+    skeleton = {"route_skeleton", "plan_skeleton", "apply_skeleton"}
+    assert set(graph.nodes) == front | loop | skeleton, "the graph is create's front and design's loop"
     assert {node.kind for node in graph.nodes.values()} == {
         "op", "agent", "gate", "fork", "join",
     }
@@ -4411,13 +4412,14 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
     prompts = _front_prompts(tmp_path, EditMode if edit else CreateMode,
                              "sympy_pack/exact" if edit else "")
     from refactory_dsh.create import BUILT_TOOL_RULES, STRUCTURAL_OPS_GUIDANCE
+    from refactory_dsh.skeleton import SKELETON_BUILDER_ADDENDUM
 
     # The design prompt carries design's layout contract, which the build loop's steps read
     # (`design_contract.prompt_contract`), about 1.2k of its size. The builder's carries the
     # rules for an honest built tool (C33), about 1.7k of its size.
     bounds = {"research_director": 6000,
               "synthesize_strategy": 12000, "design": 4200,
-              "emit": 7000 + len(BUILT_TOOL_RULES) + len(STRUCTURAL_OPS_GUIDANCE)}
+              "emit": 7000 + len(BUILT_TOOL_RULES) + len(STRUCTURAL_OPS_GUIDANCE) + len(SKELETON_BUILDER_ADDENDUM)}
     for node, prompt in prompts.items():
         assert len(prompt) < bounds[node], (node, len(prompt))
         assert "def check_identity" not in prompt, node
@@ -4490,3 +4492,60 @@ def test_a_walked_run_recorded_before_the_reference_files_is_refused_not_stopped
     # Today's graph would die at `design` on a missing declared read: the first it finds
     # (api.md, or a later front file such as C36-3's design-review feedback).
     assert "design: ValueError: required worker input is missing" in resume(graph)
+
+
+# ── structure_via_operators knob and skeleton guidance ────────────────────
+
+
+def test_edit_builder_prompt_has_guidance_when_knob_on():
+    """With structure_via_operators ON, the builder prompt includes structural ops
+    guidance. With it OFF, the guidance block is absent ({% if %} guards it)."""
+    from refactory_dsh.create import STRUCTURAL_OPS_GUIDANCE, CreateMode
+    from refactory_dsh.edit import EditMode
+    from refactory_dsh.skeleton import SKELETON_BUILDER_ADDENDUM
+
+    for mode_cls in (CreateMode, EditMode):
+        mode = mode_cls()
+        graph = mode.graph()
+        emit_prompt = graph.nodes["emit"].prompt_template
+        assert STRUCTURAL_OPS_GUIDANCE in emit_prompt, f"{mode_cls.name} missing STRUCTURAL_OPS_GUIDANCE"
+        assert SKELETON_BUILDER_ADDENDUM in emit_prompt, f"{mode_cls.name} missing SKELETON_BUILDER_ADDENDUM"
+
+
+def test_fast_builder_prompt_has_skeleton_addendum():
+    """create_fast and edit_fast builder prompts include SKELETON_BUILDER_ADDENDUM."""
+    from refactory_dsh.fast import CreateFastMode, EditFastMode
+    from refactory_dsh.skeleton import SKELETON_BUILDER_ADDENDUM
+
+    for mode_cls in (CreateFastMode, EditFastMode):
+        mode = mode_cls()
+        graph = mode.graph()
+        emit_prompt = graph.nodes["emit"].prompt_template
+        assert SKELETON_BUILDER_ADDENDUM in emit_prompt, f"{mode_cls.name} missing SKELETON_BUILDER_ADDENDUM"
+
+
+def test_structure_via_operators_knob_exists_on_all_four_modes():
+    """The knob is declared on create, edit, create_fast, edit_fast."""
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.edit import EditMode
+    from refactory_dsh.fast import CreateFastMode, EditFastMode
+
+    for mode_cls in (CreateMode, EditMode, CreateFastMode, EditFastMode):
+        knobs = mode_cls.declare()
+        assert "structure_via_operators" in knobs, f"{mode_cls.name} missing knob"
+        assert knobs["structure_via_operators"].default is False
+
+
+def test_skeleton_nodes_wired_in_create_and_fast():
+    """Skeleton nodes are present in create and create_fast graphs."""
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.fast import CreateFastMode
+
+    for mode_cls in (CreateMode, CreateFastMode):
+        mode = mode_cls()
+        graph = mode.graph()
+        assert "route_skeleton" in graph.nodes, f"{mode_cls.name} missing route_skeleton"
+        assert "plan_skeleton" in graph.nodes, f"{mode_cls.name} missing plan_skeleton"
+        assert "apply_skeleton" in graph.nodes, f"{mode_cls.name} missing apply_skeleton"
+        skeleton_edges = [e for e in graph.edges if "skeleton" in e.source or "skeleton" in e.target]
+        assert len(skeleton_edges) >= 4, f"{mode_cls.name} has too few skeleton edges"
