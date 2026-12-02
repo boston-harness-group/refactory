@@ -12,7 +12,7 @@ import statistics
 import sys
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from contextlib import nullcontext
 from pathlib import Path
 from collections.abc import Mapping
@@ -661,16 +661,19 @@ class LoopConfig:
     #: ``parent_picker`` is: built-in names plus a package-provided ranker
     #: (``Package.rankers``).
     proposal_ranker: str = "self"
+    _integrity_judge_auto: bool = field(default=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.proposal_drafts, int) or not 1 <= self.proposal_drafts <= 5:
             raise ValueError("proposal_drafts must be an integer from 1 to 5")
-        if self.integrity_judge == "":
-            from refactory_dsh.profiles import integrity_judge_default
+        from refactory_dsh.profiles import integrity_judge_default
+        if self.integrity_judge == "" or self._integrity_judge_auto:
             self.integrity_judge = integrity_judge_default(self.strategy, self.optimizer)
+            self._integrity_judge_auto = True
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
+        data.pop("_integrity_judge_auto", None)
         data["runs_root"] = str(self.runs_root)
         return data
 

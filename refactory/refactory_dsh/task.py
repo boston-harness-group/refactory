@@ -921,21 +921,19 @@ def resolve_part_ids(
     *,
     manifest: Mapping[str, Any] | None = None,
     holdout: float = DEFAULT_HOLDOUT,
-) -> list[str]:
+) -> list[str] | None:
     """The item ids for ``part``, using the manifest when given, else the holdout
     fraction.  Every caller that needs "which items belong to this part" goes
     through here so the precedence is defined once.
 
+    Returns ``None`` when the part is not available (missing from manifest,
+    or val/test without a manifest).
+
     Precedence: manifest > holdout-based partition.
     """
     if manifest is not None:
-        ids = manifest_part_ids(manifest, part)
-        if ids is not None:
-            return ids
-        return []
+        return manifest_part_ids(manifest, part)
     if part in (VAL, TEST):
-        return []
-    effective = part if part != HOLDOUT else HOLDOUT
-    parts = partition(items, holdout)
-    return [str(item.get("id") or i) for i, item in enumerate(items)
-            if item in parts.get(effective, [])]
+        return None
+    selected = partition(items, holdout).get(part, [])
+    return [str(item.get("id") or i) for i, item in enumerate(selected)]

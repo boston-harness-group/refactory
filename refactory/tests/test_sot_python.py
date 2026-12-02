@@ -59,6 +59,15 @@ class TestIntegrityJudgeDefault:
         from refactory_dsh.loop.config import LoopConfig
         assert LoopConfig(strategy="gepa").integrity_judge == "off"
 
+    def test_dataclasses_replace_re_resolves(self):
+        """dataclasses.replace(LoopConfig(), strategy='skillopt') gives 'off'."""
+        from dataclasses import replace
+        from refactory_dsh.loop.config import LoopConfig
+        base = LoopConfig()
+        assert base.integrity_judge == "on"
+        replaced = replace(base, strategy="skillopt")
+        assert replaced.integrity_judge == "off"
+
     def test_one_helper_used_by_normalize(self):
         """normalize() uses integrity_judge_default(), not duplicated logic."""
         from refactory_dsh.profiles import normalize
@@ -109,7 +118,8 @@ class TestConsoleBest:
         import inspect
         from refactory_dsh.console import _best
         source = inspect.getsource(_best)
-        assert "max(scores)" not in source
+        assert "max(" not in source, "events-max fallback must not be restored"
+        assert "for event in events" not in source, "events iteration must not be restored"
 
 
 # ── #15 model env vars ───────────────────────────────────────────────────
@@ -126,12 +136,17 @@ class TestModelEnvVarsSingleSource:
         assert mapping["worker_backend"] == "REFACTORY_WORKER_BACKEND"
 
     def test_model_py_uses_constant(self):
-        """model.py's __init__ references MODEL_ENV_VARS, not hardcoded names."""
+        """model.py references MODEL_ENV_VARS, not hardcoded env var names."""
         import inspect
         from refactory_dsh.model import DshModelClient
-        source = inspect.getsource(DshModelClient.__init__)
-        assert "MODEL_ENV_VARS" in source
-        assert '"REFACTORY_MODEL_ID"' not in source
+        init_source = inspect.getsource(DshModelClient.__init__)
+        assert "MODEL_ENV_VARS" in init_source
+        env_source = inspect.getsource(DshModelClient._environment)
+        assert "MODEL_ENV_VARS" in env_source
+        full_source = inspect.getsource(DshModelClient)
+        for name in ("REFACTORY_MODEL_PROVIDER", "REFACTORY_MODEL_ID",
+                      "REFACTORY_MODEL_EFFORT", "REFACTORY_WORKER_BACKEND"):
+            assert f'"{name}"' not in full_source, f"{name} is hardcoded in model.py"
 
 
 # ── #17 Banking77 single source ──────────────────────────────────────────
@@ -159,17 +174,23 @@ class TestBanking77SingleSource:
         class_ids = sorted(item.id for item in task.instances())
         assert card_ids == class_ids
 
-    def test_split_byte_identical(self):
-        """The class's split matches the TOML's."""
-        try:
-            import tomllib
-        except ModuleNotFoundError:
-            import tomli as tomllib  # type: ignore[no-redef]
-        toml_path = Path(__file__).parents[1] / "refactory_packages" / "banking77" / "task.toml"
-        card = tomllib.loads(toml_path.read_text())
-        from refactory_packages.banking77.tasks import Banking77Dataset
-        ds = Banking77Dataset()
-        assert ds.split == card["split"]
+    def test_split_pinned(self):
+        """The manifest's part hashes match the stored expected values."""
+        import hashlib
+        import json
+        from refactory_packages.banking77.tasks import Banking77Task
+        task = Banking77Task()
+        manifest = task.parts_manifest()
+        expected = {
+            "train": ("678b43c953166b7d", 168),
+            "val": ("dca7362a4f76fee7", 156),
+            "test": ("8a6dfe6fb823a250", 156),
+        }
+        for part_name, (expected_hash, expected_count) in expected.items():
+            ids = sorted(manifest[part_name])
+            h = hashlib.sha256(json.dumps(ids).encode()).hexdigest()[:16]
+            assert len(ids) == expected_count, f"{part_name}: {len(ids)} != {expected_count}"
+            assert h == expected_hash, f"{part_name}: hash {h} != {expected_hash}"
 
 
 # ── #11 task splits unified resolver ─────────────────────────────────────
@@ -191,35 +212,66 @@ class TestResolvePartIds:
         assert len(train) > 0
         assert len(train) < 10
 
-    def test_val_test_empty_without_manifest(self):
+    def test_val_test_none_without_manifest(self):
         from refactory_dsh.task import resolve_part_ids
         items = [{"id": str(i)} for i in range(10)]
-        assert resolve_part_ids(items, "val") == []
-        assert resolve_part_ids(items, "test") == []
+        assert resolve_part_ids(items, "val") is None
+        assert resolve_part_ids(items, "test") is None
+
+    def test_missing_manifest_part_returns_none(self):
+        """A part not in the manifest returns None, not []."""
+        from refactory_dsh.task import resolve_part_ids
+        manifest = {"train": ["a", "b"]}
+        assert resolve_part_ids([], "val", manifest=manifest) is None
+
+    def test_duplicate_items_identity_not_equality(self):
+        """Held-out duplicates must not leak into train via equality matching."""
+        from refactory_dsh.task import HOLDOUT, TRAIN, partition, resolve_part_ids
+        dup = {"id": "same"}
+        items = [dup, {"id": "unique"}, dup]
+        parts = partition(items, 0.5)
+        train_ids = resolve_part_ids(items, TRAIN, holdout=0.5)
+        holdout_ids = resolve_part_ids(items, HOLDOUT, holdout=0.5)
+        assert len(train_ids) == len(parts[TRAIN])
+        assert len(holdout_ids) == len(parts[HOLDOUT])
+
+    def test_ids_numbered_within_partition(self):
+        """Items without ids are numbered within the partition, not across all items."""
+        from refactory_dsh.task import TRAIN, partition, resolve_part_ids
+        items = [{} for _ in range(12)]
+        train_ids = resolve_part_ids(items, TRAIN, holdout=0.3)
+        parts = partition(items, 0.3)
+        expected = [str(i) for i in range(len(parts[TRAIN]))]
+        assert train_ids == expected
 
     def test_shipped_tasks_manifest_stable(self):
-        """Every shipped task with a split produces the same manifest."""
-        from refactory_dsh.tasks import Task
+        """Shipped tasks with manifests produce exactly the stored part hashes."""
+        import hashlib
+        import json
+        from refactory_packages.banking77.tasks import Banking77Task
+        from refactory_packages.game24.tasks import Game24Task
 
-        for subclass in Task.__subclasses__():
-            if not hasattr(subclass, 'name'):
-                continue
-            try:
-                task = subclass()
-            except Exception:
-                continue
-            if not hasattr(task, 'parts_manifest'):
-                continue
+        expected = {
+            "Banking77Task": {
+                "train": ("678b43c953166b7d", 168),
+                "val": ("dca7362a4f76fee7", 156),
+                "test": ("8a6dfe6fb823a250", 156),
+            },
+            "Game24Task": {
+                "test": ("00141c0933b0e58a", 60),
+                "train": ("a11f3f9b7449cb7c", 30),
+                "val": ("3230f90cc8395dca", 30),
+            },
+        }
+        for task_cls in (Banking77Task, Game24Task):
+            task = task_cls()
             manifest = task.parts_manifest()
-            if manifest is None:
-                continue
-            all_ids = [str(inst.id) for inst in task.instances()]
-            for part_name, part_ids in manifest.items():
-                assert all(isinstance(pid, str) for pid in part_ids), \
-                    f"{subclass.__name__}: {part_name} has non-string ids"
-                for pid in part_ids:
-                    assert pid in all_ids, \
-                        f"{subclass.__name__}: {part_name} id {pid!r} not in instances"
+            assert manifest is not None, f"{task_cls.__name__} has no manifest"
+            for part_name, (exp_hash, exp_count) in expected[task_cls.__name__].items():
+                ids = sorted(manifest[part_name])
+                h = hashlib.sha256(json.dumps(ids).encode()).hexdigest()[:16]
+                assert len(ids) == exp_count, f"{task_cls.__name__}.{part_name}: count {len(ids)} != {exp_count}"
+                assert h == exp_hash, f"{task_cls.__name__}.{part_name}: hash {h} != {exp_hash}"
 
 
 # ── #3 profile knob validation ───────────────────────────────────────────
@@ -240,3 +292,19 @@ class TestProfileKnobValidation:
         project = Path(__file__).parents[1]
         result = resolve(project, "banking77/route", overrides={"knobs": {}})
         assert result["settings"]["knobs"] == {}
+
+    def test_mode_frozen_knob_refused(self):
+        """A knob frozen by the mode (spec.frozen) cannot be set by a profile."""
+        from refactory_dsh.profiles import ProfileError, resolve
+        project = Path(__file__).parents[1]
+        with pytest.raises(ProfileError, match="frozen"):
+            resolve(project, "banking77/route",
+                    recipe={"settings": {"knobs": {"data_parallelism": 2}}, "contract": {}})
+
+    def test_set_and_freeze_in_same_profile_allowed(self):
+        """A profile may set a knob AND freeze it — that is how a profile pins a knob."""
+        from refactory_dsh.profiles import resolve
+        project = Path(__file__).parents[1]
+        result = resolve(project, "banking77/route",
+                         recipe={"settings": {"knobs": {"instruction": "hi"}, "frozen": ["instruction"]}, "contract": {}})
+        assert "instruction" in result["contract"]["frozen"]

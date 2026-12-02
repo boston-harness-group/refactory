@@ -53,9 +53,9 @@ def test_explicit_on_with_random_honoured():
     assert settings["integrity_judge"] == "on"
 
 
-def test_resume_upgrades_integrity_judge_from_off(tmp_path):
-    """A run recorded with integrity_judge 'off' resumes as 'on': the judge is
-    additive (no evaluation-context change), and the owner-decided default is 'on'."""
+def test_resume_keeps_integrity_judge_from_config_json(tmp_path):
+    """A run recorded with integrity_judge 'off' resumes as 'off' when no
+    explicit override is given, even though the default is now 'on'."""
     import json
     from refactory_dsh.loop.resume import _ResumeMixin
 
@@ -78,4 +78,4 @@ def test_resume_upgrades_integrity_judge_from_off(tmp_path):
     loop = FakeLoop()
 
     loop._keep_recorded_run_shape()
-    assert loop.config.integrity_judge == "on"
+    assert loop.config.integrity_judge == "off"

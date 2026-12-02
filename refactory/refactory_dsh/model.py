@@ -1330,10 +1330,12 @@ class DshModelClient:
     def _environment(self, *, target_workdir: "Path | None" = None) -> dict[str, str]:
         # Never resolve a credential here or copy it into the environment. The DSH
         # credentials service reads its managed store in the selected home.
+        from refactory_dsh.worker_config import MODEL_ENV_VARS
+        _attrs = {"provider": self._provider, "model": self._model,
+                  "effort": self._effort, "worker_backend": self._worker_backend}
         result = {**os.environ, "DSH_HOME": str(self._dsh_home),
                   "REFACTORY_MODEL_DSH_HOME": str(self._dsh_home),
-                  "REFACTORY_MODEL_PROVIDER": self._provider, "REFACTORY_MODEL_ID": self._model,
-                  "REFACTORY_MODEL_EFFORT": self._effort, "REFACTORY_WORKER_BACKEND": self._worker_backend,
+                  **{env_name: _attrs[field] for field, env_name in MODEL_ENV_VARS},
                   "REFACTORY_RUNTIME_ROOT": str(self._runtime_root)}
         # Clear inherited values because this client owns the current call.
         result.pop("REFACTORY_SYSTEM_PROMPT", None)

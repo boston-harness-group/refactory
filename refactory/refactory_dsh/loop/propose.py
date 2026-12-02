@@ -252,7 +252,7 @@ class _ProposeMixin:
         listed = task_module.resolve_part_ids(
             [], part, manifest=self._parts_manifest,
         ) if self._parts_manifest is not None else None
-        if listed is not None and self._parts_manifest is not None:
+        if listed is not None:
             manifest_ids = set(listed)
             # Still need to determine seed_declares_item_scores
             declares = False

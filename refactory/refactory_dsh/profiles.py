@@ -454,24 +454,25 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
     chosen = {key: value for key, value in {**profile["settings"], **overrides}.items()
               if key not in OBSOLETE_SETTINGS}
     routing = None
+    route_only: dict[str, Any] = {}
     if recipe is None and validate_settings:
         routing = resolve_workers(project, {key: value for key, value in (overrides or {}).items() if key in FIELDS},
                                   profile={key: value for key, value in profile["settings"].items() if key in FIELDS})
-        chosen.update(routing["settings"])
+        search_keys = set(defaults())
+        route_only = {k: v for k, v in routing["settings"].items() if k not in search_keys}
+        chosen.update({k: v for k, v in routing["settings"].items() if k in search_keys})
     settings = normalize(chosen, project) if validate_settings else {**defaults(), **chosen}
+    settings.update(route_only)
     if "integrity_judge" not in overrides and validate_settings:
         settings["integrity_judge"] = integrity_judge_default(
             settings.get("strategy", "default"), settings.get("optimizer", "autoresearch"), project)
     _package, klass = registry.resolve(project, mode_id)
     mode = klass()
     state = mode.state_dict()
-    frozen_by_profile = set(settings.get("frozen") or [])
-    applied_overrides: list[dict[str, Any]] = []
     for knob, value in settings["knobs"].items():
-        if knob in frozen_by_profile:
-            raise ProfileError(f"knob {knob!r} is in the frozen list and cannot also be overridden")
+        if ((state.get("knobs", {}).get(knob, {}).get("spec") or {}).get("frozen")):
+            raise ProfileError(f"knob {knob!r} is frozen by the mode and cannot be overridden")
         state = edits.configure(state, knob, value)
-        applied_overrides.append({"knob": knob, "value": value})
     mode.load_state_dict(state)
     source = Path(inspect.getfile(klass))
     inputs = {}
@@ -569,7 +570,6 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
     return {"schema_version": SCHEMA_VERSION, "profile": {"name": name, "version": profile.get("version")} if name else None,
             # What the launch changed on top of the saved profile, as given.
             "overrides": dict(overrides or {}) if name else None,
-            "knob_overrides": applied_overrides if applied_overrides else None,
             "mode": mode_id, "settings": settings, "contract": contract,
             "worker_configuration": routing,
             "evaluation_context": context, "context_hash": digest(context)}
