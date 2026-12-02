@@ -37,6 +37,20 @@ def prepare_package(ctx: Any) -> dict[str, Any]:
     return {**prepared, **FAST_UNREFUSED, "repair_feedback": "(initial implementation)", "repairs_used": 0}
 
 
+def adopt_plan_inputs(ctx: Any) -> dict[str, Any]:
+    """Adopt the strategy's declared inputs and samples into brief.json.
+
+    create_fast has no strategy-review gate, so ``_adopt_strategy_inputs`` never runs.
+    This op reads the strategy's JSON from ``implementation-plan.txt`` and adopts its
+    inputs and samples the same way full create's ``review_design`` does, so the smoke
+    and the empty-input check see the brief's sample target.
+    """
+    raw = ctx.read_text("implementation-plan.txt") if ctx.exists("implementation-plan.txt") else ""
+    if raw.strip():
+        create_ops._adopt_strategy_inputs(ctx, raw)
+    return {"requires_input": str(ctx.facts.get("requires_input") or "")}
+
+
 def survey_package(ctx: Any) -> dict[str, Any]:
     """Fast authoring has a selected source, not a package-discovery stage."""
     selected = str(ctx.facts.get("revision_of") or ctx.facts.get("extends") or "")

@@ -102,6 +102,9 @@ def add_authoring_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--no-graph", action="store_true",
                         help="design only: skip the code knowledge graph build (also REFACTORY_CODE_GRAPH=0, "
                              "or \"code_graph\": {\"enabled\": false} in refactory.workers.json)")
+    parser.add_argument("--force-fast", action="store_true",
+                        help="override the automatic routing from create_fast to full create when the brief "
+                             "targets a repository or folder")
     parser.add_argument("--refine", default="", metavar="PR",
                         help="design only: follow up an open pull request (its URL or owner/repo#number); the "
                              "run starts from its branch and updates it")

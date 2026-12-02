@@ -39,6 +39,15 @@ class _Ctx:
     def set_fact(self, name, value):
         self.facts[name] = value
 
+    def read_text(self, name):
+        return (self.workdir / name).read_text()
+
+    def write_text(self, name, text):
+        (self.workdir / name).write_text(text)
+
+    def exists(self, name):
+        return (self.workdir / name).exists()
+
 
 def _strategy(inputs, samples):
     return json.dumps({"chosen": "a", "inputs": inputs, "samples": samples})
@@ -394,3 +403,34 @@ def test_smoke_does_not_use_facts_for_empty_knobs(tmp_path, monkeypatch):
     assert knobs_seen, "the smoke should have run"
     assert "target" not in knobs_seen[0], \
         "the target knob must not be filled from ctx.facts (the package-repo scaffold)"
+
+
+def test_adopt_plan_inputs_populates_brief_samples(tmp_path):
+    """create_fast's adopt_plan op reads the strategy's inputs and samples from
+    implementation-plan.txt and writes them into brief.json, so the smoke and
+    model-run check see the brief's sample target."""
+    from refactory_dsh import fast_ops
+
+    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": BRIEF})
+    ctx.write_text("implementation-plan.txt", _strategy(
+        ["target", "bug_report"],
+        {"target": "/data/fixtures/c1/repo",
+         "bug_report": "/data/fixtures/c1/reports/B1.txt"}))
+    fast_ops.adopt_plan_inputs(ctx)
+    brief = ctx.read_json("brief.json")
+    assert brief["requires_input"] == ["target", "bug_report"]
+    assert brief["samples"] == {"target": "/data/fixtures/c1/repo",
+                                "bug_report": "/data/fixtures/c1/reports/B1.txt"}
+
+
+def test_adopt_plan_inputs_is_a_noop_without_a_plan(tmp_path):
+    """When implementation-plan.txt does not exist, adopt_plan_inputs leaves
+    brief.json untouched."""
+    from refactory_dsh import fast_ops
+
+    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": BRIEF})
+    result = fast_ops.adopt_plan_inputs(ctx)
+    brief = ctx.read_json("brief.json")
+    assert "requires_input" not in brief
+    assert "samples" not in brief
+    assert result == {"requires_input": ""}

@@ -281,6 +281,14 @@ class CreateFastMode(CreateMode):
                           notes="record only the explicitly requested reference; fast mode does not research other packages"))
         if self.plan_first:
             _strategy_node(graph, artifact=False)
+            graph.add(Node(
+                "adopt_plan", "op", call=f"{OPS}:adopt_plan_inputs",
+                resource_role="work",
+                reads=("implementation-plan.txt", "brief.json"),
+                writes=("brief.json",),
+                produces=("requires_input",),
+                notes="adopt the strategy's declared inputs and samples into brief.json",
+            ))
         from refactory_dsh.build_loop import (BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_INTRO_FAST,
                                               WORKSPACE_STOP)
         graph.add(Node(
@@ -340,7 +348,8 @@ class CreateFastMode(CreateMode):
                        notes="terminal node after the package is installed"))
         if self.plan_first:
             graph.connect("survey", "strategy")
-            graph.connect("strategy", "emit")
+            graph.connect("strategy", "adopt_plan")
+            graph.connect("adopt_plan", "emit")
         else:
             graph.connect("survey", "emit")
         for source, target in (("prepare", "survey"), ("emit", "materialise"),

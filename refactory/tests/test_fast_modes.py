@@ -34,6 +34,9 @@ def test_fast_graphs_are_inspectable_and_have_one_focused_review(cls):
         assert mode.graph().out_edges("survey")[0].target == "emit"
         assert "implementation-plan.txt" not in mode.graph().nodes["emit"].reads
         assert "{{implementation_plan}}" not in mode.graph().nodes["emit"].prompt_template
+    elif cls is CreateFastMode:
+        assert mode.graph().out_edges("strategy")[0].target == "adopt_plan"
+        assert mode.graph().out_edges("adopt_plan")[0].target == "emit"
     else:
         assert mode.graph().out_edges("strategy")[0].target == "emit"
     assert all(edge.target != "strategy" for edge in mode.graph().edges if edge.condition == "reloop")
