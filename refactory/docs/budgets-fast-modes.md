@@ -2,7 +2,7 @@
 
 `default_pack/create_fast`, `default_pack/edit_fast` and `default_pack/design_fast`
 are ordinary, inspectable modes for small, purposeful tasks. They omit research
-and reviewer fan-out and allow one repair by default. The existing `create`,
+and reviewer fan-out and allow two repairs by default. The existing `create`,
 `edit` and `design` modes remain available with their full graphs.
 
 | Mode | Sequential work and required validation |
@@ -80,7 +80,7 @@ source symlinks are refused, and so are edits and deletions.
 
 `repair_attempts` is one shared bound across structural admission, canonical runtime validation and focused QA,
 and, in fast Design, an emission materialise could not apply, from zero to three. It
-counts repairs after the first implementation, so one permits at most two
+counts repairs after the first implementation, so two (the default) permits at most three
 implementations. The required Design `check` runs where the run works, in its
 worktree or its artifact directory, as a command bounded by `check_timeout_s`
 rather than by memory, as every check is (see [models](models.md)). Create/Edit can also name an explicit

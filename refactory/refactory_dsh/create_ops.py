@@ -676,6 +676,10 @@ Rules:
   When the requested harness is Task-bound, its start node is the data node
   and it needs `parallelism_knob: "data_parallelism"` with a frozen int knob
   (default 8, lo 1, hi 64). Default 1 when items share a mutable target.
+  For a Task-bound harness, `score()` MUST be the mean of `item_scores`:
+  `scores = [e["score"] for e in run.facts.get("item_scores", [])]` then
+  `sum(scores) / len(scores) if scores else 0.0`. Do not write a custom
+  `score()` unless the brief explicitly asks for one.
 {% endif %}- A `fork` declares `targets` naming its branch entries. A `join` declares `sources`
   naming the branch exits it waits for. These fields connect the parallel branches;
   do not replace them with extra ordinary edges from the fork or to the join.
@@ -1878,6 +1882,63 @@ def missing_parallelism_knob_advice(root: Path) -> list[str]:
     return advice
 
 
+def nonstandard_task_score_advice(root: Path) -> list[str]:
+    """Advisory when a Task-bound mode's score() doesn't read item_scores.
+
+    The standard score() for a Task-bound harness is the mean of
+    ``run.facts["item_scores"]`` scores.  A custom score() that doesn't read
+    ``item_scores`` is likely a bug (e.g. ``float(item_scores)`` on the list
+    instead of extracting per-entry scores).  This is advisory, not blocking:
+    some briefs genuinely ask for a custom scoring function.
+    """
+    import ast
+
+    advice: list[str] = []
+    for path in sorted(Path(root).rglob("*.py")):
+        try:
+            source = path.read_text()
+            tree = ast.parse(source, filename=str(path))
+        except (SyntaxError, OSError):
+            continue
+        has_task_data_node = False
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if ast.unparse(node.func).rsplit(".", 1)[-1] != "Node":
+                continue
+            kind = ""
+            if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
+                kind = str(node.args[1].value)
+            for keyword in node.keywords:
+                if keyword.arg == "kind" and isinstance(keyword.value, ast.Constant):
+                    kind = str(keyword.value.value)
+            if kind != "data":
+                continue
+            fields = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+            task_ref = fields.get("task_ref")
+            if task_ref is not None and not _empty_literal(task_ref):
+                has_task_data_node = True
+                break
+        if not has_task_data_node:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if node.name != "score":
+                continue
+            body_source = ast.get_source_segment(source, node) or ""
+            if "item_scores" not in body_source:
+                line = int(getattr(node, "lineno", 0))
+                advice.append(
+                    f"{path.name}:{line} defines score() for a Task-bound mode but "
+                    "does not read `item_scores`; the standard score is "
+                    "`sum(e[\"score\"] for e in run.facts.get(\"item_scores\", [])) / "
+                    "len(scores) if scores else 0.0` — use it unless the brief asks "
+                    "for a custom scoring function"
+                )
+    return advice
+
+
 def readme_problems(root: Path) -> list[str]:
     """Every reason a package's README is not fit for admission (C13).
 
@@ -2178,6 +2239,7 @@ def check_package(
     if advice is not None:
         advice.extend(hygiene.knob_advice(root, checked.payload.get("knob_use") or {}))
         advice.extend(missing_parallelism_knob_advice(root))
+        advice.extend(nonstandard_task_score_advice(root))
     modes = checked.payload.get("modes") if checked.ok else None
     problems.extend(readme_command_problems(root, name, modes, required=is_new))
     problems.extend(adversarial.problems(root, required=requires_adversarial, modes=modes,

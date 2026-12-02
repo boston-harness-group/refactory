@@ -110,7 +110,7 @@ def _report(ctx: Any, status: str, findings: list[str]) -> dict[str, Any]:
     smoked = (bool((ctx.read_json("smoke.json", {}) or {}).get("ok")) if packaged
               else bool(ctx.facts.get("smoke_ok")))
     return {
-        "schema": 1, "status": status, "repair_limit": int(ctx.knob("repair_attempts", 1)),
+        "schema": 1, "status": status, "repair_limit": int(ctx.knob("repair_attempts", 2)),
         "repairs_used": int(ctx.facts.get("repairs_used", 0)), "research": "not requested/run",
         "structural_admission": "passed" if admitted else "not applicable or pending",
         "focused_qa": ctx.read_json("focused-qa.json", None),
@@ -150,7 +150,7 @@ def _repair_fast(ctx: Any, findings: list[str], *, kind: str = "check",
     from refactory_dsh import finish
 
     used = int(ctx.facts.get("repairs_used", 0))
-    limit = int(ctx.knob("repair_attempts", 1))
+    limit = int(ctx.knob("repair_attempts", 2))
     feedback = "\n".join(findings)
     ctx.write_text("repair.txt", feedback + "\n")
     ctx.set_fact("repair_feedback", feedback)

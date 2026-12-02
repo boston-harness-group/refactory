@@ -37,7 +37,7 @@ def test_fast_graphs_are_inspectable_and_have_one_focused_review(cls):
     else:
         assert mode.graph().out_edges("strategy")[0].target == "emit"
     assert all(edge.target != "strategy" for edge in mode.graph().edges if edge.condition == "reloop")
-    assert mode.values()["repair_attempts"] == 1
+    assert mode.values()["repair_attempts"] == 2
     assert not mode.is_scored()
 
 

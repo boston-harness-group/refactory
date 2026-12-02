@@ -114,7 +114,14 @@ one of them shares.
   reproducible"); `adversarial_samples.json` holds two cases that tempt a false success,
   one of them a crash. When the brief binds a Task (`task_ref`), do NOT write adversarial
   cases: the Task's scorer decides success, the harness has no scoring logic of its own,
-  and no case can tempt a false success.
+  and no case can tempt a false success. For a Task-bound harness, use the standard
+  `score()` — the mean of `run.facts["item_scores"]` scores — unless the brief asks
+  for a custom scoring function:
+      def score(self, run):
+          scores = [entry["score"] for entry in run.facts.get("item_scores", [])]
+          return sum(scores) / len(scores) if scores else 0.0
+  Do not write a custom `score()` for a Task-bound harness unless the brief explicitly
+  asks for one; `item_scores` entries are dicts with a `"score"` key, not bare floats.
 - When the mode has a Task-bound `data` node, declare `produces=("item_scores",)` on
   it so the spine writes per-item scores to facts.json. Also declare a
   `data_parallelism` knob (`nn.Knob(8, "int", lo=1, hi=64, frozen=True,

@@ -58,7 +58,7 @@ allocation or prove that more tokens would produce a good result.
 
 | Control | Purpose | Current behavior |
 |---|---|---|
-| Small graph and repair bound | Keep the requested work finite and focused | Create/Design use one strategist, coder and QA agent sequentially; Edit uses coder and QA directly. At most one repair by default; required checks remain in the graph |
+| Small graph and repair bound | Keep the requested work finite and focused | Create/Design use one strategist, coder and QA agent sequentially; Edit uses coder and QA directly. At most two repairs by default; required checks remain in the graph |
 | Worker/check timeout | Stop a hung or excessively slow operation | Separate from the optional run-wide elapsed limit |
 | Optional elapsed/token limit | Honor an explicitly chosen resource boundary | Shared across descendants and validation; exhaustion is reported and does not become success |
 | `--warn-tokens` threshold | Alert when any step's cumulative tokens reach the threshold | Emits a `run_warning` once per step; does not stop the run. Visible in `refactory status` text and the run's events journal |

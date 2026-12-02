@@ -503,6 +503,13 @@ def test_at_most_one_example_is_shown_whole(tmp_path):
     assert "# --- " not in text and "outcomes.not_reproducible" in text
 
 
+def test_skeleton_has_standard_task_bound_score():
+    """The SKELETON tells the builder the standard score() for Task-bound harnesses."""
+    assert 'sum(scores) / len(scores)' in examples.SKELETON
+    assert 'entry["score"]' in examples.SKELETON
+    assert "item_scores" in examples.SKELETON
+
+
 def test_a_new_package_gets_the_example_and_a_named_reference_keeps_its_own(tmp_path):
     """`create_ops.write_reference`: no reference named, the example of the brief's kind;
     a package it extends, that package's source, as before."""

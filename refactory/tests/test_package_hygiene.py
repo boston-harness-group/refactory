@@ -692,3 +692,66 @@ def test_builder_guidance_mentions_parallelism_knob():
 
     assert "parallelism_knob" in STRATEGY_SCHEMA
     assert "data_parallelism" in STRATEGY_SCHEMA
+
+
+def test_task_bound_score_without_item_scores_is_advice(tmp_path):
+    """A Task-bound mode whose score() doesn't read item_scores is an advisory."""
+    from refactory_dsh.create_ops import nonstandard_task_score_advice
+
+    (tmp_path / "mode.py").write_text(
+        "from refactory_dsh import nn\n"
+        "class M(nn.Mode):\n"
+        "    name = 'bad_score'\n"
+        "    def build(self):\n"
+        "        g = nn.Graph()\n"
+        "        g.add(nn.Node('data', 'data', subgraph_entry='op',\n"
+        "              subgraph_exit='op', task_ref='some:Task',\n"
+        "              writes=('current_item.json',), produces=('item_scores',)))\n"
+        "        return g\n"
+        "    def score(self, run):\n"
+        "        return float(run.facts['result'])\n"
+    )
+    advice = nonstandard_task_score_advice(tmp_path)
+    assert len(advice) == 1
+    assert "item_scores" in advice[0]
+
+
+def test_task_bound_score_with_item_scores_is_silent(tmp_path):
+    """A Task-bound mode whose score() reads item_scores produces no advisory."""
+    from refactory_dsh.create_ops import nonstandard_task_score_advice
+
+    (tmp_path / "mode.py").write_text(
+        "from refactory_dsh import nn\n"
+        "class M(nn.Mode):\n"
+        "    name = 'good_score'\n"
+        "    def build(self):\n"
+        "        g = nn.Graph()\n"
+        "        g.add(nn.Node('data', 'data', subgraph_entry='op',\n"
+        "              subgraph_exit='op', task_ref='some:Task',\n"
+        "              writes=('current_item.json',), produces=('item_scores',)))\n"
+        "        return g\n"
+        "    def score(self, run):\n"
+        "        scores = [e['score'] for e in run.facts.get('item_scores', [])]\n"
+        "        return sum(scores) / len(scores) if scores else 0.0\n"
+    )
+    advice = nonstandard_task_score_advice(tmp_path)
+    assert advice == []
+
+
+def test_non_task_bound_score_is_silent_for_advisory(tmp_path):
+    """A mode without a Task-bound data node produces no score advisory."""
+    from refactory_dsh.create_ops import nonstandard_task_score_advice
+
+    (tmp_path / "mode.py").write_text(
+        "from refactory_dsh import nn\n"
+        "class M(nn.Mode):\n"
+        "    name = 'custom'\n"
+        "    def build(self):\n"
+        "        g = nn.Graph()\n"
+        "        g.add(nn.Node('compute', 'op', call='some:op'))\n"
+        "        return g\n"
+        "    def score(self, run):\n"
+        "        return float(run.facts['result'])\n"
+    )
+    advice = nonstandard_task_score_advice(tmp_path)
+    assert advice == []

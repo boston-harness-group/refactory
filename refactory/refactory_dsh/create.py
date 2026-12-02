@@ -1136,7 +1136,7 @@ class CreateConfig:
     #: run stops at it; a headless DSH run stops and prints the steer and resume commands.
     verdicts: dict[str, str] = field(default_factory=dict)
     fast: bool = False
-    repair_attempts: int = 1
+    repair_attempts: int = 2
     check: str = ""
     check_timeout_s: int = 60
     resource_limits: dict[str, Any] | None = None

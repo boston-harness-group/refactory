@@ -260,7 +260,7 @@ class CreateFastMode(CreateMode):
                      "builder_timeout_s", *plan_step.KNOBS):
             knobs.pop(name, None)
         knobs.update({
-            "repair_attempts": Knob(1, "int", lo=0, hi=3, description="total repairs across admission, runtime validation and focused QA"),
+            "repair_attempts": Knob(2, "int", lo=0, hi=3, description="total repairs across admission, runtime validation and focused QA"),
             "check": Knob("", "str", description="explicit focused check command in the emitted package; empty means not requested"),
             "check_timeout_s": Knob(60, "int", lo=1, hi=600, description="inactivity limit for the explicit focused check (seconds of no output); the shared backstop is the absolute wall cap"),
             "check_attempt_cap": Knob(8, "int", lo=0, description="hard cap on total check attempts including convergence grants; 0 or a value at or below repair_attempts disables the extension"),
@@ -392,7 +392,7 @@ class DesignFastMode(DesignMode):
         # none. Its work stays on the run's branch.
         for name in delivery.knobs():
             knobs.pop(name)
-        knobs["repair_attempts"] = Knob(1, "int", lo=0, hi=3, description=(
+        knobs["repair_attempts"] = Knob(2, "int", lo=0, hi=3, description=(
             "total repairs, for an emission materialise could not apply, a failed check or focused QA"))
         knobs["check_attempt_cap"] = Knob(8, "int", lo=0, description=(
             "hard cap on total check attempts including convergence grants; "
