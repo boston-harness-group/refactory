@@ -75,7 +75,7 @@ The default walker evaluates the graph in Python and supplies a model client to 
 
 Permitted edits can include knobs, prompts, nodes and edges, subject to the selected preset and invariants. A proposal is validated before it can spend candidate evaluation budget. Execution failures are recorded but cannot win.
 
-For Task-bound modes, candidates use the training partition and the winner is audited on held-out items. A mode without a data split reports holdout as not applicable. The compared score can include a graph-size penalty; the raw score is retained separately.
+For Task-bound modes, candidates use the training partition and the winner is audited on held-out items. A mode without a data split reports holdout as not applicable.
 
 A [profile](optimization-profiles.md) versions the search settings and objective; each run retains its own resolved snapshot. Opt-in repeats report actual trial count and variability, while shared budgets account for proposals, evaluations and validation. Adoption writes the exact eligible winner into a new package with its profile and audit provenance. It does not alter the source package or guarantee a future stochastic run will reproduce the same outputs. No-improvement searches are valid outcomes.
 

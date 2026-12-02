@@ -574,10 +574,7 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
         "exit_ok": result.exit_ok,
         "error": result.error,
         "score": result.score,
-        # A search, `best` and `adopt` report a score with the search's cost penalty taken
-        # off; this one has none, so the same mode reads higher here.
-        "score_note": (f"{format(round(float(result.score), 6), 'g')} raw: the mode's own score, "
-                       "without a search's cost penalty"
+        "score_note": (f"{format(round(float(result.score), 6), 'g')} raw: the mode's own score"
                        if isinstance(result.score, (int, float)) and not isinstance(result.score, bool)
                        else "not scored"),
         "iterations": result.iterations,

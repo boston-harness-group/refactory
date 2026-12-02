@@ -28,8 +28,7 @@ def test_adopt_best_and_smoke_label_their_scores(tmp_path):
     assert (shown["score_note"], shown["raw_score"]) == (note, best["raw_score"])
 
     smoked = registry.smoke(tmp_path, adopted["mode"])
-    assert smoked["score_note"] == (f"{format(round(smoked['score'], 6), 'g')} raw: the mode's "
-                                    "own score, without a search's cost penalty")
+    assert smoked["score_note"] == f"{format(round(smoked['score'], 6), 'g')} raw: the mode's own score"
 
 
 def test_a_score_with_no_penalty_or_no_raw_score_does_not_claim_one():

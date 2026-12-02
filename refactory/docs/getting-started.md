@@ -57,7 +57,7 @@ uv run refactory leaderboard --run .factory/loop/first-search
 uv run refactory best --run .factory/loop/first-search
 ```
 
-Read the candidate changes, raw score and adjusted score. The latter includes the graph-size penalty. This mode has no dataset split, so its holdout is explicitly not applicable. Use a fresh run directory for a separate experiment.
+Read the candidate changes and their scores. This mode has no dataset split, so its holdout is explicitly not applicable. Use a fresh run directory for a separate experiment.
 
 Keep the winner as a new package:
 
