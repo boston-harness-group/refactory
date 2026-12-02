@@ -2,6 +2,11 @@
 
 Each release lists what changed, and the behaviour changes a user would notice. Release candidates are measured on a fresh clone before they are tagged (the README's commands, plus the outer-loop runs in its Results table).
 
+## Unreleased
+
+### Removed
+- **`--preset structure` is removed.** It was never implemented (it silently meant `broad`). Naming it now fails with a clear message saying to use `--preset broad`.
+
 ## v0.5.0 — 2026-12-02
 
 ### New
@@ -43,6 +48,4 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 
 ### Known limits
 - Create mode needs `REFACTORY_PROJECT` set when run from the refactory checkout; the next release removes this.
-
-### Removed
-- **`--preset structure` is removed.** It was never implemented (it silently meant `broad`). Naming it now fails with a clear message. Use `--preset broad`.
+- The `--preset structure` setting does not yet force structural edits.
