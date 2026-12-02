@@ -58,8 +58,8 @@
       "max_iterations": 8,
       "_type": "GateNode"
     },
-    "design_doc": {
-      "id": "design_doc",
+    "design": {
+      "id": "design",
       "role": "ceo",
       "max_iterations": 1,
       "_type": "AgentNode"
@@ -131,12 +131,6 @@
       "max_iterations": 12,
       "_type": "GateNode"
     },
-    "gate_pitfalls": {
-      "id": "gate_pitfalls",
-      "evaluator_type": "fn",
-      "max_iterations": 8,
-      "_type": "GateNode"
-    },
     "gate_probes": {
       "id": "gate_probes",
       "evaluator_type": "fn",
@@ -195,12 +189,6 @@
       "max_iterations": 2,
       "_type": "GateNode"
     },
-    "pitfalls_researcher": {
-      "id": "pitfalls_researcher",
-      "role": "ceo",
-      "max_iterations": 1,
-      "_type": "AgentNode"
-    },
     "prepare": {
       "id": "prepare",
       "_type": "FnNode"
@@ -233,6 +221,10 @@
     },
     "record_graph_context": {
       "id": "record_graph_context",
+      "_type": "FnNode"
+    },
+    "record_pitfalls": {
+      "id": "record_pitfalls",
       "_type": "FnNode"
     },
     "repair_probes": {
@@ -359,7 +351,7 @@
       "condition": "reloop"
     },
     {
-      "source": "design_doc",
+      "source": "design",
       "target": "check_design_claims",
       "condition": null
     },
@@ -400,7 +392,7 @@
     },
     {
       "source": "gate_design_review",
-      "target": "design_doc",
+      "target": "design",
       "condition": "reloop"
     },
     {
@@ -419,16 +411,6 @@
       "condition": "proceed"
     },
     {
-      "source": "gate_pitfalls",
-      "target": "pitfalls_researcher",
-      "condition": "reloop"
-    },
-    {
-      "source": "gate_pitfalls",
-      "target": "route_strategy",
-      "condition": "proceed"
-    },
-    {
       "source": "gate_probes",
       "target": "repair_probes",
       "condition": "repair"
@@ -440,7 +422,7 @@
     },
     {
       "source": "gate_research",
-      "target": "classify_scale",
+      "target": "record_pitfalls",
       "condition": "proceed"
     },
     {
@@ -494,11 +476,6 @@
       "condition": "skip"
     },
     {
-      "source": "pitfalls_researcher",
-      "target": "gate_pitfalls",
-      "condition": null
-    },
-    {
       "source": "prepare",
       "target": "route_refine_design",
       "condition": null
@@ -544,6 +521,11 @@
       "condition": null
     },
     {
+      "source": "record_pitfalls",
+      "target": "classify_scale",
+      "condition": null
+    },
+    {
       "source": "repair_probes",
       "target": "rerun_probes",
       "condition": null
@@ -570,7 +552,7 @@
     },
     {
       "source": "route_refine_design",
-      "target": "design_doc",
+      "target": "design",
       "condition": "light"
     },
     {
@@ -585,8 +567,13 @@
     },
     {
       "source": "scope_reloop",
-      "target": "design_doc",
+      "target": "design",
       "condition": "document"
+    },
+    {
+      "source": "scope_reloop",
+      "target": "research_director",
+      "condition": "research"
     },
     {
       "source": "scope_reloop",
@@ -600,18 +587,18 @@
     },
     {
       "source": "synthesize_strategy",
-      "target": "design_doc",
+      "target": "design",
       "condition": null
-    },
-    {
-      "source": "widen_research",
-      "target": "pitfalls_researcher",
-      "condition": "proceed"
     },
     {
       "source": "widen_research",
       "target": "research_director",
       "condition": "reloop"
+    },
+    {
+      "source": "widen_research",
+      "target": "route_strategy",
+      "condition": "proceed"
     }
   ]
 }

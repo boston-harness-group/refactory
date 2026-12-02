@@ -8409,7 +8409,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "check_design_claims",
       "kind": "op",
       "knobs": [],
-      "notes": "an edit's design claims about the package it revises are checked deterministically; a new package's are skipped, with the reason",
+      "notes": "check cited paths, quoted lines and identifiers",
       "role": "ceo"
     },
     {
@@ -8419,7 +8419,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "knobs": [
         "classify_reloop__system_prompt"
       ],
-      "notes": "classify the person's gate feedback as document, approach or research",
+      "notes": "classify the person's gate feedback",
       "role": "ceo"
     },
     {
@@ -8439,7 +8439,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "knobs": [
         "design__system_prompt"
       ],
-      "notes": "plan the package before any code is written",
+      "notes": "plan the artifact before any code is written",
       "role": "ceo"
     },
     {
@@ -8786,7 +8786,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "scope_reloop",
       "kind": "gate",
       "knobs": [],
-      "notes": "route to the design's writer (document) or the plan (approach), through the front end's switches (design or plan; synthesize_strategy or plan), or to research_director (research)",
+      "notes": "route the reloop to the right target",
       "role": "ceo"
     },
     {
@@ -9391,7 +9391,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "2780468bd7ba82c4077003a531d861d363e2fc85c98b9bd8da20c0c7f18f7c01"
+    "reviewed_schema": "44dd697143eaa8d0f2f051951497c4036d4798d6590e5393213fdb648f421e0e"
   }
 }
 ```
@@ -10047,7 +10047,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "condition": null,
-      "source": "design_doc",
+      "source": "design",
       "target": "check_design_claims"
     },
     {
@@ -10088,7 +10088,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": "reloop",
       "source": "gate_design_review",
-      "target": "design_doc"
+      "target": "design"
     },
     {
       "condition": "proceed",
@@ -10106,16 +10106,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "target": "report"
     },
     {
-      "condition": "reloop",
-      "source": "gate_pitfalls",
-      "target": "pitfalls_researcher"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_pitfalls",
-      "target": "route_strategy"
-    },
-    {
       "condition": "repair",
       "source": "gate_probes",
       "target": "repair_probes"
@@ -10128,7 +10118,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": "proceed",
       "source": "gate_research",
-      "target": "classify_scale"
+      "target": "record_pitfalls"
     },
     {
       "condition": "reloop",
@@ -10182,11 +10172,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "condition": null,
-      "source": "pitfalls_researcher",
-      "target": "gate_pitfalls"
-    },
-    {
-      "condition": null,
       "source": "prepare",
       "target": "route_refine_design"
     },
@@ -10232,6 +10217,11 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "condition": null,
+      "source": "record_pitfalls",
+      "target": "classify_scale"
+    },
+    {
+      "condition": null,
       "source": "repair_probes",
       "target": "rerun_probes"
     },
@@ -10258,7 +10248,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": "light",
       "source": "route_refine_design",
-      "target": "design_doc"
+      "target": "design"
     },
     {
       "condition": "proceed",
@@ -10273,7 +10263,12 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": "document",
       "source": "scope_reloop",
-      "target": "design_doc"
+      "target": "design"
+    },
+    {
+      "condition": "research",
+      "source": "scope_reloop",
+      "target": "research_director"
     },
     {
       "condition": "approach",
@@ -10288,17 +10283,17 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": null,
       "source": "synthesize_strategy",
-      "target": "design_doc"
-    },
-    {
-      "condition": "proceed",
-      "source": "widen_research",
-      "target": "pitfalls_researcher"
+      "target": "design"
     },
     {
       "condition": "reloop",
       "source": "widen_research",
       "target": "research_director"
+    },
+    {
+      "condition": "proceed",
+      "source": "widen_research",
+      "target": "route_strategy"
     }
   ],
   "gates": [
@@ -10316,10 +10311,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "id": "gate_judges",
-      "user": false
-    },
-    {
-      "id": "gate_pitfalls",
       "user": false
     },
     {
@@ -10424,7 +10415,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "check_design_claims",
       "kind": "op",
       "knobs": [],
-      "notes": "deterministic check: cited paths exist, quoted lines match within a window, named identifiers are present; resolves drift, lists the rest",
+      "notes": "check cited paths, quoted lines and identifiers",
       "role": "ceo"
     },
     {
@@ -10434,7 +10425,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "knobs": [
         "classify_reloop__system_prompt"
       ],
-      "notes": "classify the person's strategy-gate feedback as document or approach",
+      "notes": "classify the person's gate feedback",
       "role": "ceo"
     },
     {
@@ -10442,7 +10433,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "classify_scale",
       "kind": "op",
       "knobs": [],
-      "notes": "classify the change's scale from the research footprint",
+      "notes": "classify the change\u2019s scale from the research footprint",
       "role": "ceo"
     },
     {
@@ -10487,12 +10478,12 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "call": "",
-      "id": "design_doc",
+      "id": "design",
       "kind": "agent",
       "knobs": [
-        "design_doc__system_prompt"
+        "design__system_prompt"
       ],
-      "notes": "write the design document the code is written from",
+      "notes": "plan the artifact before any code is written",
       "role": "ceo"
     },
     {
@@ -10570,7 +10561,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "knobs": [
         "design_review_attempts"
       ],
-      "notes": "reloop to design_doc only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
+      "notes": "reloop to design only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
       "role": "ceo"
     },
     {
@@ -10583,15 +10574,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
         "review_attempts"
       ],
       "notes": "decide from the judge's verdict: what it holds the change back for, and any finding it left unaccounted for, goes to the builder as one list, or, at the review limit, on as a draft; unverified requirements and follow-ups go to the pull request",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.design_ops:gate_pitfalls",
-      "gate_kind": "fn",
-      "id": "gate_pitfalls",
-      "kind": "gate",
-      "knobs": [],
-      "notes": "reloop once only when there are no parseable pitfalls; otherwise proceed, with what is off listed on the approval card",
       "role": "ceo"
     },
     {
@@ -10672,16 +10654,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "kind": "gate",
       "knobs": [],
       "notes": "deterministically extract the person's corrections to the approved design from the ledger, after the approval and on every send-back to the builder; skip the agent when none is new",
-      "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "pitfalls_researcher",
-      "kind": "agent",
-      "knobs": [
-        "pitfalls_researcher__system_prompt"
-      ],
-      "notes": "identify risk-ranked pitfalls before strategy, independent of any design",
       "role": "ceo"
     },
     {
@@ -10771,6 +10743,14 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "role": "ceo"
     },
     {
+      "call": "refactory_dsh.design_ops:record_pitfalls",
+      "id": "record_pitfalls",
+      "kind": "op",
+      "knobs": [],
+      "notes": "publish the pitfalls fact from the research director\u2019s pitfalls.md",
+      "role": "ceo"
+    },
+    {
       "call": "",
       "id": "repair_probes",
       "kind": "agent",
@@ -10812,7 +10792,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "route_refine_design",
       "kind": "gate",
       "knobs": [],
-      "notes": "on a refine, skip research and strategy and go straight to design_doc; on a finish whose items are all concrete, answer gate_strategy proceed up front",
+      "notes": "on a refine, skip research and strategy and go straight to design; on a finish whose items are all concrete, answer gate_strategy proceed up front",
       "role": "ceo"
     },
     {
@@ -10830,7 +10810,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "scope_reloop",
       "kind": "gate",
       "knobs": [],
-      "notes": "route to synthesize_strategy (approach) or design_doc (document)",
+      "notes": "route the reloop to the right target",
       "role": "ceo"
     },
     {
@@ -11050,9 +11030,9 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "value": "",
       "values": []
     },
-    "design_doc__system_prompt": {
+    "design__system_prompt": {
       "default": "",
-      "description": "system prompt for design_doc",
+      "description": "system prompt for design",
       "frozen": false,
       "kind": "str",
       "range": [
@@ -11185,18 +11165,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     "overwatch__system_prompt": {
       "default": "",
       "description": "system prompt for overwatch",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "pitfalls_researcher__system_prompt": {
-      "default": "",
-      "description": "system prompt for pitfalls_researcher",
       "frozen": false,
       "kind": "str",
       "range": [
@@ -11478,7 +11446,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt \u2014 first or fix-up \u2014 runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch; a `target` that is a plain folder, in no git repository, is snapshotted into the run and only read, and its change comes back as result/changes.patch and the changed files under result/files/, with no pull request), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the \"code_graph\" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.",
-    "reviewed_schema": "fac7d8690f32c4482b59c7704c5d2aed8d60100453b14bf805cc99ba5dbd6af9"
+    "reviewed_schema": "fc9eeda6952d0754fc3ffa01498f6eb8cfcca8a4bbebbdee5284fa5f4cdbc978"
   }
 }
 ```
@@ -12416,7 +12384,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "check_design_claims",
       "kind": "op",
       "knobs": [],
-      "notes": "an edit's design claims about the package it revises are checked deterministically; a new package's are skipped, with the reason",
+      "notes": "check cited paths, quoted lines and identifiers",
       "role": "ceo"
     },
     {
@@ -12426,7 +12394,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "knobs": [
         "classify_reloop__system_prompt"
       ],
-      "notes": "classify the person's gate feedback as document, approach or research",
+      "notes": "classify the person's gate feedback",
       "role": "ceo"
     },
     {
@@ -12446,7 +12414,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "knobs": [
         "design__system_prompt"
       ],
-      "notes": "plan the package before any code is written",
+      "notes": "plan the artifact before any code is written",
       "role": "ceo"
     },
     {
@@ -12793,7 +12761,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "scope_reloop",
       "kind": "gate",
       "knobs": [],
-      "notes": "route to the design's writer (document) or the plan (approach), through the front end's switches (design or plan; synthesize_strategy or plan), or to research_director (research)",
+      "notes": "route the reloop to the right target",
       "role": "ceo"
     },
     {
@@ -13398,7 +13366,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "3e9367f9216435d7d2b5f2df0ef2270d369da0f9488801e69e8528a3c7372db4"
+    "reviewed_schema": "c31f31b5c2c18879c57f1c568b7ad466342870b1da8d7bedfffa0bf2eafbd384"
   }
 }
 ```
