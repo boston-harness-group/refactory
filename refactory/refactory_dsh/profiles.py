@@ -467,15 +467,11 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
     _package, klass = registry.resolve(project, mode_id)
     mode = klass()
     state = mode.state_dict()
-    declared = state.get("knobs") or {}
-    frozen_knobs = settings.get("frozen") or []
+    frozen_by_profile = set(settings.get("frozen") or [])
     applied_overrides: list[dict[str, Any]] = []
     for knob, value in settings["knobs"].items():
-        if knob not in declared:
-            raise ProfileError(f"knob {knob!r} is not declared by {mode_id}")
-        spec = (declared[knob].get("spec") or {})
-        if spec.get("frozen") or knob in frozen_knobs:
-            raise ProfileError(f"knob {knob!r} is frozen and cannot be overridden by a profile")
+        if knob in frozen_by_profile:
+            raise ProfileError(f"knob {knob!r} is in the frozen list and cannot also be overridden")
         state = edits.configure(state, knob, value)
         applied_overrides.append({"knob": knob, "value": value})
     mode.load_state_dict(state)

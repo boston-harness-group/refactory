@@ -208,9 +208,10 @@ class TestProfileKnobValidation:
     """Profile resolve refuses a knob the mode doesn't declare or that is frozen."""
 
     def test_undeclared_knob_refused(self):
-        from refactory_dsh.profiles import ProfileError, resolve
+        from refactory_dsh.nn.edits import EditError
+        from refactory_dsh.profiles import resolve
         project = Path(__file__).parents[1]
-        with pytest.raises((ProfileError, Exception), match="knob.*not declared|no knob"):
+        with pytest.raises(EditError, match="no knob"):
             resolve(project, "banking77/route",
                     overrides={"knobs": {"nonexistent_knob": "value"}})
 
