@@ -428,11 +428,26 @@ def test_compound_livemath_cross_proposal_dead_knob():
     """The nightly's livemath_skill_graph: proposal 1 removes hypotheses, proposal 2
     sets hypotheses_task.  The set_knob must be refused as a dead knob,
     and check_compound must hold (#806 B.3, cross-proposal)."""
-    import json
     applier = sf.Applier(sf.seeds()["livemath_skill_graph"])
-    d = json.load(open("/tmp/claude-1000/rev-lf/art/structure-fuzz.json"))
-    f = [x for x in d["findings"] if x["seed"] == "livemath_skill_graph"][0]
-    edits = f["edits"]
+    edits = [
+        {"edits": [{"op": "remove", "step": "hypotheses"},
+                   {"op": "set_knob", "name": "compare__system_prompt",
+                    "value": "Compound edit 4."}]},
+        {"edits": [{"op": "set_knob", "name": "hypotheses_task",
+                    "value": "Compound edit 13."},
+                   {"op": "set_knob", "name": "compare__system_prompt",
+                    "value": "Compound edit 14."},
+                   {"op": "insert_after", "target": "notes_prompts",
+                    "node": {"id": "precision_c15", "kind": "agent", "call": "",
+                             "evaluator": "", "knobs": ["max_completion_tokens"],
+                             "reads": [], "writes": ["precision_c15.txt"],
+                             "produces": ["precision_c15_fact"],
+                             "prompt_template": "{{precision_prompt}}",
+                             "system_prompt_template": "You are copy precision_c15.",
+                             "role": "solver", "tools": [], "max_iterations": 1,
+                             "notes": "", "blocking": True, "score_effect": "affects",
+                             "tool_policy": "none", "keeps_tool_markup": True}}]},
+    ]
     states, ref = applier.replay(edits[:1])
     assert ref is None, f"first proposal must be accepted: {ref}"
     parent = states[-1]
