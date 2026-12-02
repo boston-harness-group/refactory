@@ -1236,8 +1236,8 @@ The per-item half of a data node, from the command line.
 | class | `AllItemsFailedError` | `` |
 | class | `ItemsError` | `` |
 | function | `clear_live` | `(workdir: 'Path', node_id: 'str') -> 'None'` |
-| function | `command_begin` | `(node: 'Node', workdir: 'Path', index: 'int', *, concurrent: 'bool' = False) -> 'dict[str, Any]'` |
-| function | `command_end` | `(node: 'Node', workdir: 'Path', index: 'int', *, failed_reason: 'str \| None' = None, failed_kind: 'str \| None' = None, concurrent: 'bool' = False) -> 'dict[str, Any]'` |
+| function | `command_begin` | `(node: 'Node', workdir: 'Path', index: 'int', *, concurrent: 'bool' = False, task: "'Task \| None'" = None) -> 'dict[str, Any]'` |
+| function | `command_end` | `(node: 'Node', workdir: 'Path', index: 'int', *, failed_reason: 'str \| None' = None, failed_kind: 'str \| None' = None, concurrent: 'bool' = False, task: "'Task \| None'" = None) -> 'dict[str, Any]'` |
 | function | `command_finish` | `(node: 'Node', workdir: 'Path', *, partial: 'bool' = False) -> 'dict[str, Any]'` |
 | function | `command_list` | `(node: 'Node', workdir: 'Path') -> 'dict[str, Any]'` |
 | function | `command_prepare` | `(node: 'Node', workdir: 'Path', *, requested: 'int', fallback: 'str \| None' = None) -> 'dict[str, Any]'` |
