@@ -1027,8 +1027,12 @@ def _resolve_counting_pack(mode_py):
 def test_counting_pack_loop_route_codegen_and_smoke(tmp_path, monkeypatch):
     """(a) Copy counting_pack, apply loop + route via apply_graph_op,
     then verify the modified mode.py is importable, the graph has the NEW
-    node ids, the state passes runtime validation, and the graph lowers
-    to a workflow with the new nodes."""
+    node ids, the state passes runtime validation, the graph lowers
+    to a workflow with the new nodes, AND the edited package actually
+    runs on the walker with the new nodes visited."""
+    import re
+
+    from refactory_dsh.evaluators import WalkerEvaluator
     from refactory_dsh.lowering import to_workflow
     from refactory_dsh.nn.validate import validate_state
 
@@ -1076,6 +1080,28 @@ def test_counting_pack_loop_route_codegen_and_smoke(tmp_path, monkeypatch):
         if resolved_graph.nodes[nid].kind != "data":
             assert nid in workflow.nodes, \
                 f"codegen node {nid!r} missing from lowered workflow"
+
+    # ── Actually RUN the edited package on the walker ──
+    class _JudgeFakeModel:
+        """Returns the first valid answer from the judge prompt."""
+        def with_tool_policy(self, policy):
+            return self
+        def complete(self, prompt, **kwargs):
+            m = re.search(r"one word alone:\s+(\w+)", prompt)
+            return m.group(1) if m else "proceed"
+
+    run_dir = tmp_path / "walker_run"
+    result = WalkerEvaluator(
+        model=_JudgeFakeModel(), project=Path("."), max_steps=200,
+    ).evaluate(mode, resolved_state, run_dir)
+
+    assert result.exit_ok, f"walker run failed: {result.error}"
+    # New gate nodes were visited and produced verdicts
+    assert "start_route" in result.gate_verdicts
+    assert "finish_check" in result.gate_verdicts
+    # New collect-node facts are present
+    assert "finish_check_judge_inputs" in result.facts
+    assert "start_route_judge_inputs" in result.facts
 
 
 def test_counting_pack_codegen_lowered_for_spine(tmp_path, monkeypatch):

@@ -5568,17 +5568,6 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "required": false,
       "type": "boolean"
     },
-    "force_fast": {
-      "default": false,
-      "description": "override the automatic routing from create_fast to full create when the brief targets a repository or folder",
-      "flags": [
-        "--force-fast"
-      ],
-      "nargs": 0,
-      "positional": false,
-      "required": false,
-      "type": "boolean"
-    },
     "generate": {
       "default": "",
       "description": "design and design_fast: a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
@@ -6044,7 +6033,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-  "reviewed_schema": "670698278c515cfb87d7f3de199ce2d4d4035d4eb8171ef832f7c4ec126040bb"
+  "reviewed_schema": "341670a59876913afbd96afed75b2d03d53e23db18e7d86af6916fb7dfb81f44"
 }
 ```
 
@@ -9513,6 +9502,11 @@ Build a small reusable package with a strategist, a workspace coder and focused 
   "edges": [
     {
       "condition": null,
+      "source": "adopt_design_inputs",
+      "target": "gate_strategy"
+    },
+    {
+      "condition": null,
       "source": "check_design_claims",
       "target": "gate_design_review"
     },
@@ -9544,7 +9538,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
     {
       "condition": "proceed",
       "source": "gate_design_review",
-      "target": "gate_strategy"
+      "target": "adopt_design_inputs"
     },
     {
       "condition": "reloop",
@@ -9656,6 +9650,14 @@ Build a small reusable package with a strategist, a workspace coder and focused 
   "guidance": "",
   "id": "default_pack/create_fast",
   "nodes": [
+    {
+      "call": "refactory_dsh.fast_ops:adopt_design_inputs",
+      "id": "adopt_design_inputs",
+      "kind": "op",
+      "knobs": [],
+      "notes": "adopt the strategy's declared inputs and samples into brief.json",
+      "role": "ceo"
+    },
     {
       "call": "refactory_dsh.create_ops:check_package_claims",
       "id": "check_design_claims",
@@ -10198,7 +10200,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-    "reviewed_schema": "2c45d5228bbfe33d8bff2476c1fedad85f32049720b1d9380bf48c7ab6c3f545"
+    "reviewed_schema": "74b704ed1dc9a408fc70d08c1b2bf0f60a18e6a1459b0abf5c6fb47df2f2ddd6"
   }
 }
 ```
@@ -11682,6 +11684,11 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
   "edges": [
     {
       "condition": null,
+      "source": "adopt_design_inputs",
+      "target": "gate_strategy"
+    },
+    {
+      "condition": null,
       "source": "check_design_claims",
       "target": "gate_design_review"
     },
@@ -11713,7 +11720,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
     {
       "condition": "proceed",
       "source": "gate_design_review",
-      "target": "gate_strategy"
+      "target": "adopt_design_inputs"
     },
     {
       "condition": "reloop",
@@ -11806,6 +11813,14 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
   "guidance": "",
   "id": "default_pack/design_fast",
   "nodes": [
+    {
+      "call": "refactory_dsh.fast_ops:adopt_design_inputs",
+      "id": "adopt_design_inputs",
+      "kind": "op",
+      "knobs": [],
+      "notes": "adopt the strategy's declared inputs and samples into brief.json",
+      "role": "ceo"
+    },
     {
       "call": "refactory_dsh.design_claims:check_design_claims",
       "id": "check_design_claims",
@@ -12270,7 +12285,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small artifact with one sequential strategist, coder and QA agent, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none (`worktree=0` writes .factory/artifacts instead; `source_project` copies a directory there). The check runs in that worktree before focused QA. It has no approval gate, so it opens no pull request: the branch is left for you to push. The coder works in a prepared clone of the last attempt, whose diff becomes the attempt.",
-    "reviewed_schema": "22e662ade1782c98d254bbd0235be380b3d9f75321590451328bdf7a94a87e51"
+    "reviewed_schema": "ca96963b9219a6f6c7ace50c60a8a941dfdb4e0adbcb0df5cb735d65ea0d44da"
   }
 }
 ```
