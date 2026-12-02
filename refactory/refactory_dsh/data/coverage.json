@@ -940,6 +940,35 @@
       "purpose": "Query the code knowledge graph built for a design run. explain shows a function's callers, callees, importers and contained items; callers shows only the calls edges into it; query finds the code nodes matching some words, with their neighbours; path shows the shortest chain of code edges (calls, imports, contains; never type references or tests as steps) between two nodes.",
       "reviewed_schema": "2b34fcffb39ec1db2545fb5a734a60cdd47121fe4b12818a6ebca700feb9c4cd"
     },
+    "cli:graph-op": {
+      "doc": "refactory/docs/cli.md",
+      "examples": [
+        {
+          "arguments": {
+            "mode": "my_pkg/my_mode",
+            "operator": "insert",
+            "op_args": "{\"after\": \"work\", \"kind\": \"agent\", \"text\": \"Check the output.\", \"takes_over\": \"work\"}"
+          },
+          "explanation": "Insert a new agent step after 'work' that takes over its outputs; validation ensures the graph stays sound."
+        },
+        {
+          "arguments": {
+            "mode": "my_pkg/my_mode",
+            "operator": "loop",
+            "op_args": "{\"step\": \"work\", \"judge\": \"agent\", \"text\": \"Is the output correct?\"}",
+            "dry_run": true
+          },
+          "explanation": "Dry-run a loop operator to preview the new state without writing to disk."
+        }
+      ],
+      "interfaces": {
+        "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
+        "cli": "refactory graph-op <pkg>/<mode> <operator> --args '<json>' [--dry-run]",
+        "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
+      },
+      "purpose": "Apply a validated structural operator (insert, loop, route, parallelize, fallback, map, etc.) to a package's mode graph. Uses Optimizer.attempt for full validation including frozen knobs, protected nodes, and graph soundness. Writes the new state via adopt-style pinned mode.py and records the operation in .origin.json.",
+      "reviewed_schema": "8050feafd05079e5b19ef36033f9ae18aab9b430ccc94919aa5fe65062f0f494"
+    },
     "cli:list": {
       "doc": "refactory/docs/cli.md",
       "examples": [

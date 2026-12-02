@@ -6248,6 +6248,89 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 }
 ```
 
+## cli:graph-op
+
+Apply a validated structural operator (insert, loop, route, parallelize, fallback, map, etc.) to a package's mode graph. Uses Optimizer.attempt for full validation including frozen knobs, protected nodes, and graph soundness. Writes the new state via adopt-style pinned mode.py and records the operation in .origin.json.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "apply a validated structural operator to a package's graph",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {
+        "mode": "my_pkg/my_mode",
+        "op_args": "{\"after\": \"work\", \"kind\": \"agent\", \"text\": \"Check the output.\", \"takes_over\": \"work\"}",
+        "operator": "insert"
+      },
+      "explanation": "Insert a new agent step after 'work' that takes over its outputs; validation ensures the graph stays sound."
+    },
+    {
+      "arguments": {
+        "dry_run": true,
+        "mode": "my_pkg/my_mode",
+        "op_args": "{\"step\": \"work\", \"judge\": \"agent\", \"text\": \"Is the output correct?\"}",
+        "operator": "loop"
+      },
+      "explanation": "Dry-run a loop operator to preview the new state without writing to disk."
+    }
+  ],
+  "interfaces": {
+    "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
+    "cli": "refactory graph-op <pkg>/<mode> <operator> --args '<json>' [--dry-run]",
+    "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
+  },
+  "parameters": {
+    "dry_run": {
+      "default": false,
+      "description": "show the resulting graph without saving",
+      "flags": [
+        "--dry-run"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "mode": {
+      "default": null,
+      "description": "the mode to edit, as <package>/<name>",
+      "flags": [],
+      "nargs": null,
+      "position": 0,
+      "positional": true,
+      "required": true,
+      "type": "string"
+    },
+    "op_args": {
+      "default": null,
+      "description": "the operator's fields as a JSON object",
+      "flags": [
+        "--args"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": true,
+      "type": "string"
+    },
+    "operator": {
+      "default": null,
+      "description": "the operator to apply (insert, loop, route, ...)",
+      "flags": [],
+      "nargs": null,
+      "position": 1,
+      "positional": true,
+      "required": true,
+      "type": "string"
+    }
+  },
+  "purpose": "Apply a validated structural operator (insert, loop, route, parallelize, fallback, map, etc.) to a package's mode graph. Uses Optimizer.attempt for full validation including frozen knobs, protected nodes, and graph soundness. Writes the new state via adopt-style pinned mode.py and records the operation in .origin.json.",
+  "reviewed_schema": "8050feafd05079e5b19ef36033f9ae18aab9b430ccc94919aa5fe65062f0f494"
+}
+```
+
 ## cli:list
 
 List installed modes or packages in the terminal; JSON preserves the same catalogue consumed by chat and panel.
