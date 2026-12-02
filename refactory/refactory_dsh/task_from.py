@@ -144,6 +144,26 @@ def _is_numeric_value(v: Any) -> bool:
     return False
 
 
+def _is_blank(v: Any) -> bool:
+    return v is None or (isinstance(v, str) and v.strip() == "")
+
+
+def _is_integer_value(v: Any) -> bool:
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, int):
+        return True
+    if isinstance(v, float):
+        return v == int(v) and not (v != v)  # finite and integral
+    if isinstance(v, str):
+        try:
+            f = float(v)
+            return f == int(f) and not (f != f)
+        except (ValueError, OverflowError):
+            return False
+    return False
+
+
 def _infer_kind(rows: list[dict[str, Any]], answer_field: str | None) -> str:
     """Infer kind from the data."""
     if answer_field is None:
@@ -151,14 +171,18 @@ def _infer_kind(rows: list[dict[str, Any]], answer_field: str | None) -> str:
     values = [row.get(answer_field) for row in rows if answer_field in row]
     if not values:
         return "score-only"
-    if all(_is_numeric_value(v) for v in values):
-        str_values = [str(v) for v in values]
-        counts = Counter(str_values)
-        if (len(counts) <= _MAX_AUTO_DISTINCT
-                and all(c >= _MIN_PER_VALUE for c in counts.values())):
-            return "classification"
+    non_blank = [v for v in values if not _is_blank(v)]
+    if not non_blank:
+        return "score-only"
+    if all(_is_numeric_value(v) for v in non_blank):
+        if all(_is_integer_value(v) for v in non_blank):
+            str_values = [str(v) for v in non_blank]
+            counts = Counter(str_values)
+            if (len(counts) <= _MAX_AUTO_DISTINCT
+                    and all(c >= _MIN_PER_VALUE for c in counts.values())):
+                return "classification"
         return "numeric"
-    str_values = [str(v) for v in values]
+    str_values = [str(v) for v in non_blank]
     counts = Counter(str_values)
     if (len(counts) <= _MAX_AUTO_DISTINCT
             and all(c >= _MIN_PER_VALUE for c in counts.values())):
@@ -389,26 +413,6 @@ def task_from(
         print("  split:   none (single item)")
     else:
         split_spec = {"val": val, "test": test, "seed": seed}
-        n = len(rows)
-        n_val = max(0, int(round(n * val)))
-        n_test = max(0, int(round(n * test)))
-        if n_val > 0 and n_val < _MIN_SPLIT_ITEMS:
-            print(
-                f"  warning: val split has only {n_val} items "
-                f"(admission rule requires ≥ {_MIN_SPLIT_ITEMS})",
-            )
-        if n_test > 0 and n_test < _MIN_SPLIT_ITEMS:
-            print(
-                f"  warning: test split has only {n_test} items "
-                f"(admission rule requires ≥ {_MIN_SPLIT_ITEMS})",
-            )
-        n_train = n - n_val - n_test
-        if n_train <= 0 or n_val <= 0 or n_test <= 0:
-            empties = [p for p, c in [("train", n_train), ("val", n_val), ("test", n_test)] if c <= 0]
-            print(
-                f"  warning: {', '.join(empties)} split(s) would be empty "
-                f"with {n} rows",
-            )
         if kind == "classification" and stratify is None:
             stratify_field = answer if answer else None
             if stratify_field:
@@ -471,6 +475,23 @@ def task_from(
 
     if meta_license == "unknown":
         print("  reminder: license is 'unknown'; update [meta].license in the card")
+
+    # -- check actual split sizes from the manifest --
+    if split_spec:
+        from refactory_dsh.tasks import load_card as _load_card
+        _task = _load_card(out_path)
+        manifest = _task.parts_manifest()
+        if manifest:
+            for part_name in ("val", "test"):
+                part_ids = manifest.get(part_name, [])
+                if 0 < len(part_ids) < _MIN_SPLIT_ITEMS:
+                    print(
+                        f"  warning: {part_name} split has only {len(part_ids)} items "
+                        f"(admission rule requires ≥ {_MIN_SPLIT_ITEMS})",
+                    )
+            for part_name in ("train", "val", "test"):
+                if part_name in manifest and len(manifest[part_name]) == 0:
+                    print(f"  warning: {part_name} split is empty")
 
     # -- run task check --
     print("\n  running task check …\n")

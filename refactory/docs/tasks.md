@@ -195,7 +195,7 @@ checks).
 
 ## Checking a task
 
-`refactory task check <task-ref>` runs five cheap (no model calls) checks before
+`refactory task check <task-ref>` runs six cheap (no model calls) checks before
 optimization. See [CLI — Task check](cli.md#task-check) for the full option
 table. The checks cover reference-output scoring, scorer determinism, answer
 leaks, ID uniqueness and split integrity, and label balance. Exit code 0 means

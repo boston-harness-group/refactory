@@ -282,7 +282,7 @@ def test_integer_labels_card(tmp_path):
 
 def test_custom_scorer_loads_from_card_dir(tmp_path):
     """A module:fn scorer should be importable from the card's directory."""
-    scorer_mod = tmp_path / "my_scorer.py"
+    scorer_mod = tmp_path / "card_scorer_unique_42.py"
     scorer_mod.write_text(textwrap.dedent("""\
         def score(item, output):
             from refactory_dsh.tasks import Verdict
@@ -297,7 +297,7 @@ def test_custom_scorer_loads_from_card_dir(tmp_path):
         source = "data.jsonl"
         inputs = ["question"]
         answer = "answer"
-        scorer = "my_scorer:score"
+        scorer = "card_scorer_unique_42:score"
 
         [meta]
         source = "test"
@@ -306,6 +306,57 @@ def test_custom_scorer_loads_from_card_dir(tmp_path):
     task = load_card(card)
     items = task.instances()
     assert len(items) == 1
+
+
+def test_scorer_sibling_import(tmp_path):
+    """A scorer module that imports a sibling module from the card dir."""
+    helper = tmp_path / "scorer_helper_xz.py"
+    helper.write_text("BONUS = 0.5\n")
+    scorer_mod = tmp_path / "scorer_with_sibling_xz.py"
+    scorer_mod.write_text(textwrap.dedent("""\
+        from scorer_helper_xz import BONUS
+        def score(item, output):
+            from refactory_dsh.tasks import Verdict
+            return Verdict(score=BONUS, passed=True, prediction="")
+    """))
+    _jsonl(tmp_path / "data.jsonl", [{"id": "1", "question": "Q?", "answer": "A"}])
+    card = tmp_path / "task.toml"
+    card.write_text(textwrap.dedent("""\
+        source = "data.jsonl"
+        inputs = ["question"]
+        answer = "answer"
+        scorer = "scorer_with_sibling_xz:score"
+
+        [meta]
+        source = "test"
+        license = "unknown"
+    """))
+    task = load_card(card)
+    assert len(task.instances()) == 1
+
+
+def test_scorer_named_types_loads_local_file(tmp_path):
+    """A scorer named types.py must load the local file, not stdlib types."""
+    scorer_mod = tmp_path / "types.py"
+    scorer_mod.write_text(textwrap.dedent("""\
+        def score(item, output):
+            from refactory_dsh.tasks import Verdict
+            return Verdict(score=1.0, passed=True, prediction="")
+    """))
+    _jsonl(tmp_path / "data.jsonl", [{"id": "1", "q": "Q?", "answer": "A"}])
+    card = tmp_path / "task.toml"
+    card.write_text(textwrap.dedent("""\
+        source = "data.jsonl"
+        inputs = ["q"]
+        answer = "answer"
+        scorer = "types:score"
+
+        [meta]
+        source = "test"
+        license = "unknown"
+    """))
+    task = load_card(card)
+    assert len(task.instances()) == 1
 
 
 def test_bad_scorer_rejected_before_card_written(tmp_path):
@@ -541,11 +592,19 @@ def test_numeric_close_negative():
 
 
 def test_numeric_close_negative_distinguishes_sign():
-    """abs(expected) must not be used where expected is needed (mutation test)."""
-    item = {"answer": "-10.0"}
-    output = ScorerOutput(reply="10.0", files={})
+    """abs(expected) must not be used where expected is needed (mutation test).
+
+    With answer=-1000, reply=-1000.05: the gap 0.05 is within
+    rel_tol=1e-4 of |answer|=1000 (tol=0.1). But if the code uses
+    ``expected`` instead of ``abs(expected)``, tol = max(1e-6, 1e-4*(-1000))
+    = 1e-6, and the test fails.
+    """
+    item = {"answer": "-1000.0"}
+    output = ScorerOutput(reply="-1000.05", files={})
     result = numeric_close(item, output)
-    assert result.score == 0.0, "must distinguish -10 from +10"
+    assert result.score == 1.0, (
+        "gap 0.05 within rel_tol of |answer|=1000 must pass"
+    )
 
 
 def test_numeric_close_comma_thousands():
@@ -793,3 +852,82 @@ def test_label_balance_runs_for_classification_card(tmp_path):
     report = run_checks(str(out.resolve()))
     statuses = {c.name: c.status for c in report.checks}
     assert statuses.get("label_balance") in ("PASS", "WARN")
+
+
+# ── Fix 2 (round 2): blanks and non-integer floats ──────────────────────
+
+def test_blanks_dont_flip_numeric(tmp_path):
+    """Blank answer values must be ignored; numeric kind should survive."""
+    rows = [
+        {"id": "0", "q": "a", "answer": "3.0"},
+        {"id": "1", "q": "b", "answer": "1e3"},
+        {"id": "2", "q": "c", "answer": ""},
+        {"id": "3", "q": "d", "answer": 4},
+        {"id": "4", "q": "e", "answer": -2.5},
+        {"id": "5", "q": "f", "answer": 0},
+        {"id": "6", "q": "g", "answer": "7"},
+        {"id": "7", "q": "h", "answer": None},
+        {"id": "8", "q": "i", "answer": "12"},
+        {"id": "9", "q": "j", "answer": "0.001"},
+    ]
+    assert _infer_kind(rows, "answer") == "numeric"
+
+
+def test_blanks_named_in_output(tmp_path, capsys):
+    """When blanks exist in a numeric field, name them."""
+    rows = [
+        {"id": f"q{i}", "q": f"q{i}", "answer": str(float(i))} for i in range(20)
+    ]
+    rows[3]["answer"] = ""
+    rows[7]["answer"] = ""
+    data = _jsonl(tmp_path / "data.jsonl", rows)
+    out = tmp_path / "task.toml"
+    task_from(str(data), out=str(out))
+    captured = capsys.readouterr()
+    assert "q3" in captured.out
+    assert "q7" in captured.out
+
+
+def test_non_integer_floats_are_numeric():
+    """Non-integer floats like 1.5 repeated should be numeric, not classification."""
+    rows = [{"q": f"q{i}", "answer": [1.5, 2.5, 3.5][i % 3]} for i in range(12)]
+    assert _infer_kind(rows, "answer") == "numeric"
+
+
+# ── Fix 4 (round 2): scorer loading ─────────────────────────────────────
+# (scorer sibling and types.py tests are above in the Fix 3 section)
+
+
+# ── Fix 6 (round 2): smaller fixes ──────────────────────────────────────
+
+def test_split_warning_uses_actual_manifest(tmp_path, capsys):
+    """Split-size warnings should come from the real manifest."""
+    rows = [{"id": str(i), "q": f"q{i}", "answer": f"a{i}"} for i in range(15)]
+    data = _jsonl(tmp_path / "data.jsonl", rows)
+    out = tmp_path / "task.toml"
+    task_from(str(data), out=str(out))
+    captured = capsys.readouterr()
+    assert "warning" in captured.out.lower()
+
+
+def test_answer_label_collision_refused(tmp_path):
+    """A card with answer='label' but rows also having 'answer' must refuse."""
+    rows = [
+        {"id": "0", "text": "hi", "label": "cat", "answer": "other"},
+    ]
+    _jsonl(tmp_path / "data.jsonl", rows)
+    card = tmp_path / "task.toml"
+    card.write_text(textwrap.dedent("""\
+        source = "data.jsonl"
+        inputs = ["text"]
+        answer = "label"
+        kind = "classification"
+        scorer = "exact_match"
+
+        [meta]
+        source = "test"
+        license = "unknown"
+    """))
+    from refactory_dsh.task import TaskError
+    with pytest.raises(TaskError, match="ambiguity"):
+        load_card(card)

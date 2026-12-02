@@ -668,23 +668,37 @@ def _resolve_scorer(
     if ":" in name:
         mod_name, fn_name = name.rsplit(":", 1)
         import importlib
+        import importlib.util
         import sys
-        added = False
+        mod = None
         if card_dir is not None:
-            cd = str(card_dir)
-            if cd not in sys.path:
-                sys.path.insert(0, cd)
-                added = True
-        try:
-            mod = importlib.import_module(mod_name)
-        except ImportError as exc:
-            raise TaskError(f"scorer {name!r}: cannot import {mod_name!r}: {exc}") from exc
-        finally:
-            if added:
-                try:
-                    sys.path.remove(str(card_dir))
-                except ValueError:
-                    pass
+            local_file = Path(card_dir) / f"{mod_name}.py"
+            if local_file.is_file():
+                unique_name = f"_card_scorer_{id(card_dir)}_{mod_name}"
+                spec = importlib.util.spec_from_file_location(unique_name, local_file)
+                if spec and spec.loader:
+                    cd = str(card_dir)
+                    appended = cd not in sys.path
+                    if appended:
+                        sys.path.append(cd)
+                    try:
+                        mod = importlib.util.module_from_spec(spec)
+                        sys.modules[unique_name] = mod
+                        spec.loader.exec_module(mod)
+                    except Exception as exc:
+                        sys.modules.pop(unique_name, None)
+                        raise TaskError(f"scorer {name!r}: error loading {local_file}: {exc}") from exc
+                    finally:
+                        if appended:
+                            try:
+                                sys.path.remove(cd)
+                            except ValueError:
+                                pass
+        if mod is None:
+            try:
+                mod = importlib.import_module(mod_name)
+            except ImportError as exc:
+                raise TaskError(f"scorer {name!r}: cannot import {mod_name!r}: {exc}") from exc
         fn = getattr(mod, fn_name, None)
         if fn is None:
             raise TaskError(f"scorer {name!r}: {mod_name!r} has no attribute {fn_name!r}")
@@ -713,6 +727,12 @@ class _CardDataset(Dataset):
                 if id_field in row:
                     row["id"] = str(row[id_field])
         if answer and answer != "answer":
+            has_answer_col = any("answer" in row for row in self.rows)
+            if has_answer_col:
+                raise TaskError(
+                    f"card declares answer = {answer!r} but rows also have an "
+                    f"'answer' column; rename or remove one to avoid ambiguity"
+                )
             for row in self.rows:
                 if answer in row:
                     row["answer"] = row[answer]

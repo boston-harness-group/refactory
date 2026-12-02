@@ -705,12 +705,6 @@ def check_label_balance(
     choices_field = getattr(task, "choices_field", None)
     if isinstance(task, DsTask):
         choices_field = getattr(task._dataset, "choices_field", None)
-        if not choices_field:
-            kind = getattr(task._dataset, "kind", None)
-            if not kind:
-                kind = getattr(task._dataset, "_kind", None)
-            if kind == "classification":
-                choices_field = getattr(task._dataset, "answer", None) or "answer"
     if not choices_field:
         return CheckResult("label_balance", "SKIP", "not a classification task")
 
