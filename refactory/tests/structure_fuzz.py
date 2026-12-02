@@ -73,8 +73,8 @@ from refactory_dsh.nn.operators import FILE_TEXT_CALL
 from refactory_dsh.optim import Candidate, Optimizer, Proposal
 from refactory_dsh.workspace import CLAUDE_CODE_TOOLS, SEALED_TOOLS
 from refactory_dsh.optim.base import (
-    MAX_EDITS_PER_PROPOSAL, _dead_edit, _grader_side_knobs, candidate_id, _node_spec,
-    proposal_refusal, reason_code,
+    MAX_EDITS_PER_PROPOSAL, _compound_cause, _dead_edit, _grader_side_knobs, candidate_id,
+    _node_spec, proposal_refusal, reason_code,
 )
 
 import structure_fuzz_graphs as fg
@@ -2420,12 +2420,12 @@ def _first_failing(applier: Applier, parent: Candidate, edits: list[Any]
         if edit.get("op") in ("set_knob", "remove_knob") and edit.get("name") in guarded:
             return index, state, fixed
         if nn_edits.precheck(edit, state):
-            return index, state, fixed
+            return _compound_cause(index, edit, edits, parent.state), state, fixed
         reports: list[dict[str, Any]] = []
         try:
             after = nn_edits.apply(edit, state, edit_reports=reports)
         except nn_edits.EditError:
-            return index, state, fixed
+            return _compound_cause(index, edit, edits, parent.state), state, fixed
         if _patch_missed(edit, reports):
             return index, state, fixed
         if len(edits) > 1 and candidate_id(after) == candidate_id(state):

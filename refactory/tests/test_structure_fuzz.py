@@ -282,40 +282,80 @@ def test_downstream_ids_does_not_crash_on_a_graph_with_an_ungated_cycle():
     assert result == {"a", "b", "check"}
 
 
-def test_graph_error_in_attempt_path_is_a_refusal_not_e_internal(monkeypatch):
-    """A GraphError raised inside ``nn_edits.apply`` must be caught by the attempt
-    path as E-precondition, not escape as E-internal (#806 finding 1)."""
-    from refactory_dsh.nn.graph import GraphError
-    from refactory_dsh.optim import Candidate, base as optim_base
-
-    seed = sf.seeds()["fuzz_data_pass"]
-    applier = sf.Applier(seed)
-    parent = Candidate.from_state(applier.seed_state)
-    edit = {"op": "loop", "step": "report",
-            "judge": "structure_fuzz_graphs:proceed"}
-
-    def _apply_raises(ed, state, **kw):
-        raise GraphError("cycle ['a','b','c'] has 3 gates after explicit "
-                         "reloop edges are removed")
-
-    monkeypatch.setattr(optim_base.nn_edits, "apply", _apply_raises)
-    outcome = applier.attempt(parent, edit, set())
-    assert isinstance(outcome, list), "GraphError should be caught as a refusal"
-    assert any(r.startswith("E-precondition") for r in outcome), (
-        f"GraphError must map to E-precondition, not E-internal: {outcome}")
+def test_graph_error_in_attempt_path_is_a_refusal_not_e_internal():
+    """The nightly's fuzz_data_pass sequence [loop, set_knob, wrap, route] makes the
+    route operator create a multi-gate cycle.  The route's precondition must catch
+    the GraphError as E-precondition, not let it escape as E-internal (#806 B.1)."""
+    applier = sf.Applier(sf.seeds()["fuzz_data_pass"])
+    edits = [
+        {"op": "loop", "step": "read_item",
+         "judge": "structure_fuzz_graphs:proceed"},
+        {"op": "set_knob", "name": "solve__system_prompt",
+         "value": "You are the solve step.\nAlso, edit 0."},
+        {"op": "wrap", "target": "read_item_check",
+         "node": {"id": "gate1", "kind": "gate", "gate_kind": "user",
+                  "evaluator": "", "max_iterations": 2}},
+        {"op": "route", "after": "solve", "judge": "agent",
+         "to": {"proceed": "check",
+                "other": {"kind": "agent", "text": "Check the work so far (3)."},
+                "skip": "items"}},
+    ]
+    states, refusal = applier.replay(edits)
+    assert len(states) == 4, f"first three edits must be accepted; got {len(states) - 1}"
+    assert refusal is not None, "the route must be refused"
+    assert refusal[0].startswith("E-precondition"), (
+        f"GraphError must map to E-precondition, not E-internal: {refusal}")
 
 
 def test_required_read_from_optional_fork_branch_is_refused():
     """An op with required_reads referencing a file produced only by an optional fork
-    branch must be refused by V15 (#806 finding 2)."""
+    branch HEAD must be refused by V15.  But a file produced by a node AFTER the head
+    in the same branch is guaranteed (the branch continues) and must pass (#806 B.2)."""
     from refactory_dsh import nn
     from refactory_dsh.nn import validate_state
 
     graph = nn.Graph()
     graph.add(nn.Node("start", "op", call="json:dumps", writes=("a.txt",)))
     graph.add(nn.Node("fork", "fork", targets=("left", "right"),
-                      optional_targets=("left", "right")))
+                      optional_targets=("left",)))
     graph.add(nn.Node("left", "op", call="json:dumps", writes=("left.txt",)))
+    graph.add(nn.Node("left2", "op", call="json:dumps",
+                      reads=("left.txt",), writes=("left2.txt",)))
+    graph.add(nn.Node("right", "op", call="json:dumps", writes=("right.txt",)))
+    graph.add(nn.Node("join", "join", sources=("left2", "right")))
+    graph.add(nn.Node("reader_head", "op", call="json:dumps",
+                      reads=("left.txt",), required_reads=("left.txt",),
+                      writes=("head_out.txt",)))
+    graph.add(nn.Node("reader_after", "op", call="json:dumps",
+                      reads=("left2.txt",), required_reads=("left2.txt",),
+                      writes=("after_out.txt",)))
+    graph.connect("start", "fork")
+    graph.connect("fork", "join")
+    graph.connect("left", "left2")
+    graph.connect("left2", "join")
+    graph.connect("right", "join")
+    graph.connect("join", "reader_head")
+    graph.connect("reader_head", "reader_after")
+
+    issues = validate_state({"graph": graph.to_state(), "knobs": {}})
+    head_issues = [i for i in issues if i.code == "V15" and i.node == "reader_head"]
+    after_issues = [i for i in issues if i.code == "V15" and i.node == "reader_after"]
+    assert head_issues, f"V15 must refuse the optional HEAD's own writes: {issues}"
+    assert not after_issues, (
+        f"V15 must NOT refuse writes from a node after the optional head: {after_issues}")
+
+
+def test_v15_honours_knob_bound_optional_flag():
+    """V15 must use Graph.optional_targets_of (knob-bound optional flags),
+    not fork.optional_targets directly (#806 B.2)."""
+    from refactory_dsh import nn
+    from refactory_dsh.nn import validate_state
+
+    graph = nn.Graph()
+    graph.add(nn.Node("start", "op", call="json:dumps", writes=("a.txt",)))
+    graph.add(nn.Node("fork", "fork", targets=("left", "right")))
+    graph.add(nn.Node("left", "op", call="json:dumps", writes=("left.txt",),
+                      knobs=("left_opt",), field_bindings=(("optional", "left_opt"),)))
     graph.add(nn.Node("right", "op", call="json:dumps", writes=("right.txt",)))
     graph.add(nn.Node("join", "join", sources=("left", "right")))
     graph.add(nn.Node("reader", "op", call="json:dumps",
@@ -327,9 +367,32 @@ def test_required_read_from_optional_fork_branch_is_refused():
     graph.connect("right", "join")
     graph.connect("join", "reader")
 
-    issues = validate_state({"graph": graph.to_state(), "knobs": {}})
-    assert any(i.code == "V15" and "reader" in i.node for i in issues), (
-        f"V15 should refuse required_reads from optional branches: {issues}")
+    no_knob = validate_state({"graph": graph.to_state(), "knobs": {}})
+    assert not any(i.code == "V15" and i.node == "reader" for i in no_knob), (
+        f"without the knob set, left is not optional: {no_knob}")
+
+    knobs = {"left_opt": {"spec": {"kind": "bool", "default": False, "description": "opt"}, "value": True}}
+    with_knob = validate_state({"graph": graph.to_state(), "knobs": knobs})
+    assert any(i.code == "V15" and i.node == "reader" for i in with_knob), (
+        f"with the knob set to True, left IS optional — V15 must flag it: {with_knob}")
+
+
+def test_compound_attribution_blames_the_remove_not_the_set_knob():
+    """When a compound [remove step_X, set_knob X__task] is refused, the refusal
+    must name edit 1 (the remove that destroyed the prerequisite), not edit 2
+    (the set_knob that can no longer find its knob) (#806 B.3)."""
+    applier = sf.Applier(sf.seeds()["livemath_skill_graph"])
+    parent = sf.Candidate.from_state(applier.seed_state)
+    edits = [
+        {"op": "remove", "step": "hypotheses"},
+        {"op": "set_knob", "name": "hypotheses__system_prompt", "value": "new prompt"},
+    ]
+    outcome = applier.attempt(parent, {"edits": edits}, {parent.id})
+    assert isinstance(outcome, list), f"must be refused, got {outcome}"
+    assert "[edit 1 of 2: remove]" in outcome[0], (
+        f"refusal must blame the remove, not the set_knob: {outcome}")
+    wrong = sf.check_compound(applier, parent, edits, outcome)
+    assert not wrong, f"compound invariant must hold: {wrong}"
 
 
 def test_rendered_copy_excludes_internal_node_fields():
@@ -834,7 +897,7 @@ def test_v15_lets_a_slot_inside_an_if_on_its_name_be_optional():
 
 
 def test_mutation_required_without_the_required_read_rule_is_caught(monkeypatch):
-    monkeypatch.setattr(validate_mod, "required_read_issues", lambda graph: [])
+    monkeypatch.setattr(validate_mod, "required_read_issues", lambda graph, **kw: [])
     _finds("required", seeds=("livemath_skill_graph", "fuzz_dataflow"), walker=True)
 
 

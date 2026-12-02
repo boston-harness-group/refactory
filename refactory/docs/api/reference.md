@@ -184,7 +184,7 @@ The validator: what makes architecture-in-the-state safe.
 | function | `agent_input_issues` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]', *, resolve_calls: 'bool' = True) -> 'list[Issue]'` |
 | function | `answer_label_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `artifact_produced` | `(*paths: 'str', by: 'str') -> 'Invariant'` |
-| function | `available_inputs` | `(graph: 'Graph') -> 'dict[str, set[tuple[str, str]]]'` |
+| function | `available_inputs` | `(graph: 'Graph', knobs: 'Mapping[str, Any] \| None' = None) -> 'dict[str, set[tuple[str, str]]]'` |
 | function | `code_issues` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]') -> 'list[Issue]'` |
 | function | `consumed` | `(node: 'Node', knob_values: 'Mapping[str, Any]', *, resolve_calls: 'bool' = True) -> 'set[tuple[str, str]]'` |
 | function | `declared_knobs` | `(state: 'Mapping[str, Any]') -> 'dict[str, Knob]'` |
@@ -206,7 +206,7 @@ The validator: what makes architecture-in-the-state safe.
 | function | `overwritten_write_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `produced_on_path` | `(graph: 'Graph') -> 'set[str]'` |
 | function | `read_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
-| function | `required_read_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
+| function | `required_read_issues` | `(graph: 'Graph', knobs: 'Mapping[str, Any] \| None' = None) -> 'list[Issue]'` |
 | function | `required_slots` | `(template: 'str') -> 'set[str]'` |
 | function | `role_read_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `rules_text` | `() -> 'str'` |

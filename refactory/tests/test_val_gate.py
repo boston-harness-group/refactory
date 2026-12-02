@@ -949,3 +949,71 @@ def test_perfect_val_does_not_fire_on_a_rejected_candidate(tmp_path, monkeypatch
     assert gate.best_score < 1.0 - 1e-9, "gate best_score should drop after reject"
     assert loop._early_stop_reason() != "perfect_val", (
         "perfect_val must not fire after rejecting the 1.0 candidate")
+
+
+def test_mid_run_reject_final_evaluation_tests_runner_up(tmp_path, monkeypatch):
+    """Live reject of the val-best during the run: FinalEvaluation's holdout must
+    test the runner-up, not the rejected candidate (#595 finding 3)."""
+    tests = _record_test_rollouts(monkeypatch)
+    orig = Loop._gate_population
+
+    done = {"x": False}
+
+    def gp(self, run):
+        orig(self, run)
+        eights = [c for c in self.population
+                  if _level(c) == 8 and c.id in self._gate_accepted]
+        if eights and not done["x"]:
+            done["x"] = True
+            from refactory_dsh.control import Control
+            Control(self.root).path.write_text(
+                json.dumps({"action": "reject", "target": eights[0].id, "at": 1.0}))
+
+    monkeypatch.setattr(Loop, "_gate_population", gp)
+    loop, _, report = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 8)], [], []], epochs=4)
+    by = {_level(c): c for c in loop.population}
+    assert by[8].id in loop.rejected
+    assert 8 not in {lvl for lvl, _ in tests}, (
+        f"FinalEvaluation must NOT test the rejected candidate: {tests}")
+
+
+def test_reject_survives_resume(tmp_path, monkeypatch):
+    """A reject written during the run persists across resume (#595 finding 3)."""
+    loop, _, _ = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 8)]], epochs=2)
+    by_level = {_level(c): c for c in loop.population}
+    with _patch_mode(LevelProbe):
+        loop._honor({"action": "reject", "target": by_level[8].id})
+        again = _loop(tmp_path, val_gate=True, epochs=2, resume=True)
+        again.init()
+        g = again._gate()
+    assert g.best_id == by_level[7].id, "resumed gate best should be 7"
+    assert g.current_id == by_level[7].id, "resumed gate current should be 7"
+    assert by_level[8].id in again.rejected
+
+
+def test_checkpoint_mode_reject_falls_to_val_best(tmp_path, monkeypatch):
+    """In checkpoint selection: reject current; gate falls to val-best (#595 finding 3)."""
+    loop, _, report = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 8)]],
+                             epochs=2, selection="checkpoint")
+    by_level = {_level(c): c for c in loop.population}
+    with _patch_mode(LevelProbe):
+        loop._honor({"action": "reject", "target": by_level[8].id})
+        report = loop.report()
+    gate = loop._gate()
+    assert gate.best_id == report["best"]["id"], "gate best must agree with report"
+
+
+def test_reject_gate_rejected_sibling_falls_correctly(tmp_path, monkeypatch):
+    """Gate-rejected siblings (lost in judge_round) are NOT eligible as fallback.
+    After person rejects the gate-accepted ones, gate best must agree with report."""
+    monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
+    loop, _, _ = _gated(tmp_path, monkeypatch, [[(5, 8), (5, 7)], [(8, 9)], []],
+                        epochs=3, batch_size=2)
+    by = {_level(c): c for c in loop.population}
+    with _patch_mode(LevelProbe):
+        loop._honor({"action": "reject", "target": by[9].id})
+        loop._honor({"action": "reject", "target": by[8].id})
+        report = loop.report()
+    gate = loop._gate()
+    assert gate.best_id == report["best"]["id"], (
+        "gate best must agree with report after rejecting gate-accepted candidates")

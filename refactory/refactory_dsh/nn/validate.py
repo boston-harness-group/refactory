@@ -550,7 +550,7 @@ def validate(
     issues.extend(read_issues(graph))
     issues.extend(map_read_issues(graph))
     issues.extend(agent_input_issues(graph, knob_values, resolve_calls=resolve_calls))
-    issues.extend(required_read_issues(graph))
+    issues.extend(required_read_issues(graph, knobs=knob_values))
     if resolve_calls:
         issues.extend(role_read_issues(graph))
     # V20 a {{name}} slot an edit adds to a knob is somewhere a runtime fills it.
@@ -967,7 +967,8 @@ def _data_pass_issues(graph: Graph, data: Node) -> list[Issue]:
     return issues
 
 
-def available_inputs(graph: Graph) -> dict[str, set[tuple[str, str]]]:
+def available_inputs(graph: Graph,
+                     knobs: Mapping[str, Any] | None = None) -> dict[str, set[tuple[str, str]]]:
     """What is there when each node starts, on every path that reaches it.
 
     ``("file", name)`` and ``("fact", name)`` entries; the greatest fixpoint of: a node
@@ -976,6 +977,11 @@ def available_inputs(graph: Graph) -> dict[str, set[tuple[str, str]]]:
     pass with what its data node had and the data node's writes; the data node's
     successor with what the data node had and declares -- never what its pass made,
     which stays in the pass on both runtimes.
+
+    An optional branch head's own writes may be missing (both runtimes record it missing
+    and the branch continues), so only the head's writes are excluded -- not the whole
+    branch.  ``knobs`` honours knob-bound ``optional`` flags via
+    ``Graph.optional_targets_of``.
     """
     def made(node: Node) -> set[tuple[str, str]]:
         return {("file", n) for n in node.writes} | {("fact", n) for n in node.produces}
@@ -1006,8 +1012,9 @@ def available_inputs(graph: Graph) -> dict[str, set[tuple[str, str]]]:
     ends = {join: [_branch_ends(graph, branch, join)
                    for branch in fork_branches(graph, graph.nodes[fork], join)]
             for join, fork in joined.items()}
+    _knobs = knobs if knobs is not None else {}
     optional_branches: dict[str, list[bool]] = {
-        join: [target in graph.nodes[fork].optional_targets
+        join: [target in graph.optional_targets_of(graph.nodes[fork], _knobs)
                for target in graph.nodes[fork].targets]
         for join, fork in joined.items()
     }
@@ -1035,11 +1042,20 @@ def available_inputs(graph: Graph) -> dict[str, set[tuple[str, str]]]:
             if node_id == graph.start:
                 continue
             if node_id in joined:
-                new = set(avail[joined[node_id]])
+                fork_id = joined[node_id]
+                fork_node = graph.nodes[fork_id]
+                new = set(avail[fork_id])
                 opt = optional_branches.get(node_id, [])
                 for i, branch_ends in enumerate(ends[node_id]):
-                    if branch_ends and not (i < len(opt) and opt[i]):
-                        new |= set.intersection(*(left_by(end, "out") for end in branch_ends))
+                    if not branch_ends:
+                        continue
+                    branch_contrib = set.intersection(
+                        *(left_by(end, "out") for end in branch_ends))
+                    if i < len(opt) and opt[i]:
+                        head = graph.nodes.get(fork_node.targets[i])
+                        if head is not None:
+                            branch_contrib -= made(head)
+                    new |= branch_contrib
             else:
                 incoming = [left_by(source, how) for source, how in preds[node_id]]
                 if not incoming:
@@ -1233,13 +1249,14 @@ def read_issues(graph: Graph) -> list[Issue]:
     return issues
 
 
-def required_read_issues(graph: Graph) -> list[Issue]:
+def required_read_issues(graph: Graph,
+                         knobs: Mapping[str, Any] | None = None) -> list[Issue]:
     """V15 for ops and gates: each of a node's ``required_reads`` is written upstream on
     every path that reaches it, as is each fact in its ``inputs``; both runtimes refuse
     to run the node without a required read, and a code node's ``main`` would be handed
     an input that is not there."""
     issues: list[Issue] = []
-    available = available_inputs(graph)
+    available = available_inputs(graph, knobs=knobs)
     for node_id in sorted(graph.reachable()):
         node = graph.nodes.get(node_id)
         if node is None or node.kind not in ("op", "gate"):
@@ -1422,7 +1439,7 @@ def agent_input_issues(graph: Graph, knob_values: Mapping[str, Any], *,
     one write.
     """
     issues: list[Issue] = []
-    available = available_inputs(graph)
+    available = available_inputs(graph, knobs=knob_values)
     for node_id in sorted(graph.reachable()):
         node = graph.nodes.get(node_id)
         if node is not None and node.kind in ("op", "gate"):

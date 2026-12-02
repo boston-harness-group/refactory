@@ -25,7 +25,6 @@ from typing import Any, Sequence
 
 from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn import validate_state
-from refactory_dsh.nn.graph import GraphError
 from refactory_dsh.nn.knob import Knob
 from refactory_dsh.nn.validate import Invariant
 
@@ -39,6 +38,7 @@ from .refusals import (  # noqa: F401, E402
     UNREADABLE_PROPOSAL,
     _at,
     _code_node_refusals,
+    _compound_cause,
     _code_signatures,
     _dead_edit,
     _fresh_workspace,
@@ -782,7 +782,8 @@ class Optimizer:
             before_step = state
             reason = nn_edits.precheck(edit, state)
             if reason:
-                return [_at(f"E-precondition: {hinted(reason)}", index, steps)]
+                cause = _compound_cause(index, edit, steps, parent.state)
+                return [_at(f"E-precondition: {hinted(reason)}", cause, steps)]
             reports: list[dict[str, Any]] = []
             try:
                 state = nn_edits.apply(edit, state, edit_reports=reports)
@@ -795,9 +796,8 @@ class Optimizer:
                     edit, reports = defaulted, []
                     state = nn_edits.apply(edit, before_step, edit_reports=reports)
             except nn_edits.EditError as exc:
-                return [_at(f"{exc.code}: {exc}", index, steps)]
-            except GraphError as exc:
-                return [_at(f"E-precondition: {exc}", index, steps)]
+                cause = _compound_cause(index, edit, steps, parent.state)
+                return [_at(f"{exc.code}: {exc}", cause, steps)]
             except Exception as exc:  # an operator bug is reported, not swallowed
                 return [_at(f"E-internal: {type(exc).__name__}: {exc}", index, steps)]
             missed = _patch_targets_missing(edit, reports)

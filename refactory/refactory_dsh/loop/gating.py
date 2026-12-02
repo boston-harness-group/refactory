@@ -378,67 +378,38 @@ class _GatingMixin:
         if unknown:
             outcome["unknown"] = unknown
         if applied and self.config.val_gate and self._custom_strategy is None:
-            if action == "reject":
-                self._update_gate_after_reject(set(applied), outcome)
-            else:
-                self._update_gate_after_keep(set(applied), outcome)
+            self._recompute_gate(outcome)
         self._journal("control", **outcome, kept=list(self.kept), rejected=list(self.rejected))
         self._write_state()
         return outcome
 
-    def _best_accepted_candidate(self, gate: ValidationGate) -> tuple[str | None, float]:
-        """The best non-rejected candidate with a val score, by the gate's ranking."""
+    def _recompute_gate(self, outcome: dict[str, Any]) -> None:
+        """Recompute the gate's best and current from the same eligible set the
+        report and adopt use, minus person-rejected.  Pool mode includes all
+        judged candidates (gate-accepted and gate-rejected); other modes include
+        only gate-accepted."""
+        gate = self._gate()
+        if self.selection_mode() == "pool":
+            judged = set(self._gate_accepted) | set(self._gate_rejected)
+        else:
+            judged = set(self._gate_accepted)
         order = {c.id: i for i, c in enumerate(self.population)}
         records = getattr(self, "_train_item_records", {})
         eligible = [c for c in self.population
-                    if c.id in gate.cache and c.id not in self.rejected]
-        if not eligible:
-            return None, 0.0
-        best = min(eligible, key=lambda c: _candidate_rank_key(
-            c, order[c.id], records.get(c.id), val_score=gate.cache[c.id]))
-        return best.id, gate.cache[best.id]
-
-    def _update_gate_after_reject(self, rejected_ids: set[str],
-                                  outcome: dict[str, Any]) -> None:
-        """When a person rejects candidates, remove them from the gate's best and
-        current choice, falling back to the best remaining accepted candidate."""
-        gate = self._gate()
-        changed = False
-        if gate.best_id in rejected_ids:
-            fallback_id, fallback_score = self._best_accepted_candidate(gate)
-            gate.best_id, gate.best_score = fallback_id, fallback_score
-            changed = True
-        if gate.current_id in rejected_ids:
-            fallback_id, fallback_score = self._best_accepted_candidate(gate)
-            gate.current_id = fallback_id
-            gate.current_score = fallback_score
-            changed = True
-        if changed:
-            outcome["gate_best"] = gate.best_id
-            outcome["gate_current"] = gate.current_id
-            self._store_gate_state()
-            self._save_strategy_state()
-
-    def _update_gate_after_keep(self, kept_ids: set[str],
-                                outcome: dict[str, Any]) -> None:
-        """When a person keeps (un-rejects) candidates, restore their eligibility
-        and update the gate if any is better than the current best."""
-        gate = self._gate()
-        changed = False
-        for cid in kept_ids:
-            if cid in gate.cache:
-                score = gate.cache[cid]
-                if gate.best_id is None or score > gate.best_score:
-                    gate.best_id, gate.best_score = cid, score
-                    changed = True
-                if gate.current_id is None:
-                    gate.current_id, gate.current_score = cid, score
-                    changed = True
-        if changed:
-            outcome["gate_best"] = gate.best_id
-            outcome["gate_current"] = gate.current_id
-            self._store_gate_state()
-            self._save_strategy_state()
+                    if c.id in judged and c.id not in self.rejected
+                    and c.id in gate.cache]
+        if eligible:
+            best = min(eligible, key=lambda c: _candidate_rank_key(
+                c, order[c.id], records.get(c.id), val_score=gate.cache[c.id]))
+            gate.best_id, gate.best_score = best.id, gate.cache[best.id]
+            gate.current_id, gate.current_score = best.id, gate.cache[best.id]
+        else:
+            gate.best_id = gate.current_id = None
+            gate.best_score = gate.current_score = 0.0
+        outcome["gate_best"] = gate.best_id
+        outcome["gate_current"] = gate.current_id
+        self._store_gate_state()
+        self._save_strategy_state()
 
     def _lineage_ids(self, target: str) -> list[str]:
         """The candidate and every descendant of it, in population order.
