@@ -7,6 +7,7 @@ collapsed).
 """
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ INTENTS = (
 )
 
 
+@functools.cache
 def _load_items() -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     with open(_DATA) as fh:
