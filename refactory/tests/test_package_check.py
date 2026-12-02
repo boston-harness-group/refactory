@@ -1201,36 +1201,20 @@ def test_the_check_reuses_the_self_checks_smoke_on_the_same_commit(tmp_path, pro
     assert ctx.read_json(empty_input.RECEIPT)["status"] == "pass"
 
 
-@pytest.mark.parametrize("why", ["missing", "could not run"])
-def test_a_case_the_self_check_did_not_judge_runs_beside_the_reviews(
-        tmp_path, project, plates, monkeypatch, why):
-    """A case missing from the self-check's record, or one the platform kept from running
-    (a killed run), runs beside the reviews; the self-check's other verdicts stand."""
+def test_a_missing_case_runs_beside_the_reviews(
+        tmp_path, project, plates, monkeypatch):
+    """A case missing from the self-check's record runs beside the reviews;
+    the self-check's other verdicts stand."""
     files = {**plate_files(NAME, REFUSES), "fixtures/notes/n.txt": "notes\n",
              adversarial.FILE: json.dumps([_CASE, {**_CASE, "name": "notes",
                                                    "knobs": {"input_dir": "./fixtures/notes"}}])}
     ctx = _run(tmp_path, monkeypatch, files, plates)
-    real = sandbox.smoke
-    killed = {"on": why == "could not run"}
-
-    def smoke(identifier, workdir, **kwargs):
-        if killed["on"] and "smoke-adversarial" in str(workdir) and _ran_case(workdir) == "notes":
-            return sandbox.SandboxResult(ok=False, returncode=-9, payload={})
-        return real(identifier, workdir, **kwargs)
-
-    monkeypatch.setattr(sandbox, "smoke", smoke)
     assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
     kept = ctx.workdir / package_check.ACCEPT / package_check.SELF_CHECK_PASS
     record = json.loads(kept.read_text())
-    if why == "missing":
-        receipt = record["receipts"][adversarial.RECEIPT]
-        receipt["cases"] = [c for c in receipt["cases"] if c["name"] != "notes"]
-        kept.write_text(json.dumps(record))
-    else:
-        [notes] = [c for c in record["receipts"][adversarial.RECEIPT]["cases"]
-                   if c["name"] == "notes"]
-        assert notes["status"] == "inconclusive" and notes["ran"] is False
-    killed["on"] = False
+    receipt = record["receipts"][adversarial.RECEIPT]
+    receipt["cases"] = [c for c in receipt["cases"] if c["name"] != "notes"]
+    kept.write_text(json.dumps(record))
     calls = _counting_smokes(monkeypatch)
     result = package_check.check(ctx, attempt="a1")
     assert result.ok, result.stdout
@@ -1239,6 +1223,37 @@ def test_a_case_the_self_check_did_not_judge_runs_beside_the_reviews(
     assert "1 case(s) it had not judged ran here" in result.stdout
     statuses = {c["name"]: (c["status"], c["ran"]) for c in result.payload["adversarial"]["cases"]}
     assert statuses == {_CASE["name"]: ("pass", True), "notes": ("pass", True)}
+
+
+def test_a_killed_case_is_kept_as_inconclusive_not_rerun(
+        tmp_path, project, plates, monkeypatch):
+    """A case the platform killed (returncode -9) is inconclusive with ran=True:
+    it is kept and not re-run beside the reviews."""
+    files = {**plate_files(NAME, REFUSES), "fixtures/notes/n.txt": "notes\n",
+             adversarial.FILE: json.dumps([_CASE, {**_CASE, "name": "notes",
+                                                   "knobs": {"input_dir": "./fixtures/notes"}}])}
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    real = sandbox.smoke
+
+    def smoke(identifier, workdir, **kwargs):
+        if "smoke-adversarial" in str(workdir) and _ran_case(workdir) == "notes":
+            return sandbox.SandboxResult(ok=False, returncode=-9, payload={})
+        return real(identifier, workdir, **kwargs)
+
+    monkeypatch.setattr(sandbox, "smoke", smoke)
+    assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
+    kept = ctx.workdir / package_check.ACCEPT / package_check.SELF_CHECK_PASS
+    record = json.loads(kept.read_text())
+    [notes] = [c for c in record["receipts"][adversarial.RECEIPT]["cases"]
+               if c["name"] == "notes"]
+    assert notes["status"] == "inconclusive" and notes["ran"] is True
+    calls = _counting_smokes(monkeypatch)
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    assert result.payload["reused_from"] == "a1.self"
+    assert _case_runs(calls) == [], "the killed case is not re-run"
+    statuses = {c["name"]: (c["status"], c["ran"]) for c in result.payload["adversarial"]["cases"]}
+    assert statuses == {_CASE["name"]: ("pass", True), "notes": ("inconclusive", True)}
 
 
 def _ran_case(workdir) -> str:

@@ -93,6 +93,18 @@ def test_the_persons_sample_wins_over_the_briefs(tmp_path):
                                              "bug_report": "/mine/B9.txt"}
 
 
+def test_an_empty_knob_is_not_filled_from_facts(tmp_path):
+    """An empty-default knob must NOT be filled from ctx.facts: facts["target"] is the
+    package-repo scaffold, an empty directory. The smoke and model-run check use the
+    brief's samples, never the outer run's facts."""
+    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": BRIEF})
+    ctx.facts["target"] = "/scaffold/package-repo"
+    ctx.facts["check"] = "python -m pytest"
+    samples = create_ops._smoke_samples(ctx)
+    assert "target" not in samples, "facts must not leak into smoke samples"
+    assert "check" not in samples
+
+
 def _project_with_package(tmp_path: Path) -> Path:
     project = tmp_path / "proj"
     (project / ".factory" / "packages" / "p").mkdir(parents=True)
@@ -338,10 +350,11 @@ def test_a_linked_big_file_counts_at_its_target_size(tmp_path, monkeypatch):
                                run_root=tmp_path / "run") == []
 
 
-def test_smoke_infers_sample_from_target_fact_when_brief_has_none(tmp_path, monkeypatch):
+def test_smoke_does_not_use_facts_for_empty_knobs(tmp_path, monkeypatch):
     """When the brief declares no samples and the built mode has a required knob
-    with an empty default, the smoke fills it from the outer run's target fact
-    (c1_m8, d2_m8: 'target is missing or empty')."""
+    with an empty default, the smoke must NOT fill it from ctx.facts["target"]
+    (which is the package-repo scaffold). The brief's samples are the only source;
+    without them the knob stays empty. (Fix for c1_m8, d2_m8.)"""
     from refactory_dsh import authoring_evidence as evidence, empty_input as _ei, lowering
     from refactory_dsh import registry, sandbox
     from refactory_dsh.run import run_node
@@ -379,4 +392,5 @@ def test_smoke_infers_sample_from_target_fact_when_brief_has_none(tmp_path, monk
     monkeypatch.chdir(workdir)
     run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
     assert knobs_seen, "the smoke should have run"
-    assert "target" in knobs_seen[0], "the target knob should be filled from the fact"
+    assert "target" not in knobs_seen[0], \
+        "the target knob must not be filled from ctx.facts (the package-repo scaffold)"

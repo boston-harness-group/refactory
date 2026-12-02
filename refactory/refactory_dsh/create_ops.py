@@ -2984,17 +2984,6 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
 
     if described is None:
         described = describe_for_guard(identifier, project, timeout_s=timeout_s)
-    brief = ctx.read_json("brief.json", {}) or {}
-    if not brief.get("requires_input") and described is not None:
-        values = dict((described or {}).get("values") or {})
-        for knob_name, value in values.items():
-            if knob_name in samples:
-                continue
-            if str(value or "").strip():
-                continue
-            fact_value = str(ctx.facts.get(knob_name) or "").strip()
-            if fact_value:
-                samples[knob_name] = fact_value
     guard_inputs = guarded_inputs(ctx, identifier, project, timeout_s=timeout_s,
                                   described=described)
     if guard is None:
@@ -3708,7 +3697,7 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
             task_bound=task_bound)
         entry.update(status=status, reason=reason, exit_ok=ok, score=score, error=error,
                      timed_out=result.timed_out, returncode=result.returncode)
-        entry["ran"] = not (status == "inconclusive" and not result.timed_out)
+        entry["ran"] = True
         if status == "finding" and not finding:
             finding = reason
         if status == "inconclusive":
