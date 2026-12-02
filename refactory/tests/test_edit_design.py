@@ -1049,6 +1049,73 @@ def test_a_comparison_names_the_defaults_the_revision_changed(tmp_path, monkeypa
     assert produced["revision_note"] == "compared with circle_packing/adaptive: 0.875 → 1.08"
 
 
+def test_a_revision_that_changes_a_frozen_knobs_default_is_refused(tmp_path, monkeypatch):
+    """A frozen knob controls speed or infrastructure; an edit must not change its default."""
+    from refactory_dsh import lowering, sandbox
+    from refactory_dsh.sandbox import SandboxResult
+
+    source = registry.resolve(project_for_nodes(), "circle_packing/adaptive")[1]().state_dict()["knobs"]
+    revised = {name: entry["value"] for name, entry in source.items()}
+    assert source["seed"]["spec"]["frozen"] is True
+    assert revised["seed"] == 7
+    revised["seed"] = 42
+
+    def stub(identifier, workdir_, *, project=None, model=False, knobs=None, **kwargs):
+        if Path(workdir_).name == "smoke-source":
+            return SandboxResult(ok=True, payload={"score": 0.9, "iterations": 2})
+        return SandboxResult(ok=True, payload={"score": 0.9, "iterations": 2, "knobs": revised})
+
+    workdir = _smoke_run(tmp_path, monkeypatch, revision="circle_packing/adaptive", scores={})
+    monkeypatch.setattr(sandbox, "smoke", stub)
+    with pytest.raises(ValueError, match="frozen knob.*seed"):
+        run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+
+
+def test_a_revision_comparison_runs_when_a_model_is_available(tmp_path, monkeypatch):
+    """When a model client is on the context, the comparison runs even for modes with
+    agent nodes — a Task-bound mode's score over multiple items is meaningful."""
+    from refactory_dsh import lowering, sandbox
+    from refactory_dsh.sandbox import SandboxResult
+
+    source = registry.resolve(project_for_nodes(), "circle_packing/adaptive")[1]().state_dict()["knobs"]
+    revised = {name: entry["value"] for name, entry in source.items()}
+
+    def stub(identifier, workdir_, *, project=None, model=False, knobs=None, **kwargs):
+        if Path(workdir_).name == "smoke-source":
+            return SandboxResult(ok=True, payload={"score": 0.8, "iterations": 2})
+        return SandboxResult(ok=True, payload={"score": 1.0, "iterations": 2, "knobs": revised})
+
+    # Pretend the new mode has an agent node. With ctx.model available, the comparison
+    # should still run rather than being skipped as "one sample is not a score".
+    workdir = _smoke_run(tmp_path, monkeypatch, revision="circle_packing/adaptive", scores={})
+    monkeypatch.setattr(sandbox, "smoke", stub)
+
+    class FakeModel:
+        def route(self): return {"provider": "test", "model": "test"}
+
+    monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({"sample_knobs": "[]"}))
+    # Inject a model onto the runtime context so the comparison is not skipped.
+    from refactory_dsh import run as run_module
+
+    original_run_node = run_module.run_node
+
+    def run_with_model(ref, *, workdir, node_id, **kw):
+        from refactory_dsh import create_ops
+        original_revision = create_ops._revision
+
+        def patched_revision(ctx, *args, **kwargs):
+            ctx.model = FakeModel()
+            return original_revision(ctx, *args, **kwargs)
+
+        monkeypatch.setattr(create_ops, "_revision", patched_revision)
+        return original_run_node(ref, workdir=workdir, node_id=node_id, **kw)
+
+    produced = run_with_model("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+    assert produced["before_score"] == 0.8
+    assert produced["after_score"] == 1.0
+    assert produced["regressed"] is False
+
+
 def test_the_sandboxed_smoke_reports_the_knob_values_it_ran_with(tmp_path):
     """What the comparison above reads: the defaults, with the sample knobs over them."""
     from refactory_dsh import sandbox

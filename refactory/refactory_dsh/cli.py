@@ -629,8 +629,9 @@ def _smoke_without_a_model(identifier: str) -> str:
     """
     try:
         from refactory_dsh import registry
+        from refactory_dsh.paths import person_project
 
-        mode = registry.resolve(REPO_ROOT, identifier)[1]()
+        mode = registry.resolve(person_project(), identifier)[1]()
         graph = mode.build()
     except Exception:
         return ""

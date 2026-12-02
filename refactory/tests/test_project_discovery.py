@@ -262,6 +262,25 @@ def test_the_readme_outline_states_how_to_run_it_and_where_results_land():
     assert "where a run's results land" in create.BUILT_TOOL_REVIEW
 
 
+def test_package_smoke_and_verify_see_the_same_packages_as_list(tmp_path, monkeypatch, capsys):
+    """From a trusted project dir with no env, `list`, `package verify` and `package smoke`
+    all see the same package — the project discovery uses `person_project`."""
+    project = _project(tmp_path)
+    monkeypatch.chdir(project / "src")
+    # list sees the project's package
+    assert cli.main(["list"]) == 0
+    listed = capsys.readouterr()
+    assert f"{PACKAGE}/" in listed.out
+    # package verify resolves through the same path
+    assert cli.main(["package", "verify", PACKAGE]) == 0
+    verify_out = capsys.readouterr()
+    assert PACKAGE in verify_out.out
+    # package smoke resolves through the same path
+    assert cli.main(["package", "smoke", f"{PACKAGE}/fixed_step"]) == 0
+    smoke_out = capsys.readouterr()
+    assert '"exit_ok": true' in smoke_out.out
+
+
 def test_a_readme_written_to_the_outline_passes_the_package_check(tmp_path):
     """The outline, filled in, is a README the package check admits, and its command is
     one the CLI runs: the README's sections and its run command (`create_ops`)."""

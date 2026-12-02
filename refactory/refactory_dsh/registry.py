@@ -16,7 +16,7 @@ from typing import Any
 import structlog
 
 from refactory_dsh.nn.package import Package, PackageError, mode_id, split
-from refactory_dsh.paths import project_for_nodes, project_root
+from refactory_dsh.paths import person_project, project_for_nodes, project_root
 
 log = structlog.get_logger()
 
@@ -876,7 +876,7 @@ def main(argv: list[str] | None = None) -> int:
         nargs="?", default="list",
     )
     parser.add_argument("target", nargs="?", help="a <package>/<name> mode, or a package")
-    parser.add_argument("--project", default=str(project_root()))
+    parser.add_argument("--project", default=str(person_project()))
     parser.add_argument("--json", action="store_true")
     parser.add_argument(
         "--model", action="store_true",

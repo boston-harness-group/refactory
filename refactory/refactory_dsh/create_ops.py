@@ -3129,9 +3129,10 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
                                                project=project)
         ctx.write_json("smoke.json", payload)
         raise
+    _has_model = getattr(ctx, "model", None) is not None
     revised = _revision(ctx, revision, score, not_comparable=(
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
-        "is not a score to refuse a revision on" if agent_nodes else ""),
+        "is not a score to refuse a revision on" if agent_nodes and not _has_model else ""),
         revised_knobs=result.payload.get("knobs"),
         smoke_knobs=smoke_knobs, source_overrides=source_overrides, guard=guard,
         package_dir=_checked_package(ctx, name, view))
@@ -3748,6 +3749,27 @@ def _changed_defaults(state: dict[str, Any], revised_knobs: Any,
             if source[name] != revised_knobs[name]]
 
 
+def _frozen_knob_changes(state: dict[str, Any], revised_knobs: Any) -> list[str]:
+    """Frozen knobs whose defaults the revision changed.
+
+    A frozen knob controls speed or infrastructure, never the mode's quality; a search
+    must not move it, and an edit must not change its default unless the person asked.
+    """
+    if not isinstance(revised_knobs, dict):
+        return []
+    knobs = state.get("knobs") or {}
+    source = {name: entry.get("value") for name, entry in knobs.items()
+              if isinstance(entry, dict)}
+    source = json.loads(json.dumps(source, default=str))
+    frozen = {name for name, entry in knobs.items()
+              if isinstance(entry, dict)
+              and (entry.get("spec") or {}).get("frozen")}
+    return sorted(
+        name for name in frozen & set(revised_knobs) & set(source)
+        if source[name] != revised_knobs[name]
+    )
+
+
 def _revision(
     ctx: Any, revision: str, after: float | None, *, not_comparable: str = "",
     revised_knobs: Any = None,
@@ -3799,7 +3821,8 @@ def _revision(
               if allowed else not_comparable)
     if not reason and getattr(mode_class, "unscored_reason", ""):
         reason = f"{revision} is unscored, so there is no score to compare against"
-    if not reason and [n for n in source.build().nodes.values() if n.kind == "agent"]:
+    has_model = getattr(ctx, "model", None) is not None
+    if not reason and not has_model and [n for n in source.build().nodes.values() if n.kind == "agent"]:
         reason = f"{revision} calls a model, and one sample of it is not a score"
     samples = _smoke_samples(ctx)
     missing_samples = sorted(set(samples) - set(state["knobs"]))
@@ -3861,6 +3884,13 @@ def _revision(
             raise ValueError(f"the revision source {revision} did not finish a run: {error}")
         before = float(scored.payload.get("score") or 0.0)
 
+    frozen_changed = _frozen_knob_changes(state, revised_knobs)
+    if frozen_changed and not allowed:
+        raise ValueError(
+            f"the revision changed frozen knob(s) {', '.join(frozen_changed)}; a frozen "
+            "knob controls speed or infrastructure, not quality, and its default must "
+            "not change unless the person's request explicitly asks for it"
+        )
     regressed = None if allowed else bool(before is not None and after is not None and after < before)
     # Said beside the comparison, not acted on: whether to re-score on equal settings is
     # a separate decision.
