@@ -20,12 +20,11 @@ import pytest
 
 from refactory_dsh import create_ops, design_contract, design_ops, nn
 from refactory_dsh.design import DesignMode
-from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER,
+from tests_support import (DESIGN_DOC_ANSWER, RESEARCH_ANSWER,
                            SCOPED_RESEARCH_ANSWER, FakeModel, git)
 
 DESIGN_WRITER = "Write the design document for this artifact"
 RESEARCH_DIRECTOR = "You are the research director."
-PITFALLS_RESEARCHER = "You are the pitfalls researcher."
 
 #: pkg/sub/engine.py: run_engine is defined on line 34 and returns on line 36.
 ENGINE = ("".join(f"# filler {n}\n" for n in range(1, 34))
@@ -344,17 +343,6 @@ def test_unparseable_research_goes_back_once_then_proceeds(tmp_path, monkeypatch
     assert len(_writes(model)) == 1
     assert any(line.startswith("- research: research-plan.json is not a JSON array")
                and line.endswith("the design proceeded without a research plan")
-               for line in _card(run))
-
-
-def test_unparseable_pitfalls_go_back_once_then_proceed(tmp_path):
-    run, model = _run_to_the_gate(
-        tmp_path, [RESEARCH_ANSWER, "no pitfalls", "still none", "one plan",
-                   DESIGN_DOC_ANSWER])
-
-    assert len([p for p in model.prompts if PITFALLS_RESEARCHER in p]) == 2
-    assert len(_writes(model)) == 1
-    assert any(line.startswith("- pitfalls: pitfalls.json holds no parseable pitfalls")
                for line in _card(run))
 
 

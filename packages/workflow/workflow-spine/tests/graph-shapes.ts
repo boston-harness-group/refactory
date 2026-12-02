@@ -322,14 +322,14 @@ export const designGraph: ShapeEntry = {
   directors: {}, dataPasses: {},
   // Every gate with a reloop edge reloops once, as before (delivery_gate is left to
   // proceed): the design phase's gate_research, widen_research (a lean research widened
-  // once at full scope, back to research_director), gate_pitfalls, gate_design_review (a
+  // once at full scope, back to research_director), gate_design_review (a
   // design with no Changes; there is no design reviewer since #499) and the person's
   // gate_strategy, then the build's prepare_check, gate_check and gate_judges. The one
   // judge (overwatch, C62) has a read gate (read_overwatch) whose `reread` asks it alone
   // again (bounded in code by the judge_rereads knob; this driver proceeds, one-judge.spec
   // drives the reread). gate_judges routes on the verdict: one reloop to the builder, or
   // proceed. The correction audit (audit_corrections) runs once, before the judge.
-  gatesWithReloop: ['gate_research', 'widen_research', 'gate_pitfalls', 'gate_design_review', 'gate_strategy', 'prepare_check', 'gate_check', 'gate_judges'],
+  gatesWithReloop: ['gate_research', 'widen_research', 'gate_design_review', 'gate_strategy', 'prepare_check', 'gate_check', 'gate_judges'],
   // A full design: the perspectives step runs. No reviewer sits between the design and
   // the person's gate at either scale.
   fixedVerdicts: { route_strategy: 'proceed', route_refine_design: 'proceed', scope_reloop: 'approach' }, large: true,

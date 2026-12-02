@@ -1125,7 +1125,6 @@ from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER, 
                            SCOPED_RESEARCH_ANSWER)
 
 RESEARCH_DIRECTOR = "You are the research director."
-PITFALLS_RESEARCHER = "You are the pitfalls researcher."
 STRATEGY_DIRECTOR = "You are the strategy director."
 SIZED_SCOPED = "Sized before research by reading the code: scoped"
 FULL_RESEARCH_GUIDANCE = "usually three to five questions for a full design"

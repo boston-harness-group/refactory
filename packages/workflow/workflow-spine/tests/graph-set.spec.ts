@@ -54,8 +54,8 @@ describe('graph shape invariants', () => {
 describe('designGraphRefineLightRelooped', () => {
   const shape = designGraphRefineLightRelooped
   const research = ['clear_sizing', 'fork_size', 'size_change', 'join_size', 'presize_scale',
-    'research_director', 'record_findings', 'gate_research', 'classify_scale', 'widen_research',
-    'pitfalls_researcher', 'gate_pitfalls', 'route_strategy', 'strategy_director']
+    'research_director', 'record_findings', 'gate_research', 'record_pitfalls', 'classify_scale', 'widen_research',
+    'route_strategy', 'strategy_director']
 
   seededOrders(shape, 42, 20).forEach((result, i) => {
     it(`ordering ${i}: the reloop replans and redesigns, and research never runs`, () => {
