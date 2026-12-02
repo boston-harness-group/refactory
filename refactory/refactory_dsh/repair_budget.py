@@ -1,0 +1,100 @@
+"""Progress-based repair budget: continue repairing while making progress, stop when stuck.
+
+A repair round is granted while the run makes PROGRESS since the last round:
+at least one finding id was fixed, or the set of open blocking findings changed
+or shrank.  A hard safety cap (a knob) bounds the total rounds.
+
+STUCK means: a round made no progress at all, or the same finding id came back
+"not fixed" twice (the two-strike rule in `delta_review`).
+
+When a run stops without passing it ends as a DRAFT: the package and work are
+kept, with a summary of what passes and what is still open.
+
+Both full modes (design, create, edit) and fast modes (design_fast, create_fast,
+edit_fast) use the same logic; each has its own cap knob.
+
+Facts
+~~~~~
+- ``repair_open_findings``: the finding ids open at the end of the last round.
+- ``repair_rounds_used``: how many repair rounds have been used so far.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+#: The fact recording the open finding ids after each repair round.
+OPEN_FINDINGS_FACT = "repair_open_findings"
+
+#: The fact counting repair rounds used.
+ROUNDS_USED_FACT = "repair_rounds_used"
+
+#: Default hard cap for full modes.
+FULL_CAP_DEFAULT = 5
+
+#: Default base limit for fast modes (the ``repair_attempts`` knob's default).
+FAST_BASE_DEFAULT = 2
+
+#: Maximum rounds fast modes may reach while making progress.
+FAST_CAP_DEFAULT = 4
+
+
+def rounds_used(facts: dict[str, Any]) -> int:
+    """How many repair rounds have been used."""
+    try:
+        return int(facts.get(ROUNDS_USED_FACT) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _prior_findings(facts: dict[str, Any]) -> set[str]:
+    raw = facts.get(OPEN_FINDINGS_FACT)
+    if isinstance(raw, (list, tuple)):
+        return {str(f) for f in raw}
+    return set()
+
+
+def has_progress(prior: set[str], current: set[str]) -> bool:
+    """Whether the current set of open findings shows progress over the prior set.
+
+    Progress: at least one finding was fixed (removed), or the set changed
+    (a new finding replaced an old one, meaning the builder addressed something
+    even if it introduced a new issue), or the set shrank.
+    """
+    if not prior:
+        return True
+    return current != prior
+
+
+def record_round(ctx: Any, finding_ids: list[str]) -> None:
+    """Record a repair round: its open findings and the round count."""
+    ctx.set_fact(OPEN_FINDINGS_FACT, list(finding_ids))
+    ctx.set_fact(ROUNDS_USED_FACT, rounds_used(ctx.facts) + 1)
+
+
+def allows_repair(ctx: Any, current_findings: list[str], *,
+                  cap: int) -> tuple[bool, str]:
+    """Whether a repair round is allowed.
+
+    Returns (allowed, reason).  The caller must also check the two-strike rule
+    separately (``delta_review.is_unresolved``).
+    """
+    used = rounds_used(ctx.facts)
+    if used >= cap:
+        return False, f"repair cap ({cap}) reached after {used} round(s)"
+    prior = _prior_findings(ctx.facts)
+    current = set(current_findings)
+    if prior and not has_progress(prior, current):
+        return False, (f"no progress: the same {len(current)} finding(s) remain open "
+                       f"after {used} round(s)")
+    return True, ""
+
+
+def narrate_round(round_number: int, fixed: int, open_count: int) -> None:
+    """Print one progress line for the repair round."""
+    parts = []
+    if fixed:
+        parts.append(f"{fixed} finding(s) fixed")
+    parts.append(f"{open_count} open")
+    status = "continuing" if open_count else "all fixed"
+    print(f"refactory: repair round {round_number}: {', '.join(parts)}; {status}")

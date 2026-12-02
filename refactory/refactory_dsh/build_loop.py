@@ -37,6 +37,7 @@ from refactory_dsh.design_ops import CORRECTIONS_PICKED, FINDINGS_FILE, UPDATED_
 from refactory_dsh.invocations import CHECK_PREP, CHECK_VERDICT, EVIDENCE, SELF_CHECK_RECORD
 from refactory_dsh.model import DEFAULT_INACTIVITY_S
 from refactory_dsh.nn import Graph, Knob, Node
+from refactory_dsh.repair_budget import OPEN_FINDINGS_FACT, ROUNDS_USED_FACT
 
 OPS = "refactory_dsh.design_ops"
 
@@ -542,10 +543,10 @@ def build_loop_knobs() -> dict[str, Knob]:
                         "0 or a value at or below check_attempts disables the extension",
         ),
         "fix_rounds": Knob(
-            1, "int", lo=0, hi=10,
-            description="how many fix rounds the builder gets after the first build; "
-                        "every gate's send-back counts against this shared budget, and "
-                        "the run delivers a draft when it is spent",
+            5, "int", lo=0, hi=10,
+            description="hard cap on repair rounds; a round is granted while the run "
+                        "makes progress (findings fixed or changed), and denied when "
+                        "stuck or at this cap",
         ),
         "refusal_attempts": Knob(
             3, "int", lo=1, hi=10, frozen=True,
@@ -747,8 +748,9 @@ def wire_judged_qa(
         writes=("reviews/qa-gate.txt", "reviews/overwatch-gate.txt", "reviews/follow-ups.json",
                 "reviews/follow-ups.md"),
         produces=("qa_gate", "overwatch_review", "draft_delivery", "qa_unresolved",
-                  "overwatch_unresolved", "finish_rounds", *fix_tier.FACTS,
-                  *delta_review.FACTS),
+                  "overwatch_unresolved", "finish_rounds",
+                  OPEN_FINDINGS_FACT, ROUNDS_USED_FACT,
+                  *fix_tier.FACTS, *delta_review.FACTS),
         knobs=("fix_rounds",),
         max_iterations=6,
         notes="decide from the judge's verdict: what it holds the change back for, and "
@@ -939,7 +941,8 @@ def wire_build_loop(
         writes=(*check_writes, *repo_change.CHECK_WRITES),
         produces=(*check_produces, *repo_change.CHECK_PRODUCES, "draft_delivery",
                   "combined_sendback_count",
-                  "finish_rounds", *fix_tier.FACTS, *delta_review.FACTS),
+                  "finish_rounds", OPEN_FINDINGS_FACT, ROUNDS_USED_FACT,
+                  *fix_tier.FACTS, *delta_review.FACTS),
         knobs=(*check_knobs, "fix_rounds"), max_iterations=8,
         notes="compose one send-back from check failures and review findings without "
               "spending an attempt; the combined send-back names every failing test "

@@ -341,7 +341,7 @@
   "knob_values": {
     "check_timeout_s": 180.0,
     "check_attempt_cap": 8.0,
-    "fix_rounds": 1.0,
+    "fix_rounds": 5.0,
     "name": "",
     "brief": "",
     "check": "",
@@ -383,14 +383,14 @@
       "required": false
     },
     "fix_rounds": {
-      "default": 1,
+      "default": 5,
       "kind": "int",
       "lo": 0,
       "hi": 10,
       "enum": [],
       "values": [],
       "frozen": false,
-      "description": "how many fix rounds the builder gets after the first build; every gate's send-back counts against this shared budget, and the run delivers a draft when it is spent",
+      "description": "hard cap on repair rounds; a round is granted while the run makes progress (findings fixed or changed), and denied when stuck or at this cap",
       "required": false
     },
     "name": {
@@ -507,11 +507,11 @@
       "default": 2,
       "kind": "int",
       "lo": 0,
-      "hi": 3,
+      "hi": 10,
       "enum": [],
       "values": [],
       "frozen": false,
-      "description": "total repairs, for an emission materialise could not apply, a failed check or focused QA",
+      "description": "base repair limit; extra rounds up to 4 are granted while making progress",
       "required": false
     },
     "source_project": {

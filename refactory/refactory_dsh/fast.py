@@ -167,8 +167,10 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False, package: bo
            if design else ())
     )
     from refactory_dsh.delta_review import FACTS as _DELTA_FACTS
+    from refactory_dsh.repair_budget import OPEN_FINDINGS_FACT, ROUNDS_USED_FACT
     gate_qa_produces = ("repair_feedback", "repairs_used", "check_repairs_used",
                         "review_repairs_used", "qa_passed", "finish_rounds",
+                        OPEN_FINDINGS_FACT, ROUNDS_USED_FACT,
                         *_DELTA_FACTS)
     gate_qa_writes = (
         ("fast-report.json", "repair.txt",
@@ -199,7 +201,8 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False, package: bo
             reads=("focused-check.json", "check.txt", "check-record.json"),
             writes=("fast-report.json", "repair.txt"),
             produces=("repair_feedback", "repairs_used", "check_repairs_used",
-                      "convergence_extras_used", "convergence_granted", "finish_rounds"),
+                      "convergence_extras_used", "convergence_granted", "finish_rounds",
+                      OPEN_FINDINGS_FACT, ROUNDS_USED_FACT),
             knobs=("repair_attempts", "check_attempt_cap") + (("fix_rounds",) if design else ()),
             max_iterations=12,
             notes="route check failures and guardedness blocks; verifier handled in gate_qa",
@@ -260,7 +263,7 @@ class CreateFastMode(CreateMode):
                      "builder_timeout_s", *plan_step.KNOBS):
             knobs.pop(name, None)
         knobs.update({
-            "repair_attempts": Knob(2, "int", lo=0, hi=3, description="total repairs across admission, runtime validation and focused QA"),
+            "repair_attempts": Knob(2, "int", lo=0, hi=10, description="base repair limit; extra rounds up to 4 are granted while making progress"),
             "check": Knob("", "str", description="explicit focused check command in the emitted package; empty means not requested"),
             "check_timeout_s": Knob(60, "int", lo=1, hi=600, description="inactivity limit for the explicit focused check (seconds of no output); the shared backstop is the absolute wall cap"),
             "check_attempt_cap": Knob(8, "int", lo=0, description="hard cap on total check attempts including convergence grants; 0 or a value at or below repair_attempts disables the extension"),
@@ -401,8 +404,8 @@ class DesignFastMode(DesignMode):
         # none. Its work stays on the run's branch.
         for name in delivery.knobs():
             knobs.pop(name)
-        knobs["repair_attempts"] = Knob(2, "int", lo=0, hi=3, description=(
-            "total repairs, for an emission materialise could not apply, a failed check or focused QA"))
+        knobs["repair_attempts"] = Knob(2, "int", lo=0, hi=10, description=(
+            "base repair limit; extra rounds up to 4 are granted while making progress"))
         knobs["check_attempt_cap"] = Knob(8, "int", lo=0, description=(
             "hard cap on total check attempts including convergence grants; "
             "0 or a value at or below repair_attempts disables the extension"))

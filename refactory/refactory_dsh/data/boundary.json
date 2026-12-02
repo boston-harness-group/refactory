@@ -109,7 +109,6 @@
     "refactory_dsh.optim.types",
     "refactory_dsh.optim.checks",
     "refactory_dsh.optim.compose",
-
     "refactory_dsh.optim.edit_count",
     "refactory_dsh.optim.edit_effect",
     "refactory_dsh.optim.evidence",
@@ -196,6 +195,7 @@
     "refactory_dsh.fast",
     "refactory_dsh.failfast",
     "refactory_dsh.fast_ops",
+    "refactory_dsh.repair_budget",
     "refactory_dsh.finish",
     "refactory_dsh.fix_tier",
     "refactory_dsh.findings_coverage",
@@ -304,21 +304,21 @@
       "source": "packages/bundle/graph/src/answerer.ts",
       "target": "refactory_dsh.reply",
       "kind": "string-ref",
-      "reason": "comment naming the reply module — documentation only",
+      "reason": "comment naming the reply module \u2014 documentation only",
       "until": "the split"
     },
     {
       "source": "packages/bundle/graph/src/index.ts",
       "target": "refactory_dsh.reply",
       "kind": "string-ref",
-      "reason": "comments naming the reply module — documentation only",
+      "reason": "comments naming the reply module \u2014 documentation only",
       "until": "the split"
     },
     {
       "source": "packages/workflow/workflow-spine/src/index.ts",
       "target": "refactory_dsh.reply",
       "kind": "string-ref",
-      "reason": "comments naming the reply module — documentation only",
+      "reason": "comments naming the reply module \u2014 documentation only",
       "until": "the split"
     },
     {

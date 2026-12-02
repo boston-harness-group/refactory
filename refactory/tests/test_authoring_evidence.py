@@ -892,7 +892,7 @@ def test_unresolved_runtime_defect_stops_at_shared_repair_bound(tmp_path, monkey
     again = {**files, "mode.py": files["mode.py"] + "# tried again\n"}
     client = FakeModel([PLAN, render(files), render(again)])
     run = mode.run(tmp_path / "run", task={"name": "never_passes", "brief": "count"}, model=client)
-    assert not run.exit_ok and "after 1 repair(s)" in run.error
+    assert not run.exit_ok and "no progress" in run.error
     assert len(client.prompts) == 3
     assert not (tmp_path / "run/create.json").exists()
 

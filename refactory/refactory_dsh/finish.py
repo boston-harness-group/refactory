@@ -41,8 +41,9 @@ from refactory_dsh.open_items import OpenItem
 #: The fix rounds a finish run gets.
 ROUNDS = 1
 
-#: The default fix-round budget for every design run (the ``fix_rounds`` knob).
-FIX_ROUNDS_DEFAULT = 1
+#: The default fix-round budget for every design run (the ``fix_rounds`` knob):
+#: the hard safety cap on repair rounds.
+FIX_ROUNDS_DEFAULT = 5
 
 #: The round knobs a finish run sets (`run_flags`), and the most `prepare` accepts:
 #: ``check_attempts=2`` lets gate_check send back once (`design_ops._combined_sendback_bound`),
@@ -97,24 +98,61 @@ def fix_rounds_budget(ctx: Any) -> int:
     return int(val)
 
 
-def allows_round(ctx: Any) -> bool:
-    """Whether a gate may send the change back to the builder: once the run's
-    fix-round budget is spent, the next send-back is a draft instead.
+def allows_round(ctx: Any, finding_ids: list[str] | None = None) -> bool:
+    """Whether a gate may send the change back to the builder.
 
-    Finish runs get `ROUNDS` (1). Design runs with the ``fix_rounds`` knob get
-    that value (default `FIX_ROUNDS_DEFAULT`, 1). Runs without the knob are unlimited."""
-    return rounds_spent(ctx.facts) < fix_rounds_budget(ctx)
+    The hard cap (``fix_rounds`` knob) is always enforced.  When *finding_ids*
+    is provided and a prior round recorded its open findings, a round is denied
+    when there is no progress: the set of finding ids has not changed since the
+    last round (`repair_budget.has_progress`).
+
+    Finish runs get `ROUNDS` (1). Design runs get the ``fix_rounds`` knob
+    (default `FIX_ROUNDS_DEFAULT`, 5). Runs without the knob are unlimited."""
+    from refactory_dsh import repair_budget
+
+    spent = rounds_spent(ctx.facts)
+    if spent >= fix_rounds_budget(ctx):
+        return False
+    if finding_ids is not None and spent > 0:
+        prior = repair_budget._prior_findings(ctx.facts)
+        if prior and not repair_budget.has_progress(prior, set(finding_ids)):
+            return False
+    return True
 
 
-def round_spent_reason(ctx: Any) -> str:
-    """The reason a gate gives when the fix-round budget is spent."""
-    return ROUND_SPENT if fact(ctx) is not None else FIX_ROUND_SPENT
+def round_spent_reason(ctx: Any, finding_ids: list[str] | None = None) -> str:
+    """The reason a gate gives when a repair round is denied."""
+    from refactory_dsh import repair_budget
+
+    if fact(ctx) is not None:
+        return ROUND_SPENT
+    spent = rounds_spent(ctx.facts)
+    if spent >= fix_rounds_budget(ctx):
+        return FIX_ROUND_SPENT
+    if finding_ids is not None and spent > 0:
+        prior = repair_budget._prior_findings(ctx.facts)
+        if prior and not repair_budget.has_progress(prior, set(finding_ids)):
+            return (f"no progress: the same {len(finding_ids)} finding(s) remain "
+                    f"open after {spent} repair round(s)")
+    return FIX_ROUND_SPENT
 
 
-def sent_back(ctx: Any, verdict: Any) -> Any:
-    """``verdict``, counted as the run's fix round when it sends the change back."""
+def sent_back(ctx: Any, verdict: Any, finding_ids: list[str] | None = None) -> Any:
+    """``verdict``, counted as the run's fix round when it sends the change back.
+
+    When *finding_ids* is provided, records them for the progress check in the
+    next round's `allows_round` and prints a narration line.
+    """
+    from refactory_dsh import repair_budget
+
     if str(verdict) == "reloop" and _has_fix_round_budget(ctx):
-        ctx.set_fact(ROUNDS_FACT, rounds_spent(ctx.facts) + 1)
+        new_round = rounds_spent(ctx.facts) + 1
+        ctx.set_fact(ROUNDS_FACT, new_round)
+        if finding_ids is not None:
+            prior = repair_budget._prior_findings(ctx.facts)
+            fixed = len(prior - set(finding_ids)) if prior else 0
+            repair_budget.record_round(ctx, finding_ids)
+            repair_budget.narrate_round(new_round, fixed, len(finding_ids))
     return verdict
 
 
