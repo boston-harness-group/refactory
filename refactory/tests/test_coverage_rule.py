@@ -162,7 +162,7 @@ def test_an_unverified_requirement_costs_no_agent_call_on_the_walker(tmp_path, m
     def run(name, model_class):
         monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path / name / "project"))
         repo = git_repo(tmp_path / name / "repo")
-        model = model_class([RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        model = model_class([RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
                              DESIGN_DOC_ANSWER, render({"tool.py": "print('built')\n"}),
                              "code review: ok", "qa: ok", VERIFICATION_ANSWER])
         mode = DesignMode()
