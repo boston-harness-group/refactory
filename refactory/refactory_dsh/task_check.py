@@ -149,7 +149,7 @@ def _score_reply(
     workdir, node = _make_workdir(run_dir, state)
 
     try:
-        begin_result = command_begin(node, workdir, index, concurrent=True)
+        begin_result = command_begin(node, workdir, index, concurrent=True, task=task)
     except Exception as exc:
         reason = f"{type(exc).__name__}: {exc}"[:200]
         return None, None, reason
@@ -175,7 +175,7 @@ def _score_reply(
         answer_file.write_text(reply_text)
 
     try:
-        end_result = command_end(node, workdir, index, concurrent=True)
+        end_result = command_end(node, workdir, index, concurrent=True, task=task)
     except Exception as exc:
         reason = f"{type(exc).__name__}: {exc}"[:200]
         return None, None, reason

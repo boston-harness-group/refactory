@@ -1124,3 +1124,20 @@ def test_task_check_answer_match_no_warn(tmp_path):
     assert ref_check.status == "PASS", f"expected PASS, got {ref_check.status}: {ref_check.message}"
     for c in report.checks:
         assert c.status != "WARN", f"unexpected WARN: {c.name}: {c.message}"
+
+
+def test_load_task_is_called_at_most_once_per_check():
+    """_score_reply must reuse the pre-loaded task; re-loading per reply is O(n)."""
+    from unittest import mock
+
+    rows = [
+        {"id": str(i), "question": f"Q{i}", "answer": f"A{i}"}
+        for i in range(5)
+    ]
+    task, name = _make_registered_task(rows)
+    with mock.patch("refactory_dsh.items.load_task", wraps=task.__class__) as spy:
+        spy.side_effect = lambda *a, **kw: task
+        report = _run_and_cleanup(task, name)
+    assert spy.call_count <= 1, (
+        f"load_task called {spy.call_count} times for {len(rows)} items; expected ≤ 1"
+    )
