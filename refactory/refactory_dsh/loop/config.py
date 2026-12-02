@@ -295,9 +295,16 @@ def _cost_per_item(candidate: Candidate,
 def _speed_bucket(speed: float) -> int:
     """Quantise a per-item speed into power-of-two bands so timing noise doesn't
     decide.  Speeds in the same band (roughly within a factor of 2) are treated as
-    a tie; speeds at least ~2× apart are always in different bands."""
+    a tie; speeds at least ~2× apart are always in different bands.
+
+    Everything under a second per item is one band: at that scale the wall clock
+    measures the machine's load, not the harness (a code-only step and a fast one
+    swap places run to run), and a model step takes seconds anyway, so a code step
+    still wins against it."""
     import math
-    return round(math.log2(max(speed, 1e-9)))
+    if speed < 1.0:
+        return 0
+    return round(math.log2(speed))
 
 
 def _tiebreak_key(candidate: Candidate,

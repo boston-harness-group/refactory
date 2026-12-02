@@ -356,3 +356,12 @@ def test_no_proposals_after_bounds_reached(tmp_path, monkeypatch):
     assert proposer.plan == [[(0, 2)]], (
         "the second round's proposals should not have been consumed — bounds were reached"
     )
+
+
+def test_sub_second_speeds_are_one_band():
+    """Under a second per item the clock measures load, not the harness: one band, so
+    a tie between two fast candidates goes to cost and order, the same on every run."""
+    from refactory_dsh.loop.config import _speed_bucket
+
+    assert _speed_bucket(0.001) == _speed_bucket(0.05) == _speed_bucket(0.9)
+    assert _speed_bucket(0.9) != _speed_bucket(4.0)
