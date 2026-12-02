@@ -1199,3 +1199,45 @@ def test_ceo_refuses_a_broken_git_target_without_traceback(tmp_path, monkeypatch
     captured = capsys.readouterr()
     assert "refactory:" in captured.err
     assert "\nTraceback" not in captured.err
+
+
+def test_version_flag(capsys):
+    code = cli.main(["--version"])
+    assert code == 0
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("refactory ")
+    from importlib import metadata
+    assert out == f"refactory {metadata.version('refactory-dsh')}"
+
+
+def test_versions_agree():
+    """The first ## vX.Y.Z heading in CHANGELOG.md equals both pyproject versions
+    (and package.json if it was updated)."""
+    import tomllib
+    from importlib import metadata
+
+    root = Path(__file__).resolve().parents[2]
+    changelog = (root / "CHANGELOG.md").read_text()
+    import re
+    match = re.search(r"^## v(\d+\.\d+\.\d+)", changelog, re.M)
+    assert match, "no version heading in CHANGELOG.md"
+    changelog_version = match.group(1)
+
+    with open(root / "pyproject.toml", "rb") as f:
+        root_version = tomllib.load(f)["project"]["version"]
+    with open(root / "refactory" / "pyproject.toml", "rb") as f:
+        pkg_version = tomllib.load(f)["project"]["version"]
+    pkg_json = json.loads((root / "package.json").read_text())
+    pkg_json_version = pkg_json["version"]
+    installed_version = metadata.version("refactory-dsh")
+
+    assert root_version == changelog_version, f"root pyproject {root_version} != CHANGELOG {changelog_version}"
+    assert pkg_version == changelog_version, f"refactory pyproject {pkg_version} != CHANGELOG {changelog_version}"
+    assert pkg_json_version == changelog_version, f"package.json {pkg_json_version} != CHANGELOG {changelog_version}"
+    assert installed_version == changelog_version, f"installed {installed_version} != CHANGELOG {changelog_version}"
+
+
+def test_pin_without_subcommand_exits_nonzero():
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["pin"])
+    assert exc_info.value.code == 2
