@@ -375,6 +375,14 @@ export const designGraphApproachReloop: ShapeEntry = {
   fixedVerdicts: { ...designGraphRefineLight.fixedVerdicts, scope_reloop: 'approach' },
 }
 
+/** Research reloop: scope_reloop routes to research_director, re-running research. */
+export const designGraphResearchReloop: ShapeEntry = {
+  ...designGraphRefineLight,
+  name: 'designGraphResearchReloop',
+  gatesWithReloop: [...designGraphRefineLight.gatesWithReloop, 'gate_strategy'],
+  fixedVerdicts: { ...designGraphRefineLight.fixedVerdicts, scope_reloop: 'research' },
+}
+
 // ─── Shape 13: forkInsideData ────────────────────────────────────
 
 export const forkInsideData: ShapeEntry = {
