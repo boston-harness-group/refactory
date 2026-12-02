@@ -1627,6 +1627,13 @@ def verify_sandboxed(
         "                   for node in mode.graph().nodes.values()):\n"
         "            problems.append(f'{identifier} declares no DataNode bound to the Task "
         "{required_task!r}, which this creation or revision requires')\n"
+        # A Task-bound data node must declare item_scores so the spine writes
+        # facts.json and evaluate_on_dsh can read the run's results.
+        "    for _nid, _node in mode.graph().nodes.items():\n"
+        "        if _node.kind == 'data' and _node.task_ref and 'item_scores' not in _node.produces:\n"
+        "            problems.append(f'{identifier}: data node {_nid!r} is bound to a Task "
+        "but does not declare item_scores in produces; "
+        "add produces=(\"item_scores\",) to the data node {_nid!r}')\n"
         # The brief's inputs are a declaration too, and the one the pipeline could not
         # check before: a mode can ignore the thing it was asked to operate on and
         # still be structurally perfect. What is checkable is whether the mode has a

@@ -700,6 +700,59 @@ def test_a_creation_asked_for_a_data_node_is_checked_for_one():
         _shutil.rmtree(root, ignore_errors=True)
 
 
+def test_task_bound_data_node_without_item_scores_is_blocked(tmp_path, monkeypatch):
+    """A Task-bound data node must declare item_scores in produces."""
+    files = good_data_files("no_scores_pkg", TASK)
+    files["mode.py"] = files["mode.py"].replace(
+        'produces=("item_scores",)', 'produces=()')
+    _stage(tmp_path, "no_scores_pkg", files)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
+    problems = create_ops.check_package(
+        "no_scores_pkg", requires_task_refs=(TASK,))
+    assert any("item_scores" in p and "produces" in p for p in problems), (
+        f"a Task-bound data node without item_scores was not blocked: {problems}"
+    )
+
+
+def test_task_bound_data_node_with_item_scores_passes(tmp_path, monkeypatch):
+    """A Task-bound data node declaring item_scores passes the check."""
+    files = good_data_files("scores_pkg", TASK)
+    _stage(tmp_path, "scores_pkg", files)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
+    problems = create_ops.check_package(
+        "scores_pkg", requires_task_refs=(TASK,))
+    assert not any("item_scores" in p for p in problems), (
+        f"a Task-bound data node with item_scores was wrongly blocked: {problems}"
+    )
+
+
+def test_evaluate_on_dsh_exit_zero_no_facts_message(tmp_path, monkeypatch):
+    """Exit 0 with no facts says 'recorded no results', not 'dsh run failed'."""
+    from unittest.mock import patch
+
+    from refactory_dsh.dsh_runtime import DshRun, evaluate_on_dsh
+
+    run = tmp_path / "run"
+    run.mkdir()
+
+    class _Mode:
+        __module__ = "refactory_dsh.test_mode"
+        name = "test"
+        def score(self, result):
+            return 0.0
+
+    ended = DshRun(facts={}, workdir=run, returncode=0,
+                   stdout="", stderr="", duration_s=1.0)
+    with patch("refactory_dsh.dsh_runtime.run_on_dsh", return_value=ended):
+        result = evaluate_on_dsh(_Mode(), {}, workdir=run)
+    assert not result.exit_ok
+    assert "recorded no results" in result.error
+    assert "item_scores" in result.error
+    assert "dsh run failed" not in result.error
+
+
 # ── a harness is for a class of work ───────────────────────────────────────
 #
 # A Task names a class of work, and naming one is the data-node directive: the

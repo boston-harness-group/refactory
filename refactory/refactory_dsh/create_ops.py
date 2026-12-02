@@ -664,7 +664,9 @@ Rules:
   and last nodes of the per-item subgraph. Bind the requested `task_ref`, or use a
   runtime `source_path` and `source_format`; do not bake instances into the graph.
   It writes `current_item.json` before each pass; declare that write when consumed.
-  Declare `item_scores` in `produces` when score() aggregates Task verdicts.
+  A Task-bound data node MUST declare `produces=("item_scores",)` so the spine
+  writes per-item scores to facts.json; without it, the run finishes but records
+  no results.
   The subgraph is entered through these fields, NOT through an ordinary edge.
   The data node has at most one outgoing edge, to the continuation AFTER all items;
   the per-item exit does not need an edge back to the data node or to that

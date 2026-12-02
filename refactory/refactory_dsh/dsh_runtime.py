@@ -609,11 +609,17 @@ def evaluate_on_dsh(
     _run_end_cleanup(Path(run.workdir))
     if run.returncode != 0 or not run.facts:
         detail = run.stderr.strip().splitlines()[-1] if run.stderr.strip() else "no output"
+        if run.returncode == 0 and not run.facts:
+            error = ("the run finished but recorded no results (no facts.json). "
+                     "If this is a Task-bound mode, its data node must declare "
+                     "item_scores in produces")
+        else:
+            error = f"dsh run failed (exit {run.returncode}): {detail[:300]}"
         return RunResult(
             facts=run.facts,
             duration_s=run.duration_s,
             exit_ok=False,
-            error=f"dsh run failed (exit {run.returncode}): {detail[:300]}",
+            error=error,
             workdir=run.workdir,
             model_calls=spine_model_calls(Path(run.workdir)),
             timeout_kind=run.timeout_kind,
