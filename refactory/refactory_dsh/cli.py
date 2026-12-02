@@ -159,6 +159,20 @@ def cmd_ceo(args: argparse.Namespace) -> int:
     if problem:
         print(problem, file=sys.stderr)
         return 2
+    if args.target:
+        from pathlib import Path as _P
+        _target_path = _P(args.target).expanduser().resolve()
+        if _target_path.is_dir():
+            try:
+                from refactory_dsh.worktree import repository_root
+                repository_root(_target_path)
+            except ValueError as exc:
+                hint = ""
+                if "has no commits" in str(exc):
+                    hint = " On a new machine, set git user.name and user.email first."
+                print(f"refactory: {exc}{hint}", file=sys.stderr)
+                return 2
+
     if runs_a_mode:
         # A named mode takes them as its knobs; one that does not declare them refuses them by name.
         args.knob = run_flags.knobs(args, None, name=args.name, revision=args.revise,
