@@ -5367,16 +5367,16 @@ Documentation: [refactory/docs/worker-routing.md](../../../refactory/docs/worker
       }
     },
     "fields": [
-      "worker_backend",
-      "provider",
-      "model",
+      "claude_executable",
       "effort",
-      "permission_mode",
+      "max_completion_tokens",
+      "model",
       "openshell_gateway",
       "openshell_image",
-      "max_completion_tokens",
+      "permission_mode",
+      "provider",
       "setting_sources",
-      "claude_executable",
+      "worker_backend",
       "role_routes",
       "node_routes",
       "provider_config"
@@ -5432,7 +5432,7 @@ Documentation: [refactory/docs/worker-routing.md](../../../refactory/docs/worker
     }
   },
   "purpose": "Inspect effective project worker routing and provenance. Configure refactory.workers.json, CLI or panel; this read-only action never changes workers or the CEO model.",
-  "reviewed_schema": "74369255142b8e91d6b48bb2019deca715f081002b6f40975055aa667f06d0e7"
+  "reviewed_schema": "63ce162aee28328479599e18e2f3547957135e6706783ccde2a3ccf36ad3ebfd"
 }
 ```
 

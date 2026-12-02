@@ -248,11 +248,11 @@ class _ProposeMixin:
         When a loop-level manifest exists, val/test ids are read from it instead
         of calling ``partition().get(part)`` (which is always empty for val/test).
         """
-        # When a manifest exists, read the part's ids directly from it (the
-        # holdout audit's are its val ids: ``task.manifest_part_ids``).
-        listed = (task_module.manifest_part_ids(self._parts_manifest, part)
-                  if self._parts_manifest is not None else None)
-        if listed is not None:
+        # When a manifest exists, read the part's ids directly from it.
+        listed = task_module.resolve_part_ids(
+            [], part, manifest=self._parts_manifest,
+        ) if self._parts_manifest is not None else None
+        if listed is not None and self._parts_manifest is not None:
             manifest_ids = set(listed)
             # Still need to determine seed_declares_item_scores
             declares = False
@@ -291,9 +291,9 @@ class _ProposeMixin:
                 continue
             if not items:
                 continue
-            selected = task_module.partition(items, self.config.holdout).get(part, [])
-            for i, item in enumerate(selected):
-                ids.add(str(item.get("id") or i))
+            part_ids = task_module.resolve_part_ids(
+                items, part, holdout=self.config.holdout)
+            ids.update(part_ids)
         return ids, seed_declares_item_scores
 
     def _verify_item_set(

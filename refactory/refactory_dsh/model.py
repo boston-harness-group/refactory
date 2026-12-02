@@ -949,8 +949,10 @@ class DshModelClient:
         #: Likewise: set only when a caller chose it; otherwise `DEFAULT_BACKSTOP_S`.
         backstop_s = backstop_s if backstop_s is not None else inherited.get("backstop_s")
         self._backstop_s = int(backstop_s) if backstop_s is not None else None
-        self._worker_backend = worker_backend or os.environ.get("REFACTORY_WORKER_BACKEND", "dsh")
-        self._effort = effort or (os.environ.get("REFACTORY_MODEL_EFFORT", "") if self._worker_backend == "dsh" and not routes_resolved else "")
+        from refactory_dsh.worker_config import MODEL_ENV_VARS
+        _env_map = dict(MODEL_ENV_VARS)
+        self._worker_backend = worker_backend or os.environ.get(_env_map["worker_backend"], "dsh")
+        self._effort = effort or (os.environ.get(_env_map["effort"], "") if self._worker_backend == "dsh" and not routes_resolved else "")
         # Both ride `context()`, so a dispatched worker rebuilt from it (`worker_node`)
         # takes them as arguments, as the walker's client inherits them.
         self._max_completion_tokens = max_completion_tokens or inherited.get("max_completion_tokens", "")
@@ -1014,8 +1016,8 @@ class DshModelClient:
         self._runtime_root = Path(runtime_root or dsh_root()).expanduser().resolve()
         self._python_bin = Path(python_bin or venv_bin()).expanduser().resolve()
         self._dsh_cli = (dsh_cli if dsh_cli is not None else os.environ.get("DSH_CLI", "")).strip()
-        self._model = model or (os.environ.get("REFACTORY_MODEL_ID", "") if self._worker_backend == "dsh" and not routes_resolved else "")
-        self._provider = provider or (os.environ.get("REFACTORY_MODEL_PROVIDER", "") if self._worker_backend == "dsh" and not routes_resolved else "")
+        self._model = model or (os.environ.get(_env_map["model"], "") if self._worker_backend == "dsh" and not routes_resolved else "")
+        self._provider = provider or (os.environ.get(_env_map["provider"], "") if self._worker_backend == "dsh" and not routes_resolved else "")
         # Resolve before containment rewrites HOME. This is a location, never a key.
         from refactory_dsh.dsh_profile import model_home
         self._dsh_home = model_home(dsh_home)

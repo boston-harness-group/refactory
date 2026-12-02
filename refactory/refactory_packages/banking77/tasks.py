@@ -4,6 +4,9 @@
 12 confusable intents from Banking77 (Casanueva et al. 2020).  Scored by ``answer_match``: the model's
 reply must name the intent label exactly (case-insensitive, whitespace-
 collapsed).
+
+The task card (task.toml) is the source of truth for the schema (inputs,
+answer, scorer) and the split spec; this module loads both from it.
 """
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ from typing import Any
 
 from refactory_dsh.tasks import Dataset, Task, answer_match
 
+_CARD = Path(__file__).parent / "task.toml"
 _DATA = Path(__file__).parent / "data.jsonl"
 
 INTENTS = (
@@ -33,13 +37,24 @@ INTENTS = (
 
 
 @functools.cache
+def _load_card() -> dict[str, Any]:
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib  # type: ignore[no-redef]
+    return tomllib.loads(_CARD.read_text())
+
+
+@functools.cache
 def _load_rows() -> tuple[dict[str, Any], ...]:
+    card = _load_card()
+    id_field = card.get("id", "id")
     rows: list[dict[str, Any]] = []
     with open(_DATA) as fh:
         for line in fh:
             row = json.loads(line)
             rows.append({
-                "id": row["qid"],
+                "id": row[id_field],
                 "message": row["message"],
                 "answer": row["answer"],
             })
@@ -47,11 +62,12 @@ def _load_rows() -> tuple[dict[str, Any], ...]:
 
 
 class Banking77Dataset(Dataset):
-    inputs = ("message",)
-    answer = "answer"
-    split = {"val": 0.33, "test": 0.33, "seed": 0, "stratify": "answer"}
 
     def __init__(self) -> None:
+        card = _load_card()
+        self.inputs = tuple(card.get("inputs", ()))
+        self.answer = card.get("answer", "answer")
+        self.split = dict(card["split"]) if "split" in card else None
         self._items = [dict(r) for r in _load_rows()]
 
     def __len__(self) -> int:

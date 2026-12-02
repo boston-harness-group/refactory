@@ -1205,6 +1205,7 @@ Versioned search recipes and immutable, resolved run snapshots.
 | function | `cli_overrides` | `(args: 'Any') -> 'dict[str, Any]'` |
 | function | `defaults` | `() -> 'dict[str, Any]'` |
 | function | `digest` | `(value: 'Any') -> 'str'` |
+| function | `integrity_judge_default` | `(strategy: 'str' = 'default', optimizer: 'str' = 'autoresearch', project: "'Path \| None'" = None) -> 'str'` |
 | function | `list_profiles` | `(project: 'Path') -> 'list[dict[str, Any]]'` |
 | function | `load` | `(project: 'Path', name: 'str', version: 'int \| None' = None) -> 'dict[str, Any]'` |
 | function | `normalize` | `(settings: 'dict[str, Any]', project: 'Path \| None' = None) -> 'dict[str, Any]'` |
@@ -1218,6 +1219,7 @@ Versioned search recipes and immutable, resolved run snapshots.
 - **`add_arguments`** — Every setting as a flag, for the console's ``start`` and ``profile-resolve``: the
 - **`add_cli_arguments`** — The short command line of ``refactory optimize`` and ``python -m
 - **`cli_overrides`** — The settings a command line gave explicitly, to override a profile's.
+- **`integrity_judge_default`** — The integrity judge setting a run gets when nobody names one.
 - **`normalize`** — Validate and complete ``settings``. Strategy, optimizer and parent picker names
 - **`refresh`** — Recheck source/input identity without relying on a still-existing recipe.
 - **`removed_flag_message`** — What a command line that gives a setting only a profile takes is told: the

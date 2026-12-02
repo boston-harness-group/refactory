@@ -7,12 +7,22 @@ import os
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh.workers import resolve_route, validate_route
+from refactory_dsh.workers import ROUTE_FIELDS as _ALL_ROUTE_FIELDS, resolve_route, validate_route
 
 FILENAME = "refactory.workers.json"
-ROUTE_FIELDS = ("worker_backend", "provider", "model", "effort", "permission_mode",
-                 "openshell_gateway", "openshell_image", "max_completion_tokens",
-                 "setting_sources", "claude_executable")
+#: The route fields a project file may set: the full set minus per-node-only
+#: overrides (max_thinking_tokens, max_turns, bash_timeout_ms, bash_output_chars)
+#: that only appear in node_routes entries, never at the top level.
+_PER_NODE_ONLY = frozenset({"max_thinking_tokens", "max_turns", "bash_timeout_ms", "bash_output_chars"})
+ROUTE_FIELDS = tuple(f for f in sorted(_ALL_ROUTE_FIELDS) if f not in _PER_NODE_ONLY)
+
+#: Environment variables that override route fields; model.py uses these too.
+MODEL_ENV_VARS: tuple[tuple[str, str], ...] = (
+    ("worker_backend", "REFACTORY_WORKER_BACKEND"),
+    ("provider", "REFACTORY_MODEL_PROVIDER"),
+    ("model", "REFACTORY_MODEL_ID"),
+    ("effort", "REFACTORY_MODEL_EFFORT"),
+)
 FIELDS = (*ROUTE_FIELDS, "role_routes", "node_routes", "provider_config")
 
 #: What only a trusted project's file may set (`trust.is_trusted`): which program runs a
@@ -154,9 +164,7 @@ def resolve(project: Path, overrides: dict[str, Any] | None = None, *,
     if inherited:
         layers.append(("inherited-context", {key: inherited[key] for key in FIELDS if key in inherited}))
     else:
-        env = {key: os.environ[name] for key, name in (
-            ("worker_backend", "REFACTORY_WORKER_BACKEND"), ("provider", "REFACTORY_MODEL_PROVIDER"),
-            ("model", "REFACTORY_MODEL_ID"), ("effort", "REFACTORY_MODEL_EFFORT")) if os.environ.get(name)}
+        env = {key: os.environ[name] for key, name in MODEL_ENV_VARS if os.environ.get(name)}
         if env.get("worker_backend", "dsh") != "dsh":
             env = {"worker_backend": env["worker_backend"]}
         layers.append(("environment", env))
