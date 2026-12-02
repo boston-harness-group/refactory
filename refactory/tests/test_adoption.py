@@ -206,6 +206,68 @@ def test_best_names_a_custom_strategys_own_winner(tmp_path, finished):
     assert winner["edits"] == [{"op": "set_knob", "name": "skill", "value": "a"}]
 
 
+def test_best_and_adopt_agree_default_strategy(finished_run, tmp_path):
+    """best(), adopt() and the report must name the same candidate for the default strategy."""
+    import json
+
+    winner = best(finished_run)
+    report = json.loads((finished_run / "report.json").read_text())
+    assert winner["candidate"] == report["best"]["id"], (
+        "best() and the report name different winners"
+    )
+    result = adopt(finished_run, as_name="agree_default", project=tmp_path)
+    assert result["candidate"] == winner["candidate"], (
+        "adopt() and best() name different winners"
+    )
+
+
+def test_best_and_adopt_agree_default_with_val_gate(tmp_path):
+    """With the val gate, best() and the holdout audit agree on the winner."""
+    import json
+
+    run = tmp_path / "gated"
+    run.mkdir()
+    state = {"version": 1, "graph": {"start": "a", "nodes": {}, "edges": []}, "knobs": {}}
+    entries = [
+        {"event": "start", "config": {"strategy": "default", "val_gate": True}},
+        {"event": "candidate", "id": "seed", "parent": None, "edits": [], "state": state},
+        {"event": "score", "id": "seed", "score": 0.4, "exit_ok": True},
+        {"event": "candidate", "id": "cccc", "parent": "seed",
+         "edits": [{"op": "set_knob", "name": "x", "value": 1}], "state": state},
+        {"event": "score", "id": "cccc", "score": 0.9, "exit_ok": True},
+        {"event": "candidate", "id": "dddd", "parent": "seed",
+         "edits": [{"op": "set_knob", "name": "x", "value": 2}], "state": state},
+        {"event": "score", "id": "dddd", "score": 0.7, "exit_ok": True},
+        {"event": "strategy_state", "state": {"val_gate": {
+            "val_cache": {"seed": 0.3, "cccc": 0.6, "dddd": 0.8},
+            "accepted": ["cccc", "dddd"], "rejected": [],
+            "best_candidate_id": "dddd", "best_score": 0.8,
+            "current_candidate_id": "dddd", "selection": "single"}}},
+    ]
+    (run / "journal.jsonl").write_text("".join(json.dumps(e) + "\n" for e in entries))
+    (run / "config.json").write_text(json.dumps({"strategy": "default", "val_gate": True}))
+    (run / "holdout.json").write_text(json.dumps({"winner": "dddd", "status": "not_applicable"}))
+
+    winner = best(run)
+    assert winner["candidate"] == "dddd"
+    assert winner["score_basis"] == "val"
+    audit = json.loads((run / "holdout.json").read_text())
+    assert audit["winner"] == winner["candidate"]
+
+
+def test_best_and_adopt_agree_custom_strategy(tmp_path):
+    """For a custom strategy, best(), adopt()'s holdout check and the holdout audit agree."""
+    import json
+
+    run = tmp_path / "custom"
+    _strategy_run(run, holdout_winner="aaaa")
+    winner = best(run)
+    audit = json.loads((run / "holdout.json").read_text())
+    assert winner["candidate"] == audit["winner"], (
+        "best() and the holdout audit name different winners"
+    )
+
+
 def test_a_run_with_no_journal_refuses(tmp_path):
     with pytest.raises(AdoptionError, match="nothing recorded a state"):
         best(tmp_path / "empty")
