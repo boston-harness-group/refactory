@@ -58,11 +58,11 @@ PHASES: dict[str, str] = {
         "survey", "research_director", "record_findings", "gate_research", "widen_research",
         "fork_explore", "explore_code", "join_explore", "build_code_graph", "await_code_graph",
         "record_graph_context", "fork_size", "size_change", "join_size", "classify_scale",
-        "presize_scale", "clear_sizing", "pitfalls_researcher", "gate_pitfalls",
+        "presize_scale", "clear_sizing", "record_pitfalls",
     ), "research"),
     **dict.fromkeys((
         "synthesize_strategy", "review", "route_strategy",
-        "design", "design_doc", "check_design_claims",
+        "design", "check_design_claims",
         "gate_design_review", "classify_reloop", "scope_reloop", "strategy",
     ), "design"),
     "gate_strategy": "approval",

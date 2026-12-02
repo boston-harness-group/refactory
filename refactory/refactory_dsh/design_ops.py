@@ -45,7 +45,7 @@ _EMPHASIS = ("**", "__", "*", "_")
 
 #: The reason prepare_design writes when the run is a refinement.
 #: ``route_refine_design`` recognises a refine by this constant and sends it straight
-#: to design_doc, so classify_scale never sees a refine.
+#: to design, so classify_scale never sees a refine.
 REFINE_SCOPE_REASON = "refinement of an open pull request"
 
 STAGING = "staging"
@@ -56,7 +56,7 @@ _SENTINEL = object()
 #: Planning steps that must not change the target or the worktree (#347).
 #: They write only into the run directory; a change they make to the target
 #: or the worktree fails the step and names what changed.
-PLANNING_STEPS = ('size_change', 'research_director', 'pitfalls_researcher', 'synthesize_strategy', 'design_doc')
+PLANNING_STEPS = ('size_change', 'research_director', 'synthesize_strategy', 'design')
 
 #: The op design's materialise node called before it moved to `repo_change` (#330): a run
 #: lowered then, such as one waiting at its approval gate, still names it.
@@ -500,11 +500,11 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
     claims_facts = {
         "claims_check_feedback": "",
         "design_review_status": "",
-        # Filled by route_refine_design on a light refine; empty, design_doc's
+        # Filled by route_refine_design on a light refine; empty, design's
         # prompt is unchanged.
         "refine_context": "",
         # Filled by scope_reloop on a strategy-gate reloop; empty on first pass
-        # so design_doc's {{gate_strategy_feedback}} and {{gate_revision_instruction}}
+        # so design's {{gate_strategy_feedback}} and {{gate_revision_instruction}}
         # resolve to blank.
         "gate_strategy_feedback": "",
         "gate_revision_instruction": "",
@@ -566,7 +566,7 @@ SCOPED_STRATEGY_PLAN = (
 )
 
 
-#: What a light refine tells design_doc, above the pull request it follows up.
+#: What a light refine tells design, above the pull request it follows up.
 LIGHT_REFINE_STRATEGY_PLAN = (
     "This is a light refine — a follow-up to an existing pull request. The brief "
     "describes exactly what to fix. Below are the PR description, the diff stat and "
@@ -581,11 +581,11 @@ LIGHT_REFINE_STRATEGY_PLAN = (
 LIGHT_REFINE_PLAN = ("(light refine: no separate plan was made; plan the requested fixes from "
                      "the brief and the pull request below)")
 
-#: How much of a pull request's description a light refine shows design_doc. GitHub
+#: How much of a pull request's description a light refine shows design. GitHub
 #: allows 65,536 characters; the design needs what the change is for, not all of it.
 PULL_DESCRIPTION_LIMIT = 6000
 
-#: What design_doc is told when the pull request's diff cannot be read. Never "empty":
+#: What design is told when the pull request's diff cannot be read. Never "empty":
 #: an unreadable base says nothing about what the pull request changes.
 DIFF_UNAVAILABLE = ("(unavailable: the pull request's base branch could not be read, so what it "
                     "changes is not known here; this does not mean it changes nothing)")
@@ -651,7 +651,7 @@ def route_refine_design(ctx: Any) -> Any:
         diff_stat = changed_files = DIFF_UNAVAILABLE
     finishing = finish.fact(ctx)
     if finishing is not None and "body" in pull:
-        # The items reach design_doc selected (`finish.context_block`); an environment item
+        # The items reach design selected (`finish.context_block`); an environment item
         # never does, so the description it is shown has no Open items section.
         pull = {**pull, "body": finish.shown_description(str(pull["body"] or ""))}
     refine_context = (
@@ -666,7 +666,7 @@ def route_refine_design(ctx: Any) -> Any:
     # itself waits for the design review (`finish.after_design_review`).
     ctx.set_fact("finish_gate", finish.decide_gate(ctx, finishing) if finishing is not None else "")
 
-    # Write sentinel facts.  The pull request goes to design_doc as `refine_context`,
+    # Write sentinel facts.  The pull request goes to design as `refine_context`,
     # which a reloop leaves alone: synthesize_strategy then replaces `strategy`, and
     # gets the same block as its `strategy_plan`.
     ctx.set_fact("research", "(light refine: research was skipped)")
@@ -841,7 +841,7 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
     """Send a design back only when the build cannot proceed without a rewrite.
 
     One design pass, with no reviewer between the design and the person's gate: a
-    design goes back to design_doc only when its ``## Changes`` section is missing or
+    design goes back to design only when its ``## Changes`` section is missing or
     empty, at most ``design_review_attempts`` times (default 0 since C42: the reviews
     before the person's gate advise). Everything else is
     advisory and is shown on the approval gate's card (`design_review_status`): the
@@ -855,7 +855,7 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
     from refactory_dsh import design_contract
     from refactory_dsh.nn import Verdict
 
-    # Clear strategy-gate reloop facts so a gate_design_review → design_doc
+    # Clear strategy-gate reloop facts so a gate_design_review → design
     # reloop does not see stale feedback or the revise-only instruction.
     ctx.set_fact("gate_strategy_feedback", "")
     ctx.set_fact("reloop_scope", "")
@@ -880,7 +880,7 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
     # ── advisory 1: cited file:line references exist ──
     if design_text and source:
         tracked = tracked_files(source)
-        # Match path.ext:N or path.ext:N-M  (the format design_doc is told to use)
+        # Match path.ext:N or path.ext:N-M  (the format design is told to use)
         for match in _re.finditer(
             r'(?<!\w)([A-Za-z_][\w/._-]*\.\w+):(\d+)(?:-(\d+))?(?!\w)',
             design_text
@@ -1246,7 +1246,7 @@ def classify_scale(ctx: Any) -> dict[str, Any]:
     ``footprint`` object.  The three-part rule (`scale_from_footprints`) decides
     scoped vs full; the brief is never read.
     """
-    # A refine never gets here: route_refine_design sends it straight to design_doc,
+    # A refine never gets here: route_refine_design sends it straight to design,
     # scoped as prepare decided.
 
     # ── read directions ────────────────────────────────────────────────
@@ -1288,7 +1288,7 @@ def presize_scale(ctx: Any) -> dict[str, Any]:
     target's checkout and passes the rule (`scale_from_footprints`) is full -- a missing
     or unparseable verdict, a sizer that did not finish, any cross-cutting sign, a
     footprint that cites no code. A refine never gets here: route_refine_design sends it
-    straight to design_doc. Never raises; it reads only ``sizing.json`` and its missing
+    straight to design. Never raises; it reads only ``sizing.json`` and its missing
     marker, never the brief, and the target's code from the ``source`` fact, never
     ``ctx.workdir``.
     """
@@ -1637,7 +1637,7 @@ def widen_research(ctx: Any) -> Any:
     New items alone do not widen it. The one round is counted in
     ``research_widenings_used`` (`_resend_once`), so a second visit proceeds whatever the
     graph's iteration limit. A graph with no sizer always proceeds (no ``presize_scope``),
-    and a refine never gets here: route_refine_design sends it straight to design_doc.
+    and a refine never gets here: route_refine_design sends it straight to design.
     """
     from refactory_dsh.create_ops import _extract_json_array
 
@@ -1706,6 +1706,12 @@ def gate_pitfalls(ctx: Any) -> Any:
                  else "(the pitfalls are used as they are)")
     ctx.set_fact("pitfalls_advisory", report)
     return "proceed"
+
+
+def record_pitfalls(ctx: Any) -> dict[str, str]:
+    """Publish the pitfalls fact from the research director's pitfalls.md."""
+    text = ctx.read_text("pitfalls.md") if ctx.exists("pitfalls.md") else ""
+    return {"pitfalls": text or "(no pitfalls)"}
 
 
 def apply_cwd_escaped(result: Any, outcome: dict[str, Any]) -> None:
@@ -3724,7 +3730,7 @@ def _report_artifact(ctx: Any, require: Any) -> dict[str, Any]:
             try:
                 rec = json.loads(wf.read_text())
                 nid = rec.get("node_id", "")
-                if nid == "design_doc":
+                if nid in ("design_doc", "design"):
                     route = rec.get("actual_route") or rec.get("requested_route") or {}
                     planning_models[nid] = route.get("model") or None
             except (json.JSONDecodeError, OSError):

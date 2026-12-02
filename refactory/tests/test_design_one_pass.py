@@ -1,9 +1,9 @@
 """One design pass: research, strategy and design go straight to the person's gate.
 
-On runs b39a, b39b, b40a and b41a the design phase took 81-87 minutes: design_doc was
+On runs b39a, b39b, b40a and b41a the design phase took 81-87 minutes: design was
 written three or four times, sent back by the claims check for a quote a few lines from
 its citation, a quote with an ellipsis or a bare file name, and by the design-review
-agent's BLOCKING findings. Now there is no reviewer: design_doc runs once unless the
+agent's BLOCKING findings. Now there is no reviewer: design runs once unless the
 design has no ``## Changes``, the claims check resolves drift and lists what it cannot
 confirm, and the research and pitfalls gates never fail the run. These tests drive the
 real design graph with scripted answers, and the gate through the node runner the spine
@@ -105,9 +105,9 @@ def test_no_reviewer_runs_between_the_design_and_the_gate(tmp_path, research, he
     assert len(model.prompts) == len(head) + 1
     assert DESIGN_WRITER in model.prompts[-1]
     assert run.facts["design_review_status"].startswith("Design review: PASS")
-    # And in the graph: from design_doc to gate_strategy only deterministic nodes.
+    # And in the graph: from design to gate_strategy only deterministic nodes.
     graph = DesignMode().build()
-    seen, frontier = set(), ["design_doc"]
+    seen, frontier = set(), ["design"]
     while frontier:
         node = frontier.pop()
         for edge in graph.out_edges(node):

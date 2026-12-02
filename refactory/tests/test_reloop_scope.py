@@ -209,13 +209,13 @@ def test_document_reloop_then_design_review_reloop(tmp_path):
     )
     gate_design_review(ctx_review)
 
-    # Step 3: all four facts are empty — a subsequent design_doc prompt sees nothing
+    # Step 3: all four facts are empty — a subsequent design prompt sees nothing
     assert ctx_review.facts["gate_strategy_feedback"] == ""
     assert ctx_review.facts["reloop_scope"] == ""
     assert ctx_review.facts["reloop_scope_reason"] == ""
     assert ctx_review.facts["gate_revision_instruction"] == ""
 
-    # Rendering design_doc's prompt section with empty facts gives empty sections
+    # Rendering design's prompt section with empty facts gives empty sections
     template = "\n## Strategy gate feedback\n{{gate_strategy_feedback}}\n\n{{gate_revision_instruction}}\n\n"
     rendered = template.replace("{{gate_strategy_feedback}}", ctx_review.facts["gate_strategy_feedback"])
     rendered = rendered.replace("{{gate_revision_instruction}}", ctx_review.facts["gate_revision_instruction"])
@@ -237,7 +237,7 @@ def _asked_run(tmp_path: Path):
 
 def test_feedback_said_before_the_reloop_verdict_reaches_the_reloop(tmp_path):
     """The person types what is wrong while the gate asks, then answers reloop: the
-    words reach design_doc's feedback, beside what they said after the verdict."""
+    words reach design's feedback, beside what they said after the verdict."""
     import os
     import time
 
@@ -289,7 +289,7 @@ def test_a_proceed_after_the_ask_does_not_turn_its_note_into_reloop_feedback(tmp
 
 
 @pytest.mark.usefixtures("fake_gh")
-def test_on_the_walker_design_feedback_before_the_reloop_reaches_design_doc(tmp_path, monkeypatch):
+def test_on_the_walker_design_feedback_before_the_reloop_reaches_design(tmp_path, monkeypatch):
     """design stops at gate_strategy; the person says what is wrong, then answers reloop,
     then resumes: the redesign's prompt carries it under the strategy gate's feedback."""
     from refactory_dsh import console, design

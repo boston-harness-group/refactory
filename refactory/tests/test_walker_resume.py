@@ -134,7 +134,7 @@ def test_a_node_whose_outcome_is_unknown_resumes_once_acknowledged(tmp_path, mon
 
 def test_a_dispatched_workers_unknown_outcome_is_set_aside_first(tmp_path, monkeypatch, capsys):
     run, _ = _stopped(tmp_path, monkeypatch)
-    marker = run / ".refactory/agent-delivery/pending/design_doc.json"
+    marker = run / ".refactory/agent-delivery/pending/design.json"
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("{}")
     capsys.readouterr()

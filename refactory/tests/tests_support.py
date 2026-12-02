@@ -446,7 +446,7 @@ def strategy_answer(name: str) -> str:
 #: The research answer is the plan array the gate checks, not a sentence about having
 #: researched: a prose answer is exactly the failure the gate exists to catch, so a
 #: fixture that fed one would be testing the bug.
-#: A valid pitfalls answer for the pitfalls_researcher agent node.
+#: A valid pitfalls answer for the research director's pitfalls output.
 PITFALLS_ANSWER = json.dumps([
     {
         "id": "PIT-001",
@@ -531,7 +531,7 @@ REVIEW_ANSWERS = [
 #: The verifier's answer: a passing verification with no blocking findings.
 VERIFICATION_ANSWER = "No blocking findings.\n\nVERDICT: PASS"
 
-#: A contract-compliant design.md answer for design-mode's design_doc agent.
+#: A contract-compliant design.md answer for design-mode's design agent.
 DESIGN_DOC_ANSWER = (
     "# Do the thing\n\n"
     "## Summary\n\nFix it properly.\n\n"
@@ -961,7 +961,7 @@ class FakeModel:
                 "### FND-extra-1 — extra finding text\n\n"
                 "# Extra\n\nSomething important.\n"
             )
-        if answer and "pitfalls researcher" in prompt and workdir is not None:
+        if answer and ("pitfalls researcher" in prompt or "## Pitfalls" in prompt) and workdir is not None:
             from pathlib import Path
 
             root = Path(workdir)

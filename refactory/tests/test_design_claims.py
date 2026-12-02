@@ -693,7 +693,7 @@ def test_status_shows_review_status(tmp_path):
     (refactory_dir / "spine-status.json").write_text(json.dumps({
         "status": "refused",
         "nodes": ["gate_strategy"],
-        "completed": ["prepare", "design_doc"],
+        "completed": ["prepare", "design"],
     }))
     graphs_dir = run_root / "graphs"
     graphs_dir.mkdir()
@@ -707,7 +707,7 @@ def test_status_shows_review_status(tmp_path):
         },
         "edges": [
             {"source": "gate_strategy", "target": "emit", "condition": "proceed"},
-            {"source": "gate_strategy", "target": "design_doc", "condition": "reloop"},
+            {"source": "gate_strategy", "target": "design", "condition": "reloop"},
         ],
     }))
     from refactory_dsh import console, readable
@@ -844,9 +844,8 @@ def test_unverified_claims_reach_the_card_through_graph(tmp_path):
 
     answers = [
         RESEARCH_ANSWER,                               # research_director
-        PITFALLS_ANSWER,                               # pitfalls_researcher
         "one plan",                                    # synthesize_strategy
-        _BAD_DESIGN,                                   # design_doc (once)
+        _BAD_DESIGN,                                   # design (once)
         render({"tool.py": "print('built')\n"}),       # emit
         *REVIEW_ANSWERS[:2],                           # code, qa
         VERIFICATION_ANSWER,                           # verifier

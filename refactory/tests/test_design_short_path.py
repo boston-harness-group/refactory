@@ -37,12 +37,11 @@ def test_the_design_graph_routes_on_the_scale():
     # The code explorer sits between the graph build and the sizer (moved on purpose).
     assert ("build_code_graph", "await_code_graph", None) in edges
     assert ("record_graph_context", "clear_sizing", None) in edges
-    assert ("route_refine_design", "design_doc", "light") in edges
-    assert ("gate_research", "classify_scale", "proceed") in edges
-    # Moved on purpose: the widening gate sits between classify_scale and the pitfalls.
+    assert ("route_refine_design", "design", "light") in edges
+    assert ("gate_research", "record_pitfalls", "proceed") in edges
+    assert ("record_pitfalls", "classify_scale", None) in edges
     assert ("classify_scale", "widen_research", None) in edges
-    assert ("widen_research", "pitfalls_researcher", "proceed") in edges
-    assert ("gate_pitfalls", "route_strategy", "proceed") in edges
+    assert ("widen_research", "route_strategy", "proceed") in edges
     assert ("route_strategy", "synthesize_strategy", "proceed") in edges
     assert ("route_strategy", "synthesize_strategy", "scoped") in edges
     # The same design path at every scale: no reviewer between the design and the person.
@@ -64,7 +63,7 @@ def test_the_spine_gets_the_same_routes():
     assert ("route_refine_design", "build_code_graph", "proceed") in lowered
     assert ("build_code_graph", "await_code_graph", None) in lowered
     assert ("record_graph_context", "clear_sizing", None) in lowered
-    assert ("route_refine_design", "design_doc", "light") in lowered
+    assert ("route_refine_design", "design", "light") in lowered
     assert ("route_strategy", "synthesize_strategy", "scoped") in lowered
     assert ("check_design_claims", "gate_design_review", None) in lowered
     assert "design_review" not in workflow.nodes and "route_design_review" not in workflow.nodes
@@ -196,7 +195,7 @@ SIZING_CHAIN = {
     ("presize_scale", "research_director", None),
     ("classify_scale", "widen_research", None),
     ("widen_research", "research_director", "reloop"),
-    ("widen_research", "pitfalls_researcher", "proceed"),
+    ("widen_research", "route_strategy", "proceed"),
 }
 
 
@@ -207,13 +206,13 @@ def test_the_sizing_chain_sits_before_research():
     for edges in (_edges(graph), lowered):
         assert SIZING_CHAIN <= edges
         # The light route, the research gate and the strategy route are as they were.
-        assert ("route_refine_design", "design_doc", "light") in edges
+        assert ("route_refine_design", "design", "light") in edges
         assert {e for e in edges if e[0] == "route_refine_design"} == {
             ("route_refine_design", "build_code_graph", "proceed"),
-            ("route_refine_design", "design_doc", "light")}
+            ("route_refine_design", "design", "light")}
         assert {e for e in edges if e[0] == "gate_research"} == {
             ("gate_research", "research_director", "reloop"),
-            ("gate_research", "classify_scale", "proceed")}
+            ("gate_research", "record_pitfalls", "proceed")}
         assert {e for e in edges if e[0] == "route_strategy"} == {
             ("route_strategy", "synthesize_strategy", "proceed"),
             ("route_strategy", "synthesize_strategy", "scoped")}
@@ -225,13 +224,13 @@ def test_the_sizing_chain_sits_before_research():
 
 
 def test_every_design_path_passes_pitfalls():
-    """Every path from the route's proceed edge to the approval gate passes widen_research and
-    then pitfalls_researcher: no route skips the pitfalls."""
+    """Every path from the route's proceed edge to the approval gate passes record_pitfalls
+    and then widen_research: no route skips the pitfalls."""
     graph = DesignMode().build()
 
     def walk(node, seen, passed):
         if node == "gate_strategy":
-            assert passed == ["widen_research", "pitfalls_researcher"], seen
+            assert passed == ["record_pitfalls", "widen_research"], seen
             return 1
         targets = [e.target for e in graph.out_edges(node)]
         if graph.nodes[node].kind == "fork":
@@ -240,7 +239,7 @@ def test_every_design_path_passes_pitfalls():
         for target in targets:
             if target in seen:  # a reloop: the path goes on from the earlier visit
                 continue
-            step = passed + [target] if target in ("widen_research", "pitfalls_researcher") \
+            step = passed + [target] if target in ("record_pitfalls", "widen_research") \
                 and target not in passed else passed
             count += walk(target, seen | {target}, step)
         return count

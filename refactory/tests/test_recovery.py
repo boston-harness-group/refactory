@@ -144,7 +144,7 @@ def test_receipt_with_no_pending_marker_does_not_block_recovery(tmp_path):
     delivery_dir = tmp_path / '.refactory' / 'agent-delivery' / 'test-step-id'
     delivery_dir.mkdir(parents=True)
     (delivery_dir / 'receipt.json').write_text(json.dumps({
-        'id': 'test-step-id', 'node': 'design_doc', 'status': 'failed',
+        'id': 'test-step-id', 'node': 'design', 'status': 'failed',
         'started': '2026-10-17T00:00:00+00:00',
         'finished': '2026-10-17T00:01:00+00:00',
         'artifacts': {}, 'writes': [],

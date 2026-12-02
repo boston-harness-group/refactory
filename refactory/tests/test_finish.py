@@ -5,7 +5,7 @@ has a result for and adds that result: every other line, a person's text, malfor
 logs and duplicate sections included, stays byte for byte. A finish (`finish`) selects
 its items, skips the approval gate only for its next visit and only when every item the
 builder gets is concrete and the design review passed, never shows an ``environment``
-item to design_doc or the builder, gets one fix round across every gate that sends a
+item to the design step or the builder, gets one fix round across every gate that sends a
 change back, and resolves each item only on evidence. The runs here are the walker's,
 against the fake GitHub of `test_delivery`; `test_finish_runtimes.py` runs a finish
 through both runtimes' real entry points.
@@ -781,7 +781,7 @@ class _TicksDuringTheRun(FakeModel):
 
 def test_a_finish_fixes_its_items_and_updates_the_same_pull_request(opened_pull, tmp_path):
     """A QA finding and an environment item selected, a judgment call and a change failure
-    not: the gate is skipped (no verdict is given), design_doc and the builder never see the
+    not: the gate is skipped (no verdict is given), design and the builder never see the
     environment item, the work is pushed onto the pull request's own branch, no second pull
     request is opened, the two selected items get their results, and the description
     changes nowhere else, not even where the person ticked cf-9 during the run."""

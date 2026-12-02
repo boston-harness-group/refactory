@@ -2057,7 +2057,7 @@ def test_gate_correction_updates_pr_text(github, tmp_path, monkeypatch):
     slug = "acme/corrections"
     _published(github, slug, repo)
 
-    # The design_doc agent will produce a design mentioning "polling loop".
+    # The design agent will produce a design mentioning "polling loop".
     design_with_polling = (
         "# Use a polling loop to check for updates\n\n"
         "## Summary\n\nUse a polling loop to check for updates periodically.\n\n"
@@ -2120,8 +2120,8 @@ def test_gate_correction_updates_pr_text(github, tmp_path, monkeypatch):
     # Build model answers: pick_corrections (gate) extracts the gate correction
     # from the ledger, then apply_corrections (agent) rewrites design.md.
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
-        design_with_polling,   # design_doc writes design.md with "polling loop"
+        RESEARCH_ANSWER, "one plan",
+        design_with_polling,   # design writes design.md with "polling loop"
         # pick_corrections is a gate — no model answer needed
         corrected_design,      # apply_corrections rewrites design.md to "websockets"
         render({"tool.py": "print('built')\n"}),  # emit
@@ -2203,8 +2203,8 @@ def test_gate_corrections_on_a_design_without_a_summary_reach_the_pr(github, tmp
     ledger.verdict("gate_strategy", "proceed", approval=True)
     ledger.note("constraint", "use websockets instead of a polling loop")
     model = FakeModel([
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
-        polling,      # design_doc
+        RESEARCH_ANSWER, "one plan",
+        polling,      # design
         websockets,   # apply_corrections
         render({"tool.py": "print('built')\n"}),
         *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2],

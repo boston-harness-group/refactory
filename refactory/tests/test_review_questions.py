@@ -367,12 +367,12 @@ def test_design_fast_repo_questions_are_advisory_without_a_rerun(tmp_path, monke
 def test_design_time_asks_no_repository_questions(tmp_path, monkeypatch):
     """(d) Repository questions are the code reviewers', after the build. Design mode
     has no design reviewer to ask them, so the design-review gate lists none and the
-    design goes from design_doc to the person's gate."""
+    design goes from design to the person's gate."""
     from tests_support import (RESEARCH_ANSWER, PITFALLS_ANSWER, DESIGN_DOC_ANSWER,
                                VERIFICATION_ANSWER, render)
 
     run, model = _design_run(tmp_path, [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER,
         render({"tool.py": "def build():\n    print('built')\n"}),
         "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"])
 

@@ -119,7 +119,7 @@ def test_the_spine_takes_the_light_route_when_refine_is_a_knob(opened_pull, tmp_
     assert (spine.facts()["research_scope"], spine.facts()["research_scope_reason"]) == (
         "scoped", REFINE_SCOPE_REASON)
     assert spine.node("route_refine_design") == "light"
-    first = spine.agent("design_doc", {"design.md": DESIGN_DOC_ANSWER}, {"design": DESIGN_DOC_ANSWER})
+    first = spine.agent("design", {"design.md": DESIGN_DOC_ANSWER}, {"design": DESIGN_DOC_ANSWER})
     spine.node("check_design_claims")
     assert spine.node("gate_design_review") == "proceed"
     assert f"Scale: scoped — {REFINE_SCOPE_REASON}" in spine.facts()["design_review_status"]
@@ -128,7 +128,7 @@ def test_the_spine_takes_the_light_route_when_refine_is_a_knob(opened_pull, tmp_
     # The person reloops at gate_strategy: the plan is redone, then the design.
     synthesize = spine.agent("synthesize_strategy", {"strategy.json": '{"strategy": "REVISED-PLAN"}\n'},
                              {"strategy": "REVISED-PLAN"})
-    second = spine.agent("design_doc", {"design.md": DESIGN_DOC_ANSWER}, {"design": DESIGN_DOC_ANSWER})
+    second = spine.agent("design", {"design.md": DESIGN_DOC_ANSWER}, {"design": DESIGN_DOC_ANSWER})
     spine.node("check_design_claims")
     assert spine.node("gate_design_review") == "proceed"
     assert not spine.missing("gate_strategy")
@@ -248,20 +248,22 @@ def _to_research(spine: SpineRun, sizing: str | None) -> None:
 
 def _research(spine: SpineRun, plan: str) -> str:
     """research_director (stood in for), then the deterministic research nodes; the gate's verdict."""
-    prompt = spine.agent("research_director", {"research-plan.json": plan}, {"research": "found"})
+    prompt = spine.agent("research_director",
+                         {"research-plan.json": plan, "pitfalls.json": PITFALLS_ANSWER,
+                          "pitfalls.md": "# Pitfalls\n"},
+                         {"research": "found"})
     # The explorer's file, once, headed by what it was made from.
     assert prompt.count(SPINE_CONTEXT_LINE) == 1 and prompt.count("## Code context\n") == 1
     assert "## Code context\nMade from file exploration: no code graph (" in prompt
     spine.node("record_findings")
     assert spine.node("gate_research") == "proceed"
+    spine.node("record_after_research")
     spine.node("classify_scale")
     return prompt
 
 
-def _pitfalls(spine: SpineRun) -> str:
-    spine.agent("pitfalls_researcher", {"pitfalls.json": PITFALLS_ANSWER, "pitfalls.md": "# Pitfalls\n"},
-                {"pitfalls": PITFALLS_ANSWER})
-    assert spine.node("gate_pitfalls") == "proceed"
+def _after_research(spine: SpineRun) -> str:
+    """After _research and widen_research: route_strategy's verdict."""
     return spine.node("route_strategy")
 
 
@@ -278,7 +280,7 @@ def test_a_sized_scoped_run_on_the_spine(tmp_path):
     assert f"Sized before research by reading the code: scoped — {ONE_FUNCTION}" in research
     assert "not to survey the repository" in research and not UNRENDERED.findall(research)
     assert spine.node("widen_research") == "proceed"
-    assert _pitfalls(spine) == "scoped"
+    assert _after_research(spine) == "scoped"
     assert spine.facts()["research_scope"] == "scoped"
 
 
@@ -298,7 +300,7 @@ def test_widening_on_the_spine(tmp_path):
     assert "## Research scope\nfull\n" in second and "research ran lean" in second
     assert spine.node("widen_research") == "proceed"
     assert spine.facts()["research_widenings_used"] == 1
-    assert _pitfalls(spine) == "proceed"
+    assert _after_research(spine) == "proceed"
     strategy = spine.agent("synthesize_strategy", {"strategy.json": "{}"}, {"strategy": "{}"})
     assert f"Before research: scoped — {ONE_FUNCTION}\n" in strategy
     assert "Research was widened after a lean pass: changes a shared engine: app.py:1\n" in strategy
@@ -316,7 +318,7 @@ def test_full_sizing_on_the_spine_keeps_the_strategy_depth(tmp_path):
     assert spine.facts()["presize_scope"] == "full"
     _research(spine, RESEARCH_ANSWER)
     assert spine.node("widen_research") == "proceed"
-    assert _pitfalls(spine) == "proceed"
+    assert _after_research(spine) == "proceed"
     strategy = spine.agent("synthesize_strategy", {"strategy.json": "{}"}, {"strategy": "{}"})
     assert "Before research: full — changes a shared engine: app.py:1\n" in strategy
     assert SMALL_CHANGE not in strategy and "short file" not in strategy

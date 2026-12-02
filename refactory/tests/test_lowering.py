@@ -621,7 +621,7 @@ def test_design_lowers_the_sizer_and_widening():
     assert widen.max_iterations == 1
     assert state["graph"]["nodes"]["widen_research"]["on_exhausted"] == "continue"
     assert {(e.target, e.condition) for e in workflow.edges if e.source == "widen_research"} == {
-        ("research_director", "reloop"), ("pitfalls_researcher", "proceed")}
+        ("research_director", "reloop"), ("route_strategy", "proceed")}
     sizer = workflow.nodes["size_change"]
     assert sizer.tool_policy is None and sizer.retry is None and sizer.timeout == 600
     declared = lowering.node_declarations(state)

@@ -93,7 +93,7 @@
       "blocking": true,
       "command": "python -m refactory_dsh.run refactory_dsh.design_claims:check_design_claims",
       "callable_name": "refactory_dsh.design_claims:check_design_claims",
-      "notes": "deterministic check: cited paths exist, quoted lines match within a window, named identifiers are present; resolves drift, lists the rest",
+      "notes": "check cited paths, quoted lines and identifiers",
       "_type": "FnNode"
     },
     "classify_reloop": {
@@ -122,7 +122,7 @@
       "blocking": true,
       "command": "python -m refactory_dsh.run refactory_dsh.design_ops:classify_scale",
       "callable_name": "refactory_dsh.design_ops:classify_scale",
-      "notes": "classify the change's scale from the research footprint",
+      "notes": "classify the change\u2019s scale from the research footprint",
       "_type": "FnNode"
     },
     "clear_sizing": {
@@ -193,8 +193,8 @@
       "max_iterations": 8,
       "_type": "GateNode"
     },
-    "design_doc": {
-      "id": "design_doc",
+    "design": {
+      "id": "design",
       "reads": [
         "brief.json",
         "graph-context.md",
@@ -210,7 +210,7 @@
       "blocking": true,
       "role": "ceo",
       "model": "",
-      "prompt_template": "Artifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}.\nThe check, run from {{check_root}}:\n    {{check}}\n\n## The plan\n{{strategy}}\n\n{{refine_context}}## Pitfalls\n{{pitfalls}}\n\n{% if graph_context %}## Code context\n{{graph_context}}\n{% endif %}## What the design checks found\n{{design_review_feedback}}\n\n\n## Strategy gate feedback\n{{gate_strategy_feedback}}\n\n{{gate_revision_instruction}}\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope.\n\nWrite the design document for this artifact: every file it will add or change, what each one does, the interfaces between them, and how the check exercises them. Be concrete \u2014 the next step writes the code from this document and the brief.{% if deliverable_kind != 'repository_change' %} Specify accepted input syntax and unambiguous rejection behavior: unsupported counts, signs, units, or other values must not silently become different valid requests. For visual output, plan a rendered inspection as well as format/geometry checks, including labels, margins, clipping, and agreement with the requested dimensions.{% endif %}\n\nMake exactly one decision for each design choice \u2014 do not present alternatives, do not end a choice with 'a simpler alternative\u2026' or leave it open. A choice left open here becomes an unreviewed decision in the code. Cite every claim about existing code with its file path and line number or range (e.g. `path/to/file.py:42` or `path/to/file.py:42-58`). When claiming what the brief says, quote the brief's words verbatim. The document holds only the final result \u2014 no 'Wait\u2014', 'Actually', 'Let me reconsider' or other working-out.\n\nFor claims about existing code, use the subject-at-citation-quote form: `name()` at `path/to/file.py:42`: `def name(self):`. The subject (the backtick span before `at`) names the function, attribute or class the claim is about; the quote (the backtick span after `:`) is the line content at that position. This form is mechanically checked, and a claim the check cannot confirm is shown to the person who approves the design. Bare citations without a quoted line (for files being added, or site markers) are fine as-is.\n\nYour design.md must contain, in this order:\n\n1. An H1 heading (`#`) that says what the change does. Never use the run name or artifact name as the title.\n\n2. `## Summary` \u2014 the problem and the change, in two to four sentences.\n\n3. `## Changes` \u2014 one bullet per file the change adds or modifies: `path` \u2014 what changes. This is the one section the build cannot proceed without.\n\n4. `## Tests` \u2014 one bullet per test: its repo-relative id (for example `tests/test_foo.py::test_bar`) and what it proves.\n\nWhen the person corrects the design at the approval gate, the step that applies the corrections adds `## Corrections at approval`; do not write it yourself.\n\nAdd any of these optional sections only where it helps the build; leave out the ones that would say nothing:\n- `## Failure trace` \u2014 for a failure the brief reports, a file:line chain from the symptom to the root cause.\n- `## Ask mapping` \u2014 a table `| Ask (quoted from brief) | Design section | Test |`, one row per ask, quoting the brief verbatim.\n- `## Rule and sites` \u2014 the rule the change makes or corrects, then each place in the code that applies or restates it, as a bullet citing file and line, marked [changed] or [left: <reason>].\n- `## Test guardedness exemptions` \u2014 when a new test passes on the base (for example one that pins existing behaviour), its file path and why it cannot fail without the change. A new test that passes on the base and is not listed here is rejected.\n- `## Site revert exemptions` \u2014 a changed site that a mechanical revert-and-test cannot catch (logging, a side channel no test observes), as `path:line` and the reason.\n- `## Anti-patterns to avoid` \u2014 for a high-risk pitfall, the site or \u00a7 section that handles it, or `[set-aside: <reason>]`.\n- `## Docs` \u2014 the docs that describe the changed behaviour, and the update each needs.\n- `## Core` and `## Behaviour changes` \u2014 when the brief asks the pull request for them: the core of the change, and each behaviour a user will see change. Delivery carries both into the pull request's description as written.\n- `## Runtime coverage` \u2014 which runtimes run the changed code, and how each is covered.\n- `## Decisions made for you` \u2014 each decision the brief left open and what was chosen, one bullet per decision. Shown to the person at the approval gate.\n\nResearch and perspective findings \u2014 read research/*.md and strategy/*.md directly, and cite a finding id (FND-<slug>-<n>) where it changes a decision. Do not list findings that change nothing; the document is for building the change, not for accounting for the research. The person who approves the design reads it: keep it short.\n\n\n## Claims check feedback\n{{claims_check_feedback}}",
+      "prompt_template": "Artifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}.\nThe check, run from {{check_root}}:\n    {{check}}\n\n## The plan\n{{strategy}}\n\n{{refine_context}}## Pitfalls\n{{pitfalls}}\n\n{% if graph_context %}## Code context\n{{graph_context}}\n{% endif %}## What the design checks found\n{{design_review_feedback}}\n\n\n## Strategy gate feedback\n{{gate_strategy_feedback}}\n\n{{gate_revision_instruction}}\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope.\n\nWrite the design document for this artifact: every file it will add or change, what each one does, the interfaces between them, and how the check exercises them. Be concrete \u2014 the next step writes the code from this document and the brief.{% if deliverable_kind != \u2019repository_change\u2019 %} Specify accepted input syntax and unambiguous rejection behavior: unsupported counts, signs, units, or other values must not silently become different valid requests. For visual output, plan a rendered inspection as well as format/geometry checks, including labels, margins, clipping, and agreement with the requested dimensions.{% endif %}\n\nMake exactly one decision for each design choice \u2014 do not present alternatives, do not end a choice with \u2019a simpler alternative\u2026\u2019 or leave it open. A choice left open here becomes an unreviewed decision in the code. Cite every claim about existing code with its file path and line number or range (e.g. `path/to/file.py:42` or `path/to/file.py:42-58`). When claiming what the brief says, quote the brief\u2019s words verbatim. The document holds only the final result \u2014 no \u2019Wait\u2014\u2019, \u2019Actually\u2019, \u2019Let me reconsider\u2019 or other working-out.\n\nFor claims about existing code, use the subject-at-citation-quote form: `name()` at `path/to/file.py:42`: `def name(self):`. The subject (the backtick span before `at`) names the function, attribute or class the claim is about; the quote (the backtick span after `:`) is the line content at that position. This form is mechanically checked, and a claim the check cannot confirm is shown to the person who approves the design. Bare citations without a quoted line (for files being added, or site markers) are fine as-is.\n\nYour design.md must contain, in this order:\n\n1. An H1 heading (`#`) that says what the change does. Never use the run name or artifact name as the title.\n\n2. `## Summary` \u2014 the problem and the change, in two to four sentences.\n\n3. `## Changes` \u2014 one bullet per file the change adds or modifies: `path` \u2014 what changes. This is the one section the build cannot proceed without.\n\n4. `## Tests` \u2014 one bullet per test: its repo-relative id (for example `tests/test_foo.py::test_bar`) and what it proves.\n\nWhen the person corrects the design at the approval gate, the step that applies the corrections adds `## Corrections at approval`; do not write it yourself.\n\nAdd any of these optional sections only where it helps the build; leave out the ones that would say nothing:\n- `## Failure trace` \u2014 for a failure the brief reports, a file:line chain from the symptom to the root cause.\n- `## Ask mapping` \u2014 a table `| Ask (quoted from brief) | Design section | Test |`, one row per ask, quoting the brief verbatim.\n- `## Rule and sites` \u2014 the rule the change makes or corrects, then each place in the code that applies or restates it, as a bullet citing file and line, marked [changed] or [left: <reason>].\n- `## Test guardedness exemptions` \u2014 when a new test passes on the base (for example one that pins existing behaviour), its file path and why it cannot fail without the change. A new test that passes on the base and is not listed here is rejected.\n- `## Site revert exemptions` \u2014 a changed site that a mechanical revert-and-test cannot catch (logging, a side channel no test observes), as `path:line` and the reason.\n- `## Anti-patterns to avoid` \u2014 for a high-risk pitfall, the site or \u00a7 section that handles it, or `[set-aside: <reason>]`.\n- `## Docs` \u2014 the docs that describe the changed behaviour, and the update each needs.\n- `## Core` and `## Behaviour changes` \u2014 when the brief asks the pull request for them: the core of the change, and each behaviour a user will see change. Delivery carries both into the pull request's description as written.\n- `## Runtime coverage` \u2014 which runtimes run the changed code, and how each is covered.\n- `## Decisions made for you` \u2014 each decision the brief left open and what was chosen, one bullet per decision. Shown to the person at the approval gate.\n\nResearch and perspective findings \u2014 read research/*.md and strategy/*.md directly, and cite a finding id (FND-<slug>-<n>) where it changes a decision. Do not list findings that change nothing; the document is for building the change, not for accounting for the research. The person who approves the design reads it: keep it short.\n\n\n## Claims check feedback\n{{claims_check_feedback}}",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -370,7 +370,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_design_review",
-      "gate_prompt": "reloop to design_doc only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
+      "gate_prompt": "reloop to design only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
       "max_iterations": 6,
       "_type": "GateNode"
     },
@@ -400,22 +400,6 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_judges",
       "gate_prompt": "decide from the judge's verdict: what it holds the change back for, and any finding it left unaccounted for, goes to the builder as one list, or, at the review limit, on as a draft; unverified requirements and follow-ups go to the pull request",
       "max_iterations": 12,
-      "_type": "GateNode"
-    },
-    "gate_pitfalls": {
-      "id": "gate_pitfalls",
-      "reads": [
-        "pitfalls.json"
-      ],
-      "writes": [
-        "pitfalls-review.txt"
-      ],
-      "blocking": true,
-      "evaluator_type": "fn",
-      "evaluator_role": null,
-      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_pitfalls",
-      "gate_prompt": "reloop once only when there are no parseable pitfalls; otherwise proceed, with what is off listed on the approval card",
-      "max_iterations": 8,
       "_type": "GateNode"
     },
     "gate_probes": {
@@ -553,27 +537,6 @@
       "max_iterations": 2,
       "_type": "GateNode"
     },
-    "pitfalls_researcher": {
-      "id": "pitfalls_researcher",
-      "reads": [
-        "brief.json",
-        "graph-context.md",
-        "research-plan.json"
-      ],
-      "writes": [
-        "pitfalls.json",
-        "pitfalls.md"
-      ],
-      "blocking": true,
-      "role": "ceo",
-      "model": "",
-      "prompt_template": "Artifact name: {{name}}\nBrief: {{brief}}\nRepository: {{source}}\n\n## Research scope\n{{research_scope}}\n\n## What the research found\n{{research}}\n\n{% if graph_context %}## Code context\n{{graph_context}}\n{% endif %}{% if code_graph_paragraph %}{{code_graph_paragraph}}\n\n{% endif %}## What was wrong with the last attempt\n{{pitfalls_review}}\n\nYou are the pitfalls researcher. Before any strategy or design exists, identify the risks a correct design must account for. Read the repository and the brief, and produce a risk-ranked list of pitfalls. For a scoped change, list at most five: only the risks a correct design of this change must account for.\n\nFor each pitfall, provide:\n- **id**: a short identifier in the format PIT-001, PIT-002, etc.\n- **risk**: high, medium, or low.\n- **category**: exactly one of:\n  - `pinning_tests` \u2014 tests that pin current behaviour. Name the file, the line, and the exact assertion text. Say whether the change must keep it or deliberately change it.\n  - `repo_conventions` \u2014 the repository's own rules and conventions, taken from its code, docs and agent instructions (CLAUDE.md, AGENTS.md, CONTRIBUTING, or similar) with citations. Never use a built-in list.\n  - `shared_state` \u2014 other writers and readers of the files, environment variables, HOME, locks, and processes the change touches.\n  - `callers` \u2014 callers of the code being changed, and the user paths each serves.\n  - `imitated_steps` \u2014 the existing step the change imitates, and the settings it reads.\n  - `scope_boundaries` \u2014 modes and paths that must not change.\n- **evidence**: one of these forms:\n  - `file:line` \u2014 cite a file and line number from the repository (for code that exists).\n  - `absent: <path or glob>` \u2014 when the pitfall is about something missing (no tests, no config file). A glob like `tests/test_*.py` is accepted. The gate verifies the path or glob does NOT match anything in the worktree.\n  - `brief.json` or `research/<slug>.md` \u2014 cite a run artifact when evidence comes from the brief or research, not from repository code.\n- **prescription**: what a correct design must do about it.\n\nSort by risk (high first). Write `pitfalls.json` as a JSON array of these objects. Then write `pitfalls.md` as a human-readable rendering of the same list. Do not read strategy.json or design.md \u2014 this step is independent of them.",
-      "tools": [],
-      "timeout": null,
-      "max_iterations": 1,
-      "post_checks": [],
-      "_type": "AgentNode"
-    },
     "prepare": {
       "id": "prepare",
       "reads": [],
@@ -702,6 +665,18 @@
       "notes": "head the code context with what it was made from (the graph, or the files and why) for the later prompts",
       "_type": "FnNode"
     },
+    "record_pitfalls": {
+      "id": "record_pitfalls",
+      "reads": [
+        "pitfalls.md"
+      ],
+      "writes": [],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_dsh.design_ops:record_pitfalls",
+      "callable_name": "refactory_dsh.design_ops:record_pitfalls",
+      "notes": "publish the pitfalls fact from the research director\u2019s pitfalls.md",
+      "_type": "FnNode"
+    },
     "repair_probes": {
       "id": "repair_probes",
       "reads": [
@@ -771,12 +746,14 @@
         "research-review.txt"
       ],
       "writes": [
+        "pitfalls.json",
+        "pitfalls.md",
         "research-plan.json"
       ],
       "blocking": true,
       "role": "ceo",
       "model": "",
-      "prompt_template": "Artifact name: {{name}}\nBrief: {{brief}}\nIt will be checked by running, from {{check_root}}:\n    {{check}}\n\n## Research scope\n{{research_scope}}\n\n{% if presize_scope %}{% if presize_scope_reason %}Sized before research by reading the code: {{presize_scope}} \u2014 {{presize_scope_reason}}. This is context; you decide how many questions you need.\n\n{% endif %}{% endif %}{% if graph_context %}## Code context\n{{graph_context}}\n{% endif %}You are the research director. Decide what has to be learned before this artifact can be designed: usually three to five questions for a full design, while a scoped change often needs only one focused question (more when it spans unrelated parts of the code); you decide. Each must be answerable by reading {{source}} \u2014 including the source code of tools and libraries the change depends on, not only the files it changes \u2014 or by running something there. For a scoped change, the question covers the changed function, every caller of it and the tests that pin its current behaviour, all read in {{source}}. In its subagent's task, say to answer by reading that code (running it if useful), not to survey the repository or search the web, to write a short note citing file:line, and to report any further reach in the footprint: the run widens the research when it finds some. Spawn one subagent per question{% if graph_context %}, telling each the code context lines its question needs,{% endif %} and have each write its findings to `research/<slug>.md` under the run directory, then write `research-plan.json` yourself.\n\n## Footprint\nRecord a `footprint` object on every direction, with exactly these three keys, each a list. A direction that touches no code records an empty footprint: `{\"existing_functions\": [], \"new_items\": [], \"shared_engine\": []}`.\n\n- `existing_functions`: each entry is a string `\"path:line name\"` for an existing function the direction's change modifies: one function per entry, the line its definition starts on, and its path as the target's checkout shows it. Test files, test functions and docs are neither touched functions nor added items.\n- `new_items`: each entry is a string naming what is added and the path it goes in \u2014 a module, class, graph node, edge, node field, record or data shape, knob, entry point, wiring helper, or any new non-test source file. Give the file:line where it would be added or wired.\n- `shared_engine`: a list of `\"path:line\"` citations of the engine code the change modifies \u2014 code that every run of the target passes through, such as its executor, scheduler, worker dispatch, or compilation or lowering step. A function is not an engine because several gates or modes call it. Empty when the change does not touch one.\n- Wording in the brief about the change's size (\"small\", \"a one-line fix\", \"a scoped change\", \"a full change\") is a claim to check against the code, never a footprint.\n\n{% if code_graph_paragraph %}{{code_graph_paragraph}}\n\n{% endif %}## What was wrong with the last plan\n{{research_review}}\n\n## The plan's shape\nWrite one JSON array and nothing else, one object per direction:\n\n[{\"focus\": \"<the question this direction answers>\",\n  \"slug\": \"<a file-name-safe name for it>\",\n  \"finding\": \"<what the answer is, in one paragraph>\",\n  \"ids\": [\"FND-<slug>-1\", \"FND-<slug>-2\"]}]\n\nRules:\n- Usually three to five directions for a full design; a scoped change often needs only one. You decide how many. The research scope is the one given above; a sizing step may set it before research.\n- `slug` is lower-case letters, digits and dashes only, and `research/<slug>.md` is\n  where that direction's long form belongs.\n- `finding` states what the answer *is*. A direction nobody could answer says so in\n  the finding (\"not answered: <why>\") rather than being dropped or invented.\n- Each finding in `research/<slug>.md` is a heading `### FND-<slug>-<n> \u2014 <the finding>`,\n  numbered from 1 within the file, and `ids` lists them.\n- A plan that says subagents are still working is not a plan: by the time you answer,\n  the work is either done or it is not.\n",
+      "prompt_template": "Artifact name: {{name}}\nBrief: {{brief}}\nIt will be checked by running, from {{check_root}}:\n    {{check}}\n\n## Research scope\n{{research_scope}}\n\n{% if presize_scope %}{% if presize_scope_reason %}Sized before research by reading the code: {{presize_scope}} \u2014 {{presize_scope_reason}}. This is context; you decide how many questions you need.\n\n{% endif %}{% endif %}{% if graph_context %}## Code context\n{{graph_context}}\n{% endif %}You are the research director. Decide what has to be learned before this artifact can be designed: usually three to five questions for a full design, while a scoped change often needs only one focused question (more when it spans unrelated parts of the code); you decide. Each must be answerable by reading {{source}} \u2014 including the source code of tools and libraries the change depends on, not only the files it changes \u2014 or by running something there. For a scoped change, the question covers the changed function, every caller of it and the tests that pin its current behaviour, all read in {{source}}. In its subagent\u2019s task, say to answer by reading that code (running it if useful), not to survey the repository or search the web, to write a short note citing file:line, and to report any further reach in the footprint: the run widens the research when it finds some. Spawn one subagent per question{% if graph_context %}, telling each the code context lines its question needs,{% endif %} and have each write its findings to `research/<slug>.md` under the run directory, then write `research-plan.json` yourself.\n\n## Footprint\nRecord a `footprint` object on every direction, with exactly these three keys, each a list. A direction that touches no code records an empty footprint: `{\"existing_functions\": [], \"new_items\": [], \"shared_engine\": []}`.\n\n- `existing_functions`: each entry is a string `\"path:line name\"` for an existing function the direction's change modifies: one function per entry, the line its definition starts on, and its path as the target's checkout shows it. Test files, test functions and docs are neither touched functions nor added items.\n- `new_items`: each entry is a string naming what is added and the path it goes in \u2014 a module, class, graph node, edge, node field, record or data shape, knob, entry point, wiring helper, or any new non-test source file. Give the file:line where it would be added or wired.\n- `shared_engine`: a list of `\"path:line\"` citations of the engine code the change modifies \u2014 code that every run of the target passes through, such as its executor, scheduler, worker dispatch, or compilation or lowering step. A function is not an engine because several gates or modes call it. Empty when the change does not touch one.\n- Wording in the brief about the change's size (\"small\", \"a one-line fix\", \"a scoped change\", \"a full change\") is a claim to check against the code, never a footprint.\n\n{% if code_graph_paragraph %}{{code_graph_paragraph}}\n\n{% endif %}## What was wrong with the last plan\n{{research_review}}\n\n## The plan\u2019s shape\nWrite one JSON array and nothing else, one object per direction:\n\n[{\"focus\": \"<the question this direction answers>\",\n  \"slug\": \"<a file-name-safe name for it>\",\n  \"finding\": \"<what the answer is, in one paragraph>\",\n  \"ids\": [\"FND-<slug>-1\", \"FND-<slug>-2\"]}]\n\nRules:\n- Usually three to five directions for a full design; a scoped change often needs only one. You decide how many. The research scope is the one given above; a sizing step may set it before research.\n- `slug` is lower-case letters, digits and dashes only, and `research/<slug>.md` is\n  where that direction's long form belongs.\n- `finding` states what the answer *is*. A direction nobody could answer says so in\n  the finding (\"not answered: <why>\") rather than being dropped or invented.\n- Each finding in `research/<slug>.md` is a heading `### FND-<slug>-<n> \u2014 <the finding>`,\n  numbered from 1 within the file, and `ids` lists them.\n- A plan that says subagents are still working is not a plan: by the time you answer,\n  the work is either done or it is not.\n\n\n## Pitfalls\nAfter writing `research-plan.json`, identify the risks a correct design must account for. Read the repository and the brief. For a scoped change, list at most five: only the risks a correct design of this change must account for.\n\nFor each pitfall, provide:\n- **id**: PIT-001, PIT-002, etc.\n- **risk**: high, medium, or low.\n- **category**: exactly one of:\n  - `pinning_tests` \u2014 tests that pin current behaviour. Name the file, the line, and the exact assertion text. Say whether the change must keep it or deliberately change it.\n  - `repo_conventions` \u2014 the repository's own rules and conventions, taken from its code, docs and agent instructions (CLAUDE.md, AGENTS.md, CONTRIBUTING, or similar) with citations. Never use a built-in list.\n  - `shared_state` \u2014 other writers and readers of the files, environment variables, HOME, locks, and processes the change touches.\n  - `callers` \u2014 callers of the code being changed, and the user paths each serves.\n  - `imitated_steps` \u2014 the existing step the change imitates, and the settings it reads.\n  - `scope_boundaries` \u2014 modes and paths that must not change.\n- **evidence**: one of these forms:\n  - `file:line` \u2014 cite a file and line number from the repository (for code that exists).\n  - `absent: <path or glob>` \u2014 when the pitfall is about something missing (no tests, no config file). A glob like `tests/test_*.py` is accepted. The gate verifies the path or glob does NOT match anything in the worktree.\n  - `brief.json` or `research/<slug>.md` \u2014 cite a run artifact when evidence comes from the brief or research, not from repository code.\n- **prescription**: what a correct design must do about it.\n\nSort by risk (high first). Write `pitfalls.json` as a JSON array of these objects, and `pitfalls.md` as a human-readable rendering. Do not read strategy.json or design.md \u2014 pitfalls are independent of them.",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -802,7 +779,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:route_refine_design",
-      "gate_prompt": "on a refine, skip research and strategy and go straight to design_doc; on a finish whose items are all concrete, answer gate_strategy proceed up front",
+      "gate_prompt": "on a refine, skip research and strategy and go straight to design; on a finish whose items are all concrete, answer gate_strategy proceed up front",
       "max_iterations": 2,
       "_type": "GateNode"
     },
@@ -831,7 +808,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:scope_reloop",
-      "gate_prompt": "route to synthesize_strategy (approach) or design_doc (document)",
+      "gate_prompt": "route the reloop to the right target",
       "max_iterations": 4,
       "_type": "GateNode"
     },
@@ -889,7 +866,7 @@
       "blocking": true,
       "role": "ceo",
       "model": "",
-      "prompt_template": "Artifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}; read what is there before choosing.\nThe check, run from {{check_root}}:\n    {{check}}\n\n## Pitfalls\n{{pitfalls}}\n\n{% if graph_context %}## Code context\n{{graph_context}}\n{% endif %}## What the research found\n{{research}}\n\n{% if strategy_plan %}## The perspectives\n{{strategy_plan}}\n\n{% else %}## Research scope\n{{research_scope}}\n\n{% if presize_scope %}{% if presize_scope_reason %}Before research: {{presize_scope}} \u2014 {{presize_scope_reason}}\n{% endif %}{% endif %}{% if research_widened %}Research was widened after a lean pass: {{research_widened}}\n{% endif %}After research: {{research_scope}} \u2014 {{research_scope_reason}}\n\n{% if presize_scope == 'scoped' %}{% if research_widened == '' %}A small, contained change usually needs few perspectives, and short ones; the simplest-thing and what-the-check-misses angles may be one perspective. Tell each subagent the scale and its reason, and ask for a short file that states only findings that change what gets built. You decide how many perspectives and how long.\n\n{% endif %}{% endif %}You are the strategy director. From the research, choose between two and five perspectives on how this artifact could be built \u2014 including the simplest thing that could pass the check, and one that says what the check will not catch. Spawn one subagent per perspective and have it write `strategy/<slug>.md` under the run directory, with each finding as a heading `### FND-<slug>-<n> \u2014 <the finding>`, numbered from 1 within the file. Then write `strategy-plan.json` as an array of `{\"perspective\", \"slug\", \"intent_items\", \"ids\"}` objects, where `intent_items` lists the asks from the brief that perspective covers and `ids` lists the `FND-<slug>-<n>` ids from that perspective's file. Every ask must be covered.\n\nOnce you have written the perspectives and `strategy-plan.json`, compile them into the strategy.\n\n{% endif %}Acceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope.\n\nCompile the perspectives into one plan: what will be built, which files it needs, how the check will pass, and what is deliberately out of scope with the user's agreement. Every remaining ask in the brief must appear in the plan; an unmet ask remains unresolved. For each ask distinguish what the supplied check establishes from what still needs independent evidence. Plan executable semantic checks for the gaps; a successful command or an existing output file does not establish that the output means what the user requested.{% if deliverable_kind != 'repository_change' %} For exchange formats, plan acceptance by an established consuming application or independent format reader, not just a parser the artifact author writes.{% endif %}\n\nThe research detail files (`research/*.md`) and strategy detail files (`strategy/*.md`) are available as reads. Each carries finding ids (`FND-<slug>-<n>`). Use the findings that change what will be built, citing their ids; the rest stay in those files for the design to read.",
+      "prompt_template": "Artifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}; read what is there before choosing.\nThe check, run from {{check_root}}:\n    {{check}}\n\n## Pitfalls\n{{pitfalls}}\n\n{% if graph_context %}## Code context\n{{graph_context}}\n{% endif %}## What the research found\n{{research}}\n\n{% if strategy_plan %}## The perspectives\n{{strategy_plan}}\n\n{% else %}## Research scope\n{{research_scope}}\n\n{% if presize_scope %}{% if presize_scope_reason %}Before research: {{presize_scope}} \u2014 {{presize_scope_reason}}\n{% endif %}{% endif %}{% if research_widened %}Research was widened after a lean pass: {{research_widened}}\n{% endif %}After research: {{research_scope}} \u2014 {{research_scope_reason}}\n\n{% if presize_scope == \u2019scoped\u2019 %}{% if research_widened == \u2019\u2019 %}A small, contained change usually needs few perspectives, and short ones; the simplest-thing and what-the-check-misses angles may be one perspective. Tell each subagent the scale and its reason, and ask for a short file that states only findings that change what gets built. You decide how many perspectives and how long.\n\n{% endif %}{% endif %}You are the strategy director. From the research, choose between two and five perspectives on how this artifact could be built \u2014 including the simplest thing that could pass the check, and one that says what the check will not catch. Spawn one subagent per perspective and have it write `strategy/<slug>.md` under the run directory, with each finding as a heading `### FND-<slug>-<n> \u2014 <the finding>`, numbered from 1 within the file. Then write `strategy-plan.json` as an array of `{\"perspective\", \"slug\", \"intent_items\", \"ids\"}` objects, where `intent_items` lists the asks from the brief that perspective covers and `ids` lists the `FND-<slug>-<n>` ids from that perspective's file. Every ask must be covered.\n\nOnce you have written the perspectives and `strategy-plan.json`, compile them into the strategy.\n\n{% endif %}Acceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope.\n\nCompile the perspectives into one plan: what will be built, which files it needs, how the check will pass, and what is deliberately out of scope with the user\u2019s agreement. Every remaining ask in the brief must appear in the plan; an unmet ask remains unresolved. For each ask distinguish what the supplied check establishes from what still needs independent evidence. Plan executable semantic checks for the gaps; a successful command or an existing output file does not establish that the output means what the user requested.{% if deliverable_kind != \u2019repository_change\u2019 %} For exchange formats, plan acceptance by an established consuming application or independent format reader, not just a parser the artifact author writes.{% endif %}\n\nThe research detail files (`research/*.md`) and strategy detail files (`strategy/*.md`) are available as reads. Each carries finding ids (`FND-<slug>-<n>`). Use the findings that change what will be built, citing their ids; the rest stay in those files for the design to read.",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -1008,7 +985,7 @@
       "condition": "reloop"
     },
     {
-      "source": "design_doc",
+      "source": "design",
       "target": "check_design_claims",
       "condition": null
     },
@@ -1049,7 +1026,7 @@
     },
     {
       "source": "gate_design_review",
-      "target": "design_doc",
+      "target": "design",
       "condition": "reloop"
     },
     {
@@ -1068,16 +1045,6 @@
       "condition": "proceed"
     },
     {
-      "source": "gate_pitfalls",
-      "target": "pitfalls_researcher",
-      "condition": "reloop"
-    },
-    {
-      "source": "gate_pitfalls",
-      "target": "route_strategy",
-      "condition": "proceed"
-    },
-    {
       "source": "gate_probes",
       "target": "repair_probes",
       "condition": "repair"
@@ -1089,7 +1056,7 @@
     },
     {
       "source": "gate_research",
-      "target": "classify_scale",
+      "target": "record_pitfalls",
       "condition": "proceed"
     },
     {
@@ -1143,11 +1110,6 @@
       "condition": "skip"
     },
     {
-      "source": "pitfalls_researcher",
-      "target": "gate_pitfalls",
-      "condition": null
-    },
-    {
       "source": "prepare",
       "target": "route_refine_design",
       "condition": null
@@ -1193,6 +1155,11 @@
       "condition": null
     },
     {
+      "source": "record_pitfalls",
+      "target": "classify_scale",
+      "condition": null
+    },
+    {
       "source": "repair_probes",
       "target": "rerun_probes",
       "condition": null
@@ -1219,7 +1186,7 @@
     },
     {
       "source": "route_refine_design",
-      "target": "design_doc",
+      "target": "design",
       "condition": "light"
     },
     {
@@ -1234,8 +1201,13 @@
     },
     {
       "source": "scope_reloop",
-      "target": "design_doc",
+      "target": "design",
       "condition": "document"
+    },
+    {
+      "source": "scope_reloop",
+      "target": "research_director",
+      "condition": "research"
     },
     {
       "source": "scope_reloop",
@@ -1249,18 +1221,18 @@
     },
     {
       "source": "synthesize_strategy",
-      "target": "design_doc",
+      "target": "design",
       "condition": null
-    },
-    {
-      "source": "widen_research",
-      "target": "pitfalls_researcher",
-      "condition": "proceed"
     },
     {
       "source": "widen_research",
       "target": "research_director",
       "condition": "reloop"
+    },
+    {
+      "source": "widen_research",
+      "target": "route_strategy",
+      "condition": "proceed"
     }
   ],
   "start_node": "prepare",
@@ -1300,11 +1272,10 @@
     "apply_corrections__system_prompt": "",
     "classify_reloop__system_prompt": "",
     "code_reviewer__system_prompt": "",
-    "design_doc__system_prompt": "",
+    "design__system_prompt": "",
     "emit__system_prompt": "",
     "explore_code__system_prompt": "",
     "overwatch__system_prompt": "",
-    "pitfalls_researcher__system_prompt": "",
     "qa_director__system_prompt": "",
     "repair_probes__system_prompt": "",
     "research_director__system_prompt": "",
@@ -1691,7 +1662,7 @@
       "description": "system prompt for code_reviewer",
       "required": false
     },
-    "design_doc__system_prompt": {
+    "design__system_prompt": {
       "default": "",
       "kind": "str",
       "lo": null,
@@ -1699,7 +1670,7 @@
       "enum": [],
       "values": [],
       "frozen": false,
-      "description": "system prompt for design_doc",
+      "description": "system prompt for design",
       "required": false
     },
     "emit__system_prompt": {
@@ -1733,17 +1704,6 @@
       "values": [],
       "frozen": false,
       "description": "system prompt for overwatch",
-      "required": false
-    },
-    "pitfalls_researcher__system_prompt": {
-      "default": "",
-      "kind": "str",
-      "lo": null,
-      "hi": null,
-      "enum": [],
-      "values": [],
-      "frozen": false,
-      "description": "system prompt for pitfalls_researcher",
       "required": false
     },
     "qa_director__system_prompt": {

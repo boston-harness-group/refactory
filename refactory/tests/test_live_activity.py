@@ -647,7 +647,7 @@ def test_step_tokens_sums_workers_by_node_id(tmp_path):
         'worker_id': 'w3', 'node_id': 'strategy',
         'usage': {'status': 'measured', 'tokens': 2000},
     }))
-    spine = {'status': 'executing', 'nodes': ['design_doc'],
+    spine = {'status': 'executing', 'nodes': ['design'],
              'completed': ['research_director', 'strategy']}
     (directory / 'spine-status.json').write_text(json.dumps(spine))
     authoring = console._authoring(tmp_path, spine)

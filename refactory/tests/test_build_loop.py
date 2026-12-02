@@ -59,7 +59,7 @@ def test_design_graph_is_its_front_plus_the_shared_loop():
     assert crossing == {("gate_strategy", build_loop.ENTRY, "proceed")}
     # The front keeps design's own steps.
     front = set(full.nodes) - LOOP_NODES
-    assert {"prepare", "research_director", "design_doc", "gate_strategy"} <= front
+    assert {"prepare", "research_director", "design", "gate_strategy"} <= front
 
 
 def test_design_adds_no_loop_node_itself(monkeypatch):
@@ -208,7 +208,7 @@ def test_only_reviewers_are_told_to_mark_noncompliance_blocking():
     graphs = _graphs()
     for key, graph in graphs.items():
         assert BLOCKING_LINE not in graph.nodes["emit"].prompt_template, key
-    for node in ("synthesize_strategy", "design_doc"):
+    for node in ("synthesize_strategy", "design"):
         assert BLOCKING_LINE not in graphs["design"].nodes[node].prompt_template, node
     for key in FULL:
         for node in ("code_reviewer", "qa_director"):

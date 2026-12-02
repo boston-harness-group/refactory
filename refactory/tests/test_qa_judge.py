@@ -1294,7 +1294,7 @@ def test_a_repository_change_is_not_told_how_to_check_drawings_or_units(tmp_path
     from refactory_dsh.nn.executor import render
 
     graph = DesignMode().build()
-    checks = {"design_doc": "For visual output", "synthesize_strategy": "For exchange formats",
+    checks = {"design": "For visual output", "synthesize_strategy": "For exchange formats",
               "code_reviewer": "count/role binding", "qa_director": "sign/unit encodings"}
     for kind, shown in (("artifact", True), ("repository_change", False)):
         ctx = RunContext(tmp_path, facts={"deliverable_kind": kind})

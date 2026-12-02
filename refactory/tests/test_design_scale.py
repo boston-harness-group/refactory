@@ -203,8 +203,8 @@ def test_the_design_phase_prompts_scale_with_the_change():
     assert "you decide" in director
     assert "or one to three for a scoped change" not in director
     assert "a scoped change often needs only one. You decide how many." in director
-    assert "{{research_scope}}" in nodes["pitfalls_researcher"].prompt_template
-    assert "list at most five" in nodes["pitfalls_researcher"].prompt_template
+    assert "{{research_scope}}" in nodes["research_director"].prompt_template
+    assert "list at most five" in nodes["research_director"].prompt_template
     # A scoped change has no perspectives step: route_strategy sends it past
     # strategy_director (test_design_short_path.py).
     graph = DesignMode().build()
@@ -214,9 +214,9 @@ def test_the_design_phase_prompts_scale_with_the_change():
 def test_the_design_does_not_account_for_every_finding():
     nodes = DesignMode().build().nodes
     assert "Carry every finding id forward" not in nodes["synthesize_strategy"].prompt_template
-    design_doc = nodes["design_doc"].prompt_template
-    assert "neither addressed nor set aside is blocking" not in design_doc
-    assert "where it changes a decision" in design_doc
+    design_tmpl = nodes["design"].prompt_template
+    assert "neither addressed nor set aside is blocking" not in design_tmpl
+    assert "where it changes a decision" in design_tmpl
     # Nothing reviews the design before the person does.
     assert "design_review" not in nodes
 
@@ -1655,7 +1655,7 @@ def test_a_graph_without_the_sizer_runs_as_today(tmp_path):
             # The code explorer stays: research declares its file.
             {"source": "route_refine_design", "target": "await_code_graph", "condition": "proceed"},
             {"source": "record_graph_context", "target": "research_director", "condition": None},
-            {"source": "classify_scale", "target": "pitfalls_researcher", "condition": None}]
+            {"source": "classify_scale", "target": "route_strategy", "condition": None}]
         # The sizer's own knobs (its system prompt) go with it, and build_code_graph's
         # knobs with it; the explorer keeps the two it reads.
         for knob in [knob for knob in state["knobs"]

@@ -394,10 +394,10 @@ def test_scripted_design_run_dropped_finding(tmp_path):
     assert result.exit_ok, result.error
 
     # One design round: the uncovered finding did not send the design back.
-    design_doc_prompts = [
+    design_prompts = [
         p for p in model.prompts if 'What the design checks found' in p
     ]
-    assert len(design_doc_prompts) == 1
+    assert len(design_prompts) == 1
     assert 'FND-extra-1: MISSING' in result.facts['finding_coverage']
     assert 'FND-extra-1' not in result.facts['design_review_advisory']
     assert result.facts['design_review_status'].startswith('Design review: PASS')

@@ -371,9 +371,9 @@ def test_queries_with_no_node_count_when_the_explorer_was_the_one_node_running(t
     events = [{"at": at(100), "node_id": "explore_code", "kind": "node_started"},
               {"at": at(200), "node_id": "explore_code", "kind": "node_completed"},
               {"at": at(300), "node_id": "size_change", "kind": "node_started"},
-              {"at": at(300), "node_id": "pitfalls_researcher", "kind": "node_started"},
+              {"at": at(300), "node_id": "record_pitfalls", "kind": "node_started"},
               {"at": at(400), "node_id": "size_change", "kind": "node_completed"},
-              {"at": at(400), "node_id": "pitfalls_researcher", "kind": "node_completed"}]
+              {"at": at(400), "node_id": "record_pitfalls", "kind": "node_completed"}]
     (run / ".refactory" / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
     queries = [{"node": None, "at": 150, "status": "ready"},
                {"node": None, "at": 160, "status": "ready"},
@@ -414,8 +414,8 @@ def test_recording_twice_keeps_one_heading(tmp_path):
 
 # ── the design graph ──────────────────────────────────────────────────────────
 
-READERS = ("size_change", "research_director", "pitfalls_researcher",
-           "synthesize_strategy", "design_doc", "emit")
+READERS = ("size_change", "research_director",
+           "synthesize_strategy", "design", "emit")
 
 
 def test_the_explorer_runs_before_sizing_and_the_sizer_before_research():

@@ -119,12 +119,11 @@ SCRIPT: dict[str, list[Any]] = {
                                  "footprint": {"existing_functions": ["tool.py:1 VERSION"],
                                                "new_items": [], "shared_engine": []},
                                  "cross_cutting": []}])],
-    "research_director": [LEAN_RESEARCH],
-    "pitfalls_researcher": [{"text": PITFALLS_ANSWER, "files": {"pitfalls.md": "# Pitfalls\n\n(scripted)\n"}}],
+    "research_director": [{"text": LEAN_RESEARCH, "files": {"pitfalls.md": "# Pitfalls\n\n(scripted)\n"}}],
     "synthesize_strategy": [{"text": "one plan", "files": {
         "strategy/simplest.md": "### FND-simplest-1 — the simplest thing\n\n# simplest\n\nDetails.\n",
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],
-    "design_doc": [DESIGN_DOC_ANSWER],
+    "design": [DESIGN_DOC_ANSWER],
     "apply_corrections": [DESIGN_DOC_ANSWER.replace("## Changes\n\n- tool.py\n",
                                                     "## Changes\n\n- tool.py, with a NAME constant\n")],
     # The first build breaks the pinning test; the self-check sends it back, and the
