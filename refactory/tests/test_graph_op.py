@@ -1481,3 +1481,352 @@ def test_counting_pack_code_judge_no_model(tmp_path, monkeypatch):
 
     assert result.exit_ok, f"walker failed: {result.error}"
     assert "finish_check" in result.gate_verdicts
+
+
+# ── skeleton → scratch-repo → worktree flow tests ──────────────────────
+
+
+def _init_scratch_repo(repo: Path, source: Path | None = None) -> None:
+    """Create a scratch git repo like ``package_delivery.open_repo``."""
+    import shutil
+    import subprocess
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)],
+                   capture_output=True, check=True)
+    if source is not None:
+        for item in source.iterdir():
+            if item.name == "__pycache__":
+                continue
+            if item.is_dir():
+                shutil.copytree(item, repo / item.name)
+            else:
+                shutil.copy2(item, repo / item.name)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"],
+                   capture_output=True, check=True)
+    subprocess.run(
+        ["git", "-C", str(repo),
+         "-c", "user.name=Test", "-c", "user.email=test@test",
+         "commit", "-q", "--allow-empty", "-m", "base"],
+        capture_output=True, check=True)
+
+
+def _clone_at_head(repo: Path, dest: Path) -> None:
+    """Simulate the builder's workspace: a checkout of the repo's HEAD."""
+    import subprocess
+    head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    dest.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "clone", "-q", "--shared", str(repo), str(dest)],
+        capture_output=True, check=True)
+    subprocess.run(
+        ["git", "-C", str(dest), "checkout", "-q", head],
+        capture_output=True, check=True)
+
+
+class _FakeCtx:
+    """Minimal context for build_skeleton."""
+    def __init__(self, workdir, facts=None, knobs=None):
+        self.workdir = workdir
+        self.facts = dict(facts or {})
+        self._knobs = dict(knobs or {})
+
+    def knob(self, name, default=None):
+        return self._knobs.get(name, default)
+
+
+def test_skeleton_new_package_reaches_builder_worktree(tmp_path):
+    """(a) New package: the builder's worktree mode.py has the skeleton
+    wiring before emit — rendered through the real scratch-repo flow."""
+    from refactory_dsh.skeleton import (
+        SKELETON_STATE_FILE, build_seed_state, apply_operator_plan,
+        build_skeleton,
+    )
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+
+    # Create an empty scratch repo (new package — no mode.py yet).
+    repo = workdir / "package-repo"
+    _init_scratch_repo(repo, source=None)
+
+    # Write operator plan.
+    ops = [
+        {"op": "loop", "step": "work", "judge": "agent",
+         "text": "Check whether the work is acceptable."},
+    ]
+    (workdir / "operator-plan.json").write_text(json.dumps(ops))
+
+    # Run build_skeleton through the real function.
+    ctx = _FakeCtx(workdir, facts={"name": "new_pkg", "task_ref": ""},
+                   knobs={})
+    result = build_skeleton(ctx)
+    assert result["skeleton_built"], f"skeleton not built: {result}"
+
+    # The repo should now have a committed mode.py.
+    mode_py = repo / "mode.py"
+    assert mode_py.is_file(), "mode.py should exist in scratch repo"
+
+    # Clone the repo at HEAD (simulating the builder's workspace).
+    builder_ws = tmp_path / "builder-clone"
+    _clone_at_head(repo, builder_ws)
+    ws_mode = builder_ws / "mode.py"
+    assert ws_mode.is_file(), "mode.py must be in builder's clone"
+    source = ws_mode.read_text()
+
+    # The skeleton's work node and loop node should be in the clone.
+    state = json.loads((workdir / SKELETON_STATE_FILE).read_text())
+    for nid in state["graph"]["nodes"]:
+        assert f"'{nid}'" in source or f'"{nid}"' in source, \
+            f"skeleton node {nid!r} not in builder's mode.py"
+
+
+def test_skeleton_edit_reaches_builder_worktree_fixed_step_intact(tmp_path):
+    """(b) Edit of counting_pack's random_walk: the worktree has the
+    skeleton, and fixed_step is byte-identical."""
+    import shutil
+    from refactory_dsh.skeleton import (
+        SKELETON_STATE_FILE, build_skeleton,
+    )
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+
+    # Copy counting_pack into a scratch repo (simulates open_repo for edit).
+    packages_dir = Path(__file__).resolve().parent.parent / "refactory_packages"
+    counting = packages_dir / "counting_pack"
+    repo = workdir / "package-repo"
+    _init_scratch_repo(repo, source=counting)
+
+    original_source = (repo / "mode.py").read_text()
+
+    # Write operator plan.
+    ops = [
+        {"op": "loop", "step": "work", "judge": "agent",
+         "text": "Check whether the work is done."},
+    ]
+    (workdir / "operator-plan.json").write_text(json.dumps(ops))
+
+    ctx = _FakeCtx(workdir,
+                   facts={"name": "counting_pack",
+                          "revision_of": "counting_pack/random_walk",
+                          "task_ref": ""},
+                   knobs={})
+    result = build_skeleton(ctx)
+    assert result["skeleton_built"], f"skeleton not built: {result}"
+
+    # Clone at HEAD — builder's workspace.
+    builder_ws = tmp_path / "builder-clone"
+    _clone_at_head(repo, builder_ws)
+    ws_source = (builder_ws / "mode.py").read_text()
+
+    # The skeleton's nodes should appear in the clone.
+    state = json.loads((workdir / SKELETON_STATE_FILE).read_text())
+    for nid in state["graph"]["nodes"]:
+        assert f"'{nid}'" in ws_source or f'"{nid}"' in ws_source, \
+            f"skeleton node {nid!r} not in builder's mode.py"
+
+    # FixedStep must be byte-identical to original.
+    import ast
+    orig_tree = ast.parse(original_source)
+    new_tree = ast.parse(ws_source)
+    for tree, label in [(orig_tree, "original"), (new_tree, "new")]:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and node.name == "FixedStep":
+                break
+        else:
+            pytest.fail(f"FixedStep not found in {label}")
+    orig_fixed = ast.get_source_segment(original_source, [
+        n for n in ast.walk(orig_tree)
+        if isinstance(n, ast.ClassDef) and n.name == "FixedStep"
+    ][0])
+    new_fixed = ast.get_source_segment(ws_source, [
+        n for n in ast.walk(new_tree)
+        if isinstance(n, ast.ClassDef) and n.name == "FixedStep"
+    ][0])
+    assert orig_fixed == new_fixed, "FixedStep must be byte-identical"
+
+
+def test_skeleton_builder_drop_route_caught_keep_passes(tmp_path):
+    """(c) A builder that drops the route fails at the emit gate; one that
+    keeps it and adds contents passes."""
+    import copy
+    from refactory_dsh.render_mode import replace_build
+    from refactory_dsh.skeleton import (
+        SKELETON_STATE_FILE, build_seed_state, apply_operator_plan,
+        build_skeleton, check_skeleton_wiring,
+    )
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+
+    repo = workdir / "package-repo"
+    pkg = _make_package_dir(tmp_path, "my_mode")
+    _init_scratch_repo(repo, source=pkg)
+
+    ops = [
+        {"op": "loop", "step": "work", "judge": "agent",
+         "text": "Check."},
+        {"op": "route", "after": "work", "judge": "agent",
+         "text": "Route.",
+         "to": {"high": {"kind": "agent", "text": "Good.", "takes_over": "work"},
+                "low": {"kind": "agent", "text": "Fix.", "takes_over": "work"}}},
+    ]
+    (workdir / "operator-plan.json").write_text(json.dumps(ops))
+
+    ctx = _FakeCtx(workdir, facts={"name": "pkg", "task_ref": ""},
+                   knobs={})
+    result = build_skeleton(ctx)
+    assert result["skeleton_built"]
+    state = json.loads((workdir / SKELETON_STATE_FILE).read_text())
+
+    # Clone at HEAD — the builder's workspace.
+    builder_ws = tmp_path / "builder-clone"
+    _clone_at_head(repo, builder_ws)
+
+    # Builder that keeps wiring and fills in contents: passes.
+    builder_state = copy.deepcopy(state)
+    builder_state["graph"]["nodes"]["work"]["prompt_template"] = "Real work."
+    good_build = render_build(builder_state)
+    source = (builder_ws / "mode.py").read_text()
+    source = replace_build(source, "TestMode", good_build)
+    (builder_ws / "mode.py").write_text(source)
+    problems = check_skeleton_wiring(workdir, builder_ws)
+    assert problems == [], f"good builder should pass: {problems}"
+    assert "Real work." in (builder_ws / "mode.py").read_text()
+
+    # Builder that drops route: fails.
+    tampered = copy.deepcopy(state)
+    tampered["graph"]["nodes"] = {
+        nid: n for nid, n in tampered["graph"]["nodes"].items()
+        if "route" not in nid
+    }
+    tampered["graph"]["edges"] = [
+        e for e in tampered["graph"]["edges"]
+        if "route" not in e["source"] and "route" not in e["target"]
+    ]
+    bad_build = render_build(tampered)
+    source = (builder_ws / "mode.py").read_text()
+    source = replace_build(source, "TestMode", bad_build)
+    (builder_ws / "mode.py").write_text(source)
+    problems = check_skeleton_wiring(workdir, builder_ws)
+    assert any("route" in p and "missing" in p for p in problems), \
+        f"dropped route should be caught: {problems}"
+
+
+def test_skeleton_sendback_repair_starts_from_skeleton(tmp_path):
+    """(d) After a send-back, the repair attempt still starts from the
+    skeleton plus the builder's work."""
+    import copy
+    import subprocess
+    from refactory_dsh.render_mode import replace_build
+    from refactory_dsh.skeleton import (
+        SKELETON_STATE_FILE, build_skeleton, check_skeleton_wiring,
+    )
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+
+    repo = workdir / "package-repo"
+    pkg = _make_package_dir(tmp_path, "my_mode")
+    _init_scratch_repo(repo, source=pkg)
+
+    ops = [
+        {"op": "loop", "step": "work", "judge": "agent",
+         "text": "Check."},
+    ]
+    (workdir / "operator-plan.json").write_text(json.dumps(ops))
+
+    ctx = _FakeCtx(workdir, facts={"name": "pkg", "task_ref": ""},
+                   knobs={})
+    result = build_skeleton(ctx)
+    assert result["skeleton_built"]
+    state = json.loads((workdir / SKELETON_STATE_FILE).read_text())
+
+    # First attempt: builder adds contents and commits.
+    builder_state = copy.deepcopy(state)
+    builder_state["graph"]["nodes"]["work"]["prompt_template"] = "Attempt 1."
+    build_src = render_build(builder_state)
+    source = (repo / "mode.py").read_text()
+    source = replace_build(source, "TestMode", build_src)
+    (repo / "mode.py").write_text(source)
+    subprocess.run(
+        ["git", "-C", str(repo), "add", "-A"],
+        capture_output=True, check=True)
+    subprocess.run(
+        ["git", "-C", str(repo),
+         "-c", "user.name=Test", "-c", "user.email=test@test",
+         "commit", "-q", "-m", "attempt 1"],
+        capture_output=True, check=True)
+
+    # Send-back: the repair attempt clones from the last commit.
+    repair_ws = tmp_path / "repair-clone"
+    _clone_at_head(repo, repair_ws)
+    repair_source = (repair_ws / "mode.py").read_text()
+
+    # The repair still has the skeleton wiring.
+    for nid in state["graph"]["nodes"]:
+        assert f"'{nid}'" in repair_source or f'"{nid}"' in repair_source, \
+            f"skeleton node {nid!r} missing in repair's mode.py"
+    # And the builder's contents from attempt 1.
+    assert "Attempt 1." in repair_source
+
+    # Wiring check passes on the repair worktree.
+    problems = check_skeleton_wiring(workdir, repair_ws)
+    assert problems == [], f"repair should pass: {problems}"
+
+
+def test_skeleton_edit_only_targets_named_mode(tmp_path):
+    """HIGH 2: install_skeleton and check_skeleton_wiring only touch the
+    mode being edited, leaving others byte-identical."""
+    import shutil
+    from refactory_dsh.skeleton import (
+        SKELETON_STATE_FILE, build_skeleton,
+        check_skeleton_wiring, _discover_mode_info,
+    )
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+
+    packages_dir = Path(__file__).resolve().parent.parent / "refactory_packages"
+    counting = packages_dir / "counting_pack"
+    repo = workdir / "package-repo"
+    _init_scratch_repo(repo, source=counting)
+
+    import ast
+    original_source = (repo / "mode.py").read_text()
+    orig_tree = ast.parse(original_source)
+    orig_fixed = ast.get_source_segment(original_source, [
+        n for n in ast.walk(orig_tree)
+        if isinstance(n, ast.ClassDef) and n.name == "FixedStep"
+    ][0])
+
+    ops = [
+        {"op": "loop", "step": "work", "judge": "agent",
+         "text": "Check."},
+    ]
+    (workdir / "operator-plan.json").write_text(json.dumps(ops))
+
+    ctx = _FakeCtx(workdir,
+                   facts={"name": "counting_pack",
+                          "revision_of": "counting_pack/random_walk",
+                          "task_ref": ""},
+                   knobs={})
+    result = build_skeleton(ctx)
+    assert result["skeleton_built"]
+
+    new_source = (repo / "mode.py").read_text()
+    new_tree = ast.parse(new_source)
+    new_fixed = ast.get_source_segment(new_source, [
+        n for n in ast.walk(new_tree)
+        if isinstance(n, ast.ClassDef) and n.name == "FixedStep"
+    ][0])
+    assert orig_fixed == new_fixed, "FixedStep must not be touched"
+
+    # check_skeleton_wiring with target_mode skips FixedStep too.
+    state = json.loads((workdir / SKELETON_STATE_FILE).read_text())
+    problems = check_skeleton_wiring(
+        workdir, repo, target_mode="random_walk")
+    assert problems == [], f"wiring check should pass: {problems}"

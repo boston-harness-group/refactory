@@ -349,7 +349,10 @@ def structural(ctx: Any, view: Path) -> list[str]:
         skeleton_problems: list[str] = []
         if ctx.facts.get("skeleton_built"):
             from refactory_dsh import skeleton as _skel
-            skeleton_problems = _skel.check_skeleton_wiring(ctx.workdir, root)
+            revision_of = str(ctx.facts.get("revision_of") or "")
+            target_mode = revision_of.split("/", 1)[1] if "/" in revision_of else ""
+            skeleton_problems = _skel.check_skeleton_wiring(
+                ctx.workdir, root, target_mode=target_mode)
         kept = kept_problems(root, edit_keeps(ctx))
         kept += adversarial.lock_problems(ctx.workdir, root)
         advice: list[str] = []

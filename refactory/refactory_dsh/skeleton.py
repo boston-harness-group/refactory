@@ -17,6 +17,7 @@ import ast as _ast
 import copy
 import json
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,7 @@ from refactory_dsh.nn.mode import STATE_VERSION
 from refactory_dsh.render_mode import (
     render_build, render_declare, replace_build, replace_declare,
     _find_class, _find_method, _insert_method,
-    _ensure_imports, _KNOB_IMPORT,
+    _ensure_imports, _GRAPH_IMPORT, _KNOB_IMPORT,
 )
 
 log = logging.getLogger(__name__)
@@ -151,12 +152,68 @@ def apply_operator_plan(
     return state, applied, refused
 
 
+def _render_stub_mode(name: str, mode_name: str, state: dict[str, Any]) -> str:
+    """Render a minimal ``mode.py`` for a new package with the skeleton wiring."""
+    cls_name = "".join(w.capitalize() for w in re.sub(r"[^a-zA-Z0-9]+", " ", mode_name).split())
+    if not cls_name:
+        cls_name = "NewMode"
+    build_body = render_build(state)
+    declare_body = render_declare(state)
+    source = (
+        "from __future__ import annotations\n\n"
+        "from refactory_dsh.nn.graph import Graph, Node\n"
+        "from refactory_dsh.nn.knob import Knob\n"
+        "from refactory_dsh.nn.mode import Mode\n\n\n"
+        f"class {cls_name}(Mode):\n"
+        f"    name = {mode_name!r}\n\n"
+        f"{build_body}\n\n"
+        f"{declare_body}\n\n"
+        "    def score(self, run) -> float:\n"
+        "        raise NotImplementedError\n"
+    )
+    return source
+
+
+def _render_stub_init(name: str, cls_name: str, mode_name: str) -> str:
+    """Render a minimal ``__init__.py`` for a new package."""
+    return (
+        f"from refactory_dsh.nn import Package\n"
+        f"from .mode import {cls_name}\n\n"
+        f"PACKAGE = Package(name={name!r}, modes=[{cls_name}])\n"
+    )
+
+
+def _commit_skeleton(repo: Path) -> None:
+    """Stage and commit the skeleton install into the scratch repo."""
+    import subprocess
+    subprocess.run(["git", "-C", str(repo), "add", "-A"],
+                   capture_output=True, check=True)
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Refactory",
+        "GIT_AUTHOR_EMAIL": "refactory@localhost",
+        "GIT_COMMITTER_NAME": "Refactory",
+        "GIT_COMMITTER_EMAIL": "refactory@localhost",
+    }
+    subprocess.run(
+        ["git", "-C", str(repo),
+         "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+         "-c", "commit.gpgsign=false",
+         "commit", "-q", "--no-verify", "--allow-empty",
+         "-m", "skeleton: install graph wiring"],
+        capture_output=True, check=True, env=env,
+    )
+
+
 def build_skeleton(ctx: Any) -> dict[str, Any]:
     """Op node: build the package skeleton from an operator plan.
 
     Reads ``operator-plan.json`` (written by the skeleton agent or by the plan
     step).  Creates a seed, applies each operator, writes the resulting state
     to ``skeleton-state.json`` and reports success/partial/failure.
+
+    The skeleton is installed into the run's scratch repo (``package-repo``)
+    and committed, so the first builder attempt starts from it.
     """
     workdir = ctx.workdir
     task_ref = str(ctx.facts.get("task_ref") or "")
@@ -208,10 +265,30 @@ def build_skeleton(ctx: Any) -> dict[str, Any]:
     result_path = workdir / SKELETON_STATE_FILE
     result_path.write_text(json.dumps(state, indent=2, default=str))
 
-    # Install the skeleton into mode.py so the builder starts from it.
+    # Determine target mode from revision_of (edit) or package name (new).
+    revision_of = str(ctx.facts.get("revision_of") or "")
+    target_mode = revision_of.split("/", 1)[1] if "/" in revision_of else ""
+    pkg_name = str(ctx.facts.get("name") or "")
+
+    # Install the skeleton into the scratch repo and commit it, so the
+    # builder's clone of the first attempt starts with the wiring in place.
     package_dir = workdir / "package-repo"
-    if package_dir.is_dir():
-        install_skeleton(workdir, package_dir)
+    if package_dir.is_dir() and (package_dir / ".git").exists():
+        mode_py = package_dir / "mode.py"
+        if mode_py.is_file():
+            install_skeleton(workdir, package_dir, target_mode=target_mode)
+        elif applied:
+            mode_name = target_mode or pkg_name.replace("-", "_")
+            stub = _render_stub_mode(pkg_name, mode_name, state)
+            mode_py.write_text(stub)
+            cls_name = "".join(
+                w.capitalize()
+                for w in re.sub(r"[^a-zA-Z0-9]+", " ", mode_name).split()
+            ) or "NewMode"
+            init_py = package_dir / "__init__.py"
+            if not init_py.is_file():
+                init_py.write_text(_render_stub_init(pkg_name, cls_name, mode_name))
+        _commit_skeleton(package_dir)
 
     n_applied = len(applied)
     n_refused = len(refused)
@@ -274,11 +351,18 @@ def _discover_mode_info(package_dir: Path) -> list[tuple[str, str]]:
     return info
 
 
-def install_skeleton(workdir: Path, package_dir: Path) -> list[str]:
+def install_skeleton(
+    workdir: Path,
+    package_dir: Path,
+    *,
+    target_mode: str = "",
+) -> list[str]:
     """Render the skeleton state into ``mode.py`` as ``build()`` and ``declare()``.
 
-    Replaces the target methods for each mode class discovered in *package_dir*,
-    preserving every other method and import byte-for-byte.
+    When *target_mode* is given, only the mode class whose ``name`` attribute
+    matches is touched; every other class stays byte-identical.  When empty,
+    all discovered modes receive the skeleton (backward compat for tests).
+
     Returns the mode names that received the skeleton, or an empty list
     when there is no skeleton state to install.
     """
@@ -294,7 +378,10 @@ def install_skeleton(workdir: Path, package_dir: Path) -> list[str]:
     source = mode_py.read_text()
     new_build = render_build(state)
     new_declare = render_declare(state)
-    for class_name, _mode_name in info:
+    installed: list[str] = []
+    for class_name, mode_name in info:
+        if target_mode and mode_name != target_mode:
+            continue
         source = replace_build(source, class_name, new_build)
         tree = _ast.parse(source)
         cls_node = _find_class(tree, class_name)
@@ -303,8 +390,9 @@ def install_skeleton(workdir: Path, package_dir: Path) -> list[str]:
         elif cls_node is not None:
             source = _ensure_imports(source, {"Knob": _KNOB_IMPORT})
             source = _insert_method(source, cls_node, new_declare)
+        installed.append(mode_name)
     mode_py.write_text(source)
-    return [mode_name for _, mode_name in info]
+    return installed
 
 
 def _resolve_build_from_package(package_dir: Path, class_name: str) -> dict[str, Any]:
@@ -331,12 +419,17 @@ def _resolve_build_from_package(package_dir: Path, class_name: str) -> dict[str,
         sys.modules.pop(module_name, None)
 
 
-def check_skeleton_wiring(workdir: Path, package_dir: Path) -> list[str]:
+def check_skeleton_wiring(
+    workdir: Path,
+    package_dir: Path,
+    *,
+    target_mode: str = "",
+) -> list[str]:
     """Verify that ``mode.py`` still contains every skeleton node and edge.
 
-    Returns blocking problems — one per missing node or edge — or an empty
-    list when the wiring is intact.  Called from the structural check
-    (``package_check.structural``) when ``structure_via_operators`` is ON.
+    When *target_mode* is given, only that mode's class is checked; every
+    other class is ignored.  Returns blocking problems — one per missing
+    node or edge — or an empty list when the wiring is intact.
     """
     skeleton_path = Path(workdir) / SKELETON_STATE_FILE
     if not skeleton_path.is_file():
@@ -359,6 +452,8 @@ def check_skeleton_wiring(workdir: Path, package_dir: Path) -> list[str]:
 
     problems: list[str] = []
     for class_name, mode_name in info:
+        if target_mode and mode_name != target_mode:
+            continue
         try:
             resolved_graph = _resolve_build_from_package(package_dir, class_name)
         except Exception as exc:
