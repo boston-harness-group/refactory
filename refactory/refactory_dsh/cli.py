@@ -152,6 +152,17 @@ def cmd_ceo(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
+    if authoring == "create_fast" and args.target:
+        if not args.force_fast:
+            print(
+                "create_fast is for task-bound or single-run harnesses; for a tool that changes "
+                "a repository, full create (research + design) is far more reliable. Run with "
+                "--mode create, or pass --force-fast to continue.",
+                file=sys.stderr,
+            )
+            identifier, authoring = AUTHORING["create"], "create"
+        args.target = ""
+
     # A flag a run would ignore is refused, not dropped: the person meant it. The walker's
     # mains refuse the same flags with the same messages (`run_flags`, dm-134).
     problem = run_flags.refusal(args, identifier or None, runtime=run_flags.SPINE,
@@ -694,6 +705,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--single", action="store_true", default=False, dest="single_shot",
         help="create only: build a harness for one run of one thing, with no Task "
              "binding; one of --task or --single is required",
+    )
+    ceo.add_argument(
+        "--force-fast", action="store_true", default=False,
+        help="override the automatic routing from create_fast to full create when the brief "
+             "targets a repository or folder",
     )
     # Every other flag is a run's, spelled as the walker's mains spell it (dm-134).
     from refactory_dsh import run_flags

@@ -117,7 +117,7 @@ def test_design_exhausted_repair_is_unresolved_and_has_no_success(tmp_path, monk
                    verdicts={"gate_strategy": "proceed"},
                    task={"name": "unresolved", "brief": "assert true", "check": f"{sys.executable} answer.py"})
     assert not run.exit_ok
-    assert "after 0 repair(s)" in run.error
+    assert "repair attempts (0) exhausted" in run.error
     assert not (tmp_path / "run/design.json").exists()
     assert json.loads((tmp_path / "run/fast-report.json").read_text())["status"] == "unresolved"
 

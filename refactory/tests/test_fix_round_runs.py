@@ -97,16 +97,29 @@ def test_a_design_level_send_back_is_a_full_round(tmp_path):
     assert not _asked(model, NARROW_REVIEW)
 
 
-def test_a_fix_round_sent_back_again_is_followed_by_a_full_round(tmp_path):
+def test_a_fix_round_sent_back_with_new_finding_continues(tmp_path):
+    """When the second round introduces a different finding (progress), a third round runs."""
+    other_defect = {**DEFECT, "where": "tool.py:5", "what": "also prints the wrong greeting"}
     result, model, _ = _design(
         tmp_path, _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=[DEFECT])),
-        _round(_tool("bilt!"), overwatch=overwatch_judgment("redo", must_fix=[DEFECT])),
+        _round(_tool("bilt!"), overwatch=overwatch_judgment("redo", must_fix=[other_defect])),
         _round(_tool("built"), overwatch=overwatch_judgment("pass")))
     assert result.exit_ok, result.error
     prompts = [prompt for prompt in model.prompts
                if EMIT_MARK in prompt or fix_tier.FIX_MARK in prompt]
     assert [fix_tier.FIX_MARK in prompt for prompt in prompts] == [False, True, False]
     assert result.facts["review_attempts_used"] == 2
+
+
+def test_same_finding_twice_stops_as_no_progress(tmp_path):
+    """The same finding sent back twice with no change is 'no progress': the run drafts."""
+    result, model, _ = _design(
+        tmp_path, _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=[DEFECT])),
+        _round(_tool("bilt!"), overwatch=overwatch_judgment("redo", must_fix=[DEFECT])))
+    assert result.exit_ok, result.error
+    assert isinstance(result.facts.get("draft_delivery"), dict)
+    reason = result.facts["draft_delivery"]["reason"]
+    assert "no progress" in reason
 
 
 def test_the_fix_round_counts_against_fix_rounds(tmp_path):

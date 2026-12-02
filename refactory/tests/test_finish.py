@@ -286,14 +286,13 @@ def test_open_items_round_trip_through_delivery_and_finish(tmp_path):
 
 # ── mutation tests: each guard is load-bearing ───────────────────────────────
 def test_declared_default_bounds_api_callers(tmp_path):
-    """Mutation 3: if the declared default were large (e.g. 10), API callers that
-    never pass fix_rounds would get 10 rounds instead of 1."""
+    """Mutation 3: the declared default is the hard cap on progress-based rounds."""
     from refactory_dsh.design import DesignMode
     mode = DesignMode()
     declared = mode.declare()
-    assert declared["fix_rounds"].default == 1
+    assert declared["fix_rounds"].default == 5
     ctx = RunContext(tmp_path, knobs={"fix_rounds": declared["fix_rounds"].default}, facts={})
-    assert finish.fix_rounds_budget(ctx) == 1
+    assert finish.fix_rounds_budget(ctx) == 5
 
 
 def test_open_items_rendered_in_pr_body(tmp_path):

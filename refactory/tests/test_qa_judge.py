@@ -418,7 +418,7 @@ def test_an_overwatch_redo_counts_toward_the_review_limit_and_stops_at_it(tmp_pa
 
     assert result.exit_ok, result.error
     fact = result.facts["draft_delivery"]
-    assert fact["reason"] == "review reloop limit reached after 2 review cycle(s)"
+    assert "no progress" in fact["reason"]
     [item] = fact["unresolved"]
     assert "tool.py:1: no test shows built is printed" in item["text"]
     assert (item["source"], item["rounds"]) == ("judge", [1, 2])

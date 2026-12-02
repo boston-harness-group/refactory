@@ -37,6 +37,20 @@ def prepare_package(ctx: Any) -> dict[str, Any]:
     return {**prepared, **FAST_UNREFUSED, "repair_feedback": "(initial implementation)", "repairs_used": 0}
 
 
+def adopt_plan_inputs(ctx: Any) -> dict[str, Any]:
+    """Adopt the strategy's declared inputs and samples into brief.json.
+
+    create_fast has no strategy-review gate, so ``_adopt_strategy_inputs`` never runs.
+    This op reads the strategy's JSON from ``implementation-plan.txt`` and adopts its
+    inputs and samples the same way full create's ``review_design`` does, so the smoke
+    and the empty-input check see the brief's sample target.
+    """
+    raw = ctx.read_text("implementation-plan.txt") if ctx.exists("implementation-plan.txt") else ""
+    if raw.strip():
+        create_ops._adopt_strategy_inputs(ctx, raw)
+    return {"requires_input": str(ctx.facts.get("requires_input") or "")}
+
+
 def survey_package(ctx: Any) -> dict[str, Any]:
     """Fast authoring has a selected source, not a package-discovery stage."""
     selected = str(ctx.facts.get("revision_of") or ctx.facts.get("extends") or "")
@@ -157,10 +171,11 @@ def _repair(ctx: Any, findings: list[str], *, kind: str = "check",
 
 def _repair_fast(ctx: Any, findings: list[str], *, kind: str = "check",
                  early_stop: bool = False) -> str:
-    from refactory_dsh import finish
+    from refactory_dsh import finish, repair_budget
 
     used = int(ctx.facts.get("repairs_used", 0))
     limit = int(ctx.knob("repair_attempts", 2))
+    progress_cap = repair_budget.FAST_CAP_DEFAULT
     feedback = "\n".join(findings)
     ctx.write_text("repair.txt", feedback + "\n")
     ctx.set_fact("repair_feedback", feedback)
@@ -172,11 +187,18 @@ def _repair_fast(ctx: Any, findings: list[str], *, kind: str = "check",
         kind_used = int(ctx.facts.get("review_repairs_used", 0))
         ctx.set_fact("review_repairs_used", kind_used + 1)
 
+    if kind == "check":
+        import re
+        test_ids = sorted(set(re.findall(
+            r"[\w./-]+\.py::[\w\[\]./:-]+", feedback)))
+        finding_ids = test_ids if test_ids else [f"F{i}" for i in range(1, len(findings) + 1)]
+    else:
+        finding_ids = [f"F{i}" for i in range(1, len(findings) + 1)]
+
     if used >= limit:
-        # R6: rolling convergence — grant another check attempt each time
-        # the failure set is a non-empty strict subset of the previous one.
-        # Repeats at every attempt past the regular limit, up to
-        # check_attempt_cap total check attempts (counting regular ones).
+        # R6: rolling convergence for check failures — independent mechanism
+        # with its own cap (check_attempt_cap), checked before the progress
+        # extension so it can stop or grant rounds on its own terms.
         if kind == "check":
             if not early_stop:
                 from refactory_dsh import base_check as _bc
@@ -184,11 +206,9 @@ def _repair_fast(ctx: Any, findings: list[str], *, kind: str = "check",
                 extras_used = int(ctx.facts.get("convergence_extras_used", 0))
                 cap = int(ctx.knob("check_attempt_cap", 8))
                 kind_used = int(ctx.facts.get("check_repairs_used", 0))
-                # 0 or a value at or below the regular limit disables extension.
                 if cap > limit and kind_used < cap and len(history) >= 2:
                     current = set(history[-1])
                     previous = set(history[-2])
-                    # R6 correction 3: judge from the recorded check output.
                     blocker_history = list(ctx.facts.get("check_blocker_history", []))
                     if blocker_history:
                         blocker = blocker_history[-1]
@@ -202,12 +222,12 @@ def _repair_fast(ctx: Any, findings: list[str], *, kind: str = "check",
                             and current < previous
                             and current <= all_prior
                             and blocker is None
-                            and finish.allows_round(ctx)):
+                            and finish.allows_round(ctx, finding_ids)):
                         ctx.set_fact("convergence_extras_used", extras_used + 1)
                         ctx.set_fact("convergence_granted", True)
                         ctx.set_fact("repairs_used", used + 1)
                         ctx.write_json("fast-report.json", _report(ctx, "repairing", findings))
-                        return finish.sent_back(ctx, Verdict("reloop", feedback))
+                        return finish.sent_back(ctx, Verdict("reloop", feedback), finding_ids)
                 if cap > limit and kind_used >= cap:
                     ctx.write_json("fast-report.json", _report(ctx, "unresolved", findings))
                     raise BuildLoopStop(
@@ -215,7 +235,6 @@ def _repair_fast(ctx: Any, findings: list[str], *, kind: str = "check",
                         f"repair(s) (check failure): {feedback}"
                     )
             else:
-                # Early stop: do not grant convergence.
                 kind_used = int(ctx.facts.get("check_repairs_used", 0))
                 ctx.write_json("fast-report.json", _report(ctx, "unresolved", findings))
                 raise BuildLoopStop(
@@ -223,12 +242,32 @@ def _repair_fast(ctx: Any, findings: list[str], *, kind: str = "check",
                     f"repair(s) (check failure): {feedback}"
                 )
 
-        ctx.write_json("fast-report.json", _report(ctx, "unresolved", findings))
-        label = "check" if kind == "check" else "review"
-        raise BuildLoopStop(
-            f"focused QA/admission unresolved after {used} repair(s) "
-            f"({label} failure): {feedback}"
-        )
+        # Progress-based extension: grant extra rounds while making progress,
+        # up to progress_cap total rounds.
+        if used >= progress_cap:
+            ctx.write_json("fast-report.json", _report(ctx, "unresolved", findings))
+            raise BuildLoopStop(
+                f"repair cap ({progress_cap}) reached after {used} "
+                f"repair(s): {feedback}"
+            )
+        allowed, reason = repair_budget.allows_repair(
+            ctx, finding_ids, cap=progress_cap)
+        if not allowed:
+            ctx.write_json("fast-report.json", _report(ctx, "unresolved", findings))
+            raise BuildLoopStop(f"{reason}: {feedback}")
+        if not repair_budget._prior_findings(ctx.facts):
+            ctx.write_json("fast-report.json", _report(ctx, "unresolved", findings))
+            raise BuildLoopStop(
+                f"repair attempts ({limit}) exhausted, findings unresolved: {feedback}"
+            )
+
+        # Progress confirmed: allow the extra round.
+        ctx.set_fact("repairs_used", used + 1)
+        ctx.write_json("fast-report.json", _report(ctx, "repairing", findings))
+        repair_budget.record_round(ctx, finding_ids)
+        repair_budget.narrate_round(used + 1, 0, len(findings))
+        return finish.sent_back(ctx, Verdict("reloop", feedback), finding_ids)
+
     if not finish.allows_round(ctx):
         ctx.write_json("fast-report.json", _report(ctx, "unresolved", findings))
         raise BuildLoopStop(
@@ -236,7 +275,8 @@ def _repair_fast(ctx: Any, findings: list[str], *, kind: str = "check",
         )
     ctx.set_fact("repairs_used", used + 1)
     ctx.write_json("fast-report.json", _report(ctx, "repairing", findings))
-    return finish.sent_back(ctx, Verdict("reloop", feedback))
+    ctx.set_fact(repair_budget.OPEN_FINDINGS_FACT, list(finding_ids))
+    return finish.sent_back(ctx, Verdict("reloop", feedback), finding_ids)
 
 
 def gate_emit(ctx: Any) -> str:

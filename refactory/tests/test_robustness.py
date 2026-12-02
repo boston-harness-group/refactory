@@ -1282,6 +1282,143 @@ def test_fast_repair_convergence_blocked_by_fix_round(tmp_path):
     assert ctx.facts.get("convergence_granted") is not True
 
 
+# ── Progress-based repair budget ──────────────────────────────────────────
+
+
+def test_fast_repair_progress_continues_past_base_limit(tmp_path):
+    """When each round fixes a finding, _repair continues past repair_attempts.
+
+    repair_attempts=1, FAST_CAP_DEFAULT=4: rounds 2-4 are progress-granted
+    extensions past the old cap. Round 5 hits the hard cap.
+    """
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    ctx = _Ctx(run_dir, facts={
+        "check": "python -m pytest -q tests/",
+    }, knobs={"repair_attempts": 1})
+
+    for i in range(4):
+        result = fast_repair(ctx, [f"FAILED tests/test_{i}.py::test_{i}\n= 1 failed ="],
+                              kind="check")
+        assert str(result) == "reloop"
+    assert int(ctx.facts["repairs_used"]) == 4
+
+    with pytest.raises(ValueError, match="repair cap"):
+        fast_repair(ctx, ["FAILED tests/test_x.py::test_x\n= 1 failed ="], kind="check")
+
+
+def test_fast_repair_same_finding_twice_stops(tmp_path):
+    """Same finding back-to-back past the base limit → no progress → stops."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    ctx = _Ctx(run_dir, facts={
+        "check": "python -m pytest -q tests/",
+    }, knobs={"repair_attempts": 1})
+
+    # Round 1: within base limit.
+    r1 = fast_repair(ctx, ["FAILED tests/test_a.py::test_a\n= 1 failed ="], kind="check")
+    assert str(r1) == "reloop"
+
+    # Round 2: past base limit, different finding = progress.
+    r2 = fast_repair(ctx, ["FAILED tests/test_b.py::test_b\n= 1 failed ="], kind="check")
+    assert str(r2) == "reloop"
+
+    # Round 3: same finding as round 2 = no progress → stops.
+    with pytest.raises(ValueError, match="no progress"):
+        fast_repair(ctx, ["FAILED tests/test_b.py::test_b\n= 1 failed ="], kind="check")
+
+
+def test_fast_repair_no_progress_round_stops(tmp_path):
+    """A round with the exact same set of findings = no progress → stops."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    ctx = _Ctx(run_dir, facts={
+        "check": "python -m pytest -q tests/",
+    }, knobs={"repair_attempts": 1})
+
+    r1 = fast_repair(ctx, ["FAILED tests/test_a.py::test_a\nFAILED tests/test_b.py::test_b\n= 2 failed ="],
+                      kind="check")
+    assert str(r1) == "reloop"
+
+    # Same two findings = no progress.
+    with pytest.raises(ValueError, match="no progress"):
+        fast_repair(ctx, ["FAILED tests/test_a.py::test_a\nFAILED tests/test_b.py::test_b\n= 2 failed ="],
+                      kind="check")
+
+
+def test_fast_repair_hard_cap_honored(tmp_path):
+    """The hard cap (FAST_CAP_DEFAULT=4) stops the run regardless of progress."""
+    from refactory_dsh.repair_budget import FAST_CAP_DEFAULT
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    ctx = _Ctx(run_dir, facts={
+        "check": "python -m pytest -q tests/",
+    }, knobs={"repair_attempts": 1})
+
+    for i in range(FAST_CAP_DEFAULT):
+        result = fast_repair(ctx, [f"FAILED tests/test_{i}.py::test_{i}\n= 1 failed ="],
+                              kind="check")
+        assert str(result) == "reloop"
+
+    with pytest.raises(ValueError, match="repair cap"):
+        fast_repair(ctx, [f"FAILED tests/test_{FAST_CAP_DEFAULT}.py::test\n= 1 failed ="],
+                      kind="check")
+
+
+def test_fast_repair_knob_overrides_base_limit(tmp_path):
+    """repair_attempts knob sets the base limit; progress extends beyond it."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    ctx = _Ctx(run_dir, facts={
+        "check": "python -m pytest -q tests/",
+    }, knobs={"repair_attempts": 2})
+
+    # Rounds 1-2: within base limit (repair_attempts=2).
+    for i in range(2):
+        r = fast_repair(ctx, [f"FAILED tests/test_{i}.py::t\n= 1 failed ="], kind="check")
+        assert str(r) == "reloop"
+
+    # Round 3: past base limit, different finding = progress → allowed.
+    r3 = fast_repair(ctx, ["FAILED tests/test_new.py::t\n= 1 failed ="], kind="check")
+    assert str(r3) == "reloop"
+
+
+@pytest.mark.parametrize("mutation,expect_reloop", [
+    ("always_progress", True),
+    ("never_progress", False),
+])
+def test_progress_check_is_load_bearing(tmp_path, monkeypatch, mutation, expect_reloop):
+    """Mutation-check: patching has_progress changes _repair's decision past the base limit."""
+    from refactory_dsh import repair_budget
+
+    if mutation == "always_progress":
+        monkeypatch.setattr(repair_budget, "has_progress", lambda prior, current: True)
+    else:
+        monkeypatch.setattr(repair_budget, "has_progress", lambda prior, current: False)
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    ctx = _Ctx(run_dir, facts={"check": "python -m pytest -q tests/"},
+               knobs={"repair_attempts": 1})
+
+    fast_repair(ctx, ["FAILED tests/test_a.py::test_a\n= 1 failed ="], kind="check")
+
+    if expect_reloop:
+        # always_progress: same finding past limit → should still reloop (mutant alive).
+        result = fast_repair(ctx, ["FAILED tests/test_a.py::test_a\n= 1 failed ="], kind="check")
+        assert str(result) == "reloop"
+    else:
+        # never_progress: different finding past limit → should stop (mutant alive).
+        with pytest.raises(ValueError, match="no progress"):
+            fast_repair(ctx, ["FAILED tests/test_b.py::test_b\n= 1 failed ="], kind="check")
+
+
 # ── Correction 1: robustness_notes with "credentials" must not stop the run ──
 
 

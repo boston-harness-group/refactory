@@ -725,11 +725,11 @@
       "default": 2,
       "kind": "int",
       "lo": 0,
-      "hi": 3,
+      "hi": 10,
       "enum": [],
       "values": [],
       "frozen": false,
-      "description": "total repairs across admission, runtime validation and focused QA",
+      "description": "base repair limit; extra rounds up to 4 are granted while making progress",
       "required": false
     },
     "check": {

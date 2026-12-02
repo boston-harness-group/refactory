@@ -3353,14 +3353,16 @@ def _gate_check_combined_sendback(ctx: Any, check_reason: str) -> Any:
     ctx.set_fact("validation", detail)
     count = int(ctx.facts.get("combined_sendback_count") or 0) + 1
     ctx.set_fact("combined_sendback_count", count)
-    if count >= _combined_sendback_bound(ctx) or not finish.allows_round(ctx):
+    finding_ids = [f"C{i}" for i, _ in enumerate(review_findings, 1)]
+    if count >= _combined_sendback_bound(ctx) or not finish.allows_round(ctx, finding_ids):
         stop = BuildLoopStop(
             f"check failures exhausted after {count} combined send-back(s)"
-            + ("" if finish.allows_round(ctx) else f" ({finish.round_spent_reason(ctx)})"))
+            + ("" if finish.allows_round(ctx, finding_ids)
+               else f" ({finish.round_spent_reason(ctx, finding_ids)})"))
         if _draft_for_stop(ctx, stop, check_failing=True) is not None:
             return "draft"
         raise stop
-    return finish.sent_back(ctx, Verdict("reloop", detail))
+    return finish.sent_back(ctx, Verdict("reloop", detail), finding_ids)
 
 
 def _changed_test_fns(root: Path, base: str, test_file: str) -> list[str]:
@@ -4021,7 +4023,7 @@ def _unresolved(ctx: Any) -> list[dict[str, Any]]:
 
 #: The limits `create_ops.repair` stops on, each followed by ``: <feedback>``.
 _LIMIT_LEAD = _re.compile(r"^(check attempts exhausted|check attempt cap|review reloop limit|"
-                          r"authoring unresolved)\b[^:]*: ")
+                          r"authoring unresolved|fix round budget spent)\b[^:]*: ")
 
 
 def _one_line(text: Any, limit: int) -> str:
@@ -4082,7 +4084,8 @@ def _draft_for_stop(ctx: Any, stop: Exception, *, check_failing: bool | None = N
 
 
 def _send_back(ctx: Any, gate_file: str, fact: str, reason: str, *,
-               into: str = "draft_delivery") -> Any:
+               into: str = "draft_delivery",
+               finding_ids: list[str] | None = None) -> Any:
     """Write why the change goes back, and spend a review attempt on it (`create_ops.repair`).
 
     At the review limit, or the overall attempts limit, that is a BuildLoopStop; with an
@@ -4096,11 +4099,10 @@ def _send_back(ctx: Any, gate_file: str, fact: str, reason: str, *,
     ctx.write_text(gate_file, reason + "\n")
     ctx.set_fact(fact, reason)
     try:
-        if not finish.allows_round(ctx):
-            raise BuildLoopStop(f"{finish.round_spent_reason(ctx)}: {reason}")
-        return finish.sent_back(ctx, repair(ctx, [reason], kind="review"))
+        if not finish.allows_round(ctx, finding_ids):
+            raise BuildLoopStop(f"{finish.round_spent_reason(ctx, finding_ids)}: {reason}")
+        return finish.sent_back(ctx, repair(ctx, [reason], kind="review"), finding_ids)
     except BuildLoopStop as stop:
-        # The check passed on this commit and nothing rewrote its receipt since.
         if _draft_for_stop(ctx, stop, check_failing=False, restore=False, into=into) is None:
             raise
         ctx.write_text(gate_file, f"draft: {_one_line(stop, 300)}\n{reason}\n")
@@ -4648,7 +4650,10 @@ def gate_judges(ctx: Any) -> Any:
         ctx.set_fact("overwatch_review", "(the judge's items are in the list above)")
         # Set delta-round facts so reviewers get their prior findings by ID.
         _set_delta_facts_full(ctx, blocking)
-        routed = _send_back(ctx, "reviews/qa-gate.txt", "qa_gate", reason)
+        fids = [str(item.get("finding_id") or item.get("where") or f"B{i}")
+                for i, item in enumerate(blocking, 1)]
+        routed = _send_back(ctx, "reviews/qa-gate.txt", "qa_gate", reason,
+                            finding_ids=fids)
         if str(routed) != "reloop":
             _set_facts(ctx, fix_tier.cleared())
             _clear_delta_facts_full(ctx)

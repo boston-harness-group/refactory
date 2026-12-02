@@ -3595,13 +3595,23 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         input_guard.window_baseline(ctx.workdir, guard, persons)
 
     def run(entry: dict[str, Any]) -> dict[str, Any]:
+        from refactory_dsh.budgets import BudgetExhausted
+
         workdir, copies = entry["workdir"], entry["workdir"] / "input-copies"
-        knob_overrides, source_overrides = input_guard.copy(entry["inputs"], copies,
-                                                            run_dir=workdir)
-        for node_id, override in source_overrides.items():
-            write_source(workdir, node_id=node_id, **override)
-        if prepare is not None:
-            prepare(entry, knob_overrides)
+        try:
+            knob_overrides, source_overrides = input_guard.copy(entry["inputs"], copies,
+                                                                run_dir=workdir)
+            for node_id, override in source_overrides.items():
+                write_source(workdir, node_id=node_id, **override)
+            if prepare is not None:
+                prepare(entry, knob_overrides)
+        except (input_guard.InputChanged, input_guard.InputCopyChanged, BudgetExhausted):
+            raise
+        except Exception as exc:
+            return {"result": sandbox.SandboxResult(
+                        ok=False, returncode=1,
+                        stdout=f"inconclusive: case could not be set up: {exc}"),
+                    "written": [], "setup_failed": True}
         before = input_guard.snapshot_copies(copies)
         result = sandbox.smoke(
             entry["mode"], workdir, project=project, model=model,
@@ -3691,6 +3701,14 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
     finding = ""
     for plan, entry, outcome in zip(planned, results, outcomes):
         result, case = outcome["result"], plan["case"]
+        if outcome.get("setup_failed"):
+            reason = str(result.stdout or "case could not be set up")
+            entry.update(status="inconclusive", reason=reason, exit_ok=False,
+                         score=None, error=reason, timed_out=False, returncode=1)
+            entry["ran"] = True
+            target_guard.warn(f"an adversarial case was inconclusive for {entry['mode']}: "
+                              f"{reason}")
+            continue
         ok, error, score = case_outcome(result, Path(entry["workdir"]))
         status, reason = adversarial.verdict(
             case, ok=ok, timed_out=result.timed_out, error=error, score=score,

@@ -1394,6 +1394,31 @@ def test_an_inconclusive_case_is_a_warning_and_does_not_fail_the_self_check(
     assert calls == []  # a case that was stopped did run: it is not run again
 
 
+def test_a_case_that_cannot_be_set_up_is_inconclusive_not_a_failure(
+        tmp_path, project, plates, monkeypatch, capsys):
+    """When an adversarial case's setup fails (input_guard.copy raises), the case is
+    inconclusive, not a check failure — it must not block the package's install (c1_m9)."""
+    files = {**plate_files(NAME, REFUSES),
+             adversarial.FILE: json.dumps([_CASE])}
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    real_copy = input_guard.copy
+
+    def failing_copy(inputs, copies, **kwargs):
+        if "smoke-adversarial" in str(copies):
+            raise OSError("simulated copy failure")
+        return real_copy(inputs, copies, **kwargs)
+
+    monkeypatch.setattr(input_guard, "copy", failing_copy)
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert result.ok, result.stdout
+    assert result.payload["adversarial"]["status"] == "inconclusive"
+    receipt = ctx.read_json(adversarial.RECEIPT)
+    case = receipt["cases"][0]
+    assert case["status"] == "inconclusive" and case["ran"] is True
+    assert "could not be set up" in case["reason"]
+    assert "an adversarial case was inconclusive" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("when", ["before", "during"])
 def test_a_reviewers_write_is_blamed_by_the_window_that_saw_it(
         tmp_path, project, plates, monkeypatch, when):

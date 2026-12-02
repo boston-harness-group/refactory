@@ -33,7 +33,21 @@ Built packages import these instead::
 
 `python` is the interpreter that runs pytest: the target's own (its virtual
 environment), so its dependencies are there, or ``sys.executable`` for the package's
-own environment, the default. Neither function raises when what it runs crashes. Both
+own environment, the default.
+
+**Import-vs-detection (d2_m9, d2_m11).** When a check script imports from the target
+repository, it must run with the same interpreter, ``cwd`` and ``sys.path`` the
+target's own tests use. Otherwise a ``ModuleNotFoundError`` is a crash about *setup*,
+not a detection about the code, and ``outcomes`` correctly counts it as a crash — but
+the builder may read the import-error traceback as a "caught defect". The fix is always
+the same: ``cwd=<repo root>``, ``python=<repo's venv interpreter>`` (or the one that
+has the target's dependencies installed); never ``sys.executable`` when the target's
+dependencies live elsewhere, never a bare ``python`` that resolves to a different
+environment. ``run_tests`` and ``run_script`` pass ``cwd`` through to ``subprocess``,
+so the check script's ``import <target>`` finds the package only when ``cwd`` is the
+repo root (or the target is installed, editably or not, in the ``python`` environment).
+
+Neither function raises when what it runs crashes. Both
 stop what they run as the platform stops a command (`sandbox.run_command`): after
 ``inactivity_s`` seconds with no output (`sandbox.DEFAULT_TIMEOUT_S` unless given), at
 the platform's backstop (`sandbox.COMMAND_BACKSTOP_S`), or past its output limit, with
