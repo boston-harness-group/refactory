@@ -925,7 +925,7 @@ TEMPLATE = """<!DOCTYPE html>
       <p>Attach an exact run directory to stream durable graph/worker activity, see pending questions and
       use boundary controls. Reading a saved run does not execute it; recovery requires explicit resume.
       See <a href="interfaces.md">Terminal and GUI</a> for controls and
-      <a href="release-validation-20260926.md">release validation</a> for the remaining fast-mode acceptance
+      <a href="../../docs/archive/refactory-docs/release-validation-20260926.md">release validation</a> for the remaining fast-mode acceptance
       gap. New workers default to <a href="models.md#model-provider-versus-coding-agent">full native permission
       bypass</a>; saved policies are retained.</p>
 

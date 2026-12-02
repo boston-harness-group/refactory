@@ -732,7 +732,7 @@ message names this alternative.
 | spine-status.json | refactory_dsh/repo_change.py | line 62 | Reads `status` | `ready` not in FINISHED → run still active |
 | spine-status.json | workflow-spine/src/index.ts | C1 `tools/pre-execute` listener | Reads `status`, `completion_override` | Denies `update_goal complete` when status ≠ done and no matching override |
 
-Release checks exercised live CLI observation and native gate answers, pause/resume, reviewed replay and owned stop. Separate registered dead-owner recovery checks passed through public CLI resume and the native Resume control, preserving completed artifacts, saved configuration and accumulated resources while executing only the remaining node. An unavailable-provider guard prevented model execution. See the [validation record](release-validation-20260926.md).
+Release checks exercised live CLI observation and native gate answers, pause/resume, reviewed replay and owned stop. Separate registered dead-owner recovery checks passed through public CLI resume and the native Resume control, preserving completed artifacts, saved configuration and accumulated resources while executing only the remaining node. An unavailable-provider guard prevented model execution. See the [validation record](../../docs/archive/refactory-docs/release-validation-20260926.md).
 
 ## Target selection and uncommitted changes
 
