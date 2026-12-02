@@ -257,7 +257,7 @@ def _research(spine: SpineRun, plan: str) -> str:
     assert "## Code context\nMade from file exploration: no code graph (" in prompt
     spine.node("record_findings")
     assert spine.node("gate_research") == "proceed"
-    spine.node("record_after_research")
+    spine.node("record_pitfalls")
     spine.node("classify_scale")
     return prompt
 

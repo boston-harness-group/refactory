@@ -698,7 +698,7 @@ def test_a_graph_that_failed_is_never_offered_to_a_later_prompt(tmp_path, stub_g
     # and no step after it is told to query the graph (`record_graph_context`).
     assert "## No code graph (failed: " in _prompt(model, EXPLORER_MARK)
     assert run.facts["code_graph_paragraph"] == ""
-    for mark in (SIZER_MARK, "You are the research director", "pitfalls researcher"):
+    for mark in (SIZER_MARK, "You are the research director"):
         assert "graph callers" not in _prompt(model, mark)
 
 
@@ -714,7 +714,7 @@ def test_no_graph_flag_prompts_have_no_graph_paragraph(tmp_path, stub_graphify):
     run, model = _design_run_with_knobs(tmp_path, "Make tool.py print built.", list(_SCOPED_RUN),
                                         extra_knobs={"code_graph": False})
     assert run.exit_ok, run.error
-    for mark in (SIZER_MARK, "You are the research director", "pitfalls researcher"):
+    for mark in (SIZER_MARK, "You are the research director"):
         assert "Code knowledge graph" not in _prompt(model, mark), mark
 
 

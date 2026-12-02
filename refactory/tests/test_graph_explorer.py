@@ -505,7 +505,7 @@ def test_a_walker_run_hands_the_context_to_each_later_step_once(tmp_path, no_gra
     recorded = (tmp_path / "run" / GRAPH_CONTEXT).read_text()
     assert recorded.startswith(
         "Made from file exploration: no code graph (skipped: graphify not installed).\n\n")
-    for mark in (SIZER_MARK, "You are the research director", "You are the pitfalls researcher",
+    for mark in (SIZER_MARK, "You are the research director",
                  "Compile the perspectives into one plan", "Write the design document"):
         (prompt,) = _prompts(model, mark)
         assert prompt.count("UNIQUE-CODE-CONTEXT-LINE") == 1, mark
