@@ -68,10 +68,14 @@ def test_a_fix_lands_on_the_runs_branch_and_the_checkout_is_left_alone(repo, tmp
                          _edit("app.py", "    return 43\n", "    return 42\n"), target=str(repo))
     assert result.exit_ok, result.error
     payload = json.loads((tmp_path / "run" / "result.json").read_text())
-    assert (payload["target"], payload["base"], payload["attempts"]) == (str(repo.resolve()), head, 2)
-    assert git(repo, "show", f"{payload['branch']}:app.py") == "def answer():\n    return 42"
-    assert git(repo, "rev-list", "--count", f"{head}..{payload['branch']}") == "2"
+    # The run works in its own clone of the repository (C40), which it branched from HEAD.
+    clone = Path(payload["target"])
+    assert clone.is_relative_to(tmp_path / "run") and payload["snapshot_of"] == str(repo.resolve())
+    assert (payload["base"], payload["attempts"]) == (head, 2)
+    assert git(clone, "show", f"{payload['branch']}:app.py") == "def answer():\n    return 42"
+    assert git(clone, "rev-list", "--count", f"{head}..{payload['branch']}") == "2"
     assert (git(repo, "rev-parse", "HEAD"), (repo / "app.py").read_text()) == (head, "def answer():\n    return 41\n")
+    assert git(repo, "branch", "--list", "refactory/*") == "", "no branch in the person's repository"
     assert "AssertionError: 43" in model.prompts[1], "the retry prompt is told what the check said"
 
 
@@ -91,7 +95,7 @@ def test_the_lockfile_an_install_writes_is_part_of_the_fix(repo, tmp_path, monke
     result, _ = _run(tmp_path / "run", fix, target=str(repo))
     assert result.exit_ok, result.error
     payload = json.loads((tmp_path / "run" / "result.json").read_text())
-    assert "package-lock.json" in git(repo, "ls-tree", "--name-only", payload["branch"]).splitlines()
+    assert "package-lock.json" in git(Path(payload["target"]), "ls-tree", "--name-only", payload["branch"]).splitlines()
     assert payload["head"] == result.facts["commit"]
 
 def test_the_generate_command_amends_its_changes_into_the_fix(repo, tmp_path):
@@ -104,8 +108,8 @@ def test_the_generate_command_amends_its_changes_into_the_fix(repo, tmp_path):
                      generate="echo new > generated.txt")
     assert result.exit_ok, result.error
     payload = json.loads((tmp_path / "run" / "result.json").read_text())
-    assert "generated.txt" in git(repo, "ls-tree", "--name-only", payload["branch"]).splitlines()
-    assert git(repo, "show", f"{payload['branch']}:generated.txt") == "new"
+    assert "generated.txt" in git(Path(payload["target"]), "ls-tree", "--name-only", payload["branch"]).splitlines()
+    assert git(Path(payload["target"]), "show", f"{payload['branch']}:generated.txt") == "new"
     assert payload["head"] == result.facts["commit"]
 
 

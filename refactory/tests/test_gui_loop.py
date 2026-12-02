@@ -626,7 +626,7 @@ def test_status_reads_an_authoring_runs_own_spine(tmp_path, capsys):
     workdir = tmp_path / "create" / "demo_pack"
     (workdir / ".refactory").mkdir(parents=True)
     (workdir / ".refactory" / "spine-status.json").write_text(json.dumps({
-        "status": "ready", "nodes": ["strategy_director"], "completed": ["prepare", "survey"],
+        "status": "ready", "nodes": ["synthesize_strategy"], "completed": ["prepare", "survey"],
     }))
     (workdir / "facts.json").write_text(json.dumps({
         "name": "demo_pack", "validation": "(no validation has run yet)",
@@ -635,7 +635,7 @@ def test_status_reads_an_authoring_runs_own_spine(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["state"] == "running"
     assert payload["authoring"]["spine"] == "ready"
-    assert payload["authoring"]["nodes_due"] == ["strategy_director"]
+    assert payload["authoring"]["nodes_due"] == ["synthesize_strategy"]
     assert payload["authoring"]["name"] == "demo_pack"
     assert payload["finished"] is False
 

@@ -47,6 +47,11 @@ export interface CommandRunnerConfig {
    * model-authored candidate is confined by the op that scores it.
    */
   sandboxPolicy?: { mode: 'read-only' | 'workspace-write' | 'danger-full-access'; workspaceRoot: string }
+  /**
+   * Aborted when the person pauses the run now (`pause-now`): each command is killed, and
+   * its outcome says it was `interrupted`, so the step runs again rather than failing.
+   */
+  signal?: AbortSignal
 }
 
 /** Check the shared ledger before dispatch and after completion, including final validation. */
@@ -80,7 +85,7 @@ interface CommandResult {
 }
 
 /** A node that failed: the reason is always present, so no caller reports a bare failure. */
-export type CommandFailure = CommandResult & { ok: false; error: string }
+export type CommandFailure = CommandResult & { ok: false; error: string; interrupted?: true }
 
 /**
  * The outcome of one deterministic node: it completed, carrying the verdict a
@@ -406,8 +411,14 @@ export async function runDeterministic(
   // trusted workflow operation carries a bounded allowance resolved at lowering;
   // retain every resolved environment/sandbox setting while honoring that budget.
   const timeoutMs = node.command_timeout_s === undefined ? resolved.timeoutMs : node.command_timeout_s * 1000
-  const spec = { ...resolved, timeoutMs: allowance === undefined ? timeoutMs : Math.min(timeoutMs, allowance) }
+  const spec = { ...resolved, timeoutMs: allowance === undefined ? timeoutMs : Math.min(timeoutMs, allowance),
+    ...(config.signal === undefined ? {} : { signal: config.signal }) }
   const result = await runSpec(shell, spec)
+  if (result.aborted && config.signal?.aborted === true) {
+    // The person's pause, not a failure: nothing more is read from it.
+    return { ...base, exitCode: result.exitCode, stdout: result.stdout.text.trim(), stderr: result.stderr.text.trim(),
+      ok: false, interrupted: true, error: `${node.id} was stopped by the person's pause` }
+  }
   resourceCheck(node, config)
   const stdout = result.stdout.text.trim()
   const stderr = result.stderr.text.trim()

@@ -9,7 +9,6 @@ from refactory_dsh.agent_delivery import begin, finish
 from refactory_dsh.create import CreateMode
 from refactory_dsh.edit import EditMode
 from refactory_dsh.fast import CreateFastMode, EditFastMode
-from refactory_dsh.nn import Verdict
 from refactory_dsh.steering import Ledger
 from tests_support import FakeModel, create_script, good_files, render
 from test_fast_modes import PLAN, QA_PASS
@@ -29,7 +28,13 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
     is_fast = cls in (CreateFastMode, EditFastMode)
     answers = ([PLAN] if cls is CreateFastMode else []) + [render(bad), render(good), QA_PASS]
     if not is_fast:
-        answers = create_script(name, [render(bad), render(good)])
+        # On design's build loop the run's self-check runs the package on the brief's
+        # samples before any review (`design_ops._package_self_check`): the failing attempt
+        # goes back to the builder as a fix-up, and only the fixed one is reviewed.
+        from tests_support import OVERWATCH_PASS, REVIEW_ANSWERS, VERIFICATION_ANSWER
+        reviews = [*REVIEW_ANSWERS[:2], VERIFICATION_ANSWER]
+        answers = [*create_script(name, [])[:3], render(bad), render(good), *reviews,
+                   OVERWATCH_PASS]
     client = FakeModel(answers)
     mode = cls()
     state = mode.state_dict()
@@ -45,7 +50,11 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
                        (tmp_path / "run/.refactory/validation-history").glob("*/authoring-evidence.json"))
                       if "smoke" in row.get("validation", {})}
     assert len(smoke_workdirs) >= 2, "smoke must have run in at least two distinct workdirs"
-    assert "deliberate runtime defect" in client.prompts[-2 if is_fast else -5]
+    from refactory_dsh.fix_tier import FIX_MARK
+    builds = [prompt for prompt in client.prompts
+              if "Write the package `" in prompt or "Current stage: write the package" in prompt
+              or FIX_MARK in prompt]
+    assert len(builds) == 2 and "deliberate runtime defect" in builds[1]
     history = [json.loads(path.read_text()) for path in
                (tmp_path / "run/.refactory/validation-history").glob("*/authoring-evidence.json")]
     assert any(row["validation"]["status"] == "code_failure" for row in history)
@@ -53,6 +62,16 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
     review_prompt = next(prompt for prompt in client.prompts if "Authoritative validation" in prompt)
     assert '"status": "pass"' in review_prompt
     assert json.loads((tmp_path / "run/smoke.json").read_text())["error"] == ""
+    if not is_fast:
+        # The runtime failure cost a self-check fix-up, not a review round: one round of
+        # reviews, one attempt, and the fix-up names the smoke as what failed.
+        assert sum("check three things" in prompt for prompt in client.prompts) == 1
+        assert int(run.facts.get("attempts_used") or 0) == 0
+        records = [json.loads(line) for line in
+                   (tmp_path / "run/self-check-record.jsonl").read_text().splitlines()]
+        assert [(r["outcome"], r.get("stage")) for r in records] == [("fixup", "smoke"),
+                                                                     ("pass", "pass")]
+        assert "the mode failed when run on the brief's samples" in builds[1]
 
 
 @pytest.mark.parametrize("error,timed_out,kind", [
@@ -118,6 +137,85 @@ def audit_context(tmp_path):
     return ctx
 
 
+def test_the_overwatch_gets_a_summary_of_a_big_repositorys_evidence(tmp_path):
+    """The receipt hashes every file and keeps the check's whole output; pasted whole into
+    the overwatch's prompt it ran to 236k characters on a 1,810-file repository. Its fact is
+    a summary: the requirements, the status, which receipts were recorded and the output's
+    tail, pointing at the file, which keeps everything."""
+    from refactory_dsh.design import DesignMode
+    from refactory_dsh.nn.executor import render
+
+    root = tmp_path / "artifact"
+    for index in range(1810):
+        path = root / f"pkg{index % 40}" / f"mod_{index}.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"x = {index}\n")
+    run = tmp_path / "run"
+    run.mkdir()
+    ctx = nn.RunContext(run, facts={"brief": "Count the lines", "artifact": str(root)})
+    ctx.write_json("brief.json", {"brief": "Count the lines"})
+    ctx.write_json("strategy.json", {"acceptance_criteria": ["counts lines", "handles empty"]})
+    ctx.write_text("check.txt", "1 failed\n")
+    Ledger.seed(run, "Count the lines")
+    stdout = "".join(f"tests/test_mod.py::test_case_{n} PASSED\n" for n in range(1500))
+    stdout += "FAILED tests/test_mod.py::test_last - assert 1 == 2\n"
+    evidence.record(ctx, {"command": "pytest -q", "status": "code_failure", "stdout": stdout,
+                          "stderr": "a warning\n", "returncode": 1})
+
+    fact = ctx.facts["runtime_evidence"]
+    prompt = render(DesignMode().build().nodes["overwatch"].prompt_template, ctx)
+    assert len(prompt) < 25000, len(prompt)
+    summary = json.loads(fact)
+    assert [row["id"] for row in summary["requirements"]] == ["brief", "strategy", "criterion-1",
+                                                              "criterion-2"]
+    assert summary["status"] == "code_failure" and summary["validation"]["returncode"] == 1
+    assert summary["checks_recorded"] == ["check.txt"]
+    assert summary["artifact"]["files"] == 1810
+    assert len(summary["output_tail"]) < evidence.OUTPUT_TAIL_CHARS + 200
+    assert "FAILED tests/test_mod.py::test_last" in summary["output_tail"]
+    assert "a warning" in summary["output_tail"] and "test_case_0 PASSED" not in fact
+    assert evidence.EVIDENCE in summary["note"] and fact in prompt
+    # The file keeps everything: every file's hash and the whole output.
+    full = ctx.read_json(evidence.EVIDENCE)
+    assert len(full["identity"]["files"]) == 1810 and full["validation"]["stdout"] == stdout
+
+
+def test_the_summary_names_a_large_field_instead_of_showing_it():
+    """A validation field too large to paste (a package check's smoke receipt) is named, with
+    where to read it; small fields and nested output are kept or gathered into the tail."""
+    payload = {"id": "x", "requirements": [], "identity": {"root": "/r", "files": {"a": "1"}},
+               "validation": {"status": "pass", "smoke": {"rows": "z" * 2000, "ok": True},
+                              "focused_check": {"stdout": "out\n", "digest": "d" * 9000}}}
+    summary = evidence.summary(payload)
+    assert summary["validation"]["smoke"]["ok"] is True
+    assert summary["validation"]["smoke"]["rows"].startswith("(omitted: 2002 characters; see "
+                                                             "validation.smoke.rows in")
+    assert summary["validation"]["focused_check"] == {}
+    tail = summary["output_tail"]
+    assert "[validation.focused_check.stdout]\nout" in tail
+    assert "[validation.focused_check.digest: its last" in tail and len(tail) < 4200
+
+
+def test_the_check_summary_keeps_status_checks_and_tail_and_names_the_record():
+    """Fast QA's view of the focused check (`check_summary`): status, every check that ran,
+    the small fields, a large one named with where to read it, and the output's tail."""
+    payload = {"command": "pytest -q", "status": "fail", "returncode": 1, "check_mode": "targeted",
+               "targeted_command": "pytest -q tests/test_a.py",
+               "requested_check": {"command": "make lint", "status": "fail", "returncode": 2},
+               "stdout": "ok\n" * 5000 + "FAILED tests/test_a.py::test_last\n", "stderr": "",
+               "digest": "d" * 9000, "robustness_notes": "n" * 700, "timed_out": False}
+    summary = evidence.check_summary(payload)
+    assert summary["checks_ran"] == ["pytest -q", "pytest -q tests/test_a.py", "make lint"]
+    assert summary["status"] == "fail" and summary["returncode"] == 1
+    assert summary["requested_check"] == {"command": "make lint", "status": "fail", "returncode": 2}
+    assert summary["robustness_notes"] == ("(omitted: 702 characters; see robustness_notes in "
+                                           f"{evidence.CHECK_RECORD})")
+    assert "stdout" not in summary and "digest" not in summary
+    tail = summary["output_tail"]
+    assert "FAILED tests/test_a.py::test_last" in tail and len(tail) < evidence.OUTPUT_TAIL_CHARS + 200
+    assert evidence.CHECK_RECORD in summary["note"]
+
+
 def deliver_audit(ctx, *, omitted=(), exclusion=None):
     begin(ctx.workdir, "overwatch", "Audit each ask", ["reviews/overwatch.md", evidence.AUDIT])
     rows = []
@@ -141,30 +239,30 @@ def deliver_audit(ctx, *, omitted=(), exclusion=None):
     finish(ctx.workdir, "overwatch")
 
 
+def _signoff_problems(ctx):
+    """What stands between an overwatch sign-off and delivery: stale evidence or a stale
+    sign-off, and intent-audit problems."""
+    return evidence.current_problems(ctx, ("overwatch",)) + evidence.audit_problems(ctx)
+
+
 def test_missing_requirement_and_reviewer_waiver_cannot_pass(tmp_path):
     ctx = audit_context(tmp_path)
     deliver_audit(ctx, omitted={"criterion-2"})
-    # Audit-only problems with VERDICT: PASS return the "audit" label, not "reloop".
-    result = create_ops.gate_overwatch(ctx)
-    assert str(result) == "audit"
-    assert "criterion-2: no requirement evidence" in ctx.facts["validation"]
+    assert "criterion-2: no requirement evidence" in "; ".join(evidence.audit_problems(ctx))
     deliver_audit(ctx, exclusion="reviewer says out of scope")
-    result = create_ops.gate_overwatch(ctx)
-    assert str(result) == "audit"
-    assert "reviewers cannot waive" in ctx.facts["validation"]
+    assert "reviewers cannot waive" in "; ".join(evidence.audit_problems(ctx))
 
 
 def test_explicit_user_change_requires_fresh_validation_and_audit(tmp_path):
     ctx = audit_context(tmp_path)
     deliver_audit(ctx)
-    assert create_ops.gate_overwatch(ctx) == "proceed"
+    assert not _signoff_problems(ctx)
     Ledger(tmp_path).note("correction", "I explicitly exclude the explanation; only deliver 42")
-    assert create_ops.gate_overwatch(ctx) == "reloop"
-    assert "user intent changed" in ctx.facts["validation"]
+    assert "user intent changed" in "; ".join(_signoff_problems(ctx))
     evidence.record(ctx, {"status": "pass", "stdout": "42"})
     change = next(item["id"] for item in ctx.read_json(evidence.EVIDENCE)["requirements"] if item.get("kind") == "correction")
     deliver_audit(ctx, exclusion=change)
-    assert create_ops.gate_overwatch(ctx) == "proceed"
+    assert not _signoff_problems(ctx)
 
 
 def test_repair_invalidates_audit_even_after_new_successful_validation(tmp_path):
@@ -173,8 +271,7 @@ def test_repair_invalidates_audit_even_after_new_successful_validation(tmp_path)
     (tmp_path / "artifact/answer.txt").write_text("43")
     assert evidence.current_problems(ctx, ("overwatch",))
     evidence.record(ctx, {"status": "pass", "stdout": "43"})
-    assert create_ops.gate_overwatch(ctx) == "reloop"
-    assert "no current delivery/sign-off" in ctx.facts["validation"]
+    assert "no current delivery/sign-off" in "; ".join(_signoff_problems(ctx))
 
 
 def test_audit_rejects_directory_reference_with_actionable_path(tmp_path):
@@ -210,9 +307,9 @@ def test_audit_instructions_tell_probing_reviewers_to_stage_fixtures_in_the_run(
     from refactory_dsh.create import CreateMode
     from refactory_dsh.design import DesignMode
 
-    # The node that writes the evidence map: the overwatch in create, the QA judge in
-    # design (so the correction audit can measure the map before the overwatch judges).
-    for graph, writer in ((CreateMode().build(), "overwatch"), (DesignMode().build(), "qa_judge")):
+    # The node that writes the evidence map: the overwatch, in design and in create, which
+    # runs design's loop (C52: the correction audit measures the code reviewer's sites).
+    for graph, writer in ((CreateMode().build(), "overwatch"), (DesignMode().build(), "overwatch")):
         prompt = graph.nodes[writer].prompt_template
         assert "Write intent-audit.json as" in prompt
         assert "scratch/" in prompt
@@ -234,15 +331,6 @@ def test_waiver_requires_user_quote_and_runtime_output_cannot_be_replaced(tmp_pa
     assert not evidence.current_problems(ctx)
     output.write_text("different\n")
     assert "canonical runtime output files changed" in ";".join(evidence.current_problems(ctx))
-
-
-def test_unavailable_audit_cannot_pass_or_request_code_repair(tmp_path):
-    ctx = audit_context(tmp_path)
-    deliver_audit(ctx)
-    ctx.write_text("reviews/overwatch.md", "UNAVAILABLE: renderer missing; install the requested renderer\nVERDICT: PASS")
-    with pytest.raises(ValueError, match="validation unavailable.*renderer"):
-        create_ops.gate_overwatch(ctx)
-    assert not ctx.facts.get("attempts_used")
 
 
 def test_code_findings_about_timeout_and_local_modules_remain_repairable():
@@ -480,64 +568,6 @@ def test_requirements_excludes_ceo_note_naming_gate_verdict(tmp_path):
     assert not ceo_texts, "CEO note naming a gate verdict must not be a requirement"
 
 
-# ── ask 1: gate_overwatch says what actually failed ───────────────────────
-
-
-def test_gate_overwatch_labels_evidence_problems(tmp_path):
-    """When current_problems exist (stale evidence), the reason names them."""
-    ctx = audit_context(tmp_path)
-    deliver_audit(ctx)
-    # Modify the artifact so evidence is stale.
-    (tmp_path / "artifact" / "answer.txt").write_text("changed")
-    result = create_ops.gate_overwatch(ctx)
-    assert result == "reloop"
-    assert "evidence problems" in ctx.facts["validation"]
-
-
-def test_gate_overwatch_audit_only_returns_audit_label(tmp_path):
-    """When VERDICT: PASS, no evidence problems, no blocking findings, but audit
-    problems exist, the gate returns Verdict('audit', ...) not 'reloop'."""
-    ctx = audit_context(tmp_path)
-    deliver_audit(ctx, omitted={"criterion-2"})
-    result = create_ops.gate_overwatch(ctx)
-    assert isinstance(result, Verdict)
-    assert str(result) == "audit"
-    assert "intent audit problems" in result.reason
-    assert not ctx.facts.get("attempts_used"), "audit-only path must not spend an attempt"
-
-
-def test_gate_overwatch_labels_blocking_findings(tmp_path):
-    """Blocking findings in overwatch.md are labeled 'blocking review findings'."""
-    ctx = audit_context(tmp_path)
-    deliver_audit(ctx)
-    ctx.write_text("reviews/overwatch.md",
-                   "BLOCKING: test failure\nVERDICT: FAIL")
-    result = create_ops.gate_overwatch(ctx)
-    assert result == "reloop"
-    assert "blocking review findings" in ctx.facts["validation"]
-
-
-def test_gate_overwatch_labels_missing_verdict(tmp_path):
-    """A missing verdict is labeled 'overwatch verdict is missing'."""
-    ctx = audit_context(tmp_path)
-    deliver_audit(ctx)
-    ctx.write_text("reviews/overwatch.md", "The review looks good but no verdict line")
-    result = create_ops.gate_overwatch(ctx)
-    assert result == "reloop"
-    assert "overwatch verdict is missing" in ctx.facts["validation"]
-
-
-def test_gate_overwatch_code_reloop_spends_attempt(tmp_path):
-    """A reloop caused by blocking findings calls repair() and increments attempts_used."""
-    ctx = audit_context(tmp_path)
-    deliver_audit(ctx)
-    ctx.write_text("reviews/overwatch.md",
-                   "BLOCKING: test failure\nVERDICT: FAIL")
-    result = create_ops.gate_overwatch(ctx)
-    assert result == "reloop"
-    assert ctx.facts.get("attempts_used", 0) >= 1
-
-
 # ── design-document contract: clause-level audit ─────────────────────────
 
 
@@ -660,53 +690,12 @@ def test_failure_message_count_matches_attempts_used(tmp_path):
 # ── ask 4: audit reloop end-to-end ───────────────────────────────────────
 
 
-def test_evidence_map_problems_reach_the_design_overwatch_as_evidence(tmp_path, monkeypatch):
-    """Design mode has no free audit round: a map that leaves a requirement uncovered is
-    listed in the correction audit the overwatch reads, the overwatch runs once, nothing
-    is spent, and its pass decides. (create keeps the round: create_ops.gate_overwatch.)"""
-    from refactory_dsh.design import DesignMode
-    from test_edit_design import _design_answers
-
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-
-    overwatch_prompts = []
-
-    class AuditModel(FakeModel):
-        def complete(self, prompt, *, system="", workdir=None, **workspace):
-            text = super().complete(prompt, system=system, workdir=workdir, **workspace)
-            if "You are the overwatch" in prompt:
-                overwatch_prompts.append(prompt)
-            if "You are the QA judge" in prompt:
-                # The QA judge writes the map; this one leaves `design` uncovered.
-                run_dir = tmp_path / "run"
-                ev = json.loads((run_dir / evidence.EVIDENCE).read_text())
-                rows = [{"id": item["id"], "requirement": item.get("text", ""),
-                         "status": "pass",
-                         "evidence": [{"path": "brief.json", "detail": "verified requirement"}]}
-                        for item in ev["requirements"] if item["id"] != "design"]
-                run_dir.joinpath(evidence.AUDIT).write_text(json.dumps({"requirements": rows}))
-            return text
-
-    model = AuditModel(_design_answers([render({"answer.py": "print(42)"})]))
-    result = DesignMode().run(
-        tmp_path / "run", model=model,
-        verdicts={"gate_strategy": "proceed"},
-        task={"name": "audit_reloop",
-              "brief": "Deliver the answer and explanation",
-              "check": "python answer.py"},
-    )
-    assert result.exit_ok, result.error
-    assert len(overwatch_prompts) == 1, "the overwatch runs once"
-    assert "design: no requirement evidence in intent audit" in overwatch_prompts[0]
-    assert result.facts.get("attempts_used", 0) == 0
-
-
 # ── dm-33: process notes ─────────────────────────────────────────────────
 
 
 def test_process_note_does_not_become_requirement(tmp_path):
     """A constraint with scope='process' is excluded from requirements()
-    and does not block gate_overwatch."""
+    and does not block the sign-off."""
     ctx = audit_context(tmp_path)
     Ledger(tmp_path).note("constraint", "add a row to the audit table", scope="process")
     evidence.record(ctx, {"status": "pass", "command": "test", "stdout": "42"})
@@ -718,8 +707,7 @@ def test_process_note_does_not_become_requirement(tmp_path):
     )
 
     deliver_audit(ctx)
-    result = create_ops.gate_overwatch(ctx)
-    assert str(result) == "proceed", f"process note blocked the gate: {result}"
+    assert not _signoff_problems(ctx), "process note blocked the sign-off"
 
 
 def test_process_note_handling_is_recorded_in_evidence(tmp_path):
@@ -829,7 +817,10 @@ def test_native_smoke_gate_keeps_the_requested_execution_timeout(cls):
     workflow = to_workflow(state)
     encoded = workflow.to_dict()
     restored = Workflow.from_dict(encoded)
-    assert restored.nodes["smoke"].command_timeout_s >= 2400
+    # The package check runs the smoke: design's check beside the reviews, or the fast
+    # modes' focused check.
+    node = "focused_check" if cls in (CreateFastMode, EditFastMode) else "check"
+    assert restored.nodes[node].command_timeout_s >= 2400
 
 
 def test_fast_mode_allows_all_three_declared_repairs(tmp_path, monkeypatch):
@@ -842,7 +833,10 @@ def test_fast_mode_allows_all_three_declared_repairs(tmp_path, monkeypatch):
     state["knobs"]["repair_attempts"]["value"] = 3
     mode.load_state_dict(state)
     run = mode.run(tmp_path / "run", task={"name": "three_repairs", "brief": "count"},
-                   model=FakeModel([render(bad)] * 3 + [render(good), QA_PASS]))
+                   # Each repair changes the workspace (an unchanged one is a refusal, not a
+                   # repair).
+                   model=FakeModel([render({**bad, "mode.py": bad["mode.py"] + f"# try {n}\n"})
+                                    for n in range(3)] + [render(good), QA_PASS]))
     assert run.exit_ok, run.error
     assert run.facts["repairs_used"] == 3
 
@@ -851,8 +845,17 @@ def test_full_qa_repair_cannot_spend_final_validation_reserve(tmp_path, monkeypa
     from refactory_dsh.budgets import RunBudget
 
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    answers = create_script("full_reserved", [render(good_files("full_reserved"))])
-    answers[5:8] = ["BLOCKING: intentional check defect", "code review passed", "QA passed"]
+    from tests_support import VERIFICATION_ANSWER, overwatch_judgment
+
+    # The build (60 tokens), then the review round on design's loop (5 each: two reviews,
+    # the verifier and the overwatch), whose redo would need a second
+    # build: work may not spend the 20-token validation reserve.
+    redo = overwatch_judgment("redo", must_fix=[{"source": "code_reviewer", "where": "ops.py:1",
+                                                 "what": "intentional check defect", "why": "the brief",
+                                                 "kind": "defect", "severity": "high", "breaks": "ask"}])
+    answers = [*create_script("full_reserved", [])[:3], render(good_files("full_reserved")),
+               "BLOCKING: ops.py: intentional check defect\n\ncode review passed", "QA passed",
+               VERIFICATION_ANSWER, redo]
 
     class MeteredModel(FakeModel):
         def with_budget(self, budget):
@@ -861,7 +864,7 @@ def test_full_qa_repair_cannot_spend_final_validation_reserve(tmp_path, monkeypa
 
         def complete(self, prompt, *, system="", workdir=None, **workspace):
             index = len(self.prompts)
-            self.budget.record_usage(f"request-{index}", 60 if index == 4 else 10 if index >= 5 else 0)
+            self.budget.record_usage(f"request-{index}", 60 if index == 4 else 5 if index >= 5 else 0)
             return super().complete(prompt, system=system, workdir=workdir, **workspace)
 
     mode = CreateMode()
@@ -872,8 +875,8 @@ def test_full_qa_repair_cannot_spend_final_validation_reserve(tmp_path, monkeypa
     run = mode.run(tmp_path / "run", task={"name": "full_reserved", "brief": "count"}, model=client,
                    verdicts={"gate_strategy": "proceed"},
                    resource_limits={"max_tokens": 100, "validation_reserve_tokens": 20})
-    assert not run.exit_ok and "reserve retained" in run.error
-    assert len(client.prompts) == 8
+    assert not run.exit_ok and "reserve retained" in run.error, run.error
+    assert len([p for p in client.prompts if "Write the package `" in p]) == 1
     assert RunBudget.open(tmp_path / "run").snapshot()["phase"] == "work"
 
 
@@ -884,8 +887,10 @@ def test_unresolved_runtime_defect_stops_at_shared_repair_bound(tmp_path, monkey
     mode = CreateFastMode()
     state = mode.state_dict()
     state["knobs"]["single_shot"]["value"] = True
+    state["knobs"]["repair_attempts"]["value"] = 1
     mode.load_state_dict(state)
-    client = FakeModel([PLAN, render(files), render(files)])
+    again = {**files, "mode.py": files["mode.py"] + "# tried again\n"}
+    client = FakeModel([PLAN, render(files), render(again)])
     run = mode.run(tmp_path / "run", task={"name": "never_passes", "brief": "count"}, model=client)
     assert not run.exit_ok and "after 1 repair(s)" in run.error
     assert len(client.prompts) == 3

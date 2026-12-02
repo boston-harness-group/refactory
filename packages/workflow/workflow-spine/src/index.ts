@@ -45,7 +45,7 @@ import { presentCall, presentResult, presentationMeta } from './present.ts'
 export { Spine, validateGraph } from './spine.ts'
 export { commandOf, dataCommandOf, isDeterministic, reasonOf, runDataCommand, runWarningsOf, verdictOf, NODE_ENV_KEY, REASON_LIMIT } from './execute.ts'
 export type { CommandFailure, CommandOutcome, CommandRunnerConfig, NodeManifest } from './execute.ts'
-export type { DataPass, GraphIssue, NodeView, PromptAmendmentMode, SpineNext } from './spine.ts'
+export type { DataPass, GraphIssue, NodeView, PromptAmendmentMode, PromptAmendmentResult, SpineNext } from './spine.ts'
 export type { AgentWorkspace, ToolPolicy, WorkflowEdge, WorkflowGraph, WorkflowNode } from './types.ts'
 export { BUILD_STAMP, computeSourceStamp, validateBuild } from './build-stamp.ts'
 
@@ -333,8 +333,8 @@ export function nodeErrorLine(stderr: string): string {
  * when the run was halted, paused or changed while the question was open.
  */
 type UserGateResult =
-  | { verdict: string; feedback: string }
-  | { status: 'replied'; gate: string; text: string }
+  | { verdict: string; feedback: string; echo?: string }
+  | { status: 'replied'; gate: string; text: string; echo?: string; action?: string; reply?: string }
   | undefined
 
 /**
@@ -1150,7 +1150,8 @@ export function apply(ctx: Context, config: Config): void {
   function answerElsewhere(gate: string, labels: readonly string[], workdir: string | undefined): string {
     const run = workdir ?? '<run directory>'
     const label = labels.length === 0 ? '<label>' : `<${labels.join('|')}>`
-    return `answer it with \`refactory steer --run ${run} --verdict ${gate}=${label} [--note "…"]\`, `
+    return `answer it in words with \`refactory steer --run ${run} "…"\`, or with `
+      + `\`refactory steer --run ${run} --verdict ${gate}=${label} [--note "…"]\`, `
       + `then \`refactory graph-control resume --run ${run}\``
   }
 
@@ -1408,7 +1409,7 @@ export function apply(ctx: Context, config: Config): void {
       try {
         if (request.run_id !== resolve(workdir) || request.invocation !== invocation) throw new Error('control belongs to another run invocation')
         const state = spine.state()
-        if (request.action === 'pause') {
+        if (request.action === 'pause' || request.action === 'pause-now') {
           if (typeof request.target === 'string' && request.target !== '') {
             spine.pauseBefore(String(request.target), true)
           } else {
@@ -1418,6 +1419,13 @@ export function apply(ctx: Context, config: Config): void {
           }
         }
         else if (request.action === 'resume') for (const node of state.pause_before as string[]) spine.pauseBefore(node, false)
+        else if (request.action === 'reopen') {
+          // A person's reopen (`reply`: a send-back while the run works, or a draft):
+          // the run goes on from the target, behind their own pause.
+          const target = String(request.target ?? '')
+          spine.reopenAt(target, { whilePaused: true })
+          receipt.message = `Reopened at ${target}.`
+        }
         else if (request.action === 'stop') { spine.stopAtBoundary(); receipt.message = 'Stopped at graph boundary; no further nodes will dispatch.' }
         else if (request.action === 'rerun') {
           const target = String(request.target)
@@ -2161,9 +2169,17 @@ export function apply(ctx: Context, config: Config): void {
       // Pass isolation: when a data pass has a passDir, subgraph commands
       // run in the pass directory so their files and facts are isolated.
       const activePassForRunner = spine.passOf()
-      const effectiveRunner = activePassForRunner?.passDir
-        ? { ...runner, workdir: activePassForRunner.passDir, env: { ...runner.env, REFACTORY_WORKDIR: activePassForRunner.passDir } }
-        : runner
+      // The person's "pause now" (`pause-now`) stops the commands of this boundary at
+      // once: it is watched for while they run, and their outcomes say they were stopped.
+      const pauseNow = new AbortController()
+      const watchingPause = workdir === undefined ? undefined
+        : setInterval(() => { if (pauseNowQueued(workdir)) pauseNow.abort() }, PAUSE_POLL_MS)
+      const effectiveRunner = {
+        ...(activePassForRunner?.passDir
+          ? { ...runner, workdir: activePassForRunner.passDir, env: { ...runner.env, REFACTORY_WORKDIR: activePassForRunner.passDir } }
+          : runner),
+        signal: pauseNow.signal,
+      }
 
       const outcomes = await Promise.all(automatic.map(async node => {
         // A finishing command hands its slot straight to the first waiter rather
@@ -2178,11 +2194,17 @@ export function apply(ctx: Context, config: Config): void {
           if (next === undefined) inFlight -= 1
           else next()
         }
-      }))
+      })).finally(() => { if (watchingPause !== undefined) clearInterval(watchingPause) })
       let failure: CommandFailure | undefined
       for (let index = 0; index < automatic.length; index += 1) {
         const node = automatic[index]!
         const outcome = outcomes[index]!
+        if (!outcome.ok && outcome.interrupted === true) {
+          // Stopped by the pause: neither completed nor failed. It stays due, and is told
+          // it was interrupted when it runs again (`refactory_dsh.interruption`).
+          if (workdir !== undefined && node._type === 'AgentNode') markInterrupted(workdir, node.id)
+          continue
+        }
         if (!outcome.ok) {
           if (failure === undefined) failure = outcome
           continue
@@ -2458,8 +2480,70 @@ export function apply(ctx: Context, config: Config): void {
     // `interactiveOpen` the node this call ran travels the same way, so the CEO
     // can say which one it was and what it left behind.
     const current = spine.isPaused() ? { ...next, status: 'paused' } : next
-    const view = item === undefined ? current : { ...current, item }
+    const said = newMessages(spine, workdir)
+    const view = { ...(item === undefined ? current : { ...current, item }), ...(said.length === 0 ? {} : { messages: said }) }
     return json(ran === undefined ? { ...view, ...unreported } : { ...view, ran })
+  }
+
+  /** How often a running boundary looks for the person's "pause now". */
+  const PAUSE_POLL_MS = 300
+
+  /** Whether a `pause-now` control is queued for this run (`graph_control.request`). */
+  function pauseNowQueued(workdir: string): boolean {
+    const directory = join(workdir, '.refactory', 'graph-controls')
+    if (!existsSync(directory)) return false
+    try {
+      return readdirSync(directory).filter(name => name.endsWith('.json')).some(name => {
+        try {
+          return (JSON.parse(readFileSync(join(directory, name), 'utf8')) as { action?: unknown }).action === 'pause-now'
+        } catch { return false }
+      })
+    } catch { return false }
+  }
+
+  /**
+   * Record that the person's pause stopped `node` mid-work, as `interruption.mark` does:
+   * its worker is told so when it runs again, and its delivery record does not hold a
+   * resume back.
+   */
+  function markInterrupted(workdir: string, node: string): void {
+    const slug = /^[A-Za-z0-9_.-]{1,64}$/.test(node) && node !== '.' && node !== '..'
+      ? node : createHash('sha256').update(node).digest('hex').slice(0, 16)
+    const directory = join(workdir, '.refactory', 'interrupted')
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, `${slug}.json`), JSON.stringify({ node, by: 'pause', at: new Date().toISOString() }))
+  }
+
+  /** How many lines of each run's reply log its driver has been shown (`newMessages`). */
+  const messagesShown = new WeakMap<Spine, number>()
+
+  /**
+   * What the person said to the run since the driver last looked, and how the runtime
+   * read and acted on it (`refactory_dsh.reply`, `.refactory/replies.jsonl`): from the
+   * terminal, `refactory steer "<text>"`, the panel or a gate, whichever. Each line is one
+   * reading in one state: `said` (their words), `understood` (the one line said back),
+   * `status` (`applied`, `pending` for their yes, `declined`, `refused`) and `action`. A
+   * driver's first look shows at most the last five.
+   */
+  function newMessages(spine: Spine, workdir: string | undefined): JsonValue[] {
+    if (workdir === undefined) return []
+    const path = join(workdir, '.refactory', 'replies.jsonl')
+    if (!existsSync(path)) return []
+    let lines: string[]
+    try { lines = readFileSync(path, 'utf8').split('\n').filter(line => line.trim() !== '') } catch { return [] }
+    const seen = messagesShown.get(spine)
+    messagesShown.set(spine, lines.length)
+    const fresh = seen === undefined ? lines.slice(-5) : lines.slice(seen)
+    const out: JsonValue[] = []
+    for (const line of fresh) {
+      try {
+        const entry = JSON.parse(line) as Record<string, unknown>
+        if (entry.status === 'replaced') continue
+        out.push({ said: String(entry.text ?? ''), understood: String(entry.echo ?? ''),
+          status: String(entry.status ?? ''), action: String(entry.action ?? '') })
+      } catch { /* a torn line is skipped */ }
+    }
+    return out
   }
 
   if (configuredSpine !== undefined) {
@@ -2529,7 +2613,10 @@ export function apply(ctx: Context, config: Config): void {
     const prior = gateCommand !== '' && workdir !== undefined
       ? runtimeBridge(gateCommand, workdir, commandEnv, { ...request, action: 'begin' })
       : undefined
-    if (typeof prior?.verdict === 'string' && prior.verdict !== '') return { verdict: prior.verdict, feedback: '' }
+    if (typeof prior?.verdict === 'string' && prior.verdict !== '') {
+      // A send-back given before the question was put carries its words (the bridge's `feedback`).
+      return { verdict: prior.verdict, feedback: typeof prior.feedback === 'string' ? prior.feedback : '' }
+    }
     const stateBefore = JSON.stringify(spine.state())
     const userQuestions = userQuestionsService()
     if (userQuestions === undefined) {
@@ -2551,6 +2638,13 @@ export function apply(ctx: Context, config: Config): void {
       const left = reloopsLeft(spine, gate)
       const questionText = left === undefined ? ask : `${ask} ${left}`
       const details = detail === undefined ? [] : [detail]
+      // What the person corrected while this question asked, applied when they approve:
+      // the question is put again with them shown (`reply.noted_at_gate`).
+      const noted = Array.isArray(prior?.noted) ? (prior.noted as unknown[]).map(String) : []
+      if (noted.length > 0) {
+        details.push('--- Your corrections so far (applied when you approve) ---\n'
+          + noted.map(item => `- ${item}`).join('\n'))
+      }
       if (config.steerCommand !== '' && workdir !== undefined) {
         try {
           const steerResult = spawnSync(config.steerCommand, [...config.steerArgs, workdir], {
@@ -2624,6 +2718,11 @@ export function apply(ctx: Context, config: Config): void {
       const typed = (chosen.custom ?? '').trim()
       const read = readGateAnswer(typed, labels)
       if (read === undefined) {
+        // The person's own words: read by the reply judge through the gate bridge, then
+        // routed as the verdict it records, or kept waiting for their yes (`reply`).
+        if (gateCommand !== '' && workdir !== undefined) {
+          return await answerInWords(gate, spine, typed, request, labels, prior?.review, exec, workdir, stateBefore)
+        }
         // Anything but an outcome is conversation: the CEO replies, and the gate stays due.
         recordStatus(spine, workdir, 'ready')
         return { status: 'replied', gate, text: typed }
@@ -2639,6 +2738,54 @@ export function apply(ctx: Context, config: Config): void {
       })
     }
     return { verdict, feedback }
+  }
+
+  /**
+   * A person's answer in their own words at a `user` gate.
+   *
+   * The gate bridge's `read` has the reply judge read it (`refactory_dsh.reply`): an
+   * approval or a send-back it is sure of comes back as the verdict it recorded, and is
+   * routed; one that is unclear, mixed or costly comes back waiting for a yes, which is
+   * asked here as a second question whose text is the one-line echo, and the bridge's
+   * `confirm` applies or drops it. Anything else -- a correction, a question, a pause, a
+   * reply that could not be read -- leaves the gate due, and the question is put again.
+   */
+  async function answerInWords(
+    gate: string, spine: Spine, typed: string,
+    request: { gate: string; reads: string[]; labels: string[] }, labels: string[],
+    review: unknown, exec: ToolExec, workdir: string, stateBefore: string,
+  ): Promise<UserGateResult> {
+    const { gateCommand, commandEnv } = requireRun(exec)
+    const ask = { ...request, labels, review }
+    let reading = runtimeBridge(gateCommand, workdir, commandEnv, { ...ask, action: 'read', text: typed })
+    if (reading.status === 'pending') {
+      const userQuestions = userQuestionsService()
+      let yes = false
+      if (userQuestions !== undefined) {
+        const confirmLifetime = new AbortController()
+        const signal = exec.signal === undefined ? confirmLifetime.signal : AbortSignal.any([exec.signal, confirmLifetime.signal])
+        try {
+          const answer = await userQuestions.ask({
+            // `Confirm` is the header the terminal answerer asks no note for.
+            questions: [{ id: `${gate}.confirm`, header: 'Confirm', question: String(reading.echo ?? ''),
+              options: [{ label: 'yes' }, { label: 'no' }] }],
+            ...(exec.agent === undefined ? {} : { agent: exec.agent }),
+            signal,
+          })
+          const chosen = answer.answers.find(entry => entry.id === `${gate}.confirm`)
+          const said = String(chosen?.selected?.[0] ?? chosen?.custom ?? '').trim().toLowerCase()
+          yes = said === 'yes' || said === 'y'
+        } catch { yes = false } finally { confirmLifetime.abort() }
+      }
+      reading = runtimeBridge(gateCommand, workdir, commandEnv, { ...ask, action: 'confirm', id: reading.id, yes })
+    }
+    if (JSON.stringify(spine.state()) !== stateBefore) throw new Error(`gate ${gate} changed while awaiting the answer; ask again`)
+    const echo = typeof reading.echo === 'string' ? reading.echo : ''
+    if (typeof reading.verdict === 'string' && reading.verdict !== '') {
+      return { verdict: reading.verdict, feedback: typeof reading.feedback === 'string' ? reading.feedback : '', echo }
+    }
+    recordStatus(spine, workdir, 'ready')
+    return { status: 'replied', gate, text: typed, echo, action: String(reading.action ?? ''), reply: String(reading.status ?? '') }
   }
 
   // The driving contract. The spine enforces "what is next" structurally (it
@@ -2712,7 +2859,7 @@ export function apply(ctx: Context, config: Config): void {
   ctx.systemPrompt.section({
     name: `tool:${toolPrefix}-spine`,
     order: ctx.systemPrompt.getSectionOrder('TOOL_WORKFLOW'),
-    text: `You are the CEO of a workflow run, and you are DRIVING A WORKFLOW GRAPH. Your coding tools (bash, write, edit, web, skill) are disabled — you cannot implement, edit files, or browse yourself. Advance only through the wf tools.${openInstruction}${warningInstruction} If the person requests a pause before a named node or deterministic dataset, arm it FIRST with ${toolPrefix}_edit action \`pause\` for that node, before any ${toolPrefix}_next that could reach it. Use ${toolPrefix}_state to inspect ids without executing work. When status is \`paused\`, end your turn and wait for the person. Only after an explicit request to continue, use ${toolPrefix}_edit action \`unpause\` on that boundary and resume. Repeated ${toolPrefix}_next calls do not release a pause; never skip or redo around it. ${toolPrefix}_state inspects the cursor without execution; ${toolPrefix}_next executes due deterministic work. After reading steering and arming any requested pause, call it to advance, and call it again after every ${toolPrefix}_done / ${toolPrefix}_verdict / ${toolPrefix}_edit / ${toolPrefix}_expand — those tools only confirm the mutation, they do not tell you what is next. When ${toolPrefix}_steer is available, read it before each ${toolPrefix}_next: it is what the person said about the run since you last looked.${effectivePersonAttached ? ` When relaying the person's own words through ${toolPrefix}_steer, set source to 'user-relayed' so they become auditable requirements; your own observations default to 'ceo' and are context, not requirements.` : ''} A correction from the person is applied to that node's prompt with ${toolPrefix}_edit (\`set-prompt\`/\`append-prompt\`) and the node is re-run with ${toolPrefix}_redo. Prefer \`append-prompt\` for nodes whose prompt contains template placeholders (double-brace variables); \`set-prompt\` is refused when it would drop one. With automatic execution enabled, ${toolPrefix}_next crosses sole static ForkNode/JoinNode boundaries for you and establishes delivery contexts before returning the branch AgentNode/LLMNode prompts. Dispatch only those returned prompts in parallel; target ids in a state view are not dispatch instructions. If a ForkNode or JoinNode is explicitly returned (manual execution or a mixed cursor), acknowledge only that due control node with ${toolPrefix}_done, then call ${toolPrefix}_next before dispatching branch work. For an AgentNode or LLMNode (unless the runtime runs it — it has a dispatch command), spawn a subagent (the subagent tool) whose task is the node's prompt_template, and explicitly tell the subagent to read the node's reads files and write its result to the node's writes file (the filename in the node's writes field, e.g. candidate.py) — wait for it, then report the node with ${toolPrefix}_done. Every path in a node's reads and writes is relative to ${runDirectory}, and the subagent's own working directory is NOT that directory: give the subagent the absolute path (${runDirectory}/<the path>) for each file it must read or write, and tell it to write nowhere else. For a FnNode with a command, call ${toolPrefix}_next to execute it; only a command-less FnNode is yours to complete. Automatic gates also run through ${toolPrefix}_next; never supply their evaluator result. For a manually driven gate, use ${toolPrefix}_verdict with one of its listed outcomes. For a user gate the runtime asks the person itself and routes the answer they give: call ${toolPrefix}_verdict with the gate id and no verdict, and never answer for them — a verdict passed for their gate is refused. Before routing a user gate, read and summarise its \`reads\` files (listed in the node view returned by ${toolPrefix}_next) for the person — key decisions, scope, notable risks or non-goals — and link each file, so they see what they are deciding on before the question is put to them. Fan out a director's plan with ${toolPrefix}_expand. When a person says a step is wrong, read the run's ledger if one is configured, then use ${toolPrefix}_edit with \`set-prompt\` or \`append-prompt\` to correct that node's prompt and ${toolPrefix}_redo to run the node again with the correction. A DataNode is iterated for you: the runtime selects its items and hands you the subgraph's nodes one pass at a time, with the item being processed in the payload's item field and on disk as the node's current item file. Do not try to iterate it yourself, and do not report the data node — or the pass's last node — before its work is done. Never skip, reorder, or bypass a node — the runner refuses to advance until you report the current node complete.`
+    text: `You are the CEO of a workflow run, and you are DRIVING A WORKFLOW GRAPH. Your coding tools (bash, write, edit, web, skill) are disabled — you cannot implement, edit files, or browse yourself. Advance only through the wf tools.${openInstruction}${warningInstruction} If the person requests a pause before a named node or deterministic dataset, arm it FIRST with ${toolPrefix}_edit action \`pause\` for that node, before any ${toolPrefix}_next that could reach it. Use ${toolPrefix}_state to inspect ids without executing work. When status is \`paused\`, end your turn and wait for the person. Only after an explicit request to continue, use ${toolPrefix}_edit action \`unpause\` on that boundary and resume. Repeated ${toolPrefix}_next calls do not release a pause; never skip or redo around it. ${toolPrefix}_state inspects the cursor without execution; ${toolPrefix}_next executes due deterministic work. After reading steering and arming any requested pause, call it to advance, and call it again after every ${toolPrefix}_done / ${toolPrefix}_verdict / ${toolPrefix}_edit / ${toolPrefix}_expand — those tools only confirm the mutation, they do not tell you what is next. When ${toolPrefix}_steer is available, read it before each ${toolPrefix}_next: it is what the person said about the run since you last looked.${effectivePersonAttached ? ` When relaying the person's own words through ${toolPrefix}_steer, set source to 'user-relayed' so they become auditable requirements; your own observations default to 'ceo' and are context, not requirements.` : ''} What the person types in this chat is read by the run itself before it reaches you, and arrives tagged with how the run read it and what it did: tell them that line, answer any question, and never pass the same words on again. Only the person can approve, send back, pause, carry on, take a draft, or confirm a held reply: you cannot do any of that for them, unless they handed you the decision at a question (${toolPrefix}_steer lists \`delegations\`): there you may approve or send it back, and answer your own held reply, with ${toolPrefix}_steer \`text\`; each is said back as done on their behalf and recorded as yours. A delegation ends when they say they decide again. A correction they gave you some other way you may pass on with ${toolPrefix}_steer \`text\` (when it is available); the run builds it in. Do not rewrite a node's prompt for a person's correction. ${toolPrefix}_next lists \`messages\`: what the person said to the run since you last looked, from anywhere, and how it was read; tell them each \`understood\` line and answer any question. ${toolPrefix}_edit (\`set-prompt\`/\`append-prompt\`) and ${toolPrefix}_redo stay yours for retrying a node with better instructions. Prefer \`append-prompt\` for nodes whose prompt contains template placeholders (double-brace variables); \`set-prompt\` is refused when it would drop one. A later \`append-prompt\` on the same node replaces your earlier corrections there: restate what still holds, or pass \`additive: true\` to keep them. With automatic execution enabled, ${toolPrefix}_next crosses sole static ForkNode/JoinNode boundaries for you and establishes delivery contexts before returning the branch AgentNode/LLMNode prompts. Dispatch only those returned prompts in parallel; target ids in a state view are not dispatch instructions. If a ForkNode or JoinNode is explicitly returned (manual execution or a mixed cursor), acknowledge only that due control node with ${toolPrefix}_done, then call ${toolPrefix}_next before dispatching branch work. For an AgentNode or LLMNode (unless the runtime runs it — it has a dispatch command), spawn a subagent (the subagent tool) whose task is the node's prompt_template, and explicitly tell the subagent to read the node's reads files and write its result to the node's writes file (the filename in the node's writes field, e.g. candidate.py) — wait for it, then report the node with ${toolPrefix}_done. Every path in a node's reads and writes is relative to ${runDirectory}, and the subagent's own working directory is NOT that directory: give the subagent the absolute path (${runDirectory}/<the path>) for each file it must read or write, and tell it to write nowhere else. For a FnNode with a command, call ${toolPrefix}_next to execute it; only a command-less FnNode is yours to complete. Automatic gates also run through ${toolPrefix}_next; never supply their evaluator result. For a manually driven gate, use ${toolPrefix}_verdict with one of its listed outcomes. For a user gate the runtime asks the person itself and routes the answer they give: call ${toolPrefix}_verdict with the gate id and no verdict, and never answer for them — a verdict passed for their gate is refused. Before routing a user gate, read and summarise its \`reads\` files (listed in the node view returned by ${toolPrefix}_next) for the person — key decisions, scope, notable risks or non-goals — and link each file, so they see what they are deciding on before the question is put to them. Fan out a director's plan with ${toolPrefix}_expand. When a person says a step is wrong in this chat, the run has already read it and builds their correction in. A DataNode is iterated for you: the runtime selects its items and hands you the subgraph's nodes one pass at a time, with the item being processed in the payload's item field and on disk as the node's current item file. Do not try to iterate it yourself, and do not report the data node — or the pass's last node — before its work is done. Never skip, reorder, or bypass a node — the runner refuses to advance until you report the current node complete.`
     + sacredRules,
   })
 
@@ -3038,6 +3185,14 @@ export function apply(ctx: Context, config: Config): void {
             ...(state.halted === undefined ? {} : { halted: state.halted }) })
         }
         if ('status' in result) {
+          if (result.echo !== undefined) {
+            // Read in words (`reply`): what was understood, and the gate still due.
+            return json({
+              status: 'replied', gate: args.gate, text: result.text, understood: result.echo,
+              ...(result.action === undefined ? {} : { action: result.action }),
+              note: 'The person answered in words, and the runtime read them: `understood` is what it understood and did. The gate remains due. Tell them in one line, answer any question they asked, then call this tool again with the gate alone straight away, so the question is shown again. Never answer the gate for them.',
+            })
+          }
           return json({
             status: 'replied', gate: args.gate, text: result.text,
             note: 'The person answered with text that is none of the gate\'s outcomes. The gate was asked correctly and remains due. Answer what they wrote in conversation, then call this tool again with the gate alone straight away, so the question is shown again under your reply. Do not ask them to type an outcome in chat, ask the gate\'s question yourself, or recommend an outcome.',
@@ -3052,6 +3207,7 @@ export function apply(ctx: Context, config: Config): void {
         return json({
           status: 'routed', gate: args.gate, verdict: result.verdict, answered_by: 'user',
           ...(result.feedback ? { feedback: result.feedback } : {}),
+          ...(result.echo ? { understood: result.echo } : {}),
           ...(spine.isHalted() ? { halted: true } : {}),
           ...(limit === undefined ? {} : { message: limit }),
         })
@@ -3067,11 +3223,12 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.tools.register(defineTool({
     name: `${toolPrefix}_edit`,
-    description: 'Edit the live graph: `pause` arms a stop BEFORE the named node (including before data setup); `unpause` releases only that boundary after the person asks to continue. A paused run stays stopped across wf_next calls; skip, redo and expansion require explicit unpause first. An armed boundary cannot be skipped. `skip` bypasses a due or future node through its unambiguous continuation, preserving concurrent peers; skipping an unopened fork/data node bypasses its body. Conditional-only gates and already-entered containers require explicit routing or finishing their current work. `unskip` restores a future skipped node. If you already dispatched a worker for skipped work, stop that owned worker explicitly; editing the spine does not cancel it; `set-prompt` replaces an agent/llm node\'s prompt and `append-prompt` adds a paragraph to it; `set-prompt` is refused when the replacement drops a template placeholder (a double-brace variable) present in the current prompt — use `append-prompt` instead. This is how a person\'s correction reaches the node\'s prompt — follow it with `wf_redo` to run that node again. Returns only a confirmation — call `wf_next` to learn the next node. Do not use skip on a check node (a node that produces runtime evidence); only a person can skip the check via graph-control.',
+    description: 'Edit the live graph: `pause` arms a stop BEFORE the named node (including before data setup); `unpause` releases only that boundary after the person asks to continue. A paused run stays stopped across wf_next calls; skip, redo and expansion require explicit unpause first. An armed boundary cannot be skipped. `skip` bypasses a due or future node through its unambiguous continuation, preserving concurrent peers; skipping an unopened fork/data node bypasses its body. Conditional-only gates and already-entered containers require explicit routing or finishing their current work. `unskip` restores a future skipped node. If you already dispatched a worker for skipped work, stop that owned worker explicitly; editing the spine does not cancel it; `set-prompt` replaces an agent/llm node\'s whole prompt and forgets earlier corrections; `append-prompt` adds a correction paragraph that REPLACES your earlier `append-prompt` corrections on that node, so restate anything from them that still holds, or pass `additive: true` to keep them (an identical correction is never added twice, and the oldest are dropped past 4000 characters of corrections). The result lists any corrections the edit removed under `replaced` and `dropped`: restate anything in them that still holds; `set-prompt` is refused when the replacement drops a template placeholder (a double-brace variable) present in the current prompt — use `append-prompt` instead. This is how a person\'s correction reaches the node\'s prompt — follow it with `wf_redo` to run that node again. Returns only a confirmation — call `wf_next` to learn the next node. Do not use skip on a check node (a node that produces runtime evidence); only a person can skip the check via graph-control.',
     parameters: {
       node: { type: 'string', required: true, description: 'The node id to edit.' },
       action: { type: 'string', required: true, enum: ['skip', 'unskip', 'set-prompt', 'append-prompt', 'pause', 'unpause'], description: 'The edit.' },
       text: { type: 'string', description: 'The new prompt text; required for `set-prompt` and `append-prompt`.' },
+      additive: { type: 'boolean', description: '`append-prompt` only: keep this node\'s earlier corrections and add this one after them. Default false: this correction replaces them.' },
     },
     output: {
       schema: { type: 'json' },
@@ -3102,7 +3259,20 @@ export function apply(ctx: Context, config: Config): void {
         if (args.text === undefined || args.text.trim() === '') {
           throw new Error(`${toolPrefix}_edit action '${args.action}' needs a non-empty prompt amendment in 'text'`)
         }
-        spine.amendPrompt(args.node, args.text, args.action === 'set-prompt' ? 'set' : 'append')
+        const setPrompt = args.action === 'set-prompt'
+        const { replaced, dropped } = spine.amendPrompt(args.node, args.text, setPrompt ? 'set' : 'append',
+          { additive: args.additive === true })
+        return sync(json({
+          status: 'edited', node: args.node, action: args.action,
+          ...(replaced.length > 0 ? { replaced } : {}),
+          ...(dropped.length > 0 ? { dropped } : {}),
+          ...(replaced.length > 0 || dropped.length > 0
+            ? { note: 'These earlier corrections are no longer in the prompt. Restate anything in them that still holds.' }
+            : {}),
+          ...(setPrompt && args.additive === true
+            ? { warning: '`additive` applies only to `append-prompt`; it was ignored, and set-prompt replaced the whole prompt.' }
+            : {}),
+        }))
       }
       return sync(json({ status: 'edited', node: args.node, action: args.action }))
     },
@@ -3218,8 +3388,9 @@ export function apply(ctx: Context, config: Config): void {
     const steerArgs = [...config.steerArgs]
     ctx.tools.register(defineTool({
       name: `${toolPrefix}_steer`,
-      description: `Read the run’s intent ledger, or append a note with optional kind (info, correction, constraint) and source. A write returns the updated ledger; an invalid or failed write is an error, never a read-only success. Read what was said about this run since you last looked, before deciding anything. Runs the run's steering command and returns its ledger payload unchanged: the origin, every entry (a note, a correction, a constraint), recorded gate verdicts, and the fidelity problems found. Read it before each \`${toolPrefix}_next\`; when it carries a correction, apply it to that node's prompt with \`${toolPrefix}_edit\` (\`set-prompt\`/\`append-prompt\`; prefer \`append-prompt\` for nodes with template placeholders) and re-run the node with \`${toolPrefix}_redo\`. On a read, an unreadable or unavailable ledger is reported as \`status: 'unavailable'\`, never thrown, so it cannot stop the run.${effectivePersonAttached ? ` When relaying the person's own words, set source to 'user-relayed' so they become auditable requirements; your own observations default to 'ceo' and are context only.` : ''}`,
+      description: `Read the run’s intent ledger, or append a note with optional kind (info, correction, constraint) and source. A write returns the updated ledger; an invalid or failed write is an error, never a read-only success. Read what was said about this run since you last looked, before deciding anything. Runs the run's steering command and returns its ledger payload unchanged: the origin, every entry (a note, a correction, a constraint), recorded gate verdicts, and the fidelity problems found. Read it before each \`${toolPrefix}_next\`. A correction the person gave you some other way may be passed on as \`text\`; only the person can decide, confirm or decline. Do not rewrite a node's prompt for a person's correction. On a read, an unreadable or unavailable ledger is reported as \`status: 'unavailable'\`, never thrown, so it cannot stop the run.${effectivePersonAttached ? ` When relaying the person's own words, set source to 'user-relayed' so they become auditable requirements; your own observations default to 'ceo' and are context only.` : ''}`,
       parameters: {
+        text: { type: 'string', description: "Words for the run from your session: a correction the person gave you to pass on, or a question to put for them. The runtime reads them and returns `reply.echo`. Only the person can approve, send back, pause, carry on, take a draft, or confirm or decline a held reply: words that ask for any of that are refused, so ask the person to say it in the run's own chat, the panel or `refactory steer` -- unless they handed you the decision at that question (`delegations` in this tool's payload): there you may approve or send it back, and answer your own held reply. A line the person typed in the run's chat was already read and acted on by the run: never pass it on again. Cannot be combined with note/kind." },
         note: { type: 'string', description: 'Append a note, correction, or constraint to this run. Omit to read without writing.' },
         kind: { type: 'string', enum: ['info', 'correction', 'constraint'], description: 'The note kind; defaults to info. Requires note.' },
         source: { type: 'string', enum: ['user-relayed', 'ceo'], description: "Who said this: 'user-relayed' for the person's words you are relaying (they become auditable requirements), 'ceo' (default) for your own observations (context only, not auditable). When in doubt, use 'ceo'; mark as 'user-relayed' only what the person actually said." },
@@ -3232,15 +3403,19 @@ export function apply(ctx: Context, config: Config): void {
       presentCall: args => presentCall('steer', args as Record<string, unknown>),
       presentResult: (args, result) => presentResult('steer', args as Record<string, unknown>, result),
       execute(args, exec) {
-        const unknown = Object.keys(args).filter(key => key !== 'note' && key !== 'kind' && key !== 'source')
+        const unknown = Object.keys(args).filter(key => key !== 'note' && key !== 'kind' && key !== 'source' && key !== 'text')
         if (unknown.length > 0) throw new Error(`${toolPrefix}_steer does not support: ${unknown.join(', ')}`)
+        if (args.text !== undefined && (args.note !== undefined || args.kind !== undefined)) {
+          throw new Error('text is the person\'s own words, read by the runtime; it takes no note or kind')
+        }
+        if (args.text !== undefined && args.text.trim() === '') throw new Error('empty words say nothing')
         if (args.kind !== undefined && args.note === undefined) throw new Error('kind requires a note')
         if (args.note !== undefined && args.note.trim() === '') throw new Error('an empty note records nothing')
         // The ledger lives in the run directory, which for an opened run is the
         // one its `wf_open` payload named — not the composition's configured one.
         const run = requireRun(exec)
         if (run.workdir === undefined) {
-          if (args.note !== undefined) throw new Error('this run has no work directory to record a note')
+          if (args.note !== undefined || args.text !== undefined) throw new Error('this run has no work directory to record a note')
           return sync(json({ status: 'unavailable', error: 'this run has no work directory to read' }))
         }
         const argv = [...steerArgs, run.workdir]
@@ -3249,6 +3424,10 @@ export function apply(ctx: Context, config: Config): void {
           effectiveSource = 'ceo'
         }
         if (args.note !== undefined) argv.push(`--note=${args.note}`, `--kind=${args.kind ?? 'info'}`, `--source=${effectiveSource}`)
+        // Words said through the CEO's session (`refactory_dsh.reply`): they may add a note or
+        // ask a question, never decide, confirm or decline (the console refuses that), and
+        // never pass on a line the run already read from the person.
+        if (args.text !== undefined) argv.push(`--source=${effectiveSource}`, '--channel=ceo', '--', args.text)
         const result = spawnSync(command, argv, { encoding: 'utf8' })
         if (result.status === 0) {
           try {
@@ -3259,6 +3438,7 @@ export function apply(ctx: Context, config: Config): void {
           }
         }
         const reason = result.error?.message || lastLine(result.stderr) || lastLine(result.stdout) || 'no output'
+        if (args.text !== undefined) throw new Error(`${toolPrefix}_steer could not act on the words: ${reason}`)
         if (args.note !== undefined) throw new Error(`${toolPrefix}_steer could not record the note: ${reason}`)
         return sync(json({ status: 'unavailable', error: reason }))
       },

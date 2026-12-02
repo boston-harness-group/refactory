@@ -15,12 +15,13 @@ a mode worse is the failure this exists to prevent.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from refactory_dsh import registry
-from refactory_dsh.paths import project_for_nodes
+from refactory_dsh.paths import project_for_nodes, scoped_project
 from refactory_dsh.create import (
     CreateConfig, CreateError, CreateMode, parse_verdicts,
 )
@@ -92,7 +93,7 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
         state["knobs"]["check"]["value"] = config.check
         state["knobs"]["check_timeout_s"]["value"] = int(config.check_timeout_s)
     else:
-        state["knobs"]["attempts"]["value"] = int(config.attempts)
+        state["knobs"]["check_attempts"]["value"] = int(config.attempts)
     state["knobs"]["smoke_timeout_s"]["value"] = int(config.smoke_timeout_s)
     state["knobs"]["task_ref"]["value"] = config.task_ref
     state["knobs"]["data_node"]["value"] = bool(config.data_node)
@@ -113,47 +114,47 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
     with ownership(run_workdir):
         from refactory_dsh.run_preparation import prepare_run, walker_context
         from refactory_dsh import steering
-        from refactory_dsh.paths import project_root
+        from refactory_dsh.projects import ensure_project_for_authoring
 
-        prepare_run(
-            state, run_workdir,
-            invocation_name=f"default_pack-{mode_name}",
-            mode_id=f"default_pack/{mode_name}",
-            intent=config.brief,
-            transform=lambda workflow, stage_dir=None: steering.for_run(workflow, stage_dir or run_workdir),
-            runtime="walker",
-            command="python -m refactory_dsh.edit",
-            resume_command=f"python -m refactory_dsh.edit --resume {run_workdir}",
-            fast=config.fast,
-            worker_backend=client.route().get("worker_backend", "") if client and callable(getattr(client, "route", None)) else "",
-            project=project_root(),
-            knobs=list(config.knobs),
-            model_context=walker_context(client),
-            omit_steering=getattr(config, 'omit_steering', False),
-        )
+        edit_project = ensure_project_for_authoring(config.name)
+        with scoped_project(edit_project):
+            prepare_run(
+                state, run_workdir,
+                invocation_name=f"default_pack-{mode_name}",
+                mode_id=f"default_pack/{mode_name}",
+                intent=config.brief,
+                transform=lambda workflow, stage_dir=None: steering.for_run(workflow, stage_dir or run_workdir),
+                runtime="walker",
+                command="python -m refactory_dsh.edit",
+                resume_command=f"python -m refactory_dsh.edit --resume {run_workdir}",
+                fast=config.fast,
+                worker_backend=client.route().get("worker_backend", "") if client and callable(getattr(client, "route", None)) else "",
+                project=edit_project,
+                knobs=list(config.knobs),
+                model_context=walker_context(client),
+                omit_steering=getattr(config, 'omit_steering', False),
+            )
 
-        # Persist up-front verdicts as run-scoped ledger entries.
-        ledger = steering.Ledger(run_workdir)
-        for gate, value in config.verdicts.items():
-            ledger.verdict(gate, value, approval=True)
+            # Persist up-front verdicts as run-scoped ledger entries.
+            ledger = steering.Ledger(run_workdir)
+            for gate, value in config.verdicts.items():
+                ledger.verdict(gate, value, approval=True)
 
-        run = mode.run(
-            run_workdir,
-            model=client,
-            task={
-                "name": config.name,
-                "brief": config.brief,
-                "extends": config.extends or config.mode,
-                "mode": config.mode,
-                # Persisted with the run, including across resume. The canonical smoke
-                # refuses if the source state changed during authoring.
-                "revision_of_state": source_state,
-                "intent": EditMode.intent,
-            },
-            max_steps=config.max_steps,
-            resource_limits=config.resource_limits,
-            enable_recovery=enable_recovery,
-        )
+            run = mode.run(
+                run_workdir,
+                model=client,
+                task={
+                    "name": config.name,
+                    "brief": config.brief,
+                    "extends": config.extends or config.mode,
+                    "mode": config.mode,
+                    "revision_of_state": source_state,
+                    "intent": EditMode.intent,
+                },
+                max_steps=config.max_steps,
+                resource_limits=config.resource_limits,
+                enable_recovery=enable_recovery,
+            )
     if run.gate_stop:
         return {"exit_ok": False, "error": run.error, "gate_stop": run.gate_stop}
     if run.halted:
@@ -167,7 +168,7 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
     name = str(created["package"])
     return {
         **created,
-        "mode": registry.load(name, project).ids()[0],
+        "mode": registry.load(name, edit_project).ids()[0],
         "revision_of_digest": _digest(source_state),
         "workdir": str(run_workdir),
     }
@@ -219,6 +220,11 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--mode is required when not resuming")
         if not args.name:
             parser.error("--name is required when not resuming")
+        from refactory_dsh.nn.package import check_name
+
+        problem = check_name(args.name)
+        if problem:
+            parser.error(problem)
         mode_id = "default_pack/edit_fast" if args.fast else "default_pack/edit"
         problem = run_flags.refusal(args, mode_id, runtime=run_flags.WALKER,
                                     label="edit --fast" if args.fast else "edit")
@@ -256,10 +262,13 @@ def main(argv: list[str] | None = None) -> int:
         from refactory_dsh.fast import EditFastMode
         from refactory_dsh.run_preparation import resume_walked
 
+        from refactory_dsh import ending, narration
+
         try:
-            mode_class, run = resume_walked(workdir, "edit", (EditMode, EditFastMode), model=client,
-                                            acknowledge_failure=args.acknowledge_failure,
-                                            resource_limits=run_flags.resource_limits(args))
+            with narration.follow(workdir):
+                mode_class, run = resume_walked(workdir, "edit", (EditMode, EditFastMode), model=client,
+                                                acknowledge_failure=args.acknowledge_failure,
+                                                resource_limits=run_flags.resource_limits(args))
         except Exception as exc:
             print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}), file=sys.stderr)
             return 2
@@ -269,38 +278,44 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if run.halted:
             print(json.dumps({"halted": True, "error": run.error}), file=sys.stderr)
+            ending.say(workdir)
             return 2
         print(json.dumps({
             "resumed": str(workdir), "exit_ok": run.exit_ok, "error": run.error,
             "facts": {key: value for key, value in run.facts.items() if key in
                       ("name", "files", "package_path", "smoke_score", "before_score", "after_score")},
         }, indent=2, default=str))
+        ending.say(workdir)
         return 0 if run.exit_ok else 2
+
+    from refactory_dsh import ending, narration
 
     workdir = Path(args.workdir or f".factory/edit/{args.name}")
     try:
-        result = edit(
-            EditConfig(
-                name=args.name,
-                brief=args.brief,
-                mode=args.mode,
-                allow_regression=args.allow_regression,
-                workdir=workdir,
-                samples=list(args.samples),
-                model_timeout_s=int(args.model_timeout_s or DEFAULT_TIMEOUT_S),
-                smoke_timeout_s=int(args.smoke_timeout_s),
-                verdicts=parse_verdicts(args.verdict),
-                fast=args.fast,
-                resource_limits=run_flags.resource_limits(args),
-                # The attempts, the check and every other knob the flags set travel as
-                # the knobs `refactory ceo` gives the spine, the mode to revise included.
-                knobs=run_flags.knobs(args, mode_id, brief=args.brief, name=args.name, revision=args.mode),
-            ),
-            client=client,
-            enable_recovery=True,
-        )
+        with narration.follow(workdir):
+            result = edit(
+                EditConfig(
+                    name=args.name,
+                    brief=args.brief,
+                    mode=args.mode,
+                    allow_regression=args.allow_regression,
+                    workdir=workdir,
+                    samples=list(args.samples),
+                    model_timeout_s=int(args.model_timeout_s or DEFAULT_TIMEOUT_S),
+                    smoke_timeout_s=int(args.smoke_timeout_s),
+                    verdicts=parse_verdicts(args.verdict),
+                    fast=args.fast,
+                    resource_limits=run_flags.resource_limits(args),
+                    # The attempts, the check and every other knob the flags set travel as
+                    # the knobs `refactory ceo` gives the spine, the mode to revise included.
+                    knobs=run_flags.knobs(args, mode_id, brief=args.brief, name=args.name, revision=args.mode),
+                ),
+                client=client,
+                enable_recovery=True,
+            )
     except (CreateError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        ending.say(workdir)
         return 2
     if result.get("gate_stop"):
         from refactory_dsh.run_preparation import print_gate_stop
@@ -309,8 +324,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if result.get("halted"):
         print(json.dumps({"halted": True, "error": result.get("error")}), file=sys.stderr)
+        ending.say(workdir)
         return 2
     print(json.dumps(result, indent=2, default=str))
+    ending.say(workdir)
     return 0
 
 

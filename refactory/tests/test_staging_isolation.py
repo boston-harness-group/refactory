@@ -1,8 +1,10 @@
-"""Per-run staging for create/edit modes: two parallel runs never collide (#351).
+"""Per-run isolation for create/edit modes: two parallel runs never collide (#351).
 
-Two parallel creates of the same package name both build in their own staging
-directories.  The second to register refuses, naming the first, and leaves the
-first's package intact.
+Two parallel creates of the same package name both build in their own scratch
+repositories (`package_delivery`, since create moved onto design's build loop). The
+second to install refuses, naming the first, and leaves the first's package intact.
+The install's conflict check (`create_ops.install_conflict`) and its atomic swap
+(`create_ops.swap_in`) are also driven on their own.
 """
 
 from __future__ import annotations
@@ -16,8 +18,8 @@ from typing import Any
 
 import pytest
 
-from refactory_dsh import registry, sandbox
-from refactory_dsh.create_ops import prepare_create, materialise, register, _dir_hash, STAGING_DIR
+from refactory_dsh import nn, package_delivery, registry, repo_change, sandbox
+from refactory_dsh.create_ops import _dir_hash, install_conflict, prepare_create, swap_in
 from refactory_dsh.paths import project_for_nodes
 from tests_support import git_repo
 
@@ -88,9 +90,14 @@ def _make_project(tmp_path: Path) -> Path:
     return project
 
 
+#: A project view inside a run directory: a folder holding ``.factory/packages/<name>``,
+#: as the package check loads a commit's package from (`package_check.build_view`).
+VIEW = Path("view")
+
+
 def _make_staged_package(run: Path, name: str, content: str = "# generated\n") -> Path:
-    """Create a staged package in a run directory with a valid .origin.json."""
-    staging = run / STAGING_DIR / ".factory" / "packages" / name
+    """A package built in a run directory, with a valid .origin.json, ready to install."""
+    staging = run / VIEW / ".factory" / "packages" / name
     staging.mkdir(parents=True, exist_ok=True)
     (staging / "__init__.py").write_text(content)
     (staging / ".origin.json").write_text(json.dumps({
@@ -99,11 +106,25 @@ def _make_staged_package(run: Path, name: str, content: str = "# generated\n") -
     return staging
 
 
-def test_two_parallel_creates_both_build_second_register_refuses(tmp_path, monkeypatch):
-    """Two runs through prepare_create; the second register refuses naming the first.
+def _run(tmp_path: Path, name: str) -> nn.RunContext:
+    """A run prepared on the build loop: its own scratch repository and worktree."""
+    ctx = nn.RunContext(tmp_path / name, knobs={"refusal_attempts": 3})
+    ctx.facts.update(prepare_create(ctx))
+    return ctx
 
-    Drives through the real production path: prepare_create → write content →
-    register.  Assert that the second register's refusal names the first run.
+
+def _attempt(ctx: nn.RunContext, files: dict[str, str]) -> None:
+    """One attempt, applied as the build loop's materialise applies it: a commit."""
+    ctx.write_text("emit.txt", "".join(f"===FILE: {k}===\n{v}" for k, v in files.items()))
+    ctx.facts.update(repo_change.materialise(ctx))
+
+
+def test_two_parallel_creates_both_build_second_install_refuses(tmp_path, monkeypatch):
+    """Two runs through prepare_create; the second install refuses naming the first.
+
+    Drives through the real production path: prepare_create -> an attempt committed in
+    each run's own repository -> install_package. The second install's refusal names the
+    first run, installs nothing, and keeps its own work on its branch.
     """
     project = _make_project(tmp_path)
     monkeypatch.setattr("refactory_dsh.paths.project_for_nodes", lambda: project)
@@ -116,47 +137,31 @@ def test_two_parallel_creates_both_build_second_register_refuses(tmp_path, monke
 
     shared = registry.workspace_root(project) / "mypkg"
     assert not shared.exists()
+    run1, run2 = _run(tmp_path, "run1"), _run(tmp_path, "run2")
+    # Each run works in its own repository and worktree.
+    assert run1.facts["worktree"] != run2.facts["worktree"]
+    assert run1.facts["target"] != run2.facts["target"]
+    _attempt(run1, {"__init__.py": "# run1\n"})
+    _attempt(run2, {"__init__.py": "# run2\n"})
 
-    # Run 1: prepare_create sets up staging.
-    run1 = tmp_path / "run1"
-    run1.mkdir()
-    ctx1 = FakeCtx(run1)
-    result1 = prepare_create(ctx1)
-    ctx1.facts.update(result1)
-    # Simulate materialise writing into the staged package.
-    pkg1 = Path(result1["package_root"])
-    (pkg1 / "__init__.py").write_text("# run1\n")
-
-    # Run 2: prepare_create sets up its own staging.
-    run2 = tmp_path / "run2"
-    run2.mkdir()
-    ctx2 = FakeCtx(run2)
-    result2 = prepare_create(ctx2)
-    ctx2.facts.update(result2)
-    pkg2 = Path(result2["package_root"])
-    (pkg2 / "__init__.py").write_text("# run2\n")
-
-    # Both staging directories are separate.
-    assert str(pkg1) != str(pkg2)
-    assert pkg1.exists() and pkg2.exists()
-
-    # Run 1 registers successfully.
-    register(ctx1)
-    assert shared.exists()
+    # Run 1 installs.
+    assert package_delivery.install_package(run1)["install_result"] == "installed"
     assert (shared / "__init__.py").read_text() == "# run1\n"
-    origin = json.loads((shared / ".origin.json").read_text())
-    assert origin.get("run_id") == "run1"
+    assert json.loads((shared / ".origin.json").read_text()).get("run_id") == "run1"
 
-    # Run 2 tries to register: refuses because the shared package appeared.
-    with pytest.raises(ValueError, match="did not exist when this run's prepare"):
-        register(ctx2)
-
+    # Run 2 refuses because the shared package appeared, naming run 1.
+    refused = package_delivery.install_package(run2)
+    assert refused["install_result"] == "conflict"
+    assert "did not exist when this run's prepare" in refused["install_note"]
+    assert "registered by run run1" in refused["install_note"]
+    assert run2.facts["branch"] in refused["install_note"]
     # Run 1's package is intact.
     assert (shared / "__init__.py").read_text() == "# run1\n"
 
 
-def test_second_register_refuses_when_shared_changed(tmp_path, monkeypatch):
-    """The second run to register refuses, naming the first, when the shared package changed."""
+def test_second_install_refuses_when_shared_changed(tmp_path, monkeypatch):
+    """The second run to install refuses, naming the first, when the shared package changed
+    (`install_conflict`, as `package_delivery.install_package` calls it)."""
     project = _make_project(tmp_path)
     monkeypatch.setattr("refactory_dsh.paths.project_for_nodes", lambda: project)
     monkeypatch.setattr("refactory_dsh.create_ops.project_for_nodes", lambda: project)
@@ -167,7 +172,7 @@ def test_second_register_refuses_when_shared_changed(tmp_path, monkeypatch):
     (shared / ".origin.json").write_text('{"origin": "create-mode"}\n')
     original_hash = _dir_hash(shared)
 
-    # First run registers successfully: simulate by changing the shared package.
+    # First run installs successfully: simulate by changing the shared package.
     (shared / "__init__.py").write_text("# run1 registered\n")
     (shared / ".origin.json").write_text(json.dumps({
         "origin": "create-mode", "run_id": "run1",
@@ -187,49 +192,50 @@ def test_second_register_refuses_when_shared_changed(tmp_path, monkeypatch):
         "source_existed": True,
     })
 
-    with pytest.raises(ValueError, match="changed since this run's prepare"):
-        register(ctx2)
+    with pytest.raises(ValueError, match=r"changed since this run's prepare.*registered by run run1"):
+        install_conflict(ctx2, project, str(staging))
 
     # The first run's package is intact.
     assert (shared / "__init__.py").read_text() == "# run1 registered\n"
 
 
-def test_reloop_register_does_not_refuse_itself(tmp_path, monkeypatch):
-    """A register that reloops does not refuse its own prior registration."""
+def test_a_reinstall_by_the_same_run_does_not_refuse_itself(tmp_path, monkeypatch):
+    """A run that installs again does not refuse its own earlier install: the shared
+    package's ``.origin.json`` names this run (`install_conflict`), and `swap_in` replaces it."""
     project = _make_project(tmp_path)
     monkeypatch.setattr("refactory_dsh.paths.project_for_nodes", lambda: project)
     monkeypatch.setattr("refactory_dsh.create_ops.project_for_nodes", lambda: project)
-    monkeypatch.setattr("refactory_dsh.sandbox.describe_package", _mock_describe)
 
     run1 = tmp_path / "run1"
     run1.mkdir()
     staging = _make_staged_package(run1, "mypkg", "# attempt 1\n")
-
-    # First register.
     ctx = FakeCtx(run1, facts={
         "name": "mypkg",
-        "package_root": str(staging),
         "source_hash": "",
         "source_existed": False,
     })
-    register(ctx)
     shared = registry.workspace_root(project) / "mypkg"
-    assert shared.exists()
+    # The first install, stamped with this run's id as the install stamps it.
+    install_conflict(ctx, project, str(staging))
+    (staging / ".origin.json").write_text(json.dumps({"origin": "create-mode", "run_id": "run1"}))
+    swap_in(staging, shared)
+    assert (shared / "__init__.py").read_text() == "# attempt 1\n"
 
-    # The run's origin is stamped in the shared package.
-    origin = json.loads((shared / ".origin.json").read_text())
-    assert origin.get("run_id") == "run1"
-
-    # Simulate a reloop: materialise writes a new version to staging.
-    (Path(staging) / "__init__.py").write_text("# attempt 2\n")
-
-    # Second register of the same run: must not refuse.
-    register(ctx)
+    # A later attempt of the same run: must not refuse.
+    (staging / "__init__.py").write_text("# attempt 2\n")
+    install_conflict(ctx, project, str(staging))
+    swap_in(staging, shared)
     assert (shared / "__init__.py").read_text() == "# attempt 2\n"
 
+    # Another run's package there is refused.
+    (shared / ".origin.json").write_text(json.dumps({"origin": "create-mode", "run_id": "run9"}))
+    with pytest.raises(ValueError, match="registered by run run9"):
+        install_conflict(ctx, project, str(staging))
 
-def test_edit_whose_source_changed_refuses_at_register(tmp_path, monkeypatch):
-    """An edit whose source package changed mid-run refuses at register."""
+
+def test_edit_whose_source_changed_refuses_at_install(tmp_path, monkeypatch):
+    """An edit whose source package changed mid-run refuses at the install
+    (`install_conflict`)."""
     project = _make_project(tmp_path)
     monkeypatch.setattr("refactory_dsh.paths.project_for_nodes", lambda: project)
     monkeypatch.setattr("refactory_dsh.create_ops.project_for_nodes", lambda: project)
@@ -256,7 +262,7 @@ def test_edit_whose_source_changed_refuses_at_register(tmp_path, monkeypatch):
     })
 
     with pytest.raises(ValueError, match="changed since this run's prepare"):
-        register(ctx)
+        install_conflict(ctx, project, str(staging))
 
 
 def test_validation_imports_staged_copy(tmp_path, monkeypatch):
@@ -272,7 +278,7 @@ def test_validation_imports_staged_copy(tmp_path, monkeypatch):
     # Create a staging directory with a different package.
     run = tmp_path / "run"
     run.mkdir()
-    staging_base = run / STAGING_DIR
+    staging_base = run / VIEW
     staging = staging_base / ".factory" / "packages" / "testpkg"
     staging.mkdir(parents=True, exist_ok=True)
     (staging / "__init__.py").write_text("STAGED = True\n")
@@ -294,7 +300,7 @@ def test_validation_imports_staged_copy(tmp_path, monkeypatch):
 
 
 def test_edit_revision_of_differs_from_name(tmp_path, monkeypatch):
-    """An edit whose revision_of differs from its name copies source from revision_of."""
+    """An edit whose revision_of differs from its name starts from revision_of's files."""
     project = _make_project(tmp_path)
     monkeypatch.setattr("refactory_dsh.paths.project_for_nodes", lambda: project)
     monkeypatch.setattr("refactory_dsh.create_ops.project_for_nodes", lambda: project)
@@ -306,38 +312,35 @@ def test_edit_revision_of_differs_from_name(tmp_path, monkeypatch):
     (source_shared / "__init__.py").write_text("SOURCE = True\n")
     (source_shared / ".origin.json").write_text('{"origin": "create-mode"}\n')
 
-    run = tmp_path / "edit_run"
-    run.mkdir()
-
     monkeypatch.setattr("refactory_dsh.create_ops.prepare", lambda ctx: {
         "name": "dest_pkg",
         "revision_of": "source_pkg/some_mode",
         "brief": "test edit with different revision_of",
     })
+    ctx = _run(tmp_path, "edit_run")
 
-    ctx = FakeCtx(run)
-    result = prepare_create(ctx)
-
-    # The staging directory starts from the source package's content.
-    pkg_root = Path(result["package_root"])
-    assert pkg_root.exists()
-    assert (pkg_root / "__init__.py").read_text() == "SOURCE = True\n"
-    assert result["source_existed"]
-    assert result["source_hash"] != ""
+    # The run's base commit is the source package's content.
+    worktree = Path(ctx.facts["worktree"])
+    assert (worktree / "__init__.py").read_text() == "SOURCE = True\n"
+    assert not (worktree / ".origin.json").exists(), "provenance is the install's to write"
+    assert ctx.facts["source_existed"]
+    assert ctx.facts["source_hash"] != ""
 
     # Modify the source package mid-run (simulating another run changing it).
     (source_shared / "__init__.py").write_text("CHANGED = True\n")
     (source_shared / ".origin.json").write_text(json.dumps({
         "origin": "create-mode", "run_id": "other_run",
     }, indent=2))
+    _attempt(ctx, {"__init__.py": "EDITED = True\n"})
 
-    # Register should refuse because the source changed since prepare.
-    ctx.facts.update(result)
-    with pytest.raises(ValueError, match="changed since this run's prepare"):
-        register(ctx)
+    # The install refuses because the source changed since prepare.
+    refused = package_delivery.install_package(ctx)
+    assert refused["install_result"] == "conflict"
+    assert "changed since this run's prepare" in refused["install_note"]
 
-    # The source package is intact (not overwritten by register).
+    # The source package is intact, and nothing was installed under the new name.
     assert (source_shared / "__init__.py").read_text() == "CHANGED = True\n"
+    assert not (registry.workspace_root(project) / "dest_pkg").exists()
 
 
 def test_staged_package_can_import_shared_workspace_package(tmp_path, monkeypatch):
@@ -367,7 +370,7 @@ def test_staged_package_can_import_shared_workspace_package(tmp_path, monkeypatc
     # The staged package ``new_pkg`` imports from ``base_ws``.
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    staging_base = run_dir / STAGING_DIR
+    staging_base = run_dir / VIEW
     new_pkg = staging_base / ".factory" / "packages" / "new_pkg"
     new_pkg.mkdir(parents=True, exist_ok=True)
     (new_pkg / "__init__.py").write_text(
@@ -410,7 +413,7 @@ def test_edit_into_existing_destination_succeeds(tmp_path, monkeypatch):
     """An edit whose destination already exists at prepare is not falsely refused.
 
     When ``revision_of`` differs from ``name`` and the destination package
-    already exists at prepare time, register must not refuse with 'did not
+    already exists at prepare time, the install must not refuse with 'did not
     exist when this run's prepare ran' because the destination's state is
     recorded separately (``dest_hash`` / ``dest_existed``).
     """
@@ -431,30 +434,23 @@ def test_edit_into_existing_destination_succeeds(tmp_path, monkeypatch):
     (dest_shared / "__init__.py").write_text("OLD_DEST = True\n")
     (dest_shared / ".origin.json").write_text('{"origin": "create-mode"}\n')
 
-    run = tmp_path / "edit_run"
-    run.mkdir()
-
     monkeypatch.setattr("refactory_dsh.create_ops.prepare", lambda ctx: {
         "name": "dest_pkg",
         "revision_of": "source_pkg/some_mode",
         "brief": "test edit into existing destination",
     })
-
-    ctx = FakeCtx(run)
-    result = prepare_create(ctx)
-    ctx.facts.update(result)
+    ctx = _run(tmp_path, "edit_run")
 
     # Verify prepare recorded the destination's state.
-    assert result["dest_existed"] is True
-    assert result["dest_hash"] != ""
+    assert ctx.facts["dest_existed"] is True
+    assert ctx.facts["dest_hash"] != ""
 
-    # Write edited content into staging.
-    pkg_root = Path(result["package_root"])
-    (pkg_root / "__init__.py").write_text("EDITED = True\n")
+    _attempt(ctx, {"__init__.py": "EDITED = True\n"})
 
-    # Register succeeds because the destination has not changed since prepare.
-    register(ctx)
+    # The install succeeds because the destination has not changed since prepare.
+    assert package_delivery.install_package(ctx)["install_result"] == "installed"
     assert (dest_shared / "__init__.py").read_text() == "EDITED = True\n"
+    assert (source_shared / "__init__.py").read_text() == "SOURCE = True\n"
 
 
 # ── the project is never refactory's own checkout (C1) ──────────────────────────────
@@ -473,7 +469,7 @@ def test_prepare_create_refuses_refactory_own_checkout_as_the_project(tmp_path, 
     with pytest.raises(CheckoutProjectError, match="refusing to write packages into refactory's own checkout"):
         prepare_create(FakeCtx(tmp_path / "run"))
     assert sorted((REPO_ROOT / ".factory" / "packages").glob("*")) == before
-    assert not (tmp_path / "run" / STAGING_DIR).exists(), "refused before anything is written"
+    assert not (tmp_path / "run").exists(), "refused before anything is written"
 
 
 def test_prepare_create_refuses_the_runs_recorded_driver_as_the_project(tmp_path, monkeypatch):
@@ -503,7 +499,7 @@ def test_prepare_create_records_the_project_so_agents_are_watched(tmp_path, monk
     assert target_guard.checkouts(run, tmp_path / "nowhere") == [driver.resolve()]
 
 
-def test_register_refuses_when_the_project_became_the_checkout(tmp_path, monkeypatch):
+def test_install_refuses_when_the_project_became_the_checkout(tmp_path, monkeypatch):
     from refactory_dsh.paths import REPO_ROOT, CheckoutProjectError
 
     project = _make_project(tmp_path)
@@ -513,7 +509,7 @@ def test_register_refuses_when_the_project_became_the_checkout(tmp_path, monkeyp
     ctx.facts.update(prepare_create(ctx))
     _prepared(monkeypatch, REPO_ROOT)
     with pytest.raises(CheckoutProjectError):
-        register(ctx)
+        package_delivery.install_package(ctx)
     assert not (REPO_ROOT / ".factory" / "packages" / "mypkg").exists()
 
 
@@ -528,8 +524,8 @@ def test_a_project_that_is_another_refactory_clone_is_written_to(tmp_path, monke
     assert project_for_writes() == clone.resolve(), "running from inside a project keeps working"
 
 
-def test_spine_register_writes_the_stated_project_and_refuses_the_checkout(tmp_path):
-    """`register` as the spine runs it: `python -m refactory_dsh.run` in the run directory,
+def test_spine_install_writes_the_stated_project_and_refuses_the_checkout(tmp_path, monkeypatch):
+    """The install as the spine runs it: `python -m refactory_dsh.run` in the run directory,
     with the project the graph bundle states (`REFACTORY_PROJECT`, startup.ts). A bundle
     started from refactory's checkout states the checkout, and that is refused."""
     import os
@@ -543,31 +539,32 @@ def test_spine_register_writes_the_stated_project_and_refuses_the_checkout(tmp_p
 
     name = "c1_spine_pkg"
     project = _make_project(tmp_path)
-    run = tmp_path / "run"
-    staged = run / STAGING_DIR / ".factory" / "packages" / name
-    staged.mkdir(parents=True)
-    for relative, content in good_files(name).items():
-        (staged / relative).parent.mkdir(parents=True, exist_ok=True)
-        (staged / relative).write_text(content)
-    (run / FACTS).write_text(json.dumps({"name": name, "package_root": str(staged),
-                                         "source_hash": "", "source_existed": False}))
+    _prepared(monkeypatch, project)
+    monkeypatch.setattr("refactory_dsh.create_ops.prepare", lambda ctx: {"name": name, "brief": "b"})
+    ctx = _run(tmp_path, "run")
+    _attempt(ctx, good_files(name))
+    run = ctx.workdir
+    (run / FACTS).write_text(json.dumps(ctx.facts, default=str))
     (run / lowering.DECLARATIONS).parent.mkdir(parents=True, exist_ok=True)
-    (run / lowering.DECLARATIONS).write_text(json.dumps({"register": {
-        "reads": [], "writes": ["registered.json", "staging/package-diff.json"],
-        "produces": ["registered", "package_path"]}}))
+    (run / lowering.DECLARATIONS).write_text(json.dumps({"install": {
+        "reads": [], "writes": ["create.json", "registered.json"],
+        "produces": ["install_result", "install_note", "package_path", "registered", "created",
+                     "smoke_score", "smoke_ok", "smoke_model", "before_score", "after_score",
+                     "regressed", "revision_note"]}}))
 
-    def register_on_the_spine(stated: Path) -> subprocess.CompletedProcess:
+    def install_on_the_spine(stated: Path) -> subprocess.CompletedProcess:
         env = {**os.environ, "REFACTORY_PROJECT": str(stated), "REFACTORY_WORKDIR": str(run),
-               NODE_ENV: json.dumps({"id": "register", "type": "FnNode", "reads": [], "writes": []})}
-        return subprocess.run([sys.executable, "-m", "refactory_dsh.run", "refactory_dsh.create_ops:register"],
+               NODE_ENV: json.dumps({"id": "install", "type": "FnNode", "reads": [], "writes": []})}
+        return subprocess.run([sys.executable, "-m", "refactory_dsh.run",
+                               "refactory_dsh.package_delivery:install_package"],
                               cwd=str(run), env=env, capture_output=True, text=True, timeout=120, check=False)
 
-    refused = register_on_the_spine(REPO_ROOT)
+    refused = install_on_the_spine(REPO_ROOT)
     assert refused.returncode != 0
     assert "refusing to write packages into refactory's own checkout" in refused.stderr, refused.stderr
     assert not (REPO_ROOT / ".factory" / "packages" / name).exists()
 
-    done = register_on_the_spine(project)
+    done = install_on_the_spine(project)
     assert done.returncode == 0, done.stderr
     assert (project / ".factory" / "packages" / name / "__init__.py").exists()
     assert not (REPO_ROOT / ".factory" / "packages" / name).exists()

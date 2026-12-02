@@ -254,14 +254,16 @@ def _launches(monkeypatch) -> list[list[str]]:
 
 
 def test_a_snapshot_of_a_git_target_is_three_git_commands(tmp_path, monkeypatch):
-    """Three on every snapshot, and one more only the first time a commit is seen."""
+    """Three on every snapshot, one more only the first time a commit is seen, and one
+    the first time a repository's configuration is read for the filters to turn off."""
     root = _repo(tmp_path / "repo")
     _edits(root)
     target_guard._TREES.clear()
+    target_guard._FILTERS.clear()
     launches = _launches(monkeypatch)
 
     target_guard.state(root)
-    assert len(launches) == 4
+    assert len(launches) == 5
     launches.clear()
     target_guard.state(root)
     assert len(launches) == 3

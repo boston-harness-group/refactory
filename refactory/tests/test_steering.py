@@ -1186,7 +1186,9 @@ def test_the_dsh_runtime_loads_the_ledger_into_its_agent_nodes(tmp_path, monkeyp
     monkeypatch.setattr(
         "refactory_dsh.dsh_runtime.subprocess.run", lambda *args, **kwargs: Result()
     )
-    run_on_dsh(_state(), work, name="probe")
+    # A mode whose agents run as the CEO's subagents (no workspace, which only a dispatched
+    # worker can give: create's builder has one since create moved onto design's loop).
+    run_on_dsh(registry.resolve(ROOT, "fix_pack/make_pass")[1]().state_dict(), work, name="probe")
 
     graph = json.loads((work / "graphs" / "probe.graph.json").read_text())
     prompts = " ".join(

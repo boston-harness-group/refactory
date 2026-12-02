@@ -267,19 +267,21 @@ def test_steering_in_create_api():
 
 
 def test_steering_in_fast_api():
-    """The fast-mode emit prompt carries the same API with the steering text.
-    Verifies (1) fast.py templates {{api}}, (2) prepare() returns the API
-    constant (not a different value), and (3) the API contains C12 steering.
+    """The fast-mode emit prompt points at the same API with the steering text.
+    Verifies (1) fast.py templates {{api}}, whose fact points at `api.md`, and its emit
+    reads that file, (2) prepare() writes the API constant there (chain: prepare →
+    prepare_create → prepare_package), and (3) the API contains C12 steering.
 
-    Mutation: prepare() returns "" instead of API → assertion fails."""
+    Mutation: prepare() writes "" instead of API → assertion fails."""
     from refactory_dsh import fast
     from refactory_dsh import create_ops
-    from refactory_dsh.create_ops import API
+    from refactory_dsh.create_ops import API, API_FACT, API_FILE
     source = Path(fast.__file__).read_text()
     assert "{{api}}" in source, "fast.py must template the API text"
+    assert f"`{API_FILE}`" in API_FACT
+    assert API_FILE in fast.CreateFastMode().build().nodes["emit"].reads
     prepare_source = inspect.getsource(create_ops.prepare)
-    assert '"api": API' in prepare_source or "'api': API" in prepare_source, (
-        "prepare() must return the module-level API constant (chain: prepare → prepare_create → prepare_package)")
+    assert "ctx.write_text(API_FILE, API)" in prepare_source and '"api": API_FACT' in prepare_source
     assert "check_claim" in API, "the API value rendered into fast templates must steer to check_claim"
     assert "Never" in API and "run_sandboxed" in API, (
         "the rendered fast prompt must steer away from run_sandboxed")

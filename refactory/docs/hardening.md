@@ -50,28 +50,73 @@ there could give the node a workspace or collect from it. The spine only passes 
 declaration through.
 
 Design mode's builder (`emit`, in design and design_fast) works in a clone of the
-last attempt and collects its diff: it edits the repository there, runs the tests its
-change touches (the test files it changed or added, and the tests importing the modules
-it changed) and the brief's own example or CLI path as often as it needs, and stops. Its
-prompt tells it to run `refactory-targeted-tests` before it stops and fix what fails, and
-says the full check runs after it answers, so it does not run the whole suite itself: in the
-live trial (dm-149) its full-suite runs took 11.6 of its 27 minutes, and in design runs A1 and
-A2 its whole-suite runs under its own `timeout` were killed with no output, up to nine times
-a session. That command (`targeted_tests.py`, put on the clone's PATH by `clones.prepare`, so
-both runtimes have it) reads the workspace's current diff as materialise will commit it,
-selects with the self-check's own function (`design_ops.self_check_selection`), runs that
-selection with the check's options kept, and prints what it selected and the result; so the
-failures the self-check would send the builder back for, to a new cold session, are found in
-the session it is in. It sets no limit of its own, and the briefing tells the builder not to
-wrap it in `timeout`. It records each failing test as it fails (a pytest plugin it puts on
-the run, plus the output's own `FAILED`/`ERROR` lines), in the workspace's own `.refactory/`,
-so a killed run still leaves a record: `--failed` reruns what failed so far and says the last
-run did not finish, and runs the full selection only when nothing was recorded. Before it runs
-it prints the size of the selection and how long the last finished run took. A builder's
+last attempt and collects its diff: it edits the repository there, runs only the tests of
+the code it touched (the test files of the modules it changed) and its new tests, and the
+brief's own example or CLI path, and stops (`build_loop.TEST_SCOPE`, create's builder too).
+No wider sweeps and no revert-and-rerun proofs: the self-check, the full check, test
+guardedness (new tests run against the base) and the correction audit's site reverts run
+those after it. In measure11-structural (2026-11-28) the builder finished its edits in 14
+minutes and then spent 60 more running 48 test commands, four of them
+`refactory-targeted-tests` sweeps of 5 to 10 minutes, and reverting to prove its tests.
+`refactory-targeted-tests` (`targeted_tests.py`, on the clone's PATH) is still there; the
+briefing no longer asks for it.
+
+A shell command that prints nothing for the session's inactivity limit
+(`model.DEFAULT_INACTIVITY_S`, 10 minutes) is stopped, and the agent reads why in its
+output: DSH's bash tool runs each command of a node session under `quiet_guard.py` (the
+`refactory-quiet-commands` plugin, `workers.write_patch`, on the dsh backend outside a
+seal), on both runtimes. A command that keeps printing runs on: where the guard runs, a
+workspace command's wall is the session's harness backstop, not 10 minutes. Before, a
+running command counted as the session's activity, so a hung test never tripped the limit.
+A builder's
 timeout retry keeps its workspace (`keep_workspace`); before it does, any process running inside
 the node's workspace is ended (`attempt_processes`). Materialise,
 the check, the reviews and the target guard read the derived `emit.txt` as they read
-an emitted one. create, edit and fast-create keep the emission-only builder.
+an emitted one. create, edit and create_fast/edit_fast have the same workspace builder:
+its clone is of the run's own scratch repository, whose root is the package's root
+(`package_delivery`).
+
+A build loop whose deliverable is a package of modes (its `acceptance` fact is `package`)
+is checked by create's checks instead of a test command (`package_check.py`): the attempt's
+commit is archived into a project view under the run (`accept/<attempt>/`, the person's
+project linked in around it, so siblings, Tasks and relative inputs resolve as once
+installed), and `check_package`, the smoke, the empty-input run and the package's
+adversarial cases are run against it. There is no targeted pass, test guardedness or base comparison. The builder has the structural
+`check_package` as `refactory-package-check` on its clone's PATH; the run's self-check, in
+`prepare_check` before the reviews start, is the whole package check under its own attempt
+label (`<attempt>.self`, `design_ops._package_self_check`): the structure, then the smoke,
+the empty-input run and the adversarial cases at once (`package_check._run_stages`), each
+in its own window, and the check waits for the slowest. A failure there is a bounded
+fix-up, a case reported as a success included; an inconclusive case is a warning. The
+check beside the reviews checks the structure again and, on the same tree, brief,
+samples, smoke settings, model route, files linked in from the person's project and
+person's input as each of the self-check's windows found it (the cases' inputs outside
+the package included), stands on the self-check's runs and case verdicts
+(`package_check._reusable`; the evidence and `check-record.json` say `reused_from`),
+running only a case the self-check did not judge; anything different runs them all
+again. The mode is described, and its agent nodes read, once before the runs start; if
+it cannot be described then, the smoke runs first and the others on the mode it found,
+so they never go unrun. When the smoke fails, or a budget runs out, the other runs are
+stopped (`sandbox.CANCEL`) rather than waited for. Each guarded run takes its own input
+baseline (`input_guard.window_baseline`), just before it starts. Every one of the package
+check's own windows is checked once all its runs have ended
+(`package_check._run_stages`): a write the concurrent runs all saw is blamed once, never
+as written again within the attempt (`input_guard.check` keeps what it found), and a
+write only a later window saw, made before an earlier window's baseline, is still found
+and recorded rather than left to become the person's file in the next attempt's baseline.
+With more than one run going it is named as any of the runs' (`package_check.WINDOWS`).
+The self-check runs before the review window opens, so nothing
+a reviewer does is blamed on it; when the check beside the reviews runs its own, a
+reviewer's write made before a run starts is not blamed on it, but one made while it runs
+is, and a write is blamed once, whichever window finds it. When the check reuses the
+self-check's runs, a reviewer's write is the review window's to find. The review round
+has its own window, opened before the reviews and checked at `gate_check`, and the steps
+after it (the probe rerun, a QA re-run, the QA judge and the overwatch) another, opened at
+`gate_check` and checked at `gate_overwatch`; each resolves the person's inputs as the
+smoke does, from the mode's description (`create_ops.guarded_inputs`). An edit is also held to keeping the
+README the package it revises has (`package_check.kept_problems`). create and edit set
+this acceptance in their prepare (`create_ops.prepare_create`); create_fast and edit_fast
+run the same package check as their focused check (`fast_ops._package_focused_check`).
 
 - **Prepared once per run.** The clone (`clones.prepare`, the product's half,
   reached through the `refactory.workspace_clone` entry point) shares the target's
@@ -136,9 +181,9 @@ an emitted one. create, edit and fast-create keep the emission-only builder.
 
 ### The builder probe
 
-The emit prompt's "do not apply or test your change anywhere", which create, edit
-and fast-create still carry, exists because direct edits to the worktree bypass
-materialise and the check. The builder probe gave design's builder a safe way to test
+The emit prompt's "do not apply or test your change anywhere", which the emission-only
+builders carried, existed because direct edits to the worktree bypass materialise and
+the check; every shipped builder now works in a workspace. The builder probe gave design's builder a safe way to test
 before its workspace did; its prompt no longer names it. Since dm-133, the probe is
 also available to `design_doc` via `--command` (no `--emission`); the clone
 runs at the run's base with `emission=None`, and the same isolation guarantees
@@ -960,6 +1005,76 @@ and the fail-open case when no run is open.
 
 ---
 
+## 11b. A built mode's agents stay in their run folder (d1/d2_m3_1130_0941)
+
+**What the gap was.** A mode create built ran its agents with full access unless a node
+declared a workspace. d2_m3_1130_0941's agent searched the folder above its run, read
+the other runs' `facts.json` to find input paths, copied its test into another folder and
+ran pytest there, and wrote `/tmp/fixed_maintenance.py`. d1_m3_1130_0941 ran the person's
+reproducer on the person's own folder (`target_snapshot_of`) instead of the run's copy.
+
+**The mechanism** (`run_confine`, `run_fence_plugin.mjs`, `reach_scan`, `input_probe`).
+A run of a package with a `.origin.json` not promoted to `trusted`, and every run of
+create's own smoke, records `.refactory/confine.json` at its start (`Mode.run` on the
+walker; `evaluate_on_dsh` and `interactive.prepare` on the spine; `sandbox.smoke`). The
+model call both runtimes make (`DshModelClient.complete`) reads it and confines the agent:
+
+| What | How | Status |
+|---|---|---|
+| Writes only in its folder | DSH `workspace-write` rooted at the run (or its workspace); bash by bubblewrap, Landlock or Seatbelt, file tools by DSH's fence | Enforced (Landlock: the host `/tmp` stays writable) |
+| Wider access | approval `never`, and the run fence refuses `sandbox_permissions` | Enforced |
+| Reads of other runs, file tools | the run fence refuses a path in another run's folder, and a `glob`/`grep` from a folder that would sweep another run | Enforced |
+| Reads of other runs, shell | none yet | Not enforced (read confinement is later work) |
+| Temporary files and caches | `TMPDIR`, pip, uv, npm and pnpm caches, `XDG_CACHE_HOME` in `<run>/.agent/`; each command gets a `/tmp` of its own (`run_shield.sh`) | Enforced (Linux) |
+| Sockets outside the run (tmux, ssh-agent, the session bus, docker) | their environment (`TMUX`, `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS`, `DOCKER_HOST`, `XDG_RUNTIME_DIR`, ...) is removed; the shield gives each command its own `/tmp`, `/run/user`, `/proc` (a PID namespace) and network namespace, and puts `/dev/null` over the known socket files. Landlock governs none of these, so without bubblewrap the shield makes user, mount, PID and network namespaces itself; where it cannot, the run is refused | Enforced (Linux): abstract sockets and `/proc/<pid>/root` of host processes are out of reach too; a socket file in a folder of the agent's own choosing under `~` is not covered |
+| The host's own services and the person's credentials (`ssh localhost`) | the command's network namespace has its own loopback, so nothing on the host's loopback answers; a package that declares `NETWORK = True` gets outbound access through pasta, which maps neither the host's loopback nor its gateway; `~/.ssh`, `~/.gnupg`, `~/.config/gh`, `~/.aws`, `~/.netrc`, `~/.git-credentials`, the DSH home, Hugging Face's token and the like read empty; every variable that could carry a credential (`SSH_*`, `*_ASKPASS`, `*TOKEN*`, `*SECRET*`, `*API_KEY*`, ...) is dropped for the command (not for the worker, whose model calls go out from outside the shield) | Enforced (Linux); with `NETWORK`, a host service bound to a non-loopback address is reachable, though without the person's keys; a declared `NETWORK` without pasta is refused |
+| The run's `.refactory` (its record, the fence's log, its state) | read only for every command (the shield; its working folder is entered again through the new mounts); the fence refuses a `write`/`edit` into it; and the run is remembered in the environment of the process that started it (`REFACTORY_CONFINED_RUNS`), so a record that goes missing never opens it up | Enforced |
+| No runner, no shield, or a backend with its own sandbox | refused in one sentence naming `REFACTORY_WORKSPACE_SANDBOX=unconfined` | Enforced (fails closed) |
+
+`HOME` stays the person's, read only: their git and pip settings apply, `pip install
+--user` fails (install into a virtual environment in the run). The network is not cut.
+
+create's self-check adds two fix-ups the builder gets before any review: the run fence's
+log is scanned after each run (`reach_scan`: refusals, sandbox denials, writes outside, a
+write into `/tmp`, a path in another run, absolute or climbing out with `..`), and a fourth
+concurrent run swaps each input script for a probe that records the folders it is run on,
+option values (`--repo=/path`) included (`input_probe`): one in the protected input copies
+or outside the run is the d1 defect. create's view of the package (`accept/<attempt>`, in
+create's own run folder) is allowed to the smoke's agents, so reading the package is no
+finding.
+
+**Trust.** A run of a package whose `.origin.json` is not `trusted` is confined: create's
+and edit's installs record `generated` (an edit no longer inherits its source's `trusted`),
+and `refactory packages add`/`import` record `imported`, listed as such and confined until
+someone sets `"trust": "trusted"` (what `sandbox.promote` does); the run says how.
+
+**Inputs: the run's copies, never the original** (`run_inputs`). A built package declares
+its input knobs in `INPUTS`, beside `PACKAGE` (the structure check requires it of a new
+package, and every input the brief declares in it). At the run's start, on both runtimes
+(`Mode.run`, `evaluate_on_dsh`, `interactive.prepare`), each is copied into
+`<run>/inputs/<knob>` and its knob points at the copy for the whole run; a repo_change
+`target` points at the run's own snapshot or clone (C31, C40) and is not copied twice. The
+originals are kept outside the run (`~/.refactory/confined-inputs/`, or under
+`REFACTORY_HOME`), which every confined command finds empty and the run fence refuses; only
+repo_change's snapshot and delivery read them (the patch and files name the person's
+folder). `.refactory/inputs.json` says only what was done with each input. No fact names the original any
+more (`target_snapshot_of` is gone), and emit's scope no longer prints its path. The person
+may keep an input in place with `REFACTORY_INPUTS_IN_PLACE=<knob>` (`branch_in_target` for
+a repository); a copy above 5000 files or 200 MB is made and its cost said in a warning.
+A package built before `INPUTS` runs as before, with a warning.
+
+**What it does not cover.** The shell's reads of other runs (read confinement is later
+work); ops (model-written too) still run with full access, though now on copies; a task item
+that carries its own `target` (a data pass) is used as given; on macOS (Seatbelt) no socket
+shield, and `/tmp` stays writable; package caches start empty in each run, so a download is
+repeated (a read-only shared cache layer is a possible follow-up); hand-written modes are
+unchanged.
+
+**Held by.** `tests/test_run_confine.py` and `tests/test_run_inputs.py` (both runtimes with
+`--run-slow`).
+
+---
+
 ## 14. Post-build findings must cite files the builder can change
 
 **What the issue is.** A post-build reviewer finding that cites only a run document (e.g. `design.md`) sends the run back to `emit`, which cannot change that file. The run produces an empty attempt, which `#369` refuses. The run must be stopped and replayed by hand. b24ar_hooks_refine's attempt 2 was blocked this way: all three reviews cited design.md's backtick-wrapped markers as their only finding, the code itself was complete.
@@ -968,15 +1083,17 @@ and the fail-open case when no run is open.
 
 **Owner derivation.** Owners are derived from the running graph's node `writes` declarations in `.refactory/declarations.json`, not from a hard-coded map. This holds for any graph: design, create, design_fast, edit, refine, and a user's own mode with its own documents. A path no node writes is not a run document. `_run_doc_owners()` in `create_ops.py` builds the mapping at gate time.
 
-**Which gates enforce this.**
+**Status (C36).** The filter (`scope_filter_findings`, `classify_finding`, `_run_doc_owners`) and the two gates that called it, `create_ops.gate_qa` and `create_ops.gate_overwatch`, were deleted with create's old build tail, together with the tests named below: create and edit now run design's build loop, whose QA judge and Overwatch read the reviews whole and never parse prose for blocking markers. The rest of this section is the record of what those gates did.
 
-- **`gate_qa`** and **`gate_overwatch`** (both in `create_ops.py`) enforce this. Both call `scope_filter_findings()` on the raw blocking findings before deciding whether to reloop.
+**Which gates enforced this.**
+
+- **`gate_qa`** and **`gate_overwatch`** (both in `create_ops.py`, now deleted) enforced this. Both called `scope_filter_findings()` on the raw blocking findings before deciding whether to reloop.
 - **`gate_design_review`** (`design_ops.py`) does not need it — it reads no review prose, and reloops to `design_doc` only when `design.md` has no `## Changes`.
 - **`check_artifact`** (`design_ops.py`) does not need it — its findings come from test runner output (assertion errors, test names), not from free-form review text parsed by `blocking_findings()`.
 - **`fast_ops.gate_qa`** (`fast_ops.py`) does not need it — it uses structured JSON checks from `focused-qa.json`, not `blocking_findings()` on review prose.
 - **`fast_ops.gate_emit`** (`fast_ops.py`) does not need it — it reloops on materialise refusals, not review findings.
 
-**Held by.** `test_gate_stale_findings.py`: `test_classify_finding_structured_worktree_file_stays_blocking`, `test_classify_finding_structured_run_doc_downgraded`, `test_classify_finding_freeform_stays_blocking`, `test_classify_finding_no_path_stays_blocking`, `test_run_doc_owners_from_declarations`, `test_scope_filter_with_custom_graph_document`, `test_classify_finding_exact_path_match`, `test_scope_filter_mixed_findings`, `test_gate_qa_downgrades_design_md_finding`, `test_gate_qa_keeps_worktree_finding_blocking`, `test_gate_overwatch_downgrades_design_md_finding`.
+**Held by (until C36, tests deleted with the code).** `test_gate_stale_findings.py`: `test_classify_finding_structured_worktree_file_stays_blocking`, `test_classify_finding_structured_run_doc_downgraded`, `test_classify_finding_freeform_stays_blocking`, `test_classify_finding_no_path_stays_blocking`, `test_run_doc_owners_from_declarations`, `test_scope_filter_with_custom_graph_document`, `test_classify_finding_exact_path_match`, `test_scope_filter_mixed_findings`, `test_gate_qa_downgrades_design_md_finding`, `test_gate_qa_keeps_worktree_finding_blocking`, `test_gate_overwatch_downgrades_design_md_finding`.
 
 ---
 
@@ -1040,7 +1157,8 @@ not `ready` (retryable).  `wf_redo` refuses, and only
 
 **Refusal bound:** `consecutive_refusals` fact, `refusal_attempts` knob
 (default 3).  Counted by `_count_refusal` in `repo_change`, called from
-both `repo_change.materialise` and `create_ops.materialise`.  A refusal
+`repo_change.materialise` (create's own `create_ops.materialise` was deleted with
+its old build tail, C36).  A refusal
 still spends no attempt (#330 E5); the bound is separate.
 
 **`format_failure_detail`:** reason (first line, ≤500 chars), then FAILED
@@ -1065,9 +1183,6 @@ head+tail for non-refactory commands.
 - `test_build_loop_stop.py::test_a_design_check_limit_exits_3_on_the_spine`: the same path through the node runner, one process per node, ending at exit 3
 - `test_build_loop_stop.py::test_every_limit_raise_in_the_build_loop_is_a_stop`: every `raise` in `create_ops.repair` and `fast_ops._repair` is a `BuildLoopStop`
 - `test_build_loop_stop.py::test_an_applied_emission_resets_the_refusal_count_across_processes`
-- `test_build_loop_stop.py::test_an_applied_package_resets_the_create_refusal_count`
-- `test_build_loop_stop.py::test_create_materialise_stops_at_the_bound`
-- `test_build_loop_stop.py::test_the_refusal_bound_follows_its_knob`
 - `test_build_loop_stop.py::test_a_run_lowered_before_the_refusal_count_still_materialises`
 - `test_build_loop_stop.py::test_a_ceo_redo_keeps_the_refusal_count`
 - the spine's correction spec: exit 3 with the marker records `failed` and the CEO's tools refuse; exit 3 without it, or exit 1, records `ready`; the text after the marker is kept exactly; a person's rerun of a completed upstream node after a stop applies and the run continues
@@ -1082,8 +1197,8 @@ head+tail for non-refactory commands.
 **Emission path validation.** The path in a `===FILE:`, `===EDIT:` or `===DELETE:`
 header may contain any character except whitespace, `=`, backtick, single quote and
 double quote. Structural safety is enforced after parsing, by `_artifact_paths` in
-`repo_change` (design and design_fast) and `_package_relative` in `create_ops` (create,
-create_fast, edit and edit_fast): no absolute path, no `..`, no backslash, no trailing
+`repo_change` (every mode since create and edit moved onto design's build loop; their
+old `create_ops._package_relative` was deleted with it, C36): no absolute path, no `..`, no backslash, no trailing
 `/`, and no control or hidden format character. A line that starts like a header but
 does not match the format is refused with the offending line quoted, in both parsers.
 
@@ -1101,12 +1216,12 @@ surrogate) is refused the same way, naming the byte, rather than crashing collec
 is the one check, for any place that takes a path from an agent: materialise, create
 mode, and a workspace's collect step (dm-278).
 
-**A malformed header goes back to the builder in every mode (dm-215).** In create and
-the fast modes, as in design mode, `materialise` records a malformed header as
-`emission_refused`, and the gate sends the reason back to `emit` with the line quoted;
-the run does not end there. So does a path create mode cannot place inside the package
-(absolute, `..`, or a refused character): every path is placed before the package
-directory is cleared. The refusal bound above still applies.
+**A malformed header goes back to the builder in every mode (dm-215).** In every mode
+`materialise` records a refused emission as `emission_refused`, and the gate sends the
+reason back to `emit`; the run does not end there. A workspace builder whose answer
+changed nothing is told so, and a file name that cannot be carried (a refused
+character) is named; a path outside the package cannot be written from the workspace
+at all. The refusal bound above still applies.
 
 **Emitted paths are literal pathspecs (dm-215).** Every worktree git call runs with
 `GIT_LITERAL_PATHSPECS=1`: those through `worktree.git`, which delivery's go through
@@ -1115,7 +1230,6 @@ too, and the check's own in `base_check` and `failfast`. A path such as
 can no longer delete `app/i/page.ts`.
 
 Tests: `test_design_worktree.py::test_a_path_holding_a_control_or_format_character_is_refused_by_name`,
-`test_create.py::test_an_emit_path_holding_a_control_or_format_character_is_refused_by_name`,
 `test_design_worktree.py::test_an_emission_materialise_cannot_apply_goes_back_to_emit_with_the_reason`,
 `test_create.py::test_create_fast_mode_loops_back_on_malformed_header`,
 `test_create.py::test_create_fast_sends_a_path_it_cannot_place_back_to_emit` and
@@ -1267,8 +1381,9 @@ tests.
   overwatch now has an answer captured into its report, `reviews/overwatch.md`, which
   its gate reads, where the spine used to put it in `intent-audit.json`.
 - **Reviewer prompts are unchanged.** The `BLOCKING` marker and the `[core]` tags decide
-  nothing in design mode. create, edit and the fast modes keep `create_ops.gate_qa` and
-  `create_ops.gate_overwatch` exactly as they were.
+  nothing in design mode. create and edit now run the same judges (`build_loop`); the
+  fast modes keep `fast_ops.gate_qa`. `create_ops.gate_qa` and `create_ops.gate_overwatch`
+  were deleted with create's old build tail (C36).
 
 ### Tests that hold it
 
@@ -1349,7 +1464,7 @@ named otherwise:
 
 **File-size limit raised.**  The check's `RLIMIT_FSIZE` was 64 MB (`DEFAULT_FILE_MB = 64`) while installs got 16 GB (`INSTALL_FILE_MB = 16384`).  A check that wrote a coverage database, build artifact, sqlite file or test fixture over 64 MB was killed by SIGXFSZ and misread as a code failure.  `DEFAULT_FILE_MB` is now 16384, matching `INSTALL_FILE_MB`, because a check runs the project's full test suite, which writes the same class of files an install does.
 
-**Truncation guard shared.**  Every materialiser now calls `refuse_truncated` from `repo_change.py` before writing a file: `repo_change.materialise` (design, design_fast via `fast_ops.materialise_artifact`), `create_ops.materialise` (create, create_fast, edit, edit_fast).  The function was renamed from `_refuse_truncated` to `refuse_truncated` so the import from `create_ops` is a public API.
+**Truncation guard shared.**  Every materialiser now calls `refuse_truncated` from `repo_change.py` before writing a file: `repo_change.materialise` (every mode: design, create and edit through the build loop, and the fast modes via `fast_ops.materialise_artifact`; create's own `create_ops.materialise` was deleted with its old build tail, C36).  The function was renamed from `_refuse_truncated` to `refuse_truncated` when `create_ops` still imported it.
 
 **Shell-wrapped signal classification.**  Shell-wrapped signal deaths (exit 128+N) for resource-limit signals are now classified by `check_failure_kind` in `authoring_evidence.py`:
 
@@ -1725,6 +1840,40 @@ that the result is not verified, and `repo_change.report` adds `verified: false`
 files. Before, a created mode reported done over a verifier that had named the defect
 (c1_1129_2130, c2_1129_2352).
 
+**Such a run ends "done, unverified" (C60).** Its exit code is 5
+(`verification.UNVERIFIED_EXIT_CODE`), not 0, and its ending says so; `refactory status`
+gives it the state `finished_unverified` (`finished` stays true) with `verified: false`
+and the unresolved findings; on the walker `RunResult.verified` is false and
+`RunResult.outcome` is `"done, unverified"`. `--unverified-ok` (on `refactory ceo`, the console's `run` and
+`python -m refactory_dsh.interactive`) keeps exit 0 for a script that only asks whether
+the run finished. The console maps exit 5 to `ok: true`, `outcome: "done, unverified"`,
+`unverified: true` and the ending's one line (`unverified_note`), not all of stderr; the
+GUI bridge returns the run with `unverified` and that note instead of failing it, and
+the CEO's tool says the run finished but is not verified, with the note. The walker's
+mains never end unverified (see [cli](cli.md)). A package that declares no success
+check gets one run warning at its verification gate, not a line at every graph build.
+
+**The verifier judges the package's own success condition (C57).** A package declares
+what its output is and when it has succeeded. The one source of truth is the approved
+design's `## Success check` section, which the person approves and corrects at the gate
+(`apply_corrections` rewrites `design.md`); before it exists, create's plan's `output`
+(`kind`, one of `changes_code`, `writes_test`, `writes_check`, `writes_report`, and
+`success`) stands in. `success_check.read(run)` reads it (a stand-in for C55's parser,
+same name and fallback). It is copied into `brief.json` as `output_kind` and
+`success_condition` where the builder is about to work, after the corrections -- each
+dispatch's package-check command and each structural check (`create_ops.adopt_success_check`)
+-- never at the plan's review gate, and the package check sends back a package whose
+verifier does not declare it. The package passes it to
+`wire_verification(..., output_kind=, success_condition=)`. The verifier is then told the
+kind and the condition and to judge the output by them -- a test written to reproduce a
+bug is correct when it fails on the code as it is, for that bug -- and a
+`verification_inputs` step writes `verification-inputs.md` first: `brief.json`, every
+knob with a value and the task's fields, unshortened, so a package whose brief fact is a
+shortened form cannot hand the verifier less than the person gave (c1_m4_1130_1116). A
+package that declares neither keeps today's verifier, which judges the change against
+the brief, and each graph build warns. fix_pack declares `changes_code`: the check
+passes and the change does what the brief asks.
+
 **It never gets a builder round of its own.** When a review finds a core defect, the
 verifier's findings ride along in the same feedback, with the instruction to answer
 each under `## Verifier findings` in emit.txt (fixed, or rebutted with a cited
@@ -1800,10 +1949,17 @@ succeed in their own staging directories.
 `project_override`), and `register()` copies atomically to the shared
 `.factory/packages/<name>/` — refusing if the shared package changed since prepare.
 
-**Test.** `test_staging_isolation.py`: two runs through `prepare_create`, then
-`register`; the second register refuses naming the first, and the first's package is
-intact; a reloop does not refuse itself; an edit whose source changed mid-run refuses;
-an edit whose `revision_of` differs from its name copies from the source.
+**Status (C36).** The staging directory, `materialise()`, `validate()` and `register()`
+were deleted with create's old build tail. Create and edit now build in the run's own
+scratch repository (`package_delivery.open_repo`) and install only the reviewed commit
+(`package_delivery.install_package`), with the same conflict check and atomic swap
+(`create_ops.install_conflict`, `create_ops.swap_in`).
+
+**Test.** `test_staging_isolation.py`: two runs through `prepare_create`, then the
+install's conflict check; the second install refuses naming the first, and the first's
+package is intact; a reinstall by the same run does not refuse itself; an edit whose
+source changed mid-run refuses; an edit whose `revision_of` differs from its name copies
+from the source.
 
 ## 21. Symlink safety in copy_uncommitted (#351)
 
@@ -1843,7 +1999,8 @@ without import errors.
 
 ## 23. Copy-on-register atomicity (#351)
 
-**How it works.** `register()` writes the staged package to a temporary sibling
+**How it works.** `swap_in()` (called by `register()` then, by
+`package_delivery.install_package` since C36) writes the package to a temporary sibling
 directory, renames the old package aside, renames the new one in, then deletes the
 old. If the swap fails, the old is put back. The registering run's id (its invocation
 id, as `repo_change` uses) is written into `.origin.json` so the refusal message names
@@ -1852,9 +2009,9 @@ identifies this run so a reloop does not refuse itself.
 `prepare_create` records both `source_hash` and `source_existed`, so register can
 refuse when a new package appears (not only when an existing one changed).
 
-**Test.** `test_staging_isolation.py:test_two_parallel_creates_both_build_second_register_refuses`,
-`test_reloop_register_does_not_refuse_itself`,
-`test_edit_whose_source_changed_refuses_at_register`.
+**Test.** `test_staging_isolation.py:test_two_parallel_creates_both_build_second_install_refuses`,
+`test_a_reinstall_by_the_same_run_does_not_refuse_itself`,
+`test_edit_whose_source_changed_refuses_at_install`.
 
 ## 25. CEO gate verdicts and check skips (#363, dm-113, dm-115)
 
@@ -1952,8 +2109,7 @@ Two things that were on this list have moved off it, which is the point of keepi
 ## 25. Per-correction audit (#431)
 
 **How it works.** `correction_audit_problems()` in `authoring_evidence.py` runs
-at every post-build gate (`gate_overwatch` in create and edit, `gate_qa` in fast
-modes). In design mode it runs as an op of its own before the overwatch and blocks
+at the fast modes' post-build gate (`fast_ops.gate_qa`). In design, create and edit it runs as an op of its own before the overwatch and blocks
 nothing; a site the change deletes is `removed`, and one it leaves as the base has it is
 `unchanged`, measured as not met for the overwatch to decide; see "Judges decide QA in
 design mode". For each correction or constraint in the ledger it reads the overwatch's
@@ -2058,7 +2214,7 @@ an existing file whose revert fails its test. Without one it is advisory.
 project's own modules on the tested path. It checks the specific test function
 plus the fixtures it requests (including conftest fixtures), not the whole file.
 
-Scope definitions (from `code_reviewer.md` category 8, quoted as written):
+Scope definitions:
 - **local**: a unit test exists that tests the stated outcome in isolation
 - **connected**: a test exists that calls a real entry point crossing a module
   boundary, mocking only external I/O
@@ -2154,17 +2310,14 @@ constraint, or a regression) or `[non-core]`; `create_ops.SEVERITY_RULE` is the 
 instruction every post-build reviewer prompt carries, and `create_ops.is_non_core`
 the one parser. An untagged or doubly tagged finding is core, and so is one whose tag
 sits on a continuation line: a reviewer that writes an unmet ask and then a
-`- docs also missing [non-core]` line has written a core finding. `create_ops.gate_qa`,
-`create_ops.gate_overwatch` and `fast_ops.gate_qa` all split findings with
-`split_core`:
+`- docs also missing [non-core]` line has written a core finding. `fast_ops.gate_qa`
+splits findings with `split_core` (create's and edit's old `create_ops.gate_qa` and
+`create_ops.gate_overwatch` did too, until they were deleted in C36; create and edit now
+run design's judges):
 
 - core findings send the build back as before, with the non-core ones riding along;
 - non-core findings alone never cost a round, never spend a review attempt, and
   never stop a run;
-- Overwatch is told to state PASS when only non-core findings remain
-  (`OVERWATCH_VERDICT_RULE`), so a FAIL always blocks — it may rest on an ask named
-  only in prose. A PASS with non-core findings proceeds only when the intent audit
-  passes every requirement, and the evidence and correction audits hold;
 - in the fast modes, a failed check whose name ends with the tag is non-core too.
 
 What a gate proceeds with is recorded by `record_follow_ups` and reaches the pull
@@ -3216,15 +3369,11 @@ the fact and the stop takes its own way to the report:
 | Stop | Where | Then |
 |---|---|---|
 | The check fails at its limit, or at the overall attempts limit | `prepare_check`, `gate_check` | `draft`: straight to the report, marked check failing; the QA judge and the overwatch judge only a change whose check passed |
-| The review limit, or the overall attempts limit, at the QA judge | `gate_qa` | `proceed`: on through the correction audit and the overwatch |
-| The same at the overwatch | `gate_overwatch` | `proceed`: to the report; after the QA judge's stop its items join that draft and no attempt is spent |
+| The review limit, or the overall attempts limit, at the judges (C52: both judge in parallel) | `gate_judges` | `proceed`: to the report, listing both judges' items |
 | The refusal bound | `design_materialise`, then `prepare_check` | `draft`: to the report, marked check failing when that commit's check failed |
 
 The unresolved items are what each judge left unresolved as of its latest
-verdict (`qa_unresolved`, kept by `gate_qa`, and `overwatch_unresolved`, kept by
-`gate_overwatch`). gate_qa keeps its stop in `qa_draft`, which only it produces, and
-gate_overwatch folds it into `draft_delivery`, so a redo of the overwatch keeps the
-QA judge's draft. A
+verdict (`qa_unresolved` and `overwatch_unresolved`, both kept by `gate_judges`). A
 refused emission writes its reason to `check.txt`, and a failing check adds its
 triage there after its evidence is recorded; `authoring_evidence.restore_receipts`
 puts the recorded `check.txt` back from the evidence's validation history
@@ -3403,8 +3552,9 @@ design go straight to the person's gate, and that gate is the design check.
   (`design_ops.gate_design_research`) and `gate_pitfalls` each send their step back once
   only when it produced nothing parseable, then proceed with whatever exists. Everything
   else — a plan outside 3–5 directions, an empty field, a pitfall with bad evidence — is
-  listed on the card (`research_advisory`, `pitfalls_advisory`). Create mode keeps
-  `create_ops.gate_research` exactly as it was; both use `create_ops.research_problems`.
+  listed on the card (`research_advisory`, `pitfalls_advisory`). Create and edit use
+  the same gate (C36-2; create's own `gate_research`, which failed the run after three
+  tries, and its `research_attempts` knob are gone); it uses `create_ops.research_problems`.
   `research_attempts` and `pitfalls_attempts` are gone from design mode.
 - **Optional sections stay optional for corrections and pitfalls.** Delivery restores
   the pre-correction design only when it had `## Summary` or `## Changes` and the
@@ -3561,3 +3711,172 @@ write, a commit, a run on refactory itself, legitimate writes, untracked files, 
 whose bytes were not kept, an unreadable checkout, a parallel stray, both retry routes,
 the launcher that is the driver, which checkouts are watched, the suite's own checkout,
 and each policy.
+
+## 33. The two judges in parallel (C52)
+
+**What it was.** After the review fork, the QA judge ran, then its gate, then the
+correction audit, then the overwatch, then its gate: one after the other. The overwatch
+read the QA judge's verdict (`qa-judge.json`: its follow-ups and the failing probes it
+dismissed as brief conflicts), the evidence map the QA judge wrote (`intent-audit.json`),
+and the correction audit of that map. A requirement the map left unverified started a
+coverage re-run: the QA director again (`qa_director_rerun`), then the QA judge again.
+In the create runs of 2026-11-30 (m6_1130_1422) that re-run cost 7.0 and 14.4 minutes,
+and every item it chased ended as an advisory follow-up anyway.
+
+**What it is.** `build_loop.wire_judged_qa`:
+
+    gate_check → rerun_probes → synthesize_qa → audit_corrections → fork_judges
+      → [qa_judge → read_qa_judge] ∥ [overwatch → read_overwatch] → join_judges → gate_judges
+
+- **Independent judges.** Both read the same synthesis and the same correction audit;
+  neither reads the other's verdict, and each prompt says so (`PARALLEL_JUDGES`).
+- **The overwatch writes the evidence map**, as it does in the other modes
+  (`authoring_evidence.wire_reviews` with `audit_node="overwatch"`); the QA judge no
+  longer does.
+- **The correction audit runs before both judges**, as code. It measures the sites the
+  code reviewer names for each correction or constraint, in one `{"correction_sites":
+  [...]}` object at the end of its report (`authoring_evidence.correction_sites`, written
+  out as `reviews/correction-sites.json`). A report without one names no site: the audit
+  measures nothing and says so, and no review fails over it.
+- **One probe rule for both** (`build_loop.PROBE_CONFLICT_RULE`). A failing probe is the
+  person's to settle only when both judges dismissed it as a conflict between two brief
+  asks. A judge may also set aside a probe that fails for a reason of its own (its fixture,
+  permissions or environment), with the evidence. A probe both judges set aside is a
+  follow-up; one they disagree on goes back to the builder only when the runtime confirmed
+  it on the run's own copies of the input (`design_ops.PROBE_CONFIRMED` on its entry in
+  `probe-results.json`, which builder L's C50 rerun is to set), and is a follow-up
+  otherwise (D2 of m6_1130_1422: PermissionError on read-only fixture copies sent the build
+  back although the overwatch showed the run's copies are writable).
+- **A judge re-runs before it dismisses** (`build_loop.DISMISS_RULE`, `judges.unproven`).
+  Across 15 runs the judges raised no findings of their own, and the QA judge dismissed or
+  demoted at least 7 real defects. A judge may dismiss a reviewer's core finding (blocking,
+  not marked non-core), or demote it to a follow-up or a lower severity, only with a check
+  it re-ran that shows the finding is not real, recorded in that `dismissed` entry's
+  `rerun`; a line that only quotes a format or a tally is marked `not_a_finding`. One
+  without a re-run is asked again, judge only (its read gate); still without one, the
+  finding does not stand and `gate_judges` sends it to the builder as must-fix. The rule
+  is per verdict, so it holds for one judge or two. A finding a judge neither keeps nor
+  dismisses is not caught by code: the prompt asks the judge to account for each.
+- **A review's form is never a finding.** A PROBED line that names no probe file, a probe
+  that checks nothing, a step reported without its transcript: follow-ups, never a send-back
+  or another QA round. Only a requirement nothing really verifies, where the ask is in fact
+  not built, holds the change back.
+- **Rereads stay judge-only.** Each branch ends in its read gate (`design_ops.read_qa_judge`,
+  `design_ops.read_overwatch`), which asks its own judge again, once (`judge_rereads`),
+  when its verdict cannot be read; the other judge is not run again.
+- **One gate** (`design_ops.gate_judges`). Structural problems first, as the two gates had
+  them (input damage, `UNAVAILABLE:`, stale or missing sign-offs, a correction given after
+  the approval). Then both verdicts: what either judge holds the change back for, unmet
+  corrections, and failing probes go to the builder as one list, spending one review
+  attempt; the change goes on only when nothing holds it back. A verdict unreadable after
+  its reread is a note, and the other judge decides alone. At the review limit, one draft
+  lists both judges' unresolved items (`qa_unresolved`, `overwatch_unresolved`); the old
+  `qa_draft` fact is gone.
+- **Unverified requirements are follow-ups** (`design_ops._unverified_follow_ups`): rows
+  the overwatch's map marks `unverified`, and PROBED claims with no probe file of their
+  own. An ask that is in fact not built is a judge's must-fix item and blocks.
+
+**Cost.** The overwatch now runs on every round, a redo's too, beside the QA judge, so a
+round's judging takes as long as the slower judge rather than both in turn; it costs the
+overwatch's tokens on a round the QA judge sends back. A CEO redo of the overwatch
+re-decides the whole gate, and at the review limit counts the review attempt again; the
+outcome (a draft) is the same.
+
+**Tests that hold it.** `test_qa_judge.py` (the graph, both judges' verdicts in one gate,
+rereads per judge, conflicts, the spine node by node), `test_probe_rerun.py` (a conflict
+needs both dismissals, on both runtimes), `test_coverage_rule.py` (unverified items are
+follow-ups, with no extra agent call on the walker), `test_wire_judged_qa_e2e.py` (the
+walker's visit order), `test_build_loop_stop.py` and `test_delivery_drafts.py` (drafts),
+and the spine's `parallel-judges.spec.ts` (both modes' lowered graphs: both judges due at
+once, the gate only after both, a reread of one judge alone, invariants over completion
+orders).
+
+## 34. Small fix rounds (C51)
+
+**What it was.** Every send-back reran the whole loop: a fresh builder with the full
+prompt (the 8 KB template, `api.md`, the design), the self-check, every reviewer, the
+verifier and the check, and both judges, 20 to 45 minutes even for one small fix. The
+self-check's own fix-ups started a fresh full builder too: 3 in c1 (23.5 min) and 4 in c2
+(46 min) of m6_1130_1422.
+
+**What it is** (`fix_tier`):
+
+- **Exact, decided in code** (`fix_tier.classify`). A send-back from `gate_judges` is a fix
+  round only when every item names a file of the attempt (not a run document or a probe
+  file), states a problem, is a `defect`, `check` or `test` (an unbuilt `ask` is
+  design-level), no judge marked it `"scope": "broad"`, there are at most 5 items in at most
+  3 files, nothing else rides along (a stale review, input damage, a correction, a late
+  correction), and the round being sent back was not itself a fix round. Anything else is a
+  full round, as before. `gate_check`'s own send-backs stay full.
+- **The builder** (`emit`, the same node and workspace) gets `FIX_PROMPT` while `fix_now` is
+  set: the items, the files they name, a one-line brief, how to stop; nothing inlined from
+  the API, the reference or the design. On DSH it continues its last session
+  (`workers.resumable`, `DshModelClient.with_resume`, asked for by the fact
+  `resume_session_of`): the earlier receipt's `runtime_session_id`, its store copied beside
+  the new receipt, `--session-id`. Another backend, no session, or one DSH will not adopt
+  runs a fresh session with the same prompt. Both runtimes resume through their own dispatch
+  (`worker_node.execute`, the walker).
+- **The self-check's fix-ups** set `fix_now` to the failing tests (or the package stage),
+  and any other reloop of `prepare_check` (a refused emission, an empty diff) to its reason;
+  they take the same prompt and the same resumed session, and still spend no round.
+- **The re-review.** In a fix round each reviewer that raised an item re-reviews only it,
+  against `git diff {{fix_base}}..HEAD`; the others write one line; the verifier and the
+  early asks judge stand down (so no verifier probe is rerun that round); the whole check
+  runs beside them and stays binding. A package's self-check is its structure only, since
+  the whole package check runs beside the reviews right after. Both judges confirm the
+  items (`fix_tier.JUDGE_FIX_NOTE`) and anything the fix diff breaks.
+- **Caps.** A fix round is a send-back like any other (`_send_back`): it counts in
+  `fix_rounds`, `review_attempts` and `attempts_used`. With the default `fix_rounds=1`, a
+  failed fix round ends in a draft, as a failed full round does.
+
+**Tests that hold it.** `test_fix_tier.py` (the rule, the prompts, resuming the session and
+its fallbacks), `test_fix_round_runs.py` (design and create runs on the walker: a fix
+round, a full round, a failed fix round followed by a full one, the cap; `gate_judges` and
+the builder's prompt on the spine node by node; the session resumed through the walker's
+and the spine worker's dispatch), and `test_create_loop.py` (the self-check's fix-up).
+
+## 35. One judge, two reviewers, every finding accounted for (C62)
+
+**What it was.** A review round ran six branches beside the check (the health checker, the
+code reviewer, the QA director, the verifier, the early asks judge) and then two judges in
+parallel (section 33): about 29 minutes and seven agent calls a round. The early asks judge
+found nothing in 15 runs and said "built" while a build was broken; the health checker and
+the code reviewer read the same files; a failing verifier probe could send the build back
+on its own; and a judge could leave a reviewer's finding out of its verdict without saying
+why, so the finding was neither fixed nor listed.
+
+**What it is.**
+
+- **Two reviewers.** `code_reviewer` takes the health checker's duties (`HEALTH_DUTIES`): it
+  runs the artifact the way a user would, and checks that the person's own files and
+  repository are unchanged (diffed), that the README's run command works as written (run),
+  and that every declared knob is read. `qa_director` runs the built pipeline end to end
+  itself, one or two live runs (`QA_LIVE_RUN`), and reads the self-check's smoke,
+  empty-input and adversarial outputs instead of redoing them. Its scope is bounded by the
+  number of runs, never by time.
+- **The verifier is advisory** (`VERIFIER_ADVISORY_NOTE`, `design_ops._probe_items`): a
+  failing probe never sends the build back by itself. It is a follow-up unless the judge
+  keeps it, or the runtime confirmed it on the run's own copies
+  (`confirmed_on_run_copies`, builder L's C50) and the judge set it aside without a re-run.
+- **No early asks judge.** `gate_check` routes on the binding check alone, as before.
+- **One judge** (`overwatch`): the QA judge's duties (what holds the change back, with the
+  form rule and the re-test rule of section 33) and the overwatch's (acceptance, the
+  evidence map, the corrections) in one verdict, `overwatch-verdict.json`, read by
+  `read_overwatch` and decided by `gate_judges`.
+- **Every finding accounted for, by id.** `synthesize_qa` lists each core finding of the
+  code review (`R1`, `R2`...) and the QA director's report (`Q1`...) under `## Findings to
+  account for`, and in `reviews/findings.json` (`design_ops.design_findings`). The judge
+  accounts for each by its `finding_id`: kept in a must-fix item, or set aside in a
+  `dismissed` entry with the check it re-ran (`rerun`) or `not_a_finding`. A dismissal or a
+  demotion on reading alone, or a follow-up line, does not account for it
+  (`judges.unaccounted`). One the verdict leaves unaccounted for asks the judge alone again,
+  once (`read_overwatch`, the `judge_rereads` knob, no builder round); still unaccounted for,
+  it goes to the builder as must-fix (`design_ops._kept_findings`). The binding check needs
+  no account: a failing check never reaches the judge (`gate_check`).
+- **Agent calls a round:** 7 → 4 (two reviewers, the verifier, the judge), plus the check.
+
+**Tests that hold it.** `test_one_judge.py` (the ids, the accounting, the reread and the
+must-fix after it, the advisory verifier, on the walker), `test_qa_judge.py`,
+`test_wire_judged_qa_e2e.py`, `one-judge.spec.ts` and `spine.spec.ts` (the wiring and the
+reread on the spine, for design and create), `test_runtime_equivalence.py` (both runtimes
+take the same path).

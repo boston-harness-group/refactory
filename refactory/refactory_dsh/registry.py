@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,11 @@ SMOKE = "smoke"
 SMOKE_PENDING = "pending"
 SMOKE_PASSED = "passed"
 
+#: The trust `add` and `import_package` record by default: a package brought in by hand,
+#: not built by create. Not trusted until someone marks it so (`sandbox.promote`): its
+#: agents run confined (`run_confine`), as a built package's do.
+IMPORTED = "imported"
+
 #: How the listing marks a package whose smoke has not passed (dm-264).
 UNVERIFIED = "unverified (smoke not passed)"
 
@@ -64,7 +70,9 @@ def install_workspace(project: Path, *, project_override: Path | None = None) ->
 
     The requested workspace takes priority over previously installed workspaces.
     ``project_override``, when given, takes priority over that workspace too, so a
-    worktree's ``.factory/packages/`` is importable alongside the shared one.
+    worktree's ``.factory/packages/`` is importable alongside the shared one. No workspace
+    ever goes before the installed packages: a project's ``default_pack`` cannot replace
+    refactory's own (`load` refuses the clash by name).
     """
     import refactory_packages
 
@@ -76,7 +84,7 @@ def install_workspace(project: Path, *, project_override: Path | None = None) ->
         resolved = str(root.resolve())
         if resolved in refactory_packages.__path__:
             refactory_packages.__path__.remove(resolved)
-        refactory_packages.__path__.insert(0, resolved)
+        refactory_packages.__path__.insert(_after_installed(refactory_packages), resolved)
         importlib.invalidate_caches()
     if project_override is not None:
         override_root = workspace_root(project_override)
@@ -84,10 +92,18 @@ def install_workspace(project: Path, *, project_override: Path | None = None) ->
             override_resolved = str(override_root.resolve())
             if override_resolved in refactory_packages.__path__:
                 refactory_packages.__path__.remove(override_resolved)
-            refactory_packages.__path__.insert(0, override_resolved)
+            refactory_packages.__path__.insert(_after_installed(refactory_packages), override_resolved)
             importlib.invalidate_caches()
             return override_root
     return root
+
+
+def _after_installed(distribution: Any) -> int:
+    """Where a workspace goes on the distribution's path: first after the installed
+    packages, so an installed name always resolves to refactory's own package."""
+    installed = str(packages_root())
+    paths = list(distribution.__path__)
+    return paths.index(installed) + 1 if installed in paths else 0
 
 
 def packages_root() -> Path:
@@ -136,14 +152,31 @@ def where(name: str, project: Path | None = None) -> Path | None:
     return None
 
 
+#: One `load` at a time in a process: a load evicts the package's modules before it
+#: imports them again (`_evict_workspace`), so two threads loading the same package (the
+#: package check's runs, `package_check._run_stages`) could each find the other's modules
+#: half gone. A caller that builds the loaded package's modes holds it across the build.
+LOAD_LOCK = threading.RLock()
+
+
 def load(name: str, project: Path | None = None) -> Package:
     """Import one package and return its manifest, with its provenance applied.
 
     A workspace package is evicted from the import cache first, because the workspace
     is mutable: create-mode rewrites it, and a regenerated package must never be
-    judged by the module object the previous attempt left behind.
+    judged by the module object the previous attempt left behind. Under `LOAD_LOCK`.
     """
+    with LOAD_LOCK:
+        return _load(name, project)
+
+
+def _load(name: str, project: Path | None = None) -> Package:
     if project is not None:
+        if (packages_root() / name).is_dir() and (workspace_root(Path(project)) / name).is_dir():
+            raise PackageClash(
+                f"package {name!r} exists in both refactory's installed packages and "
+                f"{workspace_root(Path(project))}; a project's package never replaces a "
+                "built-in one, so rename it")
         # A workspace package is only importable once the workspace is on the
         # distribution's path, and this is the one entry point that must not assume
         # a caller did it: a subprocess calling `load` directly is a real caller.
@@ -212,6 +245,9 @@ def _with_provenance(package: Package, project: Path | None = None) -> Package:
     changes = {}
     if recorded.get("trust") in ("trusted", "generated"):
         changes["trust"] = recorded["trust"]
+    elif recorded.get("trust") == IMPORTED:
+        # Brought in by hand: not create's, and not trusted until someone says so.
+        changes["trust"] = "generated"
     if recorded.get("origin"):
         changes["origin"] = str(recorded["origin"])
     return _replace(package, **changes) if changes else package
@@ -451,7 +487,9 @@ def render_catalogue(project: Path) -> str:
             lines.append(f"{name}/  (unavailable: {exc})")
             continue
         state = "" if is_enabled(Path(project), name) else "  (disabled)"
-        marks = [] if package.trust == "trusted" else [package.trust]
+        recorded_trust = str(provenance(name, Path(project)).get("trust") or package.trust)
+        marks = [] if package.trust == "trusted" else [
+            IMPORTED if recorded_trust == IMPORTED else package.trust]
         if not is_enabled(Path(project), name):
             marks.append("disabled")
         # A package a create or edit run registered is listed from that moment, because
@@ -567,7 +605,7 @@ def _write_origin(
     return path
 
 
-def add(project: Path, source: Path, *, as_name: str = "", trust: str = "generated") -> str:
+def add(project: Path, source: Path, *, as_name: str = "", trust: str = "imported") -> str:
     """Copy a package into the workspace, refusing a clash.
 
     A copy rather than a link, so the added package keeps working if the source is
@@ -633,7 +671,7 @@ def add(project: Path, source: Path, *, as_name: str = "", trust: str = "generat
 
 
 def import_package(
-    project: Path, source: str, *, ref: str = "", as_name: str = "", trust: str = "generated"
+    project: Path, source: str, *, ref: str = "", as_name: str = "", trust: str = "imported"
 ) -> str:
     """Bring a package in from a path or a git URL."""
     candidate = Path(source).expanduser()

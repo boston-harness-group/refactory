@@ -255,8 +255,8 @@ def test_run_warnings_says_nothing_when_no_step_warned(tmp_path):
 
 
 def test_headless_prints_gate_commands_when_stopped_at_user_gate(monkeypatch, tmp_path, capsys):
-    """In headless mode, when a run stops at a user gate, print the exact
-    steer --verdict and graph-control resume commands once, from interactive.py.
+    """In headless mode, when a run stops at a user gate, print the one steer command
+    that answers it and resumes the run, plain and with a correction, from interactive.py.
     """
     from refactory_dsh import workers
 
@@ -291,8 +291,49 @@ def test_headless_prints_gate_commands_when_stopped_at_user_gate(monkeypatch, tm
     captured = capsys.readouterr()
     assert "approve is waiting for a person" in captured.err
     assert f"refactory steer --run {workdir} --verdict approve=" in captured.err
-    assert f"refactory graph-control resume --run {workdir}" in captured.err
+    # One command answers the gate and resumes the run (C26): no separate resume step.
+    assert f"refactory steer --run {workdir} --verdict approve=proceed --resume\n" in captured.err
+    assert (f'refactory steer --run {workdir} --verdict approve=proceed --note "..." --resume\n'
+            in captured.err)
+    assert "refactory graph-control resume" not in captured.err
+    assert "Then continue the run" not in captured.err
     assert "proceed" in captured.err or "halt" in captured.err
+
+
+def test_headless_gate_printout_falls_back_to_two_commands_without_steer_resume(
+        monkeypatch, tmp_path, capsys):
+    """A run whose resume command is not the graph control's cannot be resumed by
+    `steer --resume`: the printout answers the gate, then names that command (C26)."""
+    from refactory_dsh import workers
+
+    home = tmp_path / "dsh-home"
+    _profile(home, "graph", ["@deepseek-ai/dsh-base", dsh_profile.GRAPH_BUNDLE])
+    _link_bundle(home, "graph", dsh_profile.GRAPH_BUNDLE,
+                 ROOT / "packages" / "bundle" / "graph")
+    monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+    workdir = tmp_path / "run"
+    other = f"python -m some_main --resume {workdir}"
+
+    class _Run:
+        returncode = 1
+
+    def _graph(argv, **kwargs):
+        refactory = workdir / ".refactory"
+        refactory.mkdir(parents=True, exist_ok=True)
+        (refactory / "spine-status.json").write_text(
+            json.dumps({"status": "refused", "nodes": ["approve"],
+                        "error": "gate approve is answered by a person"}))
+        config = json.loads((refactory / "run-config.json").read_text())
+        (refactory / "run-config.json").write_text(json.dumps({**config, "resume_command": other}))
+        return _Run()
+
+    monkeypatch.setattr(workers, "run_graph_command", _graph)
+    assert interactive.run(WITH_A_GATE, workdir=workdir, project=ROOT, headless=True) == 1
+    err = capsys.readouterr().err
+    assert f"    refactory steer --run {workdir} --verdict approve=<verdict>\n" in err
+    assert f"  Then continue the run:\n    {other}\n" in err
+    assert "--resume\n" not in err.split("Then continue the run")[0]
 
 
 def test_note_recorded_as_correction_with_reloop(tmp_path):
@@ -310,18 +351,23 @@ def test_note_recorded_as_correction_with_reloop(tmp_path):
     assert "Please fix the approach" in corrections[0]["text"]
 
 
-def test_note_recorded_as_constraint_with_proceed(tmp_path):
-    """A proceed verdict with a note records the note as a `constraint` entry."""
+def test_note_recorded_as_correction_with_proceed(tmp_path, monkeypatch, capsys):
+    """A proceed answered through the gate bridge with a note records the note as a
+    `correction`, the kind `refactory steer` records for the same answer (C26)."""
+    import io
+
     ledger = steering.Ledger.seed(tmp_path, "test intent")
-    gate = "approve"
-    reads = ["draft.md"]
+    gate, reads, labels = "approve", ["draft.md"], ["proceed", "reloop"]
     review = ledger.visit(gate, reads)
-    ledger.verdict(gate, "proceed", review=review, answered=True)
-    ledger.note("constraint", "Must keep backward compatibility")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({
+        "action": "answer", "gate": gate, "reads": reads, "labels": labels, "review": review,
+        "verdict": "proceed", "feedback": "Must keep backward compatibility"})))
+    assert steering.main() == 0, capsys.readouterr().err
     entries = ledger.entries()
-    constraints = [e for e in entries if e["kind"] == "constraint"]
-    assert len(constraints) == 1
-    assert "Must keep backward compatibility" in constraints[0]["text"]
+    assert [e["kind"] for e in entries][-2:] == ["verdict", "correction"]
+    assert entries[-1]["text"] == "Must keep backward compatibility"
+    assert steering.NOTE_KINDS["proceed"] == "correction"
 
 
 def test_brief_echo_shortened_to_first_line(monkeypatch, capsys):
@@ -446,7 +492,7 @@ def _gate_ctx(tmp_path, *, research_scope, direction_count):
     facts = {"research_scope": research_scope, "research_attempts_used": 0}
     return SimpleNamespace(
         workdir=workdir,
-        knob=lambda name, default="": {"research_attempts": 3}.get(name, default),
+        knob=lambda name, default="": default,
         read_text=lambda name: (workdir / name).read_text()
             if (workdir / name).exists() else "",
         exists=lambda name: (workdir / name).exists(),
@@ -456,45 +502,38 @@ def _gate_ctx(tmp_path, *, research_scope, direction_count):
     )
 
 
-def test_gate_research_accepts_two_directions_when_scoped(tmp_path):
-    """gate_research with research_scope='scoped' and 2 directions → proceed."""
+def _problems(ctx, **kwargs):
+    """The research plan checks create's gate used to refuse on, and design's research
+    gate (which create now uses, C36-2) lists as advice: `create_ops.research_problems`."""
     from refactory_dsh import create_ops
+    return create_ops.research_problems(
+        ctx, ctx.read_text("research-plan.json"), ctx.facts["research_scope"], **kwargs)
+
+
+def test_research_problems_accept_two_directions_when_scoped(tmp_path):
     ctx = _gate_ctx(tmp_path, research_scope="scoped", direction_count=2)
-    verdict = create_ops.gate_research(ctx)
-    assert verdict == "proceed"
+    assert _problems(ctx) == []
 
 
-def test_gate_research_refuses_two_directions_when_full(tmp_path):
-    """gate_research with research_scope='full' and 2 directions → refusal."""
-    from refactory_dsh import create_ops
-    from refactory_dsh.nn import Verdict
+def test_research_problems_name_two_directions_when_full(tmp_path):
     ctx = _gate_ctx(tmp_path, research_scope="full", direction_count=2)
-    verdict = create_ops.gate_research(ctx)
-    assert isinstance(verdict, Verdict)
-    assert "three to five" in str(verdict.reason)
+    assert any("three to five" in problem for problem in _problems(ctx))
 
 
-def test_gate_research_refuses_zero_directions_when_scoped(tmp_path):
-    """gate_research with research_scope='scoped' and 0 entries → refusal."""
-    from refactory_dsh import create_ops
-    from refactory_dsh.nn import Verdict
+def test_research_problems_name_zero_directions_when_scoped(tmp_path):
     ctx = _gate_ctx(tmp_path, research_scope="scoped", direction_count=0)
-    verdict = create_ops.gate_research(ctx)
-    # 0 entries means _plan() returned empty list, so the error is the JSON array check
-    assert isinstance(verdict, Verdict)
+    # 0 entries means _plan() returned empty list, so the problem is the JSON array check
+    assert "not a JSON array" in _problems(ctx)[0]
 
 
-def test_gate_research_reads_facts_not_knobs(tmp_path):
-    """gate_research reads ctx.facts, NOT ctx.knob('research_scope', ...).
-
-    The _gate_ctx does NOT set research_scope as a knob. If gate_research
-    called ctx.knob('research_scope', 'full'), it would get 'full' (the
-    dict does not contain it), and a 2-direction scoped plan would be refused.
-    """
-    from refactory_dsh import create_ops
+def test_design_research_gate_reads_the_scope_from_facts_not_knobs(tmp_path):
+    """The gate reads ctx.facts["research_scope"], NOT a knob: a scoped 2-direction plan
+    is not told it needs three to five."""
+    from refactory_dsh import design_ops
     ctx = _gate_ctx(tmp_path, research_scope="scoped", direction_count=2)
-    verdict = create_ops.gate_research(ctx)
-    assert verdict == "proceed"
+    ctx.path = lambda name: ctx.workdir / name
+    assert design_ops.gate_design_research(ctx) == "proceed"
+    assert ctx.facts["research_advisory"] == ""
 
 
 def test_interactive_run_refuses_when_the_profile_links_to_another_checkout(

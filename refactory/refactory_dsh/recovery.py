@@ -101,8 +101,18 @@ def resume_status_check(status: Any, *, acknowledge_failed: bool, acknowledge_ex
 
 
 def _pending_markers(root: Path) -> list[Path]:
+    """Dispatched workers whose outcome is unknown. A worker the person's pause stopped
+    (`interruption.mark`) is not one: its outcome is known -- stopped, to run again with
+    its work kept -- so its delivery record does not hold the resume back."""
+    import hashlib
+
+    from refactory_dsh import interruption
+
     pending = Path(root) / '.refactory/agent-delivery/pending'
-    return sorted(path for path in pending.glob('*.json') if path.is_file()) if pending.is_dir() else []
+    if not pending.is_dir():
+        return []
+    stopped = {hashlib.sha256(node.encode()).hexdigest() + '.json' for node in interruption.marked(root)}
+    return sorted(path for path in pending.glob('*.json') if path.is_file() and path.name not in stopped)
 
 
 def _require_settled(root: Path, saved: dict[str, Any], *, acknowledge_command: str) -> None:
@@ -350,7 +360,23 @@ def set_aside(root: Path, *, fingerprints: dict[str, Any], markers: list[Path], 
     (directory / 'manifest.json').write_text(json.dumps({
         'at': datetime.now(timezone.utc).isoformat(), 'checkpoint_status_before': status,
         'owner_pid': owner_pid, 'files': files}, indent=2))
+    prune_set_aside(root)
     return directory, files
+
+
+def prune_set_aside(root: Path, *, keep: int = 3) -> None:
+    """Keep the latest *keep* set-aside directories; remove older ones."""
+    import shutil
+
+    parent = Path(root) / '.refactory/set-aside'
+    if not parent.is_dir():
+        return
+    dirs = sorted(
+        (d for d in parent.iterdir() if d.is_dir()),
+        key=lambda d: d.name,
+    )
+    for old in dirs[:-keep] if len(dirs) > keep else []:
+        shutil.rmtree(old, ignore_errors=True)
 
 
 def _walked_config(root: Path, mode_id: str) -> dict[str, Any]:

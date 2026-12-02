@@ -10,6 +10,17 @@ modification of the originals is caught.
 The baseline is written once per run (at ``<ctx.workdir>/input-baseline.json``),
 not per attempt, so a mode that rewrites the original with the same content
 does not pass its retry.  Copies go per attempt under ``<attempt>/input-copies/``.
+
+A check that runs beside other work that may touch the same input (the build loop's
+package check runs beside the reviews, `package_check`) takes its own baseline for
+each window instead (`window_baseline`, then ``check(..., at=...)``): a write made
+before the window began is not blamed on it. What the run already found stays
+blamed the run's way: a damaged file keeps its original record in the window's
+baseline, so writing it again, even with the same content, is caught as repeated.
+
+The copies are checked too (C33, `snapshot_copies` before the run, `copy_changes` after):
+a write into them, ``.git`` included, is a write the mode would make into the person's
+folder in real use (`InputCopyChanged`).
 """
 
 from __future__ import annotations
@@ -222,8 +233,8 @@ def _hash_path(
         if record is not None:
             hashes[str(path)] = record
         return hashes
-    run_resolved = run_dir.resolve() if run_dir is not None else None
     root_resolved = path.resolve()
+    run_resolved = run_dir.resolve() if run_dir is not None else None
 
     def _skip_dir(dirpath: str, entry: str) -> bool:
         if entry in skip_names:
@@ -234,11 +245,7 @@ def _hash_path(
             # `copy()` skips the same links, so the baseline never holds files the
             # copies leave out.
             return True
-        if run_resolved is not None:
-            full = (Path(dirpath) / entry).resolve()
-            if full == run_resolved or full.is_relative_to(run_resolved):
-                return True
-        return False
+        return _in_run((Path(dirpath) / entry).resolve(), root_resolved, run_resolved)
 
     seen: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(path, followlinks=True):
@@ -258,6 +265,17 @@ def _hash_path(
     return hashes
 
 
+def _in_run(full: Path, root: Path, run: Path | None) -> bool:
+    """Whether ``full`` (resolved) is the run's own, so a copy or hash of the input ``root``
+    leaves it out: it lies in the run folder ``run``, reached from inside the input (the
+    run folder in its input) or through a link from it (a ``latest-run`` link, which would
+    copy the copy into itself). An input that is itself inside the run folder -- a
+    protected copy the smoke made there, which a mode then snapshots -- is all input."""
+    if run is None or not full.is_relative_to(run):
+        return False
+    return not (root != run and root.is_relative_to(run) and full.is_relative_to(root))
+
+
 def _redundant_link(link: Path, here: Path, root: Path, run_resolved: Path | None = None,
                     skip_names: frozenset[str] = _SKIP_NAMES) -> bool:
     """A folder link that would walk forever or twice: back into one of its own
@@ -273,7 +291,7 @@ def _redundant_link(link: Path, here: Path, root: Path, run_resolved: Path | Non
         return False
     if any(part in skip_names for part in target.relative_to(root).parts):
         return False
-    return not (run_resolved is not None and target.is_relative_to(run_resolved))
+    return not _in_run(target, root, run_resolved)
 
 
 def _record(path: Path) -> str | None:
@@ -298,36 +316,70 @@ def _record(path: Path) -> str | None:
 def baseline(
     run_dir: Path,
     inputs: list[DeclaredInput],
+    *,
+    at: Path | None = None,
 ) -> dict[str, str]:
     """Hash the REAL paths once per run; later calls load the stored file.
 
     The baseline file lives at ``<run_dir>/input-baseline.json`` and stores
     both the resolved inputs and their hashes, so ``check(run_dir)`` can
-    reconstruct the inputs without being passed them.
+    reconstruct the inputs without being passed them. ``at`` reads a window's
+    baseline (`window_baseline`) from that folder instead.
     """
-    bf = run_dir / BASELINE_FILE
+    bf = Path(at if at is not None else run_dir) / BASELINE_FILE
     if bf.is_file():
         stored = json.loads(bf.read_text())
         return dict(stored["hashes"] if "hashes" in stored else stored)
     combined: dict[str, str] = {}
     for inp in inputs:
         combined.update(_hash_path(inp.path, run_dir=run_dir))
+    _write_baseline(bf, inputs, combined)
+    return combined
+
+
+def _write_baseline(bf: Path, inputs: list[DeclaredInput], hashes: dict[str, str]) -> None:
     record = {
         "inputs": [
             {"kind": inp.kind, "name": inp.name, "path": str(inp.path),
              "source_format": inp.source_format}
             for inp in inputs
         ],
-        "hashes": combined,
+        "hashes": hashes,
     }
     bf.parent.mkdir(parents=True, exist_ok=True)
     bf.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+
+
+def window_baseline(run_dir: Path, at: Path, inputs: list[DeclaredInput]) -> dict[str, str]:
+    """A baseline of the inputs as they are now, for one check window, kept in ``at``.
+
+    Written afresh on every call, so a write made before the window (by a reviewer that
+    ran the mode beside the check, say) is not blamed on what runs in it. A file the run
+    already found damaged (``seen`` in `DAMAGE_FILE`) keeps the record it had before the
+    damage, as the run's own baseline would: writing it again in this window, even with
+    the same content, is caught, and caught as repeated. Damage stays the run's
+    (`DAMAGE_FILE` in ``run_dir``), whichever window found it.
+    """
+    combined: dict[str, str] = {}
+    for inp in inputs:
+        combined.update(_hash_path(inp.path, run_dir=run_dir))
+    state = _damage_state(run_dir)
+    roots = [Path(inp.path) for inp in inputs]
+    for path in state["seen"]:
+        if path not in combined and not any(Path(path).is_relative_to(root) for root in roots):
+            continue
+        original = state["original"].get(path)
+        if original is None:
+            combined.pop(path, None)  # the mode added it: it was not there to begin with
+        else:
+            combined[path] = original
+    _write_baseline(Path(at) / BASELINE_FILE, inputs, combined)
     return combined
 
 
-def _load_inputs(run_dir: Path) -> list[DeclaredInput]:
-    """Read the declared inputs back from the stored baseline file."""
-    bf = run_dir / BASELINE_FILE
+def _load_inputs(run_dir: Path, *, at: Path | None = None) -> list[DeclaredInput]:
+    """Read the declared inputs back from the stored baseline file (``at``'s, when given)."""
+    bf = Path(at if at is not None else run_dir) / BASELINE_FILE
     if not bf.is_file():
         return []
     stored = json.loads(bf.read_text())
@@ -369,57 +421,14 @@ def copy(
             f"could not clear the previous protected copies at {dest}: {exc}"
         ) from exc
 
-    run_resolved = run_dir.resolve()
     knob_overrides: dict[str, str] = {}
     source_overrides: dict[str, dict[str, str]] = {}
-
-    def _ignore(directory: str, entries: list[str]) -> set[str]:
-        ignored: set[str] = set()
-        d = Path(directory).resolve()
-        for entry in entries:
-            full = (d / entry).resolve()
-            if entry in _COPY_SKIP_NAMES:
-                ignored.add(entry)
-            elif ".git" in d.parts and (
-                    entry.endswith(".lock") or (entry == "worktrees" and (d / "HEAD").is_file())):
-                # A git dir's `worktrees/` (the top one, or a submodule's under
-                # `.git/modules`) registers the person's linked worktrees: git in the
-                # copy (`worktree repair`) would rewrite their `.git` files to point
-                # into the copy, which is deleted next attempt. A lock left by a git
-                # command running in the original would block that ref in the copy.
-                ignored.add(entry)
-            elif entry == ".git" and (d / entry).is_file() and not _pointer_stays_inside(
-                    d / entry, root_resolved):
-                ignored.add(entry)
-            elif full == run_resolved or full.is_relative_to(run_resolved):
-                ignored.add(entry)
-            elif (d / entry).is_symlink() and not (d / entry).exists():
-                # A dangling link has nothing to copy (the hash records its target).
-                ignored.add(entry)
-            elif (d / entry).is_symlink() and _redundant_link(d / entry, d, root_resolved, run_resolved):
-                # Into an ancestor it would copy forever; into the same input, twice.
-                ignored.add(entry)
-            elif full.exists() and not full.is_dir() and not full.is_file():
-                # A FIFO, socket or device has no content to copy.
-                ignored.add(entry)
-        return ignored
-
-    root_resolved = run_resolved
     for inp in inputs:
-        root_resolved = inp.path.resolve()
         prefix = "knob" if inp.kind == "knob" else "data"
         copy_dest = dest / f"{prefix}-{inp.name}"
         try:
             if inp.path.is_dir():
-                shutil.copytree(
-                    inp.path, copy_dest, symlinks=False, dirs_exist_ok=True,
-                    ignore=_ignore,
-                )
-                # Writable first: the git steps below write into the copy.
-                _make_writable(copy_dest)
-                if (inp.path / ".git").is_file() and not (copy_dest / ".git").exists():
-                    _standalone_repo(inp.path, copy_dest)
-                _detach_worktree_setting(copy_dest)
+                copy_folder(inp.path, copy_dest, run_dir=run_dir)
             else:
                 copy_dest.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(inp.path, copy_dest / inp.path.name)
@@ -439,6 +448,89 @@ def copy(
             source_overrides[inp.name] = override
 
     return knob_overrides, source_overrides
+
+
+def copy_folder(source: Path, dest: Path, *, run_dir: Path,
+                leave_out: frozenset[str] = frozenset(), keep_inside_links: bool = False) -> list[str]:
+    """Copy the folder *source* to *dest*, writable, reading *source* only.
+
+    What `copy` does for one folder input: ``.factory`` and the run folder are left
+    out (so a run inside its input does not copy itself), as are dangling links, links
+    that would copy a folder forever or twice, and FIFOs, sockets and devices. Links
+    are copied as what they point to. A ``.git`` is copied unless *leave_out* names it,
+    with what would let git in the copy write into the person's repository left out
+    (`copy`). Raises ``OSError`` or ``shutil.Error`` when it cannot.
+
+    With *keep_inside_links* (a plain folder's snapshot, `target_snapshot`), a link that
+    points inside *source* stays a link, rewritten relative so it points inside the
+    copy; one that points outside it, into ``.factory`` or the run folder, or nowhere
+    is left out. Returns those left out, by their paths in *source*: a link is never
+    followed out of the folder, and a change to a link stays a change to a link.
+    """
+    root_resolved = Path(source).resolve()
+    run_resolved = Path(run_dir).resolve()
+    skipped = _COPY_SKIP_NAMES | leave_out
+    left_out: list[str] = []
+    kept: list[tuple[Path, Path]] = []
+
+    def _inside(target: Path) -> bool:
+        return (target.is_relative_to(root_resolved)
+                and not _in_run(target, root_resolved, run_resolved)
+                and not target.is_relative_to(root_resolved / ".factory"))
+
+    def _ignore(directory: str, entries: list[str]) -> set[str]:
+        ignored: set[str] = set()
+        d = Path(directory).resolve()
+        for entry in entries:
+            full = (d / entry).resolve()
+            if entry in skipped:
+                ignored.add(entry)
+            elif ".git" in d.parts and (
+                    entry.endswith(".lock") or (entry == "worktrees" and (d / "HEAD").is_file())):
+                # A git dir's `worktrees/` (the top one, or a submodule's under
+                # `.git/modules`) registers the person's linked worktrees: git in the
+                # copy (`worktree repair`) would rewrite their `.git` files to point
+                # into the copy, which is deleted next attempt. A lock left by a git
+                # command running in the original would block that ref in the copy.
+                ignored.add(entry)
+            elif entry == ".git" and (d / entry).is_file() and not _pointer_stays_inside(
+                    d / entry, root_resolved):
+                ignored.add(entry)
+            elif keep_inside_links and (d / entry).is_symlink():
+                relative = Path(os.path.relpath(Path(directory) / entry, source))
+                if (d / entry).exists() and _inside(full):
+                    kept.append((relative, full.relative_to(root_resolved)))
+                else:
+                    ignored.add(entry)
+                    left_out.append(relative.as_posix())
+            elif _in_run(full, root_resolved, run_resolved):
+                ignored.add(entry)
+            elif (d / entry).is_symlink() and not (d / entry).exists():
+                # A dangling link has nothing to copy (the hash records its target).
+                ignored.add(entry)
+            elif (d / entry).is_symlink() and _redundant_link(d / entry, d, root_resolved, run_resolved):
+                # Into an ancestor it would copy forever; into the same input, twice.
+                ignored.add(entry)
+            elif full.exists() and not full.is_dir() and not full.is_file():
+                # A FIFO, socket or device has no content to copy.
+                ignored.add(entry)
+        return ignored
+
+    shutil.copytree(source, dest, symlinks=keep_inside_links, dirs_exist_ok=True, ignore=_ignore)
+    for relative, target in kept:
+        # Pointed at by where it ends up, from the copy's own place: an absolute link, or
+        # one that leaves the folder and comes back by its name, would reach the original.
+        link = dest / relative
+        link.unlink()
+        link.symlink_to(os.path.relpath(dest / target, link.parent))
+    # Writable first: the git steps below write into the copy.
+    _make_writable(dest)
+    if ".git" in leave_out:
+        return sorted(left_out)
+    if (Path(source) / ".git").is_file() and not (dest / ".git").exists():
+        _standalone_repo(Path(source), dest)
+    _detach_worktree_setting(dest)
+    return sorted(left_out)
 
 
 def _pointer_stays_inside(dot_git: Path, root: Path) -> bool:
@@ -550,21 +642,23 @@ def check(
     inputs: list[DeclaredInput] | None = None,
     *,
     receipt: dict[str, Any] | None = None,
+    at: Path | None = None,
 ) -> None:
     """Compare current hashes against the stored baseline; raise on change.
 
     When *inputs* is ``None``, reads the declared inputs from the baseline file,
-    so callers like ``gate_qa`` can call ``check(ctx.workdir)`` with nothing else.
+    so callers like ``gate_judges`` can call ``check(ctx.workdir)`` with nothing else.
+    ``at`` compares against a window's baseline (`window_baseline`) instead of the run's.
 
     If the same set of changes was already detected on a previous attempt,
     ``InputChanged.repeated`` is set so the caller can stop instead of
     sending it to repair again.
     """
     if inputs is None:
-        inputs = _load_inputs(run_dir)
+        inputs = _load_inputs(run_dir, at=at)
     if not inputs:
         return
-    before = baseline(run_dir, inputs)
+    before = baseline(run_dir, inputs, at=at)
     after: dict[str, str] = {}
     for inp in inputs:
         after.update(_hash_path(inp.path, run_dir=run_dir))
@@ -572,7 +666,13 @@ def check(
     seen: dict[str, str] = state["seen"]
     new: list[str] = []
     blamed_before = _paths(state["history"])
-    for path in sorted(before.keys() | after.keys() | seen.keys()):
+    # Damage found under another input (a window over other inputs: an adversarial case
+    # points its input knob at a fixture) is not this check's to judge, nor to forget.
+    roots = [Path(inp.path) for inp in inputs]
+    judged = {path for path in seen
+              if path in before or path in after or any(Path(path).is_relative_to(root)
+                                                        for root in roots)}
+    for path in sorted(before.keys() | after.keys() | judged):
         orig, cur = before.get(path), after.get(path)
         if orig is None and cur is None:
             seen.pop(path, None)  # a file the mode added, since removed by the person
@@ -584,6 +684,7 @@ def check(
         if seen.get(path) == now:
             continue  # damage already found and blamed, not written again since
         seen[path] = now
+        state["original"].setdefault(path, orig)
         kind = "added" if orig is None else "removed" if cur is None else "modified"
         new.append(f"{kind}: {path}")
     if not new:
@@ -618,12 +719,18 @@ def _damage_state(run_dir: Path) -> dict[str, Any]:
         stored = {}
     history = stored.get("history") if isinstance(stored.get("history"), list) else []
     seen = stored.get("seen") if isinstance(stored.get("seen"), dict) else {}
-    return {"history": [str(h) for h in history], "seen": {str(k): str(v) for k, v in seen.items()}}
+    # The record each damaged file had before the damage (None: the mode added it), for
+    # a window's baseline (`window_baseline`).
+    original = stored.get("original") if isinstance(stored.get("original"), dict) else {}
+    return {"history": [str(h) for h in history], "seen": {str(k): str(v) for k, v in seen.items()},
+            "original": {str(k): (None if v is None else str(v)) for k, v in original.items()}}
 
 
 def _write_damage_state(run_dir: Path, state: dict[str, Any]) -> None:
     if not state["history"] and not state["seen"] and not (Path(run_dir) / DAMAGE_FILE).exists():
         return
+    if not state.get("original"):
+        state = {key: value for key, value in state.items() if key != "original"}
     (Path(run_dir) / DAMAGE_FILE).write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
 
 
@@ -681,5 +788,112 @@ def _changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
         elif path not in after:
             changed.append(f"removed: {path}")
         elif _differs(before[path], after[path]):
+            changed.append(f"modified: {path}")
+    return changed
+
+
+# ── the copies themselves (C33) ──────────────────────────────────────────────────────
+
+
+class InputCopyChanged(ValueError):
+    """A run of the created mode wrote into its own copy of the input (C33).
+
+    The person's files were not touched, since the run was given copies, but a mode that
+    writes into the input it is handed (``git init``, a commit, a chmod, an edit in place)
+    would write into the person's folder in real use. A repairable code finding, typed:
+    its text quotes paths the mode chose, so it is never classified by its words.
+    ``failure`` is how the same run failed, when it also failed: the builder is told both,
+    so it does not fix the write only to meet the failure on its next attempt.
+    """
+
+    def __init__(self, changes: list[str], failure: str = ""):
+        self.changes = changes
+        self.failure = failure
+        summary = "; ".join(changes[:5]) + (f" (and {len(changes) - 5} more)"
+                                            if len(changes) > 5 else "")
+        super().__init__(
+            f"the run wrote into its copy of the input (the person's own files were not "
+            f"touched, but in real use they would be): {summary}. A created mode must "
+            "never write into its inputs: work on a copy or a scratch repository of its "
+            "own and hand back files, a patch or a branch"
+            + (f". The same run also failed: {failure}" if failure else ""))
+
+
+#: The parts of a ``.git`` folder whose change is a write into the repository: what HEAD
+#: points at, the branches and tags, the settings. Not the index or the objects, which git
+#: rewrites on a read-only command (``git status`` refreshes the index).
+_GIT_STATE = ("HEAD", "config", "packed-refs", "refs")
+
+#: What a read-only run leaves behind and nobody would call a write into the input: the
+#: caches Python, pytest, mypy and ruff write beside the files they read (running a test
+#: suite in the copy writes them). Left out of `snapshot_copies`.
+_CACHE_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
+_CACHE_SUFFIXES = (".pyc",)
+
+
+def snapshot_copies(root: Path) -> dict[str, str]:
+    """Every file under ``root`` (a run's ``input-copies``), by its path relative to it,
+    as ``<sha256>:<mode bits>``: so an edit, an added or removed file and a chmod all show.
+
+    A ``.git`` is recorded too, unlike `_hash_path`: its presence (``<dir>/.git``, so a
+    ``git init`` shows) and its state (`_GIT_STATE`, so a commit, a new branch or a
+    changed setting shows). Tool caches (`_CACHE_DIRS`, ``*.pyc``) are left out.
+    """
+    root = Path(root)
+    found: dict[str, str] = {}
+    if not root.is_dir():
+        return found
+
+    def record(path: Path) -> str | None:
+        digest = _record(path)
+        if digest is None:
+            return None
+        try:
+            mode = stat.S_IMODE(path.lstat().st_mode)
+        except OSError:
+            return None
+        return f"{digest.split('@', 1)[0]}:{mode:o}"
+
+    for dirpath, dirnames, filenames in os.walk(root):
+        here = Path(dirpath)
+        if ".git" in dirnames or ".git" in filenames:
+            dot_git = here / ".git"
+            found[str(dot_git.relative_to(root))] = "git-dir" if dot_git.is_dir() else (
+                record(dot_git) or "git-file")
+            if dot_git.is_dir():
+                for part in _GIT_STATE:
+                    state = dot_git / part
+                    paths = [state] if state.is_file() else sorted(
+                        p for p in state.rglob("*") if p.is_file()) if state.is_dir() else []
+                    for path in paths:
+                        entry = record(path)
+                        if entry is not None:
+                            found[str(path.relative_to(root))] = entry
+        dirnames[:] = [d for d in dirnames if d != ".git" and d not in _CACHE_DIRS]
+        for name in filenames:
+            if name == ".git" or name.endswith(_CACHE_SUFFIXES):
+                continue
+            entry = record(here / name)
+            if entry is not None:
+                found[str((here / name).relative_to(root))] = entry
+    return found
+
+
+def copy_changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """What changed between two `snapshot_copies`, each change named with its path."""
+    changed: list[str] = []
+    for path in sorted(before.keys() | after.keys()):
+        old, new = before.get(path), after.get(path)
+        if old == new:
+            continue
+        git = path.endswith("/.git") or path == ".git"
+        if old is None:
+            changed.append(f"added: {path}" + (" (a repository was created)" if git else ""))
+        elif new is None:
+            changed.append(f"removed: {path}")
+        elif old.split(":", 1)[0] == new.split(":", 1)[0]:
+            changed.append(f"permissions changed: {path} ({old.split(':', 1)[1]} -> "
+                           f"{new.split(':', 1)[1]})")
+        else:
             changed.append(f"modified: {path}")
     return changed

@@ -885,6 +885,29 @@ describe('running a mode once from the panel', () => {
     expect(rendered).toContain('closeness: 1')
   })
 
+  it('reports a run that finished unverified as done, with the verifier\'s finding in a line', async () => {
+    const { ctx, subprocess } = await setup()
+    const note = 'refactory: done, unverified — the independent verifier did not pass this result (1 finding(s); the first: app.py:2: hard-coded)'
+    subprocess.handler = () => runResult(JSON.stringify({
+      ok: true,
+      exit_code: 5,
+      outcome: 'done, unverified',
+      unverified: true,
+      unverified_note: note,
+      result: { output: '' },
+      stderr: `a long stderr\n${note}\nmore lines`,
+      run: { run_id: 'fix_pack-make_pass', state: 'finished_unverified', workdir: '/repo/run', facts: {} },
+    }))
+    const result = await call(ctx, { action: 'run', mode: 'fix_pack/make_pass' })
+    expect(result.isError).not.toBe(true)
+    const rendered = text(result)
+    expect(rendered).toContain('Ran fix_pack/make_pass.')
+    expect(rendered).not.toContain('did not finish')
+    expect(rendered).toContain(`It finished, but its result is not verified: ${note}`)
+    expect(rendered).not.toContain('more lines')
+    expect(rendered).toContain('State: finished_unverified.')
+  })
+
   it('needs a mode to run', async () => {
     const { ctx } = await setup()
     const failed = await call(ctx, { action: 'run' })

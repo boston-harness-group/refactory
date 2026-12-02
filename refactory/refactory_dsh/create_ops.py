@@ -7,7 +7,7 @@ is only what it produces — a directory of Python that becomes a new package.
 
 from __future__ import annotations
 
-import importlib
+import functools
 import hashlib
 import json
 import os
@@ -16,24 +16,13 @@ import shutil
 import sys
 import warnings
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from refactory_dsh import registry
 from refactory_dsh.run import BuildLoopStop
 from refactory_dsh.paths import project_root, project_for_nodes, project_for_writes
 from refactory_dsh.nn import Package, PackageError, Verdict, validate_state
-from refactory_dsh.repo_change import refuse_truncated, EMISSION_PATH, unprintable_refusal
-
-#: Where a create/edit run stages its package inside the run directory, so two
-#: parallel runs of the same package name never collide.  A git worktree is not
-#: used because ``.factory/`` is gitignored: a worktree of the project would
-#: contain no ``.factory/packages/`` and nothing written there becomes a commit.
-#: A staging copy inside the run directory isolates the run and records its own
-#: content hash so ``register()`` can detect whether the shared package changed
-#: since ``prepare``.
-STAGING_DIR = Path(".factory-staging")
-
-STAGING = "staging"
+from refactory_dsh.repo_change import EMISSION_PATH
 
 #: The markers the emit agent uses to separate files. JSON would need every newline
 #: escaped, which is where a generated source file usually dies. A block is a whole
@@ -43,16 +32,6 @@ STAGING = "staging"
 BLOCK_MARKER = re.compile(
     rf"^===(FILE|DELETE):\s*({EMISSION_PATH})\s*===\s*$", re.MULTILINE
 )
-
-#: Where ``prepare_create`` keeps an untouched copy of the package an edit starts
-#: from, under the run's staging directory. Every ``materialise`` builds the staged
-#: package from it, so an attempt starts from the source and not from the attempt
-#: before it. A create has an empty one.
-SOURCE_BASELINE = "source-baseline"
-
-#: The only name a package README may have. ``rst``, ``txt`` and bare forms
-#: are intentionally excluded: Markdown is the lingua franca.
-README_NAMES = ("README.md",)
 
 REQUIRED_FILES = ("__init__.py",)
 
@@ -88,6 +67,12 @@ CREATION_DIRECTIVE = (
     "because a harness built for one hardcoded example is the special case, not the "
     "product, and only naming a Task makes the per-item binding real."
 )
+
+#: Where `prepare` writes the authoring API, the reference package's source and (`survey`)
+#: the full survey, in the run directory: prompts point at them rather than inline them.
+API_FILE = "api.md"
+REFERENCE_FILE = "reference.md"
+SURVEY_FILE = "survey.md"
 
 API = """\
 You are writing a package for the refactory mode library. The API is:
@@ -131,15 +116,24 @@ You are writing a package for the refactory mode library. The API is:
 
     PACKAGE = nn.Package(name="my_pkg", description="...", modes=(MyMode,),
                          ops=("refactory_packages.my_pkg.ops",))
+    INPUTS = ()        # the knobs that name the person's input files or folders, e.g. ("data_dir",)
 
 For required deliverables that score() does not measure, protect their actual
 producer in invariants(), e.g. nn.artifact_produced("solution.md", by="explain").
 This refuses removing that producer even when another node can write a fallback
 file with the same name. It is a structural constraint, not proof of semantic
 quality: run checks must still reject absent or placeholder content, and reviews
-must inspect the actual delivered output. A numeric answer or execution log is
-not a mathematical derivation. Invariants are code outside the optimizer's state;
+must inspect the actual delivered output. Invariants are code outside the optimizer's state;
 notes and optimization intent alone are not enforceable constraints.
+
+Declare INPUTS beside PACKAGE: the knobs whose values are the person's own files or
+folders. A run copies each into its run folder and points the knob at the copy, so an op
+never sees the person's original; a repo_change mode's `target` points at the run's
+snapshot or clone. Never read a path the person named by any other route.
+
+An agent's shell commands have no network: declare NETWORK = True beside PACKAGE when an
+agent must install packages or fetch something (outbound only; the host's own services
+stay out of reach). The model calls themselves never need it.
 
 An operation is a plain function of the run context:
 
@@ -156,13 +150,12 @@ The context offers `ctx.knob(name, default)`, `ctx.read_json(name, default)`,
 
 Missing input is an error, never a reason to invent one. When the input a run is
 given is missing or empty -- an input folder with no files, an empty file, a Task item
-with no data -- the operation raises an error naming what is missing. It never
-fabricates, simulates or samples stand-in input data and never reports on a
-substitute: a run on invented data that exits 0 reads as a result and is not one.
-When required input is missing or empty, the mode stops with an error naming what is
-missing (a non-zero exit) and writes no results file -- not even a report that there
-was no input. Canonical validation runs the mode once more with its input empty and
-refuses a mode that then exits 0, whatever it wrote or reported.
+with no data -- the operation raises an error naming what is missing, so the mode stops
+with a non-zero exit and writes no results file -- not even a report that there was no
+input. It never fabricates, simulates or samples stand-in input data and never reports
+on a substitute: a run on invented data that exits 0 reads as a result and is not one.
+Canonical validation runs the mode once more with its input empty and refuses a mode
+that then exits 0, whatever it wrote or reported.
 
 An agent's reply is text, and a model wraps more than JSON around its answer: prose, a
 fence, even a tool-call transcript it invented. An operation that reads an agent's JSON
@@ -195,11 +188,19 @@ agent node that writes `emit.txt` `emit` and put `{{emit_scope}}` in its prompt;
 `*repo_change.CHECK_PRODUCES` on that gate; call `repo_change.report(ctx, name, payload)`,
 which writes the report file `name`, from the report operation; add
 `"refactory_dsh.repo_change"` to `PACKAGE.ops`; and call
-`verification.wire_verification(graph, check_node=..., proceed_target=...)` after
+`verification.wire_verification(graph, check_node=..., proceed_target=..., output_kind=...,
+success_condition=...)`, with the plan's `output` kind and success condition, after
 the check and report edges are connected, to add the design-blind verifier between
 the check gate and the proceed target.  Full-mode and fast-mode graphs add the
 verifier directly to the review fork; only this custom form is used by packages.
-`refactory_packages.fix_pack` is a complete example.
+`refactory_packages.fix_pack` is a complete example. `target` may be a git repository or a
+plain folder: `repo_change.locate` clones a repository (with the person's uncommitted and
+untracked changes committed on top) or snapshots a plain folder into the run, never writes
+to it, and `repo_change.report` returns the change as `result/changes.patch` and the changed
+files under `result/files/`, with the command that applies them in the report's `apply`.
+The `branch_in_target` knob, off by default, makes the run's branch in the repository
+instead; declare it with `**repo_change.knobs()`, never turn it on by default. A built mode never runs `git init`, `chmod` or `git commit`
+in a target or input folder itself, nor makes one writable.
 
 Generated packages live under `.factory/packages/<name>/` and are imported as
 `refactory_packages.<name>`. Use that qualified namespace for `call`, `evaluator`
@@ -243,6 +244,21 @@ Rules the validator enforces on every candidate, so a violation is a refusal:
   ``field_bindings=(("route.max_completion_tokens", "max_completion_tokens"),)``.
   When a single cap applies to all agent nodes, one knob suffices.
 """
+
+#: What the prompts show of the API (the ``api`` fact): where it is, and what it covers,
+#: so a node knows what to look up. The text itself is `API_FILE`.
+API_FACT = (
+    f"The authoring API is in `{API_FILE}` in the run directory; read it in full before "
+    "you plan, design or write code against it. It covers: a package's "
+    "`PACKAGE = nn.Package(...)` and a mode's `declare()`, `build()`, `score()`, "
+    "`invariants()` (which protect required deliverables score() does not measure) and "
+    "`insertable()`; operations as plain functions of the run context, and what the "
+    "context offers; missing input as an error, never a reason to invent one; parsing an "
+    "agent's JSON answer with `parse_agent_json`; gates and `nn.Verdict`; "
+    "`repo_change`'s steps for a mode that changes a repository; the generated-package "
+    "namespace; confined execution of model-written code; and the rules the validator "
+    "enforces."
+)
 
 
 def _slug(text: str, *, words: int = 3) -> str:
@@ -322,6 +338,11 @@ def prepare(ctx: Any) -> dict[str, Any]:
             "create-mode needs what to build: pass {'name': ..., 'brief': ...} in the "
             "task (the walker) or the `name`/`brief` knobs (a run on DSH)"
         )
+    from refactory_dsh.nn.package import check_name
+
+    problem = check_name(name)
+    if problem:
+        raise ValueError(problem)
     extends = str(task.get("extends") or "").strip()
     revision = str(task.get("mode") or ctx.knob("revision_of", "") or "").strip()
     intent = str(task.get("intent") or "Make a new package of modes.").strip()
@@ -336,8 +357,8 @@ def prepare(ctx: Any) -> dict[str, Any]:
     if not revision and not task_ref and not single_shot:
         raise ValueError(CREATION_DIRECTIVE)
     # The inputs the brief says the mode must take. Published as a fact so the design
-    # and emit prompts state them, and read by `validate` so a mode that hardcodes a
-    # fixture instead is refused rather than shipped.
+    # and emit prompts state them, and read by the package check (`check_package`) so a
+    # mode that hardcodes a fixture instead is refused rather than shipped.
     inputs = declared_inputs(ctx.knob("requires_input", ""))
     from refactory_dsh.sandbox import DEFAULT_MODEL_SMOKE_TIMEOUT_S
     smoke_timeout_s = int(ctx.knob("smoke_timeout_s", DEFAULT_MODEL_SMOKE_TIMEOUT_S))
@@ -361,7 +382,8 @@ def prepare(ctx: Any) -> dict[str, Any]:
     task_refs, data_node = _required_bindings(ctx, revision)
     metadata = _binding_metadata(task_refs, data_node)
     task_ref = metadata["task_ref"]
-    reference = _revision_source(revision) if revision else _reference(extends)
+    ctx.write_text(API_FILE, API)
+    reference = write_reference(ctx, revision, extends, brief)
     # Feedback files are declared worker inputs even on the first pass. Initialize
     # them truthfully; only their later gates can record actual validation.
     for feedback in ("research-review.txt", "strategy-review.txt", "validation.txt"):
@@ -385,7 +407,7 @@ def prepare(ctx: Any) -> dict[str, Any]:
         "design_review": "(no design has been reviewed yet)",
         "research_review": "(no research review has run yet)",
         **UNREFUSED,
-        "api": API,
+        "api": API_FACT,
         "reference": reference,
         "task_ref": task_ref,
         "class_of_work": metadata["class_of_work"],
@@ -465,9 +487,9 @@ def research_problems(ctx: Any, raw: str, research_scope: str, *,
                       count: str = "required") -> list[str]:
     """What is wrong with a research plan, one line each; [] when nothing is.
 
-    Create's `gate_research` refuses a plan on these; design mode's
-    `design_ops.gate_design_research` lists them as advice (``count="suggested"``) and
-    proceeds.
+    Design's research gate (`design_ops.gate_design_research`), which create and edit
+    use too, lists them as advice (``count="suggested"``) and proceeds; it uses the first
+    one as the reason to re-ask when the plan does not parse.
     """
     problems: list[str] = []
     entries = _plan(raw)
@@ -509,19 +531,16 @@ def research_problems(ctx: Any, raw: str, research_scope: str, *,
                 problems.append(f"{label}: {path} is missing or empty")
             elif slug and RESEARCH_SLUG.fullmatch(slug) and ctx.exists(path):
                 content = ctx.read_text(path)
-                from refactory_dsh.findings_coverage import definitions
+                from refactory_dsh.findings_coverage import definitions, slug_mismatch
                 defs = definitions(content)
                 if content.strip() and not defs:
                     problems.append(
                         f"{label}: {path} has no FND-<slug>-<n> finding ids"
                     )
                 else:
-                    for fid, fslug, _fn, _line_text in defs:
-                        if fslug != slug:
-                            problems.append(
-                                f"{label}: {path} has id {fid} with slug "
-                                f"'{fslug}' but the file's slug is '{slug}'"
-                            )
+                    mismatch = slug_mismatch(path, slug, defs)
+                    if mismatch:
+                        problems.append(f"{label}: {mismatch}")
                     seen_fids: set[str] = set()
                     for fid, _fslug, _fn, _line_text in defs:
                         if fid in seen_fids:
@@ -532,35 +551,33 @@ def research_problems(ctx: Any, raw: str, research_scope: str, *,
     return problems
 
 
-def gate_research(ctx: Any) -> str:
-    """Proceed only when the plan is a plan and its findings are on disk.
+def write_reference(ctx: Any, revision: str, extends: str, brief: str = "") -> str:
+    """Write the reference package's source to `REFERENCE_FILE` and return what the
+    prompts show of it (the ``reference`` fact): what it is, and where its source is.
+    A new package that names no reference gets the worked example of its brief's kind
+    (`examples.write_reference`).
 
-    The stage exists to ground the design in facts, and a node that narrates its
-    intent instead of producing the array satisfies ``writes=("research-plan.json",)``
-    with any bytes at all: two real runs wrote a prose status message about subagents
-    "running in the background", left ``research/`` empty, and the design proceeded on
-    unverified assumptions. The reasons go to `research-review.txt` and back into the
-    next attempt's prompt, exactly as the design review's do.
+    The source of a mid-size package is tens of thousands of characters, and four prompts
+    showed it whole, the builder's too, whose workspace already holds an edit's package.
+    The file is always written, so the nodes that declare it as a read find it.
     """
-    raw = ctx.read_text("research-plan.json")
-    allowed = int(ctx.knob("research_attempts", 3))
-    # Read research_scope from the run's facts, NOT from knobs.
-    research_scope = ctx.facts.get("research_scope", "full")
-    problems = research_problems(ctx, raw, research_scope)
-    used = int(ctx.facts.get("research_attempts_used", 0)) + 1
-    report = "\n".join(f"- {problem}" for problem in problems)
-    ctx.write_text("research-review.txt", report or "ok\n")
-    ctx.set_fact(
-        "research_review", report or "(every direction is answered and written down)"
-    )
-    if not problems:
-        return "proceed"
-    if used >= allowed:
-        raise ValueError(
-            f"the research is still not usable after {used} attempt(s):\n{report}"
-        )
-    ctx.set_fact("research_attempts_used", used)
-    return Verdict("reloop", report)
+    if not revision and not extends:
+        from refactory_dsh import examples
+
+        return examples.write_reference(ctx, brief)
+    full = _revision_source(revision) if revision else _reference(extends)
+    ctx.write_text(REFERENCE_FILE, full + "\n")
+    files = full.count("# --- ")
+    if revision:
+        return (f"This is a revision of `{revision}`. Keep everything the brief does not "
+                "ask to change, and say in the design what you changed and why. Its source "
+                f"({files} files) is in `{REFERENCE_FILE}` in the run directory; the "
+                "builder's workspace holds it as the package's own files.")
+    if files:
+        return (f"The reference package `{extends.split('/', 1)[0]}`: its source ({files} "
+                f"files) is in `{REFERENCE_FILE}` in the run directory; read what the "
+                "package needs from it.")
+    return full
 
 
 def _revision_source(identifier: str) -> str:
@@ -618,11 +635,18 @@ Write one JSON object and nothing else:
  "start": "<node id>",
  "score": "<which produced fact score() reads, and why that is the right number>",
  "inputs": ["<knob names the mode must accept as input data, empty when the mode generates without input>"],
+ "claim": "<the input carrying a claim the tool acts on (a bug report, defect, feature request), or null>",
  "samples": {"<input knob>": "<the sample the brief gives for it, copied exactly: a path or a short text>"},
+ "output": {"kind": "changes_code|writes_test|writes_check|writes_report",
+            "success": "<when the mode's output counts as correct, in the brief's terms>"},
  "findings": {"FND-<slug>-<n>": "<node or knob that handles it, or [set-aside: reason]>"}}
 
 Rules:
 - At least two approaches in `considered`. One approach is not a choice.
+- `output` says what the mode produces and when that output has succeeded, as the brief
+  means it: a mode that writes a test to reproduce a bug succeeds when its test fails on
+  the code as it is, for that bug; one that fixes the bug succeeds when the fix works.
+  The run's verifier judges the output against this condition.
 - `nodes` and `edges` describe the graph you intend to write, so it can be checked
   before any code exists. The node fields above are common fields, not a closed
   list. Add the fields required by each node's kind below, at the node's top level;
@@ -636,30 +660,41 @@ Rules:
   or agent-answered gate instead declares `gate_kind: "user"` or `"agent"` and no
   evaluator. Gates need at least two outgoing edges with distinct, nonempty
   `condition` verdicts, no unconditional edge, and a bounded `max_iterations`.
-- A `data` node requires `subgraph_entry` and `subgraph_exit`, naming the first
+{% if data_node == 'yes' %}- A `data` node requires `subgraph_entry` and `subgraph_exit`, naming the first
   and last nodes of the per-item subgraph. Bind the requested `task_ref`, or use a
   runtime `source_path` and `source_format`; do not bake instances into the graph.
   It writes `current_item.json` before each pass; declare that write when consumed.
-  Declare `item_scores` in `produces` when score() aggregates Task verdicts.
+  A Task-bound data node MUST declare `produces=("item_scores",)` so the spine
+  writes per-item scores to facts.json; without it, the run finishes but records
+  no results.
   The subgraph is entered through these fields, NOT through an ordinary edge.
   The data node has at most one outgoing edge, to the continuation AFTER all items;
   the per-item exit does not need an edge back to the data node or to that
   continuation. For example, `items` with subgraph_entry=`solve` and
   subgraph_exit=`publish` has per-item edges solve -> execute -> explain -> publish
   and one outer edge items -> finish. Do not add items -> solve or publish -> finish.
-  When the requested harness is Task-bound, its start node is the data node.
-- A `fork` declares `targets` naming its branch entries. A `join` declares `sources`
+  When the requested harness is Task-bound, its start node is the data node
+  and it needs `parallelism_knob: "data_parallelism"` with a frozen int knob
+  (default 8, lo 1, hi 64). Default 1 when items share a mutable target.
+  For a Task-bound harness, `score()` MUST be the mean of `item_scores`:
+  `scores = [e["score"] for e in run.facts.get("item_scores", [])]` then
+  `sum(scores) / len(scores) if scores else 0.0`. Do not write a custom
+  `score()` unless the brief explicitly asks for one.
+{% endif %}- A `fork` declares `targets` naming its branch entries. A `join` declares `sources`
   naming the branch exits it waits for. These fields connect the parallel branches;
   do not replace them with extra ordinary edges from the fork or to the join.
 - Omit kind-specific fields that do not apply to that node. All node ids named by
   edges, subgraph boundaries, targets and sources must exist in `nodes`.
 - Every read must be written by some node, and every declared knob consumed.
+- Every fact an agent's prompt fills in must be in an earlier node's `produces`.
 - `closest_existing` must name a mode from the survey, or be 'none' if none is close.
 - `inputs` names every knob that receives *data to process* (a file, a folder, text),
   as opposed to a *setting* (a threshold, a model name, a timeout). Each must be a
   declared knob with `required: true`. A mode that generates output without input data
   has an empty `inputs` list. A folder or repository the mode reads or changes is an
   input too, not only the item it processes (a repo *and* a bug report: two inputs).
+- A tool with a `claim` checks it on the original before any change or agent call, keeps
+  both checks, and stops with "not reproducible" when it does not hold (`outcomes`).
 - `samples` gives, for each input the brief names a sample for, that sample copied
   exactly from the brief. The smoke runs the mode on them, on protected copies. Leave
   out an input the brief gives no sample for; never invent one. Sample paths are not
@@ -686,6 +721,14 @@ Rules:
 - A plan that says subagents are still working is not a plan: by the time you answer,
   the work is either done or it is not.
 """
+
+#: Create's and edit's copy of the plan's shape: create never sizes a change, so it has
+#: no scoped rule, and design's research gate makes the count advice (C36-2).
+_SCOPED_COUNT_RULE = ("Between three and five directions for a full design, or one to three "
+                      "for a scoped change. The research scope is a fact set by the prepare step.")
+assert _SCOPED_COUNT_RULE in RESEARCH_SCHEMA
+CREATE_RESEARCH_SCHEMA = RESEARCH_SCHEMA.replace(
+    _SCOPED_COUNT_RULE, "Usually three to five directions; you decide how many.")
 
 #: What the emit and review prompts show for the review gates' verdicts before any
 #: gate has refused anything. A fact no gate has produced yet would otherwise reach
@@ -735,6 +778,15 @@ def survey(ctx: Any) -> dict[str, Any]:
         installed.append(entry)
 
     ctx.write_json("survey.json", {"packages": installed})
+    summary = [f"Existing packages (each mode's knobs and nodes are in `{SURVEY_FILE}` in "
+               "the run directory):"]
+    for entry in installed:
+        modes = ", ".join(mode.get("id") or f"{mode['name']} (unusable)"
+                          for mode in entry.get("modes", ()))
+        about = entry.get("description") or (f"(unusable: {entry['problem']})"
+                                             if "problem" in entry else "")
+        summary.append(f"- {entry['package']}: {about}"
+                       + (f" Modes: {modes}." if modes else ""))
     lines = ["Existing packages and what they offer:", ""]
     for entry in installed:
         lines.append(f"- {entry['package']}: {entry.get('description', '')}")
@@ -743,9 +795,35 @@ def survey(ctx: Any) -> dict[str, Any]:
                 lines.append(f"    {mode['name']} (unusable: {mode['problem']})")
                 continue
             lines.append(
-                f"    {mode['id']}: knobs {mode['knobs']}; nodes {mode['nodes']}"
+                f"    {mode['id']}: knobs {_authored_knobs(mode)}; nodes {mode['nodes']}"
             )
-    return {"survey": "\n".join(lines), "existing": [e["package"] for e in installed]}
+    ctx.write_text(SURVEY_FILE, "\n".join(lines) + "\n")
+    return {"survey": "\n".join(summary), "existing": [e["package"] for e in installed]}
+
+
+#: The knob every agent node is given for its system prompt (`nn.Mode`'s
+#: ``_auto_system_prompt_knobs``): ``<node id>__system_prompt``.
+_AUTO_SYSTEM_PROMPT = "__system_prompt"
+
+
+def _authored_knobs(mode: dict[str, Any]) -> list[str]:
+    """A surveyed mode's knobs as the survey text lists them: without the system-prompt
+    knob each agent node is given, which says nothing about what the mode offers and
+    was most of the list for the large modes (survey.json keeps every knob)."""
+    nodes = set(mode["nodes"])
+    return [knob for knob in mode["knobs"]
+            if not (knob.endswith(_AUTO_SYSTEM_PROMPT)
+                    and knob[:-len(_AUTO_SYSTEM_PROMPT)] in nodes)]
+
+
+#: The most times create's strategy review may send a plan back (``design_attempts``,
+#: default 0 since C42, the wiring check at least once): the person reads the design at
+#: the gate, so a plan still wrong after that goes to them with its problems shown.
+STRATEGY_SENDBACKS_CAP = 2
+
+#: How many times the strategy's wiring problems (`_review_parts`) send it back even when
+#: ``design_attempts`` is 0: the graph validator is a code check, not a model's opinion.
+WIRING_SENDBACKS = 1
 
 
 def review_design(ctx: Any) -> str:
@@ -755,31 +833,469 @@ def review_design(ctx: Any) -> str:
     it needs no new machinery: it is the same validator the loop uses, applied to
     the design's declared nodes and knobs rather than to a built graph. Calls are not
     resolved, because the package that will define them does not exist yet.
+
+    Only those structural problems (`_review`) send the strategy back, at most
+    ``design_attempts`` times (default 0 since C42, at most `STRATEGY_SENDBACKS_CAP`; the
+    wiring check, at least once, `WIRING_SENDBACKS`); sends-back
+    are counted, not visits, so a plan the person sends back at ``gate_strategy`` gets
+    only the ones it has not had. Out of them, the plan goes on to the design as it is,
+    and the person's gate after it shows ``Strategy review: FAIL, N unresolved`` and the
+    problems on the card (``strategy_review_status``, under design's headline): the
+    review never stops the run, as design's `design_ops.gate_design_review` never does.
+    Research coverage is advisory, as at design's gate: a finding the strategy's
+    ``findings`` field does not map to a declared node or knob, or set aside with
+    ``[set-aside: reason]``, is listed on the card (``strategy_review_advisory``) and
+    never costs a strategy pass (C34).
     """
-    raw = ctx.read_text("strategy.json")
-    attempts_allowed = int(ctx.knob("design_attempts", 2))
-    problems = _review(raw)
     from refactory_dsh import findings_coverage
-    problems.extend(findings_coverage.gate_problems(ctx, document='strategy.json'))
-    used = int(ctx.facts.get("design_attempts_used", 0)) + 1
+    from refactory_dsh.design_ops import _advisory_block
+
+    raw = ctx.read_text("strategy.json")
+    # The owner (C42): reviews before the person's gate advise. Form problems send the
+    # plan back only when ``design_attempts`` is raised (default 0); the wiring check
+    # (`_review_parts`) is mechanical and stays binding: at least one send-back. Never
+    # more than `STRATEGY_SENDBACKS_CAP`.
+    allowed = min(int(ctx.knob("design_attempts", 0)), STRATEGY_SENDBACKS_CAP)
+    binding = min(max(allowed, WIRING_SENDBACKS), STRATEGY_SENDBACKS_CAP)
+    # C46: the strategy a repair answered is held to the strategy it was given: only its
+    # wiring may change (`repair_changes`), or it is set aside and the send-back follows.
+    repaired = bool(ctx.facts.get("strategy_repair_pending"))
+    ctx.set_fact("strategy_repair_pending", False)
+    notes: list[str] = [note for note in str(ctx.facts.get("strategy_declared") or "")
+                        .split("; ") if note] if repaired else []
+    if repaired and ctx.exists(REPAIR_INPUT):
+        given = ctx.read_text(REPAIR_INPUT)
+        accepted, added = repair_changes(given, raw)
+        if accepted:
+            notes += [f"repaired: {added}"] if added else []
+        else:
+            raw = given
+            ctx.write_text("strategy.json", raw)
+            ctx.set_fact("strategy", raw)
+            notes.append("a repair that changed more than the wiring was set aside")
+    form, wiring = _review_parts(raw)
+    # C46: a fact an agent names that a node of the strategy provably produces (it calls a
+    # platform op that declares it) is declared in code, with no model call.
+    if any(problem.startswith("V15") for problem in wiring):
+        raw, now = auto_declare(raw)
+        notes += now
+        if now:
+            ctx.write_text("strategy.json", raw)
+            ctx.set_fact("strategy", raw)
+            form, wiring = _review_parts(raw)
+    problems = wiring + form
+    try:
+        coverage = findings_coverage.gate_problems(ctx, document='strategy.json')
+    except Exception as exc:  # a strategy whose nodes or knobs are not lists (`_review`)
+        coverage = [f"the findings could not be checked against the strategy: "
+                    f"{type(exc).__name__}: {exc}"]
+    advisories = [f"- {_finding_source(problem)}: {_finding_advisory(problem)}"
+                  for problem in coverage]
+    if notes:
+        advisories.insert(0, "- wiring: " + "; ".join(notes))
+    sent = int(ctx.facts.get("design_attempts_used", 0) or 0)
     report = "\n".join(f"- {problem}" for problem in problems)
-    ctx.write_text("strategy-review.txt", report or "ok\n")
+    # A rewrite also shows what is advisory, to fix while it is there, as design's does.
+    advisory_block = _advisory_block([line[2:] for line in advisories])
+    ctx.write_text("strategy-review.txt", (report or "ok") + advisory_block + "\n")
+    sends = (wiring and sent < binding) or (form and sent < allowed)
+    # C46: a send-back for wiring alone (the graph validator's V-rules) is first a small
+    # repair (`repair_strategy`), not a whole synthesis: the problems name the node to fix.
+    # One repair per strategy the synthesis writes; review checks the repaired one again,
+    # and a repair that does not fix it falls back to the send-back below.
+    if sends and not repaired and _repairable(wiring) and not (form and sent < allowed):
+        ctx.set_fact("strategy_repair_pending", True)
+        ctx.set_fact("strategy_repairs_used", int(ctx.facts.get("strategy_repairs_used", 0) or 0) + 1)
+        ctx.set_fact("strategy_repair", _repair_brief(wiring, raw))
+        ctx.set_fact("strategy_declared", "; ".join(notes))
+        ctx.write_text(REPAIR_INPUT, raw)
+        return Verdict("repair", "\n".join(f"- {problem}" for problem in wiring))
+    ctx.set_fact("strategy_declared", "" if sends else "; ".join(notes))
+    if sends:
+        ctx.set_fact("design_attempts_used", sent + 1)
+        ctx.set_fact("design_review", report + advisory_block)
+        ctx.set_fact("strategy_review_status", "")
+        ctx.set_fact("strategy_review_advisory", "")
+        return Verdict("reloop", report)
+    # Passed, or out of sends-back: the person decides at the gate after the design, its
+    # card (`design_ops.design_review_status`) showing what is unresolved and advisory.
     ctx.set_fact("design_review", report or "(the intended design is coherent)")
-    if not problems:
-        _adopt_strategy_inputs(ctx, raw)
-        return "proceed"
-    if used >= attempts_allowed:
-        raise ValueError(
-            f"the design is still not coherent after {used} attempt(s):\n{report}"
-        )
-    ctx.set_fact("design_attempts_used", used)
-    return Verdict("reloop", report)
+    ctx.set_fact("strategy_review_status", strategy_review_status(problems) + success_check_line(ctx.workdir))
+    ctx.set_fact("strategy_review_advisory", "\n".join(_collapsed(advisories)))
+    _adopt_strategy_inputs(ctx, raw)
+    _reference_for_strategy(ctx, raw)
+    return "proceed"
+
+
+def _reference_for_strategy(ctx: Any, raw: str) -> None:
+    """A new package's worked example, picked again once a plan exists: by the output kind
+    the plan declares (C57's ``output.kind``, or brief.json's ``output_kind``), else by the
+    plan's approach (its ``chosen`` and ``why``) beside the brief's words."""
+    from refactory_dsh import examples
+
+    brief = ctx.read_json("brief.json", {}) or {}
+    if brief.get("extends") or brief.get("mode"):
+        return
+    try:
+        strategy = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
+    except ValueError:
+        strategy = {}
+    strategy = strategy if isinstance(strategy, dict) else {}
+    kind = examples.declared_kind(strategy) or examples.declared_kind(brief)
+    approach = " ".join(str(strategy.get(key) or "") for key in ("chosen", "why"))
+    ctx.set_fact("reference", examples.write_reference(ctx, str(brief.get("brief") or ""), approach,
+                                                       kind=kind))
+
+
+def scope_strategy_reloop(ctx: Any) -> Any:
+    """Route a send-back at create's ``gate_strategy`` as design's `scope_reloop` does
+    (`design_ops.route_gate_reloop`, C36-8): ``document`` revises design.md only, told so
+    as design's writer is (`design_ops.DOCUMENT_REVISION`); ``approach`` (the default)
+    plans again at synthesize_strategy from the research and perspectives already there;
+    ``research`` redoes the research, then the perspectives (C36-3)."""
+    from refactory_dsh.design_ops import DOCUMENT_REVISION, route_gate_reloop
+
+    verdict = route_gate_reloop(ctx, ("document", "approach", "research"),
+                                instructions={"document": DOCUMENT_REVISION})
+    if verdict == "research":
+        _supersede_research(ctx)
+    return verdict
+
+
+#: Where a research the person sent back for goes, so the new round writes afresh.
+RESEARCH_SUPERSEDED = "research-superseded"
+
+
+def _supersede_research(ctx: Any) -> None:
+    """Move the research and perspectives a ``research`` send-back replaces aside, into
+    ``research-superseded/<n>/``, as design's `widen_research` moves a lean round's: the
+    new round writes its plans and notes afresh (`record_findings` keeps a note it finds),
+    and a finding of the old round cannot read as unmapped in the new strategy."""
+    root = ctx.path(RESEARCH_SUPERSEDED)
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / str(1 + sum(1 for entry in root.iterdir() if entry.is_dir()))
+    target.mkdir()
+    for folder in ("research", "strategy"):
+        source = ctx.path(folder)
+        if source.is_dir():
+            (target / folder).mkdir()
+            for note in sorted(source.glob("*.md")):
+                note.rename(target / folder / note.name)
+    for plan in ("research-plan.json", "strategy-plan.json"):
+        if ctx.exists(plan):
+            ctx.path(plan).rename(target / plan)
+
+
+def gate_package_design_review(ctx: Any) -> str:
+    """Design's design review (`design_ops.gate_design_review`) for create and edit, with
+    the owner's rule in code: a design is rewritten at most `STRATEGY_SENDBACKS_CAP`
+    times, whatever ``design_review_attempts`` says (its knob bound says so too)."""
+    from refactory_dsh import success_check
+    from refactory_dsh.design_ops import card_text, gate_design_review
+
+    routed = gate_design_review(ctx, max_rewrites=STRATEGY_SENDBACKS_CAP)
+    card = str(ctx.facts.get("design_card") or "")
+    if card and "How success is checked:" not in card:
+        ctx.set_fact("design_card", card.rstrip() + "\n\n" + card_text(
+            success_check.card(success_check.read(ctx.workdir)).splitlines()))
+    return routed
+
+
+def check_package_claims(ctx: Any) -> dict[str, Any]:
+    """Design's claims check (`design_claims.check_design_claims`) for an edit, whose
+    design cites the package it revises (the run's worktree starts from it). A new
+    package has no existing code to cite, so the check is skipped with that reason
+    recorded, as design's modes skip a check that does not apply (C36-3)."""
+    if str(ctx.facts.get("revision_of") or "").strip():
+        from refactory_dsh.design_claims import check_design_claims
+
+        return check_design_claims(ctx)
+    return {"claims_check": {"skipped": CLAIMS_SKIPPED},
+            "claims_check_feedback": f"(claims check skipped: {CLAIMS_SKIPPED})"}
+
+
+#: The design step's and approval card's facts before they run (`prepare_create`).
+DESIGN_FRONT_FACTS = {
+    "design_review_feedback": "(no design review has run yet)",
+    "design_review_status": "",
+    "claims_check_feedback": "",
+    "gate_strategy_feedback": "",
+    "gate_revision_instruction": "",
+}
+
+#: Why a new package's design is not claims-checked.
+CLAIMS_SKIPPED = "a new package has no existing code for its design to cite"
+
+
+#: How `findings_coverage` words an unmapped finding; the card says what is missing.
+_UNMAPPED_FINDING = "research/perspective finding not addressed: "
+
+
+def _finding_source(problem: str) -> str:
+    """Where a finding-coverage problem's finding came from, as the card labels it: a
+    perspective's file (``strategy/*.md``) or the research (``research/*.md``)."""
+    return "perspective" if "(from strategy/" in problem else "research"
+
+
+def _finding_advisory(problem: str) -> str:
+    """A finding-coverage problem as the approval card words it."""
+    if problem.startswith(_UNMAPPED_FINDING):
+        return ("finding not mapped to a node or knob, nor [set-aside: reason]: "
+                + problem.removeprefix(_UNMAPPED_FINDING))
+    return problem
+
+
+#: How many finding ids an advisory line names before it points at the file (C42).
+SHOWN_FINDINGS = 3
+
+
+def _collapsed(advisories: list[str]) -> list[str]:
+    """The strategy's advisories for the card, short (C42): the unmapped findings of one
+    source in one line, naming the first few ids and pointing at strategy-review.txt,
+    which lists each; any other line as it is."""
+    unmapped: dict[str, list[str]] = {}
+    lines: list[str] = []
+    marker = ": finding not mapped to a node or knob, nor [set-aside: reason]: "
+    for line in advisories:
+        label, sep, rest = line[2:].partition(marker)
+        if not sep:
+            lines.append(line)
+            continue
+        if label not in unmapped:
+            unmapped[label] = []
+            lines.append(label)  # placeholder, replaced below in order
+        unmapped[label].append(rest.split(" ", 1)[0])
+    out: list[str] = []
+    for line in lines:
+        if line in unmapped:
+            ids = unmapped[line]
+            named = ", ".join(ids[:SHOWN_FINDINGS]) + (
+                f" and {len(ids) - SHOWN_FINDINGS} more" if len(ids) > SHOWN_FINDINGS else "")
+            out.append(f"- {line}: {len(ids)} finding{'s' if len(ids) != 1 else ''} not mapped "
+                       f"to a node or knob, nor set aside ({named}; strategy-review.txt lists each)")
+        else:
+            out.append(line)
+    return out
+
+
+@functools.lru_cache(maxsize=1)
+def platform_producers() -> dict[str, frozenset[str]]:
+    """Each platform op (``refactory_dsh.…`` call or evaluator) and the facts it declares,
+    read from the installed modes' own graphs, so the list follows the ops' declarations."""
+    found: dict[str, set[str]] = {}
+    for name in registry.discover_names(project_for_nodes()):
+        try:
+            package = registry.load(name, project_for_nodes())
+        except PackageError:
+            continue
+        for mode_class in package.modes:
+            try:
+                graph = mode_class().graph()
+            except Exception:  # a mode that cannot build declares nothing here
+                continue
+            for node in graph.nodes.values():
+                ref = node.call or node.evaluator
+                if ref and ref.startswith("refactory_dsh."):
+                    found.setdefault(ref, set()).update(node.produces)
+    return {ref: frozenset(facts) for ref, facts in found.items()}
+
+
+def _strategy_graph(raw: str) -> tuple[dict[str, Any], dict[str, dict[str, Any]], Any,
+                                       list[tuple[str, str]]] | None:
+    """A strategy's payload, its nodes by id, its graph, and each (agent, fact) where an
+    agent's prompt names a fact no earlier node declares on every path (V15); None for a
+    shape `_review` names instead."""
+    from refactory_dsh.nn import Graph
+    from refactory_dsh.nn.validate import available_inputs, template_facts
+
+    try:
+        payload = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+        nodes = {str(n["id"]): n for n in payload["nodes"] if isinstance(n, dict) and "id" in n}
+        graph = Graph.from_state({"start": str(payload.get("start") or ""), "nodes": nodes,
+                                  "edges": list(payload.get("edges") or ())})
+        knob_values = {str(k["name"]): k.get("default") for k in payload.get("knobs") or ()
+                       if isinstance(k, dict) and "name" in k}
+        available = available_inputs(graph)
+    except Exception:
+        return None
+    missing = []
+    for node_id in sorted(graph.reachable()):
+        node = graph.nodes.get(node_id)
+        if node is None or node.kind != "agent":
+            continue
+        have = available.get(node_id, set())
+        missing += [(node_id, fact) for fact in sorted(template_facts(node, knob_values))
+                    if ("fact", fact) not in have]
+    return payload, nodes, graph, missing
+
+
+def auto_declare(raw: str) -> tuple[str, list[str]]:
+    """Declare in code a fact a strategy's agent names that a node of it really produces
+    (C46): the node calls a platform op whose own declaration produces it
+    (`platform_producers`, read from the platform's graphs), as repo_change's materialise
+    produces ``change``. A fact no node of the strategy provably produces is a real gap,
+    left to the repair, so the builder produces it. Returns the strategy (as JSON) and one
+    note per declaration; the validator checks the result again."""
+    found = _strategy_graph(raw)
+    if found is None:
+        return raw, []
+    payload, nodes, _graph, missing = found
+    producers = platform_producers()
+    refs = {node_id: str(node.get("call") or node.get("evaluator") or "")
+            for node_id, node in nodes.items()}
+    notes: list[str] = []
+    for agent, fact in missing:
+        makers = [other for other, ref in refs.items()
+                  if other != agent and fact in producers.get(ref, ())]
+        if not makers:
+            continue
+        produces = nodes[makers[0]].setdefault("produces", [])
+        if fact not in produces:
+            produces.append(fact)
+            notes.append(f"{{{{{fact}}}}} declared on `{makers[0]}`, which calls "
+                         f"{refs[makers[0]]}, whose declaration produces it")
+    if not notes:
+        return raw, []
+    return json.dumps(payload, indent=2) + "\n", notes
+
+
+#: A problem from the graph validator (`nn.validate`): "V15 [node]: …".
+_V_RULE = re.compile(r"V\d+\b")
+
+
+def _repairable(wiring: list[str]) -> bool:
+    """Whether a small repair may fix the wiring: only the validator's V-rules, none of
+    them a graph that does not build or a review that crashed."""
+    return bool(wiring) and all(_V_RULE.match(problem) for problem in wiring)
+
+
+def _producer_hints(raw: str) -> list[str]:
+    """Create's own hint for each V15 gap (the shared validator's message is left alone):
+    the nodes that produce the fact but not before the agent on every path, or else the
+    start node, which must then produce it."""
+    found = _strategy_graph(raw)
+    if found is None:
+        return []
+    _payload, nodes, graph, missing = found
+    hints = []
+    for agent, fact in missing:
+        makers = sorted(other for other, node in nodes.items()
+                        if other != agent and fact in (node.get("produces") or ()))
+        if makers:
+            hints.append(f"{{{{{fact}}}}} for `{agent}`: {', '.join(f'`{m}`' for m in makers)} "
+                         f"produce{'s' if len(makers) == 1 else ''} it, but not before "
+                         f"`{agent}` on every path")
+        elif graph.start in nodes and graph.start != agent:
+            hints.append(f"{{{{{fact}}}}} for `{agent}`: nothing produces it; the start node "
+                         f"`{graph.start}` should produce it (and declare it in `produces`)")
+    return hints
+
+
+#: Where review keeps the strategy it sent to the repair, to compare the answer with.
+REPAIR_INPUT = "strategy-repair-input.json"
+#: The node fields a repair may change: the wiring.
+WIRING_FIELDS = ("produces", "reads")
+
+
+def repair_changes(before: str, after: str) -> tuple[bool, str]:
+    """Whether a repair changed only the wiring (`WIRING_FIELDS` of nodes that were there),
+    compared field by field in code, and what it added; ``(False, "")`` for anything else
+    (another field, a node, an edge, a knob, the approach)."""
+    try:
+        old = json.loads(before[before.index("{"): before.rindex("}") + 1])
+        new = json.loads(after[after.index("{"): after.rindex("}") + 1])
+        old_nodes, new_nodes = old.get("nodes"), new.get("nodes")
+        if not (isinstance(old_nodes, list) and isinstance(new_nodes, list)
+                and len(old_nodes) == len(new_nodes)):
+            return False, ""
+
+        def strip(payload: dict[str, Any]) -> dict[str, Any]:
+            return {**payload, "nodes": [
+                {k: v for k, v in node.items() if k not in WIRING_FIELDS}
+                if isinstance(node, dict) else node for node in payload["nodes"]]}
+
+        if strip(old) != strip(new):
+            return False, ""
+        added = []
+        for was, now in zip(old_nodes, new_nodes):
+            for field in WIRING_FIELDS:
+                extra = [str(item) for item in now.get(field) or ()
+                         if item not in (was.get(field) or ())]
+                if extra:
+                    added.append(f"{', '.join(extra)} added to `{now.get('id')}`'s {field}")
+        return True, "; ".join(added)
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return False, ""
+
+
+def _repair_brief(wiring: list[str], raw: str) -> str:
+    """What `repair_strategy` is given: the validator's problems, create's hint for each
+    gap (`_producer_hints`), and the strategy to edit as little as fixes them. Only a
+    change to the nodes' `WIRING_FIELDS` is accepted (`repair_changes`)."""
+    hints = _producer_hints(raw)
+    return ("The strategy below fails the graph validator's wiring checks:\n"
+            + "\n".join(f"- {problem}" for problem in wiring)
+            + ("\n\nWhere each fact should come from:\n" + "\n".join(f"- {h}" for h in hints)
+               if hints else "")
+            + "\n\nFix them by changing only the nodes' `produces` and `reads` lists; any "
+            "other change is refused. Answer with the whole strategy JSON object and nothing "
+            "else.\n\n## The strategy\n" + raw.strip() + "\n")
+
+
+def strategy_review_status(problems: list[str]) -> str:
+    """What create's strategy review left unresolved, as design's
+    `design_ops.design_review_status` words a review: ``Strategy review: PASS``, or
+    ``Strategy review: FAIL, N unresolved`` and a ``- `` line for each structural problem
+    still there when the sends-back ran out. Design's card shows it under its own
+    headline, at the gate after the design (C36-3)."""
+    head = (f"Strategy review: FAIL, {len(problems)} unresolved" if problems
+            else "Strategy review: PASS")
+    shown = [f"- {problem}" for problem in problems[:SHOWN_PROBLEMS]]
+    if len(problems) > SHOWN_PROBLEMS:
+        # The card stays short (C42); strategy-review.txt lists every problem.
+        shown.append(f"- … and {len(problems) - SHOWN_PROBLEMS} more in strategy-review.txt")
+    return "\n".join([head, *shown])
+
+
+#: How many unresolved strategy problems the card names before it points at the file.
+SHOWN_PROBLEMS = 3
+
+
+def success_check_line(workdir: Path | str) -> str:
+    """The gate card's line for the run's success check, so the person sees what the
+    built mode's verifier will judge and can correct it (C57): ``\nSuccess check (from
+    the plan|design): <kind> -- <condition>``, or a line saying none is declared."""
+    from refactory_dsh import success_check
+
+    found = success_check.read(workdir)
+    if not found.kind:
+        return ("\nSuccess check: none declared; the built mode's verifier will judge its output "
+                "against the brief alone")
+    where = "the design" if found.source == "design" else "the plan"
+    return f"\nSuccess check (from {where}): {found.kind} -- {found.condition}"
+
+
+def adopt_success_check(workdir: Path | str) -> dict[str, Any] | None:
+    """Record the run's success check (`success_check.read`) in ``brief.json`` as
+    ``output_kind`` and ``success_condition``, and return it (C57).
+
+    Delegates to `success_check.adopt`, which is the single reader for every consumer.
+    """
+    from refactory_dsh import success_check
+
+    found = success_check.adopt(workdir)
+    if found.kind:
+        return {"kind": found.kind, "condition": found.condition}
+    return None
 
 
 def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
     """Record the strategy's declared inputs in ``brief.json`` and the fact.
 
-    Called when the design review passes, before the person's gate.  ``--input``
+    Called whenever the strategy review lets the strategy go on: when it passes, and when
+    its sends-back ran out with problems left (FAIL). Adopting on FAIL is deliberate: the
+    design and the person's gate read the inputs, and the person approves or corrects
+    them there, with the review's problems on the card.  ``--input``
     wins: when ``brief.json`` already carries a non-empty ``requires_input`` list
     (set by ``prepare_create`` from ``--input``), the strategy's list is ignored.
     """
@@ -788,7 +1304,10 @@ def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
         payload = json.loads(raw_strategy[raw_strategy.index("{"): raw_strategy.rindex("}") + 1])
     except (ValueError, json.JSONDecodeError):
         return
+    if not isinstance(payload, dict):
+        return
     if brief.get("requires_input_source") == "--input":
+        _adopt_claim(brief, payload, brief.get("requires_input") or [])
         _adopt_strategy_samples(ctx, brief, payload, brief.get("requires_input") or [])
         return
     raw_inputs = payload.get("inputs")
@@ -800,6 +1319,7 @@ def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
         return
     strategy_inputs = [str(name).strip() for name in (raw_inputs or [])
                        if isinstance(name, str) and str(name).strip()]
+    _adopt_claim(brief, payload, strategy_inputs)
     if not strategy_inputs:
         if brief.get("requires_input_source") == "plan":
             # A reloop's new plan declares no inputs: drop the earlier plan's.
@@ -812,6 +1332,18 @@ def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
     brief["requires_input"] = strategy_inputs
     brief["requires_input_source"] = "plan"
     _adopt_strategy_samples(ctx, brief, payload, strategy_inputs, source="the plan")
+
+
+def _adopt_claim(brief: dict[str, Any], payload: dict[str, Any], inputs: list[str]) -> None:
+    """Record the strategy's ``claim`` (the input carrying a bug report, a defect or a feature
+    request the tool acts on) in ``brief.json`` when it names one of the inputs; the package
+    check then asks for the claim's evidence (`claim_check`, C56)."""
+    claim = payload.get("claim")
+    claim = claim.strip() if isinstance(claim, str) else ""
+    if claim and claim in inputs:
+        brief["claim"] = claim
+    else:
+        brief.pop("claim", None)
 
 
 def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, Any],
@@ -876,15 +1408,64 @@ def _smoke_samples(ctx: Any) -> dict[str, str]:
 
 
 def _review(raw: str) -> list[str]:
-    from refactory_dsh.nn import Graph, Issue, Knob, validate
+    """What is structurally wrong with a strategy answer, one line each; [] when nothing.
 
+    Never raises (C34): an answer of any shape -- not JSON, a field of the wrong type, an
+    entry that is not an object -- is a problem the strategy is sent back for, within the
+    review's cap, and then shown on the card. A crash here stopped the run, and the
+    driver restarted the step: the unbounded loop the owner ruled out.
+    """
+    form, wiring = _review_parts(raw)
+    return form + wiring
+
+
+def _review_parts(raw: str) -> tuple[list[str], list[str]]:
+    """`_review`'s problems in two kinds (C42): the strategy's *form* (two approaches
+    considered, the chosen/why/score fields, closest_existing, valid knobs, a field's
+    type), advice unless ``design_attempts`` is raised; and its *wiring* (no JSON object,
+    a graph that does not build, the graph validator's V-rules), the mechanical check that
+    stays binding."""
+    try:
+        return _structural_problems(raw)
+    except Exception as exc:  # a shape no check above foresaw: still the strategy's problem
+        return [], [f"the strategy could not be reviewed: {type(exc).__name__}: {exc}"]
+
+
+def _list_field(payload: dict[str, Any], field: str, problems: list[str], *,
+                of_objects: bool = True) -> list[Any]:
+    """``payload[field]`` as a list (absent or null is empty), its non-object entries named
+    as problems and left out; a value that is not a list is a problem and reads as empty."""
+    value = payload.get(field)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        problems.append(f"`{field}` must be a list, not {type(value).__name__}")
+        return []
+    if not of_objects:
+        return value
+    kept = []
+    for index, entry in enumerate(value):
+        if isinstance(entry, dict):
+            kept.append(entry)
+        else:
+            problems.append(f"`{field}` entry {index + 1} must be an object, not "
+                            f"{type(entry).__name__}: {_excerpt(json.dumps(entry), 80)}")
+    return kept
+
+
+def _structural_problems(raw: str) -> tuple[list[str], list[str]]:
+    from refactory_dsh.nn import Graph, Knob, validate
+
+    raw = str(raw or "")
     try:
         payload = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
     except (ValueError, json.JSONDecodeError) as exc:
-        return [f"the strategy answer is not a JSON object: {exc}"]
+        return [], [f"the strategy answer is not a JSON object: {exc}"]
+    if not isinstance(payload, dict):
+        return [], ["the strategy answer is not a JSON object"]
 
     problems: list[str] = []
-    considered = payload.get("considered") or []
+    considered = _list_field(payload, "considered", problems, of_objects=False)
     if len(considered) < 2:
         problems.append(
             f"only {len(considered)} approach was considered; a choice needs at least two"
@@ -902,7 +1483,7 @@ def _review(raw: str) -> list[str]:
         )
 
     knobs: dict[str, Knob] = {}
-    for entry in payload.get("knobs") or ():
+    for entry in _list_field(payload, "knobs", problems):
         try:
             knobs[str(entry["name"])] = Knob.from_spec({
                 "default": entry.get("default"),
@@ -918,21 +1499,28 @@ def _review(raw: str) -> list[str]:
     if not knobs:
         problems.append("the strategy declares no knobs, so there is nothing to optimize")
 
+    nodes = _list_field(payload, "nodes", problems)
+    unnamed = [index + 1 for index, node in enumerate(nodes) if "id" not in node]
+    if unnamed:
+        problems.append(f"`nodes` entr{'y' if len(unnamed) == 1 else 'ies'} "
+                        f"{', '.join(map(str, unnamed))} name{'s' if len(unnamed) == 1 else ''} "
+                        "no `id`")
+    edges = _list_field(payload, "edges", problems)
     try:
         graph = Graph.from_state({
             "start": str(payload.get("start") or ""),
-            "nodes": {str(n["id"]): n for n in payload.get("nodes") or ()},
-            "edges": list(payload.get("edges") or ()),
+            "nodes": {str(n["id"]): n for n in nodes if "id" in n},
+            "edges": edges,
         })
     except Exception as exc:
-        return problems + [f"the declared graph does not build: {exc}"]
+        return problems, [f"the declared graph does not build: {exc}"]
 
-    for issue in validate(
-        graph, {name: knob.default for name, knob in knobs.items()},
-        declared_knobs=knobs, resolve_calls=False,
-    ):
-        problems.append(str(issue))
-    return problems
+    try:
+        issues = validate(graph, {name: knob.default for name, knob in knobs.items()},
+                          declared_knobs=knobs, resolve_calls=False)
+    except Exception as exc:
+        return problems, [f"the declared graph cannot be checked: {exc}"]
+    return problems, [str(issue) for issue in issues]
 
 
 def ctx_existing() -> list[str]:
@@ -945,54 +1533,6 @@ def ctx_existing() -> list[str]:
             continue
         ids.extend(package.ids())
     return ids
-
-
-def _package_relative(relative: str, name: str) -> str:
-    """One emit path, as a path inside the package's own directory.
-
-    The prompt asks for a path relative to the package root, and a model that reads
-    "relative" as "relative to the checkout" answers with
-    `refactory/refactory_packages/<name>/mode.py`. Joined onto the package root, that
-    nests the package inside itself and the mistake surfaces four directories away as
-    "__init__.py is missing". The prefix is stripped rather than accepted as a nesting,
-    and a path that cannot be made package-relative is refused by name instead of
-    written somewhere nobody looks.
-    """
-    from pathlib import PurePosixPath
-
-    if refusal := unprintable_refusal(str(relative)):
-        raise ValueError(refusal)
-    raw = str(relative).replace("\\", "/").strip()
-    parts = [part for part in PurePosixPath(raw).parts if part not in ("", ".")]
-    if raw.startswith("/") or not parts:
-        raise ValueError(
-            f"the emit answer names {relative!r}, which is not a path inside the "
-            f"package; write it relative to the package root, e.g. `mode.py`"
-        )
-    # Longest first, so `refactory/refactory_packages/<name>/x.py` loses the whole
-    # prefix and `<name>/x.py` only its own.
-    for prefix in (
-        ("refactory", "refactory_packages", name),
-        (".factory", "packages", name),
-        ("refactory_packages", name),
-        ("refactory", "refactory_packages"),
-        (".factory", "packages"),
-        (name,),
-    ):
-        if tuple(parts[: len(prefix)]) == prefix:
-            parts = parts[len(prefix):]
-            break
-    if not parts or ".." in parts:
-        raise ValueError(
-            f"the emit answer names {relative!r}, which does not resolve to a file "
-            f"inside the package root; write paths relative to it, e.g. `mode.py`"
-        )
-    return str(PurePosixPath(*parts))
-
-
-def _baseline_root(staging_root: Path) -> Path:
-    """The untouched copy of the source package for a staged package root."""
-    return Path(staging_root).parent.parent.parent / SOURCE_BASELINE
 
 
 def _dropped_link_warning(package: str, link: str) -> str:
@@ -1037,122 +1577,6 @@ def _copy_package(source: Path, target: Path) -> list[str]:
                 (target / relative).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(path, target / relative)
     return sorted(dropped)
-
-
-def materialise(ctx: Any) -> dict[str, Any]:
-    """Turn the emit agent's answer into a package directory.
-
-    The package is the one the run started from with the answer applied: every file
-    the answer writes replaces or adds that file, every ``===DELETE:`` removes one, and
-    every other file of the starting package -- its README, its data, anything that is
-    not Python -- is kept. A create starts from nothing, so it holds what was written.
-    """
-    answer = ctx.read_text("emit.txt")
-    try:
-        files, deletes = parse_emission(answer)
-    except ValueError as exc:
-        if isinstance(exc, BuildLoopStop):
-            raise  # not a refusal — re-raise the stop
-        from refactory_dsh.repo_change import _count_refusal
-        return _count_refusal(ctx, exc)
-    if not files and not deletes:
-        raise ValueError(
-            "the answer contained no '===FILE: <name>===' blocks, so there is "
-            "nothing to write"
-        )
-    name = str(ctx.facts["name"])
-    # Every path is placed before anything is removed or written, and a path that cannot be
-    # placed goes back to emit like a malformed header rather than ending the run.
-    try:
-        placed = {relative: _package_relative(relative, name) for relative in files}
-        removed = {relative: _package_relative(relative, name) for relative in deletes}
-    except ValueError as exc:
-        from refactory_dsh.repo_change import _count_refusal
-        return _count_refusal(ctx, exc)
-    # When the run has a staging directory (from prepare_create), write there
-    # instead of the shared .factory/packages/<name>/.
-    staging_root = ctx.facts.get("package_root")
-    if staging_root:
-        root = Path(staging_root)
-        baseline: Path | None = _baseline_root(root)
-    else:
-        # Written in place, without `prepare_create` (a caller that registers nothing):
-        # there is no source package to start from, so the directory is cleared and holds
-        # what the answer writes, as a create does. Never what an earlier answer left.
-        root = registry.workspace_root(project_for_writes(workdir=ctx.workdir)) / name
-        baseline = None
-    # The files the answer starts from: the source package for a staged edit, never an
-    # earlier attempt's output; nothing for a create or a write in place.
-    start = baseline if baseline is not None and baseline.is_dir() else None
-    present = {
-        str(path.relative_to(start)) for path in start.rglob("*")
-        if path.is_file() and "__pycache__" not in path.relative_to(start).parts
-    } if start is not None and start.is_dir() else set()
-    try:
-        for relative, inside in removed.items():
-            if inside in placed.values():
-                raise ValueError(
-                    f"the answer both writes and deletes {relative!r}; keep one of them"
-                )
-            if inside not in present:
-                raise ValueError(
-                    f"the answer deletes {relative!r}, which the package does not have; "
-                    f"its files are: {', '.join(sorted(present)) or '(none)'}"
-                )
-    except ValueError as exc:
-        from refactory_dsh.repo_change import _count_refusal
-        return _count_refusal(ctx, exc)
-    if root.is_symlink() or root.is_file():
-        root.unlink()
-    elif root.exists():
-        shutil.rmtree(root)
-    if start is not None:
-        # The baseline holds only the package's own files and links (`_copy_package`).
-        shutil.copytree(start, root, symlinks=True,
-                        ignore=shutil.ignore_patterns("__pycache__"))
-    root.mkdir(parents=True, exist_ok=True)
-    for inside in removed.values():
-        (root / inside).unlink()
-    written: list[str] = []
-    for relative, content in files.items():
-        inside = placed[relative]
-        refuse_truncated(Path(inside), content)
-        target = root / inside
-        if not target.resolve().is_relative_to(root.resolve()):
-            raise ValueError(f"{relative!r} escapes the package directory")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content)
-        written.append(inside)
-    kept = sorted(present - set(written) - set(removed.values()) - {registry.ORIGIN})
-    # What the writer records about where this came from, which outranks anything a
-    # generated manifest claims about itself.
-    (root / ".origin.json").write_text(
-        json.dumps(
-            {
-                "origin": "create-mode",
-                "ref": "",
-                "trust": "generated",
-                "at": __import__("datetime").datetime.now(
-                    __import__("datetime").timezone.utc
-                ).isoformat(timespec="seconds"),
-            },
-            indent=2,
-        )
-    )
-    # When staging, make the staged package importable for validation.
-    staging_root = ctx.facts.get("package_root")
-    if staging_root:
-        staging_base = Path(staging_root).parent.parent.parent  # up from .factory/packages/<name>
-        registry.install_workspace(project_for_nodes(), project_override=staging_base)
-    else:
-        registry.install_workspace(project_for_nodes())
-    ctx.write_json(f"{STAGING}/manifest.json", {
-        "package": name, "files": sorted(written), "kept": kept,
-        "deleted": sorted(removed.values()),
-    })
-    cleared = {"emission_refused": ""} if ctx.facts.get("emission_refused") else {}
-    reset_refusals = {"consecutive_refusals": 0} if ctx.facts.get("consecutive_refusals") else {}
-    return {"package_path": str(root), "files": sorted(written), **cleared, **reset_refusals}
 
 
 def parse_files(answer: str) -> dict[str, str]:
@@ -1200,80 +1624,40 @@ def parse_emission(answer: str) -> tuple[dict[str, str], list[str]]:
     return files, deletes
 
 
-def validate(ctx: Any) -> str:
-    """Gate: import the staged package and say whether it is a usable mode.
-
-    Every reason is written out and fed back into the next emit prompt, because a
-    model that is told exactly which line broke can fix it in one attempt.
-    """
-    refused = str(ctx.facts.get("emission_refused") or "")
-    if refused:
-        detail = f"materialise could not apply emit.txt, so nothing was checked: {refused}"
-        ctx.write_text("validation.txt", detail + "\n")
-        ctx.set_fact("validation", detail)
-        return Verdict("reloop", detail)
-    name = str(ctx.facts["name"])
-    attempts = int(ctx.knob("attempts", 3))
-    brief = ctx.read_json("brief.json", {}) or {}
+def bindings_from_brief(brief: dict[str, Any]) -> tuple[list[str], bool] | None:
+    """The Task refs and whether a data node is required, as ``brief.json`` records them;
+    None for a brief from before it recorded them."""
     if "task_refs" in brief:
-        task_refs, requires_data = list(brief["task_refs"]), bool(brief.get("data_node"))
-    elif brief.get("task_ref") or brief.get("single_shot"):
+        return list(brief["task_refs"]), bool(brief.get("data_node"))
+    if brief.get("task_ref") or brief.get("single_shot"):
         # Preserve an explicit directive already saved by an older prepare node.
         task_refs = [str(brief["task_ref"])] if brief.get("task_ref") else []
-        requires_data = bool(brief.get("data_node")) or bool(task_refs)
-    else:
+        return task_refs, bool(brief.get("data_node")) or bool(task_refs)
+    return None
+
+
+def package_requirements(ctx: Any) -> dict[str, Any]:
+    """What `check_package` holds the run's package to, as keyword arguments: the Task
+    refs and data node the brief asks for, and whether the package is new (a README
+    problem blocks only a new one). The declared inputs are the caller's to add."""
+    brief = ctx.read_json("brief.json", {}) or {}
+    found = bindings_from_brief(brief)
+    if found is None:
         # Saved authoring runs before this metadata existed still inherit their source.
         revision = str(ctx.facts.get("revision_of") or brief.get("mode") or "")
         task_refs, requires_data = _required_bindings(ctx, revision)
         requires_data = requires_data or bool(brief.get("data_node"))
-    # When the package is staged (prepare_create), the project for validation is
-    # the staging base, not the shared checkout.
-    staging_root = ctx.facts.get("package_root")
-    staging_project = Path(staging_root).parent.parent.parent if staging_root else None
-    _is_new = not bool(str(ctx.facts.get("revision_of") or "").strip())
-    try:
-        problems = check_package(
-            name,
-            # The same implication `prepare` publishes as a fact: naming a Task is
-            # what asks for a data node, so the gate checks for one either way.
-            requires_data_node=requires_data,
-            requires_task_refs=tuple(task_refs),
-            requires_input=declared_inputs(ctx.knob("requires_input", "")),
-            project_override=staging_project,
-            is_new=_is_new,
-        )
-    except Exception as exc:
-        problems = [f"{type(exc).__name__}: {exc}"]
-
-    used = int(ctx.facts.get("attempts_used", 0)) + 1
-    if not problems:
-        ctx.write_text("validation.txt", "ok\n")
-        ctx.set_fact("validation", "(the previous attempt validated)")
-        return "proceed"
-    report = "\n".join(f"- {problem}" for problem in problems)
-    ctx.write_text("validation.txt", report + "\n")
-    ctx.set_fact("validation", report)
-    if used >= attempts:
-        raise ValueError(
-            f"the package {name!r} still does not work after {used} attempt(s):\n{report}"
-        )
-    ctx.set_fact("attempts_used", used)
-    return Verdict("reloop", report)
-
-
-def _evict(module_name: str) -> None:
-    """Drop a package and its submodules from the import cache.
-
-    A regenerated package must not be judged by the module object an earlier
-    attempt left behind: the whole point of the loop is that the second attempt is
-    a different program.
-    """
-    for cached in [
-        name
-        for name in sys.modules
-        if name == module_name or name.startswith(module_name + ".")
-    ]:
-        del sys.modules[cached]
+    else:
+        task_refs, requires_data = found
+    return {
+        # The same implication `prepare` publishes as a fact: naming a Task is
+        # what asks for a data node, so the gate checks for one either way.
+        "requires_data_node": requires_data,
+        "requires_task_refs": tuple(task_refs),
+        "is_new": not bool(str(ctx.facts.get("revision_of") or "").strip()),
+        # The design's success check as corrected, which the package's verifier must declare.
+        "requires_success": adopt_success_check(ctx.workdir),
+    }
 
 
 def _requires_input_fact(inputs: tuple[str, ...] | list[str], *, source: str = "",
@@ -1443,6 +1827,118 @@ def unfeedable_data_node_problems(root: Path) -> list[str]:
     return problems
 
 
+def missing_parallelism_knob_advice(root: Path) -> list[str]:
+    """Advisory for every Task-bound data node that declares no parallelism knob.
+
+    A Task-bound data node with no ``parallelism_knob`` (and no ``parallelism`` field
+    binding) runs one item at a time, which is correct when items share a mutable
+    target but costs minutes per candidate in an optimize run otherwise. The check
+    reads the source because the driver must not import model-written code, and it
+    judges only a ``Node(...)`` call whose kind is the literal ``"data"``.
+    """
+    import ast
+
+    advice: list[str] = []
+    for path in sorted(Path(root).rglob("*.py")):
+        try:
+            tree = ast.parse(path.read_text(), filename=str(path))
+        except (SyntaxError, OSError):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if ast.unparse(node.func).rsplit(".", 1)[-1] != "Node":
+                continue
+            kind = ""
+            if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
+                kind = str(node.args[1].value)
+            for keyword in node.keywords:
+                if keyword.arg == "kind" and isinstance(keyword.value, ast.Constant):
+                    kind = str(keyword.value.value)
+            if kind != "data":
+                continue
+            fields = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+            task_ref = fields.get("task_ref")
+            if task_ref is None or _empty_literal(task_ref):
+                continue
+            if "parallelism_knob" in fields and not _empty_literal(fields["parallelism_knob"]):
+                continue
+            knobs_node = fields.get("knobs")
+            has_binding = False
+            if isinstance(knobs_node, (ast.Tuple, ast.List)):
+                for elt in knobs_node.elts:
+                    if isinstance(elt, ast.Constant) and str(elt.value).endswith("_parallelism"):
+                        has_binding = True
+            if has_binding:
+                continue
+            line = int(getattr(node, "lineno", 0))
+            advice.append(
+                f"{path.name}:{line} declares a Task-bound `data` node with no "
+                "`parallelism_knob`; it runs one item at a time — declare a "
+                "`data_parallelism` knob (default 8, lo=1, hi=64, frozen=True) and "
+                "set `parallelism_knob=\"data_parallelism\"` on the node, or default "
+                "1 with a reason when items share a mutable target"
+            )
+    return advice
+
+
+def nonstandard_task_score_advice(root: Path) -> list[str]:
+    """Advisory when a Task-bound mode's score() doesn't read item_scores.
+
+    The standard score() for a Task-bound harness is the mean of
+    ``run.facts["item_scores"]`` scores.  A custom score() that doesn't read
+    ``item_scores`` is likely a bug (e.g. ``float(item_scores)`` on the list
+    instead of extracting per-entry scores).  This is advisory, not blocking:
+    some briefs genuinely ask for a custom scoring function.
+    """
+    import ast
+
+    advice: list[str] = []
+    for path in sorted(Path(root).rglob("*.py")):
+        try:
+            source = path.read_text()
+            tree = ast.parse(source, filename=str(path))
+        except (SyntaxError, OSError):
+            continue
+        has_task_data_node = False
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if ast.unparse(node.func).rsplit(".", 1)[-1] != "Node":
+                continue
+            kind = ""
+            if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
+                kind = str(node.args[1].value)
+            for keyword in node.keywords:
+                if keyword.arg == "kind" and isinstance(keyword.value, ast.Constant):
+                    kind = str(keyword.value.value)
+            if kind != "data":
+                continue
+            fields = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+            task_ref = fields.get("task_ref")
+            if task_ref is not None and not _empty_literal(task_ref):
+                has_task_data_node = True
+                break
+        if not has_task_data_node:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if node.name != "score":
+                continue
+            body_source = ast.get_source_segment(source, node) or ""
+            if "item_scores" not in body_source:
+                line = int(getattr(node, "lineno", 0))
+                advice.append(
+                    f"{path.name}:{line} defines score() for a Task-bound mode but "
+                    "does not read `item_scores`; the standard score is "
+                    "`sum(e[\"score\"] for e in run.facts.get(\"item_scores\", [])) / "
+                    "len(scores) if scores else 0.0` — use it unless the brief asks "
+                    "for a custom scoring function"
+                )
+    return advice
+
+
 def readme_problems(root: Path) -> list[str]:
     """Every reason a package's README is not fit for admission (C13).
 
@@ -1509,6 +2005,146 @@ def readme_problems(root: Path) -> list[str]:
     return []
 
 
+#: How a README documents running a package's mode: the only form the CLI has.
+RUN_COMMAND_FORM = "refactory ceo {name}/<mode> --knob <name>=<value>"
+
+
+#: Where a documented command starts: after a ``$`` prompt, ``VAR=value`` settings and
+#: ``uv run``, the word ``refactory`` and something after it.
+_COMMAND_START = re.compile(
+    r"^\s*(?:[$>]\s*)?(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:uv\s+run\s+|uvx\s+)?"
+    r"(refactory\s+\S.*)$")
+
+#: The shell operators a documented command ends at: what follows is another command, a
+#: pipe or a redirection, never the command's own arguments.
+_SHELL_PUNCTUATION = "();<>|&"
+
+
+def readme_argv(command: str) -> list[str] | None:
+    """The arguments of a documented ``refactory ...`` command, as a shell would read them:
+    a ``# comment`` and everything from the first ``|``, ``;``, ``&&`` or redirection on
+    are dropped, a ``<placeholder>`` is one value, an optional ``[...]`` part and a
+    trailing ``...`` are left out. None for a line no shell could read (an unbalanced
+    quote, an apostrophe in prose)."""
+    import re
+    import shlex
+
+    lexer = shlex.shlex(re.sub(r"<[^<>\n]*>", "VALUE", command), posix=True,
+                        punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    argv: list[str] = []
+    optional = False
+    for token in tokens:
+        if optional or token.startswith("["):
+            optional = not token.endswith("]")
+            continue
+        if all(char in _SHELL_PUNCTUATION for char in token):
+            if argv and argv[-1].isdigit():
+                argv.pop()  # the `2` of `2>&1`
+            break
+        if token not in ("...", "\u2026"):
+            argv.append(token)
+    return argv[1:]
+
+
+def readme_commands(text: str) -> list[str]:
+    """Every ``refactory ...`` command a README shows: a line of a fenced code block, or
+    an inline code span, that starts with ``refactory`` (after a ``$`` prompt, ``uv run``
+    or ``VAR=value`` settings). A line ending in ``\\`` continues on the next."""
+    import re
+
+    lines: list[str] = []
+    for block in re.findall(r"(?:```|~~~)[^\n]*\n(.*?)(?:```|~~~)", text, flags=re.DOTALL):
+        joined = re.sub(r"\\\n\s*", " ", block)
+        lines.extend(joined.splitlines())
+    prose = re.sub(r"(?:```|~~~).*?(?:```|~~~)", "", text, flags=re.DOTALL)
+    lines.extend(re.findall(r"`([^`\n]+)`", prose))
+    found: list[str] = []
+    for line in lines:
+        command = _COMMAND_START.match(line)
+        if command:
+            found.append(command.group(1).strip())
+    return list(dict.fromkeys(found))
+
+
+def readme_command_problems(root: Path, name: str, modes: dict[str, list[str]] | None, *,
+                            required: bool = False) -> list[str]:
+    """Every documented run command in the package's README that is not a real refactory
+    invocation of one of its modes (C33): parsed by the CLI's own parser, then a
+    ``refactory ceo <package>/<mode>`` (or ``optimize``) is held to this package, a mode
+    it has and knobs that mode declares. ``required`` (a new package): a README that shows
+    no ``refactory ceo {name}/<mode>`` command is refused too. ``modes`` maps each
+    ``<package>/<mode>`` to its knobs (the sandboxed check's); without it only the parse
+    is checked."""
+    import contextlib
+    import io
+
+    from refactory_dsh import cli
+
+    readme = Path(root) / "README.md"
+    if not readme.is_file():
+        return []
+    form = RUN_COMMAND_FORM.format(name=name)
+    problems: list[str] = []
+    runs = 0
+    for command in readme_commands(readme.read_text(errors="replace")):
+        argv = readme_argv(command)
+        if not argv:
+            continue  # no shell could read it, or a bare `refactory` mentioned in prose
+        errors = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
+                args = cli.build_parser().parse_args(argv)
+        except SystemExit as stopped:
+            said = errors.getvalue().strip().splitlines()
+            if stopped.code == 0 or (said and "the following arguments are required" in said[-1]):
+                # `refactory --help`, or a verb named in prose without its target:
+                # `refactory ceo`, `refactory ceo --mode create`.
+                continue
+            problems.append(f"the README's command `{command}` is not a refactory command"
+                            f"{f' ({said[-1]})' if said else ''}; document running the mode "
+                            f"as `{form}`")
+            continue
+        verb = getattr(args, "verb", "")
+        if verb == "ceo":
+            target = next((t for t in (args.what, args.mode) if "/" in t and " " not in t), "")
+        elif verb == "optimize":
+            target = args.mode
+        else:
+            continue
+        if not target:
+            continue
+        package, _, mode = target.partition("/")
+        if package != name:
+            problems.append(f"the README's command `{command}` runs {target}, not a mode of "
+                            f"this package ({name}); document `{form}`")
+            continue
+        if modes is not None and target not in modes:
+            problems.append(f"the README's command `{command}` runs {target}, which the package "
+                            f"does not have: {', '.join(sorted(modes)) or '(no modes)'}")
+            continue
+        if verb != "ceo":
+            continue
+        runs += 1
+        for setting in getattr(args, "knob", None) or []:
+            knob, separator, _value = setting.partition("=")
+            if not separator:
+                problems.append(f"the README's command `{command}` passes --knob {setting}; a "
+                                "knob is set as --knob <name>=<value>")
+            elif modes is not None and knob not in modes[target]:
+                problems.append(f"the README's command `{command}` sets the knob {knob!r}, which "
+                                f"{target} does not declare: "
+                                f"{', '.join(modes[target]) or '(no knobs)'}")
+    if required and not runs:
+        problems.append(f"the README shows no command that runs the mode: document it as "
+                        f"`{form}`, with the knobs it needs (there is no `refactory run`)")
+    return problems
+
+
 def check_package(
     name: str,
     *,
@@ -1518,8 +2154,12 @@ def check_package(
     requires_input: tuple[str, ...] = (),
     project_override: Path | None = None,
     is_new: bool = True,
+    requires_adversarial: bool = False,
+    requires_success: dict[str, Any] | None = None,
+    advice: list[str] | None = None,
 ) -> list[str]:
-    """Everything wrong with a staged package, as a list of reasons.
+    """Everything wrong with a staged package, as a list of reasons; ``advice``, when
+    given, gathers what the check could not be sure of (`hygiene.knob_advice`).
 
     A generated package is **never imported here**. It is parsed, and then every
     semantic check — the name, the ops modules, each mode's construction, its score
@@ -1534,6 +2174,12 @@ def check_package(
     ``project_override``, when given, is the directory whose ``.factory/packages/``
     holds the staged package (e.g. the per-run staging base).  Without it, the
     shared project checkout is used.
+
+    The README's run commands are held to the CLI (`readme_command_problems`; a new
+    package must show one), and the package's adversarial cases (`adversarial.FILE`) to
+    their declaration, which ``requires_adversarial`` makes required (C33).
+    ``requires_success`` (``kind``, ``condition``: the design's success check, C57) holds
+    each mode that wires the generic verifier to declaring it (`verification.wire_verification`).
     """
     from refactory_dsh import sandbox
 
@@ -1561,6 +2207,8 @@ def check_package(
     if any("does not parse" in problem for problem in problems):
         # Nothing further can be learned from a file that is not valid Python.
         return problems
+    from refactory_dsh import hygiene
+    problems.extend(hygiene.platform_patch_problems(root, advice=advice))
     # Read before the graph is loaded: a harness whose items are baked in, or whose
     # input port names nothing, is refused for the same reason a hardcoded sample is,
     # and the emit step can fix the source.
@@ -1582,8 +2230,24 @@ def check_package(
         requires_task_refs=requires_task_refs,
         requires_input=requires_input,
         is_new=is_new,
+        requires_success=requires_success,
     )
     problems.extend(checked.payload.get("problems") or [])
+    from refactory_dsh import adversarial, hygiene
+    # Knobs no code was found reading, retry limits bound to no knob (C59): advice for the
+    # reviewers, never a refusal (a check that cannot be sure must not refuse a sound tool).
+    if advice is not None:
+        advice.extend(hygiene.knob_advice(root, checked.payload.get("knob_use") or {}))
+        advice.extend(missing_parallelism_knob_advice(root))
+        advice.extend(nonstandard_task_score_advice(root))
+    modes = checked.payload.get("modes") if checked.ok else None
+    problems.extend(readme_command_problems(root, name, modes, required=is_new))
+    problems.extend(adversarial.problems(root, required=requires_adversarial, modes=modes,
+                                         package=name,
+                                         task_bound=bool(requires_task_refs)))
+    from refactory_dsh import run_inputs
+    problems.extend(run_inputs.problems(root, modes=modes, requires_input=requires_input,
+                                        required=is_new))
     for cap_warning in checked.payload.get("warnings") or []:
         from refactory_dsh import target_guard
         target_guard.warn(f"cap (non-blocking): {cap_warning}")
@@ -1592,223 +2256,115 @@ def check_package(
     return problems
 
 
-def register(ctx: Any) -> dict[str, Any]:
-    """Confirm the registry now sees the package under its own name.
+def install_conflict(ctx: Any, project: Path, kept: str) -> None:
+    """Refuse when the shared package changed since this run's prepare; ``kept`` says
+    where this run's work is kept for inspection.
 
-    When the run staged the package in its own directory (``prepare_create``), copy it
-    atomically to the shared ``.factory/packages/<name>/``.  If the shared package's
-    state differs from what ``prepare`` recorded — including when it now exists and did
-    not before — refuse and name the other run (read from ``.origin.json``).
+    The shared ``.factory/packages/<name>/`` must be as ``prepare_create`` recorded it
+    (``source_hash``, ``source_existed``), including not existing when it did not; an
+    edit into a new name also needs its source package unchanged, and its destination
+    as recorded (``dest_hash``, ``dest_existed``). The refusal names the other run (read
+    from ``.origin.json``).
 
-    Reloop safety: when the shared package's ``.origin.json`` names this run, the
-    conflict check is skipped — this run already registered it on a previous iteration,
-    and re-registering the updated staging copy is the intended behaviour.
+    Reloop safety: when the shared package's ``.origin.json`` names this run, it is this
+    run's own earlier registration, and replacing it is the intended behaviour.
     """
     name = str(ctx.facts["name"])
-    staging_root = ctx.facts.get("package_root")
-    # The one project this step writes into and reads back from (C1).
-    project = project_for_writes(workdir=ctx.workdir)
-    if staging_root:
-        import tempfile
-        shared = registry.workspace_root(project) / name
-        # Detect whether the shared package changed since prepare.
-        source_hash = ctx.facts.get("source_hash", "")
-        source_existed = ctx.facts.get("source_existed", source_hash != "")
-        own_run_id = _invocation_run_id(ctx.workdir)
-        # When editing from a different source package, verify the source
-        # hasn't changed since prepare recorded its hash.
-        _revision_of_fact = str(ctx.facts.get("revision_of") or "")
-        _source_pkg = _revision_of_fact.split("/")[0] if _revision_of_fact else ""
-        if _source_pkg and _source_pkg != name:
-            source_loc = registry.workspace_root(project) / _source_pkg
-            if source_existed:
-                if source_loc.exists():
-                    current_source = _dir_hash(source_loc)
-                    if current_source != source_hash:
-                        other_run = _origin_run_id(source_loc)
-                        other_info = f" (registered by run {other_run})" if other_run else ""
-                        raise ValueError(
-                            f"the source package {_source_pkg!r} changed since this run's "
-                            f"prepare (hash {source_hash[:12]} -> {current_source[:12]})"
-                            f"{other_info}; another run registered it first. This run's "
-                            f"staged package is kept at {staging_root} for inspection."
-                        )
-                else:
-                    raise ValueError(
-                        f"the source package {_source_pkg!r} existed when this run's "
-                        f"prepare ran, but it is gone now; another run deleted it. "
-                        f"This run's staged package is kept at {staging_root} "
-                        f"for inspection."
-                    )
-            # For the destination check below: use the destination's recorded
-            # state from prepare, not the source's.  An edit whose destination
-            # already existed at prepare must not be falsely refused.
-            dest_hash = ctx.facts.get("dest_hash", "")
-            dest_existed = ctx.facts.get("dest_existed", False)
-            source_hash = dest_hash
-            source_existed = dest_existed
-        if shared.exists():
-            current = _dir_hash(shared)
-            # A reloop: this run already registered the package on a previous
-            # iteration.  The origin stamp written by _stamp_origin_run_id
-            # identifies the registering run, so a match means the shared
-            # package is ours and safe to overwrite.
-            is_reloop = _origin_run_id(shared) == own_run_id
-            if not is_reloop:
-                if not source_existed:
-                    # Package did not exist at prepare but now does: another run created it.
-                    other_run = _origin_run_id(shared)
+    shared = registry.workspace_root(project) / name
+    source_hash = ctx.facts.get("source_hash", "")
+    source_existed = ctx.facts.get("source_existed", source_hash != "")
+    own_run_id = _invocation_run_id(ctx.workdir)
+    # When editing from a different source package, verify the source
+    # hasn't changed since prepare recorded its hash.
+    _revision_of_fact = str(ctx.facts.get("revision_of") or "")
+    _source_pkg = _revision_of_fact.split("/")[0] if _revision_of_fact else ""
+    if _source_pkg and _source_pkg != name:
+        source_loc = registry.workspace_root(project) / _source_pkg
+        if source_existed:
+            if source_loc.exists():
+                current_source = _dir_hash(source_loc)
+                if current_source != source_hash:
+                    other_run = _origin_run_id(source_loc)
                     other_info = f" (registered by run {other_run})" if other_run else ""
                     raise ValueError(
-                        f"the shared package {name!r} did not exist when this run's prepare "
-                        f"ran, but it exists now{other_info}; another run registered it first. "
-                        f"This run's staged package is kept at {staging_root} for inspection."
+                        f"the source package {_source_pkg!r} changed since this run's "
+                        f"prepare (hash {source_hash[:12]} -> {current_source[:12]})"
+                        f"{other_info}; another run registered it first. This run's "
+                        f"package is kept at {kept} for inspection."
                     )
-                if current != source_hash:
-                    other_run = _origin_run_id(shared)
-                    other_info = f" (registered by run {other_run})" if other_run else ""
-                    raise ValueError(
-                        f"the shared package {name!r} changed since this run's prepare "
-                        f"(hash {source_hash[:12]} -> {current[:12]}){other_info}; another run "
-                        f"registered it first. This run's staged package is kept at "
-                        f"{staging_root} for inspection."
-                    )
-        elif source_existed:
-            raise ValueError(
-                f"the shared package {name!r} existed when this run's prepare ran, "
-                f"but it is gone now; another run deleted it. "
-                f"This run's staged package is kept at {staging_root} for inspection."
-            )
-        # Record the source-versus-staged diff for reviewers before copying.
-        _record_staging_diff(ctx, Path(staging_root))
-        # Write this run's id into the staged .origin.json before copying, and that its
-        # smoke has not passed yet: the listing marks it until it does (dm-264).
-        _stamp_origin_run_id(Path(staging_root), ctx.workdir)
-        registry.record_smoke(Path(staging_root), registry.SMOKE_PENDING)
-        # Atomic swap: write to a sibling temp dir, rename the old aside, rename
-        # the new in, then delete the old.
-        shared.parent.mkdir(parents=True, exist_ok=True)
-        temp = Path(tempfile.mkdtemp(prefix=f".{name}-", dir=shared.parent))
-        old_aside: Path | None = None
-        try:
-            dest = temp / name
-            # Links stay links: the staged package holds only links inside itself.
-            shutil.copytree(staging_root, dest, symlinks=True)
-            if shared.exists():
-                old_aside = shared.with_name(f".{name}-old-{os.getpid()}")
-                shared.rename(old_aside)
-            dest.rename(shared)
-        except BaseException:
-            # Roll back: if we moved the old aside, put it back.
-            if old_aside is not None and old_aside.exists() and not shared.exists():
-                old_aside.rename(shared)
-            raise
-        finally:
-            if old_aside is not None and old_aside.exists():
-                shutil.rmtree(old_aside, ignore_errors=True)
-            if temp.exists():
-                shutil.rmtree(temp, ignore_errors=True)
-    elif (registry.workspace_root(project) / name).is_dir():
-        # Written in place by `materialise`: it is listed from now on, unverified.
-        registry.record_smoke(registry.workspace_root(project) / name,
-                              registry.SMOKE_PENDING)
-    registry.install_workspace(project)
-    importlib.invalidate_caches()
-    if name not in registry.discover_names(project):
-        raise ValueError(f"the registry does not list a package named {name!r}")
-    # Read the manifest where it is safe to load it. Reporting what was registered
-    # must not run the package in the driver's process to find out.
-    from refactory_dsh import sandbox
-
-    described = sandbox.describe_package(name, project=project)
-    if not described.ok:
-        raise ValueError(
-            f"the package is registered but not readable: {described.problem()}"
-        )
-    ctx.write_json("registered.json", described.payload["describe"])
-    result: dict[str, Any] = {"registered": ", ".join(described.payload["ids"])}
-    if staging_root:
-        # Point package_path to the shared location so downstream steps
-        # (smoke / _revision) write provenance into the installed package,
-        # not the per-run staging copy that register already consumed.
-        result["package_path"] = str(registry.workspace_root(project) / name)
-    return result
-
-
-def _record_staging_diff(ctx: Any, staged_root: Path) -> None:
-    """Record the diff between the source package and the staged result for reviewers.
-
-    ``prepare_create`` saves a snapshot of the source package's files in
-    ``staging/source-snapshot.json``.  This function compares that snapshot with
-    the staged package (after ``materialise`` wrote into it) and writes a
-    structured diff to ``staging/package-diff.json`` so reviewers can see exactly
-    what the run changed.  For a new create every file is ``added``; for an edit
-    the diff shows modifications, additions and deletions.
-    """
-    import difflib
-
-    source_snapshot: dict[str, str | None] = ctx.read_json(
-        f"{STAGING}/source-snapshot.json", {}
-    )
-    staged_files: dict[str, str | None] = {}
-    for path in sorted(staged_root.rglob("*")):
-        if path.is_file():
-            rel = str(path.relative_to(staged_root))
-            try:
-                staged_files[rel] = path.read_text()
-            except (UnicodeDecodeError, OSError):
-                staged_files[rel] = None
-
-    all_paths = sorted(set(source_snapshot) | set(staged_files))
-    if not all_paths:
-        return
-
-    changes: list[dict[str, str]] = []
-    diff_lines: list[str] = []
-    for rel in all_paths:
-        old_content = source_snapshot.get(rel)
-        new_content = staged_files.get(rel)
-        in_source = rel in source_snapshot
-        in_staged = rel in staged_files
-
-        if not in_source:
-            changes.append({"path": rel, "kind": "added"})
-            diff_lines.append(f"--- /dev/null")
-            diff_lines.append(f"+++ staged/{rel}")
-            if new_content is not None:
-                for line in new_content.splitlines():
-                    diff_lines.append(f"+{line}")
-            diff_lines.append("")
-        elif not in_staged:
-            changes.append({"path": rel, "kind": "deleted"})
-            diff_lines.append(f"--- source/{rel}")
-            diff_lines.append(f"+++ /dev/null")
-            if old_content is not None:
-                for line in old_content.splitlines():
-                    diff_lines.append(f"-{line}")
-            diff_lines.append("")
-        elif old_content != new_content:
-            changes.append({"path": rel, "kind": "modified"})
-            if old_content is not None and new_content is not None:
-                diff = difflib.unified_diff(
-                    old_content.splitlines(keepends=True),
-                    new_content.splitlines(keepends=True),
-                    fromfile=f"source/{rel}",
-                    tofile=f"staged/{rel}",
-                )
-                diff_lines.extend(line.rstrip("\n") for line in diff)
             else:
-                diff_lines.append(f"--- source/{rel} (binary)")
-                diff_lines.append(f"+++ staged/{rel} (binary)")
-                diff_lines.append("Binary files differ")
-            diff_lines.append("")
+                raise ValueError(
+                    f"the source package {_source_pkg!r} existed when this run's "
+                    f"prepare ran, but it is gone now; another run deleted it. "
+                    f"This run's package is kept at {kept} "
+                    f"for inspection."
+                )
+        # For the destination check below: use the destination's recorded
+        # state from prepare, not the source's.  An edit whose destination
+        # already existed at prepare must not be falsely refused.
+        source_hash = ctx.facts.get("dest_hash", "")
+        source_existed = ctx.facts.get("dest_existed", False)
+    if shared.exists():
+        current = _dir_hash(shared)
+        # A reloop: this run already installed the package on a previous
+        # iteration.  The origin stamp the install writes (`package_delivery._origin`)
+        # identifies the installing run, so a match means the shared
+        # package is ours and safe to overwrite.
+        if _origin_run_id(shared) != own_run_id:
+            if not source_existed:
+                # Package did not exist at prepare but now does: another run created it.
+                other_run = _origin_run_id(shared)
+                other_info = f" (registered by run {other_run})" if other_run else ""
+                raise ValueError(
+                    f"the shared package {name!r} did not exist when this run's prepare "
+                    f"ran, but it exists now{other_info}; another run registered it first. "
+                    f"This run's package is kept at {kept} for inspection."
+                )
+            if current != source_hash:
+                other_run = _origin_run_id(shared)
+                other_info = f" (registered by run {other_run})" if other_run else ""
+                raise ValueError(
+                    f"the shared package {name!r} changed since this run's prepare "
+                    f"(hash {source_hash[:12]} -> {current[:12]}){other_info}; another run "
+                    f"registered it first. This run's package is kept at "
+                    f"{kept} for inspection."
+                )
+    elif source_existed:
+        raise ValueError(
+            f"the shared package {name!r} existed when this run's prepare ran, "
+            f"but it is gone now; another run deleted it. "
+            f"This run's package is kept at {kept} for inspection."
+        )
 
-    ctx.write_json(f"{STAGING}/package-diff.json", {
-        "source_file_count": len(source_snapshot),
-        "staged_file_count": len(staged_files),
-        "changes": changes,
-        "diff": "\n".join(diff_lines),
-    })
+
+def swap_in(source: Path, shared: Path) -> None:
+    """Put a copy of ``source`` at ``shared`` atomically: copy it to a sibling temporary
+    directory, rename the old package aside, rename the new one in, then delete the old.
+    A failure part way puts the old package back."""
+    import tempfile
+
+    name = shared.name
+    shared.parent.mkdir(parents=True, exist_ok=True)
+    temp = Path(tempfile.mkdtemp(prefix=f".{name}-", dir=shared.parent))
+    old_aside: Path | None = None
+    try:
+        dest = temp / name
+        # Links stay links: the staged package holds only links inside itself.
+        shutil.copytree(source, dest, symlinks=True)
+        if shared.exists():
+            old_aside = shared.with_name(f".{name}-old-{os.getpid()}")
+            shared.rename(old_aside)
+        dest.rename(shared)
+    except BaseException:
+        # Roll back: if we moved the old aside, put it back.
+        if old_aside is not None and old_aside.exists() and not shared.exists():
+            old_aside.rename(shared)
+        raise
+    finally:
+        if old_aside is not None and old_aside.exists():
+            shutil.rmtree(old_aside, ignore_errors=True)
+        if temp.exists():
+            shutil.rmtree(temp, ignore_errors=True)
 
 
 def _origin_run_id(shared: Path) -> str:
@@ -1842,25 +2398,13 @@ def _invocation_run_id(workdir: Path) -> str:
     return Path(workdir).name
 
 
-def _stamp_origin_run_id(staging_root: Path, workdir: Path) -> None:
-    """Write the registering run's id into the staged package's ``.origin.json``."""
-    origin_path = staging_root / ".origin.json"
-    run_id = _invocation_run_id(workdir)
-    try:
-        data = json.loads(origin_path.read_text()) if origin_path.exists() else {}
-    except (json.JSONDecodeError, OSError):
-        data = {}
-    data["run_id"] = run_id
-    origin_path.write_text(json.dumps(data, indent=2))
-
-
 def _dir_hash(root: Path) -> str:
     """A content hash of every file under ``root``, for change detection.
 
     Skips ``__pycache__`` directories and ``.pyc`` bytecode files, as the
     repository's other content hashes do (``authoring_evidence.py`` and
     ``registry.py``).  An import of the shared package between prepare and
-    register must not change the hash.
+    the install must not change the hash.
     """
     h = hashlib.sha256()
     for path in sorted(root.rglob("*")):
@@ -1873,94 +2417,45 @@ def _dir_hash(root: Path) -> str:
 
 
 def prepare_create(ctx: Any) -> dict[str, Any]:
-    """Read the brief and set up a per-run staging directory for the package.
+    """Read the brief, and set the run up on the build loop (`build_loop.wire_build_loop`).
 
-    This replaces ``prepare()`` for create/edit modes that need isolation.  The
-    package is written into a staging directory inside the run directory rather
-    than the shared ``.factory/packages/<name>/``, so two parallel runs of the
-    same package name never collide.  For edit mode, the source package is copied
-    into the staging directory and its content hash recorded so ``register()``
-    can detect mid-run changes.
+    The package is built in the run's own scratch repository (`package_delivery.open_repo`):
+    its base commit is the package an edit revises, its files as they are now, or nothing
+    for a creation, and the run's worktree is opened on it (`repo_change.locate`), so the
+    builder edits a clone of the last attempt and every attempt is a commit. Nothing is
+    written into the person's project until the reviews pass (`package_delivery`), and the
+    shared package's state is recorded here for that install's conflict check
+    (`install_conflict`).
 
-    Why staging rather than a git worktree: ``.factory/`` is in ``.gitignore``
-    in this repository, so a git worktree of the project contains no
-    ``.factory/packages/``, and nothing written there can become a commit.
+    The loop's own facts and files come from `design_ops.build_loop_start`, its
+    acceptance is the package check (``acceptance`` ``package``, `package_check`), and
+    ``delivery.md`` says where the package will be installed, for the approval card.
+
+    Why a scratch repository rather than a worktree of the project: ``.factory/`` is in
+    ``.gitignore``, so a worktree of the project contains no ``.factory/packages/``, and
+    nothing written there can become a commit.
     """
     # The project the package is written into, said before anything is: never
-    # refactory's own checkout (C1). Then the baseline that has every agent node watch
-    # refactory's checkout for paths written under its package roots (dm-164).
-    from refactory_dsh import target_guard
+    # refactory's own checkout (C1).
+    from refactory_dsh import design_ops, package_check, package_delivery, repo_change, target_guard
 
     project = project_for_writes(workdir=ctx.workdir)
     # A holdout the smoke could not use is said now, before the first model call.
     _given_holdout(ctx)
-    # First, run the original prepare to get all the standard facts.
     prepared = prepare(ctx)
     name = str(prepared["name"])
-    target_guard.record(ctx.workdir, project)
 
-    # Set up the staging directory.  Resolve to an absolute path so that
-    # downstream subprocess calls (verify_sandboxed) can find the package when
-    # their cwd is set to the staging project directory.
-    staging_base = Path(ctx.workdir).resolve() / STAGING_DIR
-    pkg_root = staging_base / ".factory" / "packages" / name
-    pkg_root.mkdir(parents=True, exist_ok=True)
-
-    # For edit mode: if a source package exists, copy it into staging.
-    # Record both the hash and whether the package existed, so register can
-    # refuse when a new package appears (source_hash="" was previously skipped).
-    source_hash = ""
-    source_existed = False
-    # When revision_of is set (edit mode), use the package component of
-    # revision_of (the part before the first '/') to find the source.
+    # When revision_of is set (edit mode), the package component of revision_of (the
+    # part before the first '/') is the source.
     revision_of = str(prepared.get("revision_of") or "")
-    if revision_of:
-        source_pkg_name = revision_of.split("/")[0]
-    else:
-        source_pkg_name = name
+    source_pkg_name = revision_of.split("/")[0] if revision_of else name
     shared = registry.workspace_root(project_for_nodes()) / source_pkg_name
-
-    # Snapshot the source package's files so register() can record a diff for
-    # reviewers.  For a new create the snapshot is empty; for edit it captures
-    # every file in the shared package before the run touches it.
-    source_files: dict[str, str | None] = {}
-    # The untouched starting point every `materialise` applies its answer to: the
-    # source package for an edit, nothing for a create. Rebuilt here, so a run that
-    # prepares again starts from the source as it is now.
-    baseline = _baseline_root(pkg_root)
-    if baseline.exists():
-        shutil.rmtree(baseline)
-    baseline.mkdir(parents=True)
-    if shared.is_dir():
-        # Copy existing package as the starting point for an edit. A link out of the
-        # package is dropped, never copied as the file it points at (`_copy_package`).
-        _copy_package(shared, pkg_root)
-        dropped = _copy_package(shared, baseline)
-        if dropped:
-            # Said where the person reads it: as a run warning now, and in the report
-            # (`write_result` reads them back from the brief).
-            from refactory_dsh import target_guard
-
-            for link in dropped:
-                target_guard.warn(_dropped_link_warning(source_pkg_name, link))
-            ctx.write_json("brief.json", {**(ctx.read_json("brief.json", {}) or {}),
-                                          "dropped_links": dropped})
-        source_hash = _dir_hash(shared)
-        source_existed = True
-        for _src_path in sorted(shared.rglob("*")):
-            if _src_path.is_file():
-                if "__pycache__" in _src_path.parts or _src_path.suffix == ".pyc":
-                    continue
-                _rel = str(_src_path.relative_to(shared))
-                try:
-                    source_files[_rel] = _src_path.read_text()
-                except (UnicodeDecodeError, OSError):
-                    source_files[_rel] = None  # binary or unreadable
-    ctx.write_json(f"{STAGING}/source-snapshot.json", source_files)
-
-    # When revision_of differs from name (editing into a new destination),
-    # record the destination's state separately so register() can check each
-    # against its own record.
+    # Record both the hash and whether the package existed, so the install can refuse
+    # when a package appears, changes or goes while the run works.
+    source_hash = _dir_hash(shared) if shared.is_dir() else ""
+    source_existed = shared.is_dir()
+    # When revision_of differs from name (editing into a new destination), record the
+    # destination's state separately, so the install checks each against its own record.
     dest_hash = ""
     dest_existed = False
     if revision_of and source_pkg_name != name:
@@ -1969,9 +2464,45 @@ def prepare_create(ctx: Any) -> dict[str, Any]:
             dest_hash = _dir_hash(dest_shared)
             dest_existed = True
 
+    repo, dropped = package_delivery.open_repo(ctx.workdir, name,
+                                               shared if revision_of and shared.is_dir() else None)
+    if dropped:
+        # Said where the person reads it: as a run warning now, and in the report
+        # (`result_payload` reads them back from the brief).
+        for link in dropped:
+            target_guard.warn(_dropped_link_warning(source_pkg_name, link))
+        ctx.write_json("brief.json", {**(ctx.read_json("brief.json", {}) or {}),
+                                      "dropped_links": dropped})
+    located = repo_change.locate(ctx, name, {"target": str(repo)}, in_worktree=True,
+                                 record=False, clone_git_target=False)
+    # The guard watches the person's project (C1), and refactory's checkout under its
+    # package roots (dm-164); an edit of the run's worktree by emit is refused there too.
+    target_guard.record(ctx.workdir, project, output_only=repo_change.OUTPUT_ONLY,
+                        also=(Path(located["worktree"]),))
+    loop = design_ops.build_loop_start(ctx, brief=str(prepared["brief"]),
+                                       deliverable_kind="artifact", package=True)
+    # The deliverable is a package, not a drawing or a data file (`PACKAGE_REVIEW_INSTRUCTIONS`).
+    from refactory_dsh.authoring_evidence import PACKAGE_REVIEW_INSTRUCTIONS
+    loop["review_instructions"] = PACKAGE_REVIEW_INSTRUCTIONS
+    ctx.write_json("brief.json", {**(ctx.read_json("brief.json", {}) or {}),
+                                  "check": package_check.COMMAND})
+    planned = package_delivery.plan(project, name, revision_of)
+    ctx.write_text("delivery.md", package_delivery.delivery_md(planned, located))
+    ctx.write_text("reviews/design-review-feedback.txt",
+                   "not run: initial design pass; no prior review\n")
     return {
         **prepared,
-        "package_root": str(pkg_root),
+        **loop,
+        **located,
+        "check": package_check.COMMAND,
+        "acceptance": package_check.PACKAGE,
+        "delivery": planned,
+        # A finish run's open items, which design's prepare reads (`finish.prepare`): a
+        # package run is never a finish, and the QA judge's prompt reads it empty.
+        "finish_items_check": "",
+        # What the design prompt and the approval card read before their steps have
+        # run (C36-3), as design's prepare sets them.
+        **DESIGN_FRONT_FACTS,
         "source_hash": source_hash,
         "source_existed": source_existed,
         "dest_hash": dest_hash,
@@ -2036,7 +2567,8 @@ SMOKE_PARTS = "smoke-parts.json"
 class SplitRefused(ValueError):
     """The split a smoke was told to sample cannot be sampled: an unreadable profile or
     manifest, a manifest with no train ids, or train ids none of the Task's items have.
-    Not a defect in the produced code, so `gate_smoke` stops rather than repairs."""
+    Not a defect in the produced code, so the smoke stops rather than repairs
+    (`smoke_failure`)."""
 
 
 def _given_holdout(ctx: Any) -> float | None:
@@ -2137,7 +2669,13 @@ def _smoke_split(ctx: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     _check_manifest_disjoint(manifest, source)
     record["parts_manifest"] = str(path)
     copy = ctx.workdir / SMOKE_PARTS
-    copy.write_text(json.dumps(manifest, indent=2))
+    # Replaced whole, never rewritten in place: the package check's runs draw it at once
+    # (`package_check._run_stages`), and one must never read another's half-written copy.
+    import uuid
+
+    staged = copy.with_name(f"{copy.name}.{uuid.uuid4().hex}.tmp")
+    staged.write_text(json.dumps(manifest, indent=2))
+    os.replace(staged, copy)
     return {"holdout": holdout, "parts_manifest": copy.resolve()}, record
 
 
@@ -2266,16 +2804,17 @@ from refactory_dsh.input_guard import InputChanged  # re-export for backward com
 
 
 def _check_empty_required_inputs(
-    identifier: str, samples: dict[str, str], ctx: Any,
+    identifier: str, samples: dict[str, str], ctx: Any, *, project: Path | None = None,
 ) -> None:
-    """Refuse to smoke when a required input knob has no value."""
+    """Refuse to smoke when a required input knob has no value. ``project`` is where the
+    mode is loaded from (`smoke`'s)."""
     from refactory_dsh import empty_input
 
     brief = ctx.read_json("brief.json", {}) or {}
     required = brief.get("requires_input") or ()
     if not required:
         return
-    info = empty_input.describe(identifier, project_for_nodes())
+    info = empty_input.describe(identifier, project or project_for_nodes())
     values = info.get("values") or {}
     for wanted in required:
         slug = str(wanted).strip().lower()
@@ -2300,10 +2839,115 @@ def _check_empty_required_inputs(
             )
 
 
-def smoke(ctx: Any) -> dict[str, Any]:
-    """One canonical execution of the revision, followed by optional comparison."""
+def describe_for_guard(identifier: str, project: Path, *, timeout_s: int) -> dict[str, Any] | None:
+    """``identifier`` described for the input guard (`empty_input.describe`), or None, with
+    a warning, when it cannot be: the guard then covers only what needs no description."""
+    from refactory_dsh import empty_input as _ei, target_guard
+
+    try:
+        return _ei.describe(identifier, project, timeout_s=min(timeout_s, _ei.DESCRIBE_TIMEOUT_S))
+    except (ValueError, OSError) as error:
+        target_guard.warn(f"input protection is off for this run: describe failed ({error})")
+        return None
+
+
+_DESCRIBE = object()
+
+
+def guarded_inputs(ctx: Any, identifier: str, project: Path, *, timeout_s: int,
+                   described: Any = _DESCRIBE) -> list[Any]:
+    """The person's inputs a run of ``identifier`` (loaded from ``project``) could reach, as
+    the input guard protects them (C18): its declared inputs, by the brief's samples or the
+    mode's defaults, the folders an undeclared knob defaults to that could be the person's
+    input, and its data nodes' sources (`input_guard.resolve`, with the mode described by
+    `describe_for_guard` unless ``described`` is given). The smoke copies them, and every
+    input window's baseline holds them (`package_check.open_review_window`)."""
+    from refactory_dsh import input_guard
+
+    brief = ctx.read_json("brief.json", {}) or {}
+    declared = tuple(brief.get("requires_input")
+                     or declared_inputs(ctx.knob("requires_input", "")))
+    if described is _DESCRIBE:
+        described = describe_for_guard(identifier, project, timeout_s=timeout_s)
+    return input_guard.resolve(identifier, project_for_nodes(), described,
+                               samples=_smoke_samples(ctx), declared=declared,
+                               run_root=ctx.workdir)
+
+
+def _modules_in(folder: Path) -> set[str]:
+    """The top-level Python modules a folder provides: its ``x.py`` and its packages
+    ``x/``, at its root and under ``src/`` (a src layout)."""
+    names: set[str] = set()
+    for root in (folder, folder / "src"):
+        if not root.is_dir():
+            continue
+        for entry in root.iterdir():
+            if entry.suffix == ".py" and entry.is_file():
+                names.add(entry.stem)
+            elif entry.is_dir() and (entry / "__init__.py").is_file():
+                names.add(entry.name)
+            elif entry.is_dir() and entry.name.isidentifier() and any(entry.glob("*.py")):
+                names.add(entry.name)  # a namespace package
+    return names
+
+
+def smoke_failure_kind(ctx: Any, detail: str, *, workdir: Path | None = None,
+                       project: Path | None = None, timed_out: bool = False,
+                       returncode: int | None = None) -> str:
+    """What a failed run of the built mode means (`authoring_evidence.module_failure_kind`):
+    a missing module is the environment's only when the package declares it needs it
+    (its ``tools.py``) and nothing of the product provides it -- not the package itself,
+    and not its input (the copies of the target repository and the other inputs the run
+    was given, under ``workdir``). Never raises: a classification that fails is the
+    product's ``code_failure``, so the builder gets the evidence instead of the run
+    stopping (m3, ``No module named 'bookingkit'``)."""
+    from refactory_dsh import authoring_evidence as evidence, toolchain
+
+    try:
+        name = str(ctx.facts["name"])
+        project = Path(project) if project is not None else project_for_nodes()
+        declared: set[str] = set()
+        try:
+            declared = {tool.probe.strip().split(".", 1)[0]
+                        for tool in toolchain.read_tools(name, project) if tool.kind == "python"}
+        except toolchain.ToolchainError:
+            pass  # an unreadable declaration declares nothing; the structural check says so
+        provided = {"refactory_packages", name, *_modules_in(registry.workspace_root(project) / name)}
+        if workdir is not None:
+            run = Path(workdir)
+            provided |= _modules_in(run)
+            copies = run / "input-copies"
+            for folder in [*(sorted(copies.iterdir()) if copies.is_dir() else []),
+                           run / "target-snapshot"]:
+                provided |= _modules_in(folder)
+        return evidence.module_failure_kind(detail, declared=declared, provided=provided,
+                                            timed_out=timed_out, returncode=returncode)
+    except Exception as exc:  # noqa: BLE001 - classification must never stop the build
+        print(f"refactory: warning: the smoke's failure could not be classified ({exc!r}); "
+              "it goes back to the builder", file=sys.stderr)
+        return "code_failure"
+
+
+def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
+          described: Any = None, check_input: bool = True,
+          agent_nodes: list[str] | None = None,
+          env: dict[str, str] | None = None) -> dict[str, Any]:
+    """One canonical execution of the revision, followed by optional comparison.
+
+    ``project`` is the project the package is loaded from, when that is not the person's
+    (`project_for_nodes`): a view holding a commit's package (`package_check`). The
+    person's input is still found and judged against their own project, and the source of
+    a revision is still theirs. ``guard`` is a folder for this smoke's own input baseline
+    (`input_guard.window_baseline`) instead of the run's. ``described`` is what describing
+    the mode for the input guard found, when the caller has it (the package check describes
+    it once for the smoke and the cases); else the smoke describes it. ``check_input``
+    False leaves checking the person's input against ``guard`` to the caller, which runs
+    the smoke at once with other runs and checks every window once all are done
+    (`package_check._run_stages`); the smoke's copies are still checked here.
+    ``agent_nodes`` are the mode's (`_agent_nodes`), when the caller has read them once
+    for several runs.
+    """
     from refactory_dsh import sandbox
-    from refactory_dsh.authoring_evidence import failure_kind
     import uuid
 
     name = str(ctx.facts["name"])
@@ -2320,35 +2964,43 @@ def smoke(ctx: Any) -> dict[str, Any]:
         ctx.write_json("smoke.json", {"ok": False, "score": None, "status": "split_refused",
                                       "error": str(exc), "sandboxed": False})
         raise
-    described_result = sandbox.describe_package(name, project=project_for_nodes())
+    person = project_for_nodes()
+    view = Path(project) if project is not None else None
+    project = view or person
+    described_result = sandbox.describe_package(name, project=project)
     if not described_result.ok:
         raise ValueError(f"the package could not be read: {described_result.problem()}")
     identifier = described_result.payload["ids"][0]
     samples = _smoke_samples(ctx)
-    _check_empty_required_inputs(identifier, samples, ctx)
-    agent_nodes = _agent_nodes(name)
+    _check_empty_required_inputs(identifier, samples, ctx, project=project)
+    if agent_nodes is None:
+        agent_nodes = _agent_nodes(name) if view is None else _agent_nodes(name, view)
     context = _model_context(ctx)
     budget = getattr(ctx, "budget", None)
     if budget is not None:
         budget.checkpoint()
         context["budget_ledger"] = str(budget.path)
-    project = project_for_nodes()
-    declared = declared_inputs(ctx.knob("requires_input", ""))
+    from refactory_dsh import input_guard
+
+    if described is None:
+        described = describe_for_guard(identifier, project, timeout_s=timeout_s)
     brief = ctx.read_json("brief.json", {}) or {}
-    declared = tuple(brief.get("requires_input") or declared)
-    from refactory_dsh import empty_input as _ei, input_guard, target_guard
-    try:
-        ei_described = _ei.describe(identifier, project, timeout_s=min(timeout_s, _ei.DESCRIBE_TIMEOUT_S))
-    except (ValueError, OSError) as _desc_err:
-        ei_described = None
-        target_guard.warn(
-            f"input protection is off for this run: describe failed ({_desc_err})"
-        )
-    guard_inputs = input_guard.resolve(
-        identifier, project, ei_described, samples=samples, declared=declared,
-        run_root=ctx.workdir,
-    )
-    input_guard.baseline(ctx.workdir, guard_inputs)
+    if not brief.get("requires_input") and described is not None:
+        values = dict((described or {}).get("values") or {})
+        for knob_name, value in values.items():
+            if knob_name in samples:
+                continue
+            if str(value or "").strip():
+                continue
+            fact_value = str(ctx.facts.get(knob_name) or "").strip()
+            if fact_value:
+                samples[knob_name] = fact_value
+    guard_inputs = guarded_inputs(ctx, identifier, project, timeout_s=timeout_s,
+                                  described=described)
+    if guard is None:
+        input_guard.baseline(ctx.workdir, guard_inputs)
+    else:
+        input_guard.window_baseline(ctx.workdir, guard, guard_inputs)
     copies_dir = workdir / "input-copies"
     knob_overrides, source_overrides = input_guard.copy(
         guard_inputs, copies_dir, run_dir=workdir,
@@ -2356,14 +3008,18 @@ def smoke(ctx: Any) -> dict[str, Any]:
     for node_id, override in source_overrides.items():
         from refactory_dsh.items import write_source
         write_source(workdir, node_id=node_id, **override)
+    # The copies are checked too (C33): a write into them is a write the mode would make
+    # into the person's folder in real use.
+    copies_before = input_guard.snapshot_copies(copies_dir)
     smoke_knobs = {**(samples or {}), **knob_overrides}
     result = sandbox.smoke(
         identifier, workdir, project=project, model=bool(agent_nodes),
         knobs=smoke_knobs or None, model_context=context, timeout_s=timeout_s,
-        smoke_items=smoke_items, **split,
+        smoke_items=smoke_items, env=env, **split,
     )
     try:
-        input_guard.check(ctx.workdir)
+        if check_input:
+            input_guard.check(ctx.workdir, at=guard)
     except input_guard.InputChanged as exc:
         ctx.write_json("smoke.json", {
             "mode": identifier, "ok": False, "score": None, "sandboxed": True,
@@ -2382,13 +3038,29 @@ def smoke(ctx: Any) -> dict[str, Any]:
     if item_records and result.ok and not refused:
         if exit_ok is not False:
             excluded_ids, item_records = _settle_smoke_incidents(
-                item_records, identifier, workdir, project=project_for_nodes(),
+                item_records, identifier, workdir, project=project,
                 model=bool(agent_nodes), knobs=smoke_knobs or None,
                 model_context=context, timeout_s=timeout_s,
             )
-            input_guard.check(ctx.workdir)
+            if check_input:
+                input_guard.check(ctx.workdir, at=guard)
         had_incidents = bool(excluded_ids) or any(
             r.get("incident_reruns") for r in item_records)
+    from refactory_dsh import run_inputs
+    copy_writes = [*input_guard.copy_changes(copies_before, input_guard.snapshot_copies(copies_dir)),
+                   *run_inputs.copy_changes(workdir, copies_before)]
+    if copy_writes:
+        # The run's own failure, when it also failed, goes back with the write.
+        failed = error if (error or not result.ok or exit_ok is False) else ""
+        ctx.write_json("smoke.json", {
+            "mode": identifier, "ok": False, "score": None, "sandboxed": True,
+            "status": "input_copy_changed", "changes": copy_writes,
+            **({"error": failed} if failed else {}),
+            "workdir": str(workdir.resolve()),
+        })
+        raise input_guard.InputCopyChanged(copy_writes, failure=failed)
+    _check_reach(ctx, "smoke.json", workdir, identifier=identifier,
+                 failed=error if (error or not result.ok or exit_ok is False) else "")
     if item_records:
         from refactory_dsh.optim.base import pipeline_item_errors
         active = [r for r in item_records if str(r.get("id")) not in excluded_ids]
@@ -2418,8 +3090,14 @@ def smoke(ctx: Any) -> dict[str, Any]:
         "timed_out": result.timed_out, "returncode": result.returncode,
         "stdout": result.stdout, "stderr": result.stderr, "error": error,
         "sample_knobs": samples,
+        # The mode as described for the input guard, for the adversarial cases to reuse.
+        "described": described,
         "timeout_kind": _timeout_kind,
         "item_limit": result.payload.get("item_limit"),
+        # What the package check's hygiene reads (C59, `hygiene`).
+        **{key: result.payload.get(key) for key in (
+            "degraded_score", "scored", "changed", "changed_is_diff", "output_scope",
+            "model_calls")},
         # The split sampled and the items each Task-bound node ran, so a reader can see
         # that no val or test item ran (`_smoke_split`, `sandbox.smoke_sample`).
         "split": split_record,
@@ -2428,7 +3106,8 @@ def smoke(ctx: Any) -> dict[str, Any]:
         "incident_reruns": {"excluded": sorted(excluded_ids)} if excluded_ids else None,
         "item_errors": item_errors or None,
         "status": ("pass" if ok else "split_refused" if refused else
-                   failure_kind(error, timed_out=result.timed_out, returncode=result.returncode)),
+                   smoke_failure_kind(ctx, error, workdir=workdir, project=project,
+                                      timed_out=result.timed_out, returncode=result.returncode)),
     }
     for warning in warnings:
         print(f"refactory: warning: {warning}", file=sys.stderr)
@@ -2446,24 +3125,27 @@ def smoke(ctx: Any) -> dict[str, Any]:
     except ValueError:
         payload["ok"] = False
         payload["error"] = str(sys.exc_info()[1])
-        payload["status"] = failure_kind(payload["error"])
+        payload["status"] = smoke_failure_kind(ctx, payload["error"], workdir=workdir,
+                                               project=project)
         ctx.write_json("smoke.json", payload)
         raise
     score = float(result.payload.get("score") or 0.0)
     ctx.write_json("smoke.json", payload)
     try:
-        _check_unscored_result(identifier, workdir, smoke_score=score)
+        _check_unscored_result(identifier, workdir, smoke_score=score, project=project)
     except ValueError:
         payload["ok"] = False
         payload["error"] = str(sys.exc_info()[1])
-        payload["status"] = failure_kind(payload["error"])
+        payload["status"] = smoke_failure_kind(ctx, payload["error"], workdir=workdir,
+                                               project=project)
         ctx.write_json("smoke.json", payload)
         raise
     revised = _revision(ctx, revision, score, not_comparable=(
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
         "is not a score to refuse a revision on" if agent_nodes else ""),
         revised_knobs=result.payload.get("knobs"),
-        smoke_knobs=smoke_knobs, source_overrides=source_overrides)
+        smoke_knobs=smoke_knobs, source_overrides=source_overrides, guard=guard,
+        package_dir=_checked_package(ctx, name, view))
     return {"smoke_score": score, "smoke_ok": True,
             **({"smoke_model": "used"} if agent_nodes else {}), **revised}
 
@@ -2568,41 +3250,67 @@ def _repair_full(ctx: Any, findings: list[str], *, kind: str = "check",
     return Verdict("reloop", feedback)
 
 
-def gate_smoke(ctx: Any) -> str:
-    from refactory_dsh import authoring_evidence as evidence, input_guard
-
-    # Never let a previous successful smoke survive a failed new attempt: not in the
-    # facts, and not on the package, which the listing marks until its smoke passes.
-    # `.origin.json` is in the hash a concurrent run's register compares, so it is
-    # written only when its record changes: once after registering, on a pass.
-    ctx.set_fact("smoke_ok", False)
-    package = Path(str(ctx.facts.get("package_path") or ""))
-    registered = bool(ctx.facts.get("package_path")) and (package / registry.ORIGIN).is_file()
-    if registered and registry.recorded_smoke(package) != registry.SMOKE_PENDING:
-        registry.record_smoke(package, registry.SMOKE_PENDING)
-    for name in ("smoke.json", "revision.json", "empty-input.json"):
+def archive_receipts(ctx: Any) -> None:
+    """Move the last smoke's receipts aside (`.refactory/validation-history/prior`), so a
+    receipt never outlives the attempt it was for."""
+    for name in ("smoke.json", "revision.json", "empty-input.json", "adversarial.json",
+                 "probe.json", "claim-check.json", "platform-cases.json",
+                 "authored-cases.json"):
         if ctx.exists(name):
             path = ctx.workdir / ".refactory" / "validation-history" / "prior"
             path.mkdir(parents=True, exist_ok=True)
             import uuid
             (path / (uuid.uuid4().hex + "-" + name)).write_text(ctx.read_text(name))
             (ctx.workdir / name).unlink()
-    from refactory_dsh import empty_input
 
-    try:
-        produced = smoke(ctx)
-        check_empty_input(ctx)
-    except empty_input.Finding as exc:
+
+def _check_reach(ctx: Any, receipt: str, workdir: Path, *, identifier: str,
+                 failed: str = "") -> None:
+    """Raise `reach_scan.ReachedOutside` when a run of the created mode in ``workdir``
+    reached outside it, recording it on the run's ``receipt`` first: a fix-up for the
+    builder, as a write into the input's copy is (C33)."""
+    from refactory_dsh import reach_scan
+
+    found = reach_scan.findings(workdir)
+    if not found:
+        return
+    ctx.write_json(receipt, {**(ctx.read_json(receipt, {}) or {}), "mode": identifier,
+                             "ok": False, "status": "reached_outside", "findings": found,
+                             **({"error": failed} if failed else {}),
+                             "workdir": str(Path(workdir).resolve())})
+    raise reach_scan.ReachedOutside(found, run=workdir)
+
+
+def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
+                  who: str = "") -> tuple[str, str]:
+    """What a failed `smoke` or `check_empty_input` means for the build: ``("repair",
+    detail)`` for the builder to fix, or ``("halt", reason)`` for an outcome nobody can
+    call (a timeout); a failure no repair can fix is raised (`BuildLoopStop`, or the
+    unrepairable stop's `ValueError`). The evidence is recorded either way.
+
+    The smoke gate's judgement, shared with the build loop's package check
+    (`package_check`), whose ``guard`` folder holds the smoke's own input baseline.
+    """
+    from refactory_dsh import adversarial, authoring_evidence as evidence, claim_check, empty_input, input_guard
+    from refactory_dsh import hygiene, input_probe, reach_scan
+
+    if isinstance(exc, (empty_input.Finding, adversarial.Finding, claim_check.Finding,
+                        hygiene.Finding, input_guard.InputCopyChanged,
+                        reach_scan.ReachedOutside, input_probe.ProbeFinding)):
         # A typed, repairable code finding: its reason quotes file names the mode chose,
-        # so it is never classified by its words (`evidence.failure_kind`).
+        # so it is never classified by its words (`evidence.failure_kind`). The empty-input
+        # run reported on no input; an adversarial case was reported as a success; the
+        # run wrote into its copy of the input; its agent reached outside its run folder;
+        # or it ran the person's script on what stands for their own folder (the probe).
         detail = str(exc)
+        receipt = ({"empty_input": exc.receipt} if isinstance(exc, empty_input.Finding) else
+                   {"adversarial": exc.receipt} if isinstance(exc, adversarial.Finding) else
+                   {"claim": exc.receipt} if isinstance(exc, claim_check.Finding) else {})
         evidence.record(ctx, {"status": "code_failure", "detail": detail,
-                              "smoke": ctx.read_json("smoke.json", {}),
-                              "empty_input": exc.receipt,
+                              "smoke": ctx.read_json("smoke.json", {}), **receipt,
                               "revision": ctx.read_json("revision.json", None)})
-        from refactory_dsh.fast_ops import _repair
-        return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
-    except input_guard.InputCopyFailed as exc:
+        return "repair", detail
+    if isinstance(exc, input_guard.InputCopyFailed):
         # The person's input, not the mode's code: no repair can fix it, and its text
         # quotes their paths, so it is never classified by its words.
         evidence.record(ctx, {"status": "input_unavailable", "detail": str(exc),
@@ -2611,9 +3319,9 @@ def gate_smoke(ctx: Any) -> str:
             f"{exc}. Fix or remove the entry it names (an unreadable file, a socket, or "
             "links that point at each other) and rerun; code repair was not attempted"
         ) from exc
-    except input_guard.InputChanged as exc:
+    if isinstance(exc, input_guard.InputChanged):
         if exc.repeated:
-            paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
+            paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir, at=guard)]
             path_str = ", ".join(str(p) for p in paths[:3])
             # A run-ending limit, never retried by either runtime: a retry would
             # find nothing new (the damage is recorded) and let the gate pass.
@@ -2623,76 +3331,88 @@ def gate_smoke(ctx: Any) -> str:
                 f"fix ({'; '.join(exc.changes[:3])}), so the fix did not stop it (or "
                 "something else wrote there); restore it from your own copy and rerun"
             ) from exc
+        # Named by the window that caught it (`package_check.WINDOWS`): the smoke's, the
+        # empty-input run's or the adversarial cases'; ``who`` when the caller knows better
+        # (the package check's runs ran at once, so any of them could have written).
+        from refactory_dsh.package_check import WINDOWS
+
+        who = who or (WINDOWS.get(guard.name, WINDOWS["smoke"]) if guard is not None
+                      else WINDOWS["smoke"])
         detail = (
-            f"the smoke run modified the person's input: {'; '.join(exc.changes[:3])}. "
+            f"{who} modified the person's input: {'; '.join(exc.changes[:3])}. "
             "A created mode must never write into its input folders"
         )
         evidence.record(ctx, {"status": "code_failure", "detail": detail,
                               "smoke": ctx.read_json("smoke.json", {}),
                               "revision": ctx.read_json("revision.json", None)})
-        from refactory_dsh.fast_ops import _repair
-        return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
-    except Exception as exc:
-        detail = f"{type(exc).__name__}: {exc}"
-        receipt = ctx.read_json("smoke.json", {})
-        kind = receipt.get("status") if receipt.get("status") not in (None, "pass") else evidence.failure_kind(detail)
-        if isinstance(exc, SplitRefused):
-            # Not the produced code's defect: no repair can make the split samplable.
-            kind = "split_refused"
-        revision_record = ctx.read_json("revision.json", None) or {}
-        source_failed = "revision source" in detail and "did not finish" in detail
-        if source_failed:
-            # A source that was stopped before it finished is as uncertain as a new mode
-            # that was; only one that ended on its own is unavailable.
-            kind = "uncertain" if revision_record.get("timed_out") else "source_unavailable"
-        # Intercept any uncertain outcome: halt instead of raising.
-        if kind == "uncertain":
-            evidence.record(ctx, {"status": kind, "detail": detail,
-                                  "smoke": receipt, "revision": revision_record or None})
-            stopped = revision_record if source_failed else receipt
-            timeout_kind = stopped.get("timeout_kind")
-            if timeout_kind:
-                items_info = ""
-                if stopped.get("item_limit"):
-                    items_info = (f"; a sample of {stopped.get('item_limit')} items "
-                                  "per task-bound data node")
-                which = "the revision source's smoke" if source_failed else "smoke"
-                reason = (f"{which} timed out ({timeout_kind}, limit "
-                          f"{stopped.get('timeout_s', '?')}s{items_info}); "
-                          f"code repair was not attempted")
-            else:
-                reason = (f"smoke outcome uncertain ({detail}); "
-                          f"code repair was not attempted")
-            from refactory_dsh.nn.executor import Verdict
-            return Verdict("halt", reason)
+        return "repair", detail
+    detail = f"{type(exc).__name__}: {exc}"
+    receipt: dict[str, Any] = {}
+    try:
+        receipt = ctx.read_json("smoke.json", {}) or {}
+        kind = receipt.get("status")
+        if kind in (None, "pass") or not isinstance(kind, str):
+            kind = smoke_failure_kind(ctx, detail, workdir=receipt.get("workdir"))
+    except Exception as unexpected:  # noqa: BLE001 - never stop the build on this
+        # The failure could not be classified: it goes back to the builder with its
+        # evidence, as the product's defect, rather than ending the check.
+        try:
+            evidence.record(ctx, {"status": "code_failure", "detail": detail,
+                                  "classification_error": repr(unexpected), "smoke": receipt,
+                                  "revision": None})
+        except Exception as unrecorded:  # noqa: BLE001
+            print(f"refactory: warning: the smoke's failure was not recorded ({unrecorded!r})",
+                  file=sys.stderr)
+        return "repair", detail
+    if isinstance(exc, SplitRefused):
+        # Not the produced code's defect: no repair can make the split samplable.
+        kind = "split_refused"
+    revision_record = ctx.read_json("revision.json", None) or {}
+    source_failed = "revision source" in detail and "did not finish" in detail
+    if source_failed:
+        # A source that was stopped before it finished is as uncertain as a new mode
+        # that was; only one that ended on its own is unavailable.
+        kind = "uncertain" if revision_record.get("timed_out") else "source_unavailable"
+    # Intercept any uncertain outcome: halt instead of raising.
+    if kind == "uncertain":
         evidence.record(ctx, {"status": kind, "detail": detail,
-                              "smoke": receipt, "revision": ctx.read_json("revision.json", None)})
-        if kind == "split_refused":
-            raise ValueError(
-                f"the smoke split does not match the Task: {exc}. Give a profile or "
-                "parts_manifest whose train ids are items of the Task (and a holdout from 0 "
-                "to below 1), then start a new run; code repair was not attempted")
-        evidence.stop_unrepairable(kind, detail)
-        from refactory_dsh.fast_ops import _repair
-        return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
-    for key, value in produced.items():
-        ctx.set_fact(key, value)
-    if registered and registry.recorded_smoke(package) != registry.SMOKE_PASSED:
-        registry.record_smoke(package, registry.SMOKE_PASSED)
-    evidence.record(ctx, {"status": "pass", "smoke": ctx.read_json("smoke.json", {}),
-                          "revision": ctx.read_json("revision.json", None)})
-    qa_runs = ctx.workdir / "reviews" / "qa-runs.json"
-    if qa_runs.is_file():
-        qa_runs.unlink()
-    qa_rerun = ctx.workdir / "reviews" / "qa-rerun.md"
-    if qa_rerun.is_file():
-        qa_rerun.unlink()
-    ctx.set_fact("qa_reasks", "0")
-    return "proceed"
+                              "smoke": receipt, "revision": revision_record or None})
+        stopped = revision_record if source_failed else receipt
+        timeout_kind = stopped.get("timeout_kind")
+        if timeout_kind:
+            items_info = ""
+            if stopped.get("item_limit"):
+                items_info = (f"; a sample of {stopped.get('item_limit')} items "
+                              "per task-bound data node")
+            which = "the revision source's smoke" if source_failed else "smoke"
+            reason = (f"{which} timed out ({timeout_kind}, limit "
+                      f"{stopped.get('timeout_s', '?')}s{items_info}); "
+                      f"code repair was not attempted")
+        else:
+            reason = (f"smoke outcome uncertain ({detail}); "
+                      f"code repair was not attempted")
+        return "halt", reason
+    evidence.record(ctx, {"status": kind, "detail": detail,
+                          "smoke": receipt, "revision": ctx.read_json("revision.json", None)})
+    if kind == "split_refused":
+        raise ValueError(
+            f"the smoke split does not match the Task: {exc}. Give a profile or "
+            "parts_manifest whose train ids are items of the Task (and a holdout from 0 "
+            "to below 1), then start a new run; code repair was not attempted")
+    evidence.stop_unrepairable(kind, detail)
+    return "repair", detail
 
 
-def check_empty_input(ctx: Any) -> dict[str, Any]:
+def check_empty_input(ctx: Any, *, project: Path | None = None,
+                      guard: Path | None = None, identifier: str = "",
+                      check_input: bool = True,
+                      agent_nodes: list[str] | None = None) -> dict[str, Any]:
     """Run the new mode once more with its input empty; refuse it if it reports anyway.
+
+    ``project`` and ``guard`` are `smoke`'s: where the mode is loaded from, and a folder
+    for this run's own input baseline. ``identifier`` is the mode, when the smoke has not
+    written it yet (the package check runs the two at once); else the smoke's.
+    ``check_input`` and ``agent_nodes`` are `smoke`'s.
 
     Called by the smoke gate after the canonical smoke passed, on either runtime. The
     receipt is ``empty-input.json``. A finding is raised as `empty_input.Finding`, which
@@ -2704,7 +3424,7 @@ def check_empty_input(ctx: Any) -> dict[str, Any]:
     from refactory_dsh import empty_input, sandbox, target_guard
     import uuid
 
-    identifier = str(ctx.read_json("smoke.json", {}).get("mode") or "")
+    identifier = identifier or str(ctx.read_json("smoke.json", {}).get("mode") or "")
     if not identifier:
         return {}
     name = str(ctx.facts["name"])
@@ -2717,25 +3437,32 @@ def check_empty_input(ctx: Any) -> dict[str, Any]:
         budget.checkpoint()
         context["budget_ledger"] = str(budget.path)
     # The canonical smoke's own sample: a Task-bound node runs the same train items,
-    # never a val or test item. The smoke has just drawn it, so it cannot be refused here.
+    # never a val or test item. The smoke draws it too, and is refused first when it cannot.
     split, _record = _smoke_split(ctx)
-    project = project_for_nodes()
+    person = project_for_nodes()
+    view = Path(project) if project is not None else None
     samples = _smoke_samples(ctx)
     from refactory_dsh import input_guard
     guard_inputs = input_guard.resolve(
-        identifier, project, None, samples=samples, declared=declared,
+        identifier, person, None, samples=samples, declared=declared,
         run_root=ctx.workdir,
     )
-    input_guard.baseline(ctx.workdir, guard_inputs)
+    if guard is None:
+        input_guard.baseline(ctx.workdir, guard_inputs)
+    else:
+        input_guard.window_baseline(ctx.workdir, guard, guard_inputs)
     receipt = empty_input.run(
         identifier, ctx.workdir / "smoke-empty-input" / uuid.uuid4().hex,
         run_root=ctx.workdir,
-        project=project, samples=samples,
-        declared=declared, model=bool(_agent_nodes(name)), timeout_s=timeout_s,
+        project=person, modes_from=view, samples=samples, declared=declared,
+        model=bool(agent_nodes if agent_nodes is not None else
+                   _agent_nodes(name) if view is None else _agent_nodes(name, view)),
+        timeout_s=timeout_s,
         model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
     )
     try:
-        input_guard.check(ctx.workdir)
+        if check_input:
+            input_guard.check(ctx.workdir, at=guard)
     except input_guard.InputChanged as exc:
         ctx.write_json(empty_input.RECEIPT, {
             **receipt, "status": "input_changed", "error": str(exc),
@@ -2743,14 +3470,268 @@ def check_empty_input(ctx: Any) -> dict[str, Any]:
         })
         raise
     ctx.write_json(empty_input.RECEIPT, receipt)
+    if receipt.get("workdir"):
+        _check_reach(ctx, empty_input.RECEIPT, Path(receipt["workdir"]), identifier=identifier)
     if receipt["status"] == "finding":
-        package = Path(str(ctx.facts.get("package_path") or ""))
-        if ctx.facts.get("package_path") and (package / registry.ORIGIN).is_file():
+        checked = _checked_package(ctx, name, view)
+        package = Path(str(checked or ""))
+        if checked and (package / registry.ORIGIN).is_file():
             # Whoever called this, a mode that fabricates never stays marked as passed.
             registry.record_smoke(package, registry.SMOKE_PENDING)
         raise empty_input.Finding(receipt)
     if warned := empty_input.warning(receipt):
         target_guard.warn(warned)
+    return receipt
+
+
+def check_adversarial(ctx: Any, *, project: Path | None = None,
+                      guard: Path | None = None) -> dict[str, Any]:
+    """Run each case the package declares to tempt a false success (`adversarial`), after
+    the smoke ran, and refuse the mode if it reports success on one (C33): `run_adversarial`
+    on the smoke's mode, then `judge_adversarial` against the smoke's score. The package
+    check runs the two halves itself, the cases beside the smoke (`package_check.check`)."""
+    smoke_record = ctx.read_json("smoke.json", {}) or {}
+    ran = run_adversarial(ctx, project=project, guard=guard,
+                          identifier=str(smoke_record.get("mode") or ""),
+                          described=smoke_record.get("described"))
+    return judge_adversarial(ctx, ran, smoke_score=smoke_record.get("score"))
+
+
+def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
+                    identifier: str, described: Any = None,
+                    only: set[str] | None = None,
+                    check_input: bool = True,
+                    agent_nodes: list[str] | None = None,
+                    cases: list[dict[str, Any]] | None = None,
+                    prepare: Any = None,
+                    output_root: Path | None = None,
+                    receipt_name: str = "",
+                    timeout_s: int | None = None) -> dict[str, Any] | None:
+    """Run each case the package declares to tempt a false success (`adversarial`), and
+    check the person's input and the cases' copies after; `judge_adversarial` gives the
+    verdicts. None when there is nothing to run.
+
+    The platform's own cases (`platform_cases`) run the same way, with four more
+    arguments: ``cases``, the cases to run instead of the package's; ``prepare``, called
+    with each case's plan and its copies' knob values once its inputs are copied and
+    before the run (where a case changes its copy of the input); ``output_root``, where the
+    runs go instead of the run directory's ``smoke-adversarial`` (a folder the builder is
+    never told of, `platform_cases.cases_root`); ``receipt_name``, the receipt written when
+    a run writes into its copies; and ``timeout_s``, each run's limit instead of
+    `adversarial.TIMEOUT_S`.
+
+    ``project`` and ``guard`` are `smoke`'s. Each case runs as the smoke runs, but on one
+    item and within `adversarial.TIMEOUT_S` (or the smoke's limit, when shorter), and the
+    cases run at once: its knob values over the brief's samples, its inputs copied
+    (`input_guard.copy`) and its copies checked after (`input_guard.snapshot_copies`). A
+    case's fixture is the package's, not the person's: it is copied like an input, and a
+    write into it is a write into the copy. One window of the guard covers the person's
+    input for all the cases, checked once they are done. ``identifier`` is the smoke's
+    mode, and ``described`` what describing it for the input guard found (described here
+    when not given), so the cases need not wait for the smoke. ``only`` names the cases to
+    run, when not all (the check beside the reviews runs only those a reused self-check
+    did not judge). ``check_input`` and ``agent_nodes`` are `smoke`'s.
+
+    A write into the person's input or into a case's copy is raised here
+    (`input_guard.InputChanged`, `input_guard.InputCopyChanged`), with the receipt written.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from refactory_dsh import adversarial, input_guard, sandbox
+    from refactory_dsh.items import write_source
+    import uuid
+
+    name = str(ctx.facts["name"])
+    person = project_for_nodes()
+    view = Path(project) if project is not None else None
+    project = view or person
+    root = registry.workspace_root(project) / name
+    if cases is None:
+        try:
+            cases = adversarial.load(root) or []
+        except ValueError:
+            cases = []  # the structural check refused it already
+    receipt_name = receipt_name or adversarial.RECEIPT
+    runs_root = Path(output_root) if output_root is not None else ctx.workdir / "smoke-adversarial"
+    if only is not None:
+        cases = [case for case in cases if case.get("name") in only]
+    if not identifier or not cases:
+        return None
+    brief = ctx.read_json("brief.json", {}) or {}
+    declared = tuple(brief.get("requires_input") or declared_inputs(ctx.knob("requires_input", "")))
+    context = _model_context(ctx)
+    smoke_timeout = int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S))
+    timeout_s = max(1, min(int(timeout_s or adversarial.TIMEOUT_S), smoke_timeout))
+    budget = getattr(ctx, "budget", None)
+    if budget is not None:
+        budget.checkpoint()
+        context["budget_ledger"] = str(budget.path)
+    split, _record = _smoke_split(ctx)
+    model = bool(agent_nodes if agent_nodes is not None else
+                 _agent_nodes(name) if view is None else _agent_nodes(name, view))
+    if described is None:
+        described = describe_for_guard(identifier, project, timeout_s=timeout_s)
+    described_by_mode = {identifier: described}
+    package_root = root.resolve()
+    # Each case's inputs; the person's are guarded in one window, the package's fixtures
+    # are only copied (and checked through their copies).
+    planned: list[dict[str, Any]] = []
+    for case in cases:
+        mode = f"{name}/{case['mode']}" if case.get("mode") else identifier
+        if mode not in described_by_mode:
+            described_by_mode[mode] = describe_for_guard(mode, project, timeout_s=timeout_s)
+        samples = {**_smoke_samples(ctx), **adversarial.knob_values(case, root)}
+        inputs = input_guard.resolve(mode, person, described_by_mode[mode], samples=samples,
+                                     declared=declared, run_root=ctx.workdir)
+        # Every fixture runs from a copy, as an input does, declared input or not.
+        named = {inp.name for inp in inputs if inp.kind == "knob"}
+        inputs += [input_guard.DeclaredInput("knob", knob, Path(value))
+                   for knob, value in adversarial.knob_values(case, root).items()
+                   if str(case["knobs"][knob]).startswith(adversarial.IN_PACKAGE)
+                   and knob not in named]
+        planned.append({"case": case, "mode": mode, "samples": samples, "inputs": inputs,
+                        "root": str(root),
+                        "workdir": runs_root / uuid.uuid4().hex})
+    # The person's inputs the smoke guards (a case's run may still reach them), and any
+    # other input of a case that is not one of the package's fixtures.
+    smoke_inputs = guarded_inputs(ctx, identifier, project, timeout_s=timeout_s,
+                                  described=described_by_mode[identifier])
+    persons = list({inp.path: inp for inp in [*smoke_inputs, *(
+        inp for entry in planned for inp in entry["inputs"])]
+        if not Path(inp.path).resolve().is_relative_to(package_root)}.values())
+    if guard is None:
+        input_guard.baseline(ctx.workdir, persons)
+    else:
+        input_guard.window_baseline(ctx.workdir, guard, persons)
+
+    def run(entry: dict[str, Any]) -> dict[str, Any]:
+        workdir, copies = entry["workdir"], entry["workdir"] / "input-copies"
+        knob_overrides, source_overrides = input_guard.copy(entry["inputs"], copies,
+                                                            run_dir=workdir)
+        for node_id, override in source_overrides.items():
+            write_source(workdir, node_id=node_id, **override)
+        if prepare is not None:
+            prepare(entry, knob_overrides)
+        before = input_guard.snapshot_copies(copies)
+        result = sandbox.smoke(
+            entry["mode"], workdir, project=project, model=model,
+            knobs={**entry["samples"], **knob_overrides}, model_context=context,
+            timeout_s=timeout_s, smoke_items=1, **split)
+        from refactory_dsh import run_inputs
+        return {"result": result,
+                "written": [*input_guard.copy_changes(before, input_guard.snapshot_copies(copies)),
+                            *run_inputs.copy_changes(workdir, before)]}
+
+    # Each case's run in a copy of this context, so a cancel the package check set for its
+    # runs reaches it (`sandbox.CANCEL`).
+    import contextvars
+
+    with ThreadPoolExecutor(max_workers=len(planned)) as pool:
+        futures = [pool.submit(contextvars.copy_context().run, run, entry) for entry in planned]
+        outcomes = [future.result() for future in futures]
+
+    results: list[dict[str, Any]] = []
+    receipt: dict[str, Any] = {"mode": identifier, "timeout_s": timeout_s, "cases": results}
+    for entry, outcome in zip(planned, outcomes):
+        case, result = entry["case"], outcome["result"]
+        results.append({"name": case.get("name"), "expect": case.get("expect"),
+                        "mode": entry["mode"], "knobs": entry["samples"],
+                        "workdir": str(entry["workdir"].resolve()),
+                        "elapsed_s": result.elapsed_s})
+    try:
+        if check_input:
+            input_guard.check(ctx.workdir, at=guard)
+    except input_guard.InputChanged as exc:
+        receipt.update(status="input_changed", changes=exc.changes)
+        ctx.write_json(receipt_name, receipt)
+        raise
+    written = [change for outcome in outcomes for change in outcome["written"]]
+    if written:
+        for entry, outcome in zip(results, outcomes):
+            if outcome["written"]:
+                entry.update(status="input_copy_changed", changes=outcome["written"])
+        receipt.update(status="input_copy_changed", changes=written)
+        ctx.write_json(receipt_name, receipt)
+        raise input_guard.InputCopyChanged(written)
+    from refactory_dsh import reach_scan
+    reached = [finding for entry in planned for finding in reach_scan.findings(entry["workdir"])]
+    if reached:
+        receipt.update(status="reached_outside", findings=reached)
+        ctx.write_json(adversarial.RECEIPT, receipt)
+        raise reach_scan.ReachedOutside(reached)
+    return {"receipt": receipt, "planned": planned, "results": results,
+            "outcomes": outcomes}
+
+
+def case_outcome(result: Any, workdir: Path) -> tuple[bool, str, Any]:
+    """``(ok, error, score)`` of one case's run (`run_adversarial`): it ended ok, with no
+    item of its pipeline failing, and the score it reported then (None otherwise)."""
+    from refactory_dsh.optim.base import pipeline_item_errors
+
+    error = result.problem() if not result.ok else str(result.payload.get("error") or "")
+    ok = result.ok and result.payload.get("exit_ok") is not False
+    item_errors = pipeline_item_errors(_read_smoke_item_records(Path(workdir)))
+    if ok and item_errors:
+        ok, error = False, "; ".join(f"{e['kind']} (item {e.get('item')}): {e.get('first')}"
+                                     for e in item_errors[:2])
+    return ok, error, (result.payload.get("score") if ok else None)
+
+
+def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
+                      kept: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The verdicts on `run_adversarial`'s runs, against the smoke's ``smoke_score``: the
+    receipt (`adversarial.RECEIPT`) is written, a case the mode reports as a success (or
+    whose score cannot tell success from failure) is raised as `adversarial.Finding`, which
+    goes back to the builder with the reason, and an inconclusive case is a run warning.
+    ``kept`` are the verdicts a reused self-check already gave (`package_check.check`),
+    carried into the receipt as they are. Each case's ``ran`` says whether it ran at all (a
+    platform failure leaves it unjudged), so a reuse runs it again."""
+    from refactory_dsh import adversarial, target_guard
+
+    kept = list(kept or [])
+    if ran is None:
+        if not kept:
+            return {}
+        ran = {"receipt": {"mode": kept[0].get("mode", ""), "cases": []}, "planned": [],
+               "results": [], "outcomes": []}
+    receipt, planned, results, outcomes = (ran["receipt"], ran["planned"], ran["results"],
+                                           ran["outcomes"])
+    brief = ctx.read_json("brief.json", {}) or {}
+    task_bound = bool(brief.get("task_refs") or brief.get("task_ref"))
+    finding = ""
+    for plan, entry, outcome in zip(planned, results, outcomes):
+        result, case = outcome["result"], plan["case"]
+        ok, error, score = case_outcome(result, Path(entry["workdir"]))
+        status, reason = adversarial.verdict(
+            case, ok=ok, timed_out=result.timed_out, error=error, score=score,
+            smoke_score=smoke_score, returncode=result.returncode,
+            task_bound=task_bound)
+        entry.update(status=status, reason=reason, exit_ok=ok, score=score, error=error,
+                     timed_out=result.timed_out, returncode=result.returncode)
+        entry["ran"] = not (status == "inconclusive" and not result.timed_out)
+        if status == "finding" and not finding:
+            finding = reason
+        if status == "inconclusive":
+            target_guard.warn(f"an adversarial case was inconclusive for {entry['mode']}: "
+                              f"{reason}")
+    budget = getattr(ctx, "budget", None)
+    if budget is not None:
+        budget.checkpoint()
+    receipt["cases"] = results = [*kept, *results]
+    if finding:
+        # A case that found a defect is locked for the rest of the run: the builder fixes
+        # the tool, never the case (C58; m6's builder rewrote one four times).
+        found = [plan for plan, entry in zip(planned, results[len(kept):])
+                 if entry.get("status") == "finding"]
+        if found:
+            adversarial.lock(ctx.workdir, [plan["case"] for plan in found],
+                             Path(found[0]["root"]))
+        receipt.update(status="finding", reason=finding)
+        ctx.write_json(adversarial.RECEIPT, receipt)
+        raise adversarial.Finding(receipt)
+    receipt["status"] = ("pass" if all(r["status"] == "pass" for r in results)
+                         else "inconclusive")
+    ctx.write_json(adversarial.RECEIPT, receipt)
     return receipt
 
 
@@ -2783,8 +3764,13 @@ def _revision(
     revised_knobs: Any = None,
     smoke_knobs: dict[str, str] | None = None,
     source_overrides: dict[str, dict[str, str]] | None = None,
+    guard: Path | None = None,
+    package_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Score the mode a revision came from, and refuse a revision that scores lower.
+
+    ``guard`` is the smoke's own input baseline folder, when it had one; ``package_dir``
+    is where the checked package is (`_checked_package`), which the provenance goes into.
 
     The comparison is only meaningful between two modes a single smoke run can be
     repeated on: one sample of a mode that calls a model is not a score to refuse on,
@@ -2838,7 +3824,7 @@ def _revision(
     if not reason:
         source_workdir = ctx.workdir / "smoke-source"
         # Fresh copies for the source run so both modes run on unchanged inputs.
-        source_inputs = input_guard._load_inputs(ctx.workdir)
+        source_inputs = input_guard._load_inputs(ctx.workdir, at=guard)
         if source_inputs:
             source_copy_dest = source_workdir / "input-copies"
             source_knob_ov, source_src_ov = input_guard.copy(
@@ -2906,14 +3892,14 @@ def _revision(
     # Where the package is, when the run has got that far. A node invoked without one
     # (a test, or a run that stopped earlier) must not write provenance into whatever
     # directory it happens to be standing in.
-    package = str(ctx.facts.get("package_path") or "")
+    package = str(package_dir or "")
     if package:
         path = Path(package) / ".origin.json"
         current = json.loads(path.read_text()) if path.exists() else {}
         current.update({key: value for key, value in recorded.items() if key != "note"})
         if not (regressed and not allowed):
             # The smoke passed and the revision stands: recorded in this same write, so
-            # the file changes once after registering (`gate_smoke`).
+            # `.origin.json` changes once, not twice.
             current[registry.SMOKE] = registry.SMOKE_PASSED
         path.write_text(json.dumps(current, indent=2, default=str))
     if regressed and not allowed:
@@ -2934,6 +3920,7 @@ def _revision(
 
 def _check_unscored_result(
     identifier: str, workdir: Path, *, smoke_score: float | None,
+    project: Path | None = None,
 ) -> None:
     """For an unscored mode, verify its declared result exists after smoke.
 
@@ -2947,7 +3934,7 @@ def _check_unscored_result(
         return
     from refactory_dsh import empty_input
 
-    info = empty_input.describe(identifier, project_for_nodes())
+    info = empty_input.describe(identifier, project or project_for_nodes())
     declared_writes = info.get("terminal_writes") or info.get("writes") or []
     if not declared_writes:
         return
@@ -2992,62 +3979,68 @@ def _check_artifacts(workdir: Path, samples: dict[str, str]) -> None:
     )
 
 
-def _could_not_reach_a_model(result: Any) -> bool:
-    """Whether a smoke failed because there was no model, rather than because of the mode.
-
-    The two are different facts: a mode that cannot reach a model is unmeasured, and a
-    mode that ran and failed is a defect the emit step has to fix.
-    """
-    problem = result.problem().lower()
-    return any(
-        marker in problem
-        for marker in ("needs a model client", "model completion failed", "no model", "credentials", "api key")
-    )
+def _checked_package(ctx: Any, name: str, view: Path | None) -> str:
+    """Where the package a smoke checks is: in ``view`` (`package_check`'s project view)
+    when it was loaded from one, else the registered package the run recorded
+    (``package_path``), else nowhere (empty)."""
+    if view is not None:
+        return str(registry.workspace_root(Path(view)) / name)
+    return str(ctx.facts.get("package_path") or "")
 
 
-def _agent_nodes(name: str) -> list[str]:
+def _agent_nodes(name: str, project: Path | None = None, *, strict: bool = False) -> list[str]:
     """The agent nodes of a package's first mode, or an empty list.
 
     Read from the package rather than from a prompt: "does this mode call a model" is
-    a property of its graph.
+    a property of its graph. ``project`` is where it is loaded from (`smoke`'s). The load
+    and the build hold `registry.LOAD_LOCK`, so a load in another thread cannot evict the
+    modules mid-build. A package that will not load or build is the structural check's
+    finding (`check_package`): ``strict`` raises it (the package check, whose structure
+    already passed, so a failure here is real); otherwise it is warned of, never silent,
+    and the answer is an empty list.
     """
-    from refactory_dsh import registry
+    from refactory_dsh import registry, target_guard
 
     try:
-        package = registry.load(name, project_for_nodes())
-        mode = package.modes[0]()
-        return [node.id for node in mode.build().nodes.values() if node.kind == "agent"]
-    except Exception:
-        # A package that will not build is the validate gate's finding, not this
-        # one's; saying nothing here keeps the two failures distinguishable.
+        with registry.LOAD_LOCK:
+            package = registry.load(name, project or project_for_nodes())
+            mode = package.modes[0]()
+            return [node.id for node in mode.build().nodes.values() if node.kind == "agent"]
+    except Exception as exc:
+        if strict:
+            raise ValueError(f"the package's mode could not be loaded to see whether it "
+                             f"calls a model: {type(exc).__name__}: {exc}") from exc
+        target_guard.warn(f"could not read {name}'s agent nodes, so its runs get no model: "
+                          f"{type(exc).__name__}: {exc}")
         return []
 
 
-def write_result(ctx: Any) -> dict[str, Any]:
-    """The run's own summary, written where a person can read it."""
-    from refactory_dsh.authoring_evidence import require_completion
-
-    require_completion(ctx)
-    contracts = _mode_contracts(str(ctx.facts["name"]))
+def result_payload(ctx: Any, contracts: dict[str, list[dict[str, Any]]], *,
+                   package_dir: str) -> dict[str, Any]:
+    """What create mode's report says about the package a run made: its files, its Task
+    binding and contracts (``contracts``, as `_mode_contracts` reads them), its smoke and
+    empty-input receipts, its README (at ``package_dir``), the evidence and the audit, any
+    damage to the person's input, and for an edit the comparison with what it revises."""
     nodes = [node for mode_nodes in contracts.values() for node in mode_nodes]
     metadata = _binding_metadata([node["task_ref"] for node in nodes if node.get("task_ref")], bool(nodes))
+    smoke = ctx.read_json("smoke.json", {}) or {}
     payload = {
         "package": ctx.facts.get("name"),
         "extends": ctx.facts.get("extends"),
         "files": ctx.facts.get("files", []),
         "registered": ctx.facts.get("registered"),
-        "smoke_score": ctx.facts.get("smoke_score"),
+        "smoke_score": ctx.facts.get("smoke_score", smoke.get("score")),
         # What kind of harness this run produced: the Task it is bound to, or that it
         # is the single-shot special case. A reader of the run's own result must not
         # have to infer that from the package.
         **metadata,
         "mode_contracts": contracts,
         # The split the smoke sampled and what a person should know about it.
-        "smoke_split": (ctx.read_json("smoke.json", {}) or {}).get("split"),
-        "smoke_warnings": (ctx.read_json("smoke.json", {}) or {}).get("warnings") or [],
+        "smoke_split": smoke.get("split"),
+        "smoke_warnings": smoke.get("warnings") or [],
         "validation_evidence": ctx.read_json("authoring-evidence.json", None),
         "empty_input_check": ctx.read_json("empty-input.json", None),
-        **_readme_report(ctx),
+        **_readme_report(ctx, package_dir),
         "intent_audit": ctx.read_json("intent-audit.json", None),
     }
     from refactory_dsh import empty_input, input_guard
@@ -3067,24 +4060,26 @@ def write_result(ctx: Any) -> dict[str, Any]:
     if warnings:
         payload["warnings"] = warnings
     if ctx.facts.get("revision_of"):
+        revision = ctx.read_json("revision.json", {}) or {}
         payload.update({
             "revision_of": ctx.facts.get("revision_of"),
-            "before_score": ctx.facts.get("before_score"),
-            "after_score": ctx.facts.get("after_score"),
-            "regressed": ctx.facts.get("regressed"),
-            "revision_note": ctx.facts.get("revision_note"),
+            "before_score": ctx.facts.get("before_score", revision.get("before_score")),
+            "after_score": ctx.facts.get("after_score", revision.get("after_score")),
+            "regressed": ctx.facts.get("regressed", revision.get("regressed")),
+            "revision_note": ctx.facts.get("revision_note", revision.get("note")),
         })
-    ctx.write_json("create.json", payload)
-    return {"created": json.dumps(payload, default=str)}
+    return payload
 
 
-def _readme_report(ctx: Any) -> dict[str, Any]:
-    """Whether the package the run leaves behind has a README.md.
+def _readme_report(ctx: Any, package: str | None = None) -> dict[str, Any]:
+    """Whether the package the run leaves behind (at ``package``, by default the run's
+    ``package_path``) has a README.md.
 
     New packages are required to have one (C13); edits of existing packages
     warn when it is missing.
     """
-    package = str(ctx.facts.get("package_path") or "")
+    if package is None:
+        package = str(ctx.facts.get("package_path") or "")
     if not package or not Path(package).is_dir():
         return {}
     if (Path(package) / "README.md").is_file():
@@ -3095,105 +4090,13 @@ def _readme_report(ctx: Any) -> dict[str, Any]:
     ]}
 
 
-# ── the v2 review phases ───────────────────────────────────────────────────
+# ── review findings ────────────────────────────────────────────────────────
 #
-# create-v2 runs three reviews in parallel (a health check, a code review, and an
-# adversarial QA director), merges them into one synthesis, and then audits the
-# synthesis with an overwatch pass. Our fork/join does the parallel part; these
-# ops do the merge and the two gates, so the three verdicts a reader cares about
-# (did every review run, is anything blocking, did overwatch pass) are decided by
-# the runtime rather than by an agent's summary of itself.
-
-#: The reviews the fork produces, in the order the synthesis reads them.
-QA_REVIEWS = (
-    "reviews/health-check.md",
-    "reviews/code-review.md",
-    "reviews/qa.md",
-)
+# How a post-build reviewer marks and tags its findings, and how the build loop's
+# gates (`design_ops`, `verification`) read them back from the review prose.
 
 #: How a review marks a finding it will not pass with.
 BLOCKING_MARK = "BLOCKING"
-
-
-# ── finding-scope filter ──────────────────────────────────────────────────
-#
-# A post-build gate (one that reloops to ``emit``) may block only on findings
-# about files the builder can change.  A finding citing a run document owned
-# by an earlier step is downgraded to a non-blocking note at the gate layer.
-#
-# Classification uses only the structured form ``<path>: <rest>`` at the
-# start of the finding text (after ``blocking_findings`` has stripped the
-# ``BLOCKING:`` prefix).  Free-form findings stay blocking.
-
-
-def _run_doc_owners(workdir: Path) -> dict[str, str]:
-    """Map run-document names to their owning node ids.
-
-    Derived from the graph's node ``writes`` declarations in
-    ``.refactory/declarations.json``.  A file no node writes is not a run
-    document.  Only exact file names are indexed, not directory writes.
-    """
-    from refactory_dsh.lowering import read_declarations
-
-    decls = read_declarations(workdir)
-    owners: dict[str, str] = {}
-    for node_id, entry in decls.items():
-        if not isinstance(entry, dict):
-            continue
-        for written in entry.get("writes", ()):
-            if isinstance(written, str) and not written.endswith("/"):
-                if written not in owners:
-                    owners[written] = node_id
-    return owners
-
-
-def classify_finding(
-    finding_text: str, run_doc_owners: dict[str, str],
-) -> tuple[bool, str | None]:
-    """Classify a single finding by its structured target path.
-
-    Only the structured form ``<path>: <rest>`` (where *path* matches a
-    node's ``writes`` declaration exactly) names its target.  When that
-    path is a run document, the finding becomes non-blocking.  Every other
-    finding — free-form text, or a path not in the owners map — stays
-    blocking.
-
-    Returns ``(is_blocking, owning_step_or_None)``.
-    """
-    m = re.match(r'^([\w][\w/._-]*\.\w+):\s', finding_text)
-    if not m:
-        # Free-form finding, no structured path → stays blocking.
-        return (True, None)
-    target = m.group(1)
-    if target in run_doc_owners:
-        return (False, run_doc_owners[target])
-    return (True, None)
-
-
-def scope_filter_findings(
-    findings: list[str], workdir: Path,
-) -> tuple[list[str], list[str]]:
-    """Separate blocking findings from non-blocking notes about run documents.
-
-    Returns ``(blocking, notes)`` where *blocking* are findings that remain
-    blocking and *notes* are human-readable strings for downgraded findings.
-    """
-    owners = _run_doc_owners(workdir)
-    if not owners:
-        return (list(findings), [])
-    blocking: list[str] = []
-    notes: list[str] = []
-    for finding in findings:
-        is_blocking, owning_step = classify_finding(finding, owners)
-        if is_blocking:
-            blocking.append(finding)
-        else:
-            target_m = re.match(r'^([\w][\w/._-]*\.\w+):\s', finding)
-            target_name = target_m.group(1) if target_m else "?"
-            notes.append(
-                f"Non-blocking note ({owning_step} owns {target_name}): {finding}"
-            )
-    return (blocking, notes)
 
 
 def marks(line: str, marker: str) -> bool:
@@ -3337,12 +4240,6 @@ MARKER_RULE = (
     "inside a fenced code block."
 )
 
-#: What the overwatch pass is told about its verdict, beside SEVERITY_RULE.
-OVERWATCH_VERDICT_RULE = (
-    "State `VERDICT: FAIL` only for a core defect or an ask with no evidence; when every "
-    "finding left is non-core, state `VERDICT: PASS`."
-)
-
 _CORE_TAG = re.compile(r"\[\s*core\b[^\]]*\]", re.I)
 _NON_CORE_END = re.compile(r"\[\s*non[\s_-]?core\s*\][\s*_`.]*$", re.I)
 
@@ -3375,16 +4272,29 @@ def non_core_ride_along(non_core: list[str]) -> str:
 FOLLOW_UPS = "reviews/follow-ups.json"
 
 
-def record_follow_ups(ctx: Any, gate: str, findings: list[str]) -> None:
-    """Replace ``gate``'s follow-ups with the findings it proceeded with.
+def record_follow_ups(ctx: Any, gate: str, findings: list[str], *,
+                      fixed_ids: Sequence[str] = ()) -> None:
+    """Record ``gate``'s follow-ups, keyed by id so they survive across rounds.
 
-    Called only when the gate proceeds, so a finding a later round fixed is not
-    listed, and ``reviews/follow-ups.md`` always says what the delivered change leaves.
+    Prior items stay unless their id is in *fixed_ids*: an item leaves the PR only
+    when a round's judge explicitly marks it fixed.
     """
     recorded = ctx.read_json(FOLLOW_UPS, {}) if ctx.exists(FOLLOW_UPS) else {}
     if not isinstance(recorded, dict):
         recorded = {}
-    recorded[gate] = list(findings)
+    existing = recorded.get(gate, {})
+    if isinstance(existing, list):
+        existing = {f"F{i}": item for i, item in enumerate(existing, 1)}
+    merged = {k: v for k, v in existing.items() if k not in set(fixed_ids)}
+    max_num = max((int(k[1:]) for k in merged if k.startswith("F") and k[1:].isdigit()),
+                  default=0)
+    seen = set(merged.values())
+    for finding in dict.fromkeys(findings):
+        if finding not in seen:
+            max_num += 1
+            merged[f"F{max_num}"] = finding
+            seen.add(finding)
+    recorded[gate] = merged
     ctx.write_json(FOLLOW_UPS, recorded)
     lines = [f"- {item}" for item in follow_ups(ctx)]
     ctx.write_text("reviews/follow-ups.md",
@@ -3397,343 +4307,32 @@ def follow_ups(ctx: Any) -> list[str]:
     recorded = ctx.read_json(FOLLOW_UPS, {}) if ctx.exists(FOLLOW_UPS) else {}
     if not isinstance(recorded, dict):
         return []
-    return [f"{finding} ({source})" for source, items in recorded.items()
-            if isinstance(items, list) for finding in items]
+    result: list[str] = []
+    for source, items in recorded.items():
+        if isinstance(items, dict):
+            result.extend(f"{text} ({source})" for text in items.values())
+        elif isinstance(items, list):
+            result.extend(f"{text} ({source})" for text in items)
+    return result
 
 
-def _review_snapshot(ctx: Any) -> dict[str, Any]:
-    reviews: list[dict[str, Any]] = []
-    missing: list[str] = []
-    for name in QA_REVIEWS:
-        text = ctx.read_text(name) if ctx.exists(name) else ""
-        if not text.strip():
-            missing.append(name)
-            continue
-        reviews.append({"path": name, "sha256": hashlib.sha256(text.encode()).hexdigest(),
-                        "findings": blocking_findings(text)})
-    return {"version": 1, "reviews": reviews, "missing": missing}
-
-
-def synthesize_qa(ctx: Any) -> dict[str, Any]:
-    """Preserve the full reports and publish the current findings used by the gate."""
-    snapshot = _review_snapshot(ctx)
-    blocking = sum(len(review["findings"]) for review in snapshot["reviews"])
-    missing = snapshot["missing"]
-    sections = [f"## {review['path']}\n\n{ctx.read_text(review['path']).strip()}"
-                for review in snapshot["reviews"]]
-    body = (
-        "# QA synthesis\n\n"
-        f"{len(sections)} review(s) merged, {blocking} blocking finding(s), "
-        f"{len(missing)} review(s) missing.\n"
-        + ("\n## WARNING: NO REVIEW FROM " + ", ".join(missing) + "\n" if missing else "")
-        + "\n" + "\n\n".join(sections) + "\n"
-    )
-    # ── verifier status section ──
-    if ctx.exists("reviews/verification.md"):
-        v_text = ctx.read_text("reviews/verification.md").strip()
-        if v_text:
-            v_findings = list(blocking_findings(v_text))
-            body += (f"\n## Verification\n\nVerification: present "
-                     f"({len(v_findings)} finding(s)).\n\n{v_text}\n")
-        else:
-            body += "\n## Verification\n\nVerification: missing (branch failed or empty).\n"
-    else:
-        body += "\n## Verification\n\nVerification: not run.\n"
-    rerun_text = ctx.read_text("reviews/qa-rerun.md").strip() if ctx.exists("reviews/qa-rerun.md") else ""
-    if rerun_text:
-        rerun_findings = blocking_findings(rerun_text)
-        blocking += len(rerun_findings)
-        body += (f"\n## reviews/qa-rerun.md (QA director re-run)\n\n{rerun_text}\n")
-    manifest = {"version": 1, "digests": {review["path"]: review["sha256"] for review in snapshot["reviews"]},
-                "missing": missing}
-    body += "\n<!-- refactory-qa-snapshot " + json.dumps(manifest, sort_keys=True) + " -->\n"
-    ctx.write_text("reviews/qa-synthesized.md", body)
-    return {"qa": body, "qa_blocking": blocking, "qa_missing": len(missing)}
-
-
-def _check_qa_runs(ctx: Any) -> str:
-    """Validate that the QA director actually ran the built mode.
-
-    Returns an empty string if the runs are valid, or a reason string to reloop.
-    Only applies when qa_director is part of the graph (full create mode).
-    Fast modes use focused_qa instead and skip this check.
-    """
-    if not ctx.exists("reviews/qa.md"):
+def prior_follow_ups_text(ctx: Any, gate: str) -> str:
+    """The stored follow-ups for *gate*, formatted as ``- id: text`` for the prompt."""
+    recorded = ctx.read_json(FOLLOW_UPS, {}) if ctx.exists(FOLLOW_UPS) else {}
+    if not isinstance(recorded, dict):
         return ""
-    if not ctx.exists("reviews/qa-runs.json"):
-        return "qa_director did not write reviews/qa-runs.json; it must run the built mode"
-    try:
-        runs = json.loads(ctx.read_text("reviews/qa-runs.json"))
-    except (json.JSONDecodeError, ValueError):
-        return "reviews/qa-runs.json is not valid JSON"
-    if not isinstance(runs, list) or not runs:
-        return "reviews/qa-runs.json must be a non-empty list of runs"
-    kinds_seen: set[str] = set()
-    for i, run in enumerate(runs):
-        if not isinstance(run, dict):
-            return f"reviews/qa-runs.json entry {i} is not an object"
-        kind = run.get("kind", "")
-        if kind not in ("fresh", "literal"):
-            return f"reviews/qa-runs.json entry {i} has invalid kind {kind!r}; expected 'fresh' or 'literal'"
-        if not run.get("command"):
-            return f"reviews/qa-runs.json entry {i} has no command"
-        if not run.get("output_excerpt"):
-            return f"reviews/qa-runs.json entry {i} has no output_excerpt"
-        kinds_seen.add(kind)
-    missing_kinds = {"fresh", "literal"} - kinds_seen
-    if missing_kinds:
-        return f"reviews/qa-runs.json is missing {', '.join(sorted(missing_kinds))} run(s)"
-    return ""
-
-
-def gate_qa(ctx: Any) -> str:
-    """Route from current findings, checking the synthesis's review snapshots."""
-    text = ctx.read_text("reviews/qa-synthesized.md")
-    snapshot = _review_snapshot(ctx)
-    manifest = {"version": 1, "digests": {review["path"]: review["sha256"] for review in snapshot["reviews"]},
-                "missing": snapshot["missing"]}
-    # A synthesis without its snapshot (one written before synthesize_qa recorded it)
-    # is not known to be fresh: the reviews and the synthesis run again.
-    recorded = re.search(r"<!-- refactory-qa-snapshot (.+) -->\s*$", text)
-    try:
-        fresh = recorded is not None and json.loads(recorded[1]) == manifest
-    except ValueError:
-        fresh = False
-    from refactory_dsh import authoring_evidence as evidence
-
-    for review in snapshot["reviews"]:
-        detail = ctx.read_text(review["path"])
-        unavailable = re.search(r"(?im)^\s*UNAVAILABLE:.*$", detail)
-        if unavailable:
-            evidence.stop_unrepairable("unavailable", unavailable[0])
-    scope_notes: list[str] = []
-    non_core: list[str] = []
-    stale = evidence.current_problems(ctx, ("health_checker", "code_reviewer", "qa_director"))
-    if stale:
-        reason = "reloop: " + "; ".join(stale)
-    elif not fresh:
-        reason = "reloop: review reports changed after synthesis; run fresh reviews and synthesis"
-    elif snapshot["missing"]:
-        reason = "reloop: a review did not run: " + ", ".join(snapshot["missing"])
-    elif (qa_runs_problem := _check_qa_runs(ctx)):
-        reason = "reask_qa: " + qa_runs_problem
-    else:
-        # Collect raw findings per review, then apply scope filter.
-        raw_findings = [finding for review in snapshot["reviews"]
-                        for finding in review["findings"]]
-        rerun_text = ctx.read_text("reviews/qa-rerun.md").strip() if ctx.exists("reviews/qa-rerun.md") else ""
-        rerun_findings = list(blocking_findings(rerun_text)) if rerun_text else []
-        raw_findings.extend(rerun_findings)
-        filtered, scope_notes = scope_filter_findings(raw_findings, ctx.workdir)
-        # Rebuild with review-path prefixes for the still-blocking findings.
-        blocking_indexed: list[str] = []
-        idx = 0
-        for review in snapshot["reviews"]:
-            for finding in review["findings"]:
-                if finding in filtered:
-                    blocking_indexed.append(f"{review['path']}: {finding}")
-                    filtered.remove(finding)  # consume first match
-                idx += 1
-        for finding in rerun_findings:
-            if finding in filtered:
-                blocking_indexed.append(f"reviews/qa-rerun.md: {finding}")
-                filtered.remove(finding)
-        # Only a core defect sends the build back; non-core findings ride along with it.
-        core, non_core = split_core(blocking_indexed)
-        reason = "reloop: " + "\n".join(core) if core else ""
-        if reason and non_core:
-            reason += "\n" + non_core_ride_along(non_core)
-        if scope_notes:
-            note_text = "\n".join(scope_notes)
-            if reason:
-                reason += "\n" + note_text
-    # ── per-changed-function entry validation (design mode only) ──
-    deliverable_kind_value = str(ctx.facts.get("deliverable_kind", ""))
-    advisory = ""
-    if not reason and deliverable_kind_value == "repository_change":
-        from refactory_dsh.authoring_evidence import (
-            advisory_repo_questions, check_review_questions)
-        from refactory_dsh.changed_functions import review_functions
-        import json as _json
-
-        changed_fns: list[str] = []
-        if ctx.exists("changed-functions.json"):
-            try:
-                changed_fns = review_functions(_json.loads(ctx.read_text("changed-functions.json")))
-            except ValueError:
-                pass
-
-        if changed_fns:
-            rq_problems: list[str] = []
-            _review_file_to_node = {
-                "reviews/health-check.md": "health_checker",
-                "reviews/code-review.md": "code_reviewer",
-                "reviews/qa.md": "qa_director",
-            }
-            for review in snapshot["reviews"]:
-                reviewer_name = _review_file_to_node.get(
-                    review["path"],
-                    review["path"].rsplit("/", 1)[-1].replace(".md", "").replace("-", "_"),
-                )
-                review_text_content = ctx.read_text(review["path"])
-                rq_problems.extend(
-                    check_review_questions(review_text_content, changed_fns, reviewer_name))
-            if rq_problems:
-                advisory = advisory_repo_questions(rq_problems)
-
-    # ── verifier advisory handling ──
-    from refactory_dsh.verification import parse_verification_findings
-    verifier_raw = parse_verification_findings(ctx) if ctx.exists("reviews/verification.md") else []
-    verifier_filtered = [f for f in verifier_raw
-                         if f != "reviews/verification.md is empty or missing"]
-    verifier_text = "\n".join(verifier_filtered) if verifier_filtered else ""
-    verifier_rebuttals: list[str] = []
-
-    # ── C18: check that QA runs did not modify the person's input ──
-    from refactory_dsh import input_guard
-    try:
-        input_guard.check(ctx.workdir)
-    except input_guard.InputChanged as exc:
-        if exc.repeated:
-            paths = [inp.path for inp in input_guard._load_inputs(ctx.workdir)]
-            path_str = ", ".join(str(p) for p in paths[:3])
-            # A run-ending limit, never retried by either runtime: a retry would
-            # find nothing new (the damage is recorded) and let the gate pass.
-            raise BuildLoopStop(
-                f"{input_guard.stop_notice(ctx.workdir)}"
-                f"your input {path_str} was written again after the build went back for a "
-                f"fix ({'; '.join(exc.changes[:3])}), so the fix did not stop it (or "
-                "something else wrote there); restore it from your own copy and rerun"
-            ) from exc
-        detail = (
-            f"a QA run modified the person's input: {'; '.join(exc.changes[:3])}. "
-            "A created mode must never write into its input folders"
-        )
-        evidence.record(ctx, {"status": "code_failure", "detail": detail,
-                              "smoke": ctx.read_json("smoke.json", {}),
-                              "revision": ctx.read_json("revision.json", None)})
-        from refactory_dsh.fast_ops import _repair
-        return (_repair if "repair_attempts" in ctx.knobs else repair)(ctx, [detail])
-
-    # Case 1: QA blocking + verifier findings → combine
-    if reason and verifier_text:
-        reason += "\n[verifier] " + verifier_text + "\n\n" + VERIFIER_RESPONSE
-
-    if reason:
-        ctx.write_text("reviews/qa-gate.txt", reason + "\n")
-        ctx.set_fact("qa_gate", reason)
-        _write_finding_sources_full(ctx, snapshot, verifier_filtered)
-        if reason.startswith("reask_qa:"):
-            prior = int(ctx.facts.get("qa_reasks", 0))
-            if prior >= 1:
-                return Verdict("halt", f"QA could not produce run evidence: {reason.removeprefix('reask_qa: ')}")
-            ctx.set_fact("qa_reasks", str(prior + 1))
-            qa_runs = ctx.workdir / "reviews" / "qa-runs.json"
-            if qa_runs.is_file():
-                qa_runs.unlink()
-            return Verdict("reask_qa", reason)
-        return repair(ctx, [reason], kind='review') if ctx.exists(evidence.EVIDENCE) else Verdict("reloop", reason)
-
-    # Case 2: Only verifier findings, QA passed. The verifier never gets a builder
-    # round of its own: Overwatch reads what it found and sends the build back only
-    # for a finding that breaks an ask, and the pull request lists the rest.
-    verifier_rebuttals = _parse_verifier_rebuttals_full(ctx) if verifier_filtered else []
-    record_verification_unresolved(ctx, verifier_filtered, verifier_rebuttals)
-
-    # Case 3: No core defect — proceed, with any non-core findings as follow-ups
-    record_follow_ups(ctx, "qa", non_core)
-    found = (f"no core defect; {len(non_core)} non-core finding(s) are follow-ups"
-             if non_core else "nothing blocking")
-    # Before the advisory: delivery reads the repository-question advisory to the end.
-    notes = "".join(f"{note}\n" for note in (
-        *scope_notes, *(f"follow-up: {finding}" for finding in non_core), advisory) if note)
-    ctx.write_text("reviews/qa-gate.txt",
-                   ("proceed: no core finding\n" if non_core else "proceed: no blocking finding\n")
-                   + notes)
-    ctx.set_fact("qa_gate", f"(the reviews found {found})" + (f"\n{advisory}" if advisory else ""))
-    ctx.write_text("validation.txt", "(reviews passed)\n")
-    ctx.set_fact("validation", "(reviews passed)")
-    _write_finding_sources_full(ctx, snapshot, verifier_filtered,
-                                rebuttals=verifier_rebuttals, proceeding=True)
-    return "proceed"
+    items = recorded.get(gate, {})
+    if isinstance(items, list):
+        items = {f"F{i}": text for i, text in enumerate(items, 1)}
+    if not items:
+        return ""
+    return "\n".join(f"- {fid}: {text}" for fid, text in items.items())
 
 
 def _finding_description(finding: str) -> str:
     """Strip the optional file:line: prefix from a verifier finding for matching."""
     m = re.match(r'\S+:\d+:\s*', finding)
     return finding[m.end():] if m else finding
-
-
-def _parse_verifier_rebuttals_full(ctx: Any) -> list[str]:
-    """The builder's rebuttals of the verifier's findings (`verifier_rebuttals`)."""
-    return verifier_rebuttals(ctx)
-
-
-_FULL_REVIEW_FILE_TO_NODE = {
-    "reviews/health-check.md": "health_checker",
-    "reviews/code-review.md": "code_reviewer",
-    "reviews/qa.md": "qa_director",
-}
-
-
-def _write_finding_sources_full(ctx: Any, snapshot: dict[str, Any],
-                                verifier_findings: list[str],
-                                rebuttals: list[str] | None = None,
-                                proceeding: bool = False) -> None:
-    """Write reviews/finding-sources.json on every gate_qa visit (full mode)."""
-    existing: list[dict[str, Any]] = []
-    if ctx.exists("reviews/finding-sources.json"):
-        try:
-            existing = json.loads(ctx.read_text("reviews/finding-sources.json"))
-        except (json.JSONDecodeError, ValueError):
-            existing = []
-
-    round_num = max((e.get("last_round", 0) for e in existing), default=0) + 1
-    rebuttals = rebuttals or []
-
-    current: dict[tuple[str, str], str] = {}
-    for review in snapshot["reviews"]:
-        source = _FULL_REVIEW_FILE_TO_NODE.get(
-            review["path"],
-            review["path"].rsplit("/", 1)[-1].replace(".md", "").replace("-", "_"),
-        )
-        for finding in review["findings"]:
-            current[(source, finding)] = review["path"]
-
-    for finding in verifier_findings:
-        current[("verifier", finding)] = "reviews/verification.md"
-
-    entries: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for entry in existing:
-        key = (entry["source"], entry["finding"])
-        seen.add(key)
-        entry = dict(entry)
-        if key in current:
-            entry["last_round"] = round_num
-            if entry["source"] == "verifier" and any(_finding_description(entry["finding"]).lower() in r.lower() for r in rebuttals):
-                entry["fate"] = "rebutted"
-            else:
-                entry["fate"] = "unresolved"
-        else:
-            entry["fate"] = "fixed"
-        entries.append(entry)
-
-    for key, review_path in current.items():
-        if key not in seen:
-            source, finding = key
-            fate = "unresolved"
-            if source == "verifier" and any(_finding_description(finding).lower() in r.lower() for r in rebuttals):
-                fate = "rebutted"
-            entries.append({
-                "source": source, "review_path": review_path,
-                "finding": finding, "first_round": round_num,
-                "last_round": round_num, "fate": fate,
-            })
-
-    ctx.write_text("reviews/finding-sources.json",
-                   json.dumps(classify_finding_sources(entries, round_num, proceeding),
-                              indent=2) + "\n")
 
 
 def classify_finding_sources(entries: list[dict[str, Any]], round_num: int,
@@ -3753,13 +4352,6 @@ def classify_finding_sources(entries: list[dict[str, Any]], round_num: int,
 #: Where a builder answers the verifier's findings: its own output file, since a builder
 #: that works in a workspace no longer writes emit.txt (`workspace.collect` derives it).
 VERIFIER_RESPONSE_FILE = "verifier-response.md"
-
-#: What a builder sent back for a core defect is told about the verifier's findings
-#: that ride along with it, when it writes its own emission (create, edit, fast-create):
-#: its answers go in emit.txt.
-VERIFIER_RESPONSE = ("For each verifier finding, respond in emit.txt under "
-                     "## Verifier findings with the finding, then: fixed, or "
-                     "rebutted: <reason> <file:line>")
 
 #: The same, for a builder that works in a workspace (design_fast's), whose emit.txt is
 #: derived from its diff: its answers are its final message, saved as their own file.
@@ -3814,90 +4406,3 @@ def record_verification_unresolved(ctx: Any, findings: list[str], rebuttals: lis
                        "\n".join(lines) + ("\n" if lines else ""))
 
 
-def gate_overwatch(ctx: Any) -> str:
-    """Proceed when the overwatch pass stated PASS, raised no core finding, and the
-    evidence, intent audit and correction audit all hold."""
-    text = ctx.read_text("reviews/overwatch.md")
-    from refactory_dsh import authoring_evidence as evidence
-
-    unavailable = re.search(r"(?im)^\s*UNAVAILABLE:.*$", text)
-    if unavailable:
-        evidence.stop_unrepairable("unavailable", unavailable[0])
-
-    # Compute four separate problem categories so the reason names each one.
-    evidence_problems = evidence.current_problems(ctx, ("overwatch",))
-    audit_problems_list = evidence.audit_problems(ctx)
-    correction_problems = evidence.correction_audit_problems(ctx)
-    review_findings_raw = blocking_findings(text)
-    review_findings, ow_scope_notes = scope_filter_findings(review_findings_raw, ctx.workdir)
-    # Non-core findings never block; a FAIL verdict always does, because the overwatch
-    # is told to state PASS when only non-core findings remain.
-    review_findings, ow_non_core = split_core(review_findings)
-    verdict = text.strip().splitlines()[-1].strip() if text.strip() else ""
-    passed = verdict == PASS_MARK
-
-    if (passed and not evidence_problems and not audit_problems_list
-            and not review_findings and not correction_problems):
-        record_follow_ups(ctx, "overwatch", ow_non_core)
-        not_measured = evidence.correction_audit_advisories(ctx)
-        ctx.write_text("reviews/overwatch-gate.txt", "proceed: overwatch passed\n"
-                       + "".join(f"follow-up: {finding}\n" for finding in ow_non_core)
-                       + (evidence.advisory_correction_audit(not_measured) + "\n"
-                          if not_measured else ""))
-        ctx.set_fact("overwatch_review", "(overwatch passed)")
-        ctx.write_text("validation.txt", "(overwatch passed)\n")
-        ctx.set_fact("validation", "(overwatch passed)")
-        return "proceed"
-
-    # ── Correction-audit path: route to repair, not back to overwatch ────
-    if (passed and not review_findings
-            and not evidence_problems and not audit_problems_list
-            and correction_problems):
-        reason = ("correction audit: " + "; ".join(correction_problems)
-                  + "\n" + _excerpt(text, 2000))
-        ctx.write_text("reviews/overwatch-gate.txt", reason + "\n")
-        ctx.set_fact("overwatch_review", reason)
-        ctx.write_text("validation.txt", reason + "\n")
-        ctx.set_fact("validation", reason)
-        return repair(ctx, [reason], kind='review')
-
-    # ── Audit-only path: code is not at fault ────────────────────────────
-    # When VERDICT: PASS, no blocking findings and no evidence problems,
-    # but audit_problems exist, route back to overwatch without spending
-    # an attempt.  gate_overwatch's max_iterations bounds this.
-    if (passed and not review_findings
-            and not evidence_problems and audit_problems_list):
-        reason = ("intent audit problems: "
-                  + "; ".join(audit_problems_list)
-                  + "\n" + _excerpt(text, 2000))
-        ctx.write_text("reviews/overwatch-gate.txt", reason + "\n")
-        ctx.set_fact("overwatch_review", reason)
-        ctx.write_text("validation.txt", reason + "\n")
-        ctx.set_fact("validation", reason)
-        return Verdict("audit", reason)
-
-    # ── Reloop path: at least one non-audit problem ──────────────────────
-    parts: list[str] = []
-    if evidence_problems:
-        parts.append("evidence problems: " + "; ".join(evidence_problems))
-    if audit_problems_list:
-        parts.append("intent audit problems: " + "; ".join(audit_problems_list))
-    if correction_problems:
-        parts.append("correction audit: " + "; ".join(correction_problems))
-    if review_findings:
-        parts.append("blocking review findings: " + "; ".join(review_findings))
-    if not passed:
-        parts.append(
-            f"overwatch verdict is missing or not {PASS_MARK!r}"
-            f" (last line: {verdict!r})"
-        )
-    if ow_scope_notes:
-        parts.append("non-blocking notes: " + "; ".join(ow_scope_notes))
-    reason = ("reloop: " + "; ".join(parts) + "\n"
-              + (non_core_ride_along(ow_non_core) + "\n" if ow_non_core else "")
-              + _excerpt(text, 2000))
-    ctx.write_text("reviews/overwatch-gate.txt", reason + "\n")
-    ctx.set_fact("overwatch_review", reason)
-    ctx.write_text("validation.txt", reason + "\n")
-    ctx.set_fact("validation", reason)
-    return repair(ctx, [reason], kind='review') if ctx.exists(evidence.EVIDENCE) else Verdict("reloop", reason)

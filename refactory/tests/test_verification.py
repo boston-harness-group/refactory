@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from refactory_dsh.fix_tier import FIX_MARK
+
 import json
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -12,7 +14,6 @@ from refactory_dsh import nn
 from refactory_dsh.design import DesignMode
 from refactory_dsh.fast import DesignFastMode
 from refactory_dsh.verification import VERIFICATION_METHODS, VERIFIER_PROMPT
-from tests_support import VALID_QA_RUNS_JSON
 
 
 # ── graph structure tests ─────────────────────────────────────────────────
@@ -100,15 +101,13 @@ def test_graph_shape_full_mode():
     edges = [(e.source, e.target, e.condition) for e in graph.edges]
     assert ("check", "verifier", "proceed") not in edges
     assert ("prepare_check", "fork_qa", "proceed") in edges
-    # No explicit edge from verifier or early_asks_check to join_qa: the
-    # fork→join drains all targets, and join_qa.sources includes both for
-    # uncompleteBetween.  An explicit edge would let advance() fire join_qa
-    # before all branches complete (the defect the brief's item 3 describes).
+    # No explicit edge from verifier to join_qa: the fork→join drains all
+    # targets, and join_qa.sources includes it for uncompleteBetween.  An
+    # explicit edge would let advance() fire join_qa before all branches
+    # complete (the defect the brief's item 3 describes).
     assert ("verifier", "join_qa", None) not in edges
-    assert ("early_asks_check", "join_qa", None) not in edges
     join = graph.nodes["join_qa"]
     assert "verifier" in join.sources
-    assert "early_asks_check" in join.sources
 
 
 def test_graph_shape_fast_mode():
@@ -141,18 +140,18 @@ def test_verifier_has_final_validation_resource_role_full_mode():
     assert graph.nodes["verifier"].resource_role == "final_validation"
 
 
-# ── gate_qa verifier handling ─────────────────────────────────────────────
+# ── the judges' gate and the verifier ──────────────────────────────────────
 
 
 def test_the_verifier_never_gets_a_round_of_its_own():
     # No gate counts verifier rounds, because there are none to count.
-    assert "verification_advisory_used" not in DesignMode().build().nodes["gate_qa"].produces
+    assert "verification_advisory_used" not in DesignMode().build().nodes["gate_judges"].produces
     assert "verification_advisory_used" not in DesignFastMode().build().nodes["gate_qa"].produces
 
 
-def test_gate_qa_max_iterations_raised():
+def test_gate_judges_max_iterations_raised():
     graph = DesignMode().build()
-    gate = graph.nodes["gate_qa"]
+    gate = graph.nodes["gate_judges"]
     assert gate.max_iterations >= 5
 
 
@@ -182,7 +181,9 @@ def test_fix_pack_has_verifier():
     assert "verifier" in graph.nodes
     assert "gate_verification" in graph.nodes
     edges = [(e.source, e.target, e.condition) for e in graph.edges]
-    assert ("check", "verifier", "proceed") in edges
+    # fix_pack declares its output (C57): its run's inputs are written for the verifier first.
+    assert ("check", "verification_inputs", "proceed") in edges
+    assert ("verification_inputs", "verifier", None) in edges
     assert ("gate_verification", "report", "proceed") in edges
     assert ("gate_verification", "emit", "reloop") in edges
     assert ("check", "report", "proceed") not in edges
@@ -194,7 +195,7 @@ def test_fix_pack_has_verifier():
 def test_reviewer_independence():
     """No reviewer reads reviews/verification.md or has it in its prompt."""
     graph = DesignMode().build()
-    for name in ("health_checker", "code_reviewer", "qa_director"):
+    for name in ("code_reviewer", "qa_director"):
         node = graph.nodes[name]
         assert "reviews/verification.md" not in node.reads, f"{name} reads verification.md"
         assert "reviews/verification.md" not in node.prompt_template, (
@@ -216,14 +217,14 @@ def test_verification_pass_proceeds_to_reviews_full_mode(tmp_path, monkeypatch):
                                FakeModel, render)
     VERIFICATION_PASS = "No blocking findings.\n\nVERDICT: PASS"
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}),
-        # fork_qa: health_checker, code_reviewer, qa_director, verifier
-        "health: passed", "code review: passed", "qa: passed",
+        # fork_qa: code_reviewer, qa_director, verifier
+        "code review: passed", "qa: passed",
         VERIFICATION_PASS,
-        # overwatch
-        "VERDICT: PASS",
+        # overwatch (the judge)
+        '{"verdict": "pass", "must_fix": [], "follow_ups": [], "dismissed": []}',
     ]
     result = DesignMode().run(
         tmp_path / "run", model=FakeModel(answers),
@@ -234,22 +235,27 @@ def test_verification_pass_proceeds_to_reviews_full_mode(tmp_path, monkeypatch):
 
 
 def test_verifier_findings_go_to_the_qa_judge_unparsed_and_the_pr_not_a_round(tmp_path, monkeypatch):
-    """Design mode: the verifier's report goes, whole, to the QA judge with the reviews,
+    """Design mode: the verifier's report goes, whole, to the overwatch with the reviews,
     and is not parsed. A judge that lists its finding as a follow-up costs no builder
     round, and the pull request lists it."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from tests_support import (DESIGN_DOC_ANSWER,
                                PITFALLS_ANSWER, RESEARCH_ANSWER,
-                               FakeModel, overwatch_judgment, qa_judgment, render)
+                               FakeModel, render)
     VERIFICATION_FAIL = "BLOCKING: tool.py:1: negative values accepted\n\nVERDICT: FAIL"
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}),
-        "health: passed", "code: passed", "qa: passed",
+        "code: passed", "qa: passed",
         VERIFICATION_FAIL,
-        qa_judgment("proceed", follow_ups=["tool.py:1: negative values accepted (verifier)"]),
-        overwatch_judgment("pass"),
+        # Demoted to a follow-up with the check the judge re-ran: it stands (a demotion
+        # without one would send the finding back, `judges.unproven`).
+        json.dumps({"verdict": "pass", "must_fix": [],
+                    "follow_ups": ["tool.py:1: negative values accepted (verifier)"],
+                    "dismissed": [{"source": "verifier", "finding": "tool.py:1: negative values accepted",
+                                   "why": "only a warning case", "demoted_to": "follow-up",
+                                   "rerun": "python tool.py -5 -> exit 2, 'negative not allowed'"}]}),
     ]
     model = FakeModel(answers)
     mode = DesignMode()
@@ -262,7 +268,7 @@ def test_verifier_findings_go_to_the_qa_judge_unparsed_and_the_pr_not_a_round(tm
         task={"name": "advisory_full", "brief": "a tool", "check": "python tool.py"},
     )
     assert result.exit_ok, result.error
-    assert len([p for p in model.prompts if "What went wrong last time" in p]) == 1
+    assert len([p for p in model.prompts if "What went wrong last time" in p or FIX_MARK in p]) == 1
     assert int(result.facts.get("review_attempts_used", 0)) == 0
     # A new artifact: the verifier was given every method.
     verifier = next(p for p in model.prompts if "design.md is in the run directory" in p)
@@ -285,13 +291,13 @@ def test_overwatch_sends_back_a_verifier_finding_that_breaks_an_ask(tmp_path, mo
         "source": "verifier", "where": "tool.py:1",
         "what": "negative values accepted, which the brief forbids", "why": "the brief"}])
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}),
-        "health: passed", "code: passed", "qa: passed", VERIFICATION_FAIL,
+        "code: passed", "qa: passed", VERIFICATION_FAIL,
         OVERWATCH_REDO,
         render({"tool.py": "print('built v2')\n"}),
-        "health: passed", "code: passed", "qa: passed",
+        "code: passed", "qa: passed",
         "No blocking findings.\n\nVERDICT: PASS",
         overwatch_judgment("pass"),
     ]
@@ -302,33 +308,34 @@ def test_overwatch_sends_back_a_verifier_finding_that_breaks_an_ask(tmp_path, mo
         task={"name": "overwatch_verifier", "brief": "a tool", "check": "python tool.py"},
     )
     assert result.exit_ok, result.error
-    builders = [p for p in model.prompts if "What went wrong last time" in p]
+    builders = [p for p in model.prompts if "What went wrong last time" in p or FIX_MARK in p]
     assert len(builders) == 2
     assert "which the brief forbids" in builders[1]
     assert not (tmp_path / "run" / "reviews" / "verification-unresolved.md").exists()
 
 
 def test_joint_fix_round(tmp_path, monkeypatch):
-    """A QA finding and a verifier finding the QA judge both must-fix: one reloop with both."""
+    """A QA finding and a verifier finding the overwatch must-fixes: one reloop with both."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from tests_support import (DESIGN_DOC_ANSWER,
                                PITFALLS_ANSWER, RESEARCH_ANSWER,
-                               FakeModel, overwatch_judgment, qa_judgment, render)
+                               FakeModel, overwatch_judgment, render)
     VERIFICATION_FAIL = "BLOCKING: tool.py:1: noise\n\nVERDICT: FAIL"
     QA_FAIL = "BLOCKING: tool.py:5: missing feature\n\nVERDICT: FAIL"
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
-        # Round 1: QA and verifier both report, and the judge must-fixes both
+        # Round 1: QA and verifier both report, and the overwatch must-fixes both
         render({"tool.py": "print('built')\n"}),
-        "health: passed", "code: passed", QA_FAIL,
+        "code: passed", QA_FAIL,
         VERIFICATION_FAIL,
-        qa_judgment("redo", must_fix=[
-            {"source": "qa_director", "where": "tool.py:5", "what": "missing feature", "why": "ask 1"},
+        overwatch_judgment("redo", must_fix=[
+            {"source": "qa_director", "where": "tool.py:5", "what": "missing feature",
+             "why": "ask 1", "finding_id": "Q1"},
             {"source": "verifier", "where": "tool.py:1", "what": "noise", "why": "ask 2"}]),
         # Reloop → emit (combined feedback)
         render({"tool.py": "print('fixed')\n"}),
-        "health: passed", "code: passed", "qa: passed",
+        "code: passed", "qa: passed",
         "No blocking findings.\n\nVERDICT: PASS",
         overwatch_judgment("pass"),
     ]
@@ -340,36 +347,37 @@ def test_joint_fix_round(tmp_path, monkeypatch):
     )
     assert result.exit_ok, result.error
     # The emit prompt in round 2 must carry both findings
-    emit_prompts = [p for p in model.prompts if "What went wrong last time" in p]
+    emit_prompts = [p for p in model.prompts if "What went wrong last time" in p or FIX_MARK in p]
     assert len(emit_prompts) == 2
     second_emit = emit_prompts[1]
     assert "missing feature" in second_emit and "noise" in second_emit
 
 
 def test_fix_round_budget_delivers_draft_with_open_items(tmp_path, monkeypatch):
-    """A non-finish design run with fix_rounds=1: the QA judge sends back once (the round),
+    """A non-finish design run with fix_rounds=1: the overwatch sends back once (the round),
     then its next blocking finding becomes a draft with Open items."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from refactory_dsh import finish, open_items
     from tests_support import (DESIGN_DOC_ANSWER,
                                PITFALLS_ANSWER, RESEARCH_ANSWER,
-                               FakeModel, overwatch_judgment, qa_judgment, render)
+                               FakeModel, overwatch_judgment, render)
     QA_REVIEW_FAIL = "BLOCKING: tool.py:5: missing feature\n\nVERDICT: FAIL"
-    QA_REDO = qa_judgment("redo", must_fix=[
-        {"source": "qa_director", "where": "tool.py:5", "what": "missing feature", "why": "ask 1"}])
+    REDO = overwatch_judgment("redo", must_fix=[
+        {"source": "qa_director", "where": "tool.py:5", "what": "missing feature",
+         "why": "ask 1", "finding_id": "Q1"}])
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
-        # First build: check passes, QA review fails, judge says redo (fix round spent)
+        # First build: check passes, QA review fails, overwatch says redo (fix round spent)
         render({"tool.py": "print('v1')\n"}),
-        "health: passed", "code: passed", QA_REVIEW_FAIL,
+        "code: passed", QA_REVIEW_FAIL,
         "No blocking findings.\n\nVERDICT: PASS",
-        QA_REDO,
+        REDO,
         # Reloop → second build: same QA failure
         render({"tool.py": "print('v2')\n"}),
-        "health: passed", "code: passed", QA_REVIEW_FAIL,
+        "code: passed", QA_REVIEW_FAIL,
         "No blocking findings.\n\nVERDICT: PASS",
-        QA_REDO,
+        REDO,
         # Fix round budget spent → draft, then overwatch judges the draft
         overwatch_judgment("pass"),
     ]
@@ -384,7 +392,7 @@ def test_fix_round_budget_delivers_draft_with_open_items(tmp_path, monkeypatch):
     assert result.exit_ok, result.error
     facts = result.facts
     assert facts["finish_rounds"] == 1
-    assert isinstance(facts.get("draft_delivery") or facts.get("qa_draft"), dict)
+    assert isinstance(facts.get("draft_delivery"), dict)
     body = (tmp_path / "run" / "pull-request.md").read_text()
     items = open_items.parse(body)
     assert len(items) > 0
@@ -401,11 +409,11 @@ def test_verifier_branch_failure(tmp_path, monkeypatch):
     # This simulates a branch that produced nothing useful.
     VERIFICATION_EMPTY = ""
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('ok')\n"}),
-        # fork_qa: 3 reviews pass, verifier returns empty
-        "health: passed", "code: passed", "qa: passed",
+        # fork_qa: 2 reviews pass, verifier returns empty
+        "code: passed", "qa: passed",
         VERIFICATION_EMPTY,
         # overwatch
         "VERDICT: PASS",
@@ -417,10 +425,10 @@ def test_verifier_branch_failure(tmp_path, monkeypatch):
         task={"name": "empty_verifier", "brief": "a tool", "check": "python tool.py"},
     )
     assert result.exit_ok, result.error
-    # Design mode: a verifier that left nothing is simply absent from the QA judge's input.
+    # Design mode: a verifier that left nothing is simply absent from the overwatch's input.
     synthesis = (tmp_path / "run" / "reviews" / "qa-synthesized.md").read_text()
     assert "verifier" not in synthesis
-    assert synthesis.startswith("# QA synthesis\n\n3 of 3 reviews reported.\n")
+    assert synthesis.startswith("# QA synthesis\n\n2 of 2 reviews reported.\n")
 
 
 class _CrashingModel:
@@ -448,10 +456,10 @@ def test_crashed_branch_full_mode(tmp_path, monkeypatch, crash, survives):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from tests_support import (DESIGN_DOC_ANSWER,
                                PITFALLS_ANSWER, RESEARCH_ANSWER, REVIEW_ANSWERS, render)
-    reviews = REVIEW_ANSWERS[:3] + (["No blocking findings.\n\nVERDICT: PASS"] if not survives else [])
+    reviews = REVIEW_ANSWERS[:2] + (["No blocking findings.\n\nVERDICT: PASS"] if not survives else [])
     if not survives:
         reviews = reviews[1:]
-    model = _CrashingModel([RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+    model = _CrashingModel([RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
                             DESIGN_DOC_ANSWER,
                             render({"tool.py": "print('ok')\n"}), *reviews, "VERDICT: PASS"], crash)
     result = DesignMode().run(tmp_path / "run", model=model, verdicts={"gate_strategy": "proceed"},
@@ -461,7 +469,7 @@ def test_crashed_branch_full_mode(tmp_path, monkeypatch, crash, survives):
     if survives:
         assert "proceed" in (tmp_path / "run" / "reviews" / "qa-gate.txt").read_text()
     else:
-        assert "health_checker" in (result.error or "")
+        assert "code_reviewer" in (result.error or "")
 
 
 @pytest.mark.parametrize("crash, survives", [(_VERIFIER_MARK, True),
@@ -484,32 +492,30 @@ def test_crashed_branch_fast_mode(tmp_path, monkeypatch, crash, survives):
 
 
 def test_finding_sources_json(tmp_path):
-    """create_ops.gate_qa, which a run lowered before design mode's judges still calls
-    with a verifier beside its reviews: round 1, QA and verifier findings go back
-    together; round 2, QA is fixed, the builder rebuts the verifier's finding, and the gate
-    proceeds. Each entry's fate and first_round/last_round are recorded."""
-    from refactory_dsh import create_ops
+    """The finding-sources record design_fast's QA gate writes on every visit
+    (`fast_ops._write_finding_sources_fast`): round 1, the QA and verifier findings are
+    open; round 2, QA is fixed, the builder rebuts the verifier's finding
+    (`create_ops.verifier_rebuttals`), and the gate proceeds. Each entry's fate, class and
+    first_round/last_round are recorded, and the rebuttal is listed beside the finding."""
+    from refactory_dsh import create_ops, fast_ops
 
-    VERIFICATION_FAIL = "BLOCKING: tool.py:1: negative values accepted\n\nVERDICT: FAIL"
-    QA_FAIL = "BLOCKING: tool.py:5: missing error handling\n\nVERDICT: FAIL"
+    verifier = ["tool.py:1: negative values accepted"]
     ctx = nn.RunContext(tmp_path)
+    ctx.enforce_writes = False
 
-    def attempt(qa, emit=""):
-        ctx.write_text("reviews/health-check.md", "health: passed\n")
-        ctx.write_text("reviews/code-review.md", "code: passed\n")
-        ctx.write_text("reviews/qa.md", qa)
-        ctx.write_text("reviews/qa-runs.json", VALID_QA_RUNS_JSON)
-        ctx.write_text("reviews/verification.md", VERIFICATION_FAIL)
-        if emit:
-            ctx.write_text("emit.txt", emit)
-        create_ops.synthesize_qa(ctx)
-        return create_ops.gate_qa(ctx)
+    fast_ops._write_finding_sources_fast(
+        ctx, {"checks": [], "findings": ["tool.py:5: missing error handling"]}, verifier)
+    ctx.write_text("emit.txt", "## Verifier findings\n"
+                   "negative values accepted → rebutted: false positive\n")
+    rebuttals = create_ops.verifier_rebuttals(ctx)
+    assert rebuttals == ["negative values accepted → rebutted: false positive"]
+    fast_ops._write_finding_sources_fast(ctx, {"checks": [], "findings": []}, verifier,
+                                         rebuttals, proceeding=True)
+    create_ops.record_verification_unresolved(ctx, verifier, rebuttals)
+    assert ctx.read_text("reviews/verification-unresolved.md") == (
+        "tool.py:1: negative values accepted — "
+        "negative values accepted → rebutted: false positive\n")
 
-    assert attempt(QA_FAIL) == "reloop"
-    # create's builder writes its own emission, so it answers the verifier there.
-    assert "respond in emit.txt under ## Verifier findings" in ctx.read_text("reviews/qa-gate.txt")
-    assert attempt("qa: passed", "## Verifier findings\n"
-                   "negative values accepted → rebutted: false positive\n") == "proceed"
     path = tmp_path / "reviews" / "finding-sources.json"
     assert path.exists(), "finding-sources.json must be written"
     data = json.loads(path.read_text())
@@ -523,15 +529,15 @@ def test_finding_sources_json(tmp_path):
         assert entry["class"] == "core"
         assert "first_round" in entry
         assert "last_round" in entry
-    qa_entries = [e for e in data if e["source"] == "qa_director"
+    qa_entries = [e for e in data if e["source"] == "focused_qa"
                   and "missing error handling" in e["finding"]]
-    assert len(qa_entries) >= 1, "QA finding must appear in finding-sources.json"
+    assert len(qa_entries) == 1, "QA finding must appear in finding-sources.json"
     assert qa_entries[0]["fate"] == "fixed", (
         f"QA finding fate should be 'fixed', got {qa_entries[0]['fate']!r}")
     assert qa_entries[0]["first_round"] == 1
     verifier_entries = [e for e in data if e["source"] == "verifier"
                         and "negative values accepted" in e["finding"]]
-    assert len(verifier_entries) >= 1, "verifier finding must appear"
+    assert len(verifier_entries) == 1, "verifier finding must appear"
     assert verifier_entries[0]["fate"] == "rebutted", (
         f"verifier finding fate should be 'rebutted', got {verifier_entries[0]['fate']!r}")
     assert verifier_entries[0]["first_round"] == 1
@@ -690,10 +696,10 @@ def test_a_repository_change_gives_the_verifier_only_the_unshared_methods(tmp_pa
     from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
                                RESEARCH_ANSWER, VERIFICATION_ANSWER, FakeModel, git_repo,
                                render)
-    model = FakeModel([RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+    model = FakeModel([RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
                        DESIGN_DOC_ANSWER,
                        render({"tool.py": "def build():\n    print('built')\n"}),
-                       "health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER,
+                       "code review: ok", "qa: ok", VERIFICATION_ANSWER,
                        "VERDICT: PASS"])
     mode = DesignMode()
     state = mode.state_dict()

@@ -174,7 +174,7 @@ describe('the cursor status a run leaves behind', () => {
     expect(recorded.status).toBe('refused')
     expect(recorded.error).toContain('gate gate')
     // dm-255: the refusal names the one real way to answer, not a command to invent.
-    expect(recorded.error).toContain(`answer it with \`refactory steer --run ${workdir} --verdict gate=<proceed|halt> `
+    expect(recorded.error).toContain(`answer it in words with \`refactory steer --run ${workdir} "…"\`, or with \`refactory steer --run ${workdir} --verdict gate=<proceed|halt> `
       + `[--note "…"]\`, then \`refactory graph-control resume --run ${workdir}\``)
   })
 

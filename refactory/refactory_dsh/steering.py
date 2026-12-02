@@ -34,6 +34,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import re
 import sys
 import uuid
 from contextlib import contextmanager
@@ -43,6 +44,9 @@ from typing import Any, Iterator, Mapping
 
 #: Where the ledger lives inside a run directory.
 LEDGER = "intent-ledger.md"
+
+#: The design a person approves at an approval gate (`Ledger.written`).
+DESIGN = "design.md"
 
 #: The kinds an entry can be. A constraint is not information: it has to be
 #: *respected*, not merely known, which is why it is a separate kind rather than a
@@ -203,6 +207,7 @@ class Ledger:
     def verdict(
         self, gate: str, value: str, *, approval: bool = False,
         review: str | None = None, answered: bool = False, reason: str = "",
+        by: str = "", delegation: str = "",
     ) -> dict[str, Any]:
         """Record a one-use answer for the current review, or explicit upfront approval.
 
@@ -233,6 +238,9 @@ class Ledger:
             "source": "upfront" if approval else "interactive",
             "consumed": "used" if answered else "no",
             **({"reason": " ".join(reason.split())} if reason.strip() else {}),
+            # The CEO answering a question the person handed it (`delegation`).
+            **({"by": by} if by else {}),
+            **({"delegation": delegation} if delegation else {}),
         }
         self._decision_entry(entry)
         return entry
@@ -293,9 +301,35 @@ class Ledger:
                     if fields.get("consumed") == "no" and fields.get("scope") == review:
                         return review  # skip the visit — the verdict is still pending
                     break  # latest verdict for this gate is not matching; record normally
-        self._decision_entry({"at": _now(), "kind": "gate-visit", "gate": gate,
-                              "review": review, "reads": json.dumps(sorted(reads))})
+        entry = {"at": _now(), "kind": "gate-visit", "gate": gate,
+                 "review": review, "reads": json.dumps(sorted(reads))}
+        written = self.written(reads)
+        if written:
+            entry["written"] = written
+        self._decision_entry(entry)
         return review
+
+    def written(self, reads: list[str] | tuple[str, ...]) -> str:
+        """When what a gate shows was last written, in the ledger's own time format, or ""
+        when none exists: its design (``design.md``) when it reads one -- the document the
+        person approves, whose last write is the design they are answering -- and otherwise
+        the newest of its declared review inputs (a directory's files included). Another
+        input written later (a delivery plan refreshed, say) is not a newer design. A gate's
+        visit records it, so what the person said after the design was written and before
+        the question was put belongs to that question (`design_ops.gate_corrections_due`)."""
+        if DESIGN in reads and (self.root / DESIGN).is_file():
+            reads = (DESIGN,)
+        times: list[float] = []
+        for rel in reads:
+            path = self.root / rel
+            if path.is_dir():
+                times += [child.stat().st_mtime for child in path.rglob("*") if child.is_file()]
+            elif path.is_file():
+                times.append(path.stat().st_mtime)
+        if not times:
+            return ""
+        stamp = datetime.datetime.fromtimestamp(max(times), datetime.timezone.utc)
+        return stamp.isoformat(timespec="seconds")
 
     def review(self, gate: str, reads: list[str] | tuple[str, ...]) -> str:
         """Fingerprint the declared review inputs, including missing files."""
@@ -380,9 +414,10 @@ class Ledger:
     def constraints(self) -> list[str]:
         return [entry["text"] for entry in self.entries() if entry["kind"] == "constraint"]
 
-    def render(self, *, entries: list[dict[str, Any]] | None = None) -> str:
-        """The prompt block, from current entries or one atomic dispatch snapshot."""
-        return render_entries(self.entries() if entries is None else entries)
+    def render(self, *, entries: list[dict[str, Any]] | None = None, shown: str = "") -> str:
+        """The prompt block, from current entries or one atomic dispatch snapshot; ``shown``
+        is the prompt it goes into (`render_entries`)."""
+        return render_entries(self.entries() if entries is None else entries, shown=shown)
 
 
 def parse_entries(text: str) -> list[dict[str, Any]]:
@@ -418,8 +453,30 @@ def parse_entries(text: str) -> list[dict[str, Any]]:
     return found
 
 
-def render_entries(entries: list[dict[str, Any]]) -> str:
+#: How the ledger block shows the Initial Idea when the prompt above it already quotes it:
+#: the brief is the request itself, and every prompt that has a ``Brief:`` line carries it
+#: in full, so the block points at that copy rather than pasting a second one.
+INITIAL_IDEA_SHOWN = "(the brief, quoted in full above)"
+
+
+def quotes_brief(prompt: str, brief: str) -> bool:
+    """Whether ``prompt`` carries ``brief`` as its ``Brief:`` block: a line that opens with
+    ``Brief:`` and holds the whole brief, ending at a line's end (line breaks and runs of
+    spaces aside). A brief that only occurs inside other text is not quoted there."""
+    words = str(brief).split()
+    if not words or not prompt:
+        return False
+    block = r"^Brief:[ \t]*" + r"\s+".join(re.escape(word) for word in words) + r"[ \t]*$"
+    return re.search(block, prompt, re.MULTILINE) is not None
+
+
+def render_entries(entries: list[dict[str, Any]], *, shown: str = "") -> str:
     """Render supplied entries; empty input leaves an unsteered prompt unchanged.
+
+    ``shown`` is the prompt the block is added to. An Initial Idea that prompt already
+    carries as its ``Brief:`` block (`quotes_brief`) is rendered as a pointer to it
+    (`INITIAL_IDEA_SHOWN`), so the brief is not pasted twice; every other entry,
+    corrections and notes included, is rendered as written.
 
     Bookkeeping kinds (gate-visit, verdict, verdict-use) are stored in the
     ledger for routing but filtered out of rendered prompts (E12).
@@ -437,6 +494,13 @@ def render_entries(entries: list[dict[str, Any]]) -> str:
     user_entries = [e for e in renderable if e.get("source", "user-relayed") != "ceo"]
     ceo_entries = [e for e in renderable if e.get("source", "user-relayed") == "ceo"]
     sections: list[str] = []
+
+    def text(entry: dict[str, Any]) -> str:
+        body = str(entry["text"])
+        if entry.get("kind") == "Initial Idea" and quotes_brief(shown, body):
+            return INITIAL_IDEA_SHOWN
+        return body
+
     if user_entries:
         lines = [
             "## What the user has said", "",
@@ -444,7 +508,7 @@ def render_entries(entries: list[dict[str, Any]]) -> str:
             "since. Entries marked `constraint` must be respected, not merely known.", "",
         ]
         for entry in user_entries:
-            lines.append(f"- **[{entry['at']}] [{entry['kind']}]** {entry['text']}")
+            lines.append(f"- **[{entry['at']}] [{entry['kind']}]** {text(entry)}")
         sections.append("\n".join(lines))
     if ceo_entries:
         lines = [
@@ -578,7 +642,9 @@ def prompt_with_ledger(prompt: str, ledger: Ledger, *, entries: list[dict[str, A
     end = prompt.find(STEERING_END, start)
     if start >= 0 and end >= start:
         prompt = prompt[:start].rstrip() + prompt[end + len(STEERING_END):]
-    block = ledger.render(entries=entries)
+    # Rendered against the prompt as it stands without this layer's block, so a brief the
+    # prompt quotes is pointed at, not repeated (`render_entries`).
+    block = ledger.render(entries=entries, shown=prompt)
     if not block:
         return prompt
     return f"{prompt}\n\n{STEERING_START}\n{block}{_citation_block(ledger, tools=tools)}\n{STEERING_END}"
@@ -605,6 +671,12 @@ def annotate(workflow: Any, ledger: Ledger) -> Any:
     return workflow
 
 
+#: How a gate that only routes says so, at the start of its notes: `design_probe_steps`
+#: looks through it to the steps it routes to (create's front-end switches, C49, mark
+#: theirs with it).
+ROUTER_MARK = "Routes only."
+
+
 def design_probe_steps(workflow: Any) -> dict[str, str]:
     """Find the design-writing node from graph declarations.
 
@@ -612,6 +684,11 @@ def design_probe_steps(workflow: Any) -> dict[str, str]:
     'reloop' conditioned edge back to the writer, another node that reads F and
     leads into that gate (the check that verifies the writer's claims, including
     the probe ids it cites), and a downstream user gate that also reads F.
+
+    Routers (a gate no person answers whose notes start with `ROUTER_MARK`: create's
+    front-end switches, C49) are looked through: a reloop edge to a router names the writers it routes to, and a file a
+    router after the writer writes counts as the writer's (create's merged ``plan`` writes its design, which ``route_design`` makes
+    design.md). So create's ``design`` and ``plan`` are both its writers.
 
     Works on both the pre-lowered workflow (``build()``) and the IR
     (``to_workflow()``), using ``_is_gate_node`` / ``_is_user_gate``.
@@ -639,26 +716,75 @@ def design_probe_steps(workflow: Any) -> dict[str, str]:
         cond = _edge_condition(edge)
         outgoing.setdefault(src, []).append((dst, cond))
 
+    def _is_router(node_id: str) -> bool:
+        """A step that only routes: a gate no person answers whose notes start with
+        `ROUTER_MARK` (create's front-end switches, C49). The writer pattern looks
+        through it. Its notes are the IR gate's ``gate_prompt``."""
+        node = nodes.get(node_id)
+        if node is None or not _is_gate_node(node) or _is_user_gate(node):
+            return False
+        notes = getattr(node, 'notes', None) or getattr(node, 'gate_prompt', None) or ''
+        return str(notes).startswith(ROUTER_MARK)
+
+    def _through_routers(node_id: str, seen: set[str]) -> set[str]:
+        """The steps ``node_id`` stands for: itself, or the steps a router leads to."""
+        if node_id in seen:
+            return set()
+        seen.add(node_id)
+        if not _is_router(node_id):
+            return {node_id}
+        found: set[str] = set()
+        for dst, _ in outgoing.get(node_id, []):
+            found |= _through_routers(dst, seen)
+        return found
+
+    def _provides(node_id: str) -> set[str]:
+        """What a writer's work becomes: its writes, and the files a router after it writes
+        from them (create's merged plan's design, made design.md by `route_design`),
+        looking past the steps that are not agents or a person's gate."""
+        provided = set(getattr(nodes[node_id], 'writes', ()) or ())
+        pending, seen = [dst for dst, _ in outgoing.get(node_id, [])], {node_id}
+        while pending:
+            step = pending.pop()
+            if step in seen or step not in nodes:
+                continue
+            seen.add(step)
+            node = nodes[step]
+            if _is_agent_node(node) or _is_user_gate(node):
+                continue
+            if _is_router(step):
+                provided |= set(getattr(node, 'writes', ()) or ())
+            pending.extend(dst for dst, _ in outgoing.get(step, []))
+        return provided
+
+    # A gate's reloop edge names the writer it sends back to, directly or through routers.
+    sent_back: dict[str, set[str]] = {}
+    for gate_id, gate_node in nodes.items():
+        if not _is_gate_node(gate_node):
+            continue
+        for dst, cond in outgoing.get(gate_id, []):
+            if cond == 'reloop':
+                for writer in _through_routers(dst, set()):
+                    sent_back.setdefault(writer, set()).add(gate_id)
+
+    user_reads: set[str] = set()
+    for ug_node in nodes.values():
+        if _is_user_gate(ug_node):
+            user_reads |= set(getattr(ug_node, 'reads', ()) or ())
+
     result: dict[str, str] = {}
 
     for nid, node in nodes.items():
         if not _is_agent_node(node):
             continue
-        writes = set(getattr(node, 'writes', ()) or ())
-        if not writes:
+        if not (getattr(node, 'writes', ()) or ()):
             continue
-        user_reads: set[str] = set()
-        for ug_node in nodes.values():
-            if _is_user_gate(ug_node):
-                user_reads |= set(getattr(ug_node, 'reads', ()) or ())
-        shown = writes & user_reads
+        shown = _provides(nid) & user_reads
         if not shown:
             continue
 
-        for gate_id, gate_node in nodes.items():
-            if not _is_gate_node(gate_node) or gate_id == nid:
-                continue
-            if not any(dst == nid and cond == 'reloop' for dst, cond in outgoing.get(gate_id, [])):
+        for gate_id in sent_back.get(nid, ()):
+            if gate_id == nid:
                 continue
             # A check between the writer and its gate reads what the writer wrote.
             checked = any(
@@ -853,9 +979,13 @@ def interactive(
     return annotate(workflow, ledger), ledger
 
 
-#: Maps a verdict label to the note kind ``console._steer`` should use when the
-#: person gives ``--verdict`` and ``--note`` together with no explicit ``--kind``.
-NOTE_KINDS: dict[str, str] = {"reloop": "correction", "proceed": "constraint"}
+#: Maps a verdict label to the note kind a note given with that verdict records, when
+#: no kind is named: ``console._steer`` (``--verdict`` with ``--note`` and no ``--kind``)
+#: and the gate bridge's ``answer`` (a GUI or panel answer with feedback) both read it,
+#: so one answer records the same entry on either path. A proceed's note is a
+#: ``correction`` to the design it approves, the kind `pick_gate_corrections` and
+#: ``apply_corrections`` are written for.
+NOTE_KINDS: dict[str, str] = {"reloop": "correction", "proceed": "correction"}
 
 
 def strip_steering(text: str) -> str:
@@ -871,6 +1001,74 @@ def strip_steering(text: str) -> str:
     if end < 0:
         return text
     return text[:start].rstrip() + text[end + len(STEERING_END):]
+
+
+def _ledger_field(entry: dict[str, Any], name: str) -> str:
+    """One ``name: value`` line of a ledger decision entry, or ``""``."""
+    found = re.search(rf'^{name}:\s*(.+)$', str(entry.get("text") or ""), re.MULTILINE)
+    return found.group(1).strip() if found else ""
+
+
+def _said_since_written(recent: list[dict[str, Any]], visit: dict[str, Any]) -> list[dict[str, Any]]:
+    """Of the person's corrections since the last answer, those given once what the gate
+    shows was last written (the visit's ``written``, `Ledger.visit`): said to this design,
+    though before its question was put. None for a visit that recorded no time."""
+    written = _ledger_field(visit, "written")
+    if not written:
+        return []
+    found: list[dict[str, Any]] = []
+    for entry in recent:
+        if str(entry.get("at") or "") >= written and entry["text"] not in {e["text"] for e in found}:
+            found.append(entry)
+    return found
+
+
+def gate_reloop_feedback(workdir: Path, gate: str) -> str:
+    """The person's reloop feedback for ``gate``: their correction and constraint entries
+    for its latest reloop verdict. Returns the person's exact words.
+
+    Those recorded while the gate asked -- from its visit (the first ``gate-visit`` since
+    the last verdict, as `gate_corrections_due` reads it) to the reloop verdict -- and
+    those recorded after the verdict, until the next verdict or the gate's next ask. A
+    person who types what is wrong and then answers reloop means it for that reloop
+    (C26); a note given before the gate asked belongs to an earlier step."""
+    ledger_path = Path(workdir) / LEDGER
+    if not ledger_path.exists():
+        return ""
+    entries = parse_entries(ledger_path.read_text())
+
+    latest: list[str] = []
+    current: list[str] | None = None
+    asking = False
+    asked: list[str] = []
+    recent: list[dict[str, Any]] = []
+    elsewhere = False
+    for entry in entries:
+        kind = entry.get("kind", "")
+        if kind == "gate-visit":
+            if _ledger_field(entry, "gate") == gate and not asking:
+                asking, current = True, None
+                asked = [said["text"] for said in _said_since_written(recent, entry)]
+            elif _ledger_field(entry, "gate") != gate:
+                recent, elsewhere = [], True
+            continue
+        if kind == "verdict":
+            if (_ledger_field(entry, "gate") == gate
+                    and _ledger_field(entry, "verdict").lower() == "reloop"):
+                current = latest = list(asked)
+            else:
+                current = None
+            asking, asked, recent, elsewhere = False, [], [], False
+            continue
+        if kind in ("correction", "constraint"):
+            if entry.get("scope") == "product" and entry.get("source") == "user-relayed":
+                if current is not None:
+                    current.append(entry["text"])
+                elif asking:
+                    asked.append(entry["text"])
+                elif not elsewhere:
+                    recent.append(entry)
+    return "\n".join(latest)
 
 
 __all__ = [
@@ -892,10 +1090,43 @@ __all__ = [
     "citations",
     "fidelity",
     "for_run",
+    "gate_reloop_feedback",
     "interactive",
     "outputs_in",
     "strip_steering",
 ]
+
+
+def _gate_reply(request: dict[str, Any], review: str) -> dict[str, Any]:
+    """The gate bridge's ``read`` and ``confirm``: a reply in words at the question.
+
+    Returns the reading's ``status`` and its one-line ``echo``; with an applied approval or
+    send-back, the ``verdict`` the spine routes on and the send-back's ``feedback``. A
+    reply that cannot be read or done is ``refused`` with the echo saying why, never an
+    error: the question is put again.
+    """
+    from refactory_dsh import reply
+
+    live = {"gate": str(request["gate"]), "labels": list(request["labels"]), "review": review,
+            "ask": str(request.get("ask") or "")}
+    try:
+        if request["action"] == "read":
+            reading = reply.respond(Path.cwd(), str(request.get("text") or ""),
+                                    source="user-relayed", channel="gate", live=live)
+        elif request.get("yes") is True:
+            reading = reply.confirm(Path.cwd(), str(request.get("id") or ""), channel="gate", live=live)
+        else:
+            reading = reply.decline(Path.cwd(), str(request.get("id") or ""), channel="gate")
+    except reply.ReplyError as exc:
+        return {"status": reply.REFUSED, "echo": str(exc)}
+    result: dict[str, Any] = {"id": reading.id, "status": reading.status, "echo": reading.echo,
+                              "action": reading.action}
+    verdict = reading.applied.get("verdict") if reading.status == reply.APPLIED else None
+    if verdict:
+        result["verdict"] = verdict
+        if verdict == reply.SEND_BACK:
+            result["feedback"] = "\n\n".join(reading.corrections)
+    return result
 
 
 def main() -> int:
@@ -907,8 +1138,24 @@ def main() -> int:
         review = ledger.review(gate, request["reads"])
         labels = request["labels"]
         if request["action"] == "begin":
+            from refactory_dsh.reply import noted_at_gate
+
             review = ledger.visit(gate, request["reads"])
-            result = {"review": review, "verdict": ledger.take_verdict(gate, review, labels)}
+            result = {"review": review, "verdict": ledger.take_verdict(gate, review, labels),
+                      # What the person corrected while this question asked: it is put
+                      # again with them shown (`reply.noted_at_gate`).
+                      "noted": noted_at_gate(Path.cwd(), gate)}
+            if result["verdict"] == "reloop":
+                # A send-back given before the question was put (a steer, or a send-back
+                # while the run worked): its words are the feedback the reloop carries,
+                # as an answer at the question carries its own.
+                result["feedback"] = gate_reloop_feedback(Path.cwd(), gate)
+        elif request["action"] in ("read", "confirm"):
+            # The person's own words at the question (`reply`): read, then applied at once
+            # with the review it was asked for, or kept waiting for their yes.
+            if review != request["review"]:
+                raise SteeringError(f"gate {gate!r} review inputs changed while awaiting the answer; ask again")
+            result = _gate_reply(request, review)
         elif request["action"] == "poll":
             if review != request["review"]:
                 raise SteeringError(f"gate {gate!r} inputs changed while awaiting the answer")
@@ -920,12 +1167,12 @@ def main() -> int:
             if verdict not in [l.lower() for l in labels] and verdict != "halt":
                 raise SteeringError(f"gate {gate!r} does not accept {verdict!r}")
             result = ledger.verdict(gate, verdict, review=review, answered=True)
-            # Record feedback as steering in the intent ledger.  The kind matches
-            # what ``console steer --kind correction`` records for the same note,
-            # so both gate-answer paths produce the same entry kind (ASK-2a).
+            # Record feedback as steering in the intent ledger, with the kind
+            # ``console steer`` records for a note given with the same verdict
+            # (``NOTE_KINDS``), so both gate-answer paths produce the same entry (ASK-2a).
             feedback = str(request.get("feedback") or "").strip()
             if feedback:
-                kind = str(request.get("kind", "")) or ("correction" if verdict == "reloop" else "correction" if verdict == "proceed" else "info")
+                kind = str(request.get("kind", "")) or NOTE_KINDS.get(verdict, "info")
                 ledger.note(kind, feedback)
         else:
             raise SteeringError("unknown user-gate decision action")

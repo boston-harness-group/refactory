@@ -22,6 +22,11 @@ from typing import Any
 from refactory_dsh.create_ops import MARKER_RULE
 from refactory_dsh.probe_rerun import PROBE_TIMEOUT_S, PROBES_TOTAL_S
 
+#: The warning about stubbing refactory modules, included only when the target is
+#: refactory itself or for package acceptance.
+STUB_WARNING = ("Never stub refactory modules in a probe "
+                "(no `sys.modules` stand-in for `refactory_dsh`): they import for real here. ")
+
 #: The most wall time the review fork's verifier session may take, on either runtime.
 #: It runs beside the three reviews, which take about eight minutes, so a verifier
 #: inside this bound adds little or nothing to the round. Its prompt asks for less,
@@ -186,9 +191,9 @@ is a comment stating the requirement, the failure point and the expected outcome
 delete any `reviews/probes/` an earlier attempt left. A probe file must not just call an
 existing repository test (pytest on an existing test id, or importing and calling a test
 function): it makes its own check. Each PROBED line in reviews/verification.md names its
-probe file (`reviews/probes/<file>`). After you finish, the runtime reruns every probe
+probe file (`reviews/probes/<file>`). {{stub_warning}}After you finish, the runtime reruns every probe
 file on this attempt in a fresh checkout (""" + str(PROBE_TIMEOUT_S) + """ s each,
-""" + str(PROBES_TOTAL_S) + """ s in all): a probe that fails is a blocking defect, and a
+""" + str(PROBES_TOTAL_S) + """ s in all): a probe that fails on the product is a blocking defect, and a
 PROBED line whose file is missing or only calls an existing test is UNVERIFIED.
 
 Each probe states the exact command you ran and its output. If a probe fails
@@ -223,6 +228,15 @@ Then the edge-case sweep: per requirement, each class as PROBED (probe file
 `reviews/probes/<file>`, command, output, result), "READ, not probed", NOT APPLICABLE (why) or UNCHECKED. Then the existing verification methods below.
 """
 
+#: The edge-case sweep's runtime class in `_HUNK_REVERT_METHOD`: refactory's own two
+#: runtimes (the walker and the spine). A build loop whose artifact is a package of modes
+#: leaves it out of its verifier's prompt (`build_loop.wire_build_loop`).
+_SWEEP_START = "- Both runtimes: whenever the brief names both the walker and the spine"
+_SWEEP_END = "is not shown built there.\n"
+RUNTIMES_SWEEP = _HUNK_REVERT_METHOD[
+    _HUNK_REVERT_METHOD.index(_SWEEP_START):
+    _HUNK_REVERT_METHOD.index(_SWEEP_END, _HUNK_REVERT_METHOD.index(_SWEEP_START)) + len(_SWEEP_END)]
+
 _HUNK_REVERT_JUDGING = """
 ### Judging
 - A hunk implementing a requirement or correction that no test catches when reverted:
@@ -248,7 +262,8 @@ def _verifier_prompt(methods: str) -> str:
         "a cited file:line chain>\n"
         + MARKER_RULE + "\n\n"
         "design.md is in the run directory. Do NOT read it, or strategy.json, "
-        "or any review files. You verify the change against the brief and the "
+        "or any review files, or the session transcripts under "
+        ".refactory/workers/. You verify the change against the brief and the "
         "repository only.\n\n"
         "End with a line that is exactly VERDICT: PASS when there are no "
         "blocking findings, or VERDICT: FAIL when there are any."
@@ -271,7 +286,8 @@ def _design_verifier_prompt(methods: str) -> str:
         "a cited file:line chain>\n"
         + MARKER_RULE + "\n\n"
         "design.md is in the run directory. Do NOT read it, or strategy.json, "
-        "or any review files. You verify the change against the brief and the "
+        "or any review files, or the session transcripts under "
+        ".refactory/workers/. You verify the change against the brief and the "
         "repository only.\n\n"
         "End with a line that is exactly VERDICT: PASS when there are no "
         "blocking findings, or VERDICT: FAIL when there are any."
@@ -306,9 +322,67 @@ def parse_verification_findings(ctx: Any) -> list[str]:
     return findings
 
 
+#: What a package says its output is, and what that output must do to count, by kind (C57).
+#: A package declares one (``wire_verification(..., output_kind=, success_condition=)``,
+#: from its plan's ``output``), so the verifier judges whether the output meets the
+#: package's own condition, not whether the brief's subject was fixed: a test that
+#: reproduces a bug is correct output when it fails on the code as it is.
+OUTPUT_KINDS: dict[str, str] = {
+    "changes_code": "a change to code: the change does what the brief asks, in the code it names",
+    "writes_test": "a test: it tests what the brief describes; a test written to reproduce a defect "
+                   "fails on the code as it is, for the reason the brief gives, and is correct output "
+                   "when it does -- the defect is not this run's to fix",
+    "writes_check": "a check (a command, script or rule that decides pass or fail): it passes on what "
+                    "the brief calls good and fails on what it calls bad",
+    "writes_report": "a report: what it says is true of its inputs, and it covers what the brief asks "
+                     "it to",
+}
+
+#: Where the full brief and every input of the run are written for the verifier (C57):
+#: a package's own brief fact may be shortened, and the verifier judges against all of it.
+VERIFICATION_INPUTS = "verification-inputs.md"
+
+#: The output and success condition the verifier is told, for a declared package.
+_OUTPUT_SECTION = (
+    "## What this mode produces, and when it has succeeded\n"
+    "Output kind: {kind}, {meaning}.\n"
+    "Success condition, as the package declares it: {condition}\n"
+    "Judge whether the output meets this success condition, on the inputs the run was given. "
+    "Do not judge it by another standard: if the output is a test or a check, whether the code "
+    "under test is correct is not what you verify. The full brief and every input this run was "
+    "given, unshortened, are in " + VERIFICATION_INPUTS + " in the run directory: read it first.\n\n"
+)
+
+
 #: What the generic verification gate leaves for ``repo_change.report`` when the
 #: verifier did not pass the change: the report then says ``verified: false``.
-VERIFICATION_RESULT_FILE = "reviews/verification-result.json"
+#: Defined in the core `run_state`, which both runtimes read a run's outcome from.
+from refactory_dsh.run_state import VERIFICATION_RESULT_FILE  # noqa: E402
+
+#: The exit code of a run that finished with ``verified: false`` (C60): done, but the
+#: independent verifier did not pass its result. ``--unverified-ok`` keeps exit 0 for a
+#: script that only asks whether the run finished.
+UNVERIFIED_EXIT_CODE = 5
+
+#: The status a finished run with ``verified: false`` has (`refactory status`'s ``state``).
+UNVERIFIED_STATE = "finished_unverified"
+
+
+def unverified(workdir: Any) -> list[str] | None:
+    """What the verifier left unresolved in the run at ``workdir``, or None when the run
+    is not marked ``verified: false`` (`VERIFICATION_RESULT_FILE`; `run_state.unverified`)."""
+    from refactory_dsh.run_state import unverified as recorded
+
+    return recorded(workdir)
+
+
+def unverified_message(unresolved: list[str]) -> str:
+    """The run's ending for a run that is done but not verified."""
+    first = unresolved[0] if unresolved else "(see the verifier's report)"
+    first = first if len(first) <= 200 else first[:200] + "…"
+    return (f"refactory: done, unverified — the independent verifier did not pass this result "
+            f"({len(unresolved)} finding(s); the first: {first}; all of them: "
+            "reviews/verification-unresolved.md)")
 
 
 def gate_verification_generic(ctx: Any) -> str:
@@ -324,6 +398,12 @@ def gate_verification_generic(ctx: Any) -> str:
     """
     from refactory_dsh import target_guard
 
+    if not ctx.exists(VERIFICATION_INPUTS):
+        # A package that declares no success check (`wire_verification`'s output_kind):
+        # said once per verification, among the run's warnings.
+        target_guard.warn("this mode declares no output kind or success condition for its verifier "
+                          "(wire_verification's output_kind, success_condition), so the verifier "
+                          "judged its output against the brief alone")
     findings = parse_verification_findings(ctx)
     if not findings:
         ctx.write_text("reviews/verification-gate.txt", "proceed: no blocking finding\n")
@@ -347,17 +427,59 @@ def gate_verification_generic(ctx: Any) -> str:
     return "proceed"
 
 
+def write_verification_inputs(ctx: Any) -> dict[str, Any]:
+    """Write `VERIFICATION_INPUTS`: the run's brief and every input it was given, in full.
+
+    The package's own ``brief`` fact is what its prepare made of the person's words, and
+    may be a shortened form (c1_m4_1130_1116: a bug report cut to 300 characters); the
+    verifier reads what the person gave instead: ``brief.json``, every knob with a value,
+    and the task's fields. Agent-prompt knobs are the mode's own text and are left out.
+    """
+    import json
+
+    lines = ["# The brief and the inputs of this run", ""]
+    brief = ctx.read_json("brief.json", {}) if ctx.exists("brief.json") else {}
+    if isinstance(brief, dict) and brief:
+        lines += ["## brief.json", "", "```json", json.dumps(brief, indent=2, default=str), "```", ""]
+    given: dict[str, Any] = {}
+    for source in (dict(getattr(ctx, "knobs", {}) or {}), dict(getattr(ctx, "task", {}) or {})):
+        for name, value in source.items():
+            if name.endswith(("__system_prompt", "__prompt_template", "__task")) or value in (None, "", [], {}):
+                continue
+            given[str(name)] = value
+    lines += ["## Inputs", ""]
+    for name, value in sorted(given.items()):
+        text = value if isinstance(value, str) else json.dumps(value, default=str)
+        lines += [f"### {name}", "", "```", str(text), "```", ""]
+    ctx.write_text(VERIFICATION_INPUTS, "\n".join(lines))
+    return {}
+
+
 def wire_verification(graph: Any, *, check_node: str, proceed_target: str,
-                      evaluator: str = "") -> None:
+                      evaluator: str = "", output_kind: str = "", success_condition: str = "") -> None:
     """Add verifier and gate_verification nodes for custom wiring (fix_pack).
 
     Full-mode and fast-mode graphs add the verifier directly to the review fork;
     only the custom form (``check_node`` and ``proceed_target`` required) remains::
 
-      check_node →(proceed) verifier → gate_verification →(proceed) proceed_target
-                                                            →(reloop) emit
+      check_node →(proceed) [verification_inputs →] verifier → gate_verification →(proceed) proceed_target
+
+    ``output_kind`` (one of `OUTPUT_KINDS`) and ``success_condition`` are what the
+    package declares its output is and when it has succeeded, from its plan's ``output``
+    (C57). With them, the verifier is told to judge the output against that condition,
+    and a `write_verification_inputs` step first writes the run's brief and inputs in full
+    for it. A package that declares neither keeps the verifier it had, which judges the
+    change against the brief, and each run's verification gate warns about it.
     """
     from refactory_dsh.nn import Node
+
+    output_kind = output_kind.strip()
+    if output_kind and output_kind not in OUTPUT_KINDS:
+        raise ValueError(f"wire_verification: output_kind {output_kind!r} is not one of "
+                         f"{', '.join(OUTPUT_KINDS)}")
+    if success_condition.strip() and not output_kind:
+        raise ValueError("wire_verification: a success_condition needs its output_kind")
+    declared = bool(output_kind)
 
     OPS_GENERIC = "refactory_dsh.verification"
 
@@ -368,10 +490,20 @@ def wire_verification(graph: Any, *, check_node: str, proceed_target: str,
 
     # Inline on the main path, a verifier that ran out of time would fail the run, so
     # this one keeps the route's envelope rather than the review fork's bound.
+    prompt = FULL_VERIFIER_PROMPT
+    if declared:
+        section = _OUTPUT_SECTION.format(kind=output_kind, meaning=OUTPUT_KINDS[output_kind],
+                                         condition=success_condition.strip() or OUTPUT_KINDS[output_kind])
+        prompt = prompt.replace("Brief: {{brief}}\n\n", "Brief: {{brief}}\n\n" + section, 1)
+        graph.add(Node(
+            "verification_inputs", "op", call=f"{OPS_GENERIC}:write_verification_inputs",
+            writes=(VERIFICATION_INPUTS,),
+            notes="write the run's brief and every input in full, for the verifier (C57)",
+        ))
     graph.add(Node(
         "verifier", "agent",
-        prompt_template=FULL_VERIFIER_PROMPT,
-        reads=("brief.json", "changes.diff"),
+        prompt_template=prompt,
+        reads=("brief.json", "changes.diff", *((VERIFICATION_INPUTS,) if declared else ())),
         writes=("reviews/verification.md",),
         produces=("verification",),
         role="code_reviewer",
@@ -406,7 +538,11 @@ def wire_verification(graph: Any, *, check_node: str, proceed_target: str,
                    if not (e.source == src and e.target == dst
                            and e.condition == src_condition)]
 
-    graph.connect(src, "verifier", condition=src_condition)
+    if declared:
+        graph.connect(src, "verification_inputs", condition=src_condition)
+        graph.connect("verification_inputs", "verifier")
+    else:
+        graph.connect(src, "verifier", condition=src_condition)
     graph.connect("verifier", "gate_verification")
     graph.connect("gate_verification", dst, condition="proceed")
     graph.connect("gate_verification", "emit", condition="reloop")

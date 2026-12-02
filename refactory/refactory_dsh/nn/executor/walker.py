@@ -17,7 +17,7 @@ from ..graph import PROCEED, Graph, Node, op_io
 from ..loops import loop_edges
 from ..mode import RunResult
 from ..record import RunRecord
-from .context import ModelClient, RunContext, Step, Verdict, _SENTINEL, render
+from .context import ModelClient, RunContext, Step, Verdict, _SENTINEL, count_attempt, render
 from .failures import (
     ExecutionError,
     GateStop,
@@ -628,6 +628,10 @@ class Executor:
 
             self.ctx.iteration = len(self.steps)
             self.ctx.node_id = current
+            # Counted for the nodes the spine runs through its node runner too (an op, a
+            # function gate), so the two runtimes keep the same count (`count_attempt`).
+            if node.kind == "op" or (node.kind == "gate" and node.evaluator):
+                self.ctx.attempt = count_attempt(self.ctx.workdir, current)
             # As authored, as the spine hands them to its ops (`graph.op_io`).
             self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
             self.ctx._produced = set()  # noqa: SLF001
@@ -642,6 +646,24 @@ class Executor:
             except GateStop as exc:
                 error = str(exc)
                 self._record(exc.gate, error=error, outcome="refused")
+                current = None
+                break
+            except KeyboardInterrupt:
+                # The person's pause (`reply._pause` leaves its marker, then stops the
+                # walker): this step is stopped, not failed. The run goes on from it when
+                # it is resumed, its work kept, and it is told it was interrupted
+                # (`interruption`). Any other interrupt is the crash it always was.
+                from refactory_dsh import interruption
+
+                asked = self.ctx.workdir / interruption.PAUSE_REQUESTED
+                if not asked.exists():
+                    raise
+                asked.unlink(missing_ok=True)
+                if node.kind == "agent":
+                    interruption.mark(self.ctx.workdir, node.id)
+                error = f"{node.id}: paused by the person; nothing is lost, and it carries on from here"
+                self._record(node.id, error=error, outcome="pending")
+                self._write_status("paused", [node.id], error=error)
                 current = None
                 break
             except HaltStop as exc:
@@ -700,7 +722,7 @@ class Executor:
                 # nothing, as the spine's resume of a done run does.
                 self._record("", outcome="completed")
                 self._write_status("done", [])
-            elif self._status not in ("refused", "halted", "failed"):
+            elif self._status not in ("refused", "halted", "failed", "paused"):
                 self._write_status("failed", [current] if current else [], error=error, failed=current)
 
         gate_stop_id = None
@@ -726,6 +748,7 @@ class Executor:
             gate_verdicts=dict(self.record.gate_verdicts),
             gate_exhausted=list(self.record.gate_exhausted),
             item_records=list(self._item_records),
+            verified=_verified(self.ctx.workdir) if error is None else None,
         )
 
     # ── one branch of a fork, or one pass of a data node ───────────────────
@@ -787,6 +810,10 @@ class Executor:
                 continue
             self.ctx.iteration = len(self.steps)
             self.ctx.node_id = current
+            # Counted for the nodes the spine runs through its node runner too (an op, a
+            # function gate), so the two runtimes keep the same count (`count_attempt`).
+            if node.kind == "op" or (node.kind == "gate" and node.evaluator):
+                self.ctx.attempt = count_attempt(self.ctx.workdir, current)
             # As authored, as the spine hands them to its ops (`graph.op_io`).
             self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
             self.ctx._produced = set()  # noqa: SLF001
@@ -1056,6 +1083,7 @@ class Executor:
             "read_renames": dict((node.renames or {}).get("reads") or {}),
             "memory": self.ctx.memory,
             "iteration": self.ctx.iteration,
+            "attempt": self.ctx.attempt,
             "verdicts": dict(self.ctx.verdicts),
             "enforce_writes": self.ctx.enforce_writes,
         }
@@ -1369,6 +1397,10 @@ class Executor:
         # The node's own bound on its session, as the spine applies it (#307).
         if node.timeout_s is not None and callable(getattr(client, "with_wall", None)):
             client = client.with_wall(node.timeout_s)
+        # A fix for the builder resumes its last session where the runtime can, as the
+        # spine's worker does (`workers.resumable`, `worker_node.execute`).
+        from refactory_dsh.workers import resumable
+        client = resumable(client, self.ctx.workdir, node.id, self.ctx.facts)
         # Re-fill feedback keys before rendering — a failure to re-derive
         # a declared key refuses the dispatch (dm-120).
         values = {**self.ctx.knobs, **self.ctx.facts}
@@ -1411,6 +1443,10 @@ class Executor:
         previous = previous_output(self.ctx.workdir, node.writes, sees_run_dir=(
             not tool_policies.no_effect(node.tool_policy) and not node.workspace)) if feedback else ""
         prompt = with_feedback(render(_pt, self.ctx), feedback, previous)
+        # A step the person's pause stopped mid-work is told so, with what it had changed
+        # (`interruption`), as the spine's worker tells it.
+        from refactory_dsh import interruption
+        prompt = interruption.with_notice(prompt, self.ctx.workdir, node.id, writes=node.writes)
         system = render(_spt, self.ctx) if _spt else ""
         # Gap 20 / correction C: detect unresolved template keys and emit
         # run_warning events, matching the spine (index.ts:1800-1811).
@@ -1515,6 +1551,13 @@ class Executor:
             ledger = Ledger(self.ctx.workdir)
             labels = [str(edge.condition) for edge in self.graph.out_edges(node.id)]
             verdict = ledger.take_verdict(node.id, ledger.visit(node.id, node.reads), labels)
+            if verdict == "reloop":
+                # A send-back's words go with it, as the spine's gate bridge returns them.
+                from refactory_dsh.steering import gate_reloop_feedback
+
+                feedback = gate_reloop_feedback(self.ctx.workdir, node.id)
+                if feedback:
+                    verdict = Verdict(verdict, reason=feedback)
         if not verdict:
             if node.gate_kind == "user":
                 raise GateStop(
@@ -1632,6 +1675,13 @@ class Executor:
             self.record.gate(self.graph, node.id, verdict, target=selected.target, retry=retry,
                              reason=_clipped(why.strip()))
         return selected.target, Verdict(selected.condition or "", reason=why)
+
+
+def _verified(workdir: Path) -> bool | None:
+    """False when the run at ``workdir`` finished with ``verified: false`` (C60)."""
+    from refactory_dsh.run_state import unverified
+
+    return False if unverified(workdir) is not None else None
 
 
 def execute(

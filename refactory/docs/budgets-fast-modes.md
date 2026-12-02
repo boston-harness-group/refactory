@@ -2,7 +2,7 @@
 
 `default_pack/create_fast`, `default_pack/edit_fast` and `default_pack/design_fast`
 are ordinary, inspectable modes for small, purposeful tasks. They omit research
-and reviewer fan-out and allow one repair by default. The existing `create`,
+and reviewer fan-out and allow two repairs by default. The existing `create`,
 `edit` and `design` modes remain available with their full graphs.
 
 | Mode | Sequential work and required validation |
@@ -64,7 +64,14 @@ gate, so it opens no pull request: its work stays on the run's branch, which
 pushes only a base GitHub already has, so it cannot deliver that branch for you.
 `--no-worktree` writes `.factory/artifacts/<name>` instead.
 
-To change a directory that is not a git repository, pass
+`--target` may also name a plain folder, one in no git repository: the run snapshots
+it into `<run>/target-snapshot/`, works on a branch there, and gives the change back as
+`<run>/result/changes.patch` plus the changed files under `<run>/result/files/`; the
+folder itself is only read (a step that writes there is refused, and the guard puts
+back what it wrote), and Design opens no pull request for it. A folder inside a
+repository is refused: pass the repository's root.
+
+To change a directory that is not a git repository, you can also pass
 `--source-project /absolute/project` (the `source_project` knob) instead of
 `--target`. Refactory copies the source to the artifact directory and applies
 emitted whole files there. It does not replace the source project. Dependency
@@ -73,7 +80,7 @@ source symlinks are refused, and so are edits and deletions.
 
 `repair_attempts` is one shared bound across structural admission, canonical runtime validation and focused QA,
 and, in fast Design, an emission materialise could not apply, from zero to three. It
-counts repairs after the first implementation, so one permits at most two
+counts repairs after the first implementation, so two (the default) permits at most three
 implementations. The required Design `check` runs where the run works, in its
 worktree or its artifact directory, as a command bounded by `check_timeout_s`
 rather than by memory, as every check is (see [models](models.md)). Create/Edit can also name an explicit

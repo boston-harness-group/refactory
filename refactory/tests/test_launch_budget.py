@@ -20,7 +20,7 @@ import pytest
 
 from refactory_dsh import spawn_count
 from test_qa_judge import _answers, _design, _round, _tool
-from tests_support import FakeModel, git_repo, overwatch_judgment, qa_judgment
+from tests_support import FakeModel, git_repo, overwatch_judgment
 
 #: What one passing design round may launch from refactory's own code, by program, and in
 #: all. Measured on 2026-11-15: 487 git launches with the target guard's seven git commands
@@ -64,7 +64,7 @@ def launches():
 @pytest.mark.usefixtures("fake_gh")
 def test_a_passing_design_round_stays_within_its_launch_budget(tmp_path, launches):
     repo = git_repo(tmp_path / "repo")
-    model = FakeModel(_answers(_round(_tool("built"), judge=qa_judgment("proceed"),
+    model = FakeModel(_answers(_round(_tool("built"),
                                       overwatch=overwatch_judgment("pass"))))
     result = _design(tmp_path / "run", model, repo)
     assert result.exit_ok, result.error

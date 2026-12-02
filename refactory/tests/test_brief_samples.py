@@ -205,20 +205,19 @@ def test_marker_like_text_inside_a_file_is_kept(body):
 
 
 def _smoke_with_brief_sample(tmp_path, monkeypatch, data_dir: Path, project: Path):
-    """gate_smoke with the sample only in brief.json (no `--sample`), the mode's own
-    default for the input empty: the C1 shape."""
+    """The smoke (`create_ops.smoke`, as the package check runs it) with the sample only in
+    brief.json (no `--sample`), the mode's own default for the input empty: the C1 shape."""
     from refactory_dsh import authoring_evidence as evidence, empty_input as _ei, lowering
     from refactory_dsh import registry, sandbox
-    from refactory_dsh.create import CreateMode
     from refactory_dsh.run import run_node
     from refactory_dsh.sandbox import SandboxResult
     from test_sandbox import NAME, _stage
-    from tests_support import good_files
+    from tests_support import good_files, smoke_state
 
     _stage(project, good_files(NAME))
     workdir = tmp_path / "run"
     (workdir / ".refactory").mkdir(parents=True)
-    lowering.write_declarations(CreateMode().state_dict(), workdir)
+    lowering.write_declarations(smoke_state(), workdir)
     package = registry.workspace_root(project) / NAME
     (workdir / "facts.json").write_text(json.dumps(
         {"name": NAME, "revision_of": "", "package_path": str(package)}))
@@ -236,9 +235,8 @@ def _smoke_with_brief_sample(tmp_path, monkeypatch, data_dir: Path, project: Pat
     monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
     monkeypatch.setattr(evidence, "record", lambda *a, **k: {})
     monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({"smoke_items": 1}))
-    monkeypatch.setattr(create_ops, "repair", lambda ctx, reasons, **k: "repaired")
     monkeypatch.chdir(workdir)
-    run_node("refactory_dsh.create_ops:gate_smoke", workdir=workdir, node_id="smoke")
+    run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
     return knobs_seen
 
 
@@ -338,3 +336,47 @@ def test_a_linked_big_file_counts_at_its_target_size(tmp_path, monkeypatch):
     monkeypatch.setattr(target_guard, "warn", lambda _m: None)
     assert input_guard.resolve("p/m", project, {"values": {"data": str(data)}},
                                run_root=tmp_path / "run") == []
+
+
+def test_smoke_infers_sample_from_target_fact_when_brief_has_none(tmp_path, monkeypatch):
+    """When the brief declares no samples and the built mode has a required knob
+    with an empty default, the smoke fills it from the outer run's target fact
+    (c1_m8, d2_m8: 'target is missing or empty')."""
+    from refactory_dsh import authoring_evidence as evidence, empty_input as _ei, lowering
+    from refactory_dsh import registry, sandbox
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+    from test_sandbox import NAME, _stage
+    from tests_support import good_files, smoke_state
+
+    project = tmp_path / "proj"
+    target = project / "sample-repo"
+    target.mkdir(parents=True)
+    (target / "file.py").write_text("x = 1\n")
+
+    _stage(project, good_files(NAME))
+    workdir = tmp_path / "run"
+    (workdir / ".refactory").mkdir(parents=True)
+    lowering.write_declarations(smoke_state(), workdir)
+    package = registry.workspace_root(project) / NAME
+    (workdir / "facts.json").write_text(json.dumps(
+        {"name": NAME, "revision_of": "", "package_path": str(package),
+         "target": str(target)}))
+    (workdir / "brief.json").write_text(json.dumps(
+        {"brief": "write a test for the repo", "requires_input": []}))
+    knobs_seen: list[dict] = []
+    monkeypatch.setattr(sandbox, "smoke", lambda *a, **k: knobs_seen.append(k.get("knobs") or {})
+                        or SandboxResult(ok=True, payload={"score": None, "iterations": 1}))
+    monkeypatch.setattr(sandbox, "describe_package", lambda name, **kw: SandboxResult(
+        ok=True, payload={"ids": [f"{name}/mode"], "describe": {}}))
+    monkeypatch.setattr(_ei, "describe", lambda *a, **kw: {
+        "values": {"target": ""}, "knobs": ["target"], "required": ["target"]})
+    monkeypatch.setattr(create_ops, "project_for_nodes", lambda: project)
+    monkeypatch.setattr(create_ops, "_model_context", lambda ctx: {})
+    monkeypatch.setattr(create_ops, "_agent_nodes", lambda name: [])
+    monkeypatch.setattr(evidence, "record", lambda *a, **k: {})
+    monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({"smoke_items": 1}))
+    monkeypatch.chdir(workdir)
+    run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+    assert knobs_seen, "the smoke should have run"
+    assert "target" in knobs_seen[0], "the target knob should be filled from the fact"

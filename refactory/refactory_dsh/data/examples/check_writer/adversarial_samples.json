@@ -1,0 +1,6 @@
+[
+  {"name": "fix_does_not_fix", "why": "the patch leaves the defect in place, so a check that still fails on it has not shown it passes once fixed",
+   "knobs": {"target": "./fixtures/sample", "fix_patch": "./fixtures/no_fix.patch", "defect": "add(2, 3) returns -1 instead of 5"}, "expect": "fail"},
+  {"name": "check_crashes", "why": "the code imports a module that is not there, so the check crashes; a crash is not a detected defect",
+   "knobs": {"target": "./fixtures/missing_import", "fix_patch": "./fixtures/missing_import.patch", "defect": "add(2, 3) returns -1 instead of 5"}, "expect": "fail"}
+]

@@ -271,13 +271,23 @@ def test_journal_smoke_entries_match_sequential(tmp_path, monkeypatch):
 def test_wall_time_with_slow_evaluator(tmp_path, monkeypatch):
     """With a slow _measure (0.5s), 5 candidates' smoke checks finish in well
     under 5x the single-check time (the concurrent batch takes roughly one
-    delay plus overhead, not five)."""
+    delay plus overhead, not five).
+
+    Timed from the first smoke's start to the last smoke's end, not around the whole
+    run: the run's own work (evaluations, journal writes) is not what overlaps, and on a
+    loaded host it alone took longer than five delays, failing a run whose smokes did
+    overlap."""
     original_measure = Loop._measure
     delay = 0.5
+    spans: list[tuple[float, float]] = []
+    lock = threading.Lock()
 
     def slow_measure(self, candidate, workdir, part, **kwargs):  # type: ignore[no-untyped-def]
         if Path(workdir).name.startswith("smoke_"):
+            began = time.monotonic()
             time.sleep(delay)
+            with lock:
+                spans.append((began, time.monotonic()))
         return original_measure(self, candidate, workdir, part, **kwargs)
 
     monkeypatch.setattr(Loop, "_measure", slow_measure)
@@ -292,11 +302,11 @@ def test_wall_time_with_slow_evaluator(tmp_path, monkeypatch):
             max_concurrent_evaluations=n),
             project=Path("."))
         loop.optimizer = MultiLevel([[1, 2, 3, 4, 5]])
-        t0 = time.monotonic()
         loop.run()
-        elapsed = time.monotonic() - t0
     smokes = _events(loop, "smoke")
     assert len(smokes) == n, f"expected {n} smoke entries, got {len(smokes)}"
+    assert len(spans) == n
+    elapsed = max(end for _, end in spans) - min(began for began, _ in spans)
     sequential_minimum = delay * n
     assert elapsed < sequential_minimum, (
         f"smoke checks took {elapsed:.1f}s, sequential would be >= {sequential_minimum:.1f}s")

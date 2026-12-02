@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import ast
 import collections
+import contextvars
 import json
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -78,6 +80,12 @@ OUTPUT_LIMIT_BYTES = 256 * 1024 * 1024
 EXIT_GRACE_S = 2.0
 #: What can stop a command before it exits (`SandboxResult.timeout_kind`).
 STOP_KINDS = ("inactivity", "backstop", "output_limit")
+#: A watched run (`_run_watched`) started while this holds an event stops, as an
+#: inactivity stop does, once the event is set: the package check's runs run at once
+#: (`package_check._run_stages`), and one that has failed makes the others moot. Set per
+#: thread through the context each run is started in.
+CANCEL: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
+    "refactory_sandbox_cancel", default=None)
 
 #: Where a run nested in a watched sandbox (`run_sandboxed` with ``inactivity``) marks
 #: that it is working, relative to the sandbox's directory: the output of its DSH child,
@@ -137,7 +145,7 @@ _CWD_SENTINEL_FILE = ".refactory-cwd-sentinel"
 _ALLOWED_ENV = (
     "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "PYTHONPATH", "VIRTUAL_ENV",
     "REFACTORY_WORKDIR", "REFACTORY_KNOBS", "DSH_WORKFLOW_NODE", "SYSTEMROOT",
-    "REFACTORY_BUDGET_LEDGER", "REFACTORY_PYTHON_BIN",
+    "REFACTORY_BUDGET_LEDGER", "REFACTORY_PYTHON_BIN", "REFACTORY_CONFINED_RUNS", "REFACTORY_HOME",
 )
 
 
@@ -408,6 +416,56 @@ def ast_check(name: str, project: Path | None = None) -> list[str]:
 def is_secret(name: str) -> bool:
     """Whether an environment name looks like a credential, which a sandboxed run never sees."""
     return any(marker in name.upper() for marker in _SECRET_MARKERS)
+
+
+#: What in a git setting passed through the environment (`GIT_CONFIG_KEY_n` and its
+#: value) marks it as a credential: an extra header carries a token, a credential
+#: helper or a URL may carry a password.
+_GIT_CONFIG_SECRETS = (
+    "EXTRAHEADER", "CREDENTIAL", "TOKEN", "PASSWORD", "AUTH", "SECRET",
+    "SSHCOMMAND", "ASKPASS",
+)
+
+_USERINFO_RE = re.compile(r"://[^/@]+:[^/@]+@")
+
+
+def _git_config_is_secret(key: str, value: str) -> bool:
+    """Whether a git config key/value pair looks like a credential."""
+    combined = f"{key} {value}".upper()
+    if any(marker in combined for marker in _GIT_CONFIG_SECRETS):
+        return True
+    if _USERINFO_RE.search(value):
+        return True
+    return False
+
+
+def git_config_env(source: dict[str, str], kept: dict[str, str]) -> dict[str, str]:
+    """``kept`` with git's environment configuration whole or not at all (C63).
+
+    git reads ``GIT_CONFIG_COUNT`` settings from ``GIT_CONFIG_KEY_<n>`` and
+    ``GIT_CONFIG_VALUE_<n>``, and refuses to start ("missing config key") when the count
+    names one that is missing. A name filter that drops ``*KEY*`` as a secret kept the
+    count and the values and dropped the keys. Here the set from ``source`` is kept when
+    it is complete and no setting looks like a credential (`_GIT_CONFIG_SECRETS`,
+    `_USERINFO_RE`), and dropped whole otherwise.
+    """
+    out = {name: value for name, value in kept.items()
+           if name != "GIT_CONFIG_COUNT" and not name.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+    try:
+        count = int(source.get("GIT_CONFIG_COUNT", ""))
+    except ValueError:
+        return out
+    if count < 0:
+        return out
+    whole = {"GIT_CONFIG_COUNT": str(count)}
+    for index in range(count):
+        key, value = source.get(f"GIT_CONFIG_KEY_{index}"), source.get(f"GIT_CONFIG_VALUE_{index}")
+        if key is None or value is None:
+            return out
+        if _git_config_is_secret(key, value):
+            return out
+        whole.update({f"GIT_CONFIG_KEY_{index}": key, f"GIT_CONFIG_VALUE_{index}": value})
+    return {**out, **whole}
 
 
 def scrub(env: dict[str, str] | None = None) -> dict[str, str]:
@@ -782,9 +840,13 @@ def _run_watched(
         seen = look()
         look_at = started + WATCH_INTERVAL_S
         stop: str | None = None
+        cancel = CANCEL.get()
         try:
             while proc.poll() is None:
                 now = time.monotonic()
+                if cancel is not None and cancel.is_set():
+                    stop = "cancelled"
+                    break
                 if now >= look_at:
                     current = look()
                     if current != seen:
@@ -806,7 +868,10 @@ def _run_watched(
             forced = _stop_watched(proc, workdir)
             for reader in readers:
                 reader.join(timeout=5)
-            note = f"timed out ({stop}) after {timeout_s}s"
+            note = (f"timed out (backstop) after {round(backstop_s)}s, the backstop of its "
+                    f"{timeout_s}s inactivity limit" if stop == "backstop" else
+                    f"timed out ({stop}) after {timeout_s}s" if stop != "cancelled" else
+                    "stopped: a run beside it failed, so its result was not needed")
             if forced:
                 note += (f"; the run did not stop within {STOP_GRACE_S}s of being asked; "
                          "forced exit; child cleanup unconfirmed")
@@ -1246,9 +1311,13 @@ def smoke(
     smoke_items: int = 0,
     holdout: float | None = None,
     parts_manifest: Path | str | None = None,
+    env: dict[str, str] | None = None,
     **kwargs: Any,
 ) -> SandboxResult:
     """Run one mode once, in a sandbox, and report what it scored.
+
+    ``env`` adds variables the run's processes see (the package check's "claim already
+    satisfied" run sets `outcomes.PROBE_ENV`, C56). The payload reports ``model_calls``.
 
     Model-backed smoke runs use the production DSH graph executor, including its
     worker input checks. Deterministic smoke runs keep the model-free walker.
@@ -1293,6 +1362,17 @@ def smoke(
     every core busy for the whole of it.
     """
     project = Path(project or project_for_nodes())
+    # The package a smoke runs is one a model wrote: its agents work in the run folder
+    # and nowhere else (`run_confine`), before it has the `.origin.json` that says so.
+    from refactory_dsh import run_confine
+
+    Path(workdir).mkdir(parents=True, exist_ok=True)
+    # create's view of the package lies in create's own run folder: the smoke's agents may
+    # read it, though it is another run's (C45 review).
+    package_name = identifier.split("/", 1)[0]
+    run_confine.mark(Path(workdir), package=package_name, by=run_confine.SMOKE,
+                     allow=(str(project),) if run_confine.in_a_run(project) else (),
+                     network=run_confine.declares_network(registry.workspace_root(project) / package_name))
     client = (
         "from refactory_dsh.model import DshModelClient\n"
         "from refactory_dsh.dsh_runtime import evaluate_on_dsh\n"
@@ -1353,6 +1433,23 @@ def smoke(
         "    _irp.write_text(json.dumps(list(result.item_records), default=str))\n"
         # The knob values the run used, so a comparison can say what differed (dm-263).
         # Reported after the run, so a mode that cannot report them still passes.
+        # C59: score() on an empty run (no facts, an empty folder) beside the real one, so
+        # the package check can tell a score that measures nothing; and the change the run
+        # made (repo_change's ``files``) beside the scope the mode declares.
+        "try:\n"
+        "    import tempfile as _tempfile\n"
+        "    from refactory_dsh.nn import RunResult as _RunResult\n"
+        f"    _empty = Path(_tempfile.mkdtemp(prefix='degraded-', dir={str(Path(workdir))!r}))\n"
+        "    degraded_score = mode.score(_RunResult(facts={}, exit_ok=True, workdir=_empty))\n"
+        "except Exception as _exc:\n"
+        "    degraded_score = 'error: ' + type(_exc).__name__\n"
+        "scored = bool(mode.is_scored()) and not getattr(mode, 'unscored_reason', '')\n"
+        "_files = (getattr(result, 'facts', None) or {}).get('files')\n"
+        "changed = [str(f) for f in _files] if isinstance(_files, (list, tuple)) else None\n"
+        # A worktree run's files are its branch's diff (it says ``commit``); a directory
+        # run's list every file it copied.
+        "changed_is_diff = bool((getattr(result, 'facts', None) or {}).get('commit'))\n"
+        "output_scope = list(getattr(mode, 'output_scope', ()) or ())\n"
         "try:\n"
         "    knobs = {name: entry.get('value') for name, entry in"
         " (mode.state_dict().get('knobs') or {}).items() if isinstance(entry, dict)}\n"
@@ -1360,12 +1457,17 @@ def smoke(
         "    knobs = None\n"
         "print(json.dumps({'exit_ok': result.exit_ok, 'error': result.error,"
         " 'score': result.score, 'iterations': result.iterations, 'knobs': knobs,"
+        " 'model_calls': getattr(result, 'model_calls', None),"
+        " 'degraded_score': degraded_score, 'scored': scored, 'changed': changed,"
+        " 'changed_is_diff': changed_is_diff,"
+        " 'output_scope': output_scope,"
         " 'timeout_kind': getattr(result, 'timeout_kind', None),"
         " 'item_limit': sample.get('item_limit'), 'sample': sample}, default=str))\n"
     )
     from refactory_dsh import toolchain
 
     forwarded = toolchain.tool_env(identifier.split("/", 1)[0], project)
+    forwarded.update(env or {})
     kwargs.setdefault("timeout_s", DEFAULT_MODEL_SMOKE_TIMEOUT_S if model else DEFAULT_TIMEOUT_S)
     if model:
         # A model call starts a DSH worker, which is Node, and Node's WebAssembly
@@ -1416,6 +1518,7 @@ def verify_sandboxed(
     requires_task_refs: tuple[str, ...] = (),
     requires_input: tuple[str, ...] = (),
     is_new: bool = True,
+    requires_success: dict[str, Any] | None = None,
     **kwargs: Any,
 ) -> SandboxResult:
     """Everything wrong with a package, checked without importing it here.
@@ -1454,9 +1557,16 @@ def verify_sandboxed(
         f"    registry.install_workspace(Path(_shared), project_override=Path({str(project)!r}))\n"
         "problems = []\n"
         "warnings = []\n"
+        # Each constructed mode's knobs, for the checks made outside the sandbox (the
+        # README's run command, the adversarial cases: `create_ops.check_package`).
+        "modes = {}\n"
+        # Per mode, what reads a knob outside the ops' code (a field binding, a prompt's
+        # slot) and which gates loop back, for the hygiene check outside (C59, `hygiene`).
+        "knob_use = {}\n"
         f"requires_data_node = {bool(requires_data_node)!r}\n"
         f"required_tasks = {required_tasks!r}\n"
         f"required_inputs = {tuple(requires_input)!r}\n"
+        f"required_success = {dict(requires_success or {})!r}\n"
         f"package = registry.load({name!r}, Path({str(project)!r}))\n"
         f"expected = {name!r}\n"
         # Concatenation, not a nested f-string: `{name!r}` inside one would insert
@@ -1478,6 +1588,22 @@ def verify_sandboxed(
         "    except Exception as exc:\n"
         "        problems.append(f'{identifier}: cannot be constructed: {exc}')\n"
         "        continue\n"
+        "    modes[identifier] = sorted((mode.state_dict().get('knobs') or {}).keys())\n"
+        "    try:\n"
+        "        import re as _re\n"
+        "        from refactory_dsh.nn.loops import loop_edges as _loop_edges\n"
+        "        _graph = mode.graph()\n"
+        "        _bound = set()\n"
+        "        for _node in _graph.nodes.values():\n"
+        "            _bound.update(_knob for _field, _knob in _node.field_bindings)\n"
+        "            for _text in (_node.prompt_template or '', getattr(_node, 'system_prompt_template', '') or ''):\n"
+        "                _bound.update(_re.findall(r'\\{\\{\\s*(\\w+)\\s*\\}\\}', _text))\n"
+        "        _loops = {_source for _source, _target, _cond in _loop_edges(_graph)}\n"
+        "        knob_use[identifier] = {'knobs': modes[identifier], 'bound': sorted(_bound),\n"
+        "            'gates': sorted([_id, _node.evaluator] for _id, _node in _graph.nodes.items()\n"
+        "                            if _node.kind == 'gate' and _node.evaluator and _id in _loops)}\n"
+        "    except Exception:\n"
+        "        pass\n"
         "    if not mode.is_scored() and not getattr(mode, 'unscored_reason', ''):\n"
         "        problems.append(f'{identifier} does not override score(), so it produces no signal')\n"
         "    if not mode.parameters():\n"
@@ -1501,6 +1627,13 @@ def verify_sandboxed(
         "                   for node in mode.graph().nodes.values()):\n"
         "            problems.append(f'{identifier} declares no DataNode bound to the Task "
         "{required_task!r}, which this creation or revision requires')\n"
+        # A Task-bound data node must declare item_scores so the spine writes
+        # facts.json and evaluate_on_dsh can read the run's results.
+        "    for _nid, _node in mode.graph().nodes.items():\n"
+        "        if _node.kind == 'data' and _node.task_ref and 'item_scores' not in _node.produces:\n"
+        "            problems.append(f'{identifier}: data node {_nid!r} is bound to a Task "
+        "but does not declare item_scores in produces; "
+        "add produces=(\"item_scores\",) to the data node {_nid!r}')\n"
         # The brief's inputs are a declaration too, and the one the pipeline could not
         # check before: a mode can ignore the thing it was asked to operate on and
         # still be structurally perfect. What is checkable is whether the mode has a
@@ -1511,6 +1644,18 @@ def verify_sandboxed(
         "        for node in mode.graph().nodes.values()\n"
         "        for read in node.reads\n"
         "    ]\n"
+        # The design's success check (C57): a mode that wires the generic verifier
+        # declares it, so the verifier judges what the person approved and corrected.
+        "    verifier = mode.graph().nodes.get('verifier')\n"
+        "    if required_success and 'gate_verification' in mode.graph().nodes and verifier is not None:\n"
+        "        said = ' '.join(str(verifier.prompt_template or '').split())\n"
+        "        wanted_condition = ' '.join(str(required_success.get('condition') or '').split())\n"
+        "        if ('Output kind: ' + str(required_success.get('kind')) not in said\n"
+        "                or (wanted_condition and wanted_condition not in said)):\n"
+        "            problems.append(identifier + ': its verifier does not declare the design success check; '\n"
+        "                            'call wire_verification(..., output_kind=' + repr(required_success.get('kind'))\n"
+        "                            + ', success_condition=' + repr(required_success.get('condition')) + '), '\n"
+        "                            'as brief.json output_kind and success_condition say')\n"
         "    for wanted in required_inputs:\n"
         "        slug = str(wanted).strip().lower()\n"
         "        if slug and not any(slug in entry or entry in slug for entry in surface):\n"
@@ -1582,7 +1727,8 @@ def verify_sandboxed(
         "                problems.append(msg)\n"
         "            else:\n"
         "                warnings.append(msg)\n"
-        "print(json.dumps({'problems': problems, 'warnings': warnings}))\n"
+        "print(json.dumps({'problems': problems, 'warnings': warnings, 'modes': modes,"
+        " 'knob_use': knob_use}))\n"
     )
     return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)
 
@@ -1634,6 +1780,7 @@ def promote(project: Path, name: str, *, note: str = "") -> dict[str, Any]:
     import datetime
 
     recorded["trust"] = "trusted"
+    recorded.pop("confined", None)
     recorded.setdefault("origin", "promoted")
     recorded["promoted_at"] = datetime.datetime.now(
         datetime.timezone.utc

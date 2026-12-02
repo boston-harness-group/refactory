@@ -108,7 +108,10 @@ def _gate(tmp_path: Path, design: str, pitfalls: list[dict]) -> nn.RunContext:
 
 
 def _card_pitfalls(ctx: nn.RunContext) -> list[str]:
-    return ctx.facts["design_card"].split("\n\n")[-1].splitlines()[1:]
+    for paragraph in ctx.facts["design_card"].split("\n\n"):
+        if paragraph.startswith("Pitfalls:"):
+            return paragraph.splitlines()[1:]
+    return []
 
 
 def test_the_probes_are_all_here():

@@ -317,6 +317,11 @@ def test_include_uncommitted_knob_through_prepare(repo, tmp_path):
     With it off (default), the worktree has only committed content.
     On a redo (branch has attempt commits), copy_uncommitted is not called again
     and the base stays at the first copy's commit.
+
+    The knob is design's, and a built mode's with ``branch_in_target`` on: both work in
+    the target repository itself (``clone_git_target=False``). A built mode's default
+    clone always starts from the working state (C40), so the knob has nothing to copy
+    there.
     """
     import os
     from unittest.mock import patch
@@ -343,7 +348,8 @@ def test_include_uncommitted_knob_through_prepare(repo, tmp_path):
     ctx_on = Ctx(run_on, {"include_uncommitted": True})
 
     with patch("refactory_dsh.repo_change.project_for_nodes", return_value=repo):
-        result_on = repo_change._open_worktree(ctx_on, "knobtest1", {"target": str(repo)})
+        result_on = repo_change._open_worktree(ctx_on, "knobtest1", {"target": str(repo)},
+                                             clone_git_target=False)
 
     wt_on = Path(result_on["worktree"])
     assert (wt_on / "app.py").read_text() == "uncommitted via knob\n"
@@ -366,7 +372,8 @@ def test_include_uncommitted_knob_through_prepare(repo, tmp_path):
     ctx_off = Ctx(run_off, {})
 
     with patch("refactory_dsh.repo_change.project_for_nodes", return_value=repo):
-        result_off = repo_change._open_worktree(ctx_off, "knobtest2", {"target": str(repo)})
+        result_off = repo_change._open_worktree(ctx_off, "knobtest2", {"target": str(repo)},
+                                              clone_git_target=False)
 
     wt_off = Path(result_off["worktree"])
     assert (wt_off / "app.py").read_text() == "print('app')\n", \
@@ -386,7 +393,8 @@ def test_include_uncommitted_knob_through_prepare(repo, tmp_path):
 
     with patch("refactory_dsh.repo_change.project_for_nodes", return_value=repo), \
          patch.object(wt_mod, "copy_uncommitted") as spy:
-        repo_change._open_worktree(ctx_on, "knobtest1", {"target": str(repo)})
+        repo_change._open_worktree(ctx_on, "knobtest1", {"target": str(repo)},
+                                             clone_git_target=False)
 
     spy.assert_not_called()
     # The worktree still has the original uncommitted content, not the redo edit.

@@ -45,7 +45,13 @@ SKIP_PERMISSIONS = {'codex': 'dangerously-bypass-approvals-and-sandbox',
                     'claude_code': 'bypassPermissions'}
 PACKAGES = {'codex': '@deepseek-ai/dsh-subagent-codex',
             'claude_code': '@deepseek-ai/dsh-subagent-claude-code'}
+#: A workspace command's wall in a session with no quiet-command limit (`QUIET_PLUGIN`).
 WORKSPACE_COMMAND_TIMEOUT_MS = 600_000
+#: The plugin that stops a shell command which prints nothing for the session's inactivity
+#: limit (`quiet_guard`). Where it runs, that is a workspace command's only limit; DSH still
+#: takes a positive wall, so it gets the session's harness backstop (4 h).
+QUIET_PLUGIN = Path(__file__).with_name('quiet_commands_plugin.mjs')
+QUIET_GUARD = Path(__file__).with_name('quiet_guard.py')
 
 OPENCODE_PROVIDER = 'opencode-go'
 OPENCODE_API_KEY_ENV = 'OPENCODE_API_KEY'
@@ -575,6 +581,37 @@ def session_store(receipt: Path, choice: str | None = None) -> Path | None:
     return receipt.with_suffix('.dsh')
 
 
+#: The fact a product gate sets to the node whose last session the node's next dispatch
+#: continues (`resumable`): the build loop's fix rounds set it to its builder (C51,
+#: `refactory_dsh.fix_tier`), and clear it for a full round.
+RESUME_FACT = "resume_session_of"
+
+
+def last_session(workdir: Path, node: str) -> Path | None:
+    """The receipt of ``node``'s last completed model session that recorded a session id,
+    or None."""
+    found: list[tuple[str, Path]] = []
+    for path in (Path(workdir) / '.refactory' / 'workers').glob('worker-*.json'):
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if (record.get('node_id') == node and record.get('state') == 'completed'
+                and record.get('runtime_session_id')):
+            found.append((str(record.get('finished') or record.get('started') or ''), path))
+    return max(found)[1] if found else None
+
+
+def resumable(client: Any, workdir: Path, node: str, facts: dict[str, Any]) -> Any:
+    """``client``, set to continue ``node``'s last session when the run's facts ask for it
+    (`RESUME_FACT` names ``node``) and the client can (``with_resume``); otherwise
+    unchanged, and the node runs a fresh session. Both runtimes' dispatch calls it."""
+    if str(facts.get(RESUME_FACT) or "") != node or not callable(getattr(client, "with_resume", None)):
+        return client
+    receipt = last_session(workdir, node)
+    return client if receipt is None else client.with_resume(receipt)
+
+
 def session_store_rows(store: Path | None) -> list[dict[str, Any]]:
     """Point DSH's session log and its storage domains (the projection cache) at ``store``.
 
@@ -612,7 +649,9 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
                 workspace_root: Path | None = None, tool_home: Path | None = None,
                 system_prompt: str = "", tool_policy: str = "",
                 seal: dict[str, Any] | None = None,
-                session_store: Path | None = None) -> None:
+                session_store: Path | None = None, quiet_command_s: int = 0,
+                run_fence: Path | None = None,
+                run_shield: tuple[str, ...] | list[str] | None = None) -> None:
     """Compose installed DSH services, never a parallel agent wire protocol.
 
     ``workspace_root`` confines the node's tools to its workspace (`permission_patch`).
@@ -622,11 +661,17 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
     is inserted that injects it as a system-prompt section.
     ``session_store`` is where this process keeps its DSH sessions (`session_store_rows`);
     None keeps DSH's shared store.
+    ``quiet_command_s`` (the session's inactivity limit; 0 is none) stops a shell command
+    that prints nothing for that long (`QUIET_PLUGIN`), on the dsh backend outside a seal.
     ``seal`` (``tools``, ``runner``) seals the agent (`refactory_dsh.seal`): DSH's local
     sandbox provider runs each command under ``runner``, and the agent has ``tools`` only.
     On the claude_code backend (``seal["backend"]``, Claude Code's own tools) the adapter
     does: it offers and allows ``tools`` only, in ``workspace_root``, and its hook runs each
     Bash command under ``runner`` and refuses a Read outside the workspace.
+    ``run_fence`` is the run folder of a confined run (`run_confine`): its agent's file
+    tools read no other run's folder and ask for no wider access (``run_fence_plugin.mjs``).
+    ``run_shield`` is the runner DSH's local sandbox puts in front of each of that agent's
+    commands (`run_confine.shield`): its own /tmp, no socket outside the run.
     """
     observer = Path(__file__).with_name('worker_observer.mjs')
     rows: list[dict[str, Any]] = [{'insert': [
@@ -635,6 +680,12 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
         # An external worker's adapter takes the text from its own config instead.
         plugin = Path(__file__).with_name('system_prompt_plugin.mjs')
         rows.append({'insert': [{'id': 'refactory-system-prompt', 'name': str(plugin)}]})
+    quiet = (quiet_command_s > 0 and route['worker_backend'] == 'dsh' and seal is None
+             and tool_policy != 'none')
+    if quiet:
+        rows.append({'insert': [{'id': 'refactory-quiet-commands', 'name': str(QUIET_PLUGIN),
+                                 'config': {'python': sys.executable, 'guard': str(QUIET_GUARD),
+                                            'windowS': int(quiet_command_s)}}]})
     rows.extend(permission_patch(route, workspace_root=workspace_root))
     rows.extend(session_store_rows(session_store))
     if tool_home is not None:
@@ -642,10 +693,13 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
         if route['worker_backend'] in ('dsh', 'openshell'):
             # DSH otherwise promotes expired commands to unbounded background jobs.
             # Apply to workspace tools only, not the spine's whole-node executor.
+            # Where the guard runs, a command's only limit is its silence. openshell runs
+            # commands in its gateway, where the guard's interpreter and script are not, so
+            # it keeps the 10-minute wall.
+            from refactory_dsh.model import DEFAULT_BACKSTOP_S
+            wall_ms = DEFAULT_BACKSTOP_S * 1000 if quiet else WORKSPACE_COMMAND_TIMEOUT_MS
             rows.extend([
-                {'id': 'bash-sandbox', 'config': {
-                    'timeoutMs': WORKSPACE_COMMAND_TIMEOUT_MS,
-                    'maxTimeoutMs': WORKSPACE_COMMAND_TIMEOUT_MS}},
+                {'id': 'bash-sandbox', 'config': {'timeoutMs': wall_ms, 'maxTimeoutMs': wall_ms}},
                 {'id': 'tool-bash', 'config': {
                     'enableRunInBackground': False, 'promoteOnTimeout': False}},
             ])
@@ -666,6 +720,15 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
         plugin = Path(__file__).with_name('tools_plugin.mjs')
         rows.append({'insert': [{'id': 'refactory-tools', 'name': str(plugin),
                                  'config': {'allow': list(seal['tools'])}}]})
+    if run_shield and seal is None and route.get('worker_backend', 'dsh') in ('dsh', 'openshell'):
+        from refactory_dsh.run_confine import SHIELD_FAILURE
+        rows.append({'id': 'sandbox', 'config': {'runnerCommand': list(run_shield),
+                                                 'runnerFailureSignatures': [SHIELD_FAILURE]}})
+    if run_fence is not None and route.get('worker_backend', 'dsh') in ('dsh', 'openshell'):
+        from refactory_dsh.run_confine import fence_config
+        plugin = Path(__file__).with_name('run_fence_plugin.mjs')
+        rows.append({'insert': [{'id': 'refactory-run-fence', 'name': str(plugin),
+                                 'config': fence_config(run_fence)}]})
     # ── no-tools enforcement ─────────────────────────────────────────────
     if tool_policy == "none" and route.get('worker_backend', 'dsh') == 'dsh':
         plugin = Path(__file__).with_name('no_tools_plugin.mjs')

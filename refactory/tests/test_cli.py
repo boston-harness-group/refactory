@@ -331,6 +331,49 @@ def test_ceo_refuses_a_creation_that_names_no_class_of_work(monkeypatch, capsys)
     assert "class of work" in capsys.readouterr().err
 
 
+def test_check_name_rejects_uppercase_and_spaces():
+    """The validator uses the same rule as nn.package._BARE."""
+    from refactory_dsh.nn.package import check_name, suggest_name
+
+    assert check_name("good_name") is None
+    assert check_name("a") is None
+    assert "not valid" in check_name("UpperCase")
+    assert "not valid" in check_name("has space")
+    assert "not valid" in check_name("123abc")
+    assert "not valid" in check_name("")
+    assert suggest_name("UpperCase") == "uppercase"
+    assert suggest_name("has space") == "has_space"
+    assert suggest_name("123abc") == "pkg_123abc"
+    assert suggest_name("c1_m7A") == "c1_m7a"
+
+
+@pytest.mark.parametrize("mode,extra_flags", [
+    ("create", ["--single"]),
+    ("create_fast", ["--single"]),
+    ("edit", ["--revise", "pkg/mode", "--check", "true"]),
+    ("edit_fast", ["--revise", "pkg/mode", "--check", "true"]),
+])
+def test_ceo_refuses_an_invalid_package_name_before_any_work(mode, extra_flags, monkeypatch, capsys):
+    """An uppercase or space-carrying name is rejected before any model call."""
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
+    assert cli.main(["ceo", "an idea", "--mode", mode, "--name", "Bad_Name", *extra_flags]) == 2
+    assert seen == [], "an invalid name must not reach the runtime"
+    err = capsys.readouterr().err
+    assert "not valid" in err
+    assert "bad_name" in err
+
+
+def test_ceo_accepts_a_valid_package_name(monkeypatch):
+    """A lowercase name passes unchanged."""
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
+    assert cli.main([
+        "ceo", "an idea", "--mode", "create", "--name", "good_name", "--single",
+    ]) == 0
+    assert len(seen) == 1, "a valid name must reach the runtime"
+
+
 def test_ceo_passes_the_class_of_work_as_a_knob(monkeypatch):
     """`--task` says what class of work the produced harness is for."""
     seen: list[list[str]] = []
@@ -671,7 +714,9 @@ def test_status_shows_run_warnings(tmp_path):
 
 
 def test_status_shows_steer_then_resume_at_gate(tmp_path):
-    """At a user gate, status shows the steer and resume commands, not resume alone."""
+    """At a user gate, status shows the steer command that answers it and resumes the run
+    in one (C26), not resume alone; a run another command continues gets that command
+    after the steer."""
     run_dir = tmp_path / "gate_run"
     run_dir.mkdir()
     ref = run_dir / ".refactory"
@@ -703,13 +748,15 @@ def test_status_shows_steer_then_resume_at_gate(tmp_path):
     readable = _run("status", "--run", str(run_dir))
     assert readable.returncode == 0
     output = readable.stdout
-    assert "refactory steer --run" in output
-    assert "gate_strategy=<verdict>" in output
-    assert "refactory graph-control resume --run" in output
-    # The steer command must appear before the resume command.
-    steer_pos = output.index("refactory steer --run")
-    resume_pos = output.index("refactory graph-control resume --run")
-    assert steer_pos < resume_pos
+    steer = f'Next: refactory steer --run {run_dir} --verdict gate_strategy=<verdict> [--note "..."]'
+    assert f"{steer} --resume\n" in output
+    assert "refactory graph-control resume --run" not in output
+
+    walked = f"python -m refactory_dsh.design --resume {run_dir}"
+    (ref / "run-config.json").write_text(json.dumps({"resume_command": walked}))
+    output = _run("status", "--run", str(run_dir)).stdout
+    assert f"{steer}\n      {walked}\n" in output
+    assert "--resume\n      " not in output
 
 
 def test_status_is_readable_by_default_and_json_behind_flag(tmp_path):

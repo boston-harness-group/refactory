@@ -33,6 +33,27 @@ def _check(part: str, label: str) -> None:
         )
 
 
+def suggest_name(name: str) -> str:
+    """A valid package name derived from *name*, for error messages."""
+    lowered = name.lower()
+    cleaned = re.sub(r"[^a-z0-9_]", "_", lowered)
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+    if not cleaned or not cleaned[0].isalpha():
+        cleaned = f"pkg_{cleaned}" if cleaned else "pkg"
+    return cleaned[:40]
+
+
+def check_name(name: str) -> str | None:
+    """Return an error message if *name* is not a valid package name, else ``None``."""
+    if _BARE.match(name or ""):
+        return None
+    suggested = suggest_name(name)
+    return (
+        f"package name {name!r} is not valid: must be lower-case letters, digits "
+        f"and underscores, starting with a letter; try {suggested!r}"
+    )
+
+
 def mode_id(package: str, name: str) -> str:
     """The canonical ``<package>/<name>`` identifier, validated."""
     _check(package, "package")

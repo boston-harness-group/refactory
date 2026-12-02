@@ -18,7 +18,7 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { afterEach, describe, expect, it } from 'vitest'
 import * as spinePlugin from '../src/index.ts'
-import { Spine } from '../src/spine.ts'
+import { PROMPT_AMENDMENT_CAP, Spine } from '../src/spine.ts'
 import type { Config } from '../src/index.ts'
 import type { WorkflowGraph } from '../src/types.ts'
 
@@ -268,6 +268,139 @@ describe('amendPrompt', () => {
     expect(spine.view('a').prompt_template).toBe('original task\n\nalso handle edge cases')
     expect(spine.view('a').command).toBe('python -m worker build')
     expect(spine.state().prompts).toEqual({ a: 'original task\n\nalso handle edge cases' })
+  })
+})
+
+/**
+ * Driver corrections must not pile up across redos: run c1_1129_2130 grew create's
+ * emit prompt from 4.8k to 17.9k chars with four near-copies of one block, and an
+ * earlier "return None" contradicted a later "do not define score".
+ */
+describe('amendPrompt keeps what is still meant', () => {
+  const block = 'MANDATORY score(): define score() and return a float.'
+
+  it('leaves one copy when the same correction is appended four times', () => {
+    const spine = new Spine(amendGraph())
+    for (let i = 0; i < 4; i++) spine.amendPrompt('a', block, 'append')
+    expect(spine.view('a').prompt_template).toBe(`A\n\n${block}`)
+  })
+
+  it('leaves one copy of additive repeats that differ only in whitespace', () => {
+    const spine = new Spine(amendGraph())
+    spine.amendPrompt('a', block, 'append', { additive: true })
+    spine.amendPrompt('a', `  ${block.replace(/ /g, '\n  ')}\n`, 'append', { additive: true })
+    spine.amendPrompt('a', block, 'append', { additive: true })
+    expect((spine.view('a').prompt_template ?? '').split('MANDATORY').length - 1).toBe(1)
+    expect(spine.view('a').prompt_template).toBe(`A\n\n${block}`)
+  })
+
+  it('replaces an earlier correction with a later contradicting one', () => {
+    const spine = new Spine(amendGraph())
+    spine.amendPrompt('a', 'score() must return None.', 'append')
+    spine.amendPrompt('a', 'Do not define score().', 'append')
+    expect(spine.view('a').prompt_template).toBe('A\n\nDo not define score().')
+    expect(spine.state().prompts).toEqual({ a: 'A\n\nDo not define score().' })
+  })
+
+  it('stacks additive corrections after the earlier ones', () => {
+    const spine = new Spine(amendGraph())
+    spine.amendPrompt('a', 'use pytest', 'append')
+    spine.amendPrompt('a', 'also handle errors', 'append', { additive: true })
+    expect(spine.view('a').prompt_template).toBe('A\n\nuse pytest\n\nalso handle errors')
+    expect(spine.state().log).toContain('prompt a append additive')
+  })
+
+  it('forgets earlier corrections after a set-prompt', () => {
+    const spine = new Spine(amendGraph())
+    spine.amendPrompt('a', 'first fix', 'append')
+    spine.amendPrompt('a', 'new task', 'set')
+    spine.amendPrompt('a', 'second fix', 'append', { additive: true })
+    expect(spine.view('a').prompt_template).toBe('new task\n\nsecond fix')
+  })
+
+  it('caps corrections at the limit, keeps the newest and notes the dropped ones', () => {
+    const spine = new Spine(amendGraph())
+    const edits = ['one', 'two', 'three', 'four'].map(word => `${word} ${'x'.repeat(1500)}`)
+    for (const edit of edits) spine.amendPrompt('a', edit, 'append', { additive: true })
+    const prompt = spine.view('a').prompt_template ?? ''
+    expect(prompt).toBe([
+      'A',
+      `[2 earlier corrections were dropped because this step's corrections passed the ${PROMPT_AMENDMENT_CAP}-`
+        + 'character limit; the corrections below are the newest.]',
+      edits[2], edits[3],
+    ].join('\n\n'))
+    expect(prompt.length - 'A'.length).toBeLessThan(PROMPT_AMENDMENT_CAP + 200)
+  })
+
+  it('always keeps the newest correction whole, even past the cap', () => {
+    const spine = new Spine(amendGraph())
+    const long = 'y'.repeat(PROMPT_AMENDMENT_CAP + 10)
+    spine.amendPrompt('a', 'short', 'append', { additive: true })
+    spine.amendPrompt('a', long, 'append', { additive: true })
+    expect(spine.view('a').prompt_template).toContain(long)
+    expect(spine.view('a').prompt_template).toContain('[1 earlier correction was dropped')
+  })
+
+  it('rebases on a prompt rewritten outside amendPrompt', () => {
+    const graph = amendGraph()
+    const spine = new Spine(graph)
+    spine.amendPrompt('a', 'first fix', 'append')
+    graph.nodes.a!.prompt_template = 'rewritten'
+    spine.amendPrompt('a', 'second fix', 'append', { additive: true })
+    expect(spine.view('a').prompt_template).toBe('rewritten\n\nsecond fix')
+  })
+
+  it('reports the corrections it replaced or dropped', () => {
+    const spine = new Spine(amendGraph())
+    expect(spine.amendPrompt('a', 'relayed: use pytest', 'append')).toEqual({ replaced: [], dropped: [] })
+    // Restating the same text loses nothing.
+    expect(spine.amendPrompt('a', 'relayed:  use pytest', 'append')).toEqual({ replaced: [], dropped: [] })
+    expect(spine.amendPrompt('a', 'unrelated fix', 'append'))
+      .toEqual({ replaced: ['relayed:  use pytest'], dropped: [] })
+    const big = 'z'.repeat(PROMPT_AMENDMENT_CAP)
+    expect(spine.amendPrompt('a', big, 'append', { additive: true }))
+      .toEqual({ replaced: [], dropped: ['unrelated fix'] })
+    expect(spine.amendPrompt('a', 'whole new task', 'set')).toEqual({ replaced: [big], dropped: [] })
+  })
+
+  it('keeps the dropped note once across a restore, without re-copying corrections', () => {
+    const edits = ['one', 'two', 'three'].map(word => `${word} ${'x'.repeat(1500)}`)
+    const first = new Spine(amendGraph())
+    for (const edit of edits) first.amendPrompt('a', edit, 'append', { additive: true })
+    const saved = JSON.parse(JSON.stringify(first.checkpoint())) as Record<string, unknown>
+    const second = new Spine(amendGraph())
+    second.restore(saved)
+    const note = '[1 earlier correction was dropped'
+    const restored = second.view('a').prompt_template ?? ''
+    expect(restored).toBe(first.view('a').prompt_template)
+    expect(restored.split(note).length - 1).toBe(1)
+    const four = `four ${'x'.repeat(1500)}`
+    second.amendPrompt('a', four, 'append', { additive: true })
+    const prompt = second.view('a').prompt_template ?? ''
+    expect(prompt).toBe(['A', `[2 earlier corrections were dropped because this step's corrections passed the `
+      + `${PROMPT_AMENDMENT_CAP}-character limit; the corrections below are the newest.]`, edits[2], four].join('\n\n'))
+    expect(prompt.split(edits[2] as string).length - 1).toBe(1)
+  })
+
+  it('refuses a restore whose saved corrections are malformed', () => {
+    const first = new Spine(amendGraph())
+    first.amendPrompt('a', 'fix', 'append')
+    for (const bad of [{ base: 'A', edits: [7], dropped: 0 }, { edits: ['fix'], dropped: 0 }, null]) {
+      const saved = JSON.parse(JSON.stringify(first.checkpoint())) as Record<string, unknown>
+      saved.prompt_amendments = { a: bad }
+      expect(() => new Spine(amendGraph()).restore(saved)).toThrow(/invalid checkpoint prompt amendments for a/)
+    }
+  })
+
+  it('carries the rule across a checkpoint restore', () => {
+    const first = new Spine(amendGraph())
+    first.amendPrompt('a', 'score() must return None.', 'append')
+    const saved = JSON.parse(JSON.stringify(first.checkpoint())) as Record<string, unknown>
+    expect(saved.prompt_amendments).toEqual({ a: { base: 'A', edits: ['score() must return None.'], dropped: 0 } })
+    const second = new Spine(amendGraph())
+    second.restore(saved)
+    second.amendPrompt('a', 'Do not define score().', 'append')
+    expect(second.view('a').prompt_template).toBe('A\n\nDo not define score().')
   })
 })
 
@@ -642,6 +775,31 @@ describe('the correction tools', () => {
     const ctx = await mount()
     await call(ctx, 'wf_edit', { node: 'a', action: 'append-prompt', text: 'more' })
     expect(await call(ctx, 'wf_next')).toMatchObject({ nodes: [{ prompt_template: 'A\n\nmore' }] })
+  })
+
+  it('tells the CEO which corrections an edit replaced, so it can restate them', async () => {
+    const ctx = await mount()
+    expect(await call(ctx, 'wf_edit', { node: 'a', action: 'append-prompt', text: 'person: keep the API' }))
+      .toEqual({ status: 'edited', node: 'a', action: 'append-prompt' })
+    expect(await call(ctx, 'wf_edit', { node: 'a', action: 'append-prompt', text: 'unrelated fix' }))
+      .toMatchObject({ replaced: ['person: keep the API'], note: expect.stringMatching(/Restate anything/) })
+  })
+
+  it('warns that additive is ignored on set-prompt', async () => {
+    const ctx = await mount()
+    expect(await call(ctx, 'wf_edit', { node: 'a', action: 'set-prompt', text: 'new', additive: true }))
+      .toMatchObject({ status: 'edited', warning: expect.stringMatching(/additive.*ignored/) })
+    expect(await call(ctx, 'wf_edit', { node: 'a', action: 'set-prompt', text: 'newer' }))
+      .not.toHaveProperty('warning')
+  })
+
+  it('replaces an earlier append through wf_edit unless additive is passed', async () => {
+    const ctx = await mount()
+    await call(ctx, 'wf_edit', { node: 'a', action: 'append-prompt', text: 'one' })
+    await call(ctx, 'wf_edit', { node: 'a', action: 'append-prompt', text: 'two' })
+    expect(await call(ctx, 'wf_next')).toMatchObject({ nodes: [{ prompt_template: 'A\n\ntwo' }] })
+    await call(ctx, 'wf_edit', { node: 'a', action: 'append-prompt', text: 'three', additive: true })
+    expect(await call(ctx, 'wf_next')).toMatchObject({ nodes: [{ prompt_template: 'A\n\ntwo\n\nthree' }] })
   })
 
   it('amends and redoes a dispatched AgentNode through the tools', async () => {

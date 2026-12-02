@@ -1,0 +1,239 @@
+"""The worked examples create's builder adapts: one small, honest package per output kind.
+
+A create run's builder had no worked example: ``reference.md`` said "design from the
+brief", and in the first rounds of a run a third of the builder's tool calls went to
+finding `fix_pack` in other checkouts and reading the library. The examples, in
+``refactory_dsh/data/examples``, are the patterns, one per output kind of a coding
+pipeline (the kinds the plan declares as its ``output.kind``, C57), each a complete
+package that passes create's own package check (`tests/test_worked_examples.py`):
+
+- ``changes_code`` (`fix_repro`): reproduce a failing test, then fix source files only
+  until it and the suite pass;
+- ``writes_test`` (`repro_test`): a new test that fails on today's code by an assertion
+  about the code's own values, and passes once a given fix is applied;
+- ``writes_check`` (`check_writer`): a check script that fails on purpose on a defect and
+  passes once the fix is applied;
+- ``writes_report`` (`input_report`): a report of every line a scan finds, each quoted
+  whole.
+
+Each checks its claim before any model call and ends with the honest result, "not
+reproducible", when it does not hold (`outcomes.record_claim`, `outcomes.not_reproducible`,
+C56).
+
+`select` picks by the kind the plan declares; only a plan that declares none is read for
+its words. At most one example is shown whole; a second kind the brief also names adds
+its ``ops.py`` only. When nothing fits, the builder gets the safe parts every example
+shares (`SKELETON`), not a pattern of another kind. `write_reference` puts the pick in
+``reference.md``. The examples are built-mode code only: design mode never reads them.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+#: Where the examples are: package data, so an installed refactory has them too.
+ROOT = Path(__file__).resolve().parent / "data" / "examples"
+
+#: What ``reference.md`` tells the builder to do with the example.
+ADAPT = "adapt this pattern; don't search other checkouts"
+
+#: The least a kind's words must score to be read as the brief's kind.
+MIN_SCORE = 3
+
+
+@dataclass(frozen=True)
+class Example:
+    """One worked example: its package, its mode, the output kind it shows, and what."""
+
+    name: str
+    mode: str
+    kind: str
+    shows: str
+    #: Words that say a brief is of this kind, each with its weight (`MIN_SCORE`).
+    signals: tuple[tuple[str, int], ...]
+
+
+_VERB = r"(?:write|writes|writing|add|adds|generate|generates|create|creates|produce|produces|build|builds|make|makes)"
+_NEAR = r"(?:\s+\S+){0,4}?\s+"
+
+EXAMPLES: tuple[Example, ...] = (
+    Example("fix_repro", "fix", "changes_code",
+            "a fix to the person's source code, made only after its failing test is reproduced",
+            ((r"\b(?:fix|fixes|fixing|repair|repairs)\b[^.]{0,60}\b(?:bug|bugs|fail\w*|broken|"
+              r"errors?|crash\w*|exceptions?|issues?|regressions?)\b", 3),
+             (r"\b(?:failing|broken) tests?\b", 2),
+             (r"\bmake\b.{0,60}?\btests?\b.{0,40}?\bpass(?:es)?\b", 3))),
+    Example("repro_test", "write_test", "writes_test",
+            "a new test that fails on today's code by an assertion about the code's own values",
+            ((rf"\b(?:write|writes|writing|add|adds|generate|generates|create|creates)\b{_NEAR}(?:\w+\s+)?tests?\b", 3),
+             (r"\bregression tests?\b", 2), (r"\breproduc\w*\b", 1))),
+    Example("check_writer", "write_check", "writes_check",
+            "a check script that fails on purpose on a defect and passes once the fix is applied",
+            ((r"\bcheck(?:er)? scripts?\b", 3), (r"^\W*(?:check|validate|verify|lint)\b", 3),
+             (r"\btools? that (?:checks|validates|verifies|detects)\b", 3),
+             (rf"\b{_VERB}\b{_NEAR}(?:a |an )?(?:check|checker|linter|validator)s?\b", 3))),
+    Example("input_report", "report", "writes_report",
+            "a report of every line a scan finds in the person's files, each quoted whole",
+            ((rf"\b{_VERB}\b{_NEAR}(?:\w+\s+)?(?:report|summary|inventory)\b", 3),
+             (r"^\W*(?:report|summari[sz]e|list|inventory|audit|count)\b", 3),
+             (r"\bsummari[sz]e\b", 2))),
+)
+KINDS = {example.kind: example for example in EXAMPLES}
+
+#: What a builder gets when no example is of its brief's kind: the parts every example
+#: shares, none of them a pattern of another kind.
+SKELETON = """\
+# No worked example fits this brief
+
+None of the worked examples (a code fix, a test writer, a check writer, a line report) is
+of this brief's kind, so none is shown: build the mode from the brief, on the parts every
+one of them shares.
+
+- Work on the run's own copy of the input, never the person's folder:
+  `located = repo_change.locate(ctx, "<package>", {**task, "target": target})`, and hand
+  results back with `repo_change.report(ctx, "result.json", {...})`
+  (`result/changes.patch`, `result/files/`).
+- Refuse a missing or empty input with a `ValueError` that names it.
+- Check the claim (the bug, the defect, what the brief says is there) before any model
+  call, and keep that check:
+  `before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.ClaimRun(holds=..., detail=...))`
+  (or `outcomes.claim_from_tests(run_tests(...))`). When it does not hold, end the run
+  with `outcomes.not_reproducible(ctx.workdir, before)`: no change, no model call, score 0.
+- Decide every verdict with `refactory_dsh.outcomes` (`run_tests(..., judge=[...])`,
+  `run_script`), never an exit code: a crash is never a success.
+- Check the change with the diff (`git diff --name-status <base> HEAD` in the copy): only
+  the files the mode may change, declared as `Mode.output_scope`, and never a file that
+  checks the result (tests, `conftest.py`, pytest's configuration).
+- A gate sends the work back with the last run's output until its visits (`ctx.attempt`,
+  from 1) reach an `attempts` knob, then raises.
+- `score()` reads the verdict the run produced (1 for the asked-for result, 0 for "not
+  reproducible"); `adversarial_samples.json` holds two cases that tempt a false success,
+  one of them a crash. When the brief binds a Task (`task_ref`), do NOT write adversarial
+  cases: the Task's scorer decides success, the harness has no scoring logic of its own,
+  and no case can tempt a false success. For a Task-bound harness, use the standard
+  `score()` — the mean of `run.facts["item_scores"]` scores — unless the brief asks
+  for a custom scoring function:
+      def score(self, run):
+          scores = [entry["score"] for entry in run.facts.get("item_scores", [])]
+          return sum(scores) / len(scores) if scores else 0.0
+  Do not write a custom `score()` for a Task-bound harness unless the brief explicitly
+  asks for one; `item_scores` entries are dicts with a `"score"` key, not bare floats.
+- When the mode has a Task-bound `data` node, declare `produces=("item_scores",)` on
+  it so the spine writes per-item scores to facts.json. Also declare a
+  `data_parallelism` knob (`nn.Knob(8, "int", lo=1, hi=64, frozen=True,
+  description="concurrent items")`) and set `parallelism_knob="data_parallelism"` on
+  the node, so items run concurrently.
+  Use default 1 when items share one mutable target; write the reason in the description.
+"""
+
+
+@dataclass(frozen=True)
+class Selection:
+    """What `select` picked: the example shown whole (None when nothing fits), a second
+    kind's example shown by its ``ops.py`` only, and why."""
+
+    example: Example | None
+    extra: Example | None
+    reason: str
+
+    @property
+    def fits(self) -> bool:
+        return self.example is not None
+
+    @property
+    def examples(self) -> tuple[Example, ...]:
+        return tuple(e for e in (self.example, self.extra) if e is not None)
+
+
+def root() -> Path:
+    return ROOT
+
+
+def declared_kind(strategy: Any) -> str:
+    """The output kind a plan declares (C57's ``output.kind``, or ``output_kind`` once the
+    strategy review copied it into brief.json), or '' for none or an unknown one."""
+    if isinstance(strategy, str):
+        try:
+            strategy = json.loads(strategy[strategy.find("{"):strategy.rfind("}") + 1])
+        except ValueError:
+            return ""
+    if not isinstance(strategy, dict):
+        return ""
+    output = strategy.get("output")
+    kind = output.get("kind") if isinstance(output, dict) else strategy.get("output_kind")
+    return str(kind) if kind in KINDS else ""
+
+
+def _score(example: Example, text: str) -> int:
+    return sum(weight for pattern, weight in example.signals if re.search(pattern, text, re.MULTILINE))
+
+
+def select(brief: str, words: str = "", *, kind: str = "") -> Selection:
+    """The example of the declared output ``kind``; with none declared, of the brief's
+    words (the plan's approach, ``words``, settles a brief that says too little). A kind
+    scores when its words reach `MIN_SCORE`; a second kind that also does adds its
+    ``ops.py``. Nothing scoring: no example (`SKELETON`)."""
+    if kind in KINDS:
+        return Selection(KINDS[kind], None, f"the plan declares its output kind `{kind}`")
+    for source, text in (("the brief", brief), ("the brief and the plan", f"{brief}\n{words}")):
+        ranked = sorted(((_score(example, text.lower()), index) for index, example in enumerate(EXAMPLES)),
+                        key=lambda pair: (-pair[0], pair[1]))
+        picked = [EXAMPLES[index] for score, index in ranked[:2] if score >= MIN_SCORE]
+        if picked:
+            return Selection(picked[0], picked[1] if len(picked) > 1 else None,
+                             f"{source} reads as a mode whose output kind is `{picked[0].kind}` "
+                             "(by its words; the plan declares none)")
+        if not words:
+            break
+    return Selection(None, None, "No example is of this brief's kind (the plan declares none, "
+                                 "and its words name none of the four)")
+
+
+def source(example: Example, only: str = "") -> str:
+    """Every file of an example, README, adversarial cases and fixtures included; or the
+    one file ``only`` names."""
+    folder = ROOT / example.name
+    blocks = []
+    for path in sorted(folder.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts or (only and path.name != only):
+            continue
+        try:
+            text = path.read_text()
+        except UnicodeDecodeError:
+            text = f"(not text: {path.stat().st_size} bytes)\n"
+        blocks.append(f"# --- {path.relative_to(folder)} ---\n{text}")
+    return "\n\n".join(blocks)
+
+
+def write_reference(ctx: Any, brief: str, words: str = "", *, kind: str = "") -> str:
+    """Write the pick to ``reference.md`` and return what the prompts show of it (the
+    ``reference`` fact)."""
+    from refactory_dsh.create_ops import REFERENCE_FILE
+
+    picked = select(brief, words, kind=kind)
+    if picked.example is None:
+        ctx.write_text(REFERENCE_FILE, f"{picked.reason}.\n\n{SKELETON}")
+        return (f"No worked example is of this brief's kind; `{REFERENCE_FILE}` in the run "
+                "directory lists the safe parts every example shares: build on them, and "
+                "don't search other checkouts.")
+    example = picked.example
+    parts = ["# Worked example\n\n"
+             f"{picked.reason}: {ADAPT}. Keep its safe parts (the run's own copy of the "
+             "input, the claim checked before any model call with the honest 'not "
+             "reproducible' when it does not hold, verdicts from `refactory_dsh.outcomes`, "
+             "the diff checked against what may change, results under `result/`, "
+             "adversarial cases with a crash) and change what the brief asks for.\n",
+             f"\n## {example.name}/{example.mode} ({example.kind}): {example.shows}\n\n"
+             f"{source(example)}\n"]
+    if picked.extra is not None:
+        extra = picked.extra
+        parts.append(f"\n## Also of this brief's kinds: {extra.name} ({extra.kind}), its ops.py only\n\n"
+                     f"{source(extra, only='ops.py')}\n")
+    ctx.write_text(REFERENCE_FILE, "".join(parts))
+    names = ", ".join(f"`{e.name}`" for e in picked.examples)
+    return (f"The worked example {names} ({picked.reason}) is in `{REFERENCE_FILE}` in the run "
+            f"directory: {ADAPT}.")

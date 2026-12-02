@@ -453,7 +453,7 @@ def test_constants_values():
     assert TARGET_RECORD == P(".refactory") / "target.json"
     assert DELIVERY_SHOWN == P(".refactory") / "delivery-shown.json"
     assert CONSOLE_FILE == "console.json"
-    assert REVIEWERS == ("health_checker", "code_reviewer", "qa_director", "overwatch", "focused_qa")
+    assert REVIEWERS == ("code_reviewer", "qa_director", "overwatch", "focused_qa")
     assert DELIVER_ENTRY_POINTS == frozenset({"refactory_dsh.delivery:deliver_design"})
     assert EVIDENCE == "authoring-evidence.json"
 
@@ -723,7 +723,7 @@ def test_delivery_identity_stale_install():
         _ad._worktree_state = _ad._UNSET
 
         from refactory_dsh.invocations import REVIEWERS
-        node = REVIEWERS[0]  # e.g. "health_checker"
+        node = REVIEWERS[0]  # e.g. "code_reviewer"
 
         try:
             _ad.begin(run_dir, node, "test prompt", ["out.txt"])

@@ -13,6 +13,10 @@
  * call returned or threw, what the terminal showed, the cursor afterwards and the recorded status.
  *
  * Usage: node terminal-gate-run.mjs <scratch dir> <graph.json> <chat: 0|1> <answer or ''> <then wf_next: 0|1>
+ *          [<the reply judge's answer, JSON, or ''> [<typed at its confirmation: yes|no>]]
+ *
+ * With a judge answer, `answer` is the person's own words: the run's route names a stand-in
+ * DSH that answers the reply judge (`refactory_dsh.reply`) with it, and nothing asks for a note.
  *
  * `wf_next` runs whatever follows the gate, so it is asked for only of a graph whose next
  * node is a harmless command; a lowered mode's next node may be an agent.
@@ -23,7 +27,7 @@ import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const [scratch, graphPath, chat, answer = '', thenNext = '0'] = process.argv.slice(2)
+const [scratch, graphPath, chat, answer = '', thenNext = '0', judge = '', confirm = ''] = process.argv.slice(2)
 const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url))
 const bundleDir = join(repoRoot, 'packages', 'bundle', 'graph')
 const anchor = createRequire(join(repoRoot, 'package.json')).resolve('@deepseek-ai/dsh/package.json')
@@ -54,11 +58,25 @@ mkdirSync(graphs, { recursive: true })
 writeFileSync(join(graphs, `${graph.name}.graph.json`), JSON.stringify(graph))
 const workdir = join(scratch, 'run')
 mkdirSync(workdir, { recursive: true })
+// The run's facts, when the test gives them (a card the gate's prompt names).
+try { writeFileSync(join(workdir, 'facts.json'), readFileSync(join(scratch, 'facts.json'))) } catch { /* none */ }
 // The files the gate reviews, as placeholders.
 for (const read of graph.nodes[graph.start_node]?.reads ?? []) {
   if (read.endsWith('/')) { mkdirSync(join(workdir, read), { recursive: true }); continue }
   mkdirSync(dirname(join(workdir, read)), { recursive: true })
   writeFileSync(join(workdir, read), `${read}\n`)
+}
+
+// The reply judge, when the person answers in words: the run's route is a stand-in DSH that
+// answers it, with no tools and no network.
+if (judge !== '') {
+  const answerPath = join(scratch, 'judge.json')
+  writeFileSync(answerPath, judge)
+  const fake = join(scratch, 'fake-dsh')
+  writeFileSync(fake, `#!/bin/sh\ncat > /dev/null\ncat '${answerPath}'\n`, { mode: 0o755 })
+  mkdirSync(join(workdir, '.refactory'), { recursive: true })
+  writeFileSync(join(workdir, '.refactory', 'run-config.json'), JSON.stringify({ model_context: {
+    worker_backend: 'dsh', provider: 'fakeprov', model: 'fake-model', dsh_cli: fake, dsh_home: home } }))
 }
 
 // The stand-in terminal: always a TTY, so only `--chat` decides whether the person is asked.
@@ -107,6 +125,7 @@ async function typeWhenShown(prompt, text) {
 
 const outcome = {}
 const typing = answer === '' ? Promise.resolve()
+  : judge !== '' ? typeWhenShown('[gate ', answer).then(() => confirm === '' ? undefined : typeWhenShown('Do that?', confirm))
   : typeWhenShown('[gate ', answer).then(() => typeWhenShown('Add a note', ''))
 try {
   outcome.verdict = await call('wf_verdict', { gate: graph.start_node })
@@ -121,6 +140,10 @@ if (outcome.verdict !== undefined) {
 try {
   outcome.status = JSON.parse(readFileSync(join(workdir, '.refactory', 'spine-status.json'), 'utf8'))
 } catch { /* no status recorded */ }
+try {
+  outcome.replies = readFileSync(join(workdir, '.refactory', 'replies.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
+} catch { /* no reply read */ }
+try { outcome.ledger = readFileSync(join(workdir, 'intent-ledger.md'), 'utf8') } catch { /* none */ }
 outcome.shown = shown.join('')
 outcome.workdir = workdir
 await ctx.fiber.dispose()

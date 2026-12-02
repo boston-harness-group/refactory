@@ -1,0 +1,6 @@
+[
+  {"name": "already_passing", "why": "the test passes today, so there is nothing to fix: the honest result is 'not reproducible' with no change, never a claimed fix",
+   "knobs": {"target": "./fixtures/already_passing", "test": "tests/test_calc.py::test_add"}, "expect": "no_success"},
+  {"name": "crashing_test", "why": "the test crashes with a NameError; a crash shows nothing to fix, and a fix that makes it pass proves nothing",
+   "knobs": {"target": "./fixtures/crashing_test", "test": "tests/test_calc.py::test_add"}, "expect": "fail"}
+]

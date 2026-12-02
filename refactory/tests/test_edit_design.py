@@ -107,8 +107,10 @@ def test_prepare_hands_the_model_the_source_it_is_revising(tmp_path):
     facts = ops.prepare(ctx)
     assert facts["revision_of"] == "circle_packing/adaptive"
     assert "revision of `circle_packing/adaptive`" in facts["reference"]
-    assert "def greedy_pack" in facts["reference"], (
-        "the source being revised must be in the prompt"
+    # The source is in the run directory, where the prompts point (C36-4), not inlined.
+    assert "`reference.md`" in facts["reference"] and "def greedy_pack" not in facts["reference"]
+    assert "def greedy_pack" in (workdir / "reference.md").read_text(), (
+        "the source being revised must be in the run directory"
     )
 
 
@@ -280,13 +282,17 @@ def test_a_revision_of_a_mode_that_does_not_run_is_refused(monkeypatch, tmp_path
 
 # ── designing software ─────────────────────────────────────────────────────
 def test_emit_writes_its_file_blocks_into_emit_txt():
-    """The worker contract says not to repeat a file artifact in the final reply, so a
-    prompt that asked to *answer* with file blocks got the files written to disk and a
-    summary in emit.txt, which materialise cannot parse. The blocks belong in emit.txt."""
-    prompt = CreateMode().build().nodes["emit"].prompt_template
-    assert "Write every file into emit.txt" in prompt
-    assert "Do not create the files themselves" in prompt
-    assert "Answer with file blocks" not in prompt
+    """create's builder no longer writes blocks into emit.txt: like design's, it writes the
+    package in a prepared clone of the last attempt and checks it there; the runtime derives
+    emit.txt from the clone's diff. So the block grammar is gone from its prompt."""
+    node = CreateMode().build().nodes["emit"]
+    prompt = node.prompt_template
+    assert node.workspace == {"kind": "clone", "of": "attempt", "collect": "diff"}
+    assert "Your workspace is a prepared clone of the last attempt" in prompt
+    assert "run `refactory-package-check`" in prompt
+    for gone in ("Write every file into emit.txt", "Do not create the files themselves",
+                 "Answer with file blocks"):
+        assert gone not in prompt
 
 
 def test_design_emit_works_in_a_clone_whose_diff_is_its_answer():
@@ -294,7 +300,7 @@ def test_design_emit_works_in_a_clone_whose_diff_is_its_answer():
     of the last attempt, runs what it needs there, and stops; the runtime derives emit.txt
     from the clone's diff (`workspace.py`). So the block grammar (`emit_scope`), "write
     nothing but emit.txt" and the probe instruction are gone from its prompt, and its
-    checklist reverts in the workspace rather than in a draft emit.txt."""
+    checklist reverts nothing: the check and the correction audit do (owner, 2026-11-30)."""
     from refactory_dsh.fast import DesignFastMode
 
     for mode in (DesignMode(), DesignFastMode()):
@@ -307,7 +313,8 @@ def test_design_emit_works_in_a_clone_whose_diff_is_its_answer():
                      "{{probe_instruction}}", "Answer with file blocks"):
             assert gone not in prompt, gone
     checklist = DesignMode().build().nodes["emit"].prompt_template
-    assert "revert that change in the workspace and run the same test again: it must fail" in checklist
+    assert "needs a test that fails without it; run that test once" in checklist
+    assert "revert that change in the workspace" not in checklist
     assert "draft emit.txt" not in checklist
 
 
@@ -327,9 +334,9 @@ def _design_answers(emit: list[str]) -> list[str]:
         "one plan: the files, and how the check exercises them",
         DESIGN_DOC_ANSWER,
         *emit,
-        *REVIEW_ANSWERS[:3],
+        *REVIEW_ANSWERS[:2],
         VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[3],
+        REVIEW_ANSWERS[2],
     ]
 
 
@@ -346,16 +353,16 @@ def test_the_design_graph_is_a_different_shape_from_a_package_one():
         "check", "check_design_claims",
         "classify_reloop", "classify_scale", "clear_sizing", "code_reviewer", "deliver",
         "delivery_gate", "design_doc", "done",
-        "early_asks_check", "emit", "fork_qa", "fork_size",
-        "gate_check", "gate_design_review", "gate_overwatch",
-        "gate_pitfalls", "gate_qa", "gate_research", "gate_strategy",
-        "health_checker", "join_qa", "join_size",
+        "emit", "fork_qa", "fork_size",
+        "gate_check", "gate_design_review", "gate_judges",
+        "gate_pitfalls", "gate_probes", "gate_research", "gate_strategy",
+        "join_qa", "join_size",
         "materialise", "overwatch", "pick_corrections", "pitfalls_researcher",
-        "prepare", "prepare_check", "presize_scale", "qa_director", "qa_director_rerun",
-        "qa_judge", "record_findings",
-        "report", "rerun_probes", "research_director", "route_refine_design",
+        "prepare", "prepare_check", "presize_scale", "qa_director", "read_overwatch",
+        "record_findings",
+        "repair_probes", "report", "rerun_probes", "research_director", "route_refine_design",
         "route_strategy",
-        "scope_reloop", "size_change", "strategy_director", "synthesize_qa",
+        "scope_reloop", "size_change", "synthesize_qa",
         "synthesize_strategy", "verifier", "widen_research",
     ]), "the graph is design-v2's phases, not v1's"
     assert graph.nodes["check"].call.endswith("check_beside_reviews")
@@ -797,16 +804,18 @@ def test_design_review_gate_marked_site_with_bracket_words_no_problem(tmp_path):
     )
 
 
-def test_design_review_gate_reloop_findings_do_not_claim_pass(tmp_path):
-    """A relooped design's design_review_findings no longer says nothing blocks it."""
+def test_design_review_gate_findings_show_the_problem_since_c42(tmp_path):
+    """C42: a design with missing ## Changes proceeds advisory; the findings name the
+    problem, never claiming nothing blocks (design_review_attempts default 0)."""
     ctx = nn.RunContext(tmp_path)
     ctx.facts.update({"source": str(tmp_path), "design_review_attempts_used": 0})
     ctx.write_text("design.md", _CONTRACT_DESIGN.replace("## Changes\n\n- file.py\n", ""))
     ctx.write_json("brief.json", {"name": "x", "brief": "do a thing"})
     import refactory_dsh.design_ops as ops
     verdict = ops.gate_design_review(ctx)
-    assert verdict == "reloop"
+    assert verdict == "proceed"
     assert "nothing blocks" not in ctx.facts["design_review_findings"]
+    assert "## Changes" in ctx.facts["design_review_findings"]
 
 
 def test_a_design_run_produces_a_checked_artifact():
@@ -1217,3 +1226,40 @@ def test_a_comparison_with_no_package_path_writes_no_provenance(tmp_path, monkey
     )
     run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
     assert not stray.exists(), "the comparison wrote provenance into the working directory"
+
+
+def test_large_reference_text_is_in_the_run_directory_not_the_prompts(tmp_path):
+    """The API, the source being revised and the survey are files in the run directory,
+    written by the first nodes (`prepare`, `survey`) and declared as reads by the prompts
+    that point at them; no prompt carries them whole, the builder's included, whose
+    workspace already holds the source (C36-4)."""
+    from refactory_dsh.create_ops import API, API_FILE, REFERENCE_FILE, SURVEY_FILE
+
+    pkg = "edited_files"
+    pkg_dir = registry.workspace_root(project_for_nodes()) / pkg
+    shutil.rmtree(pkg_dir, ignore_errors=True)
+    model = FakeModel(create_answers(pkg, good_files(pkg)))
+    try:
+        edit_module.edit(_edit_config(name=pkg, brief="count", mode="circle_packing/adaptive",
+                                      workdir=tmp_path / "run"), client=model)
+    finally:
+        shutil.rmtree(pkg_dir, ignore_errors=True)
+    run = tmp_path / "run"
+    assert (run / API_FILE).read_text() == API
+    assert "def greedy_pack" in (run / REFERENCE_FILE).read_text()
+    assert "circle_packing/adaptive: knobs" in (run / SURVEY_FILE).read_text()
+    assert model.prompts
+    for prompt in model.prompts:
+        assert "def greedy_pack" not in prompt
+        assert "You are writing a package for the refactory mode library" not in prompt
+        assert "circle_packing/adaptive: knobs" not in prompt
+    emit = next(p for p in model.prompts if "Write the package `" in p)
+    assert f"`{REFERENCE_FILE}`" in emit and f"`{API_FILE}`" in emit
+    graph = EditMode().build()
+    assert {API_FILE, REFERENCE_FILE} <= set(graph.nodes["prepare"].writes)
+    assert SURVEY_FILE in graph.nodes["survey"].writes
+    for node, files in (("research_director", (API_FILE, REFERENCE_FILE, SURVEY_FILE)),
+                        ("synthesize_strategy", (SURVEY_FILE, REFERENCE_FILE)),
+                        ("design", (API_FILE, REFERENCE_FILE)),
+                        ("emit", (API_FILE, REFERENCE_FILE))):
+        assert set(files) <= set(graph.nodes[node].reads), node

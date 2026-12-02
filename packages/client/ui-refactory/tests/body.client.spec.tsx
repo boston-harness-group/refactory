@@ -580,6 +580,42 @@ describe('the steering the picker offers for the run it reads', () => {
     await waitFor(() => { expect(at(view, 'data-refactory-entry', 'info').textContent).toContain('try the other seed') })
   })
 
+  it('says the person\'s words to the run, shows how it read them, and confirms a held reply', async () => {
+    const { view, console } = mountBody({
+      choices: { kind: 'ready', value: CHOICES },
+      watching: '/runs/live',
+      frame: { kind: 'ready', value: FRAME },
+      steering: { kind: 'ready', value: STEERING },
+    })
+    const held = { id: 'r1', status: 'pending', echo: 'Understood: pause the run. Do that? (yes/no)', action: 'stop' }
+    console.steer.mockImplementation(async () => ok({ ...STEERED, reply: held }) as never)
+    fireEvent.change(at(view, 'data-refactory-note'), { target: { value: 'stop for now' } })
+    fireEvent.click(at(view, 'data-refactory-say'))
+    await waitFor(() => {
+      expect(console.steer).toHaveBeenCalledWith({ run: '/runs/live', text: 'stop for now' }, expect.anything())
+    })
+    await waitFor(() => { expect(at(view, 'data-refactory-reply', 'pending').textContent).toContain('Do that? (yes/no)') })
+    console.steer.mockImplementation(async () => ok({ ...STEERED, reply: { ...held, status: 'applied', echo: 'Understood: pause the run. Paused.' } }) as never)
+    fireEvent.click(at(view, 'data-refactory-reply-confirm'))
+    await waitFor(() => {
+      expect(console.steer).toHaveBeenCalledWith({ run: '/runs/live', confirm: 'r1' }, expect.anything())
+    })
+    await waitFor(() => { expect(at(view, 'data-refactory-reply', 'applied').textContent).toContain('Paused.') })
+    expect(missing(view, 'data-refactory-reply-confirm')).toBe(true)
+  })
+
+  it('shows what the person handed to the CEO', () => {
+    const { view } = mountBody({
+      choices: { kind: 'ready', value: CHOICES },
+      watching: '/runs/live',
+      frame: { kind: 'ready', value: FRAME },
+      steering: { kind: 'ready', value: { ...STEERING, delegations: [{ id: 'd1', scope: 'gate', gate: 'gate_strategy',
+        at: '2026-11-30T14:02:00+00:00', describe: 'gate_strategy, every time it is asked (since 14:02)' }] } },
+    })
+    expect(at(view, 'data-refactory-delegations').textContent)
+      .toContain('gate_strategy, every time it is asked (since 14:02)')
+  })
+
   it('offers the gate and the verdicts it accepts only while a gate is waiting', () => {
     const waiting = mountBody({
       choices: { kind: 'ready', value: CHOICES },

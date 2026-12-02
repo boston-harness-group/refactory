@@ -97,9 +97,9 @@ def _snapshot_git_state(repo_path: Path) -> dict[str, Any]:
 
 # ── design_probe_steps tests ─────────────────────────────────────────────────
 
-def test_design_probe_steps_all_modes():
-    """design_probe_steps selects exactly design_doc for DesignMode on both build()
-    and to_workflow(), and nothing for other modes.
+def test_design_probe_steps_all_modes(tmp_path):
+    """design_probe_steps selects exactly design_doc for DesignMode and create's design
+    writer on both build() and to_workflow(), and nothing for the fast modes.
     """
     from refactory_dsh.design import DesignMode
     from refactory_dsh.fast import DesignFastMode
@@ -127,12 +127,21 @@ def test_design_probe_steps_all_modes():
         lowering.to_workflow(dfm.state_dict(), name="design_fast")
     ) == {}
 
-    # CreateMode — no match: nothing checks its strategy between the writer and its gate
+    # CreateMode — its design writers, since C36-3 put design's claims check between them
+    # and the design review, and the person's gate reads design.md, as in design mode:
+    # `design`, and the merged `plan` (C49), both behind the front end's routers, whose
+    # design `route_design` makes design.md
     cm = CreateMode()
-    assert steering.design_probe_steps(cm.build()) == {}
+    writers = {"design": "writer", "plan": "writer"}
+    assert steering.design_probe_steps(cm.build()) == writers
     assert steering.design_probe_steps(
         lowering.to_workflow(cm.state_dict(), name="create")
-    ) == {}
+    ) == writers
+    # Both get the probe instruction for the run.
+    workflow = steering.for_run(lowering.to_workflow(cm.state_dict(), name="create"),
+                                Path(tmp_path), omit_steering=True)
+    for writer in writers:
+        assert "{{design_probe_instruction}}" in workflow.nodes[writer].prompt_template, writer
 
 
 def test_for_run_injects_probe_line(tmp_path):

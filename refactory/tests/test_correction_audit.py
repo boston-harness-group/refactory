@@ -1000,10 +1000,10 @@ _CAUGHT = [{"site": "calc.py:3", "tests": ["test_calc.py::test_validate"], "scop
 
 
 def test_large_ledger_past_the_cap_proceeds_with_an_advisory(tmp_path, monkeypatch):
-    """A 25-correction ledger whose revert pass runs out of time: the gate proceeds, the
-    gate note and the pull request list every unmeasured pair, nothing unmeasured is
-    cached, and the next audit measures them."""
-    from refactory_dsh import base_check, create_ops, delivery
+    """A 25-correction ledger whose revert pass runs out of time: the audit raises no
+    problem, the pull request lists every unmeasured pair as an advisory, nothing
+    unmeasured is cached, and the next audit measures them."""
+    from refactory_dsh import base_check, delivery
 
     ctx, found = _gate_run(tmp_path)
     texts = [f"Correction {n}" for n in range(1, 26)]
@@ -1012,14 +1012,13 @@ def test_large_ledger_past_the_cap_proceeds_with_an_advisory(tmp_path, monkeypat
     _deliver_overwatch(ctx, {text: _CAUGHT for text in texts})
 
     monkeypatch.setattr(base_check, "SITE_REVERT_TOTAL_S", -1)
-    assert create_ops.gate_overwatch(ctx) == "proceed", ctx.facts.get("validation")
+    assert evidence.correction_audit_problems(ctx) == []
 
     advisories = evidence.correction_audit_advisories(ctx)
     assert len(advisories) == 25
     assert all("site calc.py:3: revert not run (time cap reached)" in a for a in advisories)
-    gate = ctx.read_text("reviews/overwatch-gate.txt")
-    assert gate.startswith("proceed: overwatch passed")
-    assert evidence.ADVISORY_CORRECTION_AUDIT in gate
+    assert evidence.advisory_correction_audit(advisories).startswith(
+        evidence.ADVISORY_CORRECTION_AUDIT)
     body = delivery._body(ctx, found)
     assert "Correction-audit checks to confirm by hand (advisory)" in body
     assert "revert not run (time cap reached)" in body
@@ -1034,14 +1033,14 @@ def test_large_ledger_past_the_cap_proceeds_with_an_advisory(tmp_path, monkeypat
 
 def test_a_measured_miss_still_blocks_beside_unmeasured_pairs(tmp_path, monkeypatch):
     """A site its test does not reach blocks even when the pairs around it are capped."""
-    from refactory_dsh import base_check, create_ops
+    from refactory_dsh import base_check
 
     ctx, _ = _gate_run(tmp_path)
     miss = [{"site": "calc.py:3", "tests": ["test_calc.py::test_unrelated"], "scope": "local"}]
     Ledger(ctx.workdir).note("correction", "Zero is valid")
     _deliver_overwatch(ctx, {"Zero is valid": miss})
-    assert create_ops.gate_overwatch(ctx) != "proceed"
-    assert "site calc.py:3 not reached by any test" in ctx.facts["validation"]
+    assert "site calc.py:3 not reached by any test" in "; ".join(
+        evidence.correction_audit_problems(ctx))
 
     # A later round adds 24 corrections, and the revert pass runs out of time on them.
     texts = [f"Correction {n}" for n in range(1, 25)]
@@ -1049,10 +1048,9 @@ def test_a_measured_miss_still_blocks_beside_unmeasured_pairs(tmp_path, monkeypa
         Ledger(ctx.workdir).note("correction", text)
     _deliver_overwatch(ctx, {"Zero is valid": miss, **{text: _CAUGHT for text in texts}})
     monkeypatch.setattr(base_check, "SITE_REVERT_TOTAL_S", -1)
-    assert create_ops.gate_overwatch(ctx) != "proceed"
-    validation = ctx.facts["validation"]
-    assert "site calc.py:3 not reached by any test" in validation
-    assert "revert not run" not in validation.split("\n", 1)[0]
+    problems = evidence.correction_audit_problems(ctx)
+    assert "site calc.py:3 not reached by any test" in "; ".join(problems)
+    assert not any("revert not run" in problem for problem in problems)
     assert len(evidence.correction_audit_advisories(ctx)) == 24
 
 

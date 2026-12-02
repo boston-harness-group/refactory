@@ -9,12 +9,14 @@ layouts.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import os
 import re
 import shutil
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 # this package's directory: …/<repo>/refactory/refactory_dsh/paths.py
@@ -30,6 +32,22 @@ def dsh_root() -> Path:
     return Path(os.environ.get("DSH_ROOT") or REPO_ROOT)
 
 
+#: What makes a directory a project: the folder its packages are installed in
+#: (`registry.WORKSPACE`, spelled here so this module imports nothing of refactory's).
+PROJECT_MARKER = Path(".factory") / "packages"
+
+
+def find_project(start: Path | None = None) -> Path | None:
+    """The nearest directory at or above ``start`` (the working directory) holding
+    ``.factory/packages``, as git finds the repository it is in; None when there is none.
+    """
+    here = Path(start if start is not None else Path.cwd()).expanduser().resolve()
+    for folder in (here, *here.parents):
+        if (folder / PROJECT_MARKER).is_dir():
+            return folder
+    return None
+
+
 def project_root() -> Path:
     """The project a command resolves packages against.
 
@@ -40,9 +58,69 @@ def project_root() -> Path:
     invisible to the next, and which one you got depended on where you stood.
 
     ``REFACTORY_PROJECT`` overrides it for a checkout that keeps its packages
-    somewhere else.
+    somewhere else. `person_project` is the answer for a person's `refactory ceo` and
+    `refactory list`, which also find the trusted project they stand in.
     """
     return Path(os.environ.get("REFACTORY_PROJECT") or REPO_ROOT)
+
+
+@contextlib.contextmanager
+def scoped_project(project: Path) -> Iterator[None]:
+    """Set ``REFACTORY_PROJECT`` for the duration of a block, then restore."""
+    old = os.environ.get("REFACTORY_PROJECT")
+    os.environ["REFACTORY_PROJECT"] = str(project)
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop("REFACTORY_PROJECT", None)
+        else:
+            os.environ["REFACTORY_PROJECT"] = old
+
+
+def trusted_project() -> Path | None:
+    """The project a person names or stands in, when its code may run: ``REFACTORY_PROJECT``,
+    else the project the working directory is in (`find_project`) if the person trusts it
+    (`trust.is_trusted`); None otherwise.
+
+    A refactory checkout that gained ``.factory/packages`` (through ``adopt``) is not a
+    project: writing packages there would be refused by `project_for_writes`, so it is
+    treated as "no project" here, letting `ensure_project_for_authoring` create one at
+    ``~/refactory-projects/<name>``."""
+    named = os.environ.get("REFACTORY_PROJECT")
+    if named:
+        return Path(named)
+    found = find_project()
+    if found is not None:
+        for checkout in refactory_checkouts():
+            if _same_path(found, checkout):
+                return None
+        from refactory_dsh.trust import is_trusted
+
+        if is_trusted(found):
+            return found
+    return None
+
+
+def untrusted_project() -> Path | None:
+    """The project the working directory is in when it is not trusted (and no
+    ``REFACTORY_PROJECT`` names one): its packages are never imported."""
+    if os.environ.get("REFACTORY_PROJECT"):
+        return None
+    found = find_project()
+    if found is None:
+        return None
+    from refactory_dsh.trust import is_trusted
+
+    return None if is_trusted(found) else found
+
+
+def person_project() -> Path:
+    """The project `refactory ceo <package>/<mode>` and `refactory list` resolve against:
+    `trusted_project`, else this checkout. A run anywhere inside a trusted project finds
+    the packages installed there; an untrusted one's code never runs."""
+    return trusted_project() or REPO_ROOT
+
 
 
 def project_for_nodes() -> Path:
@@ -111,8 +189,9 @@ def project_for_writes(project: Path | None = None, *, workdir: Path | None = No
         if _same_path(resolved, checkout):
             raise CheckoutProjectError(
                 f"refusing to write packages into refactory's own checkout {checkout}: that is "
-                "not a project. Set REFACTORY_PROJECT to the project the packages belong to, "
-                "or start the run from that project's directory")
+                "not a project. Name the folder the packages belong to: run `refactory trust "
+                "<folder>` once (it makes <folder>/.factory/packages) and start the run from "
+                "that folder, or set REFACTORY_PROJECT=<folder>")
     return resolved
 
 

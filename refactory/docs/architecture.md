@@ -415,8 +415,8 @@ What the two share, rather than each doing its own way:
   into the same `NAME=VALUE` knob list, model route and resource limits: the brief, the
   name and the check travel as knobs on both, not as the walker's task. `--verdict` is
   an alias of `--approve`, and `--attempts N` of the mode's attempts knob
-  (`check_attempts` for design, `attempts` for create and edit, `repair_attempts` for
-  their `_fast` variants). A flag a runtime cannot honour is refused with the
+  (`check_attempts` for design, create and edit, `repair_attempts` for their `_fast`
+  variants). A flag a runtime cannot honour is refused with the
   equivalent named (the walker never waits at a gate, so it refuses `--timeout` and
   names `--max-elapsed-s`; an authoring run refuses `--intent` and `--source`), and a
   knob a mode does not declare is refused by name on both.
@@ -546,6 +546,19 @@ outer-loop evaluations):
   `retry: {"times": 0}` turns it off. Outside a data pass nothing is retried
   unless declared. Every session is a worker receipt of its own, so retried
   sessions count in usage, cost and time.
+
+- **A session's transcript stays in the run folder (C60).** Each worker writes a
+  receipt, `.refactory/workers/worker-<id>.json`. A DSH worker's full session is in the
+  store beside it (`worker-<id>.dsh/sessions/`). A claude_code worker's Claude Code runs
+  with `persistSession: false`, so the adapter writes every SDK message of the session
+  (tool calls and their results included) to `worker-<id>.transcript.jsonl` beside the
+  receipt, on both runtimes (the receipt path reaches it as `REFACTORY_WORKER_RECEIPT`),
+  leaving out partial streaming chunks (the final messages hold them) and keeping the
+  file under 16 MB (`REFACTORY_TRANSCRIPT_MAX_BYTES`): past it the older half goes and a
+  note says so. The design-blind verifier is told never to read them (they are the
+  builder's reasoning; a fence that enforces it belongs with C45);
+  before, the run kept only the stub session of DSH's bridge. A codex worker's thread is
+  ephemeral and is not yet kept.
 
 - **Fact restore.** Before each op attempt, `ctx.facts` is deep-copied. On
   failure, facts are restored from the snapshot before retry.
@@ -677,8 +690,15 @@ the design does not cite are recorded in the `finding_coverage` fact and not lis
 all. When its rewrite is spent the gate proceeds to `gate_strategy` with the gap shown —
 it never reads a review and never fails the run. In design mode the research and
 pitfalls gates never fail the run either: each sends its step back once only when it
-produced nothing parseable, and lists anything else it finds on the card (create mode's
-research gate is unchanged). docs/hardening.md, "One design pass", has the measurements
+produced nothing parseable, and lists anything else it finds on the card. Create and
+edit use design's research gate too (C36-2), its findings listed on create's card as
+`research:` advisories; create has no `research_attempts` knob and no scoped research rule.
+Create's person approves `design.md`, as in design mode (C36-3): after the strategy and its
+review come `design`, `check_design_claims` (an edit's; a new package's is skipped with a
+reason) and design's `gate_design_review`, then `gate_strategy` with design's card. A
+send-back there is sorted as design's is (`classify_reloop`, `scope_reloop`): `document`
+re-runs `design` only, `approach` re-runs `synthesize_strategy`, and `research` moves the old
+research and perspectives aside and redoes them. docs/hardening.md, "One design pass", has the measurements
 behind this.
 
 **Design scale.** Scale is decided after research by a deterministic `classify_scale`
@@ -747,13 +767,14 @@ not a refine the gate answers `proceed` and the full phase runs; a refine never 
 The `deliverable_kind` fact, computed by `prepare_design`, distinguishes repository
 changes from artifacts. The `review_instructions` fact renders `REPO_CHANGE_REVIEW_INSTRUCTIONS`
 (composed from verification methods M2, M3, M11, M12) or `ARTIFACT_REVIEW_INSTRUCTIONS`
-into each reviewer's prompt via `{{review_instructions}}`. The `changed_functions` module
+into each reviewer's prompt via `{{review_instructions}}`; create and edit runs, which
+deliver a package of modes, get `PACKAGE_REVIEW_INSTRUCTIONS` instead. The `changed_functions` module
 maps diff hunk line ranges onto function spans via `ast` (Python) and hunk-range entries
 (TypeScript). It marks each entry `test` or `generated`, and keeps only the run's own
 changes when the branch merged its base in. The product entries are rendered into prompts
 as `{{changed_functions}}`.
 
-For the post-build QA gate, `gate_qa` validates each of the three review files independently,
+For the post-build judging, `gate_judges` validates each of the three review files independently,
 naming the reviewer and function in any refusal. Missing repository questions are
 advisory: the gate proceeds, nothing is re-run, and the pull request lists them. The fast `gate_qa` validates `focused-qa.json`'s
 `repo_questions` key and strips `[repo-questions]`-prefixed problems from `failure_kind`'s
@@ -765,27 +786,24 @@ carried by fact substitution to all template-rendered surfaces (terminal, GUI,
 headless refusal, `refactory status`). A **person answers `gate_strategy`** at that point, because a
 run that can approve its own plan is not reviewed at all, so a walker run stops at
 the gate and records the visit; a headless DSH run stops and prints the steer and resume commands;
-the caller can supply the verdict up front via the ledger. The build then passes structural admission and canonical runtime validation inside the bounded repair cycle. Before the review fork, a **self-check** runs: an attempt's first runs the whole check once, beside an **early asks judge** that reads the diff against the brief's asks and the approved corrections, and a fix-up's runs the last failures and the tests that what the fix-up changed can break, in chunks within a time limit. The attempt's own failures and the asks the judge found not built go back to the builder together as a fix-up, amended into the same attempt, without spending an attempt or running the reviews; a failure the base shares is inherited unless the brief or a correction names it, in the self-check and in the whole check alike (docs/hardening.md, "Self-check inside the attempt"). In design mode the check runs **beside the reviews**, as a branch of the review fork, on the commit `prepare_check` settles first, reusing the first self-check's run while the attempt is unchanged, and `gate_check` routes on it after the join (docs/hardening.md, "The check beside the reviews"). Registration supplies execution visibility, not completion. Then three
+the caller can supply the verdict up front via the ledger. Create and edit then run design mode's build loop (`build_loop.wire_build_loop`), the same nodes and ops, with a package's acceptance check (`package_check`) in place of the test command and an install in place of the pull request (`package_delivery`); docs/authoring-validation.md has the shape. Before the review fork, a **self-check** runs: an attempt's first runs the whole check once, beside an **early asks judge** that reads the diff against the brief's asks and the approved corrections, and a fix-up's runs the last failures and the tests that what the fix-up changed can break, in chunks within a time limit. The attempt's own failures and the asks the judge found not built go back to the builder together as a fix-up, amended into the same attempt, without spending an attempt or running the reviews; a failure the base shares is inherited unless the brief or a correction names it, in the self-check and in the whole check alike (docs/hardening.md, "Self-check inside the attempt"). In design mode the check runs **beside the reviews**, as a branch of the review fork, on the commit `prepare_check` settles first, reusing the first self-check's run while the attempt is unchanged, and `gate_check` routes on it after the join (docs/hardening.md, "The check beside the reviews"). Then three
 reviews (a health check, a code review and an adversarial QA pass) run **in
-parallel** and merge into one synthesis. In create and edit, the QA gate reads its
-blocking findings, and Overwatch audits them against the brief, accepted criteria/design, latest intent ledger and actual final validation receipts. In design mode **judges decide**: a QA judge reads the synthesis whole and writes a JSON verdict (proceed, or redo with what must be fixed) and the evidence map; a correction audit measures each correction's sites against the diff and its tests, and decides nothing; Overwatch reads that audit and writes its own JSON verdict. Each gate reads its judge's JSON and never scans prose. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, a correction Overwatch finds unmet always does, and a judge whose verdict cannot be read is asked again once, judge only (docs/hardening.md, "Judges decide QA in design mode"). An **independent verifier** runs in parallel with the reviews as a branch of the review fork, applying design-blind methods to the brief, diff and repository without reading design.md, within ten minutes — for a repository change only those the code reviewers do not apply (M1, M2, M13, M15), for a new artifact all seven; see docs/hardening.md §15. Overwatch judges its findings; in design mode the QA judge reads its report with the reviews. A **failure digest** is built from the check output per runner (pytest, vitest, node's test runner) and stored in `check-record.json`, which survives redo; the builder receives the digest rather than the raw output. The **builder works in a workspace**: a prepared clone of the last attempt, where it changes the code and runs the tests its change touches and the brief's own example (the check runs the full suite), and whose diff the runtime writes into `emit.txt` (docs/hardening.md, "Agent workspaces"). A **builder probe** is available during design_doc: design agents can run commands (`--command`) in a throwaway clone to verify mechanisms the design relies on. At the post-build gates, **per-correction audit** checks each gate correction item by item: for every correction in the ledger it records the site in the diff, the test that reaches that site (via mechanical hunk-level revert), and the evidence scope (via AST-based patch-target detection); see docs/hardening.md §25-27. A QA or
+parallel** and merge into one synthesis. In design, create and edit **judges decide**: a QA judge reads the synthesis whole and writes a JSON verdict (proceed, or redo with what must be fixed) and the evidence map; a correction audit measures each correction's sites against the diff and its tests, and decides nothing; Overwatch reads that audit and writes its own JSON verdict. Each gate reads its judge's JSON and never scans prose. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, a correction Overwatch finds unmet always does, and a judge whose verdict cannot be read is asked again once, judge only (docs/hardening.md, "Judges decide QA in design mode"). An **independent verifier** runs in parallel with the reviews as a branch of the review fork, applying design-blind methods to the brief, diff and repository without reading design.md, within ten minutes — for a repository change only those the code reviewers do not apply (M1, M2, M13, M15), for a new artifact all seven; see docs/hardening.md §15. Overwatch judges its findings; in design mode the QA judge reads its report with the reviews. A **failure digest** is built from the check output per runner (pytest, vitest, node's test runner) and stored in `check-record.json`, which survives redo; the builder receives the digest rather than the raw output. The **builder works in a workspace**: a prepared clone of the last attempt, where it changes the code and runs the tests its change touches and the brief's own example (the check runs the full suite), and whose diff the runtime writes into `emit.txt` (docs/hardening.md, "Agent workspaces"). A **builder probe** is available during design_doc: design agents can run commands (`--command`) in a throwaway clone to verify mechanisms the design relies on. At the post-build gates, **per-correction audit** checks each gate correction item by item: for every correction in the ledger it records the site in the diff, the test that reaches that site (via mechanical hunk-level revert), and the evidence scope (via AST-based patch-target detection); see docs/hardening.md §25-27. A QA or
 overwatch reloop goes back to the emit step, not to the plan a person approved.
 
-**Core and non-core findings.** In create, edit and the fast modes, every post-build reviewer (the three reviews, Overwatch,
-and the fast modes' focused QA) ends the first line of each BLOCKING finding with `[core]` when it breaks
+**Core and non-core findings.** Every post-build reviewer (the three reviews, and the fast
+modes' focused QA) ends the first line of each BLOCKING finding with `[core]` when it breaks
 an ask in the brief, an acceptance criterion, a correction or constraint the person
 gave, or existing behaviour, and with `[non-core]` otherwise: extra tests, docs, edge
 cases beyond the asks, refactors and style. An untagged finding, or one whose tag is
 anywhere but the end of its first line, is core, so a missing or misplaced tag never
 lets a core defect through; a finding one reviewer calls core is core even if another
 calls it non-core. A fast-mode check of something non-core that fails names itself
-with the tag. Only a core defect sends the build back; the
-round's non-core findings ride along in the same feedback, for the builder to fix if
-it is cheap. A round whose findings are all non-core proceeds without spending a
-review attempt. Overwatch is told to state `VERDICT: PASS` when only non-core
-findings remain, so its FAIL always blocks; a PASS with non-core findings proceeds
-only when the intent audit passes every requirement and the evidence and correction
-audits hold. The non-core findings a gate proceeded with are
+with the tag. In the fast modes (`fast_ops.gate_qa`) only a core defect sends the build
+back; the round's non-core findings ride along in the same feedback, for the builder to
+fix if it is cheap, and a round whose findings are all non-core proceeds without
+spending a review attempt. In design, create and edit the QA judge and Overwatch decide
+(above), and the findings they let through are recorded the same way. The findings a gate proceeded with are
 the run's **follow-ups**: `reviews/follow-ups.json` and `reviews/follow-ups.md` list
 them, `reviews/finding-sources.json` gives each finding its `class` and the fate
 `follow-up`, and the pull request carries a "Follow-ups (non-core findings)" section
@@ -795,7 +813,7 @@ its findings ride along with a core repair, and otherwise go to Overwatch, which
 the build back only for one that breaks an ask, and to the pull request (see
 docs/hardening.md §15). It is bounded at ten minutes on both runtimes.
 
-**Finding coverage.** Each research and perspective file carries finding ids in the format `FND-<slug>-<n>` (e.g. `FND-api-surface-1`). `gate_design_review` records, in the `finding_coverage` fact, which finding ids from `research/*.md` and `strategy/*.md` the design cites, read from the detail files rather than the summaries (`research-plan.json`, `strategy-plan.json`). A design cites a finding only where it changes a decision, so an uncited finding is neither listed at the person's gate nor a reason to send the design back; the findings stay in their files for the reviewer. Create mode's `review_design` gate runs the same check against the `findings` field of `strategy.json`; create's review raises when its attempts run out.
+**Finding coverage.** Each research and perspective file carries finding ids in the format `FND-<slug>-<n>` (e.g. `FND-api-surface-1`). `gate_design_review` records, in the `finding_coverage` fact, which finding ids from `research/*.md` and `strategy/*.md` the design cites, read from the detail files rather than the summaries (`research-plan.json`, `strategy-plan.json`). A design cites a finding only where it changes a decision, so an uncited finding is neither listed at the person's gate nor a reason to send the design back; the findings stay in their files for the reviewer. Create mode's `review_design` gate runs the same check against the `findings` field of `strategy.json`, but only as advice: an unmapped or free-text finding is listed on the approval card under `Other advisories: N`, labelled `research:` or `perspective:` by its source, never a reason to send the strategy back. Only the graph validator's structural problems send it back, at most `design_attempts` times (default 1, at most 2); a malformed strategy is such a problem, never a crash. Out of sends-back the strategy goes on, and the card shows `Strategy review: FAIL, N unresolved` with the problems; the run never stops there.
 
 All authoring review uses the original brief, approved design and explicit user steering
 as its acceptance baseline. User-approved non-goals remain valid; an author or
@@ -845,6 +863,68 @@ is a declaration rather than a special case in the library:
   and how its change lands and is checked, is `repo_change`'s, which any mode that
   changes a repository attaches (`fix_pack` is one); design and design_fast are two
   such modes, not special cases of the engine.
+- **A plain folder is a target too, and only read (C31).** A `target` that no git
+  repository holds is copied into the run as `<run>/target-snapshot/<name>` (writable,
+  without `.factory`, nested `.git` directories, or the run folder when the target holds
+  it, through `input_guard.copy_folder`), made a repository with one commit by a fixed author, and the
+  run branches from that (`target_snapshot`). A target inside the run folder (the
+  protected copy create's smoke makes there) is copied whole, and counts as plain even
+  when the run folder sits in a git repository, unless a `.git` lies between it and the
+  run folder or in the run folder itself. A link into the run folder from outside such a
+  copy is never followed, so a copy never contains itself. Every file is committed, even one a
+  `.gitignore` there names; a link into the folder stays a link, and one out of it is
+  left out and named to emit and in the report. Snapshot git calls run without
+  `GIT_DIR` and the other variables that point git elsewhere. The facts name it as
+  `target_snapshot_of`, and the target guard watches the person's folder, so a step
+  that writes there is refused.¹ `repo_change.report` gives the change back as `<run>/result/changes.patch` and
+  the changed files under `<run>/result/files/`, with a sentence on applying them
+  (`git apply`, or copy the files). Delivery opens no pull request for one, saying why.
+  A folder *inside* a repository is still refused ("pass its root"), since which one was
+  meant is the person's to say, and a repository with no commits is still refused too.
+- **A built mode's git target is cloned, and only read too (C40).** A mode built on
+  `repo_change` (fix_pack, a created package) never makes a branch, worktree, commit,
+  config or index write in the person's repository, nor runs a hook or filter of
+  theirs there. `locate` copies its `.git` into `<run>/target-snapshot/<name>/.git` as a
+  mirror (`git clone --mirror --no-hardlinks --dissociate`: it only reads their `.git`,
+  copies every branch, tag and remote-tracking ref, and borrows no alternates), makes
+  that a work tree with no remote, and reads HEAD's commit into the index without
+  checking it out, so a required smudge filter (git-lfs's, tested with a stand-in;
+  git-crypt's works the same way but is untested) never runs there.
+  The person's working state is then copied from their work tree and committed on top
+  as one commit: staged, unstaged and untracked changes and deletions, as `git ls-files
+  --cached --others --exclude-standard` lists them. Ignored files stay out; a staged and
+  a different unstaged version of a file come in as the one on disk; a file
+  sparse-checkout leaves out stays as committed; untracked files under `.factory` (runs,
+  artifacts) stay out, tracked ones come in; an untracked repository inside is left out
+  with a run warning. What the copy leaves out is listed by class, with counts and the
+  first few names, in the report's `skipped`, in `result/skipped.json` and in the run's
+  ending (C60): ignored files (an `.env`, a `build/`: never copied, so never sent to a
+  model), submodules with changes of their own (the clone has only the commit the
+  repository records; their changes are left out, said plainly), untracked nested
+  repositories, and a plain folder's links out of it. Relative submodule URLs are resolved as the person's repository
+  resolves them (against its default remote, or itself), so `git submodule update
+  --init` in the run works. A `base` the run names, `origin/main` included, is resolved
+  in the clone. The object store is copied once per run, so a large repository costs
+  its size in disk and copy time at prepare; git's own steps keep their timeouts, and
+  no wall clock bounds the model's work. The run then delivers as a plain folder's
+  does: `result/changes.patch`, the files under `result/files/`, `result.json`'s
+  `apply`, and a line listing the changed files on the command line. Such a run is not
+  listed in `refactory projects`, which lists the repositories runs branched in; its
+  result is in its run folder. The guard watches the repository, reading it without
+  optional locks, fsmonitor, untracked cache or content filters (a `status` re-checking a
+  file would run its clean filter, and git-lfs's writes `.git/lfs`), so nothing there is
+  refreshed or run; a file a filter would clean then shows as changed at every watch alike.
+  The `branch_in_target` knob (off by default) puts the run's branch and worktree in the
+  repository instead, as before C40; it then also writes the repository's config once,
+  `[extensions] worktreeConfig = true` (`git_hooks._isolate_hooks`), to give the run's
+  worktree hooks of its own, as design's runs do. Design and design_fast's prepare,
+  which deliver a pull request from the person's repository at their request, and
+  create's own scratch repository, keep working in the repository
+  (`locate(..., clone_git_target=False)`); they declare no such knob.
+
+  ¹ The refusal puts the folder back: the guard's restore (`target_guard.restore_target`)
+  writes the refused step's changed files back to their earlier bytes, setting the
+  step's versions aside in the run. That restore is the one write a run makes there.
 - **They need a model.** No knob makes them run without one, so a run with no client
   fails at the first agent node rather than producing nothing.
 
@@ -960,7 +1040,7 @@ it and `apply_corrections` rewrites `design.md` before the build, on both the wa
 and DSH runtimes. A correction given later, while the change is built or reviewed, is
 one too (dm-226): every send-back to the builder goes through `pick_corrections`, which
 applies a correction it has not applied yet before the builder's next round, and
-`gate_overwatch` sends back a change built without one rather than pass it. `steer`
+`gate_judges` sends back a change built without one rather than pass it. `steer`
 says which will happen, or that a run past its final review will not build it. The rewrite covers every part a correction touches, `## Changes` and
 `## Docs` included, because the builder reads the whole document. The pull request
 lists the corrections, one short bullet each, under "Corrections given at approval",

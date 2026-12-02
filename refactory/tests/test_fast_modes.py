@@ -37,7 +37,7 @@ def test_fast_graphs_are_inspectable_and_have_one_focused_review(cls):
     else:
         assert mode.graph().out_edges("strategy")[0].target == "emit"
     assert all(edge.target != "strategy" for edge in mode.graph().edges if edge.condition == "reloop")
-    assert mode.values()["repair_attempts"] == 1
+    assert mode.values()["repair_attempts"] == 2
     assert not mode.is_scored()
 
 
@@ -51,7 +51,7 @@ def test_design_catches_known_defect_and_repairs_within_bound(tmp_path, monkeypa
                                task={"name": "small", "brief": "assert two", "check": f"{sys.executable} answer.py"})
     assert run.exit_ok, run.error
     report = json.loads((tmp_path / "run/fast-report.json").read_text())
-    assert report["repairs_used"] == report["repair_limit"] == 1
+    assert report["repairs_used"] == 1 and report["repair_limit"] == 2
     assert report["runtime_check"]["status"] == "pass"
     assert report["research"] == "not requested/run"
     assert report["canonical_smoke"] == "not run"
@@ -59,6 +59,18 @@ def test_design_catches_known_defect_and_repairs_within_bound(tmp_path, monkeypa
     assert len(client.prompts) == 5, "repairs repeat coder then fork(qa+verifier), never the strategist"
     assert (tmp_path / "run/implementation-plan.txt").read_text() == PLAN
     assert PLAN in client.prompts[1] and PLAN in client.prompts[2]
+
+
+def test_design_fast_validation_fact_reports_check_result(tmp_path, monkeypatch):
+    """The validation fact must report the actual check result, not the placeholder."""
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    good = "===FILE: answer.py===\nassert 1 + 1 == 2\n"
+    client = FakeModel([PLAN, good, QA_PASS, VERIFICATION_ANSWER])
+    run = DesignFastMode().run(tmp_path / "run", model=client,
+                               task={"name": "val_fact", "brief": "assert two", "check": f"{sys.executable} answer.py"})
+    assert run.exit_ok, run.error
+    assert run.facts["validation"] == "(the check passed)", (
+        f"validation fact should report check result, got {run.facts['validation']!r}")
 
 
 def test_a_check_with_no_target_imports_refactory_however_the_shell_path_reads(tmp_path, monkeypatch):
@@ -124,21 +136,67 @@ def test_design_project_change_preserves_source_and_unmodified_files(tmp_path, m
 
 
 def test_create_fast_keeps_admission_and_canonical_smoke(tmp_path, monkeypatch):
+    """create_fast on design_fast's pieces: its builder writes the package in a clone of
+    the run's scratch repository, its focused check is the package check (the structure
+    and the smoke), and the package is installed once its QA passes."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     name = "fast_counter"
     mode = CreateFastMode()
     state = mode.state_dict()
     state["knobs"]["single_shot"]["value"] = True
     mode.load_state_dict(state)
-    run = mode.run(tmp_path / "run", model=FakeModel([PLAN, render(good_files(name)), QA_PASS]),
-                   task={"name": name, "brief": "a reusable counter"})
+    model = FakeModel([PLAN, render(good_files(name)), QA_PASS])
+    run = mode.run(tmp_path / "run", model=model, task={"name": name, "brief": "a reusable counter"})
     assert run.exit_ok, run.error
     result = json.loads((tmp_path / "run/create.json").read_text())
     assert result["fast"]["structural_admission"] == "passed"
     assert result["fast"]["canonical_smoke"] == "passed"
-    assert result["fast"]["runtime_check"]["status"] == "not_requested"
+    assert result["fast"]["runtime_check"]["command"] == "refactory-package-check"
+    assert result["fast"]["runtime_check"]["status"] == "pass"
+    assert result["installed"] is True
     assert registry.load(name, tmp_path).ids() == [f"{name}/counter"]
     assert json.loads((tmp_path / "run/survey.json").read_text()) == {"packages": []}
+    # One build, in a workspace.
+    builds = [i for i, prompt in enumerate(model.prompts) if "Current stage: write the package" in prompt]
+    assert len(builds) == 1 and model.cwds[builds[0]] is not None
+
+
+def test_create_fast_sends_a_failing_package_check_back_once(tmp_path, monkeypatch):
+    """The package check is create_fast's focused check: a package without its README goes
+    back to the builder with the reason, within the repair bound."""
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    name = "fast_counter"
+    files = good_files(name)
+    readme = files.pop("README.md")
+    mode = CreateFastMode()
+    state = mode.state_dict()
+    state["knobs"]["single_shot"]["value"] = True
+    mode.load_state_dict(state)
+    model = FakeModel([PLAN, render(files), render({"README.md": readme}), QA_PASS])
+    run = mode.run(tmp_path / "run", model=model, task={"name": name, "brief": "a reusable counter"})
+    assert run.exit_ok, run.error
+    builds = [prompt for prompt in model.prompts if "Current stage: write the package" in prompt]
+    assert len(builds) == 2 and "README" in builds[1].split("Repair findings:", 1)[1]
+    assert json.loads((tmp_path / "run/fast-report.json").read_text())["repairs_used"] == 1
+    assert (registry.workspace_root(tmp_path) / name / "README.md").read_text() == readme
+
+
+def test_edit_fast_starts_from_the_source_and_keeps_its_readme(tmp_path, monkeypatch):
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    name = "fast_counter"
+    source = registry.workspace_root(tmp_path) / name
+    source.mkdir(parents=True)
+    for relative, text in good_files(name).items():
+        (source / relative).write_text(text)
+    readme = (source / "README.md").read_text()
+    revised = good_files(name)["ops.py"].replace("for the counter mode", "for the revised counter")
+    mode = EditFastMode()
+    model = FakeModel([render({"ops.py": revised}), QA_PASS])
+    run = mode.run(tmp_path / "run", model=model,
+                   task={"name": name, "brief": "say it is revised", "mode": f"{name}/counter"})
+    assert run.exit_ok, run.error
+    assert (source / "ops.py").read_text() == revised
+    assert (source / "README.md").read_text() == readme
 
 
 def test_qa_cannot_silently_repair_or_invalidate_checked_source(tmp_path, monkeypatch):
@@ -161,6 +219,36 @@ def test_qa_cannot_silently_repair_or_invalidate_checked_source(tmp_path, monkey
     assert json.loads((tmp_path / "run/focused-check.json").read_text())["status"] == "pass"
     assert json.loads((tmp_path / "run/fast-report.json").read_text())["status"] == "unresolved"
     assert not (tmp_path / "run/design.json").exists()
+
+
+def test_fast_qa_reads_a_summary_of_the_check_and_the_whole_record_stays_in_its_file(tmp_path, monkeypatch):
+    """The focused QA's prompt shows the check's status, which checks ran and the tail of
+    its output, pointing at focused-check.json, which keeps the whole output; a long check
+    output is not pasted whole."""
+    from refactory_dsh import authoring_evidence as evidence
+
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    mode = DesignFastMode()
+    state = mode.state_dict()
+    state["knobs"]["worktree"]["value"] = False
+    mode.load_state_dict(state)
+    answer = ("for i in range(3000):\n    print(f'test_case_{i} PASSED')\n"
+              "print('the last line of the check')\n")
+    model = FakeModel([PLAN, render({"answer.py": answer}), QA_PASS, VERIFICATION_ANSWER])
+    check = f"{sys.executable} answer.py"
+    run = mode.run(tmp_path / "run", model=model,
+                   task={"name": "long_output", "brief": "print the cases", "check": check})
+    assert run.exit_ok, run.error
+    record = json.loads((tmp_path / "run/focused-check.json").read_text())
+    assert "test_case_0 PASSED" in record["stdout"] and len(record["stdout"]) > 50000
+    summary = json.loads(run.facts["focused_check"])
+    assert summary["status"] == "pass" and summary["checks_ran"] == [check]
+    assert summary["summary_of"] == evidence.CHECK_RECORD and "stdout" not in summary
+    assert "the last line of the check" in summary["output_tail"]
+    assert len(summary["output_tail"]) < evidence.OUTPUT_TAIL_CHARS + 200
+    qa_prompt = model.prompts[2]
+    assert "the last line of the check" in qa_prompt and "test_case_0 PASSED" not in qa_prompt
+    assert evidence.CHECK_RECORD in qa_prompt
 
 
 def test_qa_cannot_rewrite_even_a_provenance_record_of_an_output_directory_unnoticed(tmp_path, monkeypatch):
@@ -283,9 +371,9 @@ def test_a_fast_repair_says_why_it_sends_the_build_back(tmp_path):
     from refactory_dsh import fast_ops
 
     ctx = nn.RunContext(tmp_path, knobs={"repair_attempts": 1}, facts={"name": "no_such_package_here"}, task={})
-    ctx.write_json("brief.json", {"task_refs": [], "data_node": False})
-    verdict = fast_ops.validate_package(ctx)
+    verdict = fast_ops._repair(ctx, ["the package no_such_package_here is not installed"])
     assert verdict == "reloop" and verdict.reason and verdict.reason == ctx.facts["repair_feedback"]
+    assert "no_such_package_here is not installed" in verdict.reason
 
 
 def test_fast_focused_check_timeout_writes_timeout_output_txt(tmp_path, monkeypatch):
@@ -325,3 +413,65 @@ def test_fast_focused_check_timeout_writes_timeout_output_txt(tmp_path, monkeypa
     timeout_out = (tmp_path / "timeout-output.txt").read_text()
     assert "inactivity" in timeout_out
     assert "progress line 1" in timeout_out
+
+
+def test_create_fast_catches_a_focused_qa_write_into_the_persons_input(tmp_path, monkeypatch):
+    """The focused QA's round has its own window on the person's input (opened by the
+    package check): a QA run of the package that writes into the input goes back to the
+    builder, as create's reviews do."""
+    from test_empty_input_check import REFUSES, plate_files
+
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    name = "fast_plates"
+    # Outside the project, which the target guard watches for any agent's write.
+    plates = tmp_path / "plates"
+    plates.mkdir()
+    (plates / "p1.csv").write_text("well,value\nA1,0.1\n")
+
+    class WritingQA(FakeModel):
+        wrote = False
+
+        def complete(self, prompt, *, system="", workdir=None, cwd=None, env=None, confine=False):
+            if "focused-qa.json" in prompt and not self.wrote:
+                (plates / "p1.csv").write_text("well,value\nA1,9\n")
+                self.wrote = True
+            return super().complete(prompt, system=system, workdir=workdir, cwd=cwd, env=env,
+                                    confine=confine)
+
+    files = plate_files(name, REFUSES)
+    mode = CreateFastMode()
+    state = mode.state_dict()
+    state["knobs"]["single_shot"]["value"] = True
+    state["knobs"]["requires_input"]["value"] = "input_dir"
+    state["knobs"]["sample_knobs"]["value"] = json.dumps([f"input_dir={plates}"])
+    mode.load_state_dict(state)
+    model = WritingQA([PLAN, render(files),
+                       render({"README.md": files["README.md"] + "\nNever writes its input.\n"}),
+                       QA_PASS, QA_PASS])
+    run = mode.run(tmp_path / "run", model=model, task={"name": name, "brief": "summarise plates"})
+    builds = [p for p in model.prompts if "Current stage: write the package" in p]
+    assert len(builds) == 2, run.error
+    assert "modified the person's input" in builds[1]
+
+
+def test_fast_package_survey_declares_only_what_it_writes():
+    """The fast graphs' survey records the selected reference only, so it declares no
+    `survey.md` (the full graph's survey writes its whole text there)."""
+    from refactory_dsh.create_ops import SURVEY_FILE
+    from refactory_dsh.fast import CreateFastMode, EditFastMode
+
+    for cls in (CreateFastMode, EditFastMode):
+        assert cls().build().nodes["survey"].writes == ("survey.json",), cls.__name__
+    from refactory_dsh.create import CreateMode
+    assert SURVEY_FILE in CreateMode().build().nodes["survey"].writes
+
+
+def test_focused_check_declares_package_advice_write():
+    """focused_check must declare package-advice.md so the hygiene advisories
+    don't trip the undeclared-write guard (d1_m8)."""
+    from refactory_dsh.hygiene import ADVICE
+    for cls in (CreateFastMode, EditFastMode):
+        node = cls().build().nodes["focused_check"]
+        assert ADVICE in node.writes, f"{cls.__name__} focused_check is missing {ADVICE}"
