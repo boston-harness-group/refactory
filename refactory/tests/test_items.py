@@ -193,16 +193,19 @@ def test_end_folds_the_task_verdict_into_the_run_facts(tmp_path):
     assert facts["item_scores"][1]["score"] == 0.5
 
 
-def test_task_bound_node_auto_adds_item_scores_to_produces(tmp_path):
-    """A Task-bound data node gets item_scores via __post_init__ auto-add."""
+def test_task_bound_node_owns_scores_without_declaration(tmp_path):
+    """node_owns_scores returns True for a Task-bound data node even without
+    item_scores in produces, so both runtimes write scores."""
+    from refactory_dsh.items import node_owns_scores
     _probe_task()
     node = nn.Node("data", "data", subgraph_entry="work", subgraph_exit="work",
                    writes=(CURRENT_ITEM,), task_ref="counting")
-    assert "item_scores" in node.produces, "auto-add must add item_scores for Task-bound nodes"
+    assert "item_scores" not in node.produces, "no auto-add; produces stays as given"
+    assert node_owns_scores(node), "Task-bound → owns scores"
 
 
-def test_auto_added_item_scores_reach_facts_on_both_runtimes(tmp_path):
-    """Auto-added item_scores (no explicit produces) work on both runtimes."""
+def test_task_bound_undeclared_scores_reach_facts_on_both_runtimes(tmp_path):
+    """A Task-bound data node with produces=[] writes item_scores on both runtimes."""
     _probe_task()
     graph = nn.Graph()
     graph.add(nn.Node("data", "data", subgraph_entry="work", subgraph_exit="work",
@@ -269,7 +272,7 @@ def _two_data_graph(a_decl, b_decl, a_task=True, b_task=True):
 
 
 def test_both_task_bound_nodes_both_own_scores(tmp_path):
-    """Two Task-bound data nodes both get item_scores via auto-add; B writes last."""
+    """Two Task-bound data nodes both own scores via task_ref; B writes last."""
     graph = _two_data_graph(a_decl=False, b_decl=False, a_task=True, b_task=True)
     result = execute(graph, tmp_path / "walked")
     assert result.exit_ok, result.error
@@ -326,6 +329,66 @@ def test_parallel_walker_respects_node_owns_scores(tmp_path):
     assert result.exit_ok, result.error
     assert "item_scores" in result.facts
     assert len(result.facts["item_scores"]) == 2
+
+
+def _scored_a_then_failing_b(parallelism=1):
+    """A declared+Task A, then an undeclared no-Task B whose op always fails."""
+    _probe_task()
+    g = nn.Graph()
+    g.add(nn.Node("A", "data", subgraph_entry="wa", subgraph_exit="wa",
+                  writes=(CURRENT_ITEM,), task_ref="counting",
+                  produces=("item_scores",), parallelism=parallelism))
+    g.add(nn.Node("wa", "op", call="loop_ops:record_item",
+                  reads=(CURRENT_ITEM,), writes=("seen.json",), produces=("seen",)))
+    g.add(nn.Node("B", "data", subgraph_entry="wb", subgraph_exit="wb",
+                  writes=(CURRENT_ITEM,),
+                  inline_items=({"id": "f1"}, {"id": "f2"})))
+    g.add(nn.Node("wb", "op", call="loop_ops:boom"))
+    g.add(nn.Node("report", "op", call="loop_ops:noop"))
+    g.connect("A", "B")
+    g.connect("B", "report")
+    return g
+
+
+def test_scored_node_survives_failing_undeclared_node_sequential(tmp_path):
+    """A's item_scores survive when a later no-Task undeclared B fails all items."""
+    graph = _scored_a_then_failing_b()
+    result = execute(graph, tmp_path / "walked")
+    scores = result.facts.get("item_scores")
+    assert scores is not None, "A's item_scores must survive B's iteration"
+    ids = {s["id"] for s in scores}
+    assert "alpha" in ids, "A's items must be in item_scores"
+    assert "f1" not in ids, "B's items must NOT be in item_scores"
+
+
+def test_scored_node_survives_failing_undeclared_node_parallel(tmp_path):
+    """Same as sequential, but A uses the parallel walker path."""
+    graph = _scored_a_then_failing_b(parallelism=2)
+    result = execute(graph, tmp_path / "walked")
+    scores = result.facts.get("item_scores")
+    assert scores is not None, "A's item_scores must survive B's iteration (parallel)"
+    ids = {s["id"] for s in scores}
+    assert "alpha" in ids
+
+
+def test_scored_node_survives_failing_undeclared_node_spine(tmp_path):
+    """Spine runtime: A's item_scores survive a later undeclared B."""
+    graph = _scored_a_then_failing_b()
+    driven = tmp_path / "driven"
+    lowering.write_declarations({"graph": graph.to_state()}, driven)
+    node_a = items.data_node(driven, "A")
+    count_a = items.command_list(node_a, driven)["count"]
+    for i in range(count_a):
+        items.command_begin(node_a, driven, i)
+        items.command_end(node_a, driven, i)
+    node_b = items.data_node(driven, "B")
+    count_b = items.command_list(node_b, driven)["count"]
+    for i in range(count_b):
+        items.command_begin(node_b, driven, i)
+        items.command_end(node_b, driven, i)
+    spine_facts = json.loads((driven / "facts.json").read_text())
+    assert spine_facts.get("item_scores") is not None, "spine must keep A's item_scores"
+    assert any(s["id"] == "alpha" for s in spine_facts["item_scores"])
 
 
 def test_a_task_with_no_opinion_adds_no_score(tmp_path):

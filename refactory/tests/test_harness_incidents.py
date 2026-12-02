@@ -419,6 +419,63 @@ def test_a_mode_with_no_item_scores_keeps_its_incidents_and_says_so(tmp_path):
     assert not _journal_events(loop, "harness_incident")
 
 
+def test_incidents_kept_when_fact_exists_but_no_node_owns(tmp_path):
+    """item_scores exists in facts but no data node owns scores: incidents are kept."""
+    import threading
+    from refactory_dsh.items import SCORES_FACT, node_owns_scores
+    from refactory_dsh.loop.incidents import _IncidentsMixin
+    from refactory_dsh.nn.mode import RunResult
+    from refactory_dsh.optim import Candidate
+
+    class UnownedMode(nn.Mode):
+        name = "unowned"
+        def build(self):
+            g = nn.Graph()
+            g.add(nn.Node("data", "data", subgraph_entry="w", subgraph_exit="w",
+                          writes=("current_item.json",),
+                          inline_items=({"id": "t1"}, {"id": "t2"})))
+            g.add(nn.Node("w", "op", call="loop_ops:noop"))
+            g.add(nn.Node("finish", "op", call="loop_ops:noop"))
+            g.connect("data", "finish")
+            return g
+
+    mode = UnownedMode()
+    for n in mode.graph().nodes.values():
+        if n.kind == "data":
+            assert not node_owns_scores(n), "no data node should own scores"
+
+    result = RunResult(
+        facts={SCORES_FACT: [{"id": "t1", "passed": True, "score": 0.5},
+                             {"id": "t2", "passed": False, "score": 0.0}]},
+        score=0.25, exit_ok=True,
+        item_records=[
+            {"id": "t1", "passed": True, "score": 0.5, "error_kind": None},
+            {"id": "t2", "passed": False, "score": 0.0,
+             "error_kind": "harness_incident", "error_text": "grader failed"},
+        ],
+    )
+
+    journal_events = []
+
+    class Fake(_IncidentsMixin):
+        mode_class = UnownedMode
+        mode_id = "unowned"
+        _state_lock = threading.Lock()
+        def _journal(self, event, **kw):
+            journal_events.append(event)
+        def _progress(self, *a, **kw):
+            pass
+
+    candidate = Candidate.from_state(mode.state_dict())
+    ids, _ = Fake()._settle_incidents(
+        candidate, tmp_path / "trial", "train", 42, result, {},
+    )
+    assert "harness_incident_kept" in journal_events
+    t2 = next(r for r in result.item_records if r["id"] == "t2")
+    assert t2.get("incident_kept") is True
+    assert "not_scored" not in t2
+
+
 @pytest.mark.parametrize("evaluator", RUNTIMES)
 def test_a_session_still_writing_at_the_backstop_is_the_candidates_failure(tmp_path, evaluator):
     """t2's model is still writing at the backstop: a ``backstop`` failure, scored 0 (7 of

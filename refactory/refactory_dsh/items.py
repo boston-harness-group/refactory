@@ -66,17 +66,11 @@ SCORES_FACT = "item_scores"
 def node_owns_scores(node: Node) -> bool:
     """Whether *node* should write, reset and read ``item_scores``.
 
-    True when the node declares ``item_scores`` in its ``produces``.  A
-    Task-bound data node gets ``item_scores`` added to its ``produces`` at
-    construction time (see ``Node.__post_init__``), so a mode that binds a
-    Task without naming ``item_scores`` still gets scores written, while an
-    unscored node in a multi-node graph does not clobber or wipe scores from
-    the scored one.
-
-    Both runtimes must call this — not test ``produces`` independently — so
-    they cannot drift.
+    True when the node declares ``item_scores`` in its ``produces`` **or**
+    has a Task binding (``task_ref``).  Both runtimes must call this — not
+    test ``produces`` independently — so they cannot drift.
     """
-    return SCORES_FACT in node.produces
+    return SCORES_FACT in node.produces or bool(node.task_ref)
 
 #: The declaration key the data node's own fields travel under.
 DATA_KEY = "data"
