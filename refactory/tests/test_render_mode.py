@@ -33,28 +33,19 @@ from refactory_dsh.render_mode import (
 
 # ── discover every shipped mode ──────────────────────────────────────────
 
-_PACKAGES_DIR = Path(__file__).resolve().parent.parent / "refactory_packages"
 
 def _all_mode_classes() -> list[type[Mode]]:
-    """Import every mode class from every shipped package."""
+    """Discover every mode class via the registry, so new packages are covered."""
+    from refactory_dsh import registry
+
     classes: list[type[Mode]] = []
-    for pkg_dir in sorted(_PACKAGES_DIR.iterdir()):
-        if not (pkg_dir / "mode.py").exists():
-            continue
-        module_name = f"refactory_packages.{pkg_dir.name}.mode"
-        try:
-            mod = importlib.import_module(module_name)
-        except Exception:
-            continue
-        for attr_name in dir(mod):
-            attr = getattr(mod, attr_name)
-            if (
-                isinstance(attr, type)
-                and issubclass(attr, Mode)
-                and attr is not Mode
-                and getattr(attr, "name", "") != ""
-            ):
-                classes.append(attr)
+    seen: set[str] = set()
+    for _name, pkg in sorted(registry.discover().items()):
+        for mode_cls in pkg.modes:
+            key = f"{mode_cls.__module__}.{mode_cls.__name__}"
+            if key not in seen:
+                seen.add(key)
+                classes.append(mode_cls)
     return classes
 
 
@@ -427,7 +418,8 @@ def test_replace_build_round_trip() -> None:
     original = RandomWalk()
     state = original.state_dict()
 
-    source = Path(_PACKAGES_DIR / "counting_pack" / "mode.py").read_text()
+    packages_dir = Path(__file__).resolve().parent.parent / "refactory_packages"
+    source = Path(packages_dir / "counting_pack" / "mode.py").read_text()
     new_build = render_build(state)
     replaced = replace_build(source, "RandomWalk", new_build)
     ast_module = compile(replaced, "<replaced>", "exec")
