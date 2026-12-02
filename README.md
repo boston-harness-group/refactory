@@ -110,7 +110,7 @@ uv run --project ~/refactory refactory ceo "A harness that solves Game of 24 puz
   --mode create_fast --name game24_pack --task refactory_packages.game24.tasks:Game24Task
 ```
 
-The run ends with `the check passed · smoke score …`, and the package is in `~/refactory-projects/game24_pack/.factory/packages/game24_pack/`. `refactory list` shows its mode; the model names it, here `game24_pack/solve`. To change it, describe the change and pass the same `--name`, so edit revises the package in place instead of writing a new one:
+The run's summary reports `the check passed` and a smoke score, and the package is in `~/refactory-projects/game24_pack/.factory/packages/game24_pack/`. `refactory list` shows its mode; the model names it, here `game24_pack/solve`. To change it, describe the change and pass the same `--name`, so edit revises the package in place instead of writing a new one:
 
 ```bash
 cd ~/refactory-projects/game24_pack
@@ -119,7 +119,7 @@ uv run --project ~/refactory refactory ceo "Also report how many puzzles were so
 uv run --project ~/refactory refactory list    # still one game24_pack
 ```
 
-The revised package's `.origin.json` records `revision_of`, its score before and after, and any default it changed.
+The revised package's `.origin.json` records `revision_of`, its score after the edit (and before, when edit could compare them), and any default it changed.
 
 ## Optimize your own task
 
