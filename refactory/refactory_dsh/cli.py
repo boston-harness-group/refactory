@@ -790,6 +790,18 @@ def build_parser() -> argparse.ArgumentParser:
     graph_path.add_argument("end", help="the second function or symbol name")
     graph_path.add_argument("--graph", default=argparse.SUPPRESS, help=graph_help)
 
+    # ── graph-op: structural operators on packages ──
+    graph_op = sub.add_parser(
+        "graph-op",
+        help="apply a validated structural operator to a package's graph",
+    )
+    graph_op.add_argument("mode", help="the mode to edit, as <package>/<name>")
+    graph_op.add_argument("operator", help="the operator to apply (insert, loop, route, ...)")
+    graph_op.add_argument("--args", required=True, dest="op_args",
+                          help="the operator's fields as a JSON object")
+    graph_op.add_argument("--dry-run", action="store_true",
+                          help="show the resulting graph without saving")
+
     ui = sub.add_parser("ui", help="the Web GUI (the tool, the panel, the conversation)")
     ui.add_argument("--port", type=int, default=0, help="default: the launcher's own")
     ui.add_argument("--no-open", action="store_true", help="do not open a browser")
@@ -947,6 +959,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.verb == "graph":
         from refactory_dsh.code_graph import cli_graph
         return cli_graph(args)
+    if args.verb == "graph-op":
+        from refactory_dsh.graph_op import main as graph_op_main
+        graph_op_argv = [args.mode, args.operator, "--args", args.op_args]
+        if args.dry_run:
+            graph_op_argv.append("--dry-run")
+        return graph_op_main(graph_op_argv)
     if args.verb == "task":
         return _cmd_task(args)
     if args.verb == "model":

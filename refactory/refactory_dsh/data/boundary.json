@@ -21,6 +21,7 @@
     "refactory_dsh.git_exe",
     "refactory_dsh.git_hooks",
     "refactory_dsh.graph_control",
+    "refactory_dsh.graph_op",
     "refactory_dsh.harness_check",
     "refactory_dsh.history",
     "refactory_dsh.incidents",

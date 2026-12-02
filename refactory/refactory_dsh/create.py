@@ -482,6 +482,31 @@ PACKAGE_SELF_CHECK_FAST = (
     + "Never run the mode on the person's input itself.\n"
 )
 
+STRUCTURAL_OPS_GUIDANCE = (
+    "## Structural changes\n"
+    "For structural changes — a judge with a send-back, a retry loop, parallel "
+    "steps, a fallback, an extra agent step — use `refactory graph-op` from the "
+    "workspace rather than hand-writing the graph edges. It applies the outer "
+    "loop's validated operators (`insert`, `loop`, `route`, `parallelize`, "
+    "`fallback`, `map`) with the same checks the optimizer uses, so the "
+    "result is guaranteed valid.\n\n"
+    "```bash\n"
+    "# Add a judge + retry loop around the 'work' step:\n"
+    "refactory graph-op my_pkg/my_mode loop --args "
+    "'{\"after\": \"work\", \"kind\": \"agent\", \"text\": \"Check the output.\"}'\n"
+    "# Add a step after 'work':\n"
+    "refactory graph-op my_pkg/my_mode insert --args "
+    "'{\"after\": \"work\", \"kind\": \"agent\", \"text\": \"Review the result.\"}'\n"
+    "# Parallelize two steps:\n"
+    "refactory graph-op my_pkg/my_mode parallelize --args "
+    "'{\"steps\": [\"step_a\", \"step_b\"]}'\n"
+    "# Preview without saving:\n"
+    "refactory graph-op my_pkg/my_mode loop --args '{...}' --dry-run\n"
+    "```\n\n"
+    "Hand-write only the step contents (prompts, op functions, code). The "
+    "operator handles wiring, knob declarations, and edge placement.\n\n"
+)
+
 #: How create's builder uses a merged plan's code spec (C49, TEMPORARY): its first round
 #: starts from it, everything else still checks it, and the design and the brief win.
 CODESPEC_START = (
@@ -552,6 +577,7 @@ CREATE_EMIT_PROMPT = (
     + ACCEPTANCE_BASELINE
     + PACKAGE_RULES
     + BUILT_TOOL_RULES
+    + STRUCTURAL_OPS_GUIDANCE
     + WORKSPACE_INTRO
     + PACKAGE_SELF_CHECK
     + WORKSPACE_STOP

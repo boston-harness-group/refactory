@@ -16,6 +16,7 @@ from refactory_dsh import delivery, plan_step, repo_change
 from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE
 from refactory_dsh.create import (BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, HARNESS_RULES, REFERENCE_LINE,
                                   PACKAGE_RULES, PACKAGE_SELF_CHECK_FAST, PACKAGE_VIEW_NOTE,
+                                  STRUCTURAL_OPS_GUIDANCE,
                                   CreateMode, DESIGN_LAYOUT, DESIGN_TASK, STRATEGY_TASK,
                                   create_delivery_nodes)
 from refactory_dsh.create_ops import STRATEGY_SCHEMA
@@ -407,6 +408,7 @@ class CreateFastMode(CreateMode):
                 + HARNESS_RULES
                 + PACKAGE_RULES
                 + BUILT_TOOL_RULES
+                + STRUCTURAL_OPS_GUIDANCE
                 + WORKSPACE_INTRO_FAST
                 + PACKAGE_SELF_CHECK_FAST
                 + WORKSPACE_STOP
