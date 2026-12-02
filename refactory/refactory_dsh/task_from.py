@@ -314,6 +314,15 @@ def task_from(
             )
             return 1
 
+    # -- detect answer-field collision --
+    if answer and answer != "answer" and "answer" in fields:
+        print(
+            f"error: --answer {answer!r} but rows also have an 'answer' column; "
+            f"rename the 'answer' column in your data, or use --answer answer",
+            file=sys.stderr,
+        )
+        return 1
+
     # -- infer / validate inputs --
     if inputs is None:
         excluded = {"id", id_field} if id_field else {"id"}
@@ -482,16 +491,15 @@ def task_from(
         _task = _load_card(out_path)
         manifest = _task.parts_manifest()
         if manifest:
-            for part_name in ("val", "test"):
+            for part_name, frac_key in (("val", "val"), ("test", "test")):
                 part_ids = manifest.get(part_name, [])
-                if 0 < len(part_ids) < _MIN_SPLIT_ITEMS:
+                if split_spec.get(frac_key, 0) > 0 and len(part_ids) == 0:
+                    print(f"  warning: {part_name} split is empty")
+                elif 0 < len(part_ids) < _MIN_SPLIT_ITEMS:
                     print(
                         f"  warning: {part_name} split has only {len(part_ids)} items "
                         f"(admission rule requires ≥ {_MIN_SPLIT_ITEMS})",
                     )
-            for part_name in ("train", "val", "test"):
-                if part_name in manifest and len(manifest[part_name]) == 0:
-                    print(f"  warning: {part_name} split is empty")
 
     # -- run task check --
     print("\n  running task check …\n")

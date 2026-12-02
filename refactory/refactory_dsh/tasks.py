@@ -688,12 +688,6 @@ def _resolve_scorer(
                     except Exception as exc:
                         sys.modules.pop(unique_name, None)
                         raise TaskError(f"scorer {name!r}: error loading {local_file}: {exc}") from exc
-                    finally:
-                        if appended:
-                            try:
-                                sys.path.remove(cd)
-                            except ValueError:
-                                pass
         if mod is None:
             try:
                 mod = importlib.import_module(mod_name)

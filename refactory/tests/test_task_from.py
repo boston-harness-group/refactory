@@ -931,3 +931,65 @@ def test_answer_label_collision_refused(tmp_path):
     from refactory_dsh.task import TaskError
     with pytest.raises(TaskError, match="ambiguity"):
         load_card(card)
+
+
+# ── Round 3 fixes ──────────────────────────────────────────────────────
+
+
+def test_scorer_lazy_sibling_import(tmp_path):
+    """A scorer whose function body does ``import helper`` must work at score time."""
+    helper = tmp_path / "lazy_helper_q7.py"
+    helper.write_text("BONUS = 0.5\n")
+    scorer_mod = tmp_path / "lazy_scorer_q7.py"
+    scorer_mod.write_text(textwrap.dedent("""\
+        def score(item, output):
+            import lazy_helper_q7
+            from refactory_dsh.tasks import Verdict
+            ok = output.reply.strip() == str(item.get("answer", ""))
+            return Verdict(score=lazy_helper_q7.BONUS if ok else 0.0, passed=ok, prediction=output.reply.strip())
+    """))
+    _jsonl(tmp_path / "data.jsonl", [
+        {"id": "1", "question": "Q?", "answer": "A"},
+    ])
+    card = tmp_path / "task.toml"
+    card.write_text(textwrap.dedent("""\
+        source = "data.jsonl"
+        inputs = ["question"]
+        answer = "answer"
+        kind = "exact-answer"
+        scorer = "lazy_scorer_q7:score"
+
+        [meta]
+        source = "test"
+        license = "unknown"
+    """))
+    from refactory_dsh.task_check import run_checks
+    report = run_checks(str(card))
+    ref_check = next(c for c in report.checks if c.name == "reference_scoring")
+    assert ref_check.status != "FAIL", f"lazy sibling import failed: {ref_check.message}"
+
+
+def test_task_from_answer_collision_refused(tmp_path, capsys):
+    """``task from --answer label`` with an 'answer' column in data must fail early."""
+    rows = [
+        {"id": str(i), "text": "hi", "label": "cat", "answer": "other"}
+        for i in range(6)
+    ]
+    data = _jsonl(tmp_path / "both.jsonl", rows)
+    out = tmp_path / "both.toml"
+    code = task_from(str(data), out=str(out), answer="label")
+    assert code == 1
+    assert not out.exists(), "card should not be written on collision"
+    captured = capsys.readouterr()
+    assert "error:" in captured.err
+    assert "answer" in captured.err
+
+
+def test_empty_split_warning(tmp_path, capsys):
+    """Warn when a split part gets 0 items (e.g. 2 rows with val=0.2)."""
+    rows = [{"id": str(i), "q": f"q{i}", "answer": f"a{i}"} for i in range(2)]
+    data = _jsonl(tmp_path / "tiny.jsonl", rows)
+    out = tmp_path / "tiny.toml"
+    task_from(str(data), out=str(out), val=0.2, test=0.2)
+    captured = capsys.readouterr()
+    assert "split is empty" in captured.out
