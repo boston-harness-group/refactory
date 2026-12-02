@@ -12,7 +12,7 @@ each agent answered by node id by the fake dsh (`parity_dsh.py`), as
 
 - ``fixed``: two open items, a QA finding and an environment item. The run gets past the
   approval gate only because both are concrete; it pushes onto the pull request's own
-  branch, opens no second pull request, never shows the environment item to design_doc or
+  branch, opens no second pull request, never shows the environment item to design or
   the builder, and ticks both items in the description with their evidence.
 - ``judgment``: a judgment call is selected too, so the gate waits for a person.
 - ``rounds``: one fix round, then a draft, the items left open with why.
@@ -89,7 +89,7 @@ def _files(files: dict[str, str]) -> str:
 #: Every agent node a finish asks, by node id (`parity_dsh.py`). No research, pitfalls or
 #: strategy agent: a finish is a light refine.
 SCRIPT: dict[str, list[Any]] = {
-    "design_doc": [DESIGN_DOC_ANSWER],
+    "design": [DESIGN_DOC_ANSWER],
     "emit": [_files({"tool.py": "VERSION = 2\n",
                      "tests/test_pin.py": "import tool\n\n\ndef test_pin():\n    assert tool.VERSION == 2\n"})],
     "code_reviewer": [{"text": REVIEW_ANSWERS[0], "repo_questions": True}],
@@ -98,7 +98,7 @@ SCRIPT: dict[str, list[Any]] = {
     "overwatch": [{"text": QA_PROCEED, "judge": "intent_audit"}],
     # Never asked: a finish skips them. An answer is here so a run that wrongly asks one
     # fails on the assertion that names it, not on a missing script.
-    "pitfalls_researcher": [PITFALLS_ANSWER],
+    "research_director": [PITFALLS_ANSWER],
 }
 
 
@@ -229,7 +229,7 @@ def _asked(runtime: str, world: World, *extra: str) -> None:
 #:   round, a draft.
 CASES: dict[str, tuple[str, dict[str, list[Any]], Any, tuple[str, ...]]] = {
     "fixed": (_body(QA, CHANGE, ENV), {}, _finished, ()),
-    "review": (_body(QA, ENV), {"design_doc": [NO_CHANGES]}, _asked, ()),
+    "review": (_body(QA, ENV), {"design": [NO_CHANGES]}, _asked, ()),
     "judgment": (_body(QA, JUDGMENT, ENV), {}, _asked, ("--items", "qa-1,jc-1")),
     "rounds": (_body(QA, ENV), {
         "emit": [SCRIPT["emit"][0],
@@ -286,9 +286,9 @@ def test_a_finish_updates_the_same_pull_request_on_each_runtime(worlds, runtime)
     assert facts["finish"]["builder"] == ["qa-1", "cf-2"] and facts["finish"]["environment"] == ["env-1"]
     # A light refine: one design, one build, no research, pitfalls or strategy agent.
     nodes = world.nodes()
-    assert nodes.count("design_doc") == 1 and nodes.count("emit") == 1, nodes
-    assert not {"research_director", "pitfalls_researcher", "synthesize_strategy"} & set(nodes)
-    [design] = world.prompts("design_doc")
+    assert nodes.count("design") == 1 and nodes.count("emit") == 1, nodes
+    assert not {"research_director", "synthesize_strategy"} & set(nodes)
+    [design] = world.prompts("design")
     [build] = world.prompts("emit")
     assert QA.summary in design and finish.FIX_PLAN in design
     [judge] = world.prompts("overwatch")
@@ -355,7 +355,7 @@ def test_a_design_review_advisory_leaves_the_gate_to_a_person_on_each_runtime(wo
     world = worlds[f"review-{runtime}"]
     facts = _facts(world, runtime)
     assert facts["finish_gate"]["skipped"] is False and "design review" in facts["finish_gate"]["reason"]
-    assert world.nodes().count("design_doc") == 1 and "emit" not in world.nodes()
+    assert world.nodes().count("design") == 1 and "emit" not in world.nodes()
     from refactory_dsh.steering import Ledger
 
     assert not [entry for entry in Ledger(world.run).entries() if entry["kind"] == "verdict"]

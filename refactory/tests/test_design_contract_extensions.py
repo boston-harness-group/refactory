@@ -1,6 +1,6 @@
 """The design-document contract: a light template, and the optional sections it names.
 
-design_doc must write ## Summary, ## Changes and ## Tests. Failure trace, Ask mapping
+design must write ## Summary, ## Changes and ## Tests. Failure trace, Ask mapping
 (R4) and the rest are optional; gate_design_review does not check one a design leaves
 out.
 """
@@ -51,8 +51,8 @@ def test_prompt_contract_requires_only_summary_changes_and_tests():
         assert section in optional and section not in required, section
 
 
-def test_the_design_doc_prompt_carries_the_light_template():
-    prompt = DesignMode().build().nodes["design_doc"].prompt_template
+def test_the_design_prompt_carries_the_light_template():
+    prompt = DesignMode().build().nodes["design"].prompt_template
     assert prompt_contract() in prompt
     assert "fails the contract" not in prompt
 

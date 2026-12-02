@@ -239,16 +239,16 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     const full = advance(new Spine(graph), 'emit', 'proceed')
     expect(full).not.toContain('strategy_director')
     for (const visited of [scoped, full]) {
-      const design = visited.indexOf('design_doc')
+      const design = visited.indexOf('design')
       expect(visited.slice(design, visited.indexOf('gate_strategy'))).toEqual(
-        ['design_doc', 'check_design_claims', 'gate_design_review'])
+        ['design', 'check_design_claims', 'gate_design_review'])
     }
   })
 
   it('the explorer runs before the sizer, and either one failing is missing and research still runs', () => {
     const s = new Spine(graph)
     expect(spineEdges(graph, 'route_refine_design')).toEqual(
-      [['build_code_graph', 'proceed'], ['design_doc', 'light']])
+      [['build_code_graph', 'proceed'], ['design', 'light']])
     expect(spineEdges(graph, 'build_code_graph')).toEqual([['await_code_graph', '']])
     expect(s.view('fork_explore').optional_targets).toEqual(['explore_code'])
     expect(s.view('fork_size').optional_targets).toEqual(['size_change'])
@@ -276,18 +276,18 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     expect(ids(s)).toEqual(['research_director'])
   })
 
-  it('a lean research is widened once: widen_research reloops to research_director, then pitfalls run', () => {
+  it('a lean research is widened once: widen_research reloops to research_director, then proceeds to route_strategy', () => {
     const s = new Spine(graph)
     expect(spineEdges(graph, 'classify_scale')).toEqual([['widen_research', '']])
     expect(spineEdges(graph, 'widen_research')).toEqual(
-      [['pitfalls_researcher', 'proceed'], ['research_director', 'reloop']])
+      [['research_director', 'reloop'], ['route_strategy', 'proceed']])
     advance(s, 'widen_research', 'proceed')
     s.verdict('widen_research', 'reloop', 'research ran lean but its footprint shows cross-cutting impact')
     expect(ids(s)).toEqual(['research_director'])
     const second = advance(s, 'widen_research', 'proceed')
-    expect(second).toEqual(['research_director', 'record_findings', 'gate_research', 'classify_scale'])
+    expect(second).toEqual(['research_director', 'record_findings', 'gate_research', 'record_pitfalls', 'classify_scale'])
     s.verdict('widen_research', 'proceed')
-    expect(ids(s)).toEqual(['pitfalls_researcher'])
+    expect(ids(s)).toEqual(['route_strategy'])
   })
 
   it('the check runs beside the reviews: four branches drain before join_qa, then gate_check routes', () => {

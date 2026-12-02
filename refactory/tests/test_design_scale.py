@@ -203,8 +203,8 @@ def test_the_design_phase_prompts_scale_with_the_change():
     assert "you decide" in director
     assert "or one to three for a scoped change" not in director
     assert "a scoped change often needs only one. You decide how many." in director
-    assert "{{research_scope}}" in nodes["pitfalls_researcher"].prompt_template
-    assert "list at most five" in nodes["pitfalls_researcher"].prompt_template
+    assert "{{research_scope}}" in nodes["research_director"].prompt_template
+    assert "list at most five" in nodes["research_director"].prompt_template
     # A scoped change has no perspectives step: route_strategy sends it past
     # strategy_director (test_design_short_path.py).
     graph = DesignMode().build()
@@ -214,9 +214,9 @@ def test_the_design_phase_prompts_scale_with_the_change():
 def test_the_design_does_not_account_for_every_finding():
     nodes = DesignMode().build().nodes
     assert "Carry every finding id forward" not in nodes["synthesize_strategy"].prompt_template
-    design_doc = nodes["design_doc"].prompt_template
-    assert "neither addressed nor set aside is blocking" not in design_doc
-    assert "where it changes a decision" in design_doc
+    design_tmpl = nodes["design"].prompt_template
+    assert "neither addressed nor set aside is blocking" not in design_tmpl
+    assert "where it changes a decision" in design_tmpl
     # Nothing reviews the design before the person does.
     assert "design_review" not in nodes
 
@@ -722,7 +722,7 @@ _FULL_BUILD = [
 
 def test_structural_brief_naming_files_is_full(tmp_path):
     from tests_support import (
-        DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
+        DESIGN_DOC_ANSWER,
         RESEARCH_ANSWER, VERIFICATION_ANSWER, render,
     )
 
@@ -733,7 +733,7 @@ def test_structural_brief_naming_files_is_full(tmp_path):
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
              "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
     run, model = _design_run(tmp_path, brief, [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
         *build])
 
     assert run.exit_ok, run.error
@@ -745,7 +745,7 @@ def test_structural_brief_naming_files_is_full(tmp_path):
 
 def test_one_line_doc_fix_stays_scoped(tmp_path):
     from tests_support import (
-        DESIGN_DOC_ANSWER, PITFALLS_ANSWER, SCOPED_RESEARCH_ANSWER,
+        DESIGN_DOC_ANSWER, SCOPED_RESEARCH_ANSWER,
         VERIFICATION_ANSWER, render,
     )
 
@@ -753,7 +753,7 @@ def test_one_line_doc_fix_stays_scoped(tmp_path):
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
              "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
     run, model = _design_run(tmp_path, brief, [
-        SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER, *build])
+        SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *build])
 
     assert run.exit_ok, run.error
     assert run.facts["research_scope"] == "scoped"
@@ -763,7 +763,7 @@ def test_one_line_doc_fix_stays_scoped(tmp_path):
 
 def test_brief_calling_itself_scoped_is_still_full(tmp_path):
     from tests_support import (
-        DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
+        DESIGN_DOC_ANSWER,
         RESEARCH_ANSWER, VERIFICATION_ANSWER, render,
     )
 
@@ -771,7 +771,7 @@ def test_brief_calling_itself_scoped_is_still_full(tmp_path):
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
              "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
     run, model = _design_run(tmp_path, brief, [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
         *build])
 
     assert run.exit_ok, run.error
@@ -804,14 +804,14 @@ def test_refine_run_stays_scoped(tmp_path, monkeypatch):
 
 def test_no_footprint_means_full_end_to_end(tmp_path):
     from tests_support import (
-        DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
+        DESIGN_DOC_ANSWER,
         RESEARCH_ANSWER, VERIFICATION_ANSWER, render,
     )
 
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
              "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
     run, model = _design_run(tmp_path, "Improve the logging.", [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
         *build])
 
     assert run.exit_ok, run.error
@@ -1125,7 +1125,6 @@ from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER, 
                            SCOPED_RESEARCH_ANSWER)
 
 RESEARCH_DIRECTOR = "You are the research director."
-PITFALLS_RESEARCHER = "You are the pitfalls researcher."
 STRATEGY_DIRECTOR = "You are the strategy director."
 SIZED_SCOPED = "Sized before research by reading the code: scoped"
 FULL_RESEARCH_GUIDANCE = "usually three to five questions for a full design"
@@ -1302,7 +1301,7 @@ def test_presize_uncited_answer_on_a_scoped_sounding_brief_is_full(tmp_path):
 
 def _run_head(tmp_path, brief, sizer, research=RESEARCH_ANSWER, **kw):
     """A design run to the approval gate with a full-scale research answer."""
-    answers = [research, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER]
+    answers = [research, "one plan", DESIGN_DOC_ANSWER]
     return _design_run(tmp_path, brief, answers, sizer=sizer, to_gate=True, **kw)
 
 
@@ -1366,12 +1365,11 @@ def test_widening_bound_is_in_code(tmp_path):
         state["graph"]["nodes"]["widen_research"]["max_iterations"] = 5
 
     run, model = _design_run(tmp_path, "Change main in app.py.",
-                             [ENGINE_PLAN, ENGINE_PLAN, ENGINE_PLAN, PITFALLS_ANSWER,
+                             [ENGINE_PLAN, ENGINE_PLAN,
                               "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True, state_edit=raise_limit)
     assert len(_asked(model, RESEARCH_DIRECTOR)) == 2
     assert run.facts["research_widenings_used"] == 1
-    assert len(_asked(model, PITFALLS_RESEARCHER)) == 1
 
 
 # ── the sizer node ──────────────────────────────────────────────────────────────
@@ -1431,7 +1429,7 @@ def test_sizer_prompt_investigates_the_checkout(tmp_path):
 
 def test_one_function_brief_is_sized_scoped_before_research(tmp_path):
     run, model = _design_run(tmp_path, "main in app.py prints the wrong word.",
-                             [SCOPED_PLAN, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
+                             [SCOPED_PLAN, "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True)
     [sizer] = _asked(model, SIZER_MARK)
     # The sizer runs before research, after the code explorer.
@@ -1513,7 +1511,7 @@ def test_stale_verdict_cannot_pass(tmp_path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     (run_dir / "sizing.json").write_text(_sizing())
-    model = Stale([RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
+    model = Stale([RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER],
                   sizer=[CompletionTimeout("wall")])
     mode = DesignMode()
     state = mode.state_dict()
@@ -1529,7 +1527,7 @@ def test_stale_verdict_cannot_pass(tmp_path):
 
 def test_lean_research_with_an_engine_widens_once(tmp_path):
     run, model = _design_run(tmp_path, "Change main in app.py.",
-                             [ENGINE_PLAN, RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+                             [ENGINE_PLAN, RESEARCH_ANSWER, "one plan",
                               DESIGN_DOC_ANSWER], sizer=[_sizing()], to_gate=True)
     first, second = _asked(model, RESEARCH_DIRECTOR)
     assert "## Research scope\nscoped\n" in first
@@ -1537,7 +1535,6 @@ def test_lean_research_with_an_engine_widens_once(tmp_path):
     assert "research ran lean" in second and "changes a shared engine: app.py:1" in second
     assert run.facts["research_widenings_used"] == 1
     assert run.facts["research_widened"] == "changes a shared engine: app.py:1"
-    assert len(_asked(model, PITFALLS_RESEARCHER)) == 1
     # The lean round's notes are set aside; the full round's are in research/.
     assert sorted(p.name for p in (run.workdir / RESEARCH_LEAN).glob("*.md")) == ["s1.md"]
 
@@ -1550,17 +1547,16 @@ def test_lean_research_with_an_engine_widens_once(tmp_path):
     ([_sizing()], ENGINE_PLAN),
 ], ids=["scoped", "full", "unknown", "missing", "widened"])
 def test_pitfalls_runs_at_every_scale(tmp_path, sizer, research):
-    answers = [research, *([RESEARCH_ANSWER] if research == ENGINE_PLAN else []), PITFALLS_ANSWER,
+    answers = [research, *([RESEARCH_ANSWER] if research == ENGINE_PLAN else []),
                "one plan", DESIGN_DOC_ANSWER]
     run, model = _design_run(tmp_path, "Fix main in app.py.", answers, sizer=sizer, to_gate=True)
-    assert len(_asked(model, PITFALLS_RESEARCHER)) == 1
     assert run.facts["pitfalls"]
 
 
 def test_strategy_director_gets_both_scales(tmp_path):
     # Sized scoped, then research adds an item: full after research, not widened.
     run, model = _design_run(tmp_path / "full", "Fix main in app.py.",
-                             [NEW_ITEMS_PLAN, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
+                             [NEW_ITEMS_PLAN, "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True)
     [strategy] = _asked(model, STRATEGY_DIRECTOR)
     assert f"Before research: scoped — {ONE_FUNCTION}\n" in strategy
@@ -1574,7 +1570,7 @@ def test_strategy_director_gets_both_scales(tmp_path):
     # Sized scoped, but research found a shared engine and was widened: research
     # overruled the sizer, so the strategy keeps today's depth.
     run, model = _design_run(tmp_path / "widened", "Fix main in app.py.",
-                             [ENGINE_PLAN, RESEARCH_ANSWER, PITFALLS_ANSWER,
+                             [ENGINE_PLAN, RESEARCH_ANSWER,
                               "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True)
     [strategy] = _asked(model, STRATEGY_DIRECTOR)
@@ -1585,7 +1581,7 @@ def test_strategy_director_gets_both_scales(tmp_path):
     # Sized full before research: the strategy director is told both scales, and keeps
     # today's depth, with no word about a small change.
     run, model = _design_run(tmp_path / "sized-full", "Fix main in app.py.",
-                             [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+                             [RESEARCH_ANSWER, "one plan",
                               DESIGN_DOC_ANSWER],
                              sizer=[_sizing(engine=("app.py:1",))], to_gate=True)
     [strategy] = _asked(model, STRATEGY_DIRECTOR)
@@ -1596,7 +1592,7 @@ def test_strategy_director_gets_both_scales(tmp_path):
 
     # Scoped before and after research: the perspectives step is skipped, as today.
     run, model = _design_run(tmp_path / "scoped", "Fix main in app.py.",
-                             [SCOPED_PLAN, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
+                             [SCOPED_PLAN, "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True)
     assert _asked(model, STRATEGY_DIRECTOR) == []
     from refactory_dsh.design_ops import SCOPED_STRATEGY_PLAN
@@ -1634,7 +1630,7 @@ def test_card_shows_both_scales(tmp_path):
 
     # And on a run: the card the person approves shows both.
     run, _model = _design_run(tmp_path, "Fix main in app.py.",
-                              [SCOPED_PLAN, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
+                              [SCOPED_PLAN, "one plan", DESIGN_DOC_ANSWER],
                               sizer=[_sizing()], to_gate=True)
     assert f"(before research: scoped — {ONE_FUNCTION})" in run.facts["design_card"]
 
@@ -1655,7 +1651,7 @@ def test_a_graph_without_the_sizer_runs_as_today(tmp_path):
             # The code explorer stays: research declares its file.
             {"source": "route_refine_design", "target": "await_code_graph", "condition": "proceed"},
             {"source": "record_graph_context", "target": "research_director", "condition": None},
-            {"source": "classify_scale", "target": "pitfalls_researcher", "condition": None}]
+            {"source": "classify_scale", "target": "route_strategy", "condition": None}]
         # The sizer's own knobs (its system prompt) go with it, and build_code_graph's
         # knobs with it; the explorer keeps the two it reads.
         for knob in [knob for knob in state["knobs"]
@@ -1665,7 +1661,7 @@ def test_a_graph_without_the_sizer_runs_as_today(tmp_path):
         assert validate_state(state) == []
 
     run, model = _design_run(tmp_path, "Fix main in app.py.",
-                             [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
+                             [RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True, state_edit=without_sizer)
     assert _asked(model, SIZER_MARK) == []
     [research] = _asked(model, RESEARCH_DIRECTOR)

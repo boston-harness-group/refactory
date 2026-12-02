@@ -281,6 +281,7 @@ def test_package_smoke_and_verify_see_the_same_packages_as_list(tmp_path, monkey
     assert '"exit_ok": true' in smoke_out.out
 
 
+
 def test_a_readme_written_to_the_outline_passes_the_package_check(tmp_path):
     """The outline, filled in, is a README the package check admits, and its command is
     one the CLI runs: the README's sections and its run command (`create_ops`)."""

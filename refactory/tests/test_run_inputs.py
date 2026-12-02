@@ -317,6 +317,7 @@ def test_repo_change_target_redo_does_not_rewrite_knob(project, tmp_path):
     assert again["target"] == str(folder), "redo must not rewrite the target knob either"
 
 
+
 # ── what a package declares ───────────────────────────────────────────────────
 
 @pytest.mark.parametrize("text, required, expected", [

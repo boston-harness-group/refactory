@@ -1,9 +1,9 @@
 """One design pass: research, strategy and design go straight to the person's gate.
 
-On runs b39a, b39b, b40a and b41a the design phase took 81-87 minutes: design_doc was
+On runs b39a, b39b, b40a and b41a the design phase took 81-87 minutes: design was
 written three or four times, sent back by the claims check for a quote a few lines from
 its citation, a quote with an ellipsis or a bare file name, and by the design-review
-agent's BLOCKING findings. Now there is no reviewer: design_doc runs once unless the
+agent's BLOCKING findings. Now there is no reviewer: design runs once unless the
 design has no ``## Changes``, the claims check resolves drift and lists what it cannot
 confirm, and the research and pitfalls gates never fail the run. These tests drive the
 real design graph with scripted answers, and the gate through the node runner the spine
@@ -20,12 +20,11 @@ import pytest
 
 from refactory_dsh import create_ops, design_contract, design_ops, nn
 from refactory_dsh.design import DesignMode
-from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER,
+from tests_support import (DESIGN_DOC_ANSWER, RESEARCH_ANSWER,
                            SCOPED_RESEARCH_ANSWER, FakeModel, git)
 
 DESIGN_WRITER = "Write the design document for this artifact"
 RESEARCH_DIRECTOR = "You are the research director."
-PITFALLS_RESEARCHER = "You are the pitfalls researcher."
 
 #: pkg/sub/engine.py: run_engine is defined on line 34 and returns on line 36.
 ENGINE = ("".join(f"# filler {n}\n" for n in range(1, 34))
@@ -80,7 +79,7 @@ def _run_to_the_gate(tmp_path, answers, *, extra_knobs=None):
     return run, model
 
 
-FULL_HEAD = [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan"]
+FULL_HEAD = [RESEARCH_ANSWER, "one plan"]
 
 
 def _card(run) -> list[str]:
@@ -94,20 +93,20 @@ def _writes(model) -> list[str]:
 @pytest.mark.parametrize("research, head", [
     # The code explorer runs first (it answers nothing here: no code context), then the
     # change sizer (nothing either, so the change is sized full).
-    (RESEARCH_ANSWER, ["explorer", "sizing", "research", "pitfalls", "plan"]),
-    (SCOPED_RESEARCH_ANSWER, ["explorer", "sizing", "research", "pitfalls", "plan"]),
+    (RESEARCH_ANSWER, ["explorer", "sizing", "research", "plan"]),
+    (SCOPED_RESEARCH_ANSWER, ["explorer", "sizing", "research", "plan"]),
 ], ids=["full", "scoped"])
 def test_no_reviewer_runs_between_the_design_and_the_gate(tmp_path, research, head):
-    answers = [research, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER]
+    answers = [research, "one plan", DESIGN_DOC_ANSWER]
     run, model = _run_to_the_gate(tmp_path, answers)
 
     # Every scripted answer was used, and the last model call was the design itself.
     assert len(model.prompts) == len(head) + 1
     assert DESIGN_WRITER in model.prompts[-1]
     assert run.facts["design_review_status"].startswith("Design review: PASS")
-    # And in the graph: from design_doc to gate_strategy only deterministic nodes.
+    # And in the graph: from design to gate_strategy only deterministic nodes.
     graph = DesignMode().build()
-    seen, frontier = set(), ["design_doc"]
+    seen, frontier = set(), ["design"]
     while frontier:
         node = frontier.pop()
         for edge in graph.out_edges(node):
@@ -313,7 +312,7 @@ ONE_DIRECTION = json.dumps([{"focus": "where the tool prints", "slug": "printing
 
 def test_research_with_one_direction_proceeds_with_a_card_note(tmp_path):
     run, model = _run_to_the_gate(
-        tmp_path, [ONE_DIRECTION, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER])
+        tmp_path, [ONE_DIRECTION, "one plan", DESIGN_DOC_ANSWER])
 
     assert len([p for p in model.prompts if RESEARCH_DIRECTOR in p]) == 1
     assert ("- research: the plan has 1 direction(s); three to five are suggested"
@@ -336,7 +335,7 @@ def test_unparseable_research_goes_back_once_then_proceeds(tmp_path, monkeypatch
     monkeypatch.setattr(agent_delivery, "begin", strict_begin)
     prose = "The subagents are still running in the background."
     run, model = _run_to_the_gate(
-        tmp_path, [prose, prose, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER])
+        tmp_path, [prose, prose, "one plan", DESIGN_DOC_ANSWER])
 
     research = [p for p in model.prompts if RESEARCH_DIRECTOR in p]
     assert len(research) == 2
@@ -344,17 +343,6 @@ def test_unparseable_research_goes_back_once_then_proceeds(tmp_path, monkeypatch
     assert len(_writes(model)) == 1
     assert any(line.startswith("- research: research-plan.json is not a JSON array")
                and line.endswith("the design proceeded without a research plan")
-               for line in _card(run))
-
-
-def test_unparseable_pitfalls_go_back_once_then_proceed(tmp_path):
-    run, model = _run_to_the_gate(
-        tmp_path, [RESEARCH_ANSWER, "no pitfalls", "still none", "one plan",
-                   DESIGN_DOC_ANSWER])
-
-    assert len([p for p in model.prompts if PITFALLS_RESEARCHER in p]) == 2
-    assert len(_writes(model)) == 1
-    assert any(line.startswith("- pitfalls: pitfalls.json holds no parseable pitfalls")
                for line in _card(run))
 
 

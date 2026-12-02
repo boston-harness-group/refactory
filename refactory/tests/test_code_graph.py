@@ -687,7 +687,7 @@ def _prompt(model, mark: str) -> str:
     return found[0]
 
 
-_SCOPED_RUN = [SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD]
+_SCOPED_RUN = [SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD]
 
 
 def test_a_graph_that_failed_is_never_offered_to_a_later_prompt(tmp_path, stub_graphify):
@@ -698,7 +698,7 @@ def test_a_graph_that_failed_is_never_offered_to_a_later_prompt(tmp_path, stub_g
     # and no step after it is told to query the graph (`record_graph_context`).
     assert "## No code graph (failed: " in _prompt(model, EXPLORER_MARK)
     assert run.facts["code_graph_paragraph"] == ""
-    for mark in (SIZER_MARK, "You are the research director", "pitfalls researcher"):
+    for mark in (SIZER_MARK, "You are the research director"):
         assert "graph callers" not in _prompt(model, mark)
 
 
@@ -714,7 +714,7 @@ def test_no_graph_flag_prompts_have_no_graph_paragraph(tmp_path, stub_graphify):
     run, model = _design_run_with_knobs(tmp_path, "Make tool.py print built.", list(_SCOPED_RUN),
                                         extra_knobs={"code_graph": False})
     assert run.exit_ok, run.error
-    for mark in (SIZER_MARK, "You are the research director", "pitfalls researcher"):
+    for mark in (SIZER_MARK, "You are the research director"):
         assert "Code knowledge graph" not in _prompt(model, mark), mark
 
 
@@ -812,7 +812,7 @@ def test_design_fast_refuses_no_graph():
 def test_graph_absent_op_prompts_have_no_graph_paragraph(tmp_path):
     run, model = _design_run_with_knobs(
         tmp_path, "Make tool.py print built.",
-        [SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD],
+        [SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD],
         extra_knobs={"code_graph": False})
     for p in model.prompts:
         assert "Code knowledge graph" not in p or not _graph_paragraph_in(p)
@@ -949,15 +949,15 @@ def test_usage_counts_queries_per_node_from_the_run_s_events(tmp_path):
         # The spine's worker events say the same for a dispatched agent.
         _event(300, "research_director", "worker", "starting"),
         _event(400, "research_director", "worker", "completed"),
-        _event(410, "pitfalls_researcher", "node_started"),
-        _event(500, "pitfalls_researcher", "node_completed"),
+        _event(410, "record_pitfalls", "node_started"),
+        _event(500, "record_pitfalls", "node_completed"),
         # Two nodes at once (a fork): a query then names no single node.
         _event(600, "code_reviewer", "worker", "starting"),
         _event(650, "verifier", "worker", "starting"),
         _event(700, "code_reviewer", "worker", "budget_exhausted"),
         _event(800, "verifier", "worker", "completed"),
         # Still running when the report reads the log.
-        _event(900, "design_doc", "node_started"),
+        _event(900, "design", "node_started"),
     ]) + "\n")
     queries = [(150, None, "callers", "ready"), (160, None, "explain", "ready"),
                (350, None, "callers", "ready"), (405, None, "callers", "ready"),
@@ -970,7 +970,7 @@ def test_usage_counts_queries_per_node_from_the_run_s_events(tmp_path):
                     "ms": 5}) + "\n" for at, node, kind, st in queries))
     assert usage(run) == {
         "status": "ready", "queries": 9, "not_available": 1,
-        "by_node": {"ambiguous": 1, "design_doc": 1, "pitfalls_researcher": 1,
+        "by_node": {"ambiguous": 1, "design": 1, "record_pitfalls": 1,
                     "research_director": 1, "size_change": 2, "unattributed": 1, "verifier": 2},
         "by_kind": {"callers": 7, "explain": 2}}
 

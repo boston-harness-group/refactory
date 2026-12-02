@@ -85,7 +85,7 @@ def _run(tmp_path, first_tool, answers_between):
     state["knobs"]["pr"]["value"] = False
     mode.load_state_dict(state)
     reviews = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
-    model = FakeModel([SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
+    model = FakeModel([SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER,
                        render({"tool.py": first_tool}), *reviews, *answers_between,
                        overwatch_judgment("pass")])
     run = mode.run(tmp_path / "run", model=model, verdicts={"gate_strategy": "proceed"},
@@ -163,7 +163,7 @@ def test_a_check_beside_the_reviews_stopped_for_inactivity_ends_in_a_draft(tmp_p
     state["knobs"]["pr"]["value"] = False
     mode.load_state_dict(state)
     reviews = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
-    model = FakeModel([SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
+    model = FakeModel([SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER,
                        render({"tool.py": SILENT_TOOL}), *reviews, *[""] * 10])
     run = mode.run(tmp_path / "run", model=model, verdicts={"gate_strategy": "proceed"},
                    task={"name": "silent_tool", "brief": "Make tool.py print built.",
@@ -620,7 +620,7 @@ def test_the_check_beside_the_reviews_runs_in_its_own_copy(tmp_path, monkeypatch
 #: A shell condition true only in the run's check copy (`repo_change.CHECK_COPY_PREFIX`).
 IN_COPY = 'case "$(basename "$(pwd)")" in check-*) true;; *) false;; esac'
 STUB_EMIT = "Write the artifact `stub_install`"
-STUB_FRONT = [SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER]
+STUB_FRONT = [SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER]
 STUB_REVIEWS = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
 PACKAGE = '{"name": "stub-test", "dependencies": {}}\n'
 UPDATED = render({"app.py": "print('updated')\n"})

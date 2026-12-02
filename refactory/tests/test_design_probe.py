@@ -1,6 +1,6 @@
 """Tests for the design probe (dm-133).
 
-design_doc gains the builder's sandboxed probe via ``run_design_probe`` and
+design gains the builder's sandboxed probe via ``run_design_probe`` and
 ``--command``.  Probes record evidence to ``probes.jsonl``; the claims checker
 verifies cited ids. Design mode has no design reviewer, so no node is told to
 review call sites with it.
@@ -98,7 +98,7 @@ def _snapshot_git_state(repo_path: Path) -> dict[str, Any]:
 # ── design_probe_steps tests ─────────────────────────────────────────────────
 
 def test_design_probe_steps_all_modes(tmp_path):
-    """design_probe_steps selects exactly design_doc for DesignMode and create's design
+    """design_probe_steps selects exactly design for DesignMode and create's design
     writer on both build() and to_workflow(), and nothing for the fast modes.
     """
     from refactory_dsh.design import DesignMode
@@ -109,18 +109,18 @@ def test_design_probe_steps_all_modes(tmp_path):
     dm = DesignMode()
     graph = dm.build()
     result_build = steering.design_probe_steps(graph)
-    assert result_build == {"design_doc": "writer"}, (
-        f"build(): expected design_doc, got {result_build}"
+    assert result_build == {"design": "writer"}, (
+        f"build(): expected design, got {result_build}"
     )
 
     # DesignMode — IR (to_workflow())
     workflow = lowering.to_workflow(dm.state_dict(), name="design")
     result_ir = steering.design_probe_steps(workflow)
-    assert result_ir == {"design_doc": "writer"}, (
-        f"to_workflow(): expected design_doc, got {result_ir}"
+    assert result_ir == {"design": "writer"}, (
+        f"to_workflow(): expected design, got {result_ir}"
     )
 
-    # DesignFastMode — no design_doc
+    # DesignFastMode — no design
     dfm = DesignFastMode()
     assert steering.design_probe_steps(dfm.build()) == {}
     assert steering.design_probe_steps(
@@ -157,14 +157,14 @@ def test_for_run_injects_probe_line(tmp_path):
     workflow = lowering.to_workflow(dm.state_dict(), name="design")
 
     # Verify the template does NOT have the probe line before for_run
-    dd_template_before = workflow.nodes["design_doc"].prompt_template
+    dd_template_before = workflow.nodes["design"].prompt_template
     assert "{{design_probe_instruction}}" not in dd_template_before
 
     # Apply for_run
     workflow = steering.for_run(workflow, workdir)
 
-    # design_doc should have the probe instruction
-    dd_template = workflow.nodes["design_doc"].prompt_template
+    # design should have the probe instruction
+    dd_template = workflow.nodes["design"].prompt_template
     assert "{{design_probe_instruction}}" in dd_template
 
     # Only the writer gets it.
@@ -174,7 +174,7 @@ def test_for_run_injects_probe_line(tmp_path):
 
 def test_dsh_dispatch_carries_probe(tmp_path):
     """The DSH dispatch path (lower_workflow(for_run(to_workflow()))) carries
-    the probe command in design_doc's prompt.
+    the probe command in design's prompt.
     """
     from refactory_dsh.design import DesignMode
 
@@ -189,8 +189,8 @@ def test_dsh_dispatch_carries_probe(tmp_path):
     # Apply for_run (what DSH does: steering.for_run(workflow, workdir))
     workflow = steering.for_run(workflow, workdir)
 
-    # Check that design_doc has the probe instruction placeholder
-    dd = workflow.nodes["design_doc"]
+    # Check that design has the probe instruction placeholder
+    dd = workflow.nodes["design"]
     assert "{{design_probe_instruction}}" in dd.prompt_template
 
 
@@ -402,7 +402,7 @@ def test_no_worktree_no_probe(tmp_path):
     # with empty facts, the probe text disappears.
     # The key thing: the injection happens, but the FACT itself is empty
     # when worktree=False, so the rendered prompt has no probe text.
-    dd = workflow.nodes["design_doc"]
+    dd = workflow.nodes["design"]
 
     # The placeholder is present (for_run injects it)
     assert "{{design_probe_instruction}}" in dd.prompt_template

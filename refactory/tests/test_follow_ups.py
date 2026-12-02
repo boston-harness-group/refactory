@@ -51,7 +51,7 @@ def _round(code="code review: ok", qa="qa: ok"):
 
 
 def _planning():
-    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    return [RESEARCH_ANSWER, "one plan",
             DESIGN_DOC_ANSWER]
 
 

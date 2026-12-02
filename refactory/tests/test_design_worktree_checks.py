@@ -610,7 +610,7 @@ def test_design_named_failure_not_excused(tmp_path):
     naming_appendix = "\n\n## Tests to fix\n- test_oblique.py::test_oblique\n"
 
     class DesignNamingModel(FakeModel):
-        """Intercepts the design_doc prompt to write a design.md that names the test."""
+        """Intercepts the design prompt to write a design.md that names the test."""
         def complete(self, prompt, *, system="", workdir=None, **workspace):
             answer = super().complete(prompt, system=system, workdir=workdir, **workspace)
             if "Write the design document" in prompt and workdir is not None:

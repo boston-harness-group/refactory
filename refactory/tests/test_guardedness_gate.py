@@ -268,7 +268,7 @@ def test_guardedness_reloops_in_full_mode_integration(tmp_path, monkeypatch):
     """
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from tests_support import (DESIGN_DOC_ANSWER,
-                               PITFALLS_ANSWER, RESEARCH_ANSWER,
+                               RESEARCH_ANSWER,
                                VERIFICATION_ANSWER,
                                REVIEW_ANSWERS, FakeModel, git_repo, render)
     from refactory_dsh.design import DesignMode
@@ -277,7 +277,7 @@ def test_guardedness_reloops_in_full_mode_integration(tmp_path, monkeypatch):
 
     from tests_support import OVERWATCH_PASS
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('v1')\n",
                 "test_foo.py": "def test_foo():\n    assert True\n"}),  # first emit: not guarding

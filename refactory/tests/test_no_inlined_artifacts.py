@@ -34,8 +34,8 @@ def _agent_nodes(graph):
 # Nodes that are allowed to inline specific large artifacts because they
 # produce those artifacts or use them before the artifact exists as a file.
 ALLOWED = {
-    # design_doc produces the design from the strategy — it needs {{strategy}} inline
-    ("design_doc", "{{strategy}}"): "DesignMode",
+    # design produces the design from the strategy — it needs {{strategy}} inline
+    ("design", "{{strategy}}"): "DesignMode",
     # synthesize_strategy compiles perspectives into strategy — no large artifacts
     # design node in create produces the design from strategy
     ("design", "{{strategy}}"): "CreateMode",

@@ -95,7 +95,7 @@
       "blocking": true,
       "command": "python -m refactory_dsh.run refactory_dsh.create_ops:check_package_claims",
       "callable_name": "refactory_dsh.create_ops:check_package_claims",
-      "notes": "an edit's design claims about the package it revises are checked deterministically; a new package's are skipped, with the reason",
+      "notes": "check cited paths, quoted lines and identifiers",
       "_type": "FnNode"
     },
     "classify_reloop": {
@@ -794,7 +794,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.create_ops:scope_strategy_reloop",
-      "gate_prompt": "route to the design's writer (document) or the plan (approach), through the front end's switches (design or plan; synthesize_strategy or plan), or to research_director (research)",
+      "gate_prompt": "route the reloop to the right target",
       "max_iterations": 4,
       "_type": "GateNode"
     },

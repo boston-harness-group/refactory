@@ -320,18 +320,13 @@ export const designGraph: ShapeEntry = {
   name: 'designGraph',
   graph: designFixture,
   directors: {}, dataPasses: {},
-  // Every gate with a reloop edge reloops once, as before (delivery_gate is left to
-  // proceed): the design phase's gate_research, widen_research (a lean research widened
-  // once at full scope, back to research_director), gate_pitfalls, gate_design_review (a
-  // design with no Changes; there is no design reviewer since #499) and the person's
-  // gate_strategy, then the build's prepare_check, gate_check and gate_judges. The one
-  // judge (overwatch, C62) has a read gate (read_overwatch) whose `reread` asks it alone
-  // again (bounded in code by the judge_rereads knob; this driver proceeds, one-judge.spec
-  // drives the reread). gate_judges routes on the verdict: one reloop to the builder, or
-  // proceed. The correction audit (audit_corrections) runs once, before the judge.
-  gatesWithReloop: ['gate_research', 'widen_research', 'gate_pitfalls', 'gate_design_review', 'gate_strategy', 'prepare_check', 'gate_check', 'gate_judges'],
-  // A full design: the perspectives step runs. No reviewer sits between the design and
-  // the person's gate at either scale.
+  // Research: gate_research, widen_research (lean→full, back to research_director),
+  // gate_design_review (no Changes). gate_strategy is NOT relooped here: its reloop
+  // invalidates the research chain via scope_reloop→research_director, and the
+  // approach path leaves those nodes unfinished. The gate_strategy reloop is covered
+  // by reloop-scope.spec (designGraphDocumentReloop / designGraphApproachReloop).
+  // Build: prepare_check, gate_check, gate_judges.
+  gatesWithReloop: ['gate_research', 'widen_research', 'gate_design_review', 'prepare_check', 'gate_check', 'gate_judges'],
   fixedVerdicts: { route_strategy: 'proceed', route_refine_design: 'proceed', scope_reloop: 'approach' }, large: true,
 }
 
@@ -342,7 +337,7 @@ export const designGraphScoped: ShapeEntry = {
   fixedVerdicts: { route_strategy: 'scoped', route_refine_design: 'proceed', scope_reloop: 'approach' },
 }
 
-/** A light refine: skips research and strategy, goes straight to design_doc.
+/** A light refine: skips research and strategy, goes straight to design.
  *  gate_strategy is not relooped here, because the redo invariant cannot hold
  *  for its reloop: the only way into synthesize_strategy on the light route is
  *  the person's reloop, and a redo (which never reloops) of prepare rightly
@@ -364,7 +359,7 @@ export const designGraphRefineLightRelooped: ShapeEntry = {
   gatesWithReloop: [...designGraphRefineLight.gatesWithReloop, 'gate_strategy'],
 }
 
-/** Document reloop: scope_reloop routes to design_doc, skipping strategy synthesis. */
+/** Document reloop: scope_reloop routes to design, skipping strategy synthesis. */
 export const designGraphDocumentReloop: ShapeEntry = {
   ...designGraphRefineLight,
   name: 'designGraphDocumentReloop',

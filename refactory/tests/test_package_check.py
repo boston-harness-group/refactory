@@ -1256,6 +1256,7 @@ def test_a_killed_case_is_kept_as_inconclusive_not_rerun(
     assert statuses == {_CASE["name"]: ("pass", True), "notes": ("inconclusive", True)}
 
 
+
 def _ran_case(workdir) -> str:
     """Which case a run in ``workdir`` was, by the fixture its input was copied from."""
     copies = Path(workdir) / "input-copies"

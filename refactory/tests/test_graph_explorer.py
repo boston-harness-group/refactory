@@ -371,9 +371,9 @@ def test_queries_with_no_node_count_when_the_explorer_was_the_one_node_running(t
     events = [{"at": at(100), "node_id": "explore_code", "kind": "node_started"},
               {"at": at(200), "node_id": "explore_code", "kind": "node_completed"},
               {"at": at(300), "node_id": "size_change", "kind": "node_started"},
-              {"at": at(300), "node_id": "pitfalls_researcher", "kind": "node_started"},
+              {"at": at(300), "node_id": "record_pitfalls", "kind": "node_started"},
               {"at": at(400), "node_id": "size_change", "kind": "node_completed"},
-              {"at": at(400), "node_id": "pitfalls_researcher", "kind": "node_completed"}]
+              {"at": at(400), "node_id": "record_pitfalls", "kind": "node_completed"}]
     (run / ".refactory" / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
     queries = [{"node": None, "at": 150, "status": "ready"},
                {"node": None, "at": 160, "status": "ready"},
@@ -414,8 +414,8 @@ def test_recording_twice_keeps_one_heading(tmp_path):
 
 # ── the design graph ──────────────────────────────────────────────────────────
 
-READERS = ("size_change", "research_director", "pitfalls_researcher",
-           "synthesize_strategy", "design_doc", "emit")
+READERS = ("size_change", "research_director",
+           "synthesize_strategy", "design", "emit")
 
 
 def test_the_explorer_runs_before_sizing_and_the_sizer_before_research():
@@ -468,7 +468,7 @@ CONTEXT = "## Relevant modules\n- tool.py:1 build — UNIQUE-CODE-CONTEXT-LINE\n
 NESTED_CONTEXT = CONTEXT.replace("## ", "### ")
 BUILD = [render({"tool.py": "def build():\n    print('built')\n"}),
          "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
-SCOPED_RUN = [SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD]
+SCOPED_RUN = [SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD]
 
 
 def _walker_run(tmp_path, explorer: list, knobs: dict | None = None):
@@ -505,7 +505,7 @@ def test_a_walker_run_hands_the_context_to_each_later_step_once(tmp_path, no_gra
     recorded = (tmp_path / "run" / GRAPH_CONTEXT).read_text()
     assert recorded.startswith(
         "Made from file exploration: no code graph (skipped: graphify not installed).\n\n")
-    for mark in (SIZER_MARK, "You are the research director", "You are the pitfalls researcher",
+    for mark in (SIZER_MARK, "You are the research director",
                  "Compile the perspectives into one plan", "Write the design document"):
         (prompt,) = _prompts(model, mark)
         assert prompt.count("UNIQUE-CODE-CONTEXT-LINE") == 1, mark

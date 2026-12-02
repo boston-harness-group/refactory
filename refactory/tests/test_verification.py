@@ -217,7 +217,7 @@ def test_verification_pass_proceeds_to_reviews_full_mode(tmp_path, monkeypatch):
                                FakeModel, render)
     VERIFICATION_PASS = "No blocking findings.\n\nVERDICT: PASS"
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}),
         # fork_qa: code_reviewer, qa_director, verifier
@@ -244,7 +244,7 @@ def test_verifier_findings_go_to_the_qa_judge_unparsed_and_the_pr_not_a_round(tm
                                FakeModel, render)
     VERIFICATION_FAIL = "BLOCKING: tool.py:1: negative values accepted\n\nVERDICT: FAIL"
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}),
         "code: passed", "qa: passed",
@@ -291,7 +291,7 @@ def test_overwatch_sends_back_a_verifier_finding_that_breaks_an_ask(tmp_path, mo
         "source": "verifier", "where": "tool.py:1",
         "what": "negative values accepted, which the brief forbids", "why": "the brief"}])
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}),
         "code: passed", "qa: passed", VERIFICATION_FAIL,
@@ -323,7 +323,7 @@ def test_joint_fix_round(tmp_path, monkeypatch):
     VERIFICATION_FAIL = "BLOCKING: tool.py:1: noise\n\nVERDICT: FAIL"
     QA_FAIL = "BLOCKING: tool.py:5: missing feature\n\nVERDICT: FAIL"
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         # Round 1: QA and verifier both report, and the overwatch must-fixes both
         render({"tool.py": "print('built')\n"}),
@@ -366,7 +366,7 @@ def test_fix_round_budget_delivers_draft_with_open_items(tmp_path, monkeypatch):
         {"source": "qa_director", "where": "tool.py:5", "what": "missing feature",
          "why": "ask 1", "finding_id": "Q1"}])
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         # First build: check passes, QA review fails, overwatch says redo (fix round spent)
         render({"tool.py": "print('v1')\n"}),
@@ -409,7 +409,7 @@ def test_verifier_branch_failure(tmp_path, monkeypatch):
     # This simulates a branch that produced nothing useful.
     VERIFICATION_EMPTY = ""
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('ok')\n"}),
         # fork_qa: 2 reviews pass, verifier returns empty
@@ -459,7 +459,7 @@ def test_crashed_branch_full_mode(tmp_path, monkeypatch, crash, survives):
     reviews = REVIEW_ANSWERS[:2] + (["No blocking findings.\n\nVERDICT: PASS"] if not survives else [])
     if not survives:
         reviews = reviews[1:]
-    model = _CrashingModel([RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    model = _CrashingModel([RESEARCH_ANSWER, "one plan",
                             DESIGN_DOC_ANSWER,
                             render({"tool.py": "print('ok')\n"}), *reviews, "VERDICT: PASS"], crash)
     result = DesignMode().run(tmp_path / "run", model=model, verdicts={"gate_strategy": "proceed"},
@@ -696,7 +696,7 @@ def test_a_repository_change_gives_the_verifier_only_the_unshared_methods(tmp_pa
     from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
                                RESEARCH_ANSWER, VERIFICATION_ANSWER, FakeModel, git_repo,
                                render)
-    model = FakeModel([RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    model = FakeModel([RESEARCH_ANSWER, "one plan",
                        DESIGN_DOC_ANSWER,
                        render({"tool.py": "def build():\n    print('built')\n"}),
                        "code review: ok", "qa: ok", VERIFICATION_ANSWER,
