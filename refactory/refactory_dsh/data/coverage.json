@@ -155,7 +155,7 @@
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-      "reviewed_schema": "f6808969a93b8c49a055c4160a2862ad6744ad485b397b7a1bf3c47019f3ce95"
+      "reviewed_schema": "258b23e91a2b090d05942e2e19e20f1f8df83a4f5ae342c30375b5a804a9bf42"
     },
     "default_pack/design": {
       "doc": "refactory/docs/authoring-validation.md",
@@ -235,7 +235,7 @@
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Build a small artifact with one sequential strategist, coder and QA agent, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none (`worktree=0` writes .factory/artifacts instead; `source_project` copies a directory there). The check runs in that worktree before focused QA. It has no approval gate, so it opens no pull request: the branch is left for you to push. The coder works in a prepared clone of the last attempt, whose diff becomes the attempt.",
-      "reviewed_schema": "f79d24768f5cff7472a7297d2e8c3a9deb1ebea50c4c54e6da4b116c4eafa5be"
+      "reviewed_schema": "6eec415bdfb5a0b5ca32f469decd2e33bbd4a9515083cd027e87ae91bf74ad4f"
     },
     "default_pack/edit": {
       "doc": "refactory/docs/authoring-validation.md",
