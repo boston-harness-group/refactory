@@ -707,7 +707,7 @@ CLI_SETTINGS: dict[str, str] = {
     "optimizer": "how candidates are proposed: random, hill_climb, evolutionary, archive, "
                  "islands, map_elites, pareto, autoresearch or one a package contributes "
                  "(default: autoresearch)",
-    "edit_preset": "which edits are allowed: broad, structure, conservative or knob_only "
+    "edit_preset": "which edits are allowed: broad, conservative or knob_only "
                    "(default: broad)",
     "evaluator": "which runtime scores a candidate: walker (fast) or dsh (the spine) "
                  "(default: walker)",

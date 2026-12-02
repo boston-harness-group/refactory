@@ -74,7 +74,6 @@ _MACROS: dict[str, EditSpec] = {}
 #: Named subsets. ``broad`` is the default: the whole catalogue.
 PRESETS: dict[str, tuple[str, ...]] = {
     "broad": (),  # filled in below with every registered name
-    "structure": (),  # filled in below with primitives + macros
     "conservative": ("set_knob", "insert_after", "insert_before", "wrap"),
     "knob_only": ("set_knob", "add_knob", "remove_knob"),
 }
@@ -1515,7 +1514,6 @@ def core_ops_calls() -> dict[str, str]:
     return {"collect": COLLECT_CALL, "file_text": FILE_TEXT_CALL, "select": SELECT_CALL}
 
 PRESETS["broad"] = tuple(sorted(list(_PRIMITIVES) + list(_MACROS)))
-PRESETS["structure"] = PRESETS["broad"]
 
 #: Operations that were folded into another one. They are not in the catalogue, so
 #: an edit naming one is refused as unknown, with where its form went.
@@ -1525,6 +1523,10 @@ _REMOVED: dict[str, str] = {
         "\"name\": <knob>, \"patch\": [<text edits>], \"config\": {...}} (the old "
         "'edits' list is set_knob's 'patch')"
     ),
+}
+
+_REMOVED_PRESETS: dict[str, str] = {
+    "structure": "the 'structure' preset was never implemented (it silently meant 'broad'); use 'broad'",
 }
 
 
@@ -1564,6 +1566,8 @@ def removed(op: object) -> str | None:
 
 def enabled(preset: str = "broad") -> list[str]:
     """The operations a preset allows. An unknown preset is an error."""
+    if preset in _REMOVED_PRESETS:
+        raise EditError(_REMOVED_PRESETS[preset], code="E-preset")
     if preset not in PRESETS:
         raise EditError(f"unknown edit preset {preset!r}; known: {sorted(PRESETS)}", code="E-preset")
     chosen = PRESETS[preset]

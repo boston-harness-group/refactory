@@ -43,4 +43,6 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 
 ### Known limits
 - Create mode needs `REFACTORY_PROJECT` set when run from the refactory checkout; the next release removes this.
-- The `--preset structure` setting does not yet force structural edits.
+
+### Removed
+- **`--preset structure` is removed.** It was never implemented (it silently meant `broad`). Naming it now fails with a clear message. Use `--preset broad`.
