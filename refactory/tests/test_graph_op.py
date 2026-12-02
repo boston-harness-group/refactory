@@ -1278,3 +1278,206 @@ def test_skeleton_loop_route_in_build_and_wiring_check(tmp_path):
     problems = check_skeleton_wiring(workdir, pkg)
     assert any("route" in p and "missing" in p for p in problems), \
         f"should catch dropped route nodes, got: {problems}"
+
+
+def test_skeleton_install_before_emit_builder_contents_survive(tmp_path):
+    """Item 1: skeleton is installed once before emit. Builder output that
+    keeps wiring and adds contents passes, and those contents survive."""
+    import copy
+    from refactory_dsh.render_mode import render_build, replace_build
+    from refactory_dsh.skeleton import (
+        SKELETON_STATE_FILE, build_seed_state, apply_operator_plan,
+        install_skeleton, check_skeleton_wiring,
+    )
+
+    seed = build_seed_state()
+    ops = [
+        {"op": "loop", "step": "work", "judge": "agent",
+         "text": "Check whether the work is acceptable."},
+    ]
+    state, applied, refused = apply_operator_plan(seed, ops)
+    assert len(applied) == 1
+
+    pkg = _make_package_dir(tmp_path, "my_mode")
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / SKELETON_STATE_FILE).write_text(json.dumps(state))
+    install_skeleton(workdir, pkg)
+
+    # Simulate builder: modify the agent node's prompt_template in the state
+    # and re-render build(), preserving graph wiring.
+    builder_state = copy.deepcopy(state)
+    builder_state["graph"]["nodes"]["work"]["prompt_template"] = "Do the REAL work here."
+    builder_build = render_build(builder_state)
+    source = (pkg / "mode.py").read_text()
+    source = replace_build(source, "TestMode", builder_build)
+    (pkg / "mode.py").write_text(source)
+
+    # Wiring check passes — builder kept all nodes and edges
+    problems = check_skeleton_wiring(workdir, pkg)
+    assert problems == [], f"wiring should pass: {problems}"
+    # Builder's prompt survived
+    assert "Do the REAL work here." in (pkg / "mode.py").read_text()
+
+
+def test_skeleton_install_before_emit_dropped_route_caught(tmp_path):
+    """Item 1: builder output that drops the route is caught by wiring check."""
+    import copy
+    from refactory_dsh.render_mode import render_build, replace_build
+    from refactory_dsh.skeleton import (
+        SKELETON_STATE_FILE, build_seed_state, apply_operator_plan,
+        install_skeleton, check_skeleton_wiring,
+    )
+
+    seed = build_seed_state()
+    ops = [
+        {"op": "loop", "step": "work", "judge": "agent",
+         "text": "Check."},
+        {"op": "route", "after": "work", "judge": "agent",
+         "text": "Route.",
+         "to": {"good": {"kind": "agent", "text": "Done.", "takes_over": "work"},
+                "bad": {"kind": "agent", "text": "Fix.", "takes_over": "work"}}},
+    ]
+    state, applied, refused = apply_operator_plan(seed, ops)
+    assert len(applied) == 2, f"both ops should be accepted, refused: {refused}"
+
+    pkg = _make_package_dir(tmp_path, "my_mode")
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / SKELETON_STATE_FILE).write_text(json.dumps(state))
+    install_skeleton(workdir, pkg)
+
+    # Tamper: builder drops all route nodes
+    tampered_state = copy.deepcopy(state)
+    tampered_state["graph"]["nodes"] = {
+        nid: n for nid, n in tampered_state["graph"]["nodes"].items()
+        if "route" not in nid
+    }
+    tampered_state["graph"]["edges"] = [
+        e for e in tampered_state["graph"]["edges"]
+        if "route" not in e["source"] and "route" not in e["target"]
+    ]
+    tampered_build = render_build(tampered_state)
+    source = (pkg / "mode.py").read_text()
+    source = replace_build(source, "TestMode", tampered_build)
+    (pkg / "mode.py").write_text(source)
+
+    problems = check_skeleton_wiring(workdir, pkg)
+    assert any("route" in p and "missing" in p for p in problems), \
+        f"should catch dropped route: {problems}"
+
+
+def test_wiring_check_nn_style_package(tmp_path):
+    """Item 2: check_skeleton_wiring works on packages that use nn.Graph()."""
+    from refactory_dsh.skeleton import (
+        SKELETON_STATE_FILE, build_seed_state, apply_operator_plan,
+        install_skeleton, check_skeleton_wiring,
+    )
+
+    seed = build_seed_state()
+    ops = [
+        {"op": "loop", "step": "work", "judge": "agent",
+         "text": "Check."},
+    ]
+    state, applied, _ = apply_operator_plan(seed, ops)
+    assert len(applied) == 1
+
+    # Create a package that uses nn.Graph() style (like counting_pack)
+    pkg = tmp_path / "nn_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        "from refactory_dsh.nn import Package\n"
+        "from .mode import NnMode\n"
+        "PACKAGE = Package(name='nn_pkg', modes=[NnMode])\n"
+    )
+    (pkg / "mode.py").write_text(
+        "from refactory_dsh import nn\n\n\n"
+        "class NnMode(nn.Mode):\n"
+        "    name = 'nn_mode'\n\n"
+        "    def build(self):\n"
+        "        g = nn.Graph()\n"
+        "        g.add(nn.Node('work', 'agent', prompt_template='hi', "
+        "writes=('out.json',), produces=('result',)))\n"
+        "        return g\n\n"
+        "    def score(self, run): return 0.0\n"
+    )
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / SKELETON_STATE_FILE).write_text(json.dumps(state))
+    install_skeleton(workdir, pkg)
+
+    # Wiring check succeeds on the nn-style package
+    problems = check_skeleton_wiring(workdir, pkg)
+    assert problems == [], f"unexpected problems on nn-style package: {problems}"
+
+
+def test_declare_no_classmethod_stacking_after_multiple_ops(tmp_path, monkeypatch):
+    """Item 3: after 3 graph-ops, declare has exactly one @classmethod."""
+    pkg_dir, _original = _copy_counting_pack(tmp_path)
+    mode_py = pkg_dir / "mode.py"
+    monkeypatch.setattr(registry, "workspace_root", lambda project: tmp_path)
+    monkeypatch.setattr(registry, "resolve", _resolve_counting_pack(mode_py))
+
+    for i in range(3):
+        apply_graph_op("counting_pack/random_walk", "loop", {
+            "step": "finish", "judge": "agent",
+            "text": f"Check round {i}.",
+        }, project=tmp_path)
+
+    source = mode_py.read_text()
+    # Count @classmethod occurrences within RandomWalk class
+    import ast
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == "RandomWalk":
+            classmethod_count = 0
+            for item in node.body:
+                if isinstance(item, ast.FunctionDef) and item.name == "declare":
+                    classmethod_count = sum(
+                        1 for d in item.decorator_list
+                        if isinstance(d, ast.Name) and d.id == "classmethod"
+                    )
+            assert classmethod_count == 1, \
+                f"expected 1 @classmethod on declare, got {classmethod_count}"
+            break
+    else:
+        pytest.fail("RandomWalk class not found")
+
+
+def test_counting_pack_code_judge_no_model(tmp_path, monkeypatch):
+    """Item 4: a loop with judge='code' needs no model for smoke/walker."""
+    from refactory_dsh.evaluators import WalkerEvaluator
+    from refactory_dsh.nn.validate import validate_state
+
+    pkg_dir, _original = _copy_counting_pack(tmp_path)
+    mode_py = pkg_dir / "mode.py"
+    monkeypatch.setattr(registry, "workspace_root", lambda project: tmp_path)
+    monkeypatch.setattr(registry, "resolve", _resolve_counting_pack(mode_py))
+
+    code_judge = (
+        "def main(inp):\n"
+        "    return {'verdict': 'proceed', 'reason': 'always proceed'}\n"
+    )
+    apply_graph_op("counting_pack/random_walk", "loop", {
+        "step": "finish", "judge": "code",
+        "text": code_judge,
+    }, project=tmp_path)
+
+    source = mode_py.read_text()
+    ns: dict[str, Any] = {}
+    exec(compile(source, str(mode_py), "exec"), ns)
+    mode = ns["RandomWalk"]()
+    state = mode.state_dict()
+
+    issues = validate_state(state, resolve_calls=True)
+    assert issues == [], f"validation failed: {issues}"
+
+    # Run with model=None — code judge doesn't need a model
+    run_dir = tmp_path / "walker_run"
+    result = WalkerEvaluator(
+        model=None, project=Path("."), max_steps=200,
+    ).evaluate(mode, state, run_dir)
+
+    assert result.exit_ok, f"walker failed: {result.error}"
+    assert "finish_check" in result.gate_verdicts

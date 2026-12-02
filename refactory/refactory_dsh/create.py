@@ -507,7 +507,10 @@ STRUCTURAL_OPS_GUIDANCE = (
     "refactory graph-op my_pkg/my_mode loop --args '{...}' --dry-run\n"
     "```\n\n"
     "Hand-write only the step contents (prompts, op functions, code). The "
-    "operator handles wiring, knob declarations, and edge placement.\n"
+    "operator handles wiring, knob declarations, and edge placement.\n\n"
+    "After adding an agent judge (`judge: 'agent'`), run "
+    "`refactory package smoke` with `--model` to supply the judge's model "
+    "client. A code judge (`judge: 'code'`) needs no model.\n"
     "{% endif %}"
 )
 

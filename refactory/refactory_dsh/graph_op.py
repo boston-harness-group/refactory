@@ -262,7 +262,13 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="refactory graph-op",
-        description="Apply a validated structural operator to a package's graph.",
+        description=(
+            "Apply a validated structural operator to a package's graph. "
+            "After adding an agent judge (loop/route with judge='agent'), "
+            "run `refactory package smoke` with --model to supply the judge's "
+            "model client; without --model, smoke refuses agent nodes. "
+            "A code judge (judge='code') needs no model."
+        ),
     )
     parser.add_argument("mode", help="the mode to edit, as <package>/<name>")
     parser.add_argument("operator", help=f"the operator to apply; one of: {', '.join(CORE_OPS)}")

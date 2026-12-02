@@ -280,7 +280,7 @@ def _replace_method(source: str, class_name: str, method_name: str,
 
     source_lines = source.splitlines(keepends=True)
 
-    # Find decorators above the method
+    # Include decorators in the replaced range so the new source controls them.
     start = method.lineno - 1
     for dec in method.decorator_list:
         if dec.lineno - 1 < start:
@@ -289,18 +289,10 @@ def _replace_method(source: str, class_name: str, method_name: str,
     end = method.end_lineno
     if end is None:
         end = _method_end_fallback(source_lines, method)
-    # end is 1-indexed line number of the last line of the method
-
-    # Preserve any decorators that belong to the method
-    decorators = ""
-    for dec in method.decorator_list:
-        dec_start = dec.lineno - 1
-        dec_end = dec.end_lineno or dec.lineno
-        decorators += "".join(source_lines[dec_start:dec_end])
 
     before = "".join(source_lines[:start])
     after = "".join(source_lines[end:])
-    return before + decorators + new_source + "\n" + after
+    return before + new_source + "\n" + after
 
 
 def _insert_method(source: str, cls: ast.ClassDef, method_source: str) -> str:

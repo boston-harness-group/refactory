@@ -207,6 +207,12 @@ def build_skeleton(ctx: Any) -> dict[str, Any]:
     result_path = workdir / SKELETON_STATE_FILE
     result_path.write_text(json.dumps(state, indent=2, default=str))
 
+    # Install the skeleton into mode.py so the builder starts from it.
+    from refactory_dsh.package_delivery import PACKAGE_REPO
+    package_dir = workdir / PACKAGE_REPO
+    if package_dir.is_dir():
+        install_skeleton(workdir, package_dir)
+
     n_applied = len(applied)
     n_refused = len(refused)
     if n_applied == 0:
@@ -302,27 +308,28 @@ def install_skeleton(workdir: Path, package_dir: Path) -> list[str]:
     return [mode_name for _, mode_name in info]
 
 
-def _exec_build_from_source(source: str, class_name: str) -> dict[str, Any]:
-    """Exec the ``build()`` method of *class_name* from *source* and return its graph state."""
-    tree = _ast.parse(source)
-    for node in _ast.walk(tree):
-        if not isinstance(node, _ast.ClassDef) or node.name != class_name:
-            continue
-        for item in node.body:
-            if isinstance(item, _ast.FunctionDef) and item.name == "build":
-                lines = source.splitlines()
-                method_lines = lines[item.lineno - 1 : item.end_lineno]
-                method_source = "\n".join(method_lines)
-                ns: dict[str, Any] = {}
-                exec(
-                    "from refactory_dsh.nn.graph import Graph, Node\n"
-                    "from refactory_dsh.nn.knob import Knob\n"
-                    f"class _Tmp:\n{method_source}\n"
-                    "_graph = _Tmp().build()\n",
-                    ns,
-                )
-                return ns["_graph"].to_state()
-    raise ValueError(f"build() not found in {class_name}")
+def _resolve_build_from_package(package_dir: Path, class_name: str) -> dict[str, Any]:
+    """Import *package_dir*'s mode module and call *class_name*.build().to_state()."""
+    import importlib
+    import sys
+
+    mode_py = package_dir / "mode.py"
+    if not mode_py.is_file():
+        raise ValueError(f"mode.py not found in {package_dir}")
+    module_name = f"_skeleton_check_{id(package_dir)}"
+    spec = importlib.util.spec_from_file_location(module_name, mode_py)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"cannot load {mode_py}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = mod
+    try:
+        spec.loader.exec_module(mod)
+        cls = getattr(mod, class_name, None)
+        if cls is None:
+            raise ValueError(f"{class_name} not found in {mode_py}")
+        return cls().build().to_state()
+    finally:
+        sys.modules.pop(module_name, None)
 
 
 def check_skeleton_wiring(workdir: Path, package_dir: Path) -> list[str]:
@@ -351,11 +358,10 @@ def check_skeleton_wiring(workdir: Path, package_dir: Path) -> list[str]:
     if not info:
         return ["no mode class found in mode.py; the skeleton cannot be verified"]
 
-    source = mode_py.read_text()
     problems: list[str] = []
     for class_name, mode_name in info:
         try:
-            resolved_graph = _exec_build_from_source(source, class_name)
+            resolved_graph = _resolve_build_from_package(package_dir, class_name)
         except Exception as exc:
             problems.append(
                 f"could not resolve graph from {class_name}.build(): {exc}"
