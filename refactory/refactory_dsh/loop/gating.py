@@ -384,10 +384,9 @@ class _GatingMixin:
         return outcome
 
     def _recompute_gate(self, outcome: dict[str, Any]) -> None:
-        """Recompute the gate's best and current from the same eligible set the
-        report and adopt use, minus person-rejected.  Pool mode includes all
-        judged candidates (gate-accepted and gate-rejected); other modes include
-        only gate-accepted."""
+        """Recompute best from the shared eligible set.  Current changes only when
+        the current candidate was rejected (fall to best) or when a keep restores
+        the candidate a reject displaced from current."""
         gate = self._gate()
         if self.selection_mode() == "pool":
             judged = set(self._gate_accepted) | set(self._gate_rejected)
@@ -398,14 +397,25 @@ class _GatingMixin:
         eligible = [c for c in self.population
                     if c.id in judged and c.id not in self.rejected
                     and c.id in gate.cache]
+        old_current = gate.current_id
         if eligible:
             best = min(eligible, key=lambda c: _candidate_rank_key(
                 c, order[c.id], records.get(c.id), val_score=gate.cache[c.id]))
             gate.best_id, gate.best_score = best.id, gate.cache[best.id]
-            gate.current_id, gate.current_score = best.id, gate.cache[best.id]
+            eligible_ids = {c.id for c in eligible}
+            if old_current not in eligible_ids:
+                self._displaced_current_id = old_current
+                gate.current_id, gate.current_score = best.id, gate.cache[best.id]
+            else:
+                displaced = getattr(self, "_displaced_current_id", None)
+                if displaced is not None and displaced in eligible_ids:
+                    gate.current_id = displaced
+                    gate.current_score = gate.cache[displaced]
+                    self._displaced_current_id = None
         else:
             gate.best_id = gate.current_id = None
             gate.best_score = gate.current_score = 0.0
+            self._displaced_current_id = None
         outcome["gate_best"] = gate.best_id
         outcome["gate_current"] = gate.current_id
         self._store_gate_state()

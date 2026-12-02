@@ -1017,3 +1017,21 @@ def test_reject_gate_rejected_sibling_falls_correctly(tmp_path, monkeypatch):
     gate = loop._gate()
     assert gate.best_id == report["best"]["id"], (
         "gate best must agree with report after rejecting gate-accepted candidates")
+
+
+def test_checkpoint_keep_does_not_move_current(tmp_path, monkeypatch):
+    """Checkpoint mode: keep a non-current candidate; current must stay at the
+    latest applied, not jump to best (#595 checkpoint regression)."""
+    loop, _, _ = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 6)], []],
+                        epochs=3, selection="checkpoint")
+    by = {_level(c): c for c in loop.population}
+    gate = loop._gate()
+    before_best = gate.best_id
+    before_current = gate.current_id
+    with _patch_mode(LevelProbe):
+        loop._honor({"action": "keep", "target": by[5].id})
+    assert gate.best_id == before_best, "best must not change after keeping a non-best"
+    assert gate.current_id == before_current, (
+        f"current must stay at {_level(next(c for c in loop.population if c.id == before_current))} "
+        f"(latest applied), not jump to "
+        f"{_level(next(c for c in loop.population if c.id == gate.current_id))}")

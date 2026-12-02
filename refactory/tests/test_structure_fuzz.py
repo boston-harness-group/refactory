@@ -345,6 +345,35 @@ def test_required_read_from_optional_fork_branch_is_refused():
         f"V15 must NOT refuse writes from a node after the optional head: {after_issues}")
 
 
+def test_v15_in_branch_read_of_optional_head_file():
+    """A node INSIDE the optional branch that required-reads the optional HEAD's own
+    file must be refused by V15.  The walker skips the HEAD, so its writes are not
+    guaranteed to downstream nodes in the same branch."""
+    from refactory_dsh import nn
+    from refactory_dsh.nn import validate_state
+
+    graph = nn.Graph()
+    graph.add(nn.Node("start", "op", call="json:dumps", writes=("a.txt",)))
+    graph.add(nn.Node("fork", "fork", targets=("left", "right"),
+                      optional_targets=("left",)))
+    graph.add(nn.Node("left", "op", call="json:dumps", writes=("left.txt",)))
+    graph.add(nn.Node("left2", "op", call="json:dumps",
+                      reads=("left.txt",), required_reads=("left.txt",),
+                      writes=("left2.txt",)))
+    graph.add(nn.Node("right", "op", call="json:dumps", writes=("right.txt",)))
+    graph.add(nn.Node("join", "join", sources=("left2", "right")))
+    graph.connect("start", "fork")
+    graph.connect("fork", "join")
+    graph.connect("left", "left2")
+    graph.connect("left2", "join")
+    graph.connect("right", "join")
+
+    issues = validate_state({"graph": graph.to_state(), "knobs": {}})
+    v15 = [i for i in issues if i.code == "V15" and i.node == "left2"]
+    assert v15, (
+        f"V15 must refuse in-branch required_read of optional HEAD's file: {issues}")
+
+
 def test_v15_honours_knob_bound_optional_flag():
     """V15 must use Graph.optional_targets_of (knob-bound optional flags),
     not fork.optional_targets directly (#806 B.2)."""
@@ -392,6 +421,25 @@ def test_compound_attribution_blames_the_remove_not_the_set_knob():
     assert "[edit 1 of 2: remove]" in outcome[0], (
         f"refusal must blame the remove, not the set_knob: {outcome}")
     wrong = sf.check_compound(applier, parent, edits, outcome)
+    assert not wrong, f"compound invariant must hold: {wrong}"
+
+
+def test_compound_livemath_cross_proposal_dead_knob():
+    """The nightly's livemath_skill_graph: proposal 1 removes hypotheses, proposal 2
+    sets hypotheses_task.  The set_knob must be refused as a dead knob,
+    and check_compound must hold (#806 B.3, cross-proposal)."""
+    import json
+    applier = sf.Applier(sf.seeds()["livemath_skill_graph"])
+    d = json.load(open("/tmp/claude-1000/rev-lf/art/structure-fuzz.json"))
+    f = [x for x in d["findings"] if x["seed"] == "livemath_skill_graph"][0]
+    edits = f["edits"]
+    states, ref = applier.replay(edits[:1])
+    assert ref is None, f"first proposal must be accepted: {ref}"
+    parent = states[-1]
+    out = applier.attempt(parent, edits[1], {s.id for s in states})
+    assert isinstance(out, list), f"second proposal must be refused: {out}"
+    assert "hypotheses_task" in out[0], f"refusal must name the dead knob: {out}"
+    wrong = sf.check_compound(applier, parent, edits[1]["edits"], out)
     assert not wrong, f"compound invariant must hold: {wrong}"
 
 
@@ -771,6 +819,25 @@ def test_mutation_compound_combined_state_unvalidated_is_caught(monkeypatch):
                       shrink=False, compound=COMPOUND_SHARE).run(800)
     spec = {k: v for k, v in stats.violations.items() if k != "compound"}
     assert spec, _report(stats)
+
+
+def test_mutation_compound_cause_doing_nothing_is_caught(monkeypatch):
+    """Making _compound_cause return index (do nothing) must be caught: the
+    product names the wrong edit, and the fuzz's independent attribution disagrees."""
+    monkeypatch.setattr(base_mod, "_compound_cause", lambda index, *a, **kw: index)
+    applier = sf.Applier(sf.seeds()["livemath_skill_graph"])
+    parent = sf.Candidate.from_state(applier.seed_state)
+    edits = [
+        {"op": "remove", "step": "hypotheses"},
+        {"op": "set_knob", "name": "hypotheses__system_prompt", "value": "new prompt"},
+    ]
+    outcome = applier.attempt(parent, {"edits": edits}, {parent.id})
+    assert isinstance(outcome, list), f"must be refused, got {outcome}"
+    assert "[edit 2 of 2:" in outcome[0], (
+        "with _compound_cause disabled, the product must name edit 2 (the failing one)")
+    wrong = sf.check_compound(applier, parent, edits, outcome)
+    assert wrong, (
+        "the fuzz's independent attribution must catch the wrong edit index")
 
 
 # ── the rules the harness's findings put in place ─────────────────────────
