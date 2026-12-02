@@ -51,7 +51,7 @@ def test_design_catches_known_defect_and_repairs_within_bound(tmp_path, monkeypa
                                task={"name": "small", "brief": "assert two", "check": f"{sys.executable} answer.py"})
     assert run.exit_ok, run.error
     report = json.loads((tmp_path / "run/fast-report.json").read_text())
-    assert report["repairs_used"] == report["repair_limit"] == 1
+    assert report["repairs_used"] == 1 and report["repair_limit"] == 2
     assert report["runtime_check"]["status"] == "pass"
     assert report["research"] == "not requested/run"
     assert report["canonical_smoke"] == "not run"
