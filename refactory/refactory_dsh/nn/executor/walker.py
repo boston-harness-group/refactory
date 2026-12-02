@@ -377,8 +377,7 @@ class Executor:
                             failed_count = sum(
                                 1 for r in scores if r.get("error_text") is not None
                             )
-                            if "item_scores" in node.produces:
-                                self.ctx.set_fact("item_scores", scores)
+                            self.ctx._internal_fact("item_scores", scores)
                             if failed_count == len(items):
                                 error = f"{node.id}: all {len(items)} items failed"
                                 break
@@ -616,8 +615,7 @@ class Executor:
                     failed_count = sum(
                         1 for r in scores if r.get("error_text") is not None
                     )
-                    if "item_scores" in node.produces:
-                        self.ctx.set_fact("item_scores", scores)
+                    self.ctx._internal_fact("item_scores", scores)
                     if failed_count == len(items):
                         error = f"{node.id}: all {len(items)} items failed"
                         break

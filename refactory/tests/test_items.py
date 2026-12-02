@@ -193,15 +193,42 @@ def test_end_folds_the_task_verdict_into_the_run_facts(tmp_path):
     assert facts["item_scores"][1]["score"] == 0.5
 
 
-def test_a_node_that_declares_no_item_scores_keeps_none(tmp_path):
-    """The fact is written when the node declares it, as in the walker."""
+def test_a_node_that_declares_no_item_scores_still_writes_them(tmp_path):
+    """item_scores always reach the run's facts, declared or not."""
     _probe_task()
     graph = _data_graph(task_ref="counting")
     graph.nodes["data"].produces = ()
     node = _declared(graph, tmp_path)
 
     items.command_end(node, tmp_path, 0)
-    assert not (tmp_path / "facts.json").exists()
+    facts = json.loads((tmp_path / "facts.json").read_text())
+    assert "item_scores" in facts
+    assert facts["item_scores"][0]["id"] == "alpha"
+
+
+def test_undeclared_item_scores_reach_facts_on_both_runtimes(tmp_path):
+    """A data node's item_scores must reach the run's facts even when the
+    node does not declare produces=("item_scores",). Both runtimes must agree."""
+    _probe_task()
+    graph = _data_graph(task_ref="counting")
+    graph.nodes["data"].produces = ()
+
+    walked = tmp_path / "walked"
+    result = execute(graph, walked)
+    assert result.exit_ok, result.error
+    assert "item_scores" in result.facts
+    assert result.facts["item_scores"][0]["id"] == "alpha"
+
+    driven = tmp_path / "driven"
+    node = _declared(graph, driven)
+    count = items.command_list(node, driven)["count"]
+    for index in range(count):
+        _drive(node, driven, index)
+    driven_facts = json.loads((driven / "facts.json").read_text())
+    assert "item_scores" in driven_facts
+    assert driven_facts["item_scores"][0]["id"] == "alpha"
+
+    assert untimed(driven_facts["item_scores"]) == untimed(result.facts["item_scores"])
 
 
 def test_a_task_with_no_opinion_adds_no_score(tmp_path):
