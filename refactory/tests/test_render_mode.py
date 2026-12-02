@@ -11,6 +11,7 @@ Coverage:
 
 from __future__ import annotations
 
+import ast
 import copy
 import importlib
 import sys
@@ -398,6 +399,26 @@ def test_replace_build_preserves_other_methods() -> None:
     assert "def score" in result
 
 
+def test_replace_declare_no_decorator_stacking() -> None:
+    """After 3 replacements, there is exactly one @classmethod."""
+    source = _SAMPLE_MODE_SOURCE
+    for i in range(3):
+        new_declare = render_declare({
+            "knobs": {
+                "x": {"value": i, "spec": Knob(i, "int").spec()},
+            }
+        })
+        source = replace_declare(source, "SampleMode", new_declare)
+    count = source.count("@classmethod")
+    assert count == 1, f"expected 1 @classmethod, got {count}"
+    code = compile(source, "<stacking_test>", "exec")
+    ns: dict[str, Any] = {}
+    exec(code, ns)
+    inst = ns["SampleMode"]()
+    assert inst.state_dict()["knobs"]["x"]["value"] == 2
+
+
+
 def test_replace_declare_preserves_other_methods() -> None:
     new_declare = (
         "    @classmethod\n"
@@ -411,19 +432,50 @@ def test_replace_declare_preserves_other_methods() -> None:
     assert "def score" in result
 
 
-def test_replace_build_round_trip() -> None:
-    """replace_build with rendered output produces a parsable, correct module."""
-    from refactory_packages.counting_pack.mode import RandomWalk
-
-    original = RandomWalk()
+@pytest.mark.parametrize("mode_cls", ALL_MODES, ids=MODE_IDS)
+def test_replace_build_round_trip(mode_cls: type[Mode]) -> None:
+    """replace_build/replace_declare → exec → instantiate → state matches."""
+    mod_file = Path(sys.modules[mode_cls.__module__].__file__)
+    source = mod_file.read_text()
+    original = mode_cls()
     state = original.state_dict()
 
-    packages_dir = Path(__file__).resolve().parent.parent / "refactory_packages"
-    source = Path(packages_dir / "counting_pack" / "mode.py").read_text()
+    replaced = source
     new_build = render_build(state)
-    replaced = replace_build(source, "RandomWalk", new_build)
-    ast_module = compile(replaced, "<replaced>", "exec")
-    assert ast_module is not None
+    try:
+        replaced = replace_build(replaced, mode_cls.__name__, new_build)
+    except ValueError:
+        pass
+
+    new_declare = render_declare(state)
+    try:
+        replaced = replace_declare(replaced, mode_cls.__name__, new_declare)
+    except ValueError:
+        pass
+
+    if replaced == source:
+        pytest.skip("no build or declare method in source")
+
+    compile(replaced, str(mod_file), "exec")
+
+    module = sys.modules[mode_cls.__module__]
+    ns = dict(vars(module))
+    ns.update({"Graph": Graph, "Node": Node, "Knob": Knob})
+    tree = ast.parse(replaced)
+    cls_node = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == mode_cls.__name__:
+            cls_node = node
+            break
+    assert cls_node is not None
+    cls_source = ast.get_source_segment(replaced, cls_node)
+    exec(compile(cls_source, str(mod_file), "exec"), ns)
+    rebuilt_cls = ns[mode_cls.__name__]
+    rebuilt = rebuilt_cls()
+    rebuilt_state = rebuilt.state_dict()
+
+    assert rebuilt_state["graph"] == state["graph"], "graph mismatch after splice"
+    assert rebuilt_state["knobs"] == state["knobs"], "knobs mismatch after splice"
 
 
 # ── add_knob_to_declare ──────────────────────────────────────────────────
@@ -462,6 +514,39 @@ def test_add_knob_no_duplicate() -> None:
         Knob(99, "int"),
     )
     assert result == _SAMPLE_MODE_SOURCE
+
+
+def test_add_knob_name_in_description_not_duplicate() -> None:
+    """A knob name appearing only inside a description string is not a duplicate."""
+    source = textwrap.dedent("""\
+        from refactory_dsh.nn.knob import Knob
+        from refactory_dsh.nn.mode import Mode
+
+        class MyMode(Mode):
+            name = "my"
+
+            @classmethod
+            def declare(cls) -> dict[str, Knob]:
+                return {"alpha": Knob(1, "int", description="controls alpha")}
+    """)
+    result = add_knob_to_declare(source, "MyMode", "alpha_rate", Knob(0.5, "float"))
+    assert "'alpha_rate'" in result
+
+
+def test_add_knob_refuses_dict_comprehension() -> None:
+    source = textwrap.dedent("""\
+        from refactory_dsh.nn.knob import Knob
+        from refactory_dsh.nn.mode import Mode
+
+        class MyMode(Mode):
+            name = "my"
+
+            @classmethod
+            def declare(cls) -> dict[str, Knob]:
+                return {k: Knob(0, "int") for k in ("a", "b")}
+    """)
+    with pytest.raises(ValueError, match="dict comprehension"):
+        add_knob_to_declare(source, "MyMode", "new", Knob(1, "int"))
 
 
 # ── render_build output properties ───────────────────────────────────────
@@ -503,3 +588,415 @@ def test_render_declare_empty_knobs() -> None:
     state = {"knobs": {}}
     result = render_declare(state)
     assert "return {}" in result
+
+
+# ── flow order ──────────────────────────────────────────────────────────
+
+
+def _extract_node_ids(src: str) -> list[str]:
+    """Extract node ids from rendered build source, in order."""
+    import re
+    ids: list[str] = []
+    for m in re.finditer(r"graph\.add\(Node\(\s*['\"]([^'\"]+)['\"]", src):
+        ids.append(m.group(1))
+    return ids
+
+
+def test_render_build_flow_order_chain() -> None:
+    """Nodes follow the graph's flow, not alphabetical order."""
+    graph = Graph()
+    graph.add(_op("zebra", writes=("z.json",)))
+    graph.add(_op("middle", reads=("z.json",), writes=("m.json",)))
+    graph.add(_op("alpha", reads=("m.json",), writes=("a.json",)))
+    graph.connect("zebra", "middle")
+    graph.connect("middle", "alpha")
+
+    src = render_build(_build_state(graph))
+    assert _extract_node_ids(src) == ["zebra", "middle", "alpha"]
+
+
+def test_render_build_flow_order_gate_loop() -> None:
+    """Gate reloop: work → gate → (retry→work, proceed→finish)."""
+    graph = Graph()
+    graph.add(_op("work", writes=("out.json",)))
+    graph.add(_gate("check", reads=("out.json",), max_iterations=5))
+    graph.add(_op("done", reads=("out.json",), writes=("result.json",)))
+    graph.connect("work", "check")
+    graph.connect("check", "work", condition="retry")
+    graph.connect("check", "done", condition="proceed")
+
+    src = render_build(_build_state(graph))
+    assert _extract_node_ids(src) == ["work", "check", "done"]
+
+
+def test_render_build_flow_order_data_subgraph() -> None:
+    """Data-node subgraph is emitted entry → exit before the continuation."""
+    graph = Graph()
+    graph.add(_op("prepare", writes=("ready.json",)))
+    graph.add(Node(
+        "loop", "data", subgraph_entry="inner_a", subgraph_exit="inner_b",
+        task_ref="some.module:Task", writes=("item.json",),
+    ))
+    graph.add(_op("inner_a", reads=("item.json",), writes=("x.json",)))
+    graph.add(_op("inner_b", reads=("x.json",), writes=("y.json",)))
+    graph.add(_op("wrapup", writes=("done.json",)))
+    graph.connect("prepare", "loop")
+    graph.connect("loop", "wrapup")
+    graph.connect("inner_a", "inner_b")
+
+    src = render_build(_build_state(graph))
+    assert _extract_node_ids(src) == [
+        "prepare", "loop", "inner_a", "inner_b", "wrapup",
+    ]
+
+
+def test_render_build_flow_order_fork() -> None:
+    """Fork targets are emitted before the join."""
+    graph = Graph()
+    graph.add(_op("start_node", writes=("s.json",)))
+    graph.add(Node(
+        "split", "fork", targets=("branch_b", "branch_a"),
+    ))
+    graph.add(_op("branch_a", reads=("s.json",), writes=("a.json",)))
+    graph.add(_op("branch_b", reads=("s.json",), writes=("b.json",)))
+    graph.add(Node(
+        "merge", "join", sources=("branch_a", "branch_b"),
+    ))
+    graph.add(_op("end_node", reads=("a.json", "b.json"), writes=("done.json",)))
+    graph.connect("start_node", "split")
+    graph.connect("split", "merge")
+    graph.connect("merge", "end_node")
+
+    src = render_build(_build_state(graph))
+    ids = _extract_node_ids(src)
+    assert ids[0] == "start_node"
+    assert ids[1] == "split"
+    assert ids.index("branch_b") < ids.index("merge")
+    assert ids.index("branch_a") < ids.index("merge")
+    assert ids.index("merge") < ids.index("end_node")
+
+
+def test_render_build_edges_follow_flow_order() -> None:
+    """Edges are emitted in the same flow order as their source nodes."""
+    graph = Graph()
+    graph.add(_op("zebra", writes=("z.json",)))
+    graph.add(_op("alpha", reads=("z.json",), writes=("a.json",)))
+    graph.connect("zebra", "alpha")
+
+    src = render_build(_build_state(graph))
+    connect_lines = [l.strip() for l in src.splitlines() if "graph.connect" in l]
+    assert len(connect_lines) == 1
+    assert "'zebra'" in connect_lines[0]
+
+
+# ── line length ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("mode_cls", ALL_MODES, ids=MODE_IDS)
+def test_render_build_line_length(mode_cls: type[Mode]) -> None:
+    """No rendered line exceeds 100 characters."""
+    state = mode_cls().state_dict()
+    src = render_build(state)
+    for i, line in enumerate(src.splitlines(), 1):
+        assert len(line) <= 100, (
+            f"line {i} is {len(line)} chars: {line[:100]}..."
+        )
+
+
+# ── wrapped strings ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("mode_cls", ALL_MODES, ids=MODE_IDS)
+def test_wrapped_strings_equal_originals(mode_cls: type[Mode]) -> None:
+    """Wrapped string literals evaluate to the same value as the originals."""
+    state = mode_cls().state_dict()
+    graph = Graph.from_state(state["graph"])
+
+    rendered_cls = _exec_mode_from_state(state, name=f"ws_{mode_cls.name}")
+    rebuilt_graph = Graph.from_state(rendered_cls().state_dict()["graph"])
+
+    for node_id in graph.nodes:
+        orig = graph.nodes[node_id]
+        rebuilt = rebuilt_graph.nodes[node_id]
+        for field in ("prompt_template", "notes", "system_prompt_template"):
+            assert getattr(rebuilt, field) == getattr(orig, field), (
+                f"node {node_id!r} field {field!r} differs after wrapping"
+            )
+
+
+# ── declare line length ───────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("mode_cls", ALL_MODES, ids=MODE_IDS)
+def test_render_declare_line_length(mode_cls: type[Mode]) -> None:
+    """No rendered declare line exceeds 100 characters."""
+    state = mode_cls().state_dict()
+    src = render_declare(state)
+    for i, line in enumerate(src.splitlines(), 1):
+        assert len(line) <= 100, (
+            f"line {i} is {len(line)} chars: {line[:100]}..."
+        )
+
+
+# ── defaults parameter ───────────────────────────────────────────────────
+
+
+def test_render_declare_defaults_values() -> None:
+    """defaults='values' uses the current value as the Knob default."""
+    state = {
+        "knobs": {
+            "lr": {
+                "value": 0.01,
+                "spec": {"default": 0.1, "kind": "float"},
+            }
+        }
+    }
+    src = render_declare(state, defaults="values")
+    assert "0.01" in src
+    assert "0.1" not in src
+
+
+def test_render_declare_defaults_original() -> None:
+    """defaults='original' keeps spec.default as the Knob default."""
+    state = {
+        "knobs": {
+            "lr": {
+                "value": 0.01,
+                "spec": {"default": 0.1, "kind": "float"},
+            }
+        }
+    }
+    src_values = render_declare(state, defaults="values")
+    src_original = render_declare(state, defaults="original")
+    assert "Knob(0.01" in src_values
+    assert "Knob(0.1" in src_original
+
+    source = textwrap.dedent("""\
+        from refactory_dsh.nn.graph import Graph, Node
+        from refactory_dsh.nn.knob import Knob
+        from refactory_dsh.nn.mode import Mode
+
+        class _Test(Mode):
+            name = '_test_orig'
+
+        {declare}
+
+            def build(self) -> Graph:
+                return Graph()
+    """).format(declare=src_original)
+    ns: dict[str, Any] = {}
+    exec(source, ns)
+    inst = ns["_Test"]()
+    assert inst.state_dict()["knobs"]["lr"]["spec"]["default"] == 0.1
+
+
+def test_render_declare_defaults_invalid() -> None:
+    with pytest.raises(ValueError, match="defaults must be"):
+        render_declare({"knobs": {}}, defaults="bogus")
+
+
+# ── float('inf') and float('nan') ────────────────────────────────────────
+
+
+def test_render_value_inf_nan() -> None:
+    """float('inf'), float('-inf') and float('nan') render as valid Python."""
+    from refactory_dsh.render_mode import _render_value
+
+    for val, expected in [
+        (float("inf"), "float('inf')"),
+        (float("-inf"), "float('-inf')"),
+        (float("nan"), "float('nan')"),
+    ]:
+        rendered = _render_value(val)
+        assert rendered == expected
+        evaled = eval(rendered)
+        if val != val:
+            assert evaled != evaled
+        else:
+            assert evaled == val
+
+
+def test_inf_knob_round_trip() -> None:
+    """A knob with inf default renders and execs without NameError."""
+    state = {
+        "knobs": {
+            "budget": {
+                "value": float("inf"),
+                "spec": {"default": float("inf"), "kind": "float"},
+            }
+        }
+    }
+    src = render_declare(state)
+    assert "float('inf')" in src
+    source = textwrap.dedent("""\
+        from refactory_dsh.nn.graph import Graph, Node
+        from refactory_dsh.nn.knob import Knob
+        from refactory_dsh.nn.mode import Mode
+
+        class _InfMode(Mode):
+            name = '_inf_test'
+
+        {declare}
+
+            def build(self) -> Graph:
+                return Graph()
+    """).format(declare=src)
+    ns: dict[str, Any] = {}
+    exec(source, ns)
+    inst = ns["_InfMode"]()
+    assert inst.state_dict()["knobs"]["budget"]["value"] == float("inf")
+
+
+# ── empty start ──────────────────────────────────────────────────────────
+
+
+def test_empty_start_preserved() -> None:
+    """An empty start does not come back as the first node."""
+    graph = Graph()
+    graph.add(_op("alpha"))
+    graph.add(_op("beta"))
+    graph.connect("alpha", "beta")
+    state = _build_state(graph)
+    state["graph"]["start"] = ""
+
+    rendered_cls = _exec_mode_from_state(state, name="empty_start")
+    rebuilt = rendered_cls()
+    assert rebuilt.state_dict()["graph"]["start"] == ""
+
+
+# ── all-fields synthetic round-trip ──────────────────────────────────────
+
+
+def test_all_fields_synthetic_round_trip() -> None:
+    """A state using every Node, Graph and Knob field round-trips exactly."""
+
+    class AllFields(Mode):
+        name = "all_fields"
+
+        @classmethod
+        def declare(cls) -> dict[str, Knob]:
+            return {
+                "k1": Knob(
+                    42, "int", lo=0, hi=100, frozen=True,
+                    description="a test knob",
+                ),
+                "k2": Knob(
+                    "solve carefully", "str",
+                    values=("solve carefully", "solve quickly"),
+                    required=True,
+                    description="strategy",
+                ),
+            }
+
+        def build(self) -> Graph:
+            graph = Graph()
+            graph.add(Node(
+                "op1", "op",
+                call="some.module:func",
+                knobs=("k1",),
+                reads=("in.json",),
+                required_reads=("in.json",),
+                writes=("out.json",),
+                produces=("score",),
+                notes="op notes",
+                blocking=False,
+                score_effect="none",
+                code="print(1)",
+                inputs=("prev_score",),
+                knob_outputs={"out.json": ("k1",), "score": ()},
+                sealed_script=True,
+                renames={"reads": {"old.json": "in.json"}},
+            ))
+            graph.add(Node(
+                "agent1", "agent",
+                prompt_template="solve {{task}}",
+                system_prompt_template="you are a solver",
+                role="worker",
+                tools=("tool_a", "tool_b"),
+                knobs=("k2",),
+                reads=("out.json",),
+                writes=("answer.txt",),
+                produces=("solution",),
+                notes="agent notes",
+                resource_role="work",
+                feedback_keys=("prev_answer",),
+                timeout_s=120,
+                retry={"on": ["timeout"], "times": 1, "timeout_factor": 2},
+                outputs_only=True,
+                workspace={"kind": "scratch"},
+                route={"model": "fast"},
+                tool_policy="none",
+                keeps_tool_markup=True,
+                field_bindings=(("prompt_template", "k2"),),
+            ))
+            graph.add(Node(
+                "gate1", "gate",
+                evaluator="some.module:judge",
+                gate_kind="fn",
+                knobs=("k1",),
+                reads=("answer.txt",),
+                writes=("verdict.json",),
+                max_iterations=5,
+                on_exhausted="halt",
+                notes="gate notes",
+            ))
+            graph.add(Node(
+                "fork1", "fork",
+                targets=("branch_a", "branch_b"),
+                optional_targets=("branch_b",),
+            ))
+            graph.add(Node(
+                "branch_a", "op", call="some.module:a",
+                writes=("a.json",),
+            ))
+            graph.add(Node(
+                "branch_b", "op", call="some.module:b",
+                writes=("b.json",),
+            ))
+            graph.add(Node(
+                "join1", "join",
+                sources=("branch_a", "branch_b"),
+            ))
+            graph.add(Node(
+                "data1", "data",
+                subgraph_entry="inner",
+                subgraph_exit="inner",
+                task_ref="some.module:Task",
+                source_path="/data/items.jsonl",
+                source_format="jsonl",
+                inline_items=({"id": 1, "text": "hello"},),
+                limit=10,
+                parallelism_knob="k1",
+                knobs=("k1",),
+                writes=("current.json",),
+                produces=("item_scores",),
+            ))
+            graph.add(Node(
+                "inner", "op", call="some.module:inner",
+                reads=("current.json",), writes=("result.json",),
+            ))
+            graph.connect("op1", "agent1")
+            graph.connect("agent1", "gate1")
+            graph.connect("gate1", "agent1", condition="retry")
+            graph.connect("gate1", "fork1", condition="proceed")
+            graph.connect("fork1", "join1")
+            graph.connect("join1", "data1")
+            return graph
+
+    original = AllFields()
+    state = original.state_dict()
+
+    rendered_cls = _exec_mode_from_state(state, name="all_fields")
+    rebuilt = rendered_cls()
+    rebuilt_state = rebuilt.state_dict()
+
+    assert rebuilt_state["graph"] == state["graph"]
+    assert rebuilt_state["knobs"] == state["knobs"]
+
+    for node_id in state["graph"]["nodes"]:
+        orig_node = state["graph"]["nodes"][node_id]
+        rebuilt_node = rebuilt_state["graph"]["nodes"][node_id]
+        for field_name in orig_node:
+            assert rebuilt_node[field_name] == orig_node[field_name], (
+                f"node {node_id!r} field {field_name!r} differs"
+            )
