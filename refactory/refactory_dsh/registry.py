@@ -833,15 +833,11 @@ def verify(project: Path, name: str | None = None) -> dict[str, list[str]]:
             mode_module = sys.modules.get(mode_class.__module__)
             has_pinned = mode_module is not None and hasattr(mode_module, "PINNED")
             has_adopted = getattr(mode_class, "adopted", False) is True
-            if has_pinned and not has_adopted:
+            if has_pinned and has_adopted:
                 problems.append(
-                    f"WARN: {identifier}: uses a PINNED state literal and is not "
-                    "marked adopted; re-adopt with the current tool to convert to code"
-                )
-            elif has_pinned:
-                problems.append(
-                    f"WARN: {identifier}: uses a PINNED state literal instead of "
-                    "rendered build()/declare(); re-adopt to convert to code"
+                    f"WARN: {identifier}: legacy adopted package with a pinned state: "
+                    "re-adopt under a new name from the original run "
+                    "(`refactory adopt --run <run> --as <new_name>`) to convert it to code"
                 )
             try:
                 mode = mode_class()

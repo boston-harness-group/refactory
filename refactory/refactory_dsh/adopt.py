@@ -451,47 +451,45 @@ def _verify_round_trip(
 
     adopted = mode_class()
     got = adopted.state_dict()
-    mismatches: list[str] = []
-
-    if got["graph"] != winner_state["graph"]:
-        mismatches.append("graph differs")
+    def _trunc(value: Any, limit: int = 80) -> str:
+        s = repr(value)
+        return s if len(s) <= limit else s[:limit] + "..."
 
     winner_knobs = winner_state.get("knobs") or {}
     got_knobs = got.get("knobs") or {}
+
     if set(got_knobs) != set(winner_knobs):
-        extra = set(got_knobs) - set(winner_knobs)
-        missing = set(winner_knobs) - set(got_knobs)
-        parts = []
-        if extra:
-            parts.append(f"extra knobs {sorted(extra)}")
-        if missing:
-            parts.append(f"missing knobs {sorted(missing)}")
-        mismatches.append("; ".join(parts))
+        extra = sorted(set(got_knobs) - set(winner_knobs))
+        missing = sorted(set(winner_knobs) - set(got_knobs))
+        shutil.rmtree(destination, ignore_errors=True)
+        raise AdoptionError(
+            f"knob set mismatch: extra={extra}, missing={missing}"
+        )
     for kname in winner_knobs:
-        if kname not in got_knobs:
-            continue
         orig = winner_knobs[kname]
         actual = got_knobs[kname]
         if actual["value"] != orig["value"]:
-            mismatches.append(
-                f"knob {kname!r}: value {actual['value']!r} != winner {orig['value']!r}"
+            shutil.rmtree(destination, ignore_errors=True)
+            raise AdoptionError(
+                f"knob {kname!r}: got {_trunc(actual['value'])}, winner {_trunc(orig['value'])}"
             )
         orig_spec = {k: v for k, v in orig["spec"].items() if k != "default"}
         got_spec = {k: v for k, v in actual["spec"].items() if k != "default"}
         if got_spec != orig_spec:
-            mismatches.append(f"knob {kname!r}: spec (excluding default) differs")
+            shutil.rmtree(destination, ignore_errors=True)
+            raise AdoptionError(
+                f"knob {kname!r}: spec (excluding default) differs"
+            )
 
-    if got.get("ports") != winner_state.get("ports"):
-        mismatches.append("ports differ")
-    if got.get("memory") != winner_state.get("memory"):
-        mismatches.append("memory differs")
-
-    if mismatches:
+    if got["graph"] != winner_state["graph"]:
         shutil.rmtree(destination, ignore_errors=True)
-        raise AdoptionError(
-            f"round-trip verification failed for {mode_class.name!r}: "
-            + "; ".join(mismatches)
-        )
+        raise AdoptionError("graph differs from winner")
+    if got.get("ports") != winner_state.get("ports"):
+        shutil.rmtree(destination, ignore_errors=True)
+        raise AdoptionError("ports differ from winner")
+    if got.get("memory") != winner_state.get("memory"):
+        shutil.rmtree(destination, ignore_errors=True)
+        raise AdoptionError("memory differs from winner")
 
 
 def _check_holdout(run_root: Path, candidate_id: str, *, allow_overfit: bool) -> None:

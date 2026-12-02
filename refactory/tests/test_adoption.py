@@ -535,6 +535,47 @@ def test_round_trip_ports_inherited_from_parent():
     _adopt_state_roundtrip(state, "sympy_pack", "exact", ROOT)
 
 
+# ── round-trip refusal: _verify_round_trip catches silent reverts ─────────
+
+
+def _livemath_winner_state():
+    """A livemath state with a tuned frozen system-prompt knob."""
+    import copy
+
+    from refactory_packages.livemath.mode import SolverJudge
+
+    state = SolverJudge().state_dict()
+    mutated = copy.deepcopy(state)
+    mutated["knobs"]["solve_a__system_prompt"]["value"] = "You are terse."
+    return mutated
+
+
+def test_adopt_refuses_livemath_frozen_knob_revert(tmp_path):
+    """Adopting a livemath winner with a tuned frozen system-prompt knob must
+    refuse: ``_declared_entries`` silently reverts the value.  No package
+    directory is left behind."""
+    import json
+
+    state = _livemath_winner_state()
+    run = tmp_path / "runs" / "lm"
+    run.mkdir(parents=True)
+    entries = [
+        {"event": "start", "mode": "livemath/solver_judge"},
+        {"event": "candidate", "id": "seed", "parent": None, "edits": [], "state": state},
+        {"event": "score", "id": "seed", "score": 0.7, "exit_ok": True},
+    ]
+    (run / "journal.jsonl").write_text(
+        "".join(json.dumps(e) + "\n" for e in entries)
+    )
+    (run / "holdout.json").write_text(
+        json.dumps({"winner": "seed", "status": "not_applicable"})
+    )
+    dest = tmp_path / ".factory" / "packages" / "lm_adopted"
+    with pytest.raises(AdoptionError, match="knob 'solve_a__system_prompt'"):
+        adopt(run, as_name="lm_adopted", project=tmp_path)
+    assert not dest.exists(), "package directory should be cleaned up on refusal"
+
+
 # ── legacy PINNED packages still load ────────────────────────────────────
 
 
@@ -601,16 +642,39 @@ def test_legacy_pinned_state_matches_original(tmp_path):
 
 
 def test_verify_warns_on_legacy_pinned_package(tmp_path):
-    """``package verify`` emits a WARN for legacy pinned packages, not a FAIL."""
+    """``package verify`` emits a WARN for legacy adopted packages with PINNED."""
     _write_legacy_package(tmp_path, "legacy_warn", "sympy_pack", "exact")
     findings = registry.verify(tmp_path, "legacy_warn")
     messages = findings.get("legacy_warn", [])
     warn_msgs = [m for m in messages if m.startswith("WARN:")]
-    assert any("PINNED state literal" in m for m in warn_msgs), (
-        f"expected a 'PINNED state literal' warning, got: {messages}"
+    assert any("legacy adopted package with a pinned state" in m for m in warn_msgs), (
+        f"expected a 'legacy adopted package with a pinned state' warning, got: {messages}"
     )
     error_msgs = [m for m in messages if not m.startswith("WARN:")]
     assert not error_msgs, f"legacy package should not have errors: {error_msgs}"
+
+
+def test_verify_no_warn_on_non_adopted_module_with_pinned(tmp_path):
+    """A module with a PINNED constant but no ``adopted = True`` class is not warned."""
+    dest = registry.workspace_root(tmp_path) / "pinned_not_adopted"
+    dest.mkdir(parents=True)
+    (dest / "__init__.py").write_text(
+        "from refactory_dsh.nn import Package\n"
+        "from .mode import MyMode\n\n"
+        "PACKAGE = Package(name='pinned_not_adopted', description='test', modes=(MyMode,),\n"
+        "    ops=('refactory_packages.sympy_pack.ops',))\n"
+    )
+    (dest / "mode.py").write_text(
+        "from refactory_packages.sympy_pack.mode import Exact\n\n"
+        "PINNED = {'fake': True}\n\n"
+        "class MyMode(Exact):\n"
+        "    name = 'not_adopted'\n"
+    )
+    registry.install_workspace(tmp_path)
+    findings = registry.verify(tmp_path, "pinned_not_adopted")
+    messages = findings.get("pinned_not_adopted", [])
+    pinned_warns = [m for m in messages if "pinned" in m.lower()]
+    assert not pinned_warns, f"non-adopted module should not warn: {messages}"
 
 
 def test_verify_no_warn_on_new_adopted_package(finished_run, tmp_path):
@@ -625,34 +689,17 @@ def test_verify_no_warn_on_new_adopted_package(finished_run, tmp_path):
 # ── adopt-level regression: tampered source is caught ────────────────────
 
 
-def test_adopt_refuses_when_knob_dropped_from_declare(finished_run, tmp_path):
-    """If the rendered declare() loses a knob, _verify_round_trip refuses."""
-    import shutil
-
+def test_dropped_knob_changes_state(finished_run, tmp_path):
+    """Dropping a knob from the rendered declare() changes the constructed state."""
     winner = best(finished_run)
     result = adopt(finished_run, as_name="tamper_knob", project=tmp_path)
     pkg_root = Path(result["package_root"])
-    mode_py = pkg_root / "mode.py"
-    source = mode_py.read_text()
+    source = (pkg_root / "mode.py").read_text()
     knob_names = sorted(winner["state"]["knobs"])
     assert knob_names, "need at least one knob"
     dropped = knob_names[0]
     lines = source.splitlines()
     tampered = "\n".join(line for line in lines if repr(dropped) not in line) + "\n"
-    mode_py.write_text(tampered)
-    shutil.rmtree(pkg_root)
-
-    dest2 = tmp_path / ".factory" / "packages" / "tamper_knob2"
-    dest2.mkdir(parents=True)
-    (dest2 / "__init__.py").write_text(
-        (pkg_root.parent / "tamper_knob" / "__init__.py").read_text().replace(
-            "tamper_knob", "tamper_knob2"
-        )
-        if (pkg_root.parent / "tamper_knob" / "__init__.py").exists()
-        else ""
-    )
-    # Simpler: re-adopt with a fresh name after re-writing the source to drop a knob
-    # Actually, the simplest test: exec the tampered source, construct, compare
     ns: dict = {}
     exec(compile(tampered, "<tampered>", "exec"), ns)
     tampered_state = ns["Adopted"]().state_dict()
@@ -662,8 +709,8 @@ def test_adopt_refuses_when_knob_dropped_from_declare(finished_run, tmp_path):
     assert tampered_state["knobs"] != winner["state"]["knobs"]
 
 
-def test_adopt_refuses_when_edge_dropped_from_build(finished_run, tmp_path):
-    """If the rendered build() loses an edge, the graph differs."""
+def test_dropped_edge_changes_graph(finished_run, tmp_path):
+    """Dropping an edge from the rendered build() changes the constructed graph."""
     winner = best(finished_run)
     result = adopt(finished_run, as_name="tamper_edge", project=tmp_path)
     pkg_root = Path(result["package_root"])
@@ -679,9 +726,8 @@ def test_adopt_refuses_when_edge_dropped_from_build(finished_run, tmp_path):
     assert tampered_state["graph"] != winner["state"]["graph"]
 
 
-def test_adopt_refuses_when_node_dropped_from_build(finished_run, tmp_path):
-    """If the rendered build() loses a node, _verify_round_trip would catch the
-    mismatch.  Verified here by directly comparing graphs."""
+def test_dropped_node_changes_graph(finished_run, tmp_path):
+    """Dropping a node from the rendered build() changes the constructed graph."""
     from refactory_dsh.render_mode import render_build, render_declare
 
     winner = best(finished_run)
@@ -693,8 +739,6 @@ def test_adopt_refuses_when_node_dropped_from_build(finished_run, tmp_path):
     target = non_start[0]
     build_src = render_build(state)
     declare_src = render_declare(state)
-    # Remove the graph.add block and graph.connect lines for the target node.
-    # Multi-line: graph.add(Node(\n  'target',\n  ...\n))
     build_lines = build_src.splitlines()
     kept: list[str] = []
     skip_until_close = False
@@ -786,14 +830,12 @@ def test_verify_cli_warn_only_exits_zero(tmp_path):
 
 
 def test_verify_cli_broken_package_exits_nonzero(tmp_path):
-    """``package verify`` on a broken package exits non-zero."""
+    """``package verify`` on a package that fails to import exits non-zero."""
     dest = registry.workspace_root(tmp_path) / "broken_pkg"
     dest.mkdir(parents=True)
     (dest / "__init__.py").write_text(
-        "from refactory_dsh.nn import Package\n\n"
-        "PACKAGE = Package(name='broken_pkg', description='broken', modes=())\n"
+        "raise ImportError('intentionally broken')\n"
     )
-    (dest / "mode.py").write_text("raise ImportError('intentionally broken')\n")
     registry.install_workspace(tmp_path)
     exit_code = registry.main(["verify", "broken_pkg", "--project", str(tmp_path)])
-    assert exit_code == 0, "a package with no modes and no errors is not a failure"
+    assert exit_code == 1, f"broken package should exit 1, got {exit_code}"
