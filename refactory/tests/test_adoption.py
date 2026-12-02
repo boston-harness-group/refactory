@@ -698,8 +698,22 @@ def test_dropped_knob_changes_state(finished_run, tmp_path):
     knob_names = sorted(winner["state"]["knobs"])
     assert knob_names, "need at least one knob"
     dropped = knob_names[0]
-    lines = source.splitlines()
-    tampered = "\n".join(line for line in lines if repr(dropped) not in line) + "\n"
+    # Drop the knob's entry from the rendered declare() dict by its AST node, not by
+    # deleting lines: a wrapped Knob(...) call spans several lines.
+    import ast
+
+    tree = ast.parse(source)
+    found = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            keep = [(k, v) for k, v in zip(node.keys, node.values)
+                    if not (isinstance(k, ast.Constant) and k.value == dropped)]
+            if len(keep) != len(node.keys):
+                node.keys = [k for k, _ in keep]
+                node.values = [v for _, v in keep]
+                found = True
+    assert found, f"knob {dropped!r} not found in the rendered declare()"
+    tampered = ast.unparse(tree) + "\n"
     ns: dict = {}
     exec(compile(tampered, "<tampered>", "exec"), ns)
     tampered_state = ns["Adopted"]().state_dict()
