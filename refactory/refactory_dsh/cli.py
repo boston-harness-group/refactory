@@ -162,14 +162,14 @@ def cmd_ceo(args: argparse.Namespace) -> int:
     if args.target:
         from pathlib import Path as _P
         _target_path = _P(args.target).expanduser().resolve()
-        if _target_path.is_dir():
+        if _target_path.is_dir() and (_target_path / ".git").exists():
             try:
                 from refactory_dsh.worktree import repository_root
                 repository_root(_target_path)
             except ValueError as exc:
-                hint = ""
-                if "has no commits" in str(exc):
-                    hint = " On a new machine, set git user.name and user.email first."
+                if "has no commits" not in str(exc):
+                    raise
+                hint = " On a new machine, set git user.name and user.email first."
                 print(f"refactory: {exc}{hint}", file=sys.stderr)
                 return 2
 
