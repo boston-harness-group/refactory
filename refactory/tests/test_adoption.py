@@ -259,9 +259,11 @@ def test_best_and_adopt_agree_custom_strategy(tmp_path):
     """For a custom strategy, best() and adopt() name the same candidate."""
     import json
 
+    from refactory_packages.sympy_pack.mode import Exact
+
     run = tmp_path / "custom"
     run.mkdir()
-    state = {"version": 1, "graph": {"start": "a", "nodes": {}, "edges": []}, "knobs": {}}
+    state = Exact().state_dict()
     entries = [
         {"event": "start", "mode": MODE,
          "config": {"strategy": "skillopt", "val_gate": False}},
@@ -375,3 +377,479 @@ def test_the_adopted_mode_is_registered_and_runnable_by_name(finished_run, tmp_p
     assert result["mode"] in listed, (
         f"{result['mode']} was written but the registry does not list it: {sorted(listed)}"
     )
+
+
+# ── adopt writes code, not a PINNED literal ──────────────────────────────
+
+
+def test_adopted_mode_has_no_pinned_literal(finished_run, tmp_path):
+    """The adopted mode.py must NOT have a PINNED dict literal."""
+    result = adopt(finished_run, as_name="no_pinned", project=tmp_path)
+    source = Path(result["package_root"], "mode.py").read_text()
+    assert "PINNED" not in source, "adopt still writes a PINNED literal"
+    assert "def build(self)" in source, "adopt does not write a build() method"
+    assert "def declare(cls)" in source, "adopt does not write a declare() method"
+
+
+# ── exact round-trip: adopted state_dict is byte-identical ───────────────
+
+
+def test_adopted_state_dict_matches_winner(finished_run, tmp_path):
+    """Adopting a winner and constructing the adopted mode must produce the same
+    state_dict as the winner's state.  This is the fundamental guarantee: the code
+    IS the state, and constructing from code reproduces the state exactly.
+
+    ``render_declare`` sets the current value as the new default (the whole point of
+    adopting), so ``spec.default`` moves; every other field — the value, the spec's
+    kind/lo/hi/enum/frozen — stays identical.
+    """
+    winner = best(finished_run)
+    result = adopt(finished_run, as_name="roundtrip_exact", project=tmp_path)
+    _, mode_class = registry.resolve(tmp_path, result["mode"])
+    adopted = mode_class()
+    adopted_state = adopted.state_dict()
+    assert adopted_state["graph"] == winner["state"]["graph"], (
+        "the adopted mode's graph differs from the winner's"
+    )
+    for kname in winner["state"]["knobs"]:
+        orig = winner["state"]["knobs"][kname]
+        got = adopted_state["knobs"][kname]
+        assert got["value"] == orig["value"], (
+            f"knob {kname!r} value mismatch: {got['value']} != {orig['value']}"
+        )
+        orig_spec = {k: v for k, v in orig["spec"].items() if k != "default"}
+        got_spec = {k: v for k, v in got["spec"].items() if k != "default"}
+        assert got_spec == orig_spec, (
+            f"knob {kname!r} spec (excluding default) mismatch"
+        )
+        assert got["spec"]["default"] == orig["value"], (
+            f"knob {kname!r}: rendered default should equal the winner's value"
+        )
+
+
+def _make_structural_state(base_mode_cls, edit_ops):
+    """Apply edit operations to a mode's state and return the edited state."""
+    import copy
+
+    from refactory_dsh.nn.edits import apply_edit
+
+    mode = base_mode_cls()
+    state = mode.state_dict()
+    for edit in edit_ops:
+        state = copy.deepcopy(state)
+        state = apply_edit(state, edit)
+    return state
+
+
+def _adopt_state_roundtrip(state, package, mode_name, project):
+    """Adopt a state dict and check that the constructed mode produces the same state.
+
+    ``render_declare`` sets the value as the new default, so ``spec.default`` moves;
+    every other field must stay identical.
+    """
+    from refactory_dsh.adopt import _mode_source
+
+    source = _mode_source(package, mode_name, state, project)
+    ns: dict = {}
+    exec(compile(source, "<adopt>", "exec"), ns)
+    adopted_cls = ns["Adopted"]
+    adopted = adopted_cls()
+    adopted_state = adopted.state_dict()
+    assert adopted_state["graph"] == state["graph"], "graph mismatch after adopt round-trip"
+    for kname in state["knobs"]:
+        orig = state["knobs"][kname]
+        got = adopted_state["knobs"][kname]
+        assert got["value"] == orig["value"], (
+            f"knob {kname!r} value: {got['value']} != {orig['value']}"
+        )
+        orig_spec = {k: v for k, v in orig["spec"].items() if k != "default"}
+        got_spec = {k: v for k, v in got["spec"].items() if k != "default"}
+        assert got_spec == orig_spec, f"knob {kname!r} spec (excluding default) mismatch"
+    assert set(adopted_state["knobs"]) == set(state["knobs"]), "knob set mismatch"
+
+
+def test_round_trip_seed_values_and_graph_preserved():
+    """The seed state round-trips: knob values and graph are preserved, default
+    moves to match the value (the point of adopting)."""
+    from refactory_packages.sympy_pack.mode import Exact
+
+    state = Exact().state_dict()
+    _adopt_state_roundtrip(state, "sympy_pack", "exact", ROOT)
+
+
+def test_round_trip_mutated_knob_value_preserved_default_updated():
+    """A knob whose value was mutated round-trips: the new value is preserved and
+    the rendered default equals that value."""
+    import copy
+
+    from refactory_packages.sympy_pack.mode import Exact
+
+    state = Exact().state_dict()
+    mutated = copy.deepcopy(state)
+    for name, entry in mutated["knobs"].items():
+        from refactory_dsh.nn.knob import Knob
+
+        knob = Knob.from_spec(entry["spec"])
+        alt = knob.alternatives(entry["value"])
+        if alt:
+            mutated["knobs"][name]["value"] = alt[0]
+            break
+    _adopt_state_roundtrip(mutated, "sympy_pack", "exact", ROOT)
+
+
+def test_round_trip_added_node_graph_and_edges_preserved():
+    """A structural edit (add_node) round-trips: the new node, its edges, and
+    all knob values are preserved in the rendered code."""
+    from refactory_dsh.nn.edits import apply
+    from refactory_packages.counting_pack.mode import RandomWalk
+
+    state = RandomWalk().state_dict()
+    start = state["graph"]["start"]
+    edited = apply(
+        {"op": "add_node",
+         "node": {"id": "extra_step", "kind": "op",
+                  "call": "refactory_packages.counting_pack.ops:step_once"},
+         "position": {"after": start}},
+        state,
+    )
+    _adopt_state_roundtrip(dict(edited), "counting_pack", "random_walk", ROOT)
+
+
+def test_round_trip_auto_system_prompt_knobs_values_preserved():
+    """Auto system-prompt knobs round-trip: values match the winner, defaults
+    update to the winner's value."""
+    from refactory_packages.livemath.mode import SolverJudge
+
+    state = SolverJudge().state_dict()
+    auto_knobs = [k for k in state["knobs"] if "__system_prompt" in k]
+    assert auto_knobs, "expected auto system-prompt knobs"
+    _adopt_state_roundtrip(state, "livemath", "solver_judge", ROOT)
+
+
+def test_round_trip_ports_inherited_from_parent():
+    """Ports round-trip: the adopted mode inherits ports() from the parent class."""
+    from refactory_packages.sympy_pack.mode import Exact
+
+    state = Exact().state_dict()
+    assert state["ports"], "expected ports on sympy_pack/exact"
+    _adopt_state_roundtrip(state, "sympy_pack", "exact", ROOT)
+
+
+# ── round-trip refusal: _verify_round_trip catches silent reverts ─────────
+
+
+def _livemath_winner_state():
+    """A livemath state with a tuned frozen system-prompt knob."""
+    import copy
+
+    from refactory_packages.livemath.mode import SolverJudge
+
+    state = SolverJudge().state_dict()
+    mutated = copy.deepcopy(state)
+    mutated["knobs"]["solve_a__system_prompt"]["value"] = "You are terse."
+    return mutated
+
+
+def test_adopt_refuses_livemath_frozen_knob_revert(tmp_path):
+    """Adopting a livemath winner with a tuned frozen system-prompt knob must
+    refuse: ``_declared_entries`` silently reverts the value.  No package
+    directory is left behind."""
+    import json
+
+    state = _livemath_winner_state()
+    run = tmp_path / "runs" / "lm"
+    run.mkdir(parents=True)
+    entries = [
+        {"event": "start", "mode": "livemath/solver_judge"},
+        {"event": "candidate", "id": "seed", "parent": None, "edits": [], "state": state},
+        {"event": "score", "id": "seed", "score": 0.7, "exit_ok": True},
+    ]
+    (run / "journal.jsonl").write_text(
+        "".join(json.dumps(e) + "\n" for e in entries)
+    )
+    (run / "holdout.json").write_text(
+        json.dumps({"winner": "seed", "status": "not_applicable"})
+    )
+    dest = tmp_path / ".factory" / "packages" / "lm_adopted"
+    with pytest.raises(AdoptionError, match="knob 'solve_a__system_prompt'"):
+        adopt(run, as_name="lm_adopted", project=tmp_path)
+    assert not dest.exists(), "package directory should be cleaned up on refusal"
+
+
+# ── legacy PINNED packages still load ────────────────────────────────────
+
+
+def _write_legacy_package(project: Path, name: str, source_package: str,
+                          source_mode: str) -> None:
+    """Write an old-style adopted package with a PINNED state dict literal."""
+    import pprint
+
+    pkg = registry.load(source_package, ROOT)
+    mode_cls = next(m for m in pkg.modes if m.name == source_mode)
+    state = mode_cls().state_dict()
+    cls_name = mode_cls.__name__
+
+    dest = registry.workspace_root(project) / name
+    dest.mkdir(parents=True)
+    (dest / "__init__.py").write_text(
+        "from __future__ import annotations\n\n"
+        "from refactory_dsh.nn import Package\n\n"
+        "from .mode import Adopted\n\n"
+        f"PACKAGE = Package(\n"
+        f"    name={name!r},\n"
+        f"    description='Legacy adopted package.',\n"
+        "    modes=(Adopted,),\n"
+        f"    ops={('refactory_packages.' + source_package + '.ops',)!r},\n"
+        ")\n"
+    )
+    (dest / "mode.py").write_text(
+        '"""An adopted mode: the winner of a run, pinned."""\n\n'
+        "from __future__ import annotations\n\n"
+        "from typing import Any\n\n"
+        f"from refactory_packages.{source_package}.mode import {cls_name}\n\n"
+        f"PINNED: dict[str, Any] = {pprint.pformat(state, width=88, sort_dicts=True)}\n\n\n"
+        f"class Adopted({cls_name}):\n"
+        '    """The winner of a run, as a mode of its own."""\n\n'
+        f"    name = {source_mode!r}\n"
+        "    adopted = True\n\n"
+        "    def __init__(self, state: dict[str, Any] | None = None) -> None:\n"
+        "        super().__init__(state=state if state is not None else PINNED)\n"
+    )
+    registry.install_workspace(project)
+
+
+def test_legacy_pinned_package_loads_and_runs(tmp_path):
+    """Old adopted packages with a PINNED literal still construct and score."""
+    _write_legacy_package(tmp_path, "legacy_test", "sympy_pack", "exact")
+    loaded = registry.load("legacy_test", tmp_path)
+    mode = loaded.modes[0]()
+    state = mode.state_dict()
+    assert state["graph"], "legacy pinned mode did not load a graph"
+    assert state["knobs"] is not None, "legacy pinned mode did not load knobs"
+
+
+def test_legacy_pinned_state_matches_original(tmp_path):
+    """The legacy PINNED path produces the same state as the original mode."""
+    from refactory_packages.sympy_pack.mode import Exact
+
+    original_state = Exact().state_dict()
+    _write_legacy_package(tmp_path, "legacy_exact", "sympy_pack", "exact")
+    loaded = registry.load("legacy_exact", tmp_path)
+    legacy = loaded.modes[0]()
+    legacy_state = legacy.state_dict()
+    assert legacy_state["graph"] == original_state["graph"]
+    assert legacy_state["knobs"] == original_state["knobs"]
+
+
+def test_verify_warns_on_legacy_pinned_package(tmp_path):
+    """``package verify`` emits a WARN for legacy adopted packages with PINNED."""
+    _write_legacy_package(tmp_path, "legacy_warn", "sympy_pack", "exact")
+    findings = registry.verify(tmp_path, "legacy_warn")
+    messages = findings.get("legacy_warn", [])
+    warn_msgs = [m for m in messages if m.startswith("WARN:")]
+    assert any("legacy adopted package with a pinned state" in m for m in warn_msgs), (
+        f"expected a 'legacy adopted package with a pinned state' warning, got: {messages}"
+    )
+    error_msgs = [m for m in messages if not m.startswith("WARN:")]
+    assert not error_msgs, f"legacy package should not have errors: {error_msgs}"
+
+
+def test_verify_no_warn_on_non_adopted_module_with_pinned(tmp_path):
+    """A module with a PINNED constant but no ``adopted = True`` class is not warned."""
+    dest = registry.workspace_root(tmp_path) / "pinned_not_adopted"
+    dest.mkdir(parents=True)
+    (dest / "__init__.py").write_text(
+        "from refactory_dsh.nn import Package\n"
+        "from .mode import MyMode\n\n"
+        "PACKAGE = Package(name='pinned_not_adopted', description='test', modes=(MyMode,),\n"
+        "    ops=('refactory_packages.sympy_pack.ops',))\n"
+    )
+    (dest / "mode.py").write_text(
+        "from refactory_packages.sympy_pack.mode import Exact\n\n"
+        "PINNED = {'fake': True}\n\n"
+        "class MyMode(Exact):\n"
+        "    name = 'not_adopted'\n"
+    )
+    registry.install_workspace(tmp_path)
+    findings = registry.verify(tmp_path, "pinned_not_adopted")
+    messages = findings.get("pinned_not_adopted", [])
+    pinned_warns = [m for m in messages if "pinned" in m.lower()]
+    assert not pinned_warns, f"non-adopted module should not warn: {messages}"
+
+
+def test_verify_no_warn_on_new_adopted_package(finished_run, tmp_path):
+    """New-style adopted packages (with rendered code) produce no PINNED warning."""
+    adopt(finished_run, as_name="new_style", project=tmp_path)
+    findings = registry.verify(tmp_path, "new_style")
+    messages = findings.get("new_style", [])
+    pinned_warns = [m for m in messages if "pinned" in m.lower()]
+    assert not pinned_warns, f"new-style package should not warn about PINNED: {messages}"
+
+
+# ── adopt-level regression: tampered source is caught ────────────────────
+
+
+def test_dropped_knob_changes_state(finished_run, tmp_path):
+    """Dropping a knob from the rendered declare() changes the constructed state."""
+    winner = best(finished_run)
+    result = adopt(finished_run, as_name="tamper_knob", project=tmp_path)
+    pkg_root = Path(result["package_root"])
+    source = (pkg_root / "mode.py").read_text()
+    knob_names = sorted(winner["state"]["knobs"])
+    assert knob_names, "need at least one knob"
+    dropped = knob_names[0]
+    # Drop the knob's entry from the rendered declare() dict by its AST node, not by
+    # deleting lines: a wrapped Knob(...) call spans several lines.
+    import ast
+
+    tree = ast.parse(source)
+    found = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            keep = [(k, v) for k, v in zip(node.keys, node.values)
+                    if not (isinstance(k, ast.Constant) and k.value == dropped)]
+            if len(keep) != len(node.keys):
+                node.keys = [k for k, _ in keep]
+                node.values = [v for _, v in keep]
+                found = True
+    assert found, f"knob {dropped!r} not found in the rendered declare()"
+    tampered = ast.unparse(tree) + "\n"
+    ns: dict = {}
+    exec(compile(tampered, "<tampered>", "exec"), ns)
+    tampered_state = ns["Adopted"]().state_dict()
+    assert dropped not in tampered_state["knobs"], (
+        f"knob {dropped!r} should have been removed"
+    )
+    assert tampered_state["knobs"] != winner["state"]["knobs"]
+
+
+def test_dropped_edge_changes_graph(finished_run, tmp_path):
+    """Dropping an edge from the rendered build() changes the constructed graph."""
+    winner = best(finished_run)
+    result = adopt(finished_run, as_name="tamper_edge", project=tmp_path)
+    pkg_root = Path(result["package_root"])
+    source = (pkg_root / "mode.py").read_text()
+    lines = source.splitlines()
+    connect_lines = [i for i, line in enumerate(lines) if "graph.connect" in line]
+    if not connect_lines:
+        pytest.skip("no edges to drop")
+    tampered = "\n".join(line for i, line in enumerate(lines) if i != connect_lines[0]) + "\n"
+    ns: dict = {}
+    exec(compile(tampered, "<tampered>", "exec"), ns)
+    tampered_state = ns["Adopted"]().state_dict()
+    assert tampered_state["graph"] != winner["state"]["graph"]
+
+
+def test_dropped_node_changes_graph(finished_run, tmp_path):
+    """Dropping a node from the rendered build() changes the constructed graph."""
+    from refactory_dsh.render_mode import render_build, render_declare
+
+    winner = best(finished_run)
+    state = winner["state"]
+    nodes = sorted(state["graph"]["nodes"])
+    non_start = [n for n in nodes if n != state["graph"]["start"]]
+    if not non_start:
+        pytest.skip("no non-start nodes to drop")
+    target = non_start[0]
+    build_src = render_build(state)
+    declare_src = render_declare(state)
+    build_lines = build_src.splitlines()
+    kept: list[str] = []
+    skip_until_close = False
+    pending_add: list[str] | None = None
+    for line in build_lines:
+        if skip_until_close:
+            if "))" in line.strip():
+                skip_until_close = False
+            continue
+        if pending_add is not None:
+            if repr(target) in line:
+                skip_until_close = True
+                pending_add = None
+                continue
+            else:
+                kept.extend(pending_add)
+                pending_add = None
+                kept.append(line)
+                continue
+        if "graph.add(Node(" in line:
+            if repr(target) in line and "))" in line:
+                continue
+            if "))" not in line:
+                pending_add = [line]
+                continue
+        if "graph.connect" in line and repr(target) in line:
+            continue
+        kept.append(line)
+    if pending_add:
+        kept.extend(pending_add)
+    tampered_build = "\n".join(kept)
+    source = (
+        "from refactory_dsh.nn.graph import Graph, Node\n"
+        "from refactory_dsh.nn.knob import Knob\n"
+        "from refactory_dsh.nn.mode import Mode\n\n"
+        "class _Tampered(Mode):\n"
+        f"    name = 'tampered'\n\n"
+        f"{declare_src}\n\n"
+        f"{tampered_build}\n"
+    )
+    ns: dict = {}
+    exec(compile(source, "<tampered>", "exec"), ns)
+    tampered_state = ns["_Tampered"]().state_dict()
+    assert target not in tampered_state["graph"]["nodes"]
+    assert tampered_state["graph"] != state["graph"]
+
+
+# ── parametrized: every shipped mode round-trips through adopt ───────────
+
+def _all_shipped_modes():
+    """Yield (package, mode_name) for every mode in the registry."""
+    import pkgutil
+
+    import refactory_packages
+
+    from refactory_dsh import registry
+
+    for pkgname in sorted(m.name for m in pkgutil.iter_modules(refactory_packages.__path__)):
+        try:
+            pkg = registry.load(pkgname, ROOT)
+        except Exception:
+            continue
+        for cls in pkg.modes:
+            yield pytest.param(pkgname, cls.name, id=f"{pkgname}/{cls.name}")
+
+
+@pytest.mark.parametrize("package,mode_name", list(_all_shipped_modes()))
+def test_shipped_mode_round_trips_through_adopt(package, mode_name):
+    """Every shipped mode's seed state round-trips through the adopt renderer."""
+    _adopt_state_roundtrip(
+        registry.load(package, ROOT).modes[
+            next(i for i, m in enumerate(registry.load(package, ROOT).modes)
+                 if m.name == mode_name)
+        ]().state_dict(),
+        package,
+        mode_name,
+        ROOT,
+    )
+
+
+# ── CLI exit code: WARN-only → 0, FAIL → non-zero ───────────────────────
+
+
+def test_verify_cli_warn_only_exits_zero(tmp_path):
+    """``package verify`` on a legacy PINNED package exits 0 (warnings only)."""
+    _write_legacy_package(tmp_path, "cli_warn", "sympy_pack", "exact")
+    exit_code = registry.main(["verify", "cli_warn", "--project", str(tmp_path)])
+    assert exit_code == 0, "WARN-only findings should exit 0"
+
+
+def test_verify_cli_broken_package_exits_nonzero(tmp_path):
+    """``package verify`` on a package that fails to import exits non-zero."""
+    dest = registry.workspace_root(tmp_path) / "broken_pkg"
+    dest.mkdir(parents=True)
+    (dest / "__init__.py").write_text(
+        "raise ImportError('intentionally broken')\n"
+    )
+    registry.install_workspace(tmp_path)
+    exit_code = registry.main(["verify", "broken_pkg", "--project", str(tmp_path)])
+    assert exit_code == 1, f"broken package should exit 1, got {exit_code}"
