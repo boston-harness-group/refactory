@@ -27,6 +27,7 @@ from refactory_dsh.nn.mode import STATE_VERSION
 from refactory_dsh.render_mode import (
     render_build, render_declare, replace_build, replace_declare,
     _find_class, _find_method, _insert_method,
+    _ensure_imports, _KNOB_IMPORT,
 )
 
 log = logging.getLogger(__name__)
@@ -291,8 +292,6 @@ def install_skeleton(workdir: Path, package_dir: Path) -> list[str]:
 
     mode_py = Path(package_dir) / "mode.py"
     source = mode_py.read_text()
-    from refactory_dsh.graph_op import _ensure_codegen_imports
-    source = _ensure_codegen_imports(source)
     new_build = render_build(state)
     new_declare = render_declare(state)
     for class_name, _mode_name in info:
@@ -302,6 +301,7 @@ def install_skeleton(workdir: Path, package_dir: Path) -> list[str]:
         if cls_node is not None and _find_method(cls_node, "declare") is not None:
             source = replace_declare(source, class_name, new_declare)
         elif cls_node is not None:
+            source = _ensure_imports(source, {"Knob": _KNOB_IMPORT})
             source = _insert_method(source, cls_node, new_declare)
     mode_py.write_text(source)
     return [mode_name for _, mode_name in info]
