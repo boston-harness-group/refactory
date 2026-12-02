@@ -164,6 +164,29 @@ def _as_number(s: str) -> float | None:
         return None
 
 
+def numeric_close(
+    item: dict[str, Any],
+    output: ScorerOutput,
+    *,
+    abs_tol: float = 1e-6,
+    rel_tol: float = 1e-4,
+) -> Verdict:
+    """Score 1 when ``|reply − answer| ≤ max(abs_tol, rel_tol · |answer|)``."""
+    expected_raw = str(item.get("answer", "")).strip()
+    actual_raw = _normalize_answer(output.reply)
+    try:
+        expected = float(expected_raw)
+    except (ValueError, OverflowError):
+        return Verdict(score=0.0, passed=False, prediction=actual_raw)
+    try:
+        actual = float(actual_raw)
+    except (ValueError, OverflowError):
+        return Verdict(score=0.0, passed=False, prediction=actual_raw)
+    tol = max(abs_tol, rel_tol * abs(expected))
+    ok = abs(actual - expected) <= tol
+    return Verdict(score=1.0 if ok else 0.0, passed=ok, prediction=actual_raw)
+
+
 def answer_match(item: dict[str, Any], output: ScorerOutput) -> Verdict:
     """Score 1 when the reply's final answer matches the item's answer.
 
@@ -595,7 +618,35 @@ class Task(_BaseTask):
 _SCORERS: dict[str, Callable] = {
     "exact_match": exact_match,
     "answer_match": answer_match,
+    "numeric_close": numeric_close,
 }
+
+
+def _resolve_scorer(name: str, scorer_options: dict[str, Any] | None = None) -> Callable:
+    """Resolve a scorer by built-in name or ``module:fn`` reference."""
+    builtin = _SCORERS.get(name)
+    if builtin is not None:
+        if scorer_options and name == "numeric_close":
+            import functools
+            return functools.partial(builtin, **scorer_options)
+        return builtin
+    if ":" in name:
+        mod_name, fn_name = name.rsplit(":", 1)
+        import importlib
+        try:
+            mod = importlib.import_module(mod_name)
+        except ImportError as exc:
+            raise TaskError(f"scorer {name!r}: cannot import {mod_name!r}: {exc}") from exc
+        fn = getattr(mod, fn_name, None)
+        if fn is None:
+            raise TaskError(f"scorer {name!r}: {mod_name!r} has no attribute {fn_name!r}")
+        if not callable(fn):
+            raise TaskError(f"scorer {name!r}: {mod_name}.{fn_name} is not callable")
+        return fn
+    raise TaskError(
+        f"scorer {name!r}: unknown; built-in scorers: "
+        f"{', '.join(_SCORERS)}; for a custom scorer use 'module:fn'"
+    )
 
 
 class _CardDataset(Dataset):
@@ -652,12 +703,8 @@ def load_card(path: str | Path) -> Task:
             f"card source {source!r}: unsupported format {suffix!r}"
         )
 
-    scorer = _SCORERS.get(scorer_name)
-    if scorer is None:
-        raise TaskError(
-            f"card scorer {scorer_name!r}: unknown; known: "
-            f"{', '.join(_SCORERS)}"
-        )
+    scorer_options = card.get("scorer_options")
+    scorer = _resolve_scorer(scorer_name, scorer_options)
 
     ds = _CardDataset(rows, inputs=inputs, answer=answer, id_field=id_field)
     # Dynamic class so graded_files is a class attribute.

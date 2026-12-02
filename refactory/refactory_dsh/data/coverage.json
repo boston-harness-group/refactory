@@ -1060,15 +1060,27 @@
             "task_action": "check"
           },
           "explanation": "Check only 10 items and get machine-readable JSON output: refactory task check my_tasks:QA --json --items 10"
+        },
+        {
+          "arguments": {
+            "task_action": "from"
+          },
+          "explanation": "Generate a TOML task card from a JSONL file, inferring fields and kind: refactory task from data.jsonl --out my_task.toml"
+        },
+        {
+          "arguments": {
+            "task_action": "from"
+          },
+          "explanation": "Generate a card from a Hugging Face dataset, limiting to 100 rows: refactory task from hf:squad:validation --limit 100"
         }
       ],
       "interfaces": {
         "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
-        "cli": "refactory task check <task-ref> [--json] [--items N] [--part P] [--cases DIR]",
+        "cli": "refactory task check <task-ref> [--json] [--items N] [--part P] [--cases DIR] | refactory task from <source> [--id F] [--inputs F,...] [--answer F] [--kind K] [--scorer S] [--out FILE]",
         "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
       },
-      "purpose": "Offline sanity checks for a Task: reference-output scoring, scorer determinism, answer leaks, ID uniqueness and split integrity, and label balance. No model calls. Exit 0 when no check FAILs.",
-      "reviewed_schema": "411971ffdeb0b7096b3496833c450d782d519fce649f5e7cc0c785e2a00a20a8"
+      "purpose": "Task utilities: offline sanity checks (task check) and card generation from data sources (task from). No model calls. Exit 0 when no check FAILs.",
+      "reviewed_schema": "6ab5c0e141b123eeea16c3905c2593f308b9dc1f13dce2825e2305e9f98827ea"
     },
     "cli:projects": {
       "doc": "refactory/docs/cli.md",

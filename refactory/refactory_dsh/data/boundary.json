@@ -217,6 +217,7 @@
     "refactory_dsh.success_check",
     "refactory_dsh.target_snapshot",
     "refactory_dsh.task_check",
+    "refactory_dsh.task_from",
     "refactory_dsh.tools.check_recipes",
     "refactory_dsh.tools.export_design_graph",
     "refactory_dsh.tools.gen_api_reference",

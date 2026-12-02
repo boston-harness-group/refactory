@@ -809,6 +809,34 @@ def build_parser() -> argparse.ArgumentParser:
                             help="cases directory for file-based tasks")
     task_check.add_argument("--project", default=None, help="project root")
 
+    task_from = task_sub.add_parser(
+        "from",
+        help="generate a TOML task card from a data source (JSONL, CSV or HF dataset)",
+    )
+    task_from.add_argument("source", help="data source: a .jsonl/.csv path, or hf:<dataset>[:<config>]:<split>")
+    task_from.add_argument("--id", dest="id_field", default=None, metavar="F",
+                           help="field name for item IDs")
+    task_from.add_argument("--inputs", default=None, metavar="F,...",
+                           help="comma-separated input field names")
+    task_from.add_argument("--answer", default=None, metavar="F",
+                           help="field name for the gold answer")
+    task_from.add_argument("--kind", default=None,
+                           choices=["classification", "exact-answer", "numeric", "score-only"],
+                           help="task kind")
+    task_from.add_argument("--scorer", default=None, metavar="S",
+                           help="scorer name (built-in or module:fn)")
+    task_from.add_argument("--val", type=float, default=0.2, help="val split fraction (default: 0.2)")
+    task_from.add_argument("--test", type=float, default=0.2, help="test split fraction (default: 0.2)")
+    task_from.add_argument("--seed", type=int, default=0, help="split seed (default: 0)")
+    task_from.add_argument("--stratify", default=None, metavar="F|none",
+                           help="field to stratify by, or 'none' to disable")
+    task_from.add_argument("--limit", type=int, default=None, metavar="N",
+                           help="limit to N rows")
+    task_from.add_argument("--out", default=None, metavar="FILE",
+                           help="output card path (default: <source-stem>.toml)")
+    task_from.add_argument("--force", action="store_true",
+                           help="overwrite existing output file")
+
     # ── pin management ──
     pin_group = sub.add_parser("pin", help="manage driver pins")
     pin_sub = pin_group.add_subparsers(dest="pin_action")
@@ -955,7 +983,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _cmd_task(args: argparse.Namespace) -> int:
-    """Task utilities: check."""
+    """Task utilities: check, from."""
     if args.task_action == "check":
         from refactory_dsh.task_check import cli_main
 
@@ -971,7 +999,33 @@ def _cmd_task(args: argparse.Namespace) -> int:
         if args.project:
             check_argv += ["--project", args.project]
         return cli_main(check_argv)
-    print("usage: refactory task {check}", file=sys.stderr)
+    if args.task_action == "from":
+        from refactory_dsh.task_from import cli_main as from_main
+
+        from_argv = [args.source]
+        if args.id_field:
+            from_argv += ["--id", args.id_field]
+        if args.inputs:
+            from_argv += ["--inputs", args.inputs]
+        if args.answer:
+            from_argv += ["--answer", args.answer]
+        if args.kind:
+            from_argv += ["--kind", args.kind]
+        if args.scorer:
+            from_argv += ["--scorer", args.scorer]
+        from_argv += ["--val", str(args.val)]
+        from_argv += ["--test", str(args.test)]
+        from_argv += ["--seed", str(args.seed)]
+        if args.stratify:
+            from_argv += ["--stratify", args.stratify]
+        if args.limit is not None:
+            from_argv += ["--limit", str(args.limit)]
+        if args.out:
+            from_argv += ["--out", args.out]
+        if args.force:
+            from_argv.append("--force")
+        return from_main(from_argv)
+    print("usage: refactory task {check,from}", file=sys.stderr)
     return 2
 
 

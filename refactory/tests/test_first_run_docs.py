@@ -95,6 +95,33 @@ def test_the_gui_commands_say_how_to_reach_the_page():
         assert "?token=" in document.read_text(), document.name
 
 
+def test_the_readme_task_from_example_runs(tmp_path):
+    """The README's ``task from`` example runs and produces a valid card."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    data_file = data_dir / "questions.jsonl"
+    data_file.write_text(
+        '{"qid": "q1", "question": "What is 7 * 8?", "answer": "56"}\n'
+        '{"qid": "q2", "question": "What is the capital of France?", "answer": "Paris"}\n'
+        '{"qid": "q3", "question": "How many sides does a hexagon have?", "answer": "6"}\n'
+        '{"qid": "q4", "question": "What is 15% of 200?", "answer": "30"}\n'
+        '{"qid": "q5", "question": "Which planet is closest to the Sun?", "answer": "Mercury"}\n'
+    )
+    out = tmp_path / "my_task.toml"
+    ran = subprocess.run(
+        [sys.executable, "-m", "refactory_dsh.cli", "task", "from",
+         str(data_file), "--out", str(out)],
+        cwd=tmp_path, capture_output=True, text=True,
+        env={**os.environ, "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"},
+    )
+    assert out.exists(), ran.stderr
+    assert ran.returncode == 0, ran.stderr
+    card_text = out.read_text()
+    assert "question" in card_text
+    assert "answer" in card_text
+    assert "qid" in card_text
+
+
 def test_the_readme_verifies_an_adopted_package_before_smoking_it():
     commands = _commands(README)
     assert commands.index("uv run refactory package verify first_tuned") \

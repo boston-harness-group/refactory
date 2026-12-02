@@ -123,7 +123,7 @@ The revised package's `.origin.json` records `revision_of`, its score after the 
 
 ## Optimize your own task
 
-**1. Describe the task:** items plus a scorer. The quickest form is a TOML card next to a JSONL file of items; subclass `tasks.Dataset` for anything custom ([Tasks →](refactory/docs/tasks.md)):
+**1. Describe the task:** items plus a scorer. The quickest way is `task from` on a data file — it infers the fields, writes a TOML card, and runs `task check`:
 ```bash
 mkdir -p ~/my_task/data && cd ~/my_task
 cat > data/questions.jsonl <<'EOF'
@@ -133,16 +133,27 @@ cat > data/questions.jsonl <<'EOF'
 {"qid": "q4", "question": "What is 15% of 200?", "answer": "30"}
 {"qid": "q5", "question": "Which planet is closest to the Sun?", "answer": "Mercury"}
 EOF
-cat > my_task.toml <<'EOF'
+uv run --project ~/refactory refactory task from data/questions.jsonl --out my_task.toml
+```
+This infers `qid` as the id, `question` as the input, `answer` as the answer, picks `answer_match` as the scorer and writes:
+```toml
 source = "data/questions.jsonl"
 id = "qid"
 inputs = ["question"]
 answer = "answer"
+kind = "exact-answer"
 scorer = "answer_match"
-split = { val = 0.2, test = 0.2, seed = 0 }
-EOF
+
+[split]
+val = 0.2
+test = 0.2
+seed = 0
+
+[meta]
+source = "data/questions.jsonl"
+license = "unknown"
 ```
-`answer_match` compares the reply's final answer with the gold one, ignoring case, formatting such as "The answer is …", and `4` vs `4.0`.
+For anything custom, subclass `tasks.Dataset` ([Tasks →](refactory/docs/tasks.md)). `answer_match` compares the reply's final answer with the gold one, ignoring case, formatting such as "The answer is …", and `4` vs `4.0`.
 **2. Check it** before spending anything on it: a correct answer must pass, empty or garbage output must fail, scoring must give the same result twice, the answer must not be readable from what the harness sees, and IDs and splits must be sound.
 ```bash
 uv run --project ~/refactory refactory task check my_task.toml
