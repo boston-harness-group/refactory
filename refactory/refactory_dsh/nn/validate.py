@@ -1018,11 +1018,6 @@ def available_inputs(graph: Graph,
                for target in graph.nodes[fork].targets]
         for join, fork in joined.items()
     }
-    optional_heads: set[str] = set()
-    for join, fork in joined.items():
-        fork_node = graph.nodes[fork]
-        for target in graph.optional_targets_of(fork_node, _knobs):
-            optional_heads.add(target)
     # Only what the run can reach feeds a node: an unreachable predecessor (V2's to
     # report) leaves nothing on a path, and nothing is guaranteed at an unreachable node.
     reachable = graph.reachable()
@@ -1038,8 +1033,6 @@ def available_inputs(graph: Graph,
             return avail[node_id]
         if how == "pass":
             return avail[node_id] | {("file", n) for n in node.writes}
-        if node_id in optional_heads:
-            return avail[node_id]
         return avail[node_id] | made(node)
 
     changed = True

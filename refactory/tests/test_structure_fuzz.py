@@ -345,10 +345,10 @@ def test_required_read_from_optional_fork_branch_is_refused():
         f"V15 must NOT refuse writes from a node after the optional head: {after_issues}")
 
 
-def test_v15_in_branch_read_of_optional_head_file():
-    """A node INSIDE the optional branch that required-reads the optional HEAD's own
-    file must be refused by V15.  The walker skips the HEAD, so its writes are not
-    guaranteed to downstream nodes in the same branch."""
+def test_v15_optional_head_writes_available_in_branch_excluded_at_join():
+    """An optional HEAD's writes flow to in-branch nodes (the head is tried; within
+    the branch its writes are conditionally available).  At the JOIN, the head's
+    writes are excluded (the whole branch may not run)."""
     from refactory_dsh import nn
     from refactory_dsh.nn import validate_state
 
@@ -361,17 +361,23 @@ def test_v15_in_branch_read_of_optional_head_file():
                       reads=("left.txt",), required_reads=("left.txt",),
                       writes=("left2.txt",)))
     graph.add(nn.Node("right", "op", call="json:dumps", writes=("right.txt",)))
+    graph.add(nn.Node("after_join", "op", call="json:dumps",
+                      reads=("left.txt",), required_reads=("left.txt",)))
     graph.add(nn.Node("join", "join", sources=("left2", "right")))
     graph.connect("start", "fork")
     graph.connect("fork", "join")
     graph.connect("left", "left2")
     graph.connect("left2", "join")
     graph.connect("right", "join")
+    graph.connect("join", "after_join")
 
     issues = validate_state({"graph": graph.to_state(), "knobs": {}})
-    v15 = [i for i in issues if i.code == "V15" and i.node == "left2"]
-    assert v15, (
-        f"V15 must refuse in-branch required_read of optional HEAD's file: {issues}")
+    v15_in_branch = [i for i in issues if i.code == "V15" and i.node == "left2"]
+    assert not v15_in_branch, (
+        f"in-branch reads of optional HEAD's file must pass: {v15_in_branch}")
+    v15_at_join = [i for i in issues if i.code == "V15" and i.node == "after_join"]
+    assert v15_at_join, (
+        f"V15 must refuse reads of optional HEAD's file AFTER the join: {issues}")
 
 
 def test_v15_honours_knob_bound_optional_flag():
