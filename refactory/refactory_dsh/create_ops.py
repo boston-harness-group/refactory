@@ -664,7 +664,7 @@ Rules:
   and last nodes of the per-item subgraph. Bind the requested `task_ref`, or use a
   runtime `source_path` and `source_format`; do not bake instances into the graph.
   It writes `current_item.json` before each pass; declare that write when consumed.
-  {% if revision_of %}{% else %}A Task-bound data node MUST declare `produces=("item_scores",)` so the spine
+  {% if revision_of == '' %}A Task-bound data node MUST declare `produces=("item_scores",)` so the spine
   writes per-item scores to facts.json; without it, the run finishes but records
   no results.{% endif %}
   The subgraph is entered through these fields, NOT through an ordinary edge.
@@ -673,7 +673,7 @@ Rules:
   continuation. For example, `items` with subgraph_entry=`solve` and
   subgraph_exit=`publish` has per-item edges solve -> execute -> explain -> publish
   and one outer edge items -> finish. Do not add items -> solve or publish -> finish.
-  {% if revision_of %}{% else %}When the requested harness is Task-bound, its start node is the data node
+  {% if revision_of == '' %}When the requested harness is Task-bound, its start node is the data node
   and it needs `parallelism_knob: "data_parallelism"` with a frozen int knob
   (default 8, lo 1, hi 64). Default 1 when items share a mutable target.
   For a Task-bound harness, `score()` MUST be the mean of `item_scores`:
