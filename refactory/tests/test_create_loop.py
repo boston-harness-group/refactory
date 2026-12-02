@@ -423,9 +423,9 @@ def test_a_write_by_a_judge_that_sends_the_build_back_is_caught(tmp_path, projec
     (plates / "p1.csv").write_text("well,value\nA1,0.1\nA2,0.2\n")
     files = plate_files(NAME, REFUSES)
     retouched = {"README.md": files["README.md"] + "\nIt never writes into its input.\n"}
-    redo = qa_judgment("redo", must_fix=[{"source": "qa_director", "where": "ops.py:1",
-                                          "what": "say more", "why": "the brief", "kind": "ask",
-                                          "severity": "high", "breaks": "ask"}])
+    redo = overwatch_judgment("redo", must_fix=[{"source": "qa_director", "where": "ops.py:1",
+                                                 "what": "say more", "why": "the brief", "kind": "ask",
+                                                 "severity": "high", "breaks": "ask"}])
     model = _QaJudgeWritesInput([*script()[:3], render(files), *PASSING_REVIEWS, redo,
                                  render(retouched), *PASSING_REVIEWS, OVERWATCH_PASS], plates)
     create_module.create(_config(tmp_path, requires_input="input_dir",
