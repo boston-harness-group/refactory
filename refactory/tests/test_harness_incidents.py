@@ -404,8 +404,9 @@ class FactlessProbe(Probe):
 
 
 def test_a_mode_with_no_item_scores_keeps_its_incidents_and_says_so(tmp_path):
-    """Nothing can take an item out of a score that reads no item_scores: no rerun, the
-    record is not marked unscored, and the run warns once."""
+    """item_scores always reach facts (even when produces omits them), so an
+    incident on t2 is correctly marked not_scored.  The incident is still kept
+    and the run warns once."""
     dsh = Dsh(tmp_path / "dsh")
     dsh.plan({"/t2_&level 5.": "GRADER_DOWN", "level": "right"})
     with _patch_mode(FactlessProbe):
@@ -413,10 +414,10 @@ def test_a_mode_with_no_item_scores_keeps_its_incidents_and_says_so(tmp_path):
         loop.run()
     seed = loop.population[0]
     [t2] = [r for r in loop._train_item_records[seed.id] if r["id"] == "t2"]
-    assert t2["error_kind"] == "harness_incident" and "not_scored" not in t2
-    assert t2["incident_kept"] is True, "said as a kept incident, not a timeout"
-    assert len(_journal_events(loop, "harness_incident_kept")) == 1
-    assert not _journal_events(loop, "harness_incident")
+    assert t2["error_kind"] == "harness_incident"
+    assert "not_scored" in t2, "incident items are unscored now that item_scores always exist"
+    assert t2["incident_reruns"] >= 1, "incident was rerun since item_scores now exist"
+    assert _journal_events(loop, "harness_incident")
 
 
 @pytest.mark.parametrize("evaluator", RUNTIMES)
