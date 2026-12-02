@@ -55,6 +55,7 @@
         "changes.diff",
         "check-record.json",
         "check.txt",
+        "claim-check.json",
         "empty-input.json",
         "focused-check.json",
         "focused-source.json",
