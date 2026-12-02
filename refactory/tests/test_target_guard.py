@@ -374,7 +374,7 @@ class _EditingModel(FakeModel):
 
 def test_a_design_run_whose_emit_edits_the_target_fails_before_materialise(target, tmp_path):
     model = _EditingModel([
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}), *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2],
@@ -393,7 +393,7 @@ def test_a_refused_emit_is_redone_from_a_fresh_emit_txt(target, tmp_path):
     workdir = tmp_path / "run"
     refused = _without_worktree().run(
         workdir, verdicts={"gate_strategy": "proceed"},
-        model=_EditingModel([RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        model=_EditingModel([RESEARCH_ANSWER, "one plan",
                              DESIGN_DOC_ANSWER,
                              DESIGN_DOC_ANSWER,
                              "All changes are already applied."], target),

@@ -66,10 +66,10 @@ describe('designGraphRefineLightRelooped', () => {
       const order = result.completedOrder
       const first = order.indexOf('gate_strategy')
       const second = order.indexOf('gate_strategy', first + 1)
-      expect(order.slice(0, 3)).toEqual(['prepare', 'route_refine_design', 'design_doc'])
+      expect(order.slice(0, 3)).toEqual(['prepare', 'route_refine_design', 'design'])
       expect(second).toBeGreaterThan(first)
       expect(order.slice(first + 1, second)).toEqual(
-        ['classify_reloop', 'scope_reloop', 'synthesize_strategy', 'design_doc', 'check_design_claims', 'gate_design_review'])
+        ['classify_reloop', 'scope_reloop', 'synthesize_strategy', 'design', 'check_design_claims', 'gate_design_review'])
       for (const skipped of research) expect(order).not.toContain(skipped)
     })
   })

@@ -80,7 +80,7 @@ def _run_to_the_gate(tmp_path, answers, *, extra_knobs=None):
     return run, model
 
 
-FULL_HEAD = [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan"]
+FULL_HEAD = [RESEARCH_ANSWER, "one plan"]
 
 
 def _card(run) -> list[str]:
@@ -94,11 +94,11 @@ def _writes(model) -> list[str]:
 @pytest.mark.parametrize("research, head", [
     # The code explorer runs first (it answers nothing here: no code context), then the
     # change sizer (nothing either, so the change is sized full).
-    (RESEARCH_ANSWER, ["explorer", "sizing", "research", "pitfalls", "plan"]),
-    (SCOPED_RESEARCH_ANSWER, ["explorer", "sizing", "research", "pitfalls", "plan"]),
+    (RESEARCH_ANSWER, ["explorer", "sizing", "research", "plan"]),
+    (SCOPED_RESEARCH_ANSWER, ["explorer", "sizing", "research", "plan"]),
 ], ids=["full", "scoped"])
 def test_no_reviewer_runs_between_the_design_and_the_gate(tmp_path, research, head):
-    answers = [research, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER]
+    answers = [research, "one plan", DESIGN_DOC_ANSWER]
     run, model = _run_to_the_gate(tmp_path, answers)
 
     # Every scripted answer was used, and the last model call was the design itself.
@@ -313,7 +313,7 @@ ONE_DIRECTION = json.dumps([{"focus": "where the tool prints", "slug": "printing
 
 def test_research_with_one_direction_proceeds_with_a_card_note(tmp_path):
     run, model = _run_to_the_gate(
-        tmp_path, [ONE_DIRECTION, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER])
+        tmp_path, [ONE_DIRECTION, "one plan", DESIGN_DOC_ANSWER])
 
     assert len([p for p in model.prompts if RESEARCH_DIRECTOR in p]) == 1
     assert ("- research: the plan has 1 direction(s); three to five are suggested"
@@ -336,7 +336,7 @@ def test_unparseable_research_goes_back_once_then_proceeds(tmp_path, monkeypatch
     monkeypatch.setattr(agent_delivery, "begin", strict_begin)
     prose = "The subagents are still running in the background."
     run, model = _run_to_the_gate(
-        tmp_path, [prose, prose, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER])
+        tmp_path, [prose, prose, "one plan", DESIGN_DOC_ANSWER])
 
     research = [p for p in model.prompts if RESEARCH_DIRECTOR in p]
     assert len(research) == 2

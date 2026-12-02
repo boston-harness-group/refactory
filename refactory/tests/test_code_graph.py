@@ -687,7 +687,7 @@ def _prompt(model, mark: str) -> str:
     return found[0]
 
 
-_SCOPED_RUN = [SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD]
+_SCOPED_RUN = [SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD]
 
 
 def test_a_graph_that_failed_is_never_offered_to_a_later_prompt(tmp_path, stub_graphify):
@@ -812,7 +812,7 @@ def test_design_fast_refuses_no_graph():
 def test_graph_absent_op_prompts_have_no_graph_paragraph(tmp_path):
     run, model = _design_run_with_knobs(
         tmp_path, "Make tool.py print built.",
-        [SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD],
+        [SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD],
         extra_knobs={"code_graph": False})
     for p in model.prompts:
         assert "Code knowledge graph" not in p or not _graph_paragraph_in(p)

@@ -55,7 +55,7 @@ def _round(emission: str, *, reviews: tuple[str, str] = (CODE, QA),
 
 
 def _answers(*rounds: list[str]) -> list[str]:
-    head = [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    head = [RESEARCH_ANSWER, "one plan",
             DESIGN_DOC_ANSWER]
     return head + [answer for one in rounds for answer in one]
 

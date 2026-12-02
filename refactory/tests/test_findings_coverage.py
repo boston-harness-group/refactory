@@ -374,7 +374,6 @@ def test_scripted_design_run_dropped_finding(tmp_path):
 
     answers = [
         RESEARCH_ANSWER,
-        PITFALLS_ANSWER,
         "one plan",
         DESIGN_DOC_ANSWER,      # does not mention FND-extra-1
         render({"tool.py": "print('built')\n"}),

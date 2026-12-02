@@ -139,7 +139,7 @@ def test_a_scoped_change_runs_the_short_path_end_to_end(tmp_path, monkeypatch):
 
     monkeypatch.setattr(agent_delivery, "begin", strict_begin)
     run, model = _design_run(tmp_path, "Make tool.py print built.", [
-        SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD])
+        SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD])
 
     assert run.exit_ok, run.error
     assert run.facts["research_scope"] == "scoped"
@@ -159,7 +159,7 @@ def test_a_scoped_design_missing_changes_is_advisory_since_c42(tmp_path):
     without_changes = re.sub(r"## Changes\n\n.*?\n\n(?=## )", "", DESIGN_DOC_ANSWER, flags=re.S)
     assert "## Changes" not in without_changes
     run, model = _design_run(tmp_path, "Make tool.py print built.", [
-        SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", without_changes,
+        SCOPED_RESEARCH_ANSWER, "one plan", without_changes,
         *BUILD])
 
     assert run.exit_ok, run.error
@@ -170,7 +170,7 @@ def test_a_scoped_design_missing_changes_is_advisory_since_c42(tmp_path):
 
 def test_a_full_design_keeps_both_steps(tmp_path):
     run, model = _design_run(tmp_path, "a tool", [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER,
         *BUILD])
 
     assert run.exit_ok, run.error

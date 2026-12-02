@@ -37,7 +37,7 @@ def _round(emission: str, *, overwatch: str | None = None) -> list[str]:
 
 def _design(tmp_path: Path, *rounds: list[str], **knobs: int):
     repo = git_repo(tmp_path / "repo")
-    model = FakeModel([RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    model = FakeModel([RESEARCH_ANSWER, "one plan",
                        DESIGN_DOC_ANSWER, *(answer for one in rounds for answer in one)])
     mode = DesignMode()
     state = mode.state_dict()

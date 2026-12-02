@@ -966,6 +966,7 @@ class FakeModel:
 
             root = Path(workdir)
             root.mkdir(parents=True, exist_ok=True)
+            (root / "pitfalls.json").write_text(PITFALLS_ANSWER)
             (root / "pitfalls.md").write_text(
                 "# Pitfalls\n\n(scripted fixture)\n"
             )

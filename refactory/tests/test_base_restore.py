@@ -903,7 +903,6 @@ def test_e2e_design_survives_guarded_test(tmp_path, monkeypatch):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from refactory_dsh.design import DesignMode
     from tests_support import (FakeModel, render, DESIGN_DOC_ANSWER,
-                               PITFALLS_ANSWER,
                                RESEARCH_ANSWER, VERIFICATION_ANSWER,
                                REVIEW_ANSWERS)
 
@@ -935,7 +934,7 @@ def test_e2e_design_survives_guarded_test(tmp_path, monkeypatch):
     })
 
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         # The first attempt's failing test goes back from the self-check, before any
         # review runs (b41a); the reviews run once, on the second emission.

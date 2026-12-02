@@ -119,7 +119,7 @@ SCRIPT: dict[str, list[Any]] = {
                                  "footprint": {"existing_functions": ["tool.py:1 VERSION"],
                                                "new_items": [], "shared_engine": []},
                                  "cross_cutting": []}])],
-    "research_director": [{"text": LEAN_RESEARCH, "files": {"pitfalls.md": "# Pitfalls\n\n(scripted)\n"}}],
+    "research_director": [{"text": LEAN_RESEARCH, "files": {"pitfalls.json": PITFALLS_ANSWER, "pitfalls.md": "# Pitfalls\n\n(scripted)\n"}}],
     "synthesize_strategy": [{"text": "one plan", "files": {
         "strategy/simplest.md": "### FND-simplest-1 — the simplest thing\n\n# simplest\n\nDetails.\n",
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],

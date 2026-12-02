@@ -239,16 +239,16 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     const full = advance(new Spine(graph), 'emit', 'proceed')
     expect(full).not.toContain('strategy_director')
     for (const visited of [scoped, full]) {
-      const design = visited.indexOf('design_doc')
+      const design = visited.indexOf('design')
       expect(visited.slice(design, visited.indexOf('gate_strategy'))).toEqual(
-        ['design_doc', 'check_design_claims', 'gate_design_review'])
+        ['design', 'check_design_claims', 'gate_design_review'])
     }
   })
 
   it('the explorer runs before the sizer, and either one failing is missing and research still runs', () => {
     const s = new Spine(graph)
     expect(spineEdges(graph, 'route_refine_design')).toEqual(
-      [['build_code_graph', 'proceed'], ['design_doc', 'light']])
+      [['build_code_graph', 'proceed'], ['design', 'light']])
     expect(spineEdges(graph, 'build_code_graph')).toEqual([['await_code_graph', '']])
     expect(s.view('fork_explore').optional_targets).toEqual(['explore_code'])
     expect(s.view('fork_size').optional_targets).toEqual(['size_change'])

@@ -1885,7 +1885,7 @@ def test_finish_commands_work_with_special_characters_in_title(github, tmp_path)
         "\n## Anti-patterns to avoid\n\n"
         "- PIT-001: addressed at `tool.py:1`\n"
     )
-    answers = [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    answers = [RESEARCH_ANSWER, "one plan",
                tricky_design,
                tricky_design,
                render({"tool.py": "print('built')\n"}),

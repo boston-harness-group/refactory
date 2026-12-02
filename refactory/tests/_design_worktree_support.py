@@ -49,7 +49,7 @@ def _answers(*emits: str) -> list[str]:
     corrections, pick_corrections returns "skip" and apply_corrections does
     not run.
     """
-    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    return [RESEARCH_ANSWER, "one plan",
             DESIGN_DOC_ANSWER, *emits,
             *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
 

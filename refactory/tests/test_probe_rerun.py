@@ -1110,7 +1110,7 @@ def _design_run_with_verifier(tmp_path: Path, verifier_answer: str):
             return answer
 
     repo = git_repo(tmp_path / "repo")
-    model = Model([RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
+    model = Model([RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER,
                    render({"tool.py": "def build():\n    print('built')\n"}),
                    "code review: ok", "qa: ok", verifier_answer])
     mode = DesignMode()

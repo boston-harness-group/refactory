@@ -329,7 +329,6 @@ def _design_answers(emit: list[str]) -> list[str]:
         # The research answer is the plan array its gate checks, for the same reason
         # create's fixture is: a prose answer is the failure the gate catches.
         RESEARCH_ANSWER,
-        PITFALLS_ANSWER,
         "perspectives: the simplest thing that passes the check",
         "one plan: the files, and how the check exercises them",
         DESIGN_DOC_ANSWER,

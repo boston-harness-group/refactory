@@ -468,7 +468,7 @@ CONTEXT = "## Relevant modules\n- tool.py:1 build — UNIQUE-CODE-CONTEXT-LINE\n
 NESTED_CONTEXT = CONTEXT.replace("## ", "### ")
 BUILD = [render({"tool.py": "def build():\n    print('built')\n"}),
          "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
-SCOPED_RUN = [SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD]
+SCOPED_RUN = [SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD]
 
 
 def _walker_run(tmp_path, explorer: list, knobs: dict | None = None):
