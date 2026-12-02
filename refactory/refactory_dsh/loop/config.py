@@ -626,22 +626,20 @@ class LoopConfig:
     #: The integrity judge (`optim.integrity`): one call of the optimizer's model per
     #: proposal that became a valid candidate, asking whether its benefit would hold if
     #: the dataset, grader or environment had been built differently, and at the end one
-    #: on the winner's combined change from the seed. The operational default is ``on``
-    #: (set in ``profiles.defaults``); the dataclass default is ``off`` so that tests
-    #: creating a bare ``LoopConfig`` without a model do not fail. On, every verdict is
-    #: recorded and shown in the change ledger, the next request and the report, and
-    #: each category has a policy: ``off`` (not asked about), ``warn`` (shown; the
-    #: change is still evaluated) or ``veto`` (an ``exploit`` or ``suspect`` verdict
-    #: about what the change adds, naming it, is refused before evaluation,
-    #: ``E-integrity``). An ``inherited`` finding or a failed judgement never vetoes.
-    #: ``on``/``veto`` turn it on with every category ``veto`` by default,
-    #: ``flag``/``warn`` with every one ``warn``; ``off`` disables it entirely.
-    #: ``{"mode": ..., "default": ..., "policy": {category: policy}}`` sets categories
-    #: one by one. A category's policy: the run's own for it, else a Task's allowance
-    #: (``Task.integrity_allowances``: off), else the run's default, else (an object
-    #: with no default) the Tasks' ``integrity_policy``, else veto
-    #: (`optim.integrity.resolve_policy`).
-    integrity_judge: str | dict[str, Any] = "off"
+    #: on the winner's combined change from the seed.  The default is decided by
+    #: ``profiles.integrity_judge_default(strategy, optimizer)``: on for the default
+    #: strategy with a model optimizer (autoresearch), off for non-model optimizers
+    #: (random) and non-default strategies (SkillOpt, GEPA).  ``LoopConfig()`` and the
+    #: CLI agree.  On, every verdict is recorded and shown in the change ledger, the
+    #: next request and the report, and each category has a policy: ``off`` (not asked
+    #: about), ``warn`` (shown; the change is still evaluated) or ``veto`` (an
+    #: ``exploit`` or ``suspect`` verdict about what the change adds, naming it, is
+    #: refused before evaluation, ``E-integrity``). An ``inherited`` finding or a failed
+    #: judgement never vetoes. ``on``/``veto`` turn it on with every category ``veto``
+    #: by default, ``flag``/``warn`` with every one ``warn``; ``off`` disables it
+    #: entirely. ``{"mode": ..., "default": ..., "policy": {category: policy}}`` sets
+    #: categories one by one.
+    integrity_judge: str | dict[str, Any] = ""
     #: With ``selection`` ``paired``: the family-wise error rate for the
     #: one-sided paired test (McNemar for binary, sign-flip permutation for
     #: graded), after Holm-Bonferroni correction across the round's candidates.
@@ -667,6 +665,9 @@ class LoopConfig:
     def __post_init__(self) -> None:
         if not isinstance(self.proposal_drafts, int) or not 1 <= self.proposal_drafts <= 5:
             raise ValueError("proposal_drafts must be an integer from 1 to 5")
+        if self.integrity_judge == "":
+            from refactory_dsh.profiles import integrity_judge_default
+            self.integrity_judge = integrity_judge_default(self.strategy, self.optimizer)
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)

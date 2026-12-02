@@ -10,11 +10,7 @@ from typing import Any
 from refactory_dsh.workers import ROUTE_FIELDS as _ALL_ROUTE_FIELDS, resolve_route, validate_route
 
 FILENAME = "refactory.workers.json"
-#: The route fields a project file may set: the full set minus per-node-only
-#: overrides (max_thinking_tokens, max_turns, bash_timeout_ms, bash_output_chars)
-#: that only appear in node_routes entries, never at the top level.
-_PER_NODE_ONLY = frozenset({"max_thinking_tokens", "max_turns", "bash_timeout_ms", "bash_output_chars"})
-ROUTE_FIELDS = tuple(f for f in sorted(_ALL_ROUTE_FIELDS) if f not in _PER_NODE_ONLY)
+ROUTE_FIELDS = tuple(sorted(_ALL_ROUTE_FIELDS))
 
 #: Environment variables that override route fields; model.py uses these too.
 MODEL_ENV_VARS: tuple[tuple[str, str], ...] = (

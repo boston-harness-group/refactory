@@ -35,13 +35,29 @@ class TestIntegrityJudgeDefault:
         from refactory_dsh.profiles import integrity_judge_default
         assert integrity_judge_default(strategy="custom") == "off"
 
-    def test_loopconfig_bare_default(self):
-        """A bare LoopConfig() defaults to off (the dataclass default for
-        test-friendliness), but profiles.defaults() overrides it to on."""
+    def test_loopconfig_agrees_with_cli(self):
+        """LoopConfig() and profiles.defaults() agree: one rule, one place."""
         from refactory_dsh.loop.config import LoopConfig
         from refactory_dsh.profiles import defaults
-        assert LoopConfig().integrity_judge == "off"
+        assert LoopConfig().integrity_judge == "on"
         assert defaults()["integrity_judge"] == "on"
+
+    def test_loopconfig_random_off(self):
+        """A non-model optimizer gives 'off' in both LoopConfig and CLI."""
+        from refactory_dsh.loop.config import LoopConfig
+        from refactory_dsh.profiles import integrity_judge_default
+        assert LoopConfig(optimizer="random").integrity_judge == "off"
+        assert integrity_judge_default(optimizer="random") == "off"
+
+    def test_loopconfig_skillopt_off(self):
+        """SkillOpt strategy → off."""
+        from refactory_dsh.loop.config import LoopConfig
+        assert LoopConfig(strategy="skillopt").integrity_judge == "off"
+
+    def test_loopconfig_gepa_off(self):
+        """GEPA strategy → off."""
+        from refactory_dsh.loop.config import LoopConfig
+        assert LoopConfig(strategy="gepa").integrity_judge == "off"
 
     def test_one_helper_used_by_normalize(self):
         """normalize() uses integrity_judge_default(), not duplicated logic."""
@@ -55,28 +71,32 @@ class TestIntegrityJudgeDefault:
 # ── #8 ROUTE_FIELDS twice ────────────────────────────────────────────────
 
 class TestRouteFieldsSingleSource:
-    """worker_config.ROUTE_FIELDS is derived from workers.ROUTE_FIELDS."""
+    """worker_config.ROUTE_FIELDS IS workers.ROUTE_FIELDS — one list, no subset."""
 
-    def test_derived_from_workers(self):
+    def test_same_set(self):
         from refactory_dsh.workers import ROUTE_FIELDS as ALL
-        from refactory_dsh.worker_config import ROUTE_FIELDS, _PER_NODE_ONLY
-        assert set(ROUTE_FIELDS) == ALL - _PER_NODE_ONLY
-
-    def test_per_node_only_fields(self):
-        from refactory_dsh.worker_config import _PER_NODE_ONLY
-        assert _PER_NODE_ONLY == frozenset({
-            "max_thinking_tokens", "max_turns",
-            "bash_timeout_ms", "bash_output_chars",
-        })
-
-    def test_validate_refuses_per_node_fields(self):
-        from refactory_dsh.worker_config import validate
-        with pytest.raises(ValueError, match="unknown routing fields"):
-            validate({"max_turns": "10"})
+        from refactory_dsh.worker_config import ROUTE_FIELDS
+        assert set(ROUTE_FIELDS) == ALL
 
     def test_validate_accepts_project_fields(self):
         from refactory_dsh.worker_config import validate
         validate({"model": "test-model"})
+
+    def test_validate_accepts_per_node_fields(self):
+        """max_turns et al. are accepted in the project file now."""
+        from refactory_dsh.worker_config import validate
+        validate({"worker_backend": "claude_code", "max_turns": "25",
+                  "max_thinking_tokens": "8192", "bash_timeout_ms": "60000",
+                  "bash_output_chars": "50000"})
+
+    def test_per_node_fields_reach_route(self):
+        """Fields set in the project file flow through resolve_route to the route."""
+        from refactory_dsh.workers import resolve_route, validate_route
+        base = validate_route({"worker_backend": "claude_code",
+                               "max_turns": "30", "bash_timeout_ms": "90000"})
+        route = resolve_route(base, node="test")
+        assert route["max_turns"] == "30"
+        assert route["bash_timeout_ms"] == "90000"
 
 
 # ── #10 console's winner ─────────────────────────────────────────────────

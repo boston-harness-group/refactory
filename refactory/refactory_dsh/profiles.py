@@ -63,9 +63,7 @@ def integrity_judge_default(strategy: str = "default", optimizer: str = "autores
 
 def defaults() -> dict[str, Any]:
     from refactory_dsh.loop import LoopConfig
-    d = {k: v for k, v in LoopConfig().to_dict().items() if k not in RUNTIME_FIELDS}
-    d["integrity_judge"] = "on"
-    return d
+    return {k: v for k, v in LoopConfig().to_dict().items() if k not in RUNTIME_FIELDS}
 
 
 #: The list-valued command-line options that add to a mapping setting, one
