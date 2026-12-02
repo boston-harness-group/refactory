@@ -133,6 +133,7 @@
     "refactory_dsh.reach_scan",
     "refactory_dsh.recovery",
     "refactory_dsh.registry",
+    "refactory_dsh.render_mode",
     "refactory_dsh.run",
     "refactory_dsh.run_artifacts",
     "refactory_dsh.run_confine",
