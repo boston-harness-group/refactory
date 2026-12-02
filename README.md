@@ -135,11 +135,11 @@ What the loop can change, how it proposes, and how it selects: [Outer-loop refer
 
 ## Results
 
-Measured with DeepSeek v4-pro as both the task model and the optimizer, on this release. Each line is one command you can rerun.
+Measured with DeepSeek v4-pro as both the task model and the optimizer, on this release and its release candidates. Each line is one command you can rerun.
 
 | Task | Command | Start → result | Time |
 |---|---|---|---|
-| Circle packing, 26 circles, maximise the sum of radii (best known 2.6360) | `refactory optimize discovery_math/circle_packing --optimizer autoresearch --epochs 4 --batch-size 4 --max-evaluations 17` | 0.96 → **2.62** (99.3–99.5% of best known); the model rewrote the starting program into a scipy optimiser over the centres with a linear program for the radii | about 80 min |
+| Circle packing, 26 circles, maximise the sum of radii (best known 2.6360) | `refactory optimize discovery_math/circle_packing --optimizer autoresearch --epochs 4 --batch-size 4 --max-evaluations 17` | 0.96 → **2.62** in each of 2 runs (2.6175 and 2.6224, 99.3–99.5% of best known); the model rewrote the starting program into a scipy optimiser over the centres with a linear program for the radii | about 80 min |
 | Banking77 intent routing, 12 look-alike intents, 480 messages split 168/156/156 by intent | `refactory optimize banking77/route --optimizer autoresearch --epochs 2 --batch-size 3 --max-evaluations 7` | held-out test 75–78% → **84.0–84.6%** in each of 4 runs (+6.4 to +9.0 points, no overfit flag); the model wrote a decision procedure for the look-alike intents | 50–125 min (DeepSeek speed varies) |
 
 The circle-packing task builds its sandboxed Python (numpy, scipy) on first use, about a minute.

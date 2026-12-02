@@ -2,7 +2,7 @@
 
 Each release lists what changed, and the behaviour changes a user would notice. Release candidates are measured on a fresh clone before they are tagged (the README's commands, plus the outer-loop runs in its Results table).
 
-## v0.3.0 — 2026-12-02
+## v0.5.0 — 2026-12-02
 
 ### New
 - **README rewritten** (#832): what refactory is, two diagrams (a graph, and the outer loop), and a measured quickstart. The quickstart covers design, the outer-loop demo with and without a model, bring-your-own-task, and a Results table.
@@ -27,7 +27,7 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 - A test-isolation bug that made CI fail at random.
 
 ### Behaviour changes
-- **Resuming a run started before v0.3.0 is refused,** because scores changed (no size penalty): start a new run.
+- **Resuming a run started before v0.5.0 is refused,** because scores changed (no size penalty): start a new run.
 - **The integrity judge is on by default** for `refactory optimize` with a model optimizer and the default strategy. Turn it off with `integrity_judge: off` in a profile. SkillOpt and GEPA runs are unchanged.
 - **Classification tasks are stratified by default.** Turn it off with `stratify = false`.
 - **`package smoke --model` runs 2 items.**
