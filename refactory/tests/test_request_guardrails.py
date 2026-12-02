@@ -450,3 +450,18 @@ def test_no_sentence_of_100_characters_is_said_twice(kind, requests):
     for text, _records in requests[kind]:
         repeats = repeated_sentences(_without_knob_texts(text))
         assert repeats == [], (kind, repeats[:3])
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_compute_policy_sentence_appears_at_most_once(kind, requests):
+    """compute_policy() is now shorter than the REPEAT_SENTENCE threshold, so
+    test_no_sentence_of_100_characters_is_said_twice no longer guards it.
+    Check the actual sentence at any length."""
+    from refactory_dsh.optim.request.objective import compute_policy
+
+    policy = compute_policy(0.0).rstrip(".")
+    if not policy:
+        pytest.skip("compute_policy returned empty")
+    for text, _records in requests[kind]:
+        count = text.count(policy)
+        assert count <= 1, f"{kind}: compute_policy appears {count} times"
