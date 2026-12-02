@@ -64,7 +64,7 @@ class FixtureMode(Mode):
     def protected_nodes(self) -> tuple[str, ...]:
         return ("finish",)
 
-    def score(self, run: "RunResult") -> float:
+    def score(self, run: Any) -> float:
         return 0.5
 
 
@@ -234,11 +234,10 @@ def test_apply_graph_op_dry_run_does_not_write(tmp_path, monkeypatch):
     (pkg_dir / "__init__.py").write_text("pass\n")
     (pkg_dir / "mode.py").write_text("pass\n")
 
-    with _patch_registry(FixtureMode):
-        monkeypatch.setattr("refactory_dsh.graph_op.registry.resolve",
-                            lambda project, ident: (None, FixtureMode))
-        result = apply_graph_op("test_pkg/fixture", "insert",
-                                _valid_insert(), dry_run=True, project=tmp_path)
+    monkeypatch.setattr(registry, "resolve",
+                        lambda project, ident: (None, FixtureMode))
+    result = apply_graph_op("test_pkg/fixture", "insert",
+                            _valid_insert(), dry_run=True, project=tmp_path)
 
     assert result["dry_run"] is True
     assert "state" in result
@@ -254,11 +253,10 @@ def test_apply_graph_op_writes_state_and_origin(tmp_path, monkeypatch):
     (pkg_dir / "__init__.py").write_text("pass\n")
     (pkg_dir / "mode.py").write_text("pass\n")
 
-    with _patch_registry(FixtureMode):
-        monkeypatch.setattr("refactory_dsh.graph_op.registry.resolve",
-                            lambda project, ident: (None, FixtureMode))
-        result = apply_graph_op("test_pkg/fixture", "insert",
-                                _valid_insert(), dry_run=False, project=tmp_path)
+    monkeypatch.setattr(registry, "resolve",
+                        lambda project, ident: (None, FixtureMode))
+    result = apply_graph_op("test_pkg/fixture", "insert",
+                            _valid_insert(), dry_run=False, project=tmp_path)
 
     assert result["dry_run"] is False
     mode_py = (pkg_dir / "mode.py").read_text()
@@ -283,13 +281,12 @@ def test_origin_accumulates_ops(tmp_path, monkeypatch):
         {"op": "insert", "after": "x", "kind": "agent", "text": "earlier"},
     ]}))
 
-    with _patch_registry(FixtureMode):
-        monkeypatch.setattr("refactory_dsh.graph_op.registry.resolve",
-                            lambda project, ident: (None, FixtureMode))
-        apply_graph_op("test_pkg/fixture", "loop", {
-            "step": "work", "judge": "agent",
-            "text": "Check it.",
-        }, dry_run=False, project=tmp_path)
+    monkeypatch.setattr(registry, "resolve",
+                        lambda project, ident: (None, FixtureMode))
+    apply_graph_op("test_pkg/fixture", "loop", {
+        "step": "work", "judge": "agent",
+        "text": "Check it.",
+    }, dry_run=False, project=tmp_path)
 
     origin = json.loads((pkg_dir / ".origin.json").read_text())
     assert len(origin["graph_ops"]) == 2
@@ -306,13 +303,12 @@ def test_unsound_op_leaves_package_unchanged(tmp_path, monkeypatch):
     (pkg_dir / "__init__.py").write_text("pass\n")
     (pkg_dir / "mode.py").write_text(original_mode)
 
-    with _patch_registry(FixtureMode):
-        monkeypatch.setattr("refactory_dsh.graph_op.registry.resolve",
-                            lambda project, ident: (None, FixtureMode))
-        with pytest.raises(GraphOpError):
-            apply_graph_op("test_pkg/fixture", "insert", {
-                "after": "nonexistent", "kind": "agent", "text": "fail",
-            }, dry_run=False, project=tmp_path)
+    monkeypatch.setattr(registry, "resolve",
+                        lambda project, ident: (None, FixtureMode))
+    with pytest.raises(GraphOpError):
+        apply_graph_op("test_pkg/fixture", "insert", {
+            "after": "nonexistent", "kind": "agent", "text": "fail",
+        }, dry_run=False, project=tmp_path)
 
     assert (pkg_dir / "mode.py").read_text() == original_mode
     assert not (pkg_dir / ".origin.json").exists()
