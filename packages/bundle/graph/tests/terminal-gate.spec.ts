@@ -115,9 +115,9 @@ describe('a user gate at the terminal (dm-255)', () => {
 
   it.each([
     ['default_pack-design', 'gate_strategy', 'Approve the design before the artifact is written?', 'pick_corrections'],
-    // C36-3: create and edit approve design.md, as design does, then build from pick_corrections.
-    ['default_pack-create', 'gate_strategy', 'Approve the design before any code is written?', 'pick_corrections'],
-    ['default_pack-edit', 'gate_strategy', 'Approve the design before any code is written?', 'pick_corrections'],
+    // C36-3: create and edit approve design.md, as design does, then route through skeleton.
+    ['default_pack-create', 'gate_strategy', 'Approve the design before any code is written?', 'route_skeleton'],
+    ['default_pack-edit', 'gate_strategy', 'Approve the design before any code is written?', 'route_skeleton'],
     ['review_pack-review', 'approve', 'the person approves the draft', 'publish'],
   ])('puts %s\'s %s to the person and routes their proceed', (snapshot, gate, ask, next) => {
     // The facts the design review leaves for the card (`design_card`) and the prompt's others.
@@ -148,7 +148,7 @@ describe('a user gate at the terminal (dm-255)', () => {
       expect(outcome.error).toBeUndefined()
       expect(outcome.verdict).toMatchObject({ status: 'routed', gate: 'gate_strategy', verdict: 'proceed',
         answered_by: 'user', understood: 'Understood: approve, with 1 correction ("count in steps of two"). Going ahead.' })
-      expect(outcome.cursor).toContain('pick_corrections')
+      expect(outcome.cursor).toContain(snapshot.includes('create') ? 'route_skeleton' : 'pick_corrections')
       // No option chosen, so no note asked for: the words were the answer.
       expect(outcome.shown).not.toContain('Add a note')
       expect(outcome.ledger).toMatch(/\] correction\ncount in steps of two\n/)

@@ -1246,7 +1246,9 @@ def test_the_gate_comes_after_the_design_and_its_checks():
     assert routes[("gate_design_review", "reloop")] == "route_redesign"
     assert routes[("route_redesign", "proceed")] == "design"
     assert routes[("gate_design_review", "proceed")] == "gate_strategy"
-    assert routes[("gate_strategy", "proceed")] == ENTRY
+    assert routes[("gate_strategy", "proceed")] == "route_skeleton"
+    assert routes[("route_skeleton", "proceed")] == ENTRY
+    assert routes[("route_skeleton", "skeleton")] == "plan_skeleton"
     assert graph.nodes["gate_design_review"].evaluator == (
         "refactory_dsh.create_ops:gate_package_design_review")
     assert "design.md" in graph.nodes["gate_strategy"].reads
