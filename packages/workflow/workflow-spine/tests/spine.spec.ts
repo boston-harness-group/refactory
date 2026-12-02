@@ -280,7 +280,7 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     const s = new Spine(graph)
     expect(spineEdges(graph, 'classify_scale')).toEqual([['widen_research', '']])
     expect(spineEdges(graph, 'widen_research')).toEqual(
-      [['route_strategy', 'proceed'], ['research_director', 'reloop']])
+      [['research_director', 'reloop'], ['route_strategy', 'proceed']])
     advance(s, 'widen_research', 'proceed')
     s.verdict('widen_research', 'reloop', 'research ran lean but its footprint shows cross-cutting impact')
     expect(ids(s)).toEqual(['research_director'])
