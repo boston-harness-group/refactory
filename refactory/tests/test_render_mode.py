@@ -33,28 +33,19 @@ from refactory_dsh.render_mode import (
 
 # ── discover every shipped mode ──────────────────────────────────────────
 
-_PACKAGES_DIR = Path(__file__).resolve().parent.parent / "refactory_packages"
 
 def _all_mode_classes() -> list[type[Mode]]:
-    """Import every mode class from every shipped package."""
+    """Discover every mode class via the registry, so new packages are covered."""
+    from refactory_dsh import registry
+
     classes: list[type[Mode]] = []
-    for pkg_dir in sorted(_PACKAGES_DIR.iterdir()):
-        if not (pkg_dir / "mode.py").exists():
-            continue
-        module_name = f"refactory_packages.{pkg_dir.name}.mode"
-        try:
-            mod = importlib.import_module(module_name)
-        except Exception:
-            continue
-        for attr_name in dir(mod):
-            attr = getattr(mod, attr_name)
-            if (
-                isinstance(attr, type)
-                and issubclass(attr, Mode)
-                and attr is not Mode
-                and getattr(attr, "name", "") != ""
-            ):
-                classes.append(attr)
+    seen: set[str] = set()
+    for _name, pkg in sorted(registry.discover().items()):
+        for mode_cls in pkg.modes:
+            key = f"{mode_cls.__module__}.{mode_cls.__name__}"
+            if key not in seen:
+                seen.add(key)
+                classes.append(mode_cls)
     return classes
 
 
@@ -427,7 +418,8 @@ def test_replace_build_round_trip() -> None:
     original = RandomWalk()
     state = original.state_dict()
 
-    source = Path(_PACKAGES_DIR / "counting_pack" / "mode.py").read_text()
+    packages_dir = Path(__file__).resolve().parent.parent / "refactory_packages"
+    source = Path(packages_dir / "counting_pack" / "mode.py").read_text()
     new_build = render_build(state)
     replaced = replace_build(source, "RandomWalk", new_build)
     ast_module = compile(replaced, "<replaced>", "exec")
@@ -511,3 +503,137 @@ def test_render_declare_empty_knobs() -> None:
     state = {"knobs": {}}
     result = render_declare(state)
     assert "return {}" in result
+
+
+# ── flow order ──────────────────────────────────────────────────────────
+
+
+def _extract_node_ids(src: str) -> list[str]:
+    """Extract node ids from rendered build source, in order."""
+    import re
+    ids: list[str] = []
+    for m in re.finditer(r"graph\.add\(Node\(\s*['\"]([^'\"]+)['\"]", src):
+        ids.append(m.group(1))
+    return ids
+
+
+def test_render_build_flow_order_chain() -> None:
+    """Nodes follow the graph's flow, not alphabetical order."""
+    graph = Graph()
+    graph.add(_op("zebra", writes=("z.json",)))
+    graph.add(_op("middle", reads=("z.json",), writes=("m.json",)))
+    graph.add(_op("alpha", reads=("m.json",), writes=("a.json",)))
+    graph.connect("zebra", "middle")
+    graph.connect("middle", "alpha")
+
+    src = render_build(_build_state(graph))
+    assert _extract_node_ids(src) == ["zebra", "middle", "alpha"]
+
+
+def test_render_build_flow_order_gate_loop() -> None:
+    """Gate reloop: work → gate → (retry→work, proceed→finish)."""
+    graph = Graph()
+    graph.add(_op("work", writes=("out.json",)))
+    graph.add(_gate("check", reads=("out.json",), max_iterations=5))
+    graph.add(_op("done", reads=("out.json",), writes=("result.json",)))
+    graph.connect("work", "check")
+    graph.connect("check", "work", condition="retry")
+    graph.connect("check", "done", condition="proceed")
+
+    src = render_build(_build_state(graph))
+    assert _extract_node_ids(src) == ["work", "check", "done"]
+
+
+def test_render_build_flow_order_data_subgraph() -> None:
+    """Data-node subgraph is emitted entry → exit before the continuation."""
+    graph = Graph()
+    graph.add(_op("prepare", writes=("ready.json",)))
+    graph.add(Node(
+        "loop", "data", subgraph_entry="inner_a", subgraph_exit="inner_b",
+        task_ref="some.module:Task", writes=("item.json",),
+    ))
+    graph.add(_op("inner_a", reads=("item.json",), writes=("x.json",)))
+    graph.add(_op("inner_b", reads=("x.json",), writes=("y.json",)))
+    graph.add(_op("wrapup", writes=("done.json",)))
+    graph.connect("prepare", "loop")
+    graph.connect("loop", "wrapup")
+    graph.connect("inner_a", "inner_b")
+
+    src = render_build(_build_state(graph))
+    assert _extract_node_ids(src) == [
+        "prepare", "loop", "inner_a", "inner_b", "wrapup",
+    ]
+
+
+def test_render_build_flow_order_fork() -> None:
+    """Fork targets are emitted before the join."""
+    graph = Graph()
+    graph.add(_op("start_node", writes=("s.json",)))
+    graph.add(Node(
+        "split", "fork", targets=("branch_b", "branch_a"),
+    ))
+    graph.add(_op("branch_a", reads=("s.json",), writes=("a.json",)))
+    graph.add(_op("branch_b", reads=("s.json",), writes=("b.json",)))
+    graph.add(Node(
+        "merge", "join", sources=("branch_a", "branch_b"),
+    ))
+    graph.add(_op("end_node", reads=("a.json", "b.json"), writes=("done.json",)))
+    graph.connect("start_node", "split")
+    graph.connect("split", "merge")
+    graph.connect("merge", "end_node")
+
+    src = render_build(_build_state(graph))
+    ids = _extract_node_ids(src)
+    assert ids[0] == "start_node"
+    assert ids[1] == "split"
+    assert ids.index("branch_b") < ids.index("merge")
+    assert ids.index("branch_a") < ids.index("merge")
+    assert ids.index("merge") < ids.index("end_node")
+
+
+def test_render_build_edges_follow_flow_order() -> None:
+    """Edges are emitted in the same flow order as their source nodes."""
+    graph = Graph()
+    graph.add(_op("zebra", writes=("z.json",)))
+    graph.add(_op("alpha", reads=("z.json",), writes=("a.json",)))
+    graph.connect("zebra", "alpha")
+
+    src = render_build(_build_state(graph))
+    connect_lines = [l.strip() for l in src.splitlines() if "graph.connect" in l]
+    assert len(connect_lines) == 1
+    assert "'zebra'" in connect_lines[0]
+
+
+# ── line length ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("mode_cls", ALL_MODES, ids=MODE_IDS)
+def test_render_build_line_length(mode_cls: type[Mode]) -> None:
+    """No rendered line exceeds 100 characters."""
+    state = mode_cls().state_dict()
+    src = render_build(state)
+    for i, line in enumerate(src.splitlines(), 1):
+        assert len(line) <= 100, (
+            f"line {i} is {len(line)} chars: {line[:100]}..."
+        )
+
+
+# ── wrapped strings ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("mode_cls", ALL_MODES, ids=MODE_IDS)
+def test_wrapped_strings_equal_originals(mode_cls: type[Mode]) -> None:
+    """Wrapped string literals evaluate to the same value as the originals."""
+    state = mode_cls().state_dict()
+    graph = Graph.from_state(state["graph"])
+
+    rendered_cls = _exec_mode_from_state(state, name=f"ws_{mode_cls.name}")
+    rebuilt_graph = Graph.from_state(rendered_cls().state_dict()["graph"])
+
+    for node_id in graph.nodes:
+        orig = graph.nodes[node_id]
+        rebuilt = rebuilt_graph.nodes[node_id]
+        for field in ("prompt_template", "notes", "system_prompt_template"):
+            assert getattr(rebuilt, field) == getattr(orig, field), (
+                f"node {node_id!r} field {field!r} differs after wrapping"
+            )

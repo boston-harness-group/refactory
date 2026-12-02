@@ -16,6 +16,7 @@ Designed to be SHARED: the outer loop's ``adopt`` and the create stack's
 from __future__ import annotations
 
 import ast
+from collections import deque
 from dataclasses import MISSING, fields
 from typing import Any
 
@@ -61,11 +62,14 @@ def render_build(state: dict[str, Any]) -> str:
         "        graph = Graph()",
     ]
 
-    ordered = _start_first(sorted(graph.nodes), start)
+    ordered = _flow_order(graph, start)
     for node_id in ordered:
         lines.append(_render_node_add(graph.nodes[node_id]))
 
-    for edge in sorted(graph.edges, key=lambda e: e.key()):
+    node_pos = {nid: i for i, nid in enumerate(ordered)}
+    for edge in sorted(graph.edges,
+                       key=lambda e: (node_pos.get(e.source, len(ordered)),
+                                      e.key())):
         lines.append(_render_connect(edge))
 
     lines.append("        return graph")
@@ -169,15 +173,149 @@ def add_knob_to_declare(source: str, class_name: str, knob_name: str,
 # ── rendering helpers ─────────────────────────────────────────────────────
 
 
-def _start_first(node_ids: list[str], start: str) -> list[str]:
-    """Reorder so the start node comes first (auto-start picks it up)."""
-    if not start or start not in node_ids:
-        return node_ids
-    return [start] + [n for n in node_ids if n != start]
+def _flow_order(graph: Graph, start: str) -> list[str]:
+    """Node ids in flow order: start first, DFS along edges, remaining by id.
+
+    Data-node subgraphs and fork targets are visited before the continuation
+    edge, so a subgraph's entry-to-exit block stays together.
+    """
+    if not start or start not in graph.nodes:
+        return sorted(graph.nodes)
+
+    ordered: list[str] = []
+    visited: set[str] = set()
+    stack: list[str] = [start]
+
+    while stack:
+        node_id = stack.pop()
+        if node_id in visited or node_id not in graph.nodes:
+            continue
+        visited.add(node_id)
+        ordered.append(node_id)
+
+        node = graph.nodes[node_id]
+        successors: list[str] = []
+        seen_succ: set[str] = set()
+
+        def _add(nid: str) -> None:
+            if nid not in seen_succ:
+                successors.append(nid)
+                seen_succ.add(nid)
+
+        if node.kind == "data" and node.subgraph_entry:
+            _add(node.subgraph_entry)
+
+        if node.kind == "fork":
+            for t in node.targets:
+                _add(t)
+
+        for edge in sorted(graph.out_edges(node_id),
+                           key=lambda e: (e.target, e.condition or "")):
+            _add(edge.target)
+
+        for s in reversed(successors):
+            if s not in visited:
+                stack.append(s)
+
+    for nid in sorted(graph.nodes):
+        if nid not in visited:
+            ordered.append(nid)
+
+    return ordered
+
+
+_WRAP_WIDTH = 88
+_ARG_INDENT = "            "
+_VAL_INDENT = "                "
+
+
+def _split_for_concat(s: str, target_chars: int) -> list[str]:
+    """Split a string into chunks for implicit concatenation.
+
+    Prefers splitting after ``\\n``, then after a space.
+    """
+    if len(s) <= target_chars:
+        return [s]
+
+    chunks: list[str] = []
+    pos = 0
+    while pos < len(s):
+        if len(s) - pos <= target_chars:
+            chunks.append(s[pos:])
+            break
+        end = pos + target_chars
+        segment = s[pos:end]
+        nl = segment.rfind("\n")
+        if nl >= 0:
+            chunks.append(s[pos : pos + nl + 1])
+            pos += nl + 1
+            continue
+        sp = segment.rfind(" ")
+        if sp > 0:
+            chunks.append(s[pos : pos + sp + 1])
+            pos += sp + 1
+            continue
+        chunks.append(s[pos:end])
+        pos = end
+    return chunks
+
+
+def _wrap_string(s: str) -> str:
+    """Render a long string using implicit concatenation inside parens."""
+    target = _WRAP_WIDTH - len(_VAL_INDENT) - 2
+    chunks = _split_for_concat(s, target)
+    if len(chunks) <= 1:
+        return repr(s)
+    lines = ["("]
+    for chunk in chunks:
+        lines.append(f"{_VAL_INDENT}{repr(chunk)}")
+    lines.append(f"{_ARG_INDENT})")
+    return "\n".join(lines)
+
+
+def _wrap_tuple(t: tuple) -> str:
+    """Render a long tuple across multiple lines, packing elements."""
+    if not t:
+        return "()"
+    if len(t) == 1:
+        return f"({_render_value(t[0])},)"
+    elements = [_render_value(v) for v in t]
+    avail = _WRAP_WIDTH - len(_VAL_INDENT)
+    result_lines: list[str] = ["("]
+    current: list[str] = []
+    used = 0
+    for elem in elements:
+        cost = len(elem) + (2 if current else 0)
+        if current and used + cost + 1 > avail:
+            result_lines.append(f"{_VAL_INDENT}{', '.join(current)},")
+            current = [elem]
+            used = len(elem)
+        else:
+            current.append(elem)
+            used += cost
+    if current:
+        result_lines.append(f"{_VAL_INDENT}{', '.join(current)},")
+    result_lines.append(f"{_ARG_INDENT})")
+    return "\n".join(result_lines)
+
+
+def _wrap_dict(d: dict) -> str:
+    """Render a long dict across multiple lines."""
+    if not d:
+        return "{}"
+    pairs = [f"{_render_value(k)}: {_render_value(v)}" for k, v in d.items()]
+    result_lines: list[str] = ["{"]
+    for pair in pairs:
+        result_lines.append(f"{_VAL_INDENT}{pair},")
+    result_lines.append(f"{_ARG_INDENT}}}")
+    return "\n".join(result_lines)
 
 
 def _render_node_add(node: Node) -> str:
-    parts: list[str] = [repr(node.id), repr(node.kind)]
+    entries: list[tuple[str | None, Any]] = [
+        (None, node.id),
+        (None, node.kind),
+    ]
     for fname in _NODE_FIELD_ORDER:
         if fname in ("id", "kind"):
             continue
@@ -185,16 +323,34 @@ def _render_node_add(node: Node) -> str:
         default = _NODE_FIELD_DEFAULTS.get(fname)
         if value == default:
             continue
-        parts.append(f"{fname}={_render_value(value)}")
+        entries.append((fname, value))
 
+    parts = [
+        f"{name}={_render_value(val)}" if name else repr(val)
+        for name, val in entries
+    ]
     joined = ", ".join(parts)
     single_line = f"        graph.add(Node({joined}))"
     if len(single_line) <= 100:
         return single_line
-    indent = "            "
+
+    threshold = _WRAP_WIDTH - len(_ARG_INDENT)
+    wrapped: list[str] = []
+    for (name, val), part in zip(entries, parts):
+        if len(part) <= threshold:
+            wrapped.append(part)
+        elif name and isinstance(val, str):
+            wrapped.append(f"{name}={_wrap_string(val)}")
+        elif name and isinstance(val, tuple):
+            wrapped.append(f"{name}={_wrap_tuple(val)}")
+        elif name and isinstance(val, dict):
+            wrapped.append(f"{name}={_wrap_dict(val)}")
+        else:
+            wrapped.append(part)
+
     return (
-        f"        graph.add(Node(\n{indent}"
-        + f",\n{indent}".join(parts)
+        f"        graph.add(Node(\n{_ARG_INDENT}"
+        + f",\n{_ARG_INDENT}".join(wrapped)
         + ",\n        ))"
     )
 
