@@ -1,12 +1,24 @@
 {
   "name": "default_pack-design_fast",
   "nodes": {
+    "check_design_claims": {
+      "id": "check_design_claims",
+      "reads": [
+        "design.md"
+      ],
+      "writes": [],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_dsh.design_claims:check_design_claims",
+      "callable_name": "refactory_dsh.design_claims:check_design_claims",
+      "notes": "check cited paths, quoted lines and identifiers",
+      "_type": "FnNode"
+    },
     "emit": {
       "id": "emit",
       "reads": [
         "brief.json",
         "check-record.json",
-        "implementation-plan.txt",
+        "design.md",
         "repair.txt",
         "source-manifest.json"
       ],
@@ -18,7 +30,7 @@
       "resource_role": "work",
       "role": "builder",
       "model": "",
-      "prompt_template": "Current stage: make the change in your workspace.\nBuild artifact {{name}}. Brief: {{brief}}\nImplementation plan: {{implementation_plan}}\nRequired check: {{check}}\nRepair feedback: {{repair_feedback}}\nImplement the smallest complete change. Read the relevant project files to make the change. Do not read framework internals, worker receipts, graph configuration or prior acceptance histories. Do not launch an optimizer.\n## Your workspace\nYour workspace is a prepared clone of the last attempt, with its dependencies installed and its setup and generate commands run; its path is in the execution block above. Make the change there. `git diff HEAD` there shows what you changed since the last attempt; the run's base commit is {{base}}.\nChange existing files with targeted edits (`edit`), not by rewriting the whole file.\nMake the edits in this session yourself; do not delegate to or launch subagents.\nRun only the tests of the code you touched (its modules' test files) and your new tests: no wider sweeps, no revert-and-rerun proofs. Later checks run those.\nRun the brief's own example or CLI path there too.\nA command that prints nothing for 10 minutes is stopped.\nWhen you are done, stop: the workspace's diff is your answer. The runtime turns it into the next attempt, which the check and the reviews then judge. Return a short completion message.\n\n## Writing tests\n- Test logic in-process, with one full spine or walker run per feature for runtime parity, not one per case.\n- No real sleeps in tests: use an injected clock.\n- Extend the module's existing test file, and retire tests the change supersedes.\n- No dependence on machine state: use temp paths, and skip with a reason when a resource is unavailable.\n- A test over the CI time budget (90 s) needs an explicit `slow` mark and a reason.\nThe runtime runs the requested check and one focused QA review next. Preserve all requested behavior. Do not invoke downstream graph operations yourself. When the repair feedback names verifier findings, answer each in your final message: the finding, then fixed, or rebutted: <reason> <file:line>. The final message is saved as verifier-response.md.\n",
+      "prompt_template": "Current stage: make the change in your workspace.\nBuild artifact {{name}}. Brief: {{brief}}\n## The design\nRead the approved design from `design.md` in the run directory.\n\nRequired check: {{check}}\nRepair feedback: {{repair_feedback}}\nImplement the smallest complete change. Read the relevant project files to make the change. Do not read framework internals, worker receipts, graph configuration or prior acceptance histories. Do not launch an optimizer.\n## Your workspace\nYour workspace is a prepared clone of the last attempt, with its dependencies installed and its setup and generate commands run; its path is in the execution block above. Make the change there. `git diff HEAD` there shows what you changed since the last attempt; the run's base commit is {{base}}.\nChange existing files with targeted edits (`edit`), not by rewriting the whole file.\nMake the edits in this session yourself; do not delegate to or launch subagents.\nRun only the tests of the code you touched (its modules' test files) and your new tests: no wider sweeps, no revert-and-rerun proofs. Later checks run those.\nRun the brief's own example or CLI path there too.\nA command that prints nothing for 10 minutes is stopped.\nWhen you are done, stop: the workspace's diff is your answer. The runtime turns it into the next attempt, which the check and the reviews then judge. Return a short completion message.\n\n## Writing tests\n- Test logic in-process, with one full spine or walker run per feature for runtime parity, not one per case.\n- No real sleeps in tests: use an injected clock.\n- Extend the module's existing test file, and retire tests the change supersedes.\n- No dependence on machine state: use temp paths, and skip with a reason when a resource is unavailable.\n- A test over the CI time budget (90 s) needs an explicit `slow` mark and a reason.\nThe runtime runs the requested check and one focused QA review next. Preserve all requested behavior. Do not invoke downstream graph operations yourself. When the repair feedback names verifier findings, answer each in your final message: the finding, then fixed, or rebutted: <reason> <file:line>. The final message is saved as verifier-response.md.\n",
       "tools": [],
       "timeout": 14400,
       "max_iterations": 1,
@@ -111,6 +123,24 @@
       "max_iterations": 12,
       "_type": "GateNode"
     },
+    "gate_design_review": {
+      "id": "gate_design_review",
+      "reads": [
+        "brief.json",
+        "design.md",
+        "research/"
+      ],
+      "writes": [
+        "reviews/design-review-feedback.txt"
+      ],
+      "blocking": true,
+      "evaluator_type": "fn",
+      "evaluator_role": null,
+      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_design_review",
+      "gate_prompt": "reloop to design only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
+      "max_iterations": 6,
+      "_type": "GateNode"
+    },
     "gate_emit": {
       "id": "gate_emit",
       "reads": [],
@@ -157,6 +187,20 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.fast_ops:gate_qa",
       "gate_prompt": "repair only within the shared bound; unresolved findings are failure",
       "max_iterations": 13,
+      "_type": "GateNode"
+    },
+    "gate_strategy": {
+      "id": "gate_strategy",
+      "reads": [
+        "design.md"
+      ],
+      "writes": [],
+      "blocking": true,
+      "evaluator_type": "user",
+      "evaluator_role": null,
+      "evaluator_command": null,
+      "gate_prompt": "{{design_card}}\n\nApprove the design before the artifact is written? Answer proceed to build; reloop to revise. For big repository changes, full create/design researches more deeply.",
+      "max_iterations": 4,
       "_type": "GateNode"
     },
     "join_qa": {
@@ -223,20 +267,43 @@
       "notes": "report only observed checks and the actual repair limit",
       "_type": "FnNode"
     },
-    "strategy": {
-      "id": "strategy",
+    "short_design": {
+      "id": "short_design",
+      "reads": [
+        "brief.json",
+        "research-plan.json",
+        "reviews/design-review-feedback.txt",
+        "source-manifest.json"
+      ],
+      "writes": [
+        "design.md",
+        "strategy.json"
+      ],
+      "blocking": true,
+      "role": "ceo",
+      "model": "",
+      "prompt_template": "Write the strategy and design for this artifact in one step.\n\nArtifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}.\nThe check, run from {{check_root}}:\n    {{check}}\n\n## What the research found\n{{research}}\n\n## What the design checks found\n{{design_review_feedback}}\n\n## Strategy gate feedback\n{{gate_strategy_feedback}}\n\n{{gate_revision_instruction}}\n\n## 1. The strategy: `strategy.json`\nDecide the approach: consider at least two, say why the one you chose wins, say what it will not do. Write `strategy.json` as one JSON object with `chosen`, `why`, `will_not`, `nodes` (the files and changes), `edges` and `score`.\n\n## 2. The design: `design.md`\nWrite the design document: every file the change adds or modifies, what each one does, the interfaces between them, and how the check exercises them. Be concrete \u2014 the next step writes the code from this document and the brief.\n\nYour design.md must contain, in this order:\n\n1. An H1 heading (`#`) that says what the change does. Never use the run name or artifact name as the title.\n\n2. `## Summary` \u2014 the problem and the change, in two to four sentences.\n\n3. `## Changes` \u2014 one bullet per file the change adds or modifies: `path` \u2014 what changes. This is the one section the build cannot proceed without.\n\n4. `## Tests` \u2014 one bullet per test: its repo-relative id (for example `tests/test_foo.py::test_bar`) and what it proves.\n\nWhen the person corrects the design at the approval gate, the step that applies the corrections adds `## Corrections at approval`; do not write it yourself.\n\nAdd any of these optional sections only where it helps the build; leave out the ones that would say nothing:\n- `## Failure trace` \u2014 for a failure the brief reports, a file:line chain from the symptom to the root cause.\n- `## Ask mapping` \u2014 a table `| Ask (quoted from brief) | Design section | Test |`, one row per ask, quoting the brief verbatim.\n- `## Rule and sites` \u2014 the rule the change makes or corrects, then each place in the code that applies or restates it, as a bullet citing file and line, marked [changed] or [left: <reason>].\n- `## Test guardedness exemptions` \u2014 when a new test passes on the base (for example one that pins existing behaviour), its file path and why it cannot fail without the change. A new test that passes on the base and is not listed here is rejected.\n- `## Site revert exemptions` \u2014 a changed site that a mechanical revert-and-test cannot catch (logging, a side channel no test observes), as `path:line` and the reason.\n- `## Anti-patterns to avoid` \u2014 for a high-risk pitfall, the site or \u00a7 section that handles it, or `[set-aside: <reason>]`.\n- `## Docs` \u2014 the docs that describe the changed behaviour, and the update each needs.\n- `## Core` and `## Behaviour changes` \u2014 when the brief asks the pull request for them: the core of the change, and each behaviour a user will see change. Delivery carries both into the pull request's description as written.\n- `## Runtime coverage` \u2014 which runtimes run the changed code, and how each is covered.\n- `## Decisions made for you` \u2014 each decision the brief left open and what was chosen, one bullet per decision. Shown to the person at the approval gate.\n\n## Claims check feedback\n{{claims_check_feedback}}\n\nBe brief. Return a short message naming the files you wrote.",
+      "tools": [],
+      "timeout": null,
+      "max_iterations": 1,
+      "post_checks": [],
+      "_type": "AgentNode"
+    },
+    "short_research": {
+      "id": "short_research",
       "reads": [
         "brief.json",
         "source-manifest.json"
       ],
       "writes": [
-        "implementation-plan.txt"
+        "pitfalls.md",
+        "research-plan.json",
+        "research/"
       ],
       "blocking": true,
-      "resource_role": "work",
-      "role": "strategist",
+      "role": "ceo",
       "model": "",
-      "prompt_template": "Current stage: write one concise implementation plan for the coding agent.\nBrief: {{brief}}\nUse the supplied context to identify the files to change, the requested behavior and constraints to preserve, and the checks that establish completion. If a source detail is missing, read only the relevant named project/reference file. Do not inspect framework internals, worker receipts or prior acceptance history. Do not delegate, call other agents, research alternatives, implement files or run checks. Write implementation-plan.txt in at most 150 words, then return a short completion message. One coder and one focused QA agent follow sequentially; the runtime owns checks and any bounded repair.\nIt is built in {{source}}; read only what the change needs there.\nRequired runtime check, run from {{check_root}}: {{check}}\n",
+      "prompt_template": "Research what the builder needs to make this change. Be brief; ~1 page.\n\nArtifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}; read only what the change needs there.\nRequired runtime check, run from {{check_root}}: {{check}}\n\nFocus on:\n1. The target's structure: the files the change touches, their entry points, how the tests run.\n2. The brief's inputs and outputs.\n3. The success check.\n4. 3\u20135 pitfalls a correct design must account for, each with an id (PIT-001, PIT-002, \u2026), a risk (high/medium/low) and a one-line prescription.\n\nDo not spawn subagents or research alternatives. Read only the relevant source files.\n\nWrite `research-plan.json` as one JSON array:\n[{\"focus\": \"<what was investigated>\", \"slug\": \"<file-safe-name>\", \"finding\": \"<the answer>\", \"ids\": [\"FND-<slug>-1\"]}]\n\nOne to three directions. Then write `pitfalls.md` listing the pitfalls.\n",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -266,6 +333,11 @@
   },
   "edges": [
     {
+      "source": "check_design_claims",
+      "target": "gate_design_review",
+      "condition": null
+    },
+    {
       "source": "emit",
       "target": "materialise",
       "condition": null
@@ -291,6 +363,16 @@
       "condition": "proceed"
     },
     {
+      "source": "gate_design_review",
+      "target": "gate_strategy",
+      "condition": "proceed"
+    },
+    {
+      "source": "gate_design_review",
+      "target": "short_design",
+      "condition": "reloop"
+    },
+    {
       "source": "gate_emit",
       "target": "emit",
       "condition": "reloop"
@@ -311,6 +393,16 @@
       "condition": "proceed"
     },
     {
+      "source": "gate_strategy",
+      "target": "emit",
+      "condition": "proceed"
+    },
+    {
+      "source": "gate_strategy",
+      "target": "short_design",
+      "condition": "reloop"
+    },
+    {
       "source": "join_qa",
       "target": "gate_qa",
       "condition": null
@@ -322,12 +414,17 @@
     },
     {
       "source": "prepare",
-      "target": "strategy",
+      "target": "short_research",
       "condition": null
     },
     {
-      "source": "strategy",
-      "target": "emit",
+      "source": "short_design",
+      "target": "check_design_claims",
+      "condition": null
+    },
+    {
+      "source": "short_research",
+      "target": "short_design",
       "condition": null
     },
     {
@@ -342,6 +439,7 @@
     "check_timeout_s": 180.0,
     "check_attempt_cap": 8.0,
     "fix_rounds": 1.0,
+    "design_review_attempts": 0.0,
     "name": "",
     "brief": "",
     "check": "",
@@ -356,7 +454,8 @@
     "source_project": "",
     "emit__system_prompt": "",
     "focused_qa__system_prompt": "",
-    "strategy__system_prompt": "",
+    "short_design__system_prompt": "",
+    "short_research__system_prompt": "",
     "verifier__system_prompt": ""
   },
   "knob_specs": {
@@ -391,6 +490,17 @@
       "values": [],
       "frozen": false,
       "description": "how many fix rounds the builder gets after the first build; every gate's send-back counts against this shared budget, and the run delivers a draft when it is spent",
+      "required": false
+    },
+    "design_review_attempts": {
+      "default": 0,
+      "kind": "int",
+      "lo": 0,
+      "hi": 3,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "how many times a design whose ## Changes section is missing or empty is sent back for a rewrite before it goes to the approval gate as it is; every other finding is advisory and never sends it back",
       "required": false
     },
     "name": {
@@ -547,7 +657,7 @@
       "description": "system prompt for focused_qa",
       "required": false
     },
-    "strategy__system_prompt": {
+    "short_design__system_prompt": {
       "default": "",
       "kind": "str",
       "lo": null,
@@ -555,7 +665,18 @@
       "enum": [],
       "values": [],
       "frozen": false,
-      "description": "system prompt for strategy",
+      "description": "system prompt for short_design",
+      "required": false
+    },
+    "short_research__system_prompt": {
+      "default": "",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "system prompt for short_research",
       "required": false
     },
     "verifier__system_prompt": {

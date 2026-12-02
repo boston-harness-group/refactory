@@ -7,13 +7,16 @@ and reviewer fan-out and allow two repairs by default. The existing `create`,
 
 | Mode | Sequential work and required validation |
 |---|---|
-| Create fast | One strategist plans the minimum reusable graph, knobs, score and artifact invariants; one coder emits the package; one QA agent reviews it. Structural admission and canonical runtime smoke remain required. |
-| Edit fast | One coder makes the small revision directly, then one QA agent checks it. Task bindings, inputs and artifact contracts are preserved; structural admission and canonical smoke remain required; comparison defaults on but `allow_regression=true` skips the original execution/comparison branch. |
-| Design fast | One strategist, one coder and one QA agent produce a small checked change: commits on the run's own branch, in a worktree of the repository `target` names or of a new project, as Design works. The required command runs there. |
+| Create fast | Short research → short design (strategy + design.md in one step) → approval gate → one coder emits the package → one QA agent reviews it. Structural admission and canonical runtime smoke remain required. |
+| Edit fast | One coder makes the small revision directly, then one QA agent checks it. No research or design front end. Task bindings, inputs and artifact contracts are preserved; structural admission and canonical smoke remain required; comparison defaults on but `allow_regression=true` skips the original execution/comparison branch. |
+| Design fast | Short research → short design → approval gate → one coder → one QA agent and verifier produce a small checked change: commits on the run's own branch, in a worktree of the repository `target` names or of a new project, as Design works. The required command runs there. |
 
-The strategy is a concise plan, not a separate research or approval workflow.
-Create and Edit produce reusable packages. Design produces the artifact itself
-and is not an optimization target.
+Create fast and Design fast share a short front end (`wire_front_end_short`):
+one focused research step (~1 page, covering target structure, pitfalls and
+success check), one merged strategy-and-design step (writes both `strategy.json`
+and `design.md`), then the shared approval gate before the build. Edit fast
+has no front end. For big repository changes, full create/design researches
+more deeply.
 
 ## Acceptance status
 
@@ -59,7 +62,7 @@ knob): the run gets a worktree of it on its own branch, from a pinned base
 in `~/refactory-projects/<name>`. Each attempt is a commit, written in `===FILE:`,
 `===EDIT:` and `===DELETE:` blocks, and the check runs in the worktree's own
 environment after `--generate` (whose tracked-file changes are amended into the attempt) and `--setup`; see [models](models.md). Fast Design has no approval
-gate, so it opens no pull request: its work stays on the run's branch, which
+gate for delivery, so it opens no pull request: its work stays on the run's branch, which
 `design.json` names. To open one, push the branch yourself; Design's delivery
 pushes only a base GitHub already has, so it cannot deliver that branch for you.
 `--no-worktree` writes `.factory/artifacts/<name>` instead.

@@ -131,15 +131,20 @@ request's reviews as usual; `--no-pr` is refused.
   or re-checked; every other line stays as it was. It opens no new pull request; if the
   branch cannot be pushed, it says so and keeps the work local, as any delivery does.
 
-Fast Create and Design use one strategist, coder and QA agent sequentially. Fast
-Design works where Design works, but has no approval gate, so it opens no pull
-request and takes none of `--no-pr`, `--refine`, `--review-comments`, `--finish` or `--items`: its work
-stays on the run's branch, which its report names. Fast
-Edit starts with the coder and retains source-contract checks. Canonical smoke precedes QA; repairable failures share the repair bound. `allow_regression=true` skips original execution and comparison, retaining revised-mode validation and provenance; false remains the default.
-The CLI passes `--check` through the same declared `check` knob exposed in the
-native form; use `--knob check_timeout_s=45` to bound that command separately.
-These small graphs omit research and reviewer fan-out; [acceptance status](budgets-fast-modes.md#acceptance-status)
-remains separate from selecting and launching them.
+Fast Create and Design share a short front end: one focused research step, one
+merged strategy-and-design step (writing `strategy.json` and `design.md`), then
+an approval gate before the build. Fast Edit has no front end and starts with
+the coder directly. Fast Design works where Design works, but has no delivery
+gate, so it opens no pull request and takes none of `--no-pr`, `--refine`,
+`--review-comments`, `--finish` or `--items`: its work stays on the run's
+branch, which its report names. Canonical smoke precedes QA; repairable failures
+share the repair bound. `allow_regression=true` skips original execution and
+comparison, retaining revised-mode validation and provenance; false remains the
+default. The CLI passes `--check` through the same declared `check` knob exposed
+in the native form; use `--knob check_timeout_s=45` to bound that command
+separately. These small graphs omit full research and reviewer fan-out;
+[acceptance status](budgets-fast-modes.md#acceptance-status) remains separate
+from selecting and launching them.
 
 The full create and design QA gate uses current `BLOCKING: <finding>` statements from
 all three review reports. `BLOCKING: none` and scoped empty verdicts such as

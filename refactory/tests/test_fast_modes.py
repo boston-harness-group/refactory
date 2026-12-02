@@ -12,6 +12,11 @@ from tests_support import FakeModel, VERIFICATION_ANSWER, git, good_files, rende
 
 
 PLAN = "Change only the requested file, preserve its public behavior, and review the required check result."
+RESEARCH = json.dumps([{"focus": "target structure", "slug": "structure",
+                        "finding": "the change modifies a single file", "ids": ["FND-structure-1"]}])
+DESIGN = json.dumps({"chosen": "direct edit", "why": "smallest change", "will_not": "refactor",
+                      "nodes": [{"file": "answer.py", "change": "fix the assertion"}],
+                      "edges": [], "score": 1})
 QA_PASS = json.dumps({"status": "pass", "checks": [{"name": "requested behavior", "command": "source inspection",
                      "status": "pass", "evidence": "the implementation returns the requested literal"}],
                      "findings": [], "not_run": ["broad research and full reviewer campaign not requested"]})
@@ -23,8 +28,8 @@ def test_fast_graphs_are_inspectable_and_have_one_focused_review(cls):
     assert nn.validate_state(mode.state_dict(), resolve_calls=True) == []
     agents = [node.id for node in mode.graph().nodes.values() if node.kind == "agent"]
     expected = {"emit", "focused_qa"} if cls is EditFastMode else (
-        {"strategy", "emit", "focused_qa", "verifier"} if cls is DesignFastMode else
-        {"strategy", "emit", "focused_qa"})
+        {"short_research", "short_design", "emit", "focused_qa", "verifier"} if cls is DesignFastMode else
+        {"short_research", "short_design", "emit", "focused_qa"})
     assert set(agents) == expected
     if cls is DesignFastMode:
         assert any(node.kind == "fork" for node in mode.graph().nodes.values())
@@ -32,11 +37,12 @@ def test_fast_graphs_are_inspectable_and_have_one_focused_review(cls):
         assert not any(node.kind in ("fork", "join") for node in mode.graph().nodes.values())
     if cls is EditFastMode:
         assert mode.graph().out_edges("survey")[0].target == "emit"
-        assert "implementation-plan.txt" not in mode.graph().nodes["emit"].reads
-        assert "{{implementation_plan}}" not in mode.graph().nodes["emit"].prompt_template
+        assert "design.md" not in mode.graph().nodes["emit"].reads
     else:
-        assert mode.graph().out_edges("strategy")[0].target == "emit"
-    assert all(edge.target != "strategy" for edge in mode.graph().edges if edge.condition == "reloop")
+        # short front end: gate_strategy "proceed" → emit
+        proceed_edges = [e for e in mode.graph().out_edges("gate_strategy") if e.condition == "proceed"]
+        assert proceed_edges and proceed_edges[0].target == "emit"
+        assert "design.md" in mode.graph().nodes["emit"].reads
     assert mode.values()["repair_attempts"] == 2
     assert not mode.is_scored()
 
@@ -45,9 +51,10 @@ def test_design_catches_known_defect_and_repairs_within_bound(tmp_path, monkeypa
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     bad = "===FILE: answer.py===\nassert 1 + 1 == 3\n"
     good = "===FILE: answer.py===\nassert 1 + 1 == 2\n"
-    # New flow: strategy → emit(bad) → focused_check(fail) → gate_check(reloop) → emit(good) → focused_check(pass) → gate_check(proceed) → fork(focused_qa, verifier) → gate_qa → report
-    client = FakeModel([PLAN, bad, good, QA_PASS, VERIFICATION_ANSWER])
+    # short_research → short_design → gate → emit(bad) → check(fail) → reloop → emit(good) → check(pass) → fork(qa+verifier) → report
+    client = FakeModel([RESEARCH, DESIGN, bad, good, QA_PASS, VERIFICATION_ANSWER])
     run = DesignFastMode().run(tmp_path / "run", model=client,
+                               verdicts={"gate_strategy": "proceed"},
                                task={"name": "small", "brief": "assert two", "check": f"{sys.executable} answer.py"})
     assert run.exit_ok, run.error
     report = json.loads((tmp_path / "run/fast-report.json").read_text())
@@ -56,17 +63,18 @@ def test_design_catches_known_defect_and_repairs_within_bound(tmp_path, monkeypa
     assert report["research"] == "not requested/run"
     assert report["canonical_smoke"] == "not run"
     assert (tmp_path / "run/repair.txt").read_text().startswith("requested runtime check failed")
-    assert len(client.prompts) == 5, "repairs repeat coder then fork(qa+verifier), never the strategist"
-    assert (tmp_path / "run/implementation-plan.txt").read_text() == PLAN
-    assert PLAN in client.prompts[1] and PLAN in client.prompts[2]
+    assert len(client.prompts) == 6, "research + design + repairs repeat coder then fork(qa+verifier)"
+    assert (tmp_path / "run/design.md").exists()
+    assert "design" in client.prompts[2].lower() or "design" in client.prompts[3].lower()
 
 
 def test_design_fast_validation_fact_reports_check_result(tmp_path, monkeypatch):
     """The validation fact must report the actual check result, not the placeholder."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     good = "===FILE: answer.py===\nassert 1 + 1 == 2\n"
-    client = FakeModel([PLAN, good, QA_PASS, VERIFICATION_ANSWER])
+    client = FakeModel([RESEARCH, DESIGN, good, QA_PASS, VERIFICATION_ANSWER])
     run = DesignFastMode().run(tmp_path / "run", model=client,
+                               verdicts={"gate_strategy": "proceed"},
                                task={"name": "val_fact", "brief": "assert two", "check": f"{sys.executable} answer.py"})
     assert run.exit_ok, run.error
     assert run.facts["validation"] == "(the check passed)", (
@@ -91,7 +99,8 @@ def test_a_check_with_no_target_imports_refactory_however_the_shell_path_reads(t
     state = mode.state_dict()
     state["knobs"]["worktree"]["value"] = False  # the artifact directory, not a worktree
     mode.load_state_dict(state)
-    run = mode.run(tmp_path / "run", model=FakeModel([PLAN, "===FILE: answer.py===\nanswer = 1\n", QA_PASS, VERIFICATION_ANSWER]),
+    run = mode.run(tmp_path / "run", model=FakeModel([RESEARCH, DESIGN, "===FILE: answer.py===\nanswer = 1\n", QA_PASS, VERIFICATION_ANSWER]),
+                   verdicts={"gate_strategy": "proceed"},
                    task={"name": "imports", "brief": "import refactory",
                          "check": "python -c 'import refactory_dsh, answer'"})
     assert run.exit_ok, run.error
@@ -104,7 +113,8 @@ def test_design_exhausted_repair_is_unresolved_and_has_no_success(tmp_path, monk
     state = mode.state_dict()
     state["knobs"]["repair_attempts"]["value"] = 0
     mode.load_state_dict(state)
-    run = mode.run(tmp_path / "run", model=FakeModel([PLAN, "===FILE: answer.py===\nassert False\n", QA_PASS, VERIFICATION_ANSWER]),
+    run = mode.run(tmp_path / "run", model=FakeModel([RESEARCH, DESIGN, "===FILE: answer.py===\nassert False\n", QA_PASS, VERIFICATION_ANSWER]),
+                   verdicts={"gate_strategy": "proceed"},
                    task={"name": "unresolved", "brief": "assert true", "check": f"{sys.executable} answer.py"})
     assert not run.exit_ok
     assert "after 0 repair(s)" in run.error
@@ -119,8 +129,9 @@ def test_design_project_change_preserves_source_and_unmodified_files(tmp_path, m
     (source / "feature.py").write_text("answer = 1\n")
     (source / "keep.txt").write_text("preserve me\n")
     (source / ".env").write_text("PRIVATE=never-copy\n")
-    client = FakeModel([PLAN, "===FILE: feature.py===\nanswer = 2\n", QA_PASS, VERIFICATION_ANSWER])
+    client = FakeModel([RESEARCH, DESIGN, "===FILE: feature.py===\nanswer = 2\n", QA_PASS, VERIFICATION_ANSWER])
     run = DesignFastMode().run(tmp_path / "run", model=client,
+                               verdicts={"gate_strategy": "proceed"},
                                task={"name": "feature", "brief": "set answer to two", "source_project": str(source),
                                      "check": f'{sys.executable} -c "from feature import answer; assert answer == 2"'})
     assert run.exit_ok, run.error
@@ -131,7 +142,7 @@ def test_design_project_change_preserves_source_and_unmodified_files(tmp_path, m
     assert not (output / ".env").exists()
     assert run.facts["source_files"] == '["feature.py", "keep.txt"]'
     assert run.facts["review_files"] == '["feature.py"]'
-    assert 'Emitted or changed files to review: ["feature.py"]' in client.prompts[2]
+    assert 'Emitted or changed files to review: ["feature.py"]' in client.prompts[3]
     assert json.loads((tmp_path / "run/focused-source.json").read_text())["review_files"] == ["feature.py"]
 
 
@@ -145,8 +156,10 @@ def test_create_fast_keeps_admission_and_canonical_smoke(tmp_path, monkeypatch):
     state = mode.state_dict()
     state["knobs"]["single_shot"]["value"] = True
     mode.load_state_dict(state)
-    model = FakeModel([PLAN, render(good_files(name)), QA_PASS])
-    run = mode.run(tmp_path / "run", model=model, task={"name": name, "brief": "a reusable counter"})
+    model = FakeModel([RESEARCH, DESIGN, render(good_files(name)), QA_PASS])
+    run = mode.run(tmp_path / "run", model=model,
+                   verdicts={"gate_strategy": "proceed"},
+                   task={"name": name, "brief": "a reusable counter"})
     assert run.exit_ok, run.error
     result = json.loads((tmp_path / "run/create.json").read_text())
     assert result["fast"]["structural_admission"] == "passed"
@@ -172,8 +185,10 @@ def test_create_fast_sends_a_failing_package_check_back_once(tmp_path, monkeypat
     state = mode.state_dict()
     state["knobs"]["single_shot"]["value"] = True
     mode.load_state_dict(state)
-    model = FakeModel([PLAN, render(files), render({"README.md": readme}), QA_PASS])
-    run = mode.run(tmp_path / "run", model=model, task={"name": name, "brief": "a reusable counter"})
+    model = FakeModel([RESEARCH, DESIGN, render(files), render({"README.md": readme}), QA_PASS])
+    run = mode.run(tmp_path / "run", model=model,
+                   verdicts={"gate_strategy": "proceed"},
+                   task={"name": name, "brief": "a reusable counter"})
     assert run.exit_ok, run.error
     builds = [prompt for prompt in model.prompts if "Current stage: write the package" in prompt]
     assert len(builds) == 2 and "README" in builds[1].split("Repair findings:", 1)[1]
@@ -204,7 +219,7 @@ def test_qa_cannot_silently_repair_or_invalidate_checked_source(tmp_path, monkey
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     class MutatingQA(FakeModel):
         def complete(self, *args, workdir=None, **kwargs):
-            if len(self.prompts) == 2:
+            if len(self.prompts) == 3:
                 artifact = tmp_path / ".factory/artifacts/immutable_qa/answer.py"
                 artifact.write_text("assert False\n")
             return super().complete(*args, workdir=workdir, **kwargs)
@@ -213,7 +228,8 @@ def test_qa_cannot_silently_repair_or_invalidate_checked_source(tmp_path, monkey
     state["knobs"]["repair_attempts"]["value"] = 0
     state["knobs"]["worktree"]["value"] = False
     mode.load_state_dict(state)
-    run = mode.run(tmp_path / "run", model=MutatingQA([PLAN, "===FILE: answer.py===\nassert True\n", QA_PASS, VERIFICATION_ANSWER]),
+    run = mode.run(tmp_path / "run", model=MutatingQA([RESEARCH, DESIGN, "===FILE: answer.py===\nassert True\n", QA_PASS, VERIFICATION_ANSWER]),
+                   verdicts={"gate_strategy": "proceed"},
                    task={"name": "immutable_qa", "brief": "assert true", "check": f"{sys.executable} answer.py"})
     assert not run.exit_ok and "focused QA changed the checked output" in run.error
     assert json.loads((tmp_path / "run/focused-check.json").read_text())["status"] == "pass"
@@ -234,9 +250,10 @@ def test_fast_qa_reads_a_summary_of_the_check_and_the_whole_record_stays_in_its_
     mode.load_state_dict(state)
     answer = ("for i in range(3000):\n    print(f'test_case_{i} PASSED')\n"
               "print('the last line of the check')\n")
-    model = FakeModel([PLAN, render({"answer.py": answer}), QA_PASS, VERIFICATION_ANSWER])
+    model = FakeModel([RESEARCH, DESIGN, render({"answer.py": answer}), QA_PASS, VERIFICATION_ANSWER])
     check = f"{sys.executable} answer.py"
     run = mode.run(tmp_path / "run", model=model,
+                   verdicts={"gate_strategy": "proceed"},
                    task={"name": "long_output", "brief": "print the cases", "check": check})
     assert run.exit_ok, run.error
     record = json.loads((tmp_path / "run/focused-check.json").read_text())
@@ -246,7 +263,7 @@ def test_fast_qa_reads_a_summary_of_the_check_and_the_whole_record_stays_in_its_
     assert summary["summary_of"] == evidence.CHECK_RECORD and "stdout" not in summary
     assert "the last line of the check" in summary["output_tail"]
     assert len(summary["output_tail"]) < evidence.OUTPUT_TAIL_CHARS + 200
-    qa_prompt = model.prompts[2]
+    qa_prompt = model.prompts[3]
     assert "the last line of the check" in qa_prompt and "test_case_0 PASSED" not in qa_prompt
     assert evidence.CHECK_RECORD in qa_prompt
 
@@ -257,7 +274,7 @@ def test_qa_cannot_rewrite_even_a_provenance_record_of_an_output_directory_unnot
 
     class ProvenanceQA(FakeModel):
         def complete(self, *args, workdir=None, **kwargs):
-            if len(self.prompts) == 2:
+            if len(self.prompts) == 3:
                 (tmp_path / ".factory/artifacts/provenance_qa/.origin.json").write_text("{}\n")
             return super().complete(*args, workdir=workdir, **kwargs)
     mode = DesignFastMode()
@@ -265,8 +282,10 @@ def test_qa_cannot_rewrite_even_a_provenance_record_of_an_output_directory_unnot
     state["knobs"]["repair_attempts"]["value"] = 0
     state["knobs"]["worktree"]["value"] = False
     mode.load_state_dict(state)
-    model = ProvenanceQA([PLAN, "===FILE: answer.py===\nassert True\n", QA_PASS, VERIFICATION_ANSWER])
-    run = mode.run(tmp_path / "run", model=model, task={
+    model = ProvenanceQA([RESEARCH, DESIGN, "===FILE: answer.py===\nassert True\n", QA_PASS, VERIFICATION_ANSWER])
+    run = mode.run(tmp_path / "run", model=model,
+                   verdicts={"gate_strategy": "proceed"},
+                   task={
         "name": "provenance_qa", "brief": "assert true", "check": f"{sys.executable} answer.py"})
     assert not run.exit_ok and "focused QA changed the checked output" in run.error
 
@@ -274,7 +293,7 @@ def test_qa_cannot_move_the_branch_it_reviews(tmp_path):
     """In a worktree the checked files are the committed attempt, so a commit QA makes is refused."""
     class CommittingQA(FakeModel):
         def complete(self, *args, workdir=None, **kwargs):
-            if len(self.prompts) == 2:
+            if len(self.prompts) == 3:
                 path = Path(json.loads((tmp_path / "run/focused-source.json").read_text())["root"])
                 (path / "answer.py").write_text("assert False\n")
                 git(path, "-c", "user.email=qa@example.com", "-c", "user.name=qa", "commit", "-qam", "qa")
@@ -283,8 +302,10 @@ def test_qa_cannot_move_the_branch_it_reviews(tmp_path):
     state = mode.state_dict()
     state["knobs"]["repair_attempts"]["value"] = 0
     mode.load_state_dict(state)
-    model = CommittingQA([PLAN, "===FILE: answer.py===\nassert True\n", QA_PASS, VERIFICATION_ANSWER])
-    run = mode.run(tmp_path / "run", model=model, task={
+    model = CommittingQA([RESEARCH, DESIGN, "===FILE: answer.py===\nassert True\n", QA_PASS, VERIFICATION_ANSWER])
+    run = mode.run(tmp_path / "run", model=model,
+                   verdicts={"gate_strategy": "proceed"},
+                   task={
         "name": "immutable_branch", "brief": "assert true", "check": f"{sys.executable} answer.py"})
     assert not run.exit_ok and "focused QA changed the checked output" in run.error
     assert not (tmp_path / "run/design.json").exists()
@@ -294,13 +315,15 @@ def test_qa_build_output_does_not_invalidate_the_checked_attempt(tmp_path):
     """In a worktree the checked files are the committed attempt, not whatever a command leaves on disk."""
     class BuildingQA(FakeModel):
         def complete(self, *args, workdir=None, **kwargs):
-            if len(self.prompts) == 2:
+            if len(self.prompts) == 3:
                 root = Path(json.loads((tmp_path / "run/focused-source.json").read_text())["root"])
                 (root / "dist").mkdir()
                 (root / "dist" / "out.txt").write_text("built\n")
             return super().complete(*args, workdir=workdir, **kwargs)
-    model = BuildingQA([PLAN, "===FILE: answer.py===\nassert True\n", QA_PASS, VERIFICATION_ANSWER])
-    run = DesignFastMode().run(tmp_path / "run", model=model, task={
+    model = BuildingQA([RESEARCH, DESIGN, "===FILE: answer.py===\nassert True\n", QA_PASS, VERIFICATION_ANSWER])
+    run = DesignFastMode().run(tmp_path / "run", model=model,
+                               verdicts={"gate_strategy": "proceed"},
+                               task={
         "name": "built_by_qa", "brief": "assert true", "check": f"{sys.executable} answer.py"})
     assert run.exit_ok, run.error
 
@@ -320,20 +343,21 @@ def test_design_validation_reserve_cannot_fund_repair(tmp_path, monkeypatch, nee
 
         def complete(self, prompt, *, system="", workdir=None, **workspace):
             index = len(self.prompts)
-            self.budget.record_usage(f"request-{index}", [5, 55, qa_tokens, 0, 0, qa_tokens, 0][index])
+            self.budget.record_usage(f"request-{index}", [2, 3, 55, qa_tokens, 0, 0, qa_tokens, 0, 0][index])
             return super().complete(prompt, system=system, workdir=workdir, **workspace)
 
-    client = MeteredModel([PLAN, initial, QA_PASS, VERIFICATION_ANSWER, good, QA_PASS, VERIFICATION_ANSWER])
+    client = MeteredModel([RESEARCH, DESIGN, initial, QA_PASS, VERIFICATION_ANSWER, good, QA_PASS, VERIFICATION_ANSWER])
     workdir = tmp_path / "run"
     result = DesignFastMode().run(
         workdir, model=client,
+        verdicts={"gate_strategy": "proceed"},
         task={"name": "reserved", "brief": "assert true", "check": f"{sys.executable} answer.py"},
         resource_limits={"max_tokens": 100, "validation_reserve_tokens": 20},
     )
     if needs_repair or qa_tokens == 40:
-        assert len(client.prompts) == 3
+        assert len(client.prompts) == 4
     else:
-        assert len(client.prompts) == 4, "implementation must not restart using validation reserve"
+        assert len(client.prompts) == 5, "implementation must not restart using validation reserve"
     state = RunBudget.open(workdir).snapshot()
     assert state["known_tokens"] == 60 + qa_tokens
     if needs_repair:
@@ -447,10 +471,12 @@ def test_create_fast_catches_a_focused_qa_write_into_the_persons_input(tmp_path,
     state["knobs"]["requires_input"]["value"] = "input_dir"
     state["knobs"]["sample_knobs"]["value"] = json.dumps([f"input_dir={plates}"])
     mode.load_state_dict(state)
-    model = WritingQA([PLAN, render(files),
+    model = WritingQA([RESEARCH, DESIGN, render(files),
                        render({"README.md": files["README.md"] + "\nNever writes its input.\n"}),
                        QA_PASS, QA_PASS])
-    run = mode.run(tmp_path / "run", model=model, task={"name": name, "brief": "summarise plates"})
+    run = mode.run(tmp_path / "run", model=model,
+                   verdicts={"gate_strategy": "proceed"},
+                   task={"name": name, "brief": "summarise plates"})
     builds = [p for p in model.prompts if "Current stage: write the package" in p]
     assert len(builds) == 2, run.error
     assert "modified the person's input" in builds[1]

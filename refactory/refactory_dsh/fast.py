@@ -2,6 +2,10 @@
 
 These are ordinary modes. Copy a state to customize research, QA or repair;
 the runtime does not silently inject the full authoring graph.
+
+Fast modes use the shared short front end (``front_end.wire_front_end_short``):
+one focused research step, one merged strategy-and-design step, then the
+approval gate, before the existing fast build and review.
 """
 
 from __future__ import annotations
@@ -12,46 +16,112 @@ from refactory_dsh import delivery, plan_step, repo_change
 from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE
 from refactory_dsh.create import (BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, HARNESS_RULES, REFERENCE_LINE,
                                   PACKAGE_RULES, PACKAGE_SELF_CHECK_FAST, PACKAGE_VIEW_NOTE,
-                                  CreateMode,
+                                  CreateMode, DESIGN_LAYOUT, DESIGN_TASK, STRATEGY_TASK,
                                   create_delivery_nodes)
+from refactory_dsh.create_ops import STRATEGY_SCHEMA
 from refactory_dsh.design import TEST_REVIEW_RULES, TEST_RULES, DesignMode
+from refactory_dsh.design_contract import prompt_contract
 from refactory_dsh.edit import EditMode
+from refactory_dsh.front_end import wire_front_end_short, APPROVAL, SHORT_RESEARCH, SHORT_DESIGN
 from refactory_dsh.nn import Graph, Knob, Node
 
 OPS = "refactory_dsh.fast_ops"
 
-STRATEGY_PROMPT = (
-    "Current stage: write one concise implementation plan for the coding agent.\n"
-    "Brief: {{brief}}\n"
-    "Use the supplied context to identify the files to change, the requested behavior "
-    "and constraints to preserve, and the checks that establish completion. "
-    "If a source detail is missing, read only the relevant named project/reference file. "
-    "Do not inspect framework internals, worker receipts or prior acceptance history. "
-    "Do not delegate, call other agents, research alternatives, implement files or run "
-    "checks. Write implementation-plan.txt in at most 150 words, then return a short "
-    "completion message. One coder and one focused QA agent follow sequentially; "
-    "the runtime owns checks and any bounded repair.\n"
+# ── short research prompt: focused on what the build needs ──
+
+SHORT_RESEARCH_PACKAGE_PROMPT = (
+    "Research what the builder needs to design this package. Be brief; ~1 page.\n\n"
+    "Package name: {{name}}\nBrief: {{brief}}\n\n"
+    "## What already exists\n{{survey}}\n\n"
+    "## API\n{{api}}\n\n"
+    "## Reference package\n{{reference}}\n\n"
+    "## What this mode must take as input\n{{requires_input}}\n\n"
+    "Focus on:\n"
+    "1. The target's structure: files, entry points, how its tests run.\n"
+    "2. The brief's inputs and outputs.\n"
+    "3. The success check.\n"
+    "4. 3–5 pitfalls a correct design must account for, each with an id "
+    "(PIT-001, PIT-002, …), a risk (high/medium/low) and a one-line prescription.\n\n"
+    "Do not spawn subagents or research alternatives. Read only the relevant "
+    "project files, the API and the reference source.\n\n"
+    "Write `research-plan.json` as one JSON array:\n"
+    '[{"focus": "<what was investigated>", "slug": "<file-safe-name>", '
+    '"finding": "<the answer>", "ids": ["FND-<slug>-1"]}]\n\n'
+    "One to three directions. Then write `pitfalls.md` listing the pitfalls.\n"
 )
 
+SHORT_RESEARCH_ARTIFACT_PROMPT = (
+    "Research what the builder needs to make this change. Be brief; ~1 page.\n\n"
+    "Artifact name: {{name}}\nBrief: {{brief}}\n"
+    "It is built in {{source}}; read only what the change needs there.\n"
+    "Required runtime check, run from {{check_root}}: {{check}}\n\n"
+    "Focus on:\n"
+    "1. The target's structure: the files the change touches, their entry "
+    "points, how the tests run.\n"
+    "2. The brief's inputs and outputs.\n"
+    "3. The success check.\n"
+    "4. 3–5 pitfalls a correct design must account for, each with an id "
+    "(PIT-001, PIT-002, …), a risk (high/medium/low) and a one-line prescription.\n\n"
+    "Do not spawn subagents or research alternatives. Read only the relevant "
+    "source files.\n\n"
+    "Write `research-plan.json` as one JSON array:\n"
+    '[{"focus": "<what was investigated>", "slug": "<file-safe-name>", '
+    '"finding": "<the answer>", "ids": ["FND-<slug>-1"]}]\n\n'
+    "One to three directions. Then write `pitfalls.md` listing the pitfalls.\n"
+)
 
-def _strategy_node(graph: Graph, *, artifact: bool) -> None:
-    context = (
-        "It is built in {{source}}; read only what the change needs there.\n"
-        "Required runtime check, run from {{check_root}}: {{check}}\n"
-        if artifact else
-        "Plan the minimum reusable graph, declared knobs, score and required artifact "
-        "invariants; avoid alternative architectures.\n"
-        "Package name: {{name}}\nClass of work: {{class_of_work}}\n"
-        "Inputs: {{requires_input}}\nAPI: {{api}}\nReference source: {{reference}}\n"
-    )
-    graph.add(Node(
-        "strategy", "agent", role="strategist", resource_role="work",
-        prompt_template=STRATEGY_PROMPT + context,
-        reads=("brief.json", *(("source-manifest.json",) if artifact
-                               else ("survey.json", "api.md", "reference.md"))),
-        writes=("implementation-plan.txt",), produces=("implementation_plan",),
-        notes="one concise strategy, followed by one coder and one QA agent; no parallel workers",
-    ))
+# ── short design prompt: strategy + design.md in one step ──
+
+SHORT_DESIGN_PACKAGE_PROMPT = (
+    "Write the strategy and design for this package in one step.\n\n"
+    "{{intent}}\n\n"
+    "Package name: {{name}}\nBrief: {{brief}}\n\n"
+    "## What already exists\n{{survey}}\n\n"
+    "## What the research found\n{{research}}\n\n"
+    "## What this mode must take as input\n{{requires_input}}\n\n"
+    "## API\n{{api}}\n\n"
+    "## Reference package\n{{reference}}\n\n"
+    "## What the design checks found\n{{design_review_feedback}}\n\n"
+    "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
+    "{{gate_revision_instruction}}\n\n"
+    "## 1. The strategy: `strategy.json`\n"
+    + STRATEGY_TASK + STRATEGY_SCHEMA
+    + "\n## 2. The design: `design.md`\n"
+    + DESIGN_TASK
+    + DESIGN_LAYOUT
+    + "\n## Claims check feedback\n{{claims_check_feedback}}\n\n"
+    "Be brief. Return a short message naming the files you wrote."
+)
+
+SHORT_DESIGN_ARTIFACT_PROMPT = (
+    "Write the strategy and design for this artifact in one step.\n\n"
+    "Artifact name: {{name}}\nBrief: {{brief}}\n"
+    "It is built in {{source}}.\n"
+    "The check, run from {{check_root}}:\n    {{check}}\n\n"
+    "## What the research found\n{{research}}\n\n"
+    "## What the design checks found\n{{design_review_feedback}}\n\n"
+    "## Strategy gate feedback\n{{gate_strategy_feedback}}\n\n"
+    "{{gate_revision_instruction}}\n\n"
+    "## 1. The strategy: `strategy.json`\n"
+    "Decide the approach: consider at least two, say why the one you chose wins, "
+    "say what it will not do. Write `strategy.json` as one JSON object with "
+    "`chosen`, `why`, `will_not`, `nodes` (the files and changes), `edges` "
+    "and `score`.\n\n"
+    "## 2. The design: `design.md`\n"
+    "Write the design document: every file the change adds or modifies, what "
+    "each one does, the interfaces between them, and how the check exercises "
+    "them. Be concrete — the next step writes the code from this document and "
+    "the brief.\n\n"
+    + prompt_contract()
+    + "\n## Claims check feedback\n{{claims_check_feedback}}\n\n"
+    "Be brief. Return a short message naming the files you wrote."
+)
+
+#: Advice on the gate card for fast modes: a one-liner suggesting full create
+#: for large repository changes.
+FAST_GATE_ADVICE = (
+    "For big repository changes, full create/design researches more deeply."
+)
 
 QA_PROMPT = (
     "Perform one focused QA review of the requested change. Brief: {{brief}}\n"
@@ -243,19 +313,20 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False, package: bo
 
 
 class CreateFastMode(CreateMode):
-    """create's front cut to one strategist, then design_fast's pieces: a workspace builder,
-    the package check as its focused check, one focused QA, and create's install."""
+    """Short research → short design → approval gate, then the fast build: a workspace
+    builder, the package check as its focused check, one focused QA, and create's install.
+    The short front end (``wire_front_end_short``) replaces the old standalone strategist."""
 
     name = "create_fast"
-    description = "create a small package with one sequential strategist, coder and QA agent"
-    plan_first = True
+    description = "create a small package with short research and design, then one coder and QA agent"
 
     @classmethod
     def declare(cls) -> dict[str, Knob]:
         knobs = super().declare()
         # create's research and review knobs, and the full build loop's, which design_fast
-        # does not declare either.
-        for name in ("design_attempts", "design_review_attempts", "check_attempts", "review_attempts",
+        # does not declare either.  design_review_attempts stays: the short front
+        # end's gate_design_review uses it (advisory only at 0).
+        for name in ("design_attempts", "check_attempts", "review_attempts",
                      "fix_rounds", "judge_rereads", "self_check_fixups", "self_check_timeout_s",
                      "builder_timeout_s", *plan_step.KNOBS):
             knobs.pop(name, None)
@@ -275,12 +346,42 @@ class CreateFastMode(CreateMode):
                           resource_role="work",
                           writes=(*full.nodes["prepare"].writes, "repair.txt"),
                           produces=(*full.nodes["prepare"].produces, "repair_feedback", "repairs_used")))
-        # The selected reference only: no survey text, so no `survey.md` (`create_ops.survey`).
         graph.add(replace(full.nodes["survey"], call=f"{OPS}:survey_package", resource_role="work",
                           writes=("survey.json",),
                           notes="record only the explicitly requested reference; fast mode does not research other packages"))
-        if self.plan_first:
-            _strategy_node(graph, artifact=False)
+
+        from refactory_dsh.build_loop import ACCEPTANCE_BASELINE
+        from refactory_dsh.create_ops import API_FILE, REFERENCE_FILE
+
+        wire_front_end_short(
+            graph,
+            research_prompt=SHORT_RESEARCH_PACKAGE_PROMPT,
+            research_reads=("brief.json", "survey.json", API_FILE, REFERENCE_FILE),
+            research_writes=("research-plan.json", "pitfalls.md"),
+            design_prompt=SHORT_DESIGN_PACKAGE_PROMPT,
+            design_reads=("brief.json", "survey.json", "research-plan.json",
+                          "reviews/design-review-feedback.txt", API_FILE, REFERENCE_FILE),
+            check_claims_call=f"refactory_dsh.create_ops:check_package_claims",
+            design_review_evaluator=f"refactory_dsh.create_ops:gate_package_design_review",
+            design_review_reads=("design.md", "brief.json", "research/"),
+            design_review_produces=(
+                "design_review_feedback", "design_review_attempts_used",
+                "design_review_rewrites", "design_review_findings",
+                "pitfall_coverage", "finding_coverage",
+                "design_review_status", "design_card",
+                "design_review_advisory", "design_review_blocking",
+                "gate_strategy_feedback", "reloop_scope",
+                "reloop_scope_reason", "gate_revision_instruction",
+                "finish_gate"),
+            gate_notes=(
+                "{{design_card}}\n\n"
+                "Approve the design before the package is built? The coder writes "
+                "it from design.md. Answer proceed to build; reloop to revise. "
+                + FAST_GATE_ADVICE
+            ),
+            gate_reads=("design.md", "brief.json"),
+        )
+
         from refactory_dsh.build_loop import (BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_INTRO_FAST,
                                               WORKSPACE_STOP)
         graph.add(Node(
@@ -288,8 +389,7 @@ class CreateFastMode(CreateMode):
             prompt_template=(
                 "Current stage: write the package in your workspace.\n"
                 + self.intent + "\nPackage name: {{name}}\nBrief: {{brief}}\n"
-                + ("Implementation plan: {{implementation_plan}}\n" if self.plan_first else "")
-                +
+                "## The design\nRead the approved design from `design.md` in the run directory.\n\n"
                 "Class of work: {{class_of_work}}\nInputs: {{requires_input}}\n"
                 "API: {{api}}\nSelected reference: {{survey}}\nReference source: {{reference}}\n"
                 + REFERENCE_LINE +
@@ -307,13 +407,11 @@ class CreateFastMode(CreateMode):
                 + WORKSPACE_INTRO_FAST
                 + PACKAGE_SELF_CHECK_FAST
                 + WORKSPACE_STOP
-            ), reads=("brief.json", "survey.json", "repair.txt", "check-record.json", "api.md",
-                      "reference.md")
-                     + (("implementation-plan.txt",) if self.plan_first else ()),
+            ), reads=("brief.json", "design.md", "survey.json", "repair.txt", "check-record.json",
+                      "api.md", "reference.md"),
             writes=(repo_change.EMIT_FILE,), produces=("emit",),
             feedback_keys=("repair_feedback",),
             workspace=dict(BUILDER_WORKSPACE),
-            # The hard maximum only: the model client stops a silent builder sooner.
             timeout_s=BUILDER_TIMEOUT_S,
             notes="write the package in a clone of the last attempt; its diff is the emission",
         ))
@@ -338,11 +436,103 @@ class CreateFastMode(CreateMode):
         graph.add(install_gate)
         graph.add(Node("done", "op", call="refactory_dsh.design_ops:noop",
                        notes="terminal node after the package is installed"))
-        if self.plan_first:
-            graph.connect("survey", "strategy")
-            graph.connect("strategy", "emit")
-        else:
-            graph.connect("survey", "emit")
+
+        # ── edges ──
+        graph.connect("prepare", "survey")
+        graph.connect("survey", SHORT_RESEARCH)
+        # wire_front_end_short wired: short_research → short_design →
+        # check_design_claims → gate_design_review → gate_strategy,
+        # gate_strategy → short_design (reloop).
+        graph.connect(APPROVAL, "emit", condition="proceed")
+        for source, target in (("emit", "materialise"),
+                               ("materialise", "gate_emit"), ("report", "install"),
+                               ("install", "install_gate")):
+            graph.connect(source, target)
+        graph.connect("gate_emit", "focused_check", condition="proceed")
+        graph.connect("gate_emit", "emit", condition="reloop")
+        graph.connect("gate_qa", "report", condition="proceed")
+        graph.connect("install_gate", "done", condition="proceed")
+        graph.connect("install_gate", "emit", condition="reloop")
+        return graph
+
+
+class EditFastMode(CreateFastMode):
+    """edit_fast: a small package revision directly — no research, no design, just the
+    coder, the package check, one focused QA, and create's install."""
+    name = "edit_fast"
+    description = "make a small package revision directly with one coder, focused QA and regression validation"
+    intent = EditMode.intent
+
+    @classmethod
+    def declare(cls) -> dict[str, Knob]:
+        knobs = super().declare()
+        knobs.pop("design_review_attempts", None)
+        return knobs
+
+    def build(self) -> Graph:
+        full = CreateMode().build()
+        graph = Graph()
+        graph.add(replace(full.nodes["prepare"], call=f"{OPS}:prepare_package",
+                          resource_role="work",
+                          writes=(*full.nodes["prepare"].writes, "repair.txt"),
+                          produces=(*full.nodes["prepare"].produces, "repair_feedback", "repairs_used")))
+        graph.add(replace(full.nodes["survey"], call=f"{OPS}:survey_package", resource_role="work",
+                          writes=("survey.json",),
+                          notes="record only the explicitly requested reference; fast mode does not research other packages"))
+        from refactory_dsh.build_loop import (BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_INTRO_FAST,
+                                              WORKSPACE_STOP)
+        graph.add(Node(
+            "emit", "agent", role="builder", resource_role="work",
+            prompt_template=(
+                "Current stage: write the package in your workspace.\n"
+                + self.intent + "\nPackage name: {{name}}\nBrief: {{brief}}\n"
+                "Class of work: {{class_of_work}}\nInputs: {{requires_input}}\n"
+                "API: {{api}}\nSelected reference: {{survey}}\nReference source: {{reference}}\n"
+                + REFERENCE_LINE +
+                "Last check: {{validation}}\nRepair findings: {{repair_feedback}}\n"
+                "Implement the smallest complete reusable package that satisfies the brief. "
+                "Use the supplied API and reference source directly. Inspect reference files "
+                "only to resolve a concrete missing dependency or detail; do not search for "
+                "other packages, read framework internals, delivery receipts or prior "
+                "acceptance histories. Preserve Task bindings, feedable inputs and required "
+                "artifact invariants. "
+                "The package check and one focused QA stage follow.\n\n"
+                + HARNESS_RULES
+                + PACKAGE_RULES
+                + BUILT_TOOL_RULES
+                + WORKSPACE_INTRO_FAST
+                + PACKAGE_SELF_CHECK_FAST
+                + WORKSPACE_STOP
+            ), reads=("brief.json", "survey.json", "repair.txt", "check-record.json", "api.md",
+                      "reference.md"),
+            writes=(repo_change.EMIT_FILE,), produces=("emit",),
+            feedback_keys=("repair_feedback",),
+            workspace=dict(BUILDER_WORKSPACE),
+            timeout_s=BUILDER_TIMEOUT_S,
+            notes="write the package in a clone of the last attempt; its diff is the emission",
+        ))
+        graph.add(repo_change.materialise_node(
+            call=f"{OPS}:materialise_artifact", resource_role="work",
+            knobs=("refusal_attempts",),
+        ))
+        graph.add(Node(
+            "gate_emit", "gate", evaluator=f"{OPS}:gate_emit", resource_role="work",
+            knobs=("repair_attempts",), writes=("fast-report.json", "repair.txt"),
+            produces=("repair_feedback", "repairs_used", "empty_emission_fingerprint"), max_iterations=4,
+            notes="send an emission materialise could not apply back to emit, within the repair bound",
+        ))
+        _qa_nodes(graph, artifact=True, package=True)
+        graph.add(Node(
+            "report", "op", call=f"{OPS}:report_package", resource_role="final_validation",
+            reads=("focused-qa.json", "focused-check.json"), writes=("create.json", "fast-report.json"),
+            produces=("created",), notes="report only observed checks and the actual repair limit",
+        ))
+        install, install_gate = create_delivery_nodes()
+        graph.add(install)
+        graph.add(install_gate)
+        graph.add(Node("done", "op", call="refactory_dsh.design_ops:noop",
+                       notes="terminal node after the package is installed"))
+        graph.connect("survey", "emit")
         for source, target in (("prepare", "survey"), ("emit", "materialise"),
                                ("materialise", "gate_emit"), ("report", "install"),
                                ("install", "install_gate")):
@@ -351,17 +541,8 @@ class CreateFastMode(CreateMode):
         graph.connect("gate_emit", "emit", condition="reloop")
         graph.connect("gate_qa", "report", condition="proceed")
         graph.connect("install_gate", "done", condition="proceed")
-        # Never taken (`package_delivery.gate_install` halts instead), as design's delivery
-        # gate's reloop goes back to the builder.
         graph.connect("install_gate", "emit", condition="reloop")
         return graph
-
-
-class EditFastMode(CreateFastMode):
-    name = "edit_fast"
-    description = "make a small package revision directly with one coder, focused QA and regression validation"
-    intent = EditMode.intent
-    plan_first = False
 
 
 class DesignFastMode(DesignMode):
@@ -373,7 +554,7 @@ class DesignFastMode(DesignMode):
         knobs = super().declare()
         knobs.pop("check_attempts")
         knobs.pop("review_attempts")
-        knobs.pop("design_review_attempts")
+        # design_review_attempts stays: the short front end's gate uses it.
         knobs.pop("judge_rereads")  # design's judges; design_fast has a focused QA instead
         knobs.pop("self_check_fixups")
 
@@ -416,13 +597,44 @@ class DesignFastMode(DesignMode):
                       "research_review", "research_scope",
                       "research_scope_reason", "qa_gate",
                       "overwatch_review", "design_review_feedback", "design_review_findings",
+                      "design_review_status", "claims_check_feedback",
+                      "gate_strategy_feedback", "gate_revision_instruction",
                       "deliverable_kind", "review_instructions", "verification_methods",
                       "stub_warning", "requirements_and_corrections",
                       "source_project", "source_files", "repair_feedback", "repairs_used",
                       *repo_change.produces()),
             notes="read the artifact brief, and say where the run works",
         ))
-        _strategy_node(graph, artifact=True)
+
+        wire_front_end_short(
+            graph,
+            research_prompt=SHORT_RESEARCH_ARTIFACT_PROMPT,
+            research_reads=("brief.json", "source-manifest.json"),
+            research_writes=("research-plan.json", "pitfalls.md"),
+            design_prompt=SHORT_DESIGN_ARTIFACT_PROMPT,
+            design_reads=("brief.json", "source-manifest.json", "research-plan.json",
+                          "reviews/design-review-feedback.txt"),
+            check_claims_call="refactory_dsh.design_claims:check_design_claims",
+            design_review_evaluator=f"refactory_dsh.design_ops:gate_design_review",
+            design_review_reads=("design.md", "brief.json", "research/"),
+            design_review_produces=(
+                "design_review_feedback", "design_review_attempts_used",
+                "design_review_rewrites", "design_review_findings",
+                "pitfall_coverage", "finding_coverage",
+                "design_review_status", "design_card",
+                "design_review_advisory", "design_review_blocking",
+                "gate_strategy_feedback", "reloop_scope",
+                "reloop_scope_reason", "gate_revision_instruction",
+                "finish_gate"),
+            gate_notes=(
+                "{{design_card}}\n\n"
+                "Approve the design before the artifact is written? "
+                "Answer proceed to build; reloop to revise. "
+                + FAST_GATE_ADVICE
+            ),
+            gate_reads=("design.md",),
+        )
+
         from refactory_dsh.build_loop import BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_BRIEFING_FAST
         from refactory_dsh.create_ops import VERIFIER_RESPONSE_FILE
         graph.add(Node(
@@ -430,7 +642,7 @@ class DesignFastMode(DesignMode):
             prompt_template=(
                 "Current stage: make the change in your workspace.\n"
                 "Build artifact {{name}}. Brief: {{brief}}\n"
-                "Implementation plan: {{implementation_plan}}\n"
+                "## The design\nRead the approved design from `design.md` in the run directory.\n\n"
                 "Required check: {{check}}\n"
                 "Repair feedback: {{repair_feedback}}\n"
                 "Implement the smallest complete change. Read the relevant project files to make "
@@ -443,11 +655,10 @@ class DesignFastMode(DesignMode):
                 "repair feedback names verifier findings, answer each in your final message: the "
                 "finding, then fixed, or rebutted: <reason> <file:line>. The final message is saved "
                 f"as {VERIFIER_RESPONSE_FILE}.\n"
-            ), reads=("brief.json", "source-manifest.json", "implementation-plan.txt", "repair.txt", "check-record.json"),
+            ), reads=("brief.json", "design.md", "source-manifest.json", "repair.txt", "check-record.json"),
             writes=(repo_change.EMIT_FILE, VERIFIER_RESPONSE_FILE), produces=("emit",),
             feedback_keys=("repair_feedback",),
             workspace=dict(BUILDER_WORKSPACE),
-            # The hard maximum only: the model client stops a silent builder sooner.
             timeout_s=BUILDER_TIMEOUT_S,
             notes="make the change in a clone of the last attempt; its diff is the emission",
         ))
@@ -474,8 +685,11 @@ class DesignFastMode(DesignMode):
             reads=("focused-qa.json", "focused-check.json"), writes=("design.json", "fast-report.json"),
             produces=("designed",), notes="report only observed checks and the actual repair limit",
         ))
-        graph.connect("prepare", "strategy")
-        graph.connect("strategy", "emit")
+        graph.connect("prepare", SHORT_RESEARCH)
+        # wire_front_end_short wired: short_research → short_design →
+        # check_design_claims → gate_design_review → gate_strategy,
+        # gate_strategy → short_design (reloop).
+        graph.connect(APPROVAL, "emit", condition="proceed")
         graph.connect("emit", "materialise")
         graph.connect("materialise", "gate_emit")
         graph.connect("gate_emit", "focused_check", condition="proceed")

@@ -970,6 +970,26 @@ class FakeModel:
             (root / "pitfalls.md").write_text(
                 "# Pitfalls\n\n(scripted fixture)\n"
             )
+        # Short front end: short_research writes pitfalls.md and research/ beside
+        # the text that capture_final puts into research-plan.json.
+        if answer and "research what the builder needs" in prompt.lower() and workdir is not None:
+            from pathlib import Path
+
+            root = Path(workdir)
+            (root / "pitfalls.md").write_text("# Pitfalls\n\n(scripted fixture)\n")
+            finding = root / "research" / "finding.md"
+            finding.parent.mkdir(parents=True, exist_ok=True)
+            finding.write_text("### FND-structure-1 — target structure\n\n# Structure\n\nDetails.\n")
+        # Short front end: short_design writes design.md beside the text that
+        # capture_final puts into strategy.json.
+        if answer and "write the strategy and design for" in prompt.lower() and workdir is not None:
+            from pathlib import Path
+
+            root = Path(workdir)
+            (root / "design.md").write_text(
+                "# Design\n\n## Summary\nFix the assertion.\n\n"
+                "## Changes\n- answer.py: fix the assertion value\n"
+            )
         # The code reviewer names each correction's sites for the correction audit (C52),
         # in one JSON object at the end of its report: from ``_correction_sites`` (by
         # requirement id or text), as the evidence map below does.

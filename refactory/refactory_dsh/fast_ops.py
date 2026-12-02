@@ -51,6 +51,15 @@ def survey_package(ctx: Any) -> dict[str, Any]:
 from refactory_dsh.paths import _source_manifest  # moved to paths.py; re-exported for callers  # noqa: E402
 
 
+_DESIGN_FRONT_FACTS = {
+    "claims_check_feedback": "",
+    "design_review_status": "",
+    "gate_strategy_feedback": "",
+    "gate_revision_instruction": "",
+    "design_review_feedback": "(no design review has run yet)",
+}
+
+
 def prepare_artifact(ctx: Any) -> dict[str, Any]:
     """design's prepare, without delivery: fast mode has no approval gate to show one at.
 
@@ -79,7 +88,8 @@ def prepare_artifact(ctx: Any) -> dict[str, Any]:
                         emit_scope=COPY_SCOPE.format(source=source, files=json.dumps(sorted(manifest))))
     ctx.write_text("repair.txt", "(initial implementation; no repair requested)\n")
     ctx.write_json("source-manifest.json", {"source_project": source, "files": manifest})
-    return {**prepared, "source_project": source, "source_files": json.dumps(sorted(manifest)),
+    return {**prepared, **_DESIGN_FRONT_FACTS,
+            "source_project": source, "source_files": json.dumps(sorted(manifest)),
             **FAST_UNREFUSED, "repair_feedback": "(initial implementation)", "repairs_used": 0}
 
 
