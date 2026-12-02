@@ -243,6 +243,49 @@ def test_a_builder_is_told_one_thing_about_subagents_per_mode():
         assert "Do not delegate or launch research" not in prompt, key
 
 
+def test_fast_package_modes_declare_package_check_writes_on_focused_check():
+    """create_fast and edit_fast run the package check as their focused_check; the node
+    must declare PACKAGE_CHECK_WRITES so the runtime allows the receipts."""
+    graphs = _graphs()
+    for key in ("create_fast", "edit_fast"):
+        node = graphs[key].nodes["focused_check"]
+        assert set(build_loop.PACKAGE_CHECK_WRITES) <= set(node.writes), key
+
+
+def test_package_check_writes_covers_every_receipt_the_check_can_write():
+    """Every file the package check and its helpers write through ctx must be in
+    PACKAGE_CHECK_WRITES.  A missing entry causes an ExecutionError at runtime:
+    'the node wrote a file that wasn't declared in its writes'."""
+    from refactory_dsh import adversarial, claim_check, hygiene, input_guard
+    from refactory_dsh import package_check, platform_cases, success_author
+    from refactory_dsh import input_probe
+
+    declared = set(build_loop.PACKAGE_CHECK_WRITES)
+    # Every stage's receipt (package_check._RECEIPTS) must be declared.
+    for stage, name in package_check._RECEIPTS.items():
+        assert name in declared, f"stage {stage!r} receipt {name!r} not in PACKAGE_CHECK_WRITES"
+    # The reused self-check's receipts must also be declared.
+    for name in package_check.REUSED_RECEIPTS:
+        assert name in declared, f"reused receipt {name!r} not in PACKAGE_CHECK_WRITES"
+    # Other ctx writes: the receipt constants from each helper module.
+    assert adversarial.RECEIPT in declared
+    assert adversarial.LOCKS in declared
+    assert claim_check.RECEIPT in declared
+    assert hygiene.ADVICE in declared
+    assert input_guard.DAMAGE_FILE in declared
+    assert platform_cases.RECEIPT in declared
+    assert success_author.RECEIPT in declared
+    assert input_probe.RECEIPT in declared
+    # The directory the success author retires cases into.
+    assert success_author.RETIRED + "/" in declared
+    # The archive list (create_ops.archive_receipts) must be a subset.
+    from refactory_dsh import create_ops
+    import inspect
+    source = inspect.getsource(create_ops.archive_receipts)
+    for name in package_check._RECEIPTS.values():
+        assert name in source, f"archive_receipts does not list {name!r}"
+
+
 def test_no_one_is_asked_for_a_net_test_count_nothing_reads():
     """Builders write no pull request, and nothing carries a builder's completion message
     into the report, so no builder is asked to state a net test count and no reviewer holds
