@@ -376,11 +376,11 @@ class _ResumeMixin:
             current = getattr(self.config, key)
             if self._shape_value(key, current) == self._shape_value(key, value):
                 continue
-            if key == "integrity_judge" and self._shape_value(key, value) == "off":
-                continue
             given = (key in overrides if isinstance(overrides, dict)
                      else current != getattr(defaults, key))
             if given:
+                if key == "integrity_judge" and self._shape_value(key, value) == "off":
+                    continue
                 raise LoopError(
                     f"this run was started with {key} {self._shown(key, value)} and this "
                     f"resume asks for {key} {self._shown(key, current)}; resume it without "
