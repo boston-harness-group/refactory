@@ -246,10 +246,11 @@
                                       [--target REPO] [--base BASE]
                                       [--no-worktree] [--setup SETUP]
                                       [--generate GENERATE] [--no-pr]
-                                      [--no-graph] [--refine PR]
-                                      [--review-comments] [--finish]
-                                      [--items ID[,ID...]] [--knob NAME=VALUE]
-                                      [--workdir WORKDIR] [--unverified-ok]
+                                      [--no-graph] [--force-fast]
+                                      [--refine PR] [--review-comments]
+                                      [--finish] [--items ID[,ID...]]
+                                      [--knob NAME=VALUE] [--workdir WORKDIR]
+                                      [--unverified-ok]
                                       [--worker-backend WORKER_BACKEND]
                                       [--effort EFFORT]
                                       [--setting-sources SETTING_SOURCES]
@@ -315,6 +316,9 @@ options:
   --no-graph            design only: skip the code knowledge graph build (also
                         REFACTORY_CODE_GRAPH=0, or &quot;code_graph&quot;: {&quot;enabled&quot;:
                         false} in refactory.workers.json)
+  --force-fast          override the automatic routing from create_fast to
+                        full create when the brief targets a repository or
+                        folder
   --refine PR           design only: follow up an open pull request (its URL
                         or owner/repo#number); the run starts from its branch
                         and updates it
