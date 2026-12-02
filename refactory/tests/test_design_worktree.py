@@ -530,6 +530,22 @@ def test_a_run_whose_graph_predates_the_refusal_fact_still_materialises(repo, tm
     assert json.loads((run / "facts.json").read_text())["files"] == ["tool.py"]
 
 
+def test_materialise_tolerates_missing_name_fact(repo, tmp_path):
+    """A builder-written mode's graph may lack a 'name' fact; materialise must
+    not crash with KeyError (c2_m8: 'KeyError: name')."""
+    run = tmp_path / "run"
+    worktree.create(repo, "HEAD", "abcdef112233", run)
+    lowering.write_declarations(DesignMode().state_dict(), run)
+    (run / "facts.json").write_text(json.dumps({"check": "python tool.py"}))
+    (run / "emit.txt").write_text(render({"tool.py": "print(1)\n"}))
+    node_runner.run_node(f"{repo_change.OPS}:materialise", workdir=run, node_id="materialise")
+    facts = json.loads((run / "facts.json").read_text())
+    assert facts["files"] == ["tool.py"]
+    found = worktree.recorded(run)
+    msg = worktree.git(found.path, "log", "-1", "--format=%s")
+    assert msg.startswith("mode: attempt 1")
+
+
 def test_an_emit_that_edits_the_worktree_is_refused(repo, tmp_path):
     """The worktree is the run's own, but only materialise writes it (#319)."""
     run = tmp_path / "run"

@@ -466,3 +466,12 @@ def test_fast_package_survey_declares_only_what_it_writes():
         assert cls().build().nodes["survey"].writes == ("survey.json",), cls.__name__
     from refactory_dsh.create import CreateMode
     assert SURVEY_FILE in CreateMode().build().nodes["survey"].writes
+
+
+def test_focused_check_declares_package_advice_write():
+    """focused_check must declare package-advice.md so the hygiene advisories
+    don't trip the undeclared-write guard (d1_m8)."""
+    from refactory_dsh.hygiene import ADVICE
+    for cls in (CreateFastMode, EditFastMode):
+        node = cls().build().nodes["focused_check"]
+        assert ADVICE in node.writes, f"{cls.__name__} focused_check is missing {ADVICE}"

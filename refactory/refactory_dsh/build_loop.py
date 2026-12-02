@@ -61,7 +61,8 @@ PACKAGE_CHECK_KNOBS = ("smoke_timeout_s", "smoke_items", "sample_knobs", "profil
 #: probe's (`input_probe`), and the input guard's record of damage to the person's input.
 PACKAGE_CHECK_WRITES = ("smoke.json", "revision.json", "empty-input.json", "adversarial.json",
                         "probe.json", "input-damage.json", "platform-cases.json",
-                        "authored-cases.json", "authored-cases/", "adversarial-locks.json")
+                        "authored-cases.json", "authored-cases/", "adversarial-locks.json",
+                        "package-advice.md")
 
 #: What design mode's builder reads (`wire_build_loop`'s ``emit_reads``). A declared input
 #: must exist on the spine, so a mode whose front writes no code map leaves it out.

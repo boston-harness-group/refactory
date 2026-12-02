@@ -1092,7 +1092,8 @@ def _commit_emission(ctx: Any) -> dict[str, Any]:
     # commit an attempt.
     fixup = bool(int(ctx.facts.get("self_check_fixup_count") or 0))
     try:
-        advanced = worktree.commit_attempt(ctx.workdir, files, f"{ctx.facts['name']}: attempt {attempt}",
+        run_name = ctx.facts.get('name') or 'mode'
+        advanced = worktree.commit_attempt(ctx.workdir, files, f"{run_name}: attempt {attempt}",
                                            deletes, amending=fixup)
     except BaseException:
         # On any commit failure during a merge, abort so the worktree is clean.
@@ -1138,8 +1139,11 @@ def _materialise_directory(ctx: Any, source: Path | None, files: tuple[str, ...]
     Always writes ``changed-functions.json`` (empty list when no diff exists).
     """
     checked, _, _ = _emitted(ctx.read_text(EMIT_FILE), edits=False)
-    root = _artifact_root(str(ctx.facts["name"]))
-    _claim(str(ctx.facts["name"]), ctx.workdir)
+    run_name = str(ctx.facts.get("name") or "")
+    if not run_name:
+        raise ValueError("materialise needs a 'name' fact to place the artifact directory")
+    root = _artifact_root(run_name)
+    _claim(run_name, ctx.workdir)
     target_guard.warn_if_moved(ctx.workdir)
     if source is not None and (root == source or root in source.parents):
         raise ValueError("output artifact may not replace the source project")
