@@ -3,11 +3,13 @@
 The renderer is deterministic: the same state always produces the same source,
 and it is lossless — every field the graph schema has is preserved.  The output
 is plain ``graph.add(Node(...))`` / ``graph.connect(...)`` calls that an author
-would write by hand.
+would write.
 
 ``replace_build`` splices the rendered method into an existing ``mode.py``,
 keeping every other byte intact (imports, other methods, helpers).  The
 companion ``replace_declare`` does the same for ``declare()``.
+
+Ports and memory are not rendered: the outer loop cannot edit them.
 
 Designed to be SHARED: the outer loop's ``adopt`` and the create stack's
 ``graph-op`` both use the same renderer to write mode source from a state dict.
@@ -44,6 +46,62 @@ _KNOB_DEFAULTS = {
     "required": False,
 }
 
+# ── import lines the replace_* functions inject when missing ─────────────
+
+_GRAPH_IMPORT = "from refactory_dsh.nn.graph import Graph, Node\n"
+_KNOB_IMPORT = "from refactory_dsh.nn.knob import Knob\n"
+
+
+def _has_bare_name(source: str, name: str) -> bool:
+    """True when *name* is importable as a bare name in *source*.
+
+    Checks ``from ... import ..., name, ...`` and ``import name``.  Also
+    matches ``from refactory_dsh import nn`` when the rendered code uses bare
+    ``Graph``/``Node``/``Knob`` — but those come through ``nn.Graph``, not
+    bare ``Graph``, so this returns False and the import is added.
+    """
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                bound = alias.asname or alias.name
+                if bound == name:
+                    return True
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                bound = alias.asname or alias.name
+                if bound == name:
+                    return True
+    return False
+
+
+def _ensure_imports(source: str, needed: dict[str, str]) -> str:
+    """Add import lines for names not already importable as bare names."""
+    missing_lines: list[str] = []
+    seen: set[str] = set()
+    for name, import_line in needed.items():
+        if not _has_bare_name(source, name) and import_line not in seen:
+            missing_lines.append(import_line)
+            seen.add(import_line)
+    if not missing_lines:
+        return source
+    tree = ast.parse(source)
+    last_import_line = 0
+    for node in ast.iter_child_nodes(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            end = node.end_lineno or node.lineno
+            if end > last_import_line:
+                last_import_line = end
+    lines = source.splitlines(keepends=True)
+    insert_pos = last_import_line
+    block = "".join(missing_lines)
+    before = "".join(lines[:insert_pos])
+    after = "".join(lines[insert_pos:])
+    if before and not before.endswith("\n"):
+        before += "\n"
+    return before + block + after
+
+
 # ── public API ────────────────────────────────────────────────────────────
 
 
@@ -66,6 +124,9 @@ def render_build(state: dict[str, Any]) -> str:
     for node_id in ordered:
         lines.append(_render_node_add(graph.nodes[node_id]))
 
+    if not start and graph.nodes:
+        lines.append('        graph.start = ""')
+
     node_pos = {nid: i for i, nid in enumerate(ordered)}
     for edge in sorted(graph.edges,
                        key=lambda e: (node_pos.get(e.source, len(ordered)),
@@ -76,12 +137,24 @@ def render_build(state: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def render_declare(state: dict[str, Any]) -> str:
+def render_declare(
+    state: dict[str, Any],
+    *,
+    defaults: str = "values",
+) -> str:
     """Render the knobs portion of a state dict as a ``declare()`` class method.
 
-    Each knob's current *value* becomes the rendered default, so the rendered
-    class produces the same state when instantiated.
+    *defaults* controls what becomes the rendered ``Knob`` default:
+
+    * ``"values"`` (the default): the knob's current *value* becomes the
+      default, so the rendered class reproduces the exact same state.
+      This is what ``adopt`` wants.
+    * ``"original"``: the knob's ``spec.default`` is kept as the default,
+      and the current value is left as-is.  This is what ``graph-op``'s
+      in-place edits want, so the author's declared defaults survive.
     """
+    if defaults not in ("values", "original"):
+        raise ValueError(f"defaults must be 'values' or 'original', got {defaults!r}")
     knobs = state.get("knobs") or {}
     if not knobs:
         return (
@@ -98,8 +171,13 @@ def render_declare(state: dict[str, Any]) -> str:
     for name in sorted(knobs):
         entry = knobs[name]
         spec = entry.get("spec", {})
-        value = entry.get("value", spec.get("default"))
-        lines.append(f"            {name!r}: {_render_knob(spec, value)},")
+        if defaults == "values":
+            value = entry.get("value", spec.get("default"))
+        else:
+            value = spec.get("default")
+        prefix = f"            {name!r}: "
+        knob_str = _render_knob(spec, value, line_budget=100 - len(prefix) - 1)
+        lines.append(f"{prefix}{knob_str},")
     lines.append("        }")
     return "\n".join(lines)
 
@@ -109,13 +187,18 @@ def replace_build(source: str, class_name: str, new_build: str) -> str:
 
     Everything outside the method is preserved byte-for-byte.
     *class_name* is the Python class name (e.g. ``RandomWalk``), not the
-    mode's ``name`` attribute.
+    mode's ``name`` attribute.  Missing ``Graph`` / ``Node`` imports are added.
     """
+    source = _ensure_imports(source, {"Graph": _GRAPH_IMPORT, "Node": _GRAPH_IMPORT})
     return _replace_method(source, class_name, "build", new_build)
 
 
 def replace_declare(source: str, class_name: str, new_declare: str) -> str:
-    """Replace ``declare()`` in the class *class_name* with *new_declare*."""
+    """Replace ``declare()`` in the class *class_name* with *new_declare*.
+
+    Missing ``Knob`` import is added.
+    """
+    source = _ensure_imports(source, {"Knob": _KNOB_IMPORT})
     return _replace_method(source, class_name, "declare", new_declare)
 
 
@@ -138,11 +221,15 @@ def add_knob_to_declare(source: str, class_name: str, knob_name: str,
             f"        return {{{knob_name!r}: {_render_knob(knob.spec(), knob.default)}}}"
         )
         return _insert_method(source, cls, new_declare)
-    # Check if knob already exists
-    source_lines = source.splitlines(keepends=True)
-    method_text = "".join(source_lines[method.lineno - 1:method.end_lineno or len(source_lines)])
-    if repr(knob_name) in method_text or f'"{knob_name}"' in method_text:
+    if _knob_exists_in_declare(method, knob_name):
         return source
+    ret = _find_return_dict(method)
+    if ret is not None and isinstance(ret, ast.DictComp):
+        raise ValueError(
+            f"{class_name}.declare() uses a dict comprehension; "
+            "add_knob_to_declare cannot insert into it"
+        )
+    source_lines = source.splitlines(keepends=True)
     # Find the closing brace of the return dict and insert before it
     start_line = method.lineno - 1
     end_line = method.end_lineno or len(source_lines)
@@ -152,7 +239,8 @@ def add_knob_to_declare(source: str, class_name: str, knob_name: str,
         if stripped.endswith("}"):
             leading_ws = line[: len(line) - len(line.lstrip())]
             indent = leading_ws + "    "
-            entry_line = f"{indent}{knob_name!r}: {_render_knob(knob.spec(), knob.default)},\n"
+            prefix_len = len(indent) + len(repr(knob_name)) + 2
+            entry_line = f"{indent}{knob_name!r}: {_render_knob(knob.spec(), knob.default, line_budget=100 - prefix_len - 1)},\n"
             # Single-line return dict: rewrite to multi-line
             trimmed = stripped.lstrip()
             if trimmed.startswith("return") and "{" in trimmed:
@@ -366,6 +454,14 @@ def _render_value(value: Any) -> str:
         return repr(value)
     if isinstance(value, bool):
         return repr(value)
+    if isinstance(value, float):
+        if value != value:
+            return "float('nan')"
+        if value == float("inf"):
+            return "float('inf')"
+        if value == float("-inf"):
+            return "float('-inf')"
+        return repr(value)
     if isinstance(value, (int, float)):
         return repr(value)
     if isinstance(value, tuple):
@@ -394,11 +490,31 @@ def _render_value(value: Any) -> str:
     return repr(value)
 
 
-def _render_knob(spec: dict[str, Any], value: Any) -> str:
+_KNOB_ARG_INDENT = "                "
+
+
+def _render_knob(spec: dict[str, Any], value: Any,
+                 line_budget: int = _WRAP_WIDTH) -> str:
     """Render a Knob constructor call with *value* as the default."""
-    parts = [f"{_render_value(value)}"]
+    parts = _knob_parts(spec, value)
+    single = f"Knob({', '.join(parts)})"
+    if len(single) <= line_budget:
+        return single
+    return (
+        f"Knob(\n{_KNOB_ARG_INDENT}"
+        + f",\n{_KNOB_ARG_INDENT}".join(parts)
+        + f",\n{_ARG_INDENT})"
+    )
+
+
+def _knob_parts(spec: dict[str, Any], value: Any) -> list[str]:
+    """Build the argument list for a Knob(...) call."""
+    if isinstance(value, str):
+        parts: list[str] = [_wrap_string(value)]
+    else:
+        parts = [_render_value(value)]
     kind = spec.get("kind", "float")
-    parts.append(f"{kind!r}")
+    parts.append(repr(kind))
     lo = spec.get("lo")
     hi = spec.get("hi")
     if lo is not None:
@@ -410,15 +526,38 @@ def _render_knob(spec: dict[str, Any], value: Any) -> str:
         parts.append(f"enum={_render_value(enum_vals)}")
     str_values = tuple(spec.get("values") or ())
     if str_values:
-        parts.append(f"values={_render_value(str_values)}")
+        parts.append(f"values={_wrap_tuple(str_values)}")
     if spec.get("frozen"):
         parts.append("frozen=True")
     desc = spec.get("description", "")
     if desc:
-        parts.append(f"description={desc!r}")
+        parts.append(f"description={_wrap_string(desc)}")
     if spec.get("required"):
         parts.append("required=True")
-    return f"Knob({', '.join(parts)})"
+    return parts
+
+
+# ── AST helpers ──────────────────────────────────────────────────────────
+
+
+def _knob_exists_in_declare(method: ast.FunctionDef, knob_name: str) -> bool:
+    """Check via AST whether *knob_name* is a key in declare's return dict."""
+    ret = _find_return_dict(method)
+    if ret is None:
+        return False
+    if isinstance(ret, ast.Dict):
+        for key in ret.keys:
+            if isinstance(key, ast.Constant) and key.value == knob_name:
+                return True
+    return False
+
+
+def _find_return_dict(method: ast.FunctionDef) -> ast.expr | None:
+    """Find the dict (or dict comp) in declare's return statement."""
+    for node in ast.walk(method):
+        if isinstance(node, ast.Return) and node.value is not None:
+            return node.value
+    return None
 
 
 # ── AST-located method replacement ────────────────────────────────────────
@@ -436,7 +575,6 @@ def _replace_method(source: str, class_name: str, method_name: str,
 
     source_lines = source.splitlines(keepends=True)
 
-    # Find decorators above the method
     start = method.lineno - 1
     for dec in method.decorator_list:
         if dec.lineno - 1 < start:
@@ -445,24 +583,24 @@ def _replace_method(source: str, class_name: str, method_name: str,
     end = method.end_lineno
     if end is None:
         end = _method_end_fallback(source_lines, method)
-    # end is 1-indexed line number of the last line of the method
-
-    # Preserve any decorators that belong to the method
-    decorators = ""
-    for dec in method.decorator_list:
-        dec_start = dec.lineno - 1
-        dec_end = dec.end_lineno or dec.lineno
-        decorators += "".join(source_lines[dec_start:dec_end])
 
     before = "".join(source_lines[:start])
     after = "".join(source_lines[end:])
-    return before + decorators + new_source + "\n" + after
+    return before + new_source + "\n" + after
 
 
 def _insert_method(source: str, cls: ast.ClassDef, method_source: str) -> str:
     """Insert a method at the end of a class body."""
     source_lines = source.splitlines(keepends=True)
     end = cls.end_lineno or len(source_lines)
+    cls_indent = cls.col_offset
+    body_indent = " " * (cls_indent + 4)
+    if method_source.startswith("    ") and cls_indent != 0:
+        dedented = "\n".join(
+            body_indent + line.lstrip() if line.strip() else line
+            for line in method_source.splitlines()
+        )
+        method_source = dedented
     before = "".join(source_lines[:end])
     after = "".join(source_lines[end:])
     return before + "\n" + method_source + "\n" + after
