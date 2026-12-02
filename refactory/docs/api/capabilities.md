@@ -9402,8 +9402,13 @@ Build a small reusable package with a strategist, a workspace coder and focused 
 
 ```json
 {
-  "description": "create a small package with one sequential strategist, coder and QA agent",
+  "description": "create a small package with short research and design, then one coder and QA agent",
   "edges": [
+    {
+      "condition": null,
+      "source": "check_design_claims",
+      "target": "gate_design_review"
+    },
     {
       "condition": null,
       "source": "emit",
@@ -9430,6 +9435,16 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "target": "focused_qa"
     },
     {
+      "condition": "proceed",
+      "source": "gate_design_review",
+      "target": "gate_strategy"
+    },
+    {
+      "condition": "reloop",
+      "source": "gate_design_review",
+      "target": "short_design"
+    },
+    {
       "condition": "reloop",
       "source": "gate_emit",
       "target": "emit"
@@ -9448,6 +9463,16 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "condition": "proceed",
       "source": "gate_qa",
       "target": "report"
+    },
+    {
+      "condition": "proceed",
+      "source": "gate_strategy",
+      "target": "emit"
+    },
+    {
+      "condition": "reloop",
+      "source": "gate_strategy",
+      "target": "short_design"
     },
     {
       "condition": null,
@@ -9481,18 +9506,27 @@ Build a small reusable package with a strategist, a workspace coder and focused 
     },
     {
       "condition": null,
-      "source": "strategy",
-      "target": "emit"
+      "source": "short_design",
+      "target": "check_design_claims"
+    },
+    {
+      "condition": null,
+      "source": "short_research",
+      "target": "short_design"
     },
     {
       "condition": null,
       "source": "survey",
-      "target": "strategy"
+      "target": "short_research"
     }
   ],
   "gates": [
     {
       "id": "gate_check",
+      "user": false
+    },
+    {
+      "id": "gate_design_review",
       "user": false
     },
     {
@@ -9504,6 +9538,10 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "user": false
     },
     {
+      "id": "gate_strategy",
+      "user": true
+    },
+    {
       "id": "install_gate",
       "user": false
     }
@@ -9511,6 +9549,14 @@ Build a small reusable package with a strategist, a workspace coder and focused 
   "guidance": "",
   "id": "default_pack/create_fast",
   "nodes": [
+    {
+      "call": "refactory_dsh.create_ops:check_package_claims",
+      "id": "check_design_claims",
+      "kind": "op",
+      "knobs": [],
+      "notes": "check cited paths, quoted lines and identifiers",
+      "role": "ceo"
+    },
     {
       "call": "refactory_dsh.design_ops:noop",
       "id": "done",
@@ -9573,6 +9619,17 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "role": "ceo"
     },
     {
+      "call": "refactory_dsh.create_ops:gate_package_design_review",
+      "gate_kind": "fn",
+      "id": "gate_design_review",
+      "kind": "gate",
+      "knobs": [
+        "design_review_attempts"
+      ],
+      "notes": "reloop to design only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
+      "role": "ceo"
+    },
+    {
       "call": "refactory_dsh.fast_ops:gate_emit",
       "gate_kind": "fn",
       "id": "gate_emit",
@@ -9593,6 +9650,15 @@ Build a small reusable package with a strategist, a workspace coder and focused 
         "check_attempt_cap"
       ],
       "notes": "repair only within the shared bound; unresolved findings are failure",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "gate_kind": "user",
+      "id": "gate_strategy",
+      "kind": "gate",
+      "knobs": [],
+      "notes": "{{design_card}}\n\nApprove the design before the package is built? The coder writes it from design.md. Answer proceed to build; reloop to revise. For big repository changes, full create/design researches more deeply.",
       "role": "ceo"
     },
     {
@@ -9650,13 +9716,23 @@ Build a small reusable package with a strategist, a workspace coder and focused 
     },
     {
       "call": "",
-      "id": "strategy",
+      "id": "short_design",
       "kind": "agent",
       "knobs": [
-        "strategy__system_prompt"
+        "short_design__system_prompt"
       ],
-      "notes": "one concise strategy, followed by one coder and one QA agent; no parallel workers",
-      "role": "strategist"
+      "notes": "write the strategy and design.md from the research, in one step",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "short_research",
+      "kind": "agent",
+      "knobs": [
+        "short_research__system_prompt"
+      ],
+      "notes": "one focused research step: target structure, pitfalls and success check; no subagents, no perspectives",
+      "role": "ceo"
     },
     {
       "call": "refactory_dsh.fast_ops:survey_package",
@@ -9738,6 +9814,18 @@ Build a small reusable package with a strategist, a workspace coder and focused 
         null
       ],
       "value": false,
+      "values": []
+    },
+    "design_review_attempts": {
+      "default": 0,
+      "description": "how many times a design whose ## Changes section is missing or empty is sent back for a rewrite before it goes to the approval gate as it is; every other finding is advisory and never sends it back",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        0,
+        2
+      ],
+      "value": 0,
       "values": []
     },
     "emit__system_prompt": {
@@ -9884,6 +9972,30 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "value": "",
       "values": []
     },
+    "short_design__system_prompt": {
+      "default": "",
+      "description": "system prompt for short_design",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "short_research__system_prompt": {
+      "default": "",
+      "description": "system prompt for short_research",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
     "single_shot": {
       "default": false,
       "description": "build the harness for one run of one thing, with no Task binding; the explicit alternative to naming a Task, and one of the two is required",
@@ -9918,18 +10030,6 @@ Build a small reusable package with a strategist, a workspace coder and focused 
         86400
       ],
       "value": 3600,
-      "values": []
-    },
-    "strategy__system_prompt": {
-      "default": "",
-      "description": "system prompt for strategy",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
       "values": []
     },
     "success_author": {
@@ -9977,7 +10077,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-    "reviewed_schema": "f6808969a93b8c49a055c4160a2862ad6744ad485b397b7a1bf3c47019f3ce95"
+    "reviewed_schema": "258b23e91a2b090d05942e2e19e20f1f8df83a4f5ae342c30375b5a804a9bf42"
   }
 }
 ```
@@ -11461,6 +11561,11 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
   "edges": [
     {
       "condition": null,
+      "source": "check_design_claims",
+      "target": "gate_design_review"
+    },
+    {
+      "condition": null,
       "source": "emit",
       "target": "materialise"
     },
@@ -11485,6 +11590,16 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "target": "fork_qa"
     },
     {
+      "condition": "proceed",
+      "source": "gate_design_review",
+      "target": "gate_strategy"
+    },
+    {
+      "condition": "reloop",
+      "source": "gate_design_review",
+      "target": "short_design"
+    },
+    {
       "condition": "reloop",
       "source": "gate_emit",
       "target": "emit"
@@ -11505,6 +11620,16 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "target": "report"
     },
     {
+      "condition": "proceed",
+      "source": "gate_strategy",
+      "target": "emit"
+    },
+    {
+      "condition": "reloop",
+      "source": "gate_strategy",
+      "target": "short_design"
+    },
+    {
       "condition": null,
       "source": "join_qa",
       "target": "gate_qa"
@@ -11517,12 +11642,17 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
     {
       "condition": null,
       "source": "prepare",
-      "target": "strategy"
+      "target": "short_research"
     },
     {
       "condition": null,
-      "source": "strategy",
-      "target": "emit"
+      "source": "short_design",
+      "target": "check_design_claims"
+    },
+    {
+      "condition": null,
+      "source": "short_research",
+      "target": "short_design"
     },
     {
       "condition": null,
@@ -11536,17 +11666,33 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "user": false
     },
     {
+      "id": "gate_design_review",
+      "user": false
+    },
+    {
       "id": "gate_emit",
       "user": false
     },
     {
       "id": "gate_qa",
       "user": false
+    },
+    {
+      "id": "gate_strategy",
+      "user": true
     }
   ],
   "guidance": "",
   "id": "default_pack/design_fast",
   "nodes": [
+    {
+      "call": "refactory_dsh.design_claims:check_design_claims",
+      "id": "check_design_claims",
+      "kind": "op",
+      "knobs": [],
+      "notes": "check cited paths, quoted lines and identifiers",
+      "role": "ceo"
+    },
     {
       "call": "",
       "id": "emit",
@@ -11601,6 +11747,17 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "role": "ceo"
     },
     {
+      "call": "refactory_dsh.design_ops:gate_design_review",
+      "gate_kind": "fn",
+      "id": "gate_design_review",
+      "kind": "gate",
+      "knobs": [
+        "design_review_attempts"
+      ],
+      "notes": "reloop to design only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
+      "role": "ceo"
+    },
+    {
       "call": "refactory_dsh.fast_ops:gate_emit",
       "gate_kind": "fn",
       "id": "gate_emit",
@@ -11622,6 +11779,15 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
         "fix_rounds"
       ],
       "notes": "repair only within the shared bound; unresolved findings are failure",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "gate_kind": "user",
+      "id": "gate_strategy",
+      "kind": "gate",
+      "knobs": [],
+      "notes": "{{design_card}}\n\nApprove the design before the artifact is written? Answer proceed to build; reloop to revise. For big repository changes, full create/design researches more deeply.",
       "role": "ceo"
     },
     {
@@ -11671,13 +11837,23 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
     },
     {
       "call": "",
-      "id": "strategy",
+      "id": "short_design",
       "kind": "agent",
       "knobs": [
-        "strategy__system_prompt"
+        "short_design__system_prompt"
       ],
-      "notes": "one concise strategy, followed by one coder and one QA agent; no parallel workers",
-      "role": "strategist"
+      "notes": "write the strategy and design.md from the research, in one step",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "short_research",
+      "kind": "agent",
+      "knobs": [
+        "short_research__system_prompt"
+      ],
+      "notes": "one focused research step: target structure, pitfalls and success check; no subagents, no perspectives",
+      "role": "ceo"
     },
     {
       "call": "",
@@ -11749,6 +11925,18 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
         1800
       ],
       "value": 180,
+      "values": []
+    },
+    "design_review_attempts": {
+      "default": 0,
+      "description": "how many times a design whose ## Changes section is missing or empty is sent back for a rewrite before it goes to the approval gate as it is; every other finding is advisory and never sends it back",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        0,
+        3
+      ],
+      "value": 0,
       "values": []
     },
     "emit__system_prompt": {
@@ -11859,9 +12047,9 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "value": "",
       "values": []
     },
-    "source_project": {
+    "short_design__system_prompt": {
       "default": "",
-      "description": "an existing directory copied into the artifact directory before the change is applied, instead of a worktree; it takes no target, base or setup",
+      "description": "system prompt for short_design",
       "frozen": false,
       "kind": "str",
       "range": [
@@ -11871,9 +12059,21 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "value": "",
       "values": []
     },
-    "strategy__system_prompt": {
+    "short_research__system_prompt": {
       "default": "",
-      "description": "system prompt for strategy",
+      "description": "system prompt for short_research",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "source_project": {
+      "default": "",
+      "description": "an existing directory copied into the artifact directory before the change is applied, instead of a worktree; it takes no target, base or setup",
       "frozen": false,
       "kind": "str",
       "range": [
@@ -11949,7 +12149,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small artifact with one sequential strategist, coder and QA agent, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none (`worktree=0` writes .factory/artifacts instead; `source_project` copies a directory there). The check runs in that worktree before focused QA. It has no approval gate, so it opens no pull request: the branch is left for you to push. The coder works in a prepared clone of the last attempt, whose diff becomes the attempt.",
-    "reviewed_schema": "f79d24768f5cff7472a7297d2e8c3a9deb1ebea50c4c54e6da4b116c4eafa5be"
+    "reviewed_schema": "6eec415bdfb5a0b5ca32f469decd2e33bbd4a9515083cd027e87ae91bf74ad4f"
   }
 }
 ```
