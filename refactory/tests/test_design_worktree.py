@@ -1175,9 +1175,9 @@ def test_design_fast_changes_a_repository_in_a_worktree_and_delivers_nothing(rep
         task={"name": NAME, "brief": "a tool", "check": "python tool.py", "target": str(repo),
         "setup": "python -c \"open('built.txt', 'w').write('built')\""})
     assert result.exit_ok, result.error
-    assert "a clone of the run's worktree at its last attempt" in model.prompts[3], \
+    assert "a clone of the run's worktree at its last attempt" in model.prompts[2], \
         "emit is told it works in a clone of the last attempt"
-    assert str(worktree.WRAPPER) in model.prompts[4], "focused QA is told how to run a command in the worktree"
+    assert str(worktree.WRAPPER) in model.prompts[3], "focused QA is told how to run a command in the worktree"
     assert (git(repo, "rev-parse", "HEAD"), (repo / "app.py").read_text()) == (head, "print('mine, not committed')\n")
     payload = _report(tmp_path / "run")
     assert (payload["target"], payload["base"]) == (str(repo.resolve()), head)

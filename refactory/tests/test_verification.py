@@ -572,7 +572,7 @@ def test_verifier_only_findings_cost_no_repair_fast_mode(tmp_path, monkeypatch):
     )
     assert result.exit_ok, result.error
     assert int(result.facts.get("repairs_used", 0)) == 0
-    assert len(model.prompts) == 6, "research, design, emit, focused QA, verifier: no second build"
+    assert len(model.prompts) == 5, "research, design, emit, focused QA, verifier: no second build"
     unresolved = (tmp_path / "run" / "reviews" / "verification-unresolved.md").read_text()
     assert "negative values accepted" in unresolved
 

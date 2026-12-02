@@ -99,7 +99,7 @@ def test_unrepairable_validation_does_not_recode(tmp_path, monkeypatch, error, t
     run = mode.run(tmp_path / "run", task={"name": "blocked", "brief": "count"}, model=client,
                    verdicts={"gate_strategy": "proceed"})
     assert not run.exit_ok and kind in run.error
-    assert len(client.prompts) == 4
+    assert len(client.prompts) == 3
     assert run.facts["repairs_used"] == 0
     assert not (tmp_path / "run/create.json").exists()
 
@@ -897,7 +897,7 @@ def test_unresolved_runtime_defect_stops_at_shared_repair_bound(tmp_path, monkey
     run = mode.run(tmp_path / "run", task={"name": "never_passes", "brief": "count"}, model=client,
                    verdicts={"gate_strategy": "proceed"})
     assert not run.exit_ok and "after 1 repair(s)" in run.error
-    assert len(client.prompts) == 5
+    assert len(client.prompts) == 4
     assert not (tmp_path / "run/create.json").exists()
 
 
