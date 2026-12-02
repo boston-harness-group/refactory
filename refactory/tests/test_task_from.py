@@ -116,10 +116,8 @@ def test_exact_answer_from_jsonl(tmp_path):
     task = load_card(out)
     items = task.instances()
     assert len(items) == 5
-    manifest = task.parts_manifest()
-    assert manifest is not None
-    assert "stratify" not in out.read_text() or 'stratify = false' in out.read_text() or 'stratify' not in out.read_text()
     card_text = out.read_text()
+    assert "stratify" not in card_text
     assert 'kind = "exact-answer"' in card_text
     assert 'scorer = "answer_match"' in card_text
 
@@ -199,6 +197,237 @@ def test_score_only_requires_scorer(tmp_path):
     code = task_from(str(data), out=str(out))
     assert code == 1
     assert not out.exists()
+
+
+# ── Fix 1: answer field not called "answer" ─────────────────────────────
+
+def test_label_field_scores_correctly(tmp_path):
+    """Cards whose gold field is 'label' must score correctly, not fail every item."""
+    rows = [
+        {"id": str(i), "text": f"msg {i}", "label": ["cat", "dog", "bird"][i % 3]}
+        for i in range(30)
+    ]
+    _jsonl(tmp_path / "data.jsonl", rows)
+    card = tmp_path / "task.toml"
+    card.write_text(textwrap.dedent("""\
+        source = "data.jsonl"
+        inputs = ["text"]
+        answer = "label"
+        kind = "classification"
+        scorer = "exact_match"
+
+        [meta]
+        source = "test"
+        license = "unknown"
+    """))
+    task = load_card(card)
+    items = task.instances()
+    from refactory_dsh.tasks import ScorerOutput, exact_match
+    item = items[0]
+    output = ScorerOutput(reply=str(item.metadata["label"]), files={})
+    result = exact_match(item.metadata, output)
+    assert result.score == 1.0
+
+
+def test_unicode_answer_field(tmp_path):
+    """A card with a unicode answer field name must score correctly."""
+    rows = [
+        {"key": i, "Frage": f"Q{i}", "Öffnung": ["A", "B", "C"][i % 3]}
+        for i in range(9)
+    ]
+    _jsonl(tmp_path / "data.jsonl", rows)
+    card = tmp_path / "task.toml"
+    card.write_text(textwrap.dedent("""\
+        source = "data.jsonl"
+        id = "key"
+        inputs = ["Frage"]
+        answer = "Öffnung"
+        kind = "classification"
+        scorer = "exact_match"
+
+        [meta]
+        source = "test"
+        license = "unknown"
+    """))
+    task = load_card(card)
+    items = task.instances()
+    from refactory_dsh.tasks import exact_match
+    item = items[0]
+    output = ScorerOutput(reply=str(item.metadata.get("answer", "")), files={})
+    result = exact_match(item.metadata, output)
+    assert result.score == 1.0
+
+
+# ── Fix 2: integer class labels ─────────────────────────────────────────
+
+def test_integer_labels_inferred_as_classification():
+    """Integer labels (0/1/2) repeated enough should be classification, not numeric."""
+    rows = [{"text": f"msg {i}", "label": i % 3} for i in range(30)]
+    assert _infer_kind(rows, "label") == "classification"
+
+
+def test_integer_labels_card(tmp_path):
+    """Integer labels produce a classification card, not numeric."""
+    rows = [{"id": str(i), "text": f"msg {i}", "label": i % 3} for i in range(30)]
+    data = _jsonl(tmp_path / "intlab.jsonl", rows)
+    out = tmp_path / "intlab.toml"
+    code = task_from(str(data), out=str(out))
+    assert code == 0
+    card_text = out.read_text()
+    assert 'kind = "classification"' in card_text
+    assert 'scorer = "exact_match"' in card_text
+
+
+# ── Fix 3: custom scorer import path ────────────────────────────────────
+
+def test_custom_scorer_loads_from_card_dir(tmp_path):
+    """A module:fn scorer should be importable from the card's directory."""
+    scorer_mod = tmp_path / "my_scorer.py"
+    scorer_mod.write_text(textwrap.dedent("""\
+        def score(item, output):
+            from refactory_dsh.tasks import Verdict
+            ok = output.reply.strip() == str(item.get("answer", ""))
+            return Verdict(score=1.0 if ok else 0.0, passed=ok, prediction=output.reply.strip())
+    """))
+    _jsonl(tmp_path / "data.jsonl", [
+        {"id": "1", "question": "Q?", "answer": "A"},
+    ])
+    card = tmp_path / "task.toml"
+    card.write_text(textwrap.dedent("""\
+        source = "data.jsonl"
+        inputs = ["question"]
+        answer = "answer"
+        scorer = "my_scorer:score"
+
+        [meta]
+        source = "test"
+        license = "unknown"
+    """))
+    task = load_card(card)
+    items = task.instances()
+    assert len(items) == 1
+
+
+def test_bad_scorer_rejected_before_card_written(tmp_path):
+    """A bad module:fn scorer should fail before the card is written."""
+    rows = _exact_answer_rows()
+    data = _jsonl(tmp_path / "data.jsonl", rows)
+    out = tmp_path / "task.toml"
+    code = task_from(str(data), out=str(out), scorer="nonexistent_module:fn")
+    assert code == 1
+    assert not out.exists()
+
+
+# ── Fix 4: relative source path ─────────────────────────────────────────
+
+def test_source_path_is_relative(tmp_path):
+    """The card's source field should be a relative path, not absolute."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    data = _jsonl(data_dir / "qa.jsonl", _exact_answer_rows())
+    out = tmp_path / "qa.toml"
+    code = task_from(str(data), out=str(out))
+    assert code == 0
+    card_text = out.read_text()
+    assert 'source = "data/qa.jsonl"' in card_text
+    assert str(tmp_path) not in card_text.split("\n")[0]
+
+
+# ── Fix 5: TOML quoting ─────────────────────────────────────────────────
+
+def test_toml_quoting_roundtrip(tmp_path):
+    """Field names with quotes and backslashes produce a loadable card."""
+    rows = [
+        {"id": str(i), "q\\path": "x", 'say "hi"': f"a{i}"}
+        for i in range(6)
+    ]
+    data = _jsonl(tmp_path / "quote.jsonl", rows)
+    out = tmp_path / "quote.toml"
+    code = task_from(str(data), out=str(out), answer='say "hi"')
+    assert code == 0
+    task = load_card(out)
+    items = task.instances()
+    assert len(items) == 6
+
+
+# ── Fix 7: score-only scorer validation ──────────────────────────────────
+
+def test_score_only_scorer_called_during_check(tmp_path):
+    """Score-only cards should have their scorer called during task check."""
+    scorer_mod = tmp_path / "bad_scorer.py"
+    scorer_mod.write_text("def score(item, output):\n    raise RuntimeError('boom')\n")
+    rows = [{"id": "0", "prompt": "hello"}]
+    _jsonl(tmp_path / "data.jsonl", rows)
+    card = tmp_path / "task.toml"
+    card.write_text(textwrap.dedent("""\
+        source = "data.jsonl"
+        inputs = ["prompt"]
+        kind = "score-only"
+        scorer = "bad_scorer:score"
+
+        [meta]
+        source = "test"
+        license = "unknown"
+    """))
+    import sys
+    sys.path.insert(0, str(tmp_path))
+    try:
+        from refactory_dsh.task_check import run_checks
+        report = run_checks(str(card.resolve()))
+        statuses = {c.name: c.status for c in report.checks}
+        assert statuses.get("scorer_callable") == "FAIL"
+    finally:
+        sys.path.pop(0)
+
+
+# ── Fix 8: error messages ───────────────────────────────────────────────
+
+def test_no_answer_suggests_flag(tmp_path, capsys):
+    """With no answer field, suggest --answer <field>."""
+    rows = [{"id": str(i), "text": f"msg {i}", "value": i} for i in range(5)]
+    data = _jsonl(tmp_path / "data.jsonl", rows)
+    out = tmp_path / "task.toml"
+    task_from(str(data), out=str(out), scorer="my_scorer:fn")
+    captured = capsys.readouterr()
+    assert "--answer" in captured.out
+    assert "text" in captured.out or "value" in captured.out
+
+
+def test_small_split_warning(tmp_path, capsys):
+    """Warn when val or test has fewer than 10 items."""
+    rows = [{"id": str(i), "question": f"q{i}", "answer": f"a{i}"} for i in range(15)]
+    data = _jsonl(tmp_path / "data.jsonl", rows)
+    out = tmp_path / "task.toml"
+    task_from(str(data), out=str(out))
+    captured = capsys.readouterr()
+    assert "warning" in captured.out.lower()
+
+
+# ── Fix 9: scorer_options warning ────────────────────────────────────────
+
+def test_scorer_options_warns_for_non_numeric(tmp_path):
+    """[scorer_options] on a non-numeric scorer should warn."""
+    rows = _exact_answer_rows()
+    _jsonl(tmp_path / "data.jsonl", rows)
+    card = tmp_path / "task.toml"
+    card.write_text(textwrap.dedent("""\
+        source = "data.jsonl"
+        inputs = ["question"]
+        answer = "answer"
+        scorer = "answer_match"
+
+        [scorer_options]
+        abs_tol = 0.5
+
+        [meta]
+        source = "test"
+        license = "unknown"
+    """))
+    import warnings
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        load_card(card)
+        assert any("ignored" in str(x.message).lower() for x in w)
 
 
 # ── inference tests ──────────────────────────────────────────────────────
@@ -309,6 +538,50 @@ def test_numeric_close_negative():
     output = ScorerOutput(reply="-5.0000001", files={})
     result = numeric_close(item, output)
     assert result.score == 1.0
+
+
+def test_numeric_close_negative_distinguishes_sign():
+    """abs(expected) must not be used where expected is needed (mutation test)."""
+    item = {"answer": "-10.0"}
+    output = ScorerOutput(reply="10.0", files={})
+    result = numeric_close(item, output)
+    assert result.score == 0.0, "must distinguish -10 from +10"
+
+
+def test_numeric_close_comma_thousands():
+    """Accept '1,000' as 1000."""
+    item = {"answer": "1000"}
+    output = ScorerOutput(reply="1,000", files={})
+    result = numeric_close(item, output)
+    assert result.score == 1.0
+
+
+def test_numeric_close_unicode_minus():
+    """Accept Unicode minus sign −."""
+    item = {"answer": "-5.0"}
+    output = ScorerOutput(reply="−5.0", files={})
+    result = numeric_close(item, output)
+    assert result.score == 1.0
+
+
+def test_numeric_close_boxed():
+    r"""Accept \\boxed{5}."""
+    item = {"answer": "5"}
+    output = ScorerOutput(reply="\\boxed{5}", files={})
+    result = numeric_close(item, output)
+    assert result.score == 1.0
+
+
+def test_numeric_close_inf():
+    """Accept inf."""
+    item = {"answer": "inf"}
+    output = ScorerOutput(reply="inf", files={})
+    result = numeric_close(item, output)
+    assert result.score == 1.0
+    item_neg = {"answer": "-inf"}
+    output_neg = ScorerOutput(reply="-inf", files={})
+    result_neg = numeric_close(item_neg, output_neg)
+    assert result_neg.score == 1.0
 
 
 # ── custom scorer reference ─────────────────────────────────────────────
@@ -507,3 +780,16 @@ def test_limit_flag(tmp_path):
     task_from(str(data), out=str(out), limit=10)
     task = load_card(out)
     assert len(task.instances()) == 10
+
+
+# ── Fix 6: label_balance with kind ──────────────────────────────────────
+
+def test_label_balance_runs_for_classification_card(tmp_path):
+    """A classification card should not SKIP label_balance."""
+    data = _jsonl(tmp_path / "cls.jsonl", _classification_rows())
+    out = tmp_path / "cls.toml"
+    task_from(str(data), out=str(out))
+    from refactory_dsh.task_check import run_checks
+    report = run_checks(str(out.resolve()))
+    statuses = {c.name: c.status for c in report.checks}
+    assert statuses.get("label_balance") in ("PASS", "WARN")

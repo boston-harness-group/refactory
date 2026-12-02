@@ -117,9 +117,12 @@ def test_the_readme_task_from_example_runs(tmp_path):
     assert out.exists(), ran.stderr
     assert ran.returncode == 0, ran.stderr
     card_text = out.read_text()
-    assert "question" in card_text
-    assert "answer" in card_text
-    assert "qid" in card_text
+    assert 'source = "data/questions.jsonl"' in card_text
+    assert 'inputs = ["question"]' in card_text
+    assert 'id = "qid"' in card_text
+    assert 'answer = "answer"' in card_text
+    assert 'kind = "exact-answer"' in card_text
+    assert 'scorer = "answer_match"' in card_text
 
 
 def test_the_readme_verifies_an_adopted_package_before_smoking_it():

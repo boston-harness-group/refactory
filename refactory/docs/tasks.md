@@ -175,7 +175,7 @@ task kind, writes a TOML card, and runs `task check` on it.
 ```bash
 refactory task from data.jsonl                          # infer everything
 refactory task from data.csv --out my_task.toml         # CSV, named output
-refactory task from hf:squad:validation --limit 100     # HF dataset
+refactory task from hf:glue:sst2:validation --limit 100  # HF dataset
 refactory task from data.jsonl --kind numeric --scorer numeric_close
 ```
 

@@ -157,9 +157,25 @@ def _normalize_answer(text: str) -> str:
     return " ".join(final.split()).lower()
 
 
+_NUMERIC_CLEAN = re.compile(r"[,\s_]")
+_UNICODE_MINUS = "\u2212"
+_BOXED = re.compile(r"\\boxed\{([^}]*)\}")
+
+
+def _clean_numeric(s: str) -> str:
+    """Normalise a string toward something ``float()`` accepts."""
+    s = s.strip()
+    m = _BOXED.search(s)
+    if m:
+        s = m.group(1).strip()
+    s = s.replace(_UNICODE_MINUS, "-")
+    s = _NUMERIC_CLEAN.sub("", s)
+    return s
+
+
 def _as_number(s: str) -> float | None:
     try:
-        return float(s)
+        return float(_clean_numeric(s))
     except (ValueError, OverflowError):
         return None
 
@@ -175,13 +191,19 @@ def numeric_close(
     expected_raw = str(item.get("answer", "")).strip()
     actual_raw = _normalize_answer(output.reply)
     try:
-        expected = float(expected_raw)
+        expected = float(_clean_numeric(expected_raw))
     except (ValueError, OverflowError):
         return Verdict(score=0.0, passed=False, prediction=actual_raw)
+    actual_cleaned = _clean_numeric(actual_raw)
     try:
-        actual = float(actual_raw)
+        actual = float(actual_cleaned)
     except (ValueError, OverflowError):
         return Verdict(score=0.0, passed=False, prediction=actual_raw)
+    if expected != expected or actual != actual:  # NaN
+        return Verdict(score=0.0, passed=False, prediction=actual_raw)
+    if expected == float("inf") or expected == float("-inf"):
+        ok = actual == expected
+        return Verdict(score=1.0 if ok else 0.0, passed=ok, prediction=actual_raw)
     tol = max(abs_tol, rel_tol * abs(expected))
     ok = abs(actual - expected) <= tol
     return Verdict(score=1.0 if ok else 0.0, passed=ok, prediction=actual_raw)
@@ -622,21 +644,47 @@ _SCORERS: dict[str, Callable] = {
 }
 
 
-def _resolve_scorer(name: str, scorer_options: dict[str, Any] | None = None) -> Callable:
+def _resolve_scorer(
+    name: str,
+    scorer_options: dict[str, Any] | None = None,
+    *,
+    card_dir: Path | None = None,
+) -> Callable:
     """Resolve a scorer by built-in name or ``module:fn`` reference."""
     builtin = _SCORERS.get(name)
     if builtin is not None:
-        if scorer_options and name == "numeric_close":
-            import functools
-            return functools.partial(builtin, **scorer_options)
+        if scorer_options:
+            if name != "numeric_close":
+                import warnings
+                warnings.warn(
+                    f"[scorer_options] is ignored for scorer {name!r} "
+                    f"(only numeric_close uses it)",
+                    stacklevel=2,
+                )
+            else:
+                import functools
+                return functools.partial(builtin, **scorer_options)
         return builtin
     if ":" in name:
         mod_name, fn_name = name.rsplit(":", 1)
         import importlib
+        import sys
+        added = False
+        if card_dir is not None:
+            cd = str(card_dir)
+            if cd not in sys.path:
+                sys.path.insert(0, cd)
+                added = True
         try:
             mod = importlib.import_module(mod_name)
         except ImportError as exc:
             raise TaskError(f"scorer {name!r}: cannot import {mod_name!r}: {exc}") from exc
+        finally:
+            if added:
+                try:
+                    sys.path.remove(str(card_dir))
+                except ValueError:
+                    pass
         fn = getattr(mod, fn_name, None)
         if fn is None:
             raise TaskError(f"scorer {name!r}: {mod_name!r} has no attribute {fn_name!r}")
@@ -652,17 +700,24 @@ def _resolve_scorer(name: str, scorer_options: dict[str, Any] | None = None) -> 
 class _CardDataset(Dataset):
     """A Dataset built from a TOML card."""
 
+    choices_field: str | None = None
+
     def __init__(self, rows: list[dict[str, Any]], *, inputs: tuple[str, ...],
-                 answer: str, id_field: str = "id"):
+                 answer: str, id_field: str = "id", kind: str = ""):
         self.rows = rows
         self.inputs = inputs
         self.answer = answer
+        self.kind = kind
         if id_field != "id":
-            # The card names the id field, so it wins over the row-number id that
-            # `read_jsonl`/`read_csv` assign to every row that has no `id` of its own.
             for row in self.rows:
                 if id_field in row:
                     row["id"] = str(row[id_field])
+        if answer and answer != "answer":
+            for row in self.rows:
+                if answer in row:
+                    row["answer"] = row[answer]
+        if kind == "classification":
+            self.choices_field = answer or "answer"
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -685,7 +740,13 @@ def load_card(path: str | Path) -> Task:
     source = card.get("source", "")
     id_field = card.get("id", "id")
     inputs = tuple(card.get("inputs", []))
-    answer = card.get("answer", "answer")
+    kind = card.get("kind", "")
+    if "answer" in card:
+        answer = card["answer"]
+    elif kind == "score-only":
+        answer = ""
+    else:
+        answer = "answer"
     scorer_name = card.get("scorer", "exact_match")
     split_spec = card.get("split")
 
@@ -704,10 +765,9 @@ def load_card(path: str | Path) -> Task:
         )
 
     scorer_options = card.get("scorer_options")
-    scorer = _resolve_scorer(scorer_name, scorer_options)
+    scorer = _resolve_scorer(scorer_name, scorer_options, card_dir=path.parent.resolve())
 
-    ds = _CardDataset(rows, inputs=inputs, answer=answer, id_field=id_field)
-    # Dynamic class so graded_files is a class attribute.
+    ds = _CardDataset(rows, inputs=inputs, answer=answer, id_field=id_field, kind=kind)
     card_cls = type("CardTask", (Task,), {"graded_files": ("answer.txt",)})
     task = card_cls(ds, scorer=scorer)
 

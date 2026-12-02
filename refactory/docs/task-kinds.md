@@ -15,8 +15,8 @@ A label drawn from a small, closed set.
 | **Answer shape** | one of *N* string labels |
 | **Default scorer** | `exact_match` — score 1 when the reply matches the label exactly |
 | **Default split** | stratified by the answer field (each label in every split at roughly the same proportion); `val = 0.2, test = 0.2, seed = 0` |
-| **`task check` checks** | reference scoring, determinism, leaks, IDs/split, label balance |
-| **Example dataset** | Banking77 — 480 messages, 12 intent labels, stratified 34/33/33 |
+| **`task check` checks** | reference scoring, determinism, leaks, IDs/split, label balance (runs when `kind = "classification"`) |
+| **Example dataset** | Banking77 — 480 messages, 12 labels (`answer_match`, stratified val=0.33 test=0.33). The Banking77 card predates `task from` and uses `answer_match` instead of the default `exact_match`. |
 
 ### exact-answer
 
@@ -51,7 +51,7 @@ No gold answer; a custom scorer gives 0..1.
 | **Answer shape** | none — there is no `answer` field |
 | **Default scorer** | none — `--scorer module:fn` is required |
 | **Default split** | none when there is 1 item; plain seeded shuffle otherwise |
-| **`task check` checks** | reference scoring (SKIP unless the scorer returns a reference), determinism, IDs/split |
+| **`task check` checks** | reference scoring (SKIP unless the scorer returns a reference), determinism, IDs/split, scorer-callable (calls the scorer once on an empty reply to check it doesn't raise) |
 | **Example dataset** | `discovery_math/circle_packing` — a single item scored by a custom validator |
 
 ## Metrics

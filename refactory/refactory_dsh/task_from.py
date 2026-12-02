@@ -20,6 +20,7 @@ _ID_CANDIDATES = ("id", "qid", "uid")
 _ANSWER_CANDIDATES = ("answer", "label", "target", "output")
 _MAX_AUTO_DISTINCT = 50
 _MIN_PER_VALUE = 3
+_MIN_SPLIT_ITEMS = 10
 
 _KIND_SCORERS = {
     "classification": "exact_match",
@@ -92,10 +93,25 @@ def _load_hf(source: str, limit: int | None = None) -> tuple[list[dict[str, Any]
         )
     ds = datasets.load_dataset(dataset_id, config, split=split)
     rows: list[dict[str, Any]] = []
+
+    # Map ClassLabel columns to their string names.
+    class_label_maps: dict[str, dict[int, str]] = {}
+    features = getattr(ds, "features", None)
+    if features:
+        for col_name, feat in features.items():
+            names = getattr(feat, "names", None)
+            if names:
+                class_label_maps[col_name] = {i: n for i, n in enumerate(names)}
+
     for i, item in enumerate(ds):
         row = dict(item)
         if limit is not None and limit > 0 and i >= limit:
             break
+        for col, mapping in class_label_maps.items():
+            if col in row and isinstance(row[col], int) and row[col] in mapping:
+                label_name = mapping[row[col]]
+                row[f"{col}_id"] = row[col]
+                row[col] = label_name
         rows.append(row)
     return rows, source
 
@@ -136,6 +152,11 @@ def _infer_kind(rows: list[dict[str, Any]], answer_field: str | None) -> str:
     if not values:
         return "score-only"
     if all(_is_numeric_value(v) for v in values):
+        str_values = [str(v) for v in values]
+        counts = Counter(str_values)
+        if (len(counts) <= _MAX_AUTO_DISTINCT
+                and all(c >= _MIN_PER_VALUE for c in counts.values())):
+            return "classification"
         return "numeric"
     str_values = [str(v) for v in values]
     counts = Counter(str_values)
@@ -158,6 +179,11 @@ def _write_data_file(rows: list[dict[str, Any]], out_dir: Path, name: str) -> Pa
     return data_path
 
 
+def _toml_string(s: str) -> str:
+    """Quote a string safely for TOML using JSON encoding."""
+    return json.dumps(s)
+
+
 def _build_card(
     *,
     source_rel: str,
@@ -173,14 +199,14 @@ def _build_card(
 ) -> str:
     """Build TOML card content."""
     lines: list[str] = []
-    lines.append(f'source = "{source_rel}"')
+    lines.append(f"source = {_toml_string(source_rel)}")
     if id_field and id_field != "id":
-        lines.append(f'id = "{id_field}"')
-    lines.append(f'inputs = [{", ".join(repr(f) for f in inputs)}]')
+        lines.append(f"id = {_toml_string(id_field)}")
+    lines.append(f"inputs = [{', '.join(_toml_string(f) for f in inputs)}]")
     if answer:
-        lines.append(f'answer = "{answer}"')
-    lines.append(f'kind = "{kind}"')
-    lines.append(f'scorer = "{scorer}"')
+        lines.append(f"answer = {_toml_string(answer)}")
+    lines.append(f"kind = {_toml_string(kind)}")
+    lines.append(f"scorer = {_toml_string(scorer)}")
     lines.append("")
 
     if split:
@@ -189,7 +215,7 @@ def _build_card(
             if isinstance(v, bool):
                 lines.append(f"{k} = {'true' if v else 'false'}")
             elif isinstance(v, str):
-                lines.append(f'{k} = "{v}"')
+                lines.append(f"{k} = {_toml_string(v)}")
             elif isinstance(v, float):
                 lines.append(f"{k} = {v}")
             elif isinstance(v, int):
@@ -197,8 +223,8 @@ def _build_card(
         lines.append("")
 
     lines.append("[meta]")
-    lines.append(f'source = "{meta_source}"')
-    lines.append(f'license = "{meta_license}"')
+    lines.append(f"source = {_toml_string(meta_source)}")
+    lines.append(f"license = {_toml_string(meta_license)}")
     lines.append("")
 
     return "\n".join(lines)
@@ -251,7 +277,11 @@ def task_from(
         if answer:
             print(f"  answer:  {answer!r} (found known answer field)")
         else:
-            print("  answer:  none (no answer/label/target/output field found)")
+            print(
+                f"  answer:  none — no answer/label/target/output field in "
+                f"{fields}; use --answer <field> to set one, or omit for "
+                f"score-only (requires --scorer module:fn)",
+            )
     else:
         if answer not in fields:
             print(
@@ -279,12 +309,29 @@ def task_from(
     # -- infer / validate kind --
     if kind is None:
         kind = _infer_kind(rows, answer)
-        reason = {
-            "classification": f"categorical answer ({len(Counter(str(r.get(answer)) for r in rows))} labels, each ≥ {_MIN_PER_VALUE}×)",
-            "numeric": "all answer values are numeric",
-            "exact-answer": "free-form text answers",
-            "score-only": "no answer field",
-        }.get(kind, "")
+        if kind == "classification":
+            n_labels = len(Counter(str(r.get(answer)) for r in rows))
+            reason = f"categorical answer ({n_labels} labels, each ≥ {_MIN_PER_VALUE}×)"
+        elif kind == "numeric":
+            blanks = [
+                str(row.get("id", i))
+                for i, row in enumerate(rows)
+                if answer and (row.get(answer) is None or str(row.get(answer, "")).strip() == "")
+            ]
+            if blanks:
+                reason = (
+                    f"all non-blank answer values are numeric; "
+                    f"blanks in items {', '.join(blanks[:5])}"
+                    + (f" and {len(blanks) - 5} more" if len(blanks) > 5 else "")
+                )
+            else:
+                reason = "all answer values are numeric"
+        elif kind == "exact-answer":
+            reason = "free-form text answers"
+        elif kind == "score-only":
+            reason = "no answer field"
+        else:
+            reason = ""
         print(f"  kind:    {kind!r} ({reason})")
     else:
         valid_kinds = ("classification", "exact-answer", "numeric", "score-only")
@@ -308,6 +355,33 @@ def task_from(
     else:
         print(f"  scorer:  {scorer!r} (user-specified)")
 
+    # -- output path --
+    if out is None:
+        if source.startswith("hf:"):
+            parts = source[3:].split(":")
+            name = parts[0].replace("/", "_")
+            out = f"{name}.toml"
+        else:
+            out = Path(source).stem + ".toml"
+
+    out_path = Path(out).resolve()
+    if out_path.exists() and not force:
+        print(
+            f"error: {out} already exists; use --force to overwrite",
+            file=sys.stderr,
+        )
+        return 1
+
+    # -- validate custom scorer before writing --
+    if ":" in scorer:
+        from refactory_dsh.task import TaskError
+        from refactory_dsh.tasks import _resolve_scorer
+        try:
+            _resolve_scorer(scorer, card_dir=out_path.parent)
+        except TaskError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+
     # -- split --
     split_spec: dict[str, Any] | None = None
     if len(rows) == 1:
@@ -315,6 +389,26 @@ def task_from(
         print("  split:   none (single item)")
     else:
         split_spec = {"val": val, "test": test, "seed": seed}
+        n = len(rows)
+        n_val = max(0, int(round(n * val)))
+        n_test = max(0, int(round(n * test)))
+        if n_val > 0 and n_val < _MIN_SPLIT_ITEMS:
+            print(
+                f"  warning: val split has only {n_val} items "
+                f"(admission rule requires ≥ {_MIN_SPLIT_ITEMS})",
+            )
+        if n_test > 0 and n_test < _MIN_SPLIT_ITEMS:
+            print(
+                f"  warning: test split has only {n_test} items "
+                f"(admission rule requires ≥ {_MIN_SPLIT_ITEMS})",
+            )
+        n_train = n - n_val - n_test
+        if n_train <= 0 or n_val <= 0 or n_test <= 0:
+            empties = [p for p, c in [("train", n_train), ("val", n_val), ("test", n_test)] if c <= 0]
+            print(
+                f"  warning: {', '.join(empties)} split(s) would be empty "
+                f"with {n} rows",
+            )
         if kind == "classification" and stratify is None:
             stratify_field = answer if answer else None
             if stratify_field:
@@ -329,23 +423,6 @@ def task_from(
             if stratify == "none":
                 split_spec["stratify"] = False
             print(f"  split:   val={val} test={test} seed={seed}")
-
-    # -- output path --
-    if out is None:
-        if source.startswith("hf:"):
-            parts = source[3:].split(":")
-            name = parts[0].replace("/", "_")
-            out = f"{name}.toml"
-        else:
-            out = Path(source).stem + ".toml"
-
-    out_path = Path(out)
-    if out_path.exists() and not force:
-        print(
-            f"error: {out} already exists; use --force to overwrite",
-            file=sys.stderr,
-        )
-        return 1
 
     # -- assign IDs if needed --
     if id_field is None:
@@ -365,11 +442,11 @@ def task_from(
         source_rel = str(data_path.relative_to(out_path.parent))
         print(f"  data:    wrote {len(rows)} rows to {data_path}")
     else:
-        source_path = Path(source)
+        source_path = Path(source).resolve()
         try:
-            source_rel = str(source_path.relative_to(out_path.parent.resolve()))
+            source_rel = str(source_path.relative_to(out_path.parent))
         except ValueError:
-            source_rel = str(source_path.resolve())
+            source_rel = str(source_path)
 
     # -- license --
     meta_license = "unknown"
@@ -398,19 +475,15 @@ def task_from(
     # -- run task check --
     print("\n  running task check …\n")
     from refactory_dsh.task_check import run_checks
-    report = run_checks(str(out_path.resolve()))
+    report = run_checks(str(out_path))
     print(report.render())
     return report.exit_code
 
 
 # ── CLI entry point ─────────────────────────────────────────────────────
 
-def cli_main(argv: list[str]) -> int:
-    """``refactory task from <source> [options]``."""
-    parser = argparse.ArgumentParser(
-        prog="refactory task from",
-        description="Generate a TOML task card from a data source.",
-    )
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add ``task from`` flags to *parser*."""
     parser.add_argument("source", help="data source: a .jsonl/.csv path, or hf:<dataset>[:<config>]:<split>")
     parser.add_argument("--id", dest="id_field", default=None, metavar="F",
                         help="field name for item IDs")
@@ -434,8 +507,9 @@ def cli_main(argv: list[str]) -> int:
     parser.add_argument("--force", action="store_true",
                         help="overwrite existing output file")
 
-    args = parser.parse_args(argv)
 
+def run_from_args(args: argparse.Namespace) -> int:
+    """Run ``task from`` from a parsed argparse namespace."""
     inputs_list = None
     if args.inputs:
         inputs_list = [f.strip() for f in args.inputs.split(",")]
@@ -455,3 +529,14 @@ def cli_main(argv: list[str]) -> int:
         out=args.out,
         force=args.force,
     )
+
+
+def cli_main(argv: list[str]) -> int:
+    """``refactory task from <source> [options]``."""
+    parser = argparse.ArgumentParser(
+        prog="refactory task from",
+        description="Generate a TOML task card from a data source.",
+    )
+    add_arguments(parser)
+    args = parser.parse_args(argv)
+    return run_from_args(args)
