@@ -182,7 +182,6 @@ class Mode:
             self._graph_state = self.build().to_state()
             # F14: Auto-declare a system-prompt knob on every agent node.
             self._auto_system_prompt_knobs()
-            self._apply_graphop_overlay()
         else:
             self._knobs: dict[str, dict[str, Any]] = {}
             self._ports: list[dict[str, Any]] = []
@@ -225,20 +224,6 @@ class Mode:
             changed = True
         if changed:
             self._graph_state = graph.to_state()
-
-    def _apply_graphop_overlay(self) -> None:
-        """Load a ``_graphop_<name>.json`` overlay if one exists beside the mode's source."""
-        import json
-        import sys
-
-        module = sys.modules.get(type(self).__module__)
-        if module is None or not getattr(module, "__file__", None):
-            return
-        overlay = Path(module.__file__).parent / f"_graphop_{self.name}.json"
-        if not overlay.is_file():
-            return
-        state = json.loads(overlay.read_text())
-        self.load_state_dict(state)
 
     # ── the author's surface ───────────────────────────────────────────────
     @classmethod

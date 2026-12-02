@@ -13,6 +13,7 @@ The operator plan is a JSON list of edits, each passed through
 
 from __future__ import annotations
 
+import ast as _ast
 import copy
 import json
 import logging
@@ -23,6 +24,10 @@ from typing import Any
 from refactory_dsh.graph_op import attempt_op
 from refactory_dsh.nn import Graph, Node
 from refactory_dsh.nn.mode import STATE_VERSION
+from refactory_dsh.render_mode import (
+    render_build, render_declare, replace_build, replace_declare,
+    _find_class, _find_method, _insert_method,
+)
 
 log = logging.getLogger(__name__)
 
@@ -239,52 +244,93 @@ def route_skeleton(ctx: Any) -> str:
     return "proceed"
 
 
-def _discover_mode_names(package_dir: Path) -> list[str]:
-    """Discover mode class ``name`` attributes from mode.py without importing."""
-    import ast
-
+def _discover_mode_info(package_dir: Path) -> list[tuple[str, str]]:
+    """Discover ``(class_name, mode_name)`` pairs from mode.py without importing."""
     mode_py = Path(package_dir) / "mode.py"
     if not mode_py.is_file():
         return []
     try:
-        tree = ast.parse(mode_py.read_text())
+        tree = _ast.parse(mode_py.read_text())
     except SyntaxError:
         return []
-    names: list[str] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.ClassDef):
+    info: list[tuple[str, str]] = []
+    for node in _ast.walk(tree):
+        if not isinstance(node, _ast.ClassDef):
             continue
         for item in node.body:
-            if not isinstance(item, ast.Assign):
+            if not isinstance(item, _ast.Assign):
                 continue
             for target in item.targets:
-                if isinstance(target, ast.Name) and target.id == "name":
-                    if isinstance(item.value, ast.Constant) and isinstance(item.value.value, str):
-                        names.append(item.value.value)
-    return names
+                if (isinstance(target, _ast.Name) and target.id == "name"
+                        and isinstance(item.value, _ast.Constant)
+                        and isinstance(item.value.value, str)):
+                    info.append((node.name, item.value.value))
+    return info
 
 
-def install_overlay(workdir: Path, package_dir: Path) -> list[str]:
-    """Install the skeleton state as ``_graphop_<mode>.json`` overlays.
+def install_skeleton(workdir: Path, package_dir: Path) -> list[str]:
+    """Render the skeleton state into ``mode.py`` as ``build()`` and ``declare()``.
 
-    Writes one overlay file per mode discovered in *package_dir*.
-    Returns the mode names that received an overlay, or an empty list
+    Replaces the target methods for each mode class discovered in *package_dir*,
+    preserving every other method and import byte-for-byte.
+    Returns the mode names that received the skeleton, or an empty list
     when there is no skeleton state to install.
     """
     skeleton_path = Path(workdir) / SKELETON_STATE_FILE
     if not skeleton_path.is_file():
         return []
-    state_text = skeleton_path.read_text()
-    mode_names = _discover_mode_names(package_dir)
-    if not mode_names:
+    state = json.loads(skeleton_path.read_text())
+    info = _discover_mode_info(package_dir)
+    if not info:
         return []
-    for mode_name in mode_names:
-        (Path(package_dir) / f"_graphop_{mode_name}.json").write_text(state_text)
-    return mode_names
+
+    mode_py = Path(package_dir) / "mode.py"
+    source = mode_py.read_text()
+    if "Knob" not in source:
+        source = source.replace(
+            "from refactory_dsh.nn import ",
+            "from refactory_dsh.nn import Knob, ",
+            1,
+        )
+    new_build = render_build(state)
+    new_declare = render_declare(state)
+    for class_name, _mode_name in info:
+        source = replace_build(source, class_name, new_build)
+        tree = _ast.parse(source)
+        cls_node = _find_class(tree, class_name)
+        if cls_node is not None and _find_method(cls_node, "declare") is not None:
+            source = replace_declare(source, class_name, new_declare)
+        elif cls_node is not None:
+            source = _insert_method(source, cls_node, new_declare)
+    mode_py.write_text(source)
+    return [mode_name for _, mode_name in info]
+
+
+def _exec_build_from_source(source: str, class_name: str) -> dict[str, Any]:
+    """Exec the ``build()`` method of *class_name* from *source* and return its graph state."""
+    tree = _ast.parse(source)
+    for node in _ast.walk(tree):
+        if not isinstance(node, _ast.ClassDef) or node.name != class_name:
+            continue
+        for item in node.body:
+            if isinstance(item, _ast.FunctionDef) and item.name == "build":
+                lines = source.splitlines()
+                method_lines = lines[item.lineno - 1 : item.end_lineno]
+                method_source = "\n".join(method_lines)
+                ns: dict[str, Any] = {}
+                exec(
+                    "from refactory_dsh.nn.graph import Graph, Node\n"
+                    "from refactory_dsh.nn.knob import Knob\n"
+                    f"class _Tmp:\n{method_source}\n"
+                    "_graph = _Tmp().build()\n",
+                    ns,
+                )
+                return ns["_graph"].to_state()
+    raise ValueError(f"build() not found in {class_name}")
 
 
 def check_skeleton_wiring(workdir: Path, package_dir: Path) -> list[str]:
-    """Verify the package's overlay has every skeleton node and edge.
+    """Verify that ``mode.py`` still contains every skeleton node and edge.
 
     Returns blocking problems — one per missing node or edge — or an empty
     list when the wiring is intact.  Called from the structural check
@@ -302,33 +348,34 @@ def check_skeleton_wiring(workdir: Path, package_dir: Path) -> list[str]:
     if not expected_nodes:
         return []
 
-    mode_names = _discover_mode_names(package_dir)
-    if not mode_names:
-        return ["no mode class found in mode.py; the skeleton overlay cannot be applied"]
+    mode_py = Path(package_dir) / "mode.py"
+    if not mode_py.is_file():
+        return ["mode.py not found; the skeleton's graph cannot be verified"]
+    info = _discover_mode_info(package_dir)
+    if not info:
+        return ["no mode class found in mode.py; the skeleton cannot be verified"]
 
+    source = mode_py.read_text()
     problems: list[str] = []
-    for mode_name in mode_names:
-        overlay_path = Path(package_dir) / f"_graphop_{mode_name}.json"
-        if not overlay_path.is_file():
+    for class_name, mode_name in info:
+        try:
+            resolved_graph = _exec_build_from_source(source, class_name)
+        except Exception as exc:
             problems.append(
-                f"skeleton overlay _graphop_{mode_name}.json is missing; the skeleton's "
-                "graph structure will not be applied to the built package"
+                f"could not resolve graph from {class_name}.build(): {exc}"
             )
             continue
-        overlay_graph = json.loads(overlay_path.read_text()).get("graph", {})
-        resolved_nodes = set(overlay_graph.get("nodes", {}).keys())
+        resolved_nodes = set(resolved_graph.get("nodes", {}).keys())
         resolved_edges = {
             (e["source"], e["target"], e.get("condition"))
-            for e in overlay_graph.get("edges", [])
+            for e in resolved_graph.get("edges", [])
         }
-        missing_nodes = expected_nodes - resolved_nodes
-        for nid in sorted(missing_nodes):
+        for nid in sorted(expected_nodes - resolved_nodes):
             problems.append(
                 f"skeleton node {nid!r} is missing from the resolved graph of "
                 f"mode {mode_name!r}; the builder dropped it"
             )
-        missing_edges = expected_edges - resolved_edges
-        for src, tgt, cond in sorted(missing_edges):
+        for src, tgt, cond in sorted(expected_edges - resolved_edges):
             problems.append(
                 f"skeleton edge {src} → {tgt} (condition={cond}) is missing from "
                 f"mode {mode_name!r}"

@@ -267,8 +267,8 @@ def install_package(ctx: Any) -> dict[str, Any]:
         package.mkdir(parents=True)
         _archive(Path(found.path), commit, package)
         if ctx.facts.get("skeleton_built"):
-            from refactory_dsh.skeleton import install_overlay
-            install_overlay(ctx.workdir, package)
+            from refactory_dsh.skeleton import install_skeleton
+            install_skeleton(ctx.workdir, package)
         (package / registry.ORIGIN).write_text(json.dumps(_origin(ctx, shared), indent=2,
                                                           default=str))
         swap_in(package, shared)

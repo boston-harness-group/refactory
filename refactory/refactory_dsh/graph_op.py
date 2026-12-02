@@ -12,8 +12,11 @@ and every other check the outer loop enforces.
 
 from __future__ import annotations
 
+import ast
 import copy
+import importlib
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +24,7 @@ from refactory_dsh import registry
 from refactory_dsh.nn.core_ops._common import CORE_OPS
 from refactory_dsh.optim.base import Optimizer
 from refactory_dsh.optim.types import Candidate, Proposal
+from refactory_dsh.render_mode import render_build, render_declare, replace_build, replace_declare
 
 
 class GraphOpError(ValueError):
@@ -33,8 +37,22 @@ def _frozen_knobs(state: dict[str, Any]) -> list[str]:
             if (entry.get("spec") or {}).get("frozen")]
 
 
-def _graphop_state_path(package_root: Path, mode_name: str) -> Path:
-    return package_root / f"_graphop_{mode_name}.json"
+def _class_name_for_mode(mode_py: Path, mode_name: str) -> str | None:
+    """Find the Python class name in *mode_py* whose ``name`` attribute equals *mode_name*."""
+    source = mode_py.read_text()
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        for item in node.body:
+            if not isinstance(item, ast.Assign):
+                continue
+            for target in item.targets:
+                if (isinstance(target, ast.Name) and target.id == "name"
+                        and isinstance(item.value, ast.Constant)
+                        and item.value.value == mode_name):
+                    return node.name
+    return None
 
 
 def attempt_op(
@@ -98,13 +116,7 @@ def apply_graph_op(
     mode = mode_class()
 
     package_name = mode_id.split("/", 1)[0]
-    mode_name = mode_id.split("/", 1)[1]
-    package_root = registry.workspace_root(project) / package_name
-    saved = _graphop_state_path(package_root, mode_name)
-    if saved.exists():
-        parent_state = json.loads(saved.read_text())
-    else:
-        parent_state = mode.state_dict()
+    parent_state = mode.state_dict()
     parent = Candidate.from_state(parent_state)
 
     edit: dict[str, Any] = {"op": op_name, **op_args}
@@ -146,32 +158,50 @@ def apply_graph_op(
     if dry_run:
         return result
 
-    _write_state(package_name, mode_id, new_state, edit, project)
+    _write_to_mode(package_name, mode_id, new_state, edit, project)
 
     return result
 
 
-def _write_state(
+def _write_to_mode(
     package_name: str,
     mode_id: str,
     new_state: dict[str, Any],
     edit: dict[str, Any],
     project: Path,
 ) -> None:
-    """Write the operator-edited state to a JSON overlay file.
+    """Render the operator-edited state into ``mode.py`` as code.
 
-    Writes ``_graphop_<mode>.json`` alongside mode.py so the original source is
-    never overwritten. Subsequent ``apply_graph_op`` calls read from this file,
-    allowing chained edits. The package's mode.py and all its mode classes stay
-    intact.
+    Replaces the target mode's ``build()`` and ``declare()`` methods in place,
+    preserving every other class and method byte-for-byte. Subsequent
+    ``apply_graph_op`` calls import the updated module to chain edits.
     """
     package_root = registry.workspace_root(project) / package_name
     if not package_root.is_dir():
         raise GraphOpError(f"package directory {package_root} does not exist")
 
     mode_name = mode_id.split("/", 1)[1]
-    state_path = _graphop_state_path(package_root, mode_name)
-    state_path.write_text(json.dumps(new_state, indent=2, default=str))
+    mode_py = package_root / "mode.py"
+    if not mode_py.is_file():
+        raise GraphOpError(f"{mode_py} does not exist")
+
+    class_name = _class_name_for_mode(mode_py, mode_name)
+    if class_name is None:
+        raise GraphOpError(
+            f"no mode class with name={mode_name!r} found in {mode_py}"
+        )
+
+    source = mode_py.read_text()
+    source = replace_build(source, class_name, render_build(new_state))
+    source = replace_declare(source, class_name, render_declare(new_state))
+    mode_py.write_text(source)
+
+    # Invalidate Python's module cache so chained calls get the updated code.
+    importlib.invalidate_caches()
+    pkg_prefix = f"refactory_packages.{package_name}"
+    for key in list(sys.modules):
+        if key == pkg_prefix or key.startswith(pkg_prefix + "."):
+            del sys.modules[key]
 
     origin_path = package_root / registry.ORIGIN
     origin: dict[str, Any] = {}

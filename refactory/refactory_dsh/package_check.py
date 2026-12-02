@@ -350,7 +350,7 @@ def structural(ctx: Any, view: Path) -> list[str]:
         skeleton_problems: list[str] = []
         if ctx.facts.get("skeleton_built"):
             from refactory_dsh import skeleton as _skel
-            _skel.install_overlay(ctx.workdir, root)
+            _skel.install_skeleton(ctx.workdir, root)
             skeleton_problems = _skel.check_skeleton_wiring(ctx.workdir, root)
         kept = kept_problems(root, edit_keeps(ctx))
         kept += adversarial.lock_problems(ctx.workdir, root)
