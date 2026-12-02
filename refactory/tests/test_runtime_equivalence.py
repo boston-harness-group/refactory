@@ -637,13 +637,27 @@ class Gap:
         return f"{self.name} ({self.tracker}): {self.title}"
 
 
+def _route_strategy_label(aspect: str, key: str, side: str, value: str | None) -> str | None:
+    if value is None or aspect != "visits":
+        return value
+    return value.replace("route_strategy: ? -> synthesize_strategy",
+                         "route_strategy: proceed")
+
+
 GAPS: dict[str, Gap] = {}
+
+GAPS["route-strategy-merged"] = Gap(
+    name="route-strategy-merged",
+    tracker="fe-cuts",
+    title="Both route_strategy conditions target synthesize_strategy; the spine records '? -> target'",
+    rewrite=_route_strategy_label,
+)
 
 #: The gaps open in each scenario. A gap that closes makes its xfail pass, which fails:
 #: take it out of here then.
 SCENARIO_GAPS: dict[str, list[str]] = {
-    "card": [],
-    "resumed": [],
+    "card": ["route-strategy-merged"],
+    "resumed": ["route-strategy-merged"],
     "complex": [],
 }
 

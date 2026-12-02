@@ -319,7 +319,7 @@ def test_on_create_feedback_before_the_reloop_reaches_the_replanned_strategy(tmp
     from refactory_dsh import console, create
     from refactory_dsh.create import CreateMode
     from test_walker_gate_core import _patch_model
-    from tests_support import (DESIGN_ANSWER, FakeModel, PERSPECTIVES_ANSWER, RESEARCH_ANSWER,
+    from tests_support import (DESIGN_ANSWER, FakeModel, RESEARCH_ANSWER,
                                prompts_of, strategy_answer)
 
     project = tmp_path / "project"
@@ -327,7 +327,7 @@ def test_on_create_feedback_before_the_reloop_reaches_the_replanned_strategy(tmp
     monkeypatch.setenv("REFACTORY_PROJECT", str(project))
     monkeypatch.chdir(project)
     run = tmp_path / "run"
-    fake = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer("probe_pkg"),
+    fake = FakeModel([RESEARCH_ANSWER, strategy_answer("probe_pkg"),
                       DESIGN_ANSWER])
     _patch_model(monkeypatch, fake)
     assert create.main(["--name", "probe_pkg", "--brief", "count to a target", "--single",
@@ -342,6 +342,7 @@ def test_on_create_feedback_before_the_reloop_reaches_the_replanned_strategy(tmp
     [classify] = prompts_of(fake.prompts, graph, "classify_reloop")
     assert "PROBE count in steps of two" in classify
     plans = prompts_of(fake.prompts, graph, "synthesize_strategy")
-    assert len(plans) == 2
+    assert len(plans) == 3, f"expected 3 synthesize_strategy calls (initial + review-rewrite + gate-reloop), got {len(plans)}"
     assert "PROBE count in steps of two" not in plans[0]
-    assert "## Approval gate feedback\nPROBE count in steps of two" in plans[1]
+    assert "PROBE count in steps of two" not in plans[1]
+    assert "## Approval gate feedback\nPROBE count in steps of two" in plans[2]
