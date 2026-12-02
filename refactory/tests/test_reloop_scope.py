@@ -342,7 +342,6 @@ def test_on_create_feedback_before_the_reloop_reaches_the_replanned_strategy(tmp
     [classify] = prompts_of(fake.prompts, graph, "classify_reloop")
     assert "PROBE count in steps of two" in classify
     plans = prompts_of(fake.prompts, graph, "synthesize_strategy")
-    assert len(plans) == 3, f"expected 3 synthesize_strategy calls (initial + review-rewrite + gate-reloop), got {len(plans)}"
+    assert len(plans) == 2
     assert "PROBE count in steps of two" not in plans[0]
-    assert "PROBE count in steps of two" not in plans[1]
-    assert "## Approval gate feedback\nPROBE count in steps of two" in plans[2]
+    assert "## Approval gate feedback\nPROBE count in steps of two" in plans[1]

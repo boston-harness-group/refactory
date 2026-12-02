@@ -256,7 +256,7 @@ def test_create_non_core_only_review_proceeds_with_follow_ups(tmp_path, _clean_c
                                create_script, good_files, overwatch_judgment, render)
 
     finding = "reviews/code-review.md: ops.py: add a docstring [non-core]"
-    answers = [*create_script(CREATE_NAME, [])[:4], render(good_files(CREATE_NAME)),
+    answers = [*create_script(CREATE_NAME, [])[:3], render(good_files(CREATE_NAME)),
                REVIEW_ANSWERS[0] + "\n\nBLOCKING: ops.py: add a docstring [non-core]",
                REVIEW_ANSWERS[1], VERIFICATION_ANSWER,
                overwatch_judgment("pass", follow_ups=[finding])]

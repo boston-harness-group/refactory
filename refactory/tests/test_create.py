@@ -107,7 +107,7 @@ def test_create_mode_loops_back_on_malformed_header(tmp_path):
     answer's only block has a malformed header, so it changes no file. The run succeeds,
     the builder runs twice, and the retry prompt says why."""
     bad_emission = "===FILE: has space.txt===\ncontent\n"
-    model = FakeModel([*create_script(NAME, [])[:4], bad_emission, render(good_files(NAME)),
+    model = FakeModel([*create_script(NAME, [])[:3], bad_emission, render(good_files(NAME)),
                        *LOOP_REVIEWS])
     result = create_module.create(
         _config(name=NAME, brief="count to a target", workdir=tmp_path / "run"),
@@ -347,7 +347,7 @@ def test_a_package_that_never_works_fails_loudly(tmp_path):
     is kept."""
     broken = {"__init__.py": "PACKAGE = object()\n"}
     retouched = [render({"__init__.py": f"PACKAGE = object()  # try {n}\n"}) for n in range(12)]
-    model = FakeModel([*create_script(NAME, [])[:4], render(broken), *retouched])
+    model = FakeModel([*create_script(NAME, [])[:3], render(broken), *retouched])
     result = create_module.create(
         _config(name=NAME, brief="count", attempts=2, workdir=tmp_path / "run"),
         client=model,
@@ -430,7 +430,7 @@ def test_the_strategy_prompt_carries_the_survey_and_the_schema():
     create_module.create(
         _config(name=NAME, brief="count", workdir=_tmpdir()), client=model
     )
-    strategy_prompt = model.prompts[2]
+    strategy_prompt = model.prompts[1]
     assert "What already exists" in strategy_prompt
     assert "circle_packing/adaptive" in strategy_prompt
     assert '"considered"' in strategy_prompt, "the schema must be in the prompt"
@@ -442,7 +442,7 @@ def test_the_design_prompt_carries_the_chosen_approach():
     create_module.create(
         _config(name=NAME, brief="count", workdir=_tmpdir()), client=model
     )
-    design_prompt = model.prompts[3]
+    design_prompt = model.prompts[2]
     assert "The approach that was chosen" in design_prompt
     assert "count up one at a time" in design_prompt
 
@@ -3800,7 +3800,7 @@ def test_qa_runs_not_in_declared_writes():
 def test_reask_qa_walker_routes_through_rerun_node(tmp_path):
     """Full walker: a QA director that writes no qa-runs.json no longer costs a re-run:
     the reviews go to the QA judge, which proceeds, and the run installs the package."""
-    model = FakeModel([*create_script(NAME, [])[:4], render(good_files(NAME)), *LOOP_REVIEWS])
+    model = FakeModel([*create_script(NAME, [])[:3], render(good_files(NAME)), *LOOP_REVIEWS])
     result = create_module.create(
         _config(name=NAME, brief="count to a target", workdir=tmp_path / "run"),
         client=model,
@@ -3823,7 +3823,7 @@ def test_reask_qa_capped_by_qa_reasks_counter(tmp_path):
     for n in range(4):
         rounds += [render({"ops.py": good_files(NAME)["ops.py"] + f"\n# try {n}\n"}),
                    *LOOP_REVIEWS[:-1], redo]
-    model = FakeModel([*create_script(NAME, [])[:4], render(good_files(NAME)), *LOOP_REVIEWS[:-1],
+    model = FakeModel([*create_script(NAME, [])[:3], render(good_files(NAME)), *LOOP_REVIEWS[:-1],
                        redo, *rounds])
     result = create_module.create(
         _config(name=NAME, brief="count to a target", workdir=tmp_path / "run"),
