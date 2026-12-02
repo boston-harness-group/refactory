@@ -37,7 +37,6 @@ variants). The refusal names which argument was empty.
 | `--repair-attempts <n>` | fast authoring repairs after the first implementation, from 0 to 3 (default 2); `--knob repair_attempts=<n>`, which the other modes refuse by name. |
 | `--attempts <n>` | an alias of the mode's attempts knob: `check_attempts` for design, `attempts` for create and edit, `repair_attempts` for their `_fast` variants. A named mode, which may declare none, refuses it. |
 | `--source-project <dir>` | fast Design: copy an existing directory into the artifact directory and apply the change there, instead of working in a worktree; it takes no `--target`, `--base`, `--setup` or `--generate`. |
-| `--force-fast` | fast Create with `--target`: override the automatic routing to full create and stay on fast create. Without it, a `--target` that names a repository routes to full create (research + design), which is more reliable for tools that change a repository. |
 | `--target <repo>` | Design and fast Design: the git repository to change, given by its root. The run works in a worktree of it on its own branch, `refactory/run-<id>`, and your checkout is left as it is. Without it, the run starts a new project in `~/refactory-projects/<name>`. |
 | `--base <rev>` | Design and fast Design: the commit, branch or tag to start from (default: the target's HEAD, or a new project's `main`). |
 | `--setup "<command>"` | Design and fast Design: run in the worktree before each check, for example a build. |

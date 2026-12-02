@@ -32,8 +32,8 @@ def test_fast_check_and_timeout_reach_the_declared_run(monkeypatch, mode, extra)
     assert seen == [f"default_pack/{mode}"]
 
 
-def test_create_fast_with_target_routes_to_full_create(monkeypatch, capsys, tmp_path):
-    """create_fast with --target prints a warning and routes to full create."""
+def test_create_fast_with_target_prints_advice(monkeypatch, capsys, tmp_path):
+    """create_fast with --target stays on create_fast and prints advice."""
     target = tmp_path / "repo"
     target.mkdir()
     seen = []
@@ -47,24 +47,5 @@ def test_create_fast_with_target_routes_to_full_create(monkeypatch, capsys, tmp_
         "ceo", "build a test harness for this repo", "--mode", "create_fast",
         "--target", str(target), "--single", "--headless",
     ]) == 0
-    assert seen == ["default_pack/create"]
-    assert "full create" in capsys.readouterr().err
-
-
-def test_create_fast_with_target_and_force_fast_stays_fast(monkeypatch, capsys, tmp_path):
-    """--force-fast overrides the routing: create_fast stays create_fast."""
-    target = tmp_path / "repo"
-    target.mkdir()
-    seen = []
-
-    def prepared(identifier, **kwargs):
-        seen.append(identifier)
-        return 0
-
-    monkeypatch.setattr(interactive, "run", prepared)
-    assert cli.main([
-        "ceo", "build a test harness for this repo", "--mode", "create_fast",
-        "--target", str(target), "--force-fast", "--single", "--headless",
-    ]) == 0
     assert seen == ["default_pack/create_fast"]
-    assert "full create" not in capsys.readouterr().err
+    assert "full create" in capsys.readouterr().err

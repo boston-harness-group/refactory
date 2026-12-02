@@ -41,6 +41,9 @@ SHORT_RESEARCH = "short_research"
 #: The short design step (strategy + design.md in one), used by fast modes.
 SHORT_DESIGN = "short_design"
 
+#: The op that adopts the short design's strategy inputs into brief.json.
+ADOPT_INPUTS = "adopt_design_inputs"
+
 
 def wire_front_end(
     graph: Graph,
@@ -287,6 +290,16 @@ def wire_front_end_short(
               "everything else on the approval card; never fail the run",
     ))
 
+    # ── adopt inputs from the short design's strategy.json ──
+    graph.add(Node(
+        ADOPT_INPUTS, "op",
+        call="refactory_dsh.fast_ops:adopt_design_inputs",
+        reads=("strategy.json", "brief.json"),
+        writes=("brief.json",),
+        produces=("requires_input",),
+        notes="adopt the strategy's declared inputs and samples into brief.json",
+    ))
+
     # ── approval gate ──
     graph.add(Node(
         APPROVAL, "gate", gate_kind="user",
@@ -300,6 +313,7 @@ def wire_front_end_short(
     graph.connect(SHORT_DESIGN, "check_design_claims")
     graph.connect("check_design_claims", "gate_design_review")
     graph.connect("gate_design_review", SHORT_DESIGN, condition="reloop")
-    graph.connect("gate_design_review", APPROVAL, condition="proceed")
+    graph.connect("gate_design_review", ADOPT_INPUTS, condition="proceed")
+    graph.connect(ADOPT_INPUTS, APPROVAL)
     graph.connect(APPROVAL, SHORT_DESIGN, condition="reloop")
     # APPROVAL "proceed": wired by the mode (→ emit).

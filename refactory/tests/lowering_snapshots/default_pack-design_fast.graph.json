@@ -1,6 +1,21 @@
 {
   "name": "default_pack-design_fast",
   "nodes": {
+    "adopt_design_inputs": {
+      "id": "adopt_design_inputs",
+      "reads": [
+        "brief.json",
+        "strategy.json"
+      ],
+      "writes": [
+        "brief.json"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_dsh.fast_ops:adopt_design_inputs",
+      "callable_name": "refactory_dsh.fast_ops:adopt_design_inputs",
+      "notes": "adopt the strategy's declared inputs and samples into brief.json",
+      "_type": "FnNode"
+    },
     "check_design_claims": {
       "id": "check_design_claims",
       "reads": [
@@ -333,6 +348,11 @@
   },
   "edges": [
     {
+      "source": "adopt_design_inputs",
+      "target": "gate_strategy",
+      "condition": null
+    },
+    {
       "source": "check_design_claims",
       "target": "gate_design_review",
       "condition": null
@@ -364,7 +384,7 @@
     },
     {
       "source": "gate_design_review",
-      "target": "gate_strategy",
+      "target": "adopt_design_inputs",
       "condition": "proceed"
     },
     {

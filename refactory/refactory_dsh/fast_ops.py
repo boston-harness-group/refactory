@@ -37,17 +37,33 @@ def prepare_package(ctx: Any) -> dict[str, Any]:
     return {**prepared, **FAST_UNREFUSED, "repair_feedback": "(initial implementation)", "repairs_used": 0}
 
 
-def adopt_plan_inputs(ctx: Any) -> dict[str, Any]:
-    """Adopt the strategy's declared inputs and samples into brief.json.
+def adopt_design_inputs(ctx: Any) -> dict[str, Any]:
+    """Adopt the short design's declared inputs and samples into brief.json.
 
-    create_fast has no strategy-review gate, so ``_adopt_strategy_inputs`` never runs.
-    This op reads the strategy's JSON from ``implementation-plan.txt`` and adopts its
-    inputs and samples the same way full create's ``review_design`` does, so the smoke
-    and the empty-input check see the brief's sample target.
+    The short front end has no strategy-review gate, so ``_adopt_strategy_inputs``
+    never runs.  This op reads the strategy JSON from ``strategy.json`` (the short
+    design's output) and adopts its inputs and samples the same way full create's
+    ``review_design`` does, so the smoke and the empty-input check see the brief's
+    sample target.
+
+    Also auto-answers ``gate_strategy`` with ``proceed`` so that headless runs do
+    not hang: the fast modes had no user gate before the short front end, and the
+    design card is printed by the gate even when it is auto-answered.
     """
-    raw = ctx.read_text("implementation-plan.txt") if ctx.exists("implementation-plan.txt") else ""
+    raw = ctx.read_text("strategy.json") if ctx.exists("strategy.json") else ""
     if raw.strip():
         create_ops._adopt_strategy_inputs(ctx, raw)
+    from refactory_dsh.steering import Ledger
+    from refactory_dsh.front_end import APPROVAL
+
+    ledger = Ledger(ctx.workdir)
+    gate_reads = ledger.gate_reads(APPROVAL)
+    if gate_reads is not None:
+        ledger.verdict(
+            APPROVAL, "proceed",
+            review=ledger.review(APPROVAL, gate_reads),
+            reason="fast mode auto-proceeds: the design card is shown at the gate",
+        )
     return {"requires_input": str(ctx.facts.get("requires_input") or "")}
 
 

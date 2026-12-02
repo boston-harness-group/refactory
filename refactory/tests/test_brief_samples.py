@@ -405,31 +405,31 @@ def test_smoke_does_not_use_facts_for_empty_knobs(tmp_path, monkeypatch):
         "the target knob must not be filled from ctx.facts (the package-repo scaffold)"
 
 
-def test_adopt_plan_inputs_populates_brief_samples(tmp_path):
-    """create_fast's adopt_plan op reads the strategy's inputs and samples from
-    implementation-plan.txt and writes them into brief.json, so the smoke and
-    model-run check see the brief's sample target."""
+def test_adopt_design_inputs_populates_brief_samples(tmp_path):
+    """create_fast's adopt_design_inputs op reads the strategy's inputs and
+    samples from strategy.json (the short design's output) and writes them into
+    brief.json, so the smoke and model-run check see the brief's sample target."""
     from refactory_dsh import fast_ops
 
     ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": BRIEF})
-    ctx.write_text("implementation-plan.txt", _strategy(
+    ctx.write_text("strategy.json", _strategy(
         ["target", "bug_report"],
         {"target": "/data/fixtures/c1/repo",
          "bug_report": "/data/fixtures/c1/reports/B1.txt"}))
-    fast_ops.adopt_plan_inputs(ctx)
+    fast_ops.adopt_design_inputs(ctx)
     brief = ctx.read_json("brief.json")
     assert brief["requires_input"] == ["target", "bug_report"]
     assert brief["samples"] == {"target": "/data/fixtures/c1/repo",
                                 "bug_report": "/data/fixtures/c1/reports/B1.txt"}
 
 
-def test_adopt_plan_inputs_is_a_noop_without_a_plan(tmp_path):
-    """When implementation-plan.txt does not exist, adopt_plan_inputs leaves
+def test_adopt_design_inputs_is_a_noop_without_a_strategy(tmp_path):
+    """When strategy.json does not exist, adopt_design_inputs leaves
     brief.json untouched."""
     from refactory_dsh import fast_ops
 
     ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": BRIEF})
-    result = fast_ops.adopt_plan_inputs(ctx)
+    result = fast_ops.adopt_design_inputs(ctx)
     brief = ctx.read_json("brief.json")
     assert "requires_input" not in brief
     assert "samples" not in brief
