@@ -1035,3 +1035,31 @@ def test_checkpoint_keep_does_not_move_current(tmp_path, monkeypatch):
         f"current must stay at {_level(next(c for c in loop.population if c.id == before_current))} "
         f"(latest applied), not jump to "
         f"{_level(next(c for c in loop.population if c.id == gate.current_id))}")
+
+
+def test_keep_after_resume_restores_current(tmp_path, monkeypatch):
+    """Reject 8 → current falls to 7. Resume. Keep 8 → current must return to 8.
+    _displaced_current_id must survive the save/restore cycle (#595)."""
+    loop, _, _ = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 8)]], epochs=2)
+    by = {_level(c): c for c in loop.population}
+    with _patch_mode(LevelProbe):
+        loop._honor({"action": "reject", "target": by[8].id})
+        again = _loop(tmp_path, val_gate=True, epochs=2, resume=True)
+        again.init()
+        again._honor({"action": "keep", "target": by[8].id})
+    g = again._gate()
+    assert g.current_id == by[8].id, (
+        f"after resume + keep 8, current should be 8 but is "
+        f"{_level(next(c for c in again.population if c.id == g.current_id))}")
+
+
+def test_old_gate_state_without_displaced_field_loads(tmp_path, monkeypatch):
+    """A gate state saved before _displaced_current_id existed must load without error."""
+    loop, _, _ = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 8)]], epochs=2)
+    saved = dict(loop._strategy_state.get("val_gate") or {})
+    saved.pop("displaced_current_id", None)
+    loop._strategy_state["val_gate"] = saved
+    loop._val_gate = None
+    g = loop._gate()
+    assert g.best_id is not None
+    assert getattr(loop, "_displaced_current_id", None) is None

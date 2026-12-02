@@ -554,6 +554,7 @@ class _GatingMixin:
             self._gate_accepted = list(saved.get("accepted") or [])
             self._gate_rejected = list(saved.get("rejected") or [])
             self._gate_rounds = [list(r) for r in saved.get("rounds") or []]
+            self._displaced_current_id = saved.get("displaced_current_id")
             self._val_gate = gate
         return self._val_gate
 
@@ -802,12 +803,14 @@ class _GatingMixin:
 
     def _store_gate_state(self) -> None:
         """Put the gate's state and decisions in the strategy state (not journaled)."""
+        displaced = getattr(self, "_displaced_current_id", None)
         self._strategy_state["val_gate"] = {
             **self._gate().state_dict(),
             "accepted": list(self._gate_accepted), "rejected": list(self._gate_rejected),
             "rounds": [list(r) for r in self._gate_rounds],
             # Which rule ranked the winner, so adopt names the one the report names.
             "selection": self.selection_mode(), "pool_size": int(self.config.pool_size),
+            **({"displaced_current_id": displaced} if displaced is not None else {}),
         }
 
     # ── val_gate: SkillOpt's early stop and post-training evaluation ────────
