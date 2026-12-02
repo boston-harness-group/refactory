@@ -825,7 +825,7 @@ class Node:
             raise GraphError(f"unknown node field(s): {unknown}")
         if "id" not in state or "kind" not in state:
             raise GraphError("a node state needs 'id' and 'kind'")
-        node = cls(
+        return cls(
             id=str(state["id"]),
             kind=str(state["kind"]),
             call=str(state.get("call", "")),
@@ -878,7 +878,6 @@ class Node:
             renames=state.get("renames"),
             sealed_script=bool(state.get("sealed_script", False)),
         )
-        return node
 
     def bound_knob(self, field_name: str) -> str:
         """The knob a field binding ties ``field_name`` to, or ``""`` when none does."""

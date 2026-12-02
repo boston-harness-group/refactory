@@ -82,7 +82,7 @@ class _IncidentsMixin:
         out: the run warns once (``harness_incident_kept``). With no item left to score
         the trial fails ("every item was a harness incident")."""
         from refactory_dsh.budgets import BudgetExhausted
-        from refactory_dsh.items import NOT_SCORED_INCIDENT, SCORES_FACT, harness_incident, node_owns_scores
+        from refactory_dsh.items import NOT_SCORED_INCIDENT, SCORES_FACT, harness_incident
 
         records = list(result.item_records or ())
         ids = list(dict.fromkeys(str(r.get("id")) for r in records if harness_incident(r)))
@@ -90,10 +90,8 @@ class _IncidentsMixin:
             return [], False
         first = list(ids)
         facts = dict(result.facts or {})
-        mode = self.mode_class(state=candidate.state)
-        data_nodes = [n for n in mode.graph().nodes.values() if n.kind == "data"]
-        any_owns = any(node_owns_scores(n) for n in data_nodes)
-        if not any_owns:
+        declared = isinstance(facts.get(SCORES_FACT), list)
+        if not declared:
             # The mode's score() reads no item_scores fact, so nothing can take the item
             # out of it: the records stay as they are, and the run says so once.
             note = (f"{self.mode_id} has no {SCORES_FACT} fact, so its score cannot leave out "

@@ -322,8 +322,8 @@ class Executor:
 
                 # ── pass isolation: compute declared reads and prepare ──
                 from refactory_dsh.items import (
-                    finished_pass_record, mark_pass_complete, node_owns_scores,
-                    pass_dir_of, pass_read_through, prepare_pass_dir,
+                    finished_pass_record, mark_pass_complete, pass_dir_of,
+                    pass_read_through, prepare_pass_dir,
                 )
                 import shutil as _shutil
                 _run_workdir = self._run_workdir or self.ctx.workdir
@@ -377,8 +377,8 @@ class Executor:
                             failed_count = sum(
                                 1 for r in scores if r.get("error_text") is not None
                             )
-                            if node_owns_scores(node):
-                                self.ctx._internal_fact("item_scores", scores)
+                            if "item_scores" in node.produces:
+                                self.ctx.set_fact("item_scores", scores)
                             if failed_count == len(items):
                                 error = f"{node.id}: all {len(items)} items failed"
                                 break
@@ -616,8 +616,8 @@ class Executor:
                     failed_count = sum(
                         1 for r in scores if r.get("error_text") is not None
                     )
-                    if node_owns_scores(node):
-                        self.ctx._internal_fact("item_scores", scores)
+                    if "item_scores" in node.produces:
+                        self.ctx.set_fact("item_scores", scores)
                     if failed_count == len(items):
                         error = f"{node.id}: all {len(items)} items failed"
                         break
