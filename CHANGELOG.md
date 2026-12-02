@@ -12,10 +12,16 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 ### Outer loop (#839)
 - Selection uses the validation split whenever the task declares one. Before, task-provided splits were silently ignored and the loop selected on train.
 - The integrity judge is on by default for model-driven searches with the default strategy. It sees the training inputs, so it catches pasted or paraphrased examples and item-keyed rules. A train_overfit or answer_leak veto gets one "rewrite it as a general rule" revision.
-- Ties break by val, then train, then speed, then cost.
+- Ties break by val, then train, then speed, then cost (default strategy only; SkillOpt and GEPA keep their order).
 - The size penalty (0.01 per node) is removed; scores are the task's own.
 - Every agent step a structural operation adds sees the instructions of the step it is attached to (live references), and the pipeline view lists every setting that reaches a step.
 - Fake tool calls from a no-tools model call (including DeepSeek's format) get one correction, for optimizer calls and graph steps alike.
+
+### Also since v0.4.1
+- **Task authoring:** a public Dataset + Scorer API (#829, #831), `refactory task check` for offline sanity checks before spending on a task (#830, #834), and new tasks: discovery math (#833) and Game of 24 (#835).
+- **Outer loop:** one selection pool with pluggable selectors (#800), an opt-in paired selector (#809), a shared item queue with adaptive concurrency (#810), a run record for reproducibility and a user guide (#811), stopped runs still scored on test (#812), and drafts written, critiqued and ranked in one call (opt-in, #821, #828).
+- **Create mode:** QA runs the built mode and checks its results (#799), model-written code is confined (#798, #813), and a failed verifier makes the report say `verified: false` (#815).
+- Plus about 40 fixes and refactors; `git log v0.4.1..v0.5.0` has the full list.
 
 ### Fixes (#840 and others)
 - Sealed interpreters (discovery math, SpreadsheetBench) build themselves on first use.
@@ -27,10 +33,13 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 - A test-isolation bug that made CI fail at random.
 
 ### Behaviour changes
+- **Tasks with a val split now select on val** and audit on test; before, they selected on train.
 - **Resuming a run started before v0.5.0 is refused,** because scores changed (no size penalty): start a new run.
-- **The integrity judge is on by default** for `refactory optimize` with a model optimizer and the default strategy. Turn it off with `integrity_judge: off` in a profile. SkillOpt and GEPA runs are unchanged.
-- **Classification tasks are stratified by default.** Turn it off with `stratify = false`.
-- **`package smoke --model` runs 2 items.**
+- **The integrity judge is on by default** for `refactory optimize` with a model optimizer and the default strategy. Turn it off with a profile: `refactory profile-save --name no-judge --spec '{"settings": {"integrity_judge": "off"}}'`, then `--profile no-judge`. SkillOpt and GEPA runs are unchanged.
+- **Classification tasks are stratified by default.** Turn it off with `stratify = false` in the card's `split` table.
+- **`package smoke --model` runs 2 items** per data node.
+- **A step added by a structural edit sees the step it attaches to.** Turn it off with `"context": false` on the op, or an explicit `sees`.
+- **Sealed interpreters build themselves.** Set `DM_PYTHON` or `SPREADSHEETBENCH_PYTHON` to keep your own.
 
 ### Known limits
 - Create mode needs `REFACTORY_PROJECT` set when run from the refactory checkout; the next release removes this.

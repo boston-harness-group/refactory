@@ -52,6 +52,8 @@ That stored choice is the model every run uses. CLI runs choose their model with
 
 **1. Build something that passes a check** (about 5–15 minutes; $0.10–0.35 on DeepSeek). Design plans the change, builds it on its own branch in a git worktree, and checks it:
 
+The target must be a git repository with at least one commit. On a machine where git has never been used, set your name first: `git config --global user.name "Your Name"` and `git config --global user.email you@example.com`.
+
 ```bash
 (mkdir -p ~/wordcount && cd ~/wordcount && git init -q && git commit -q --allow-empty -m init)
 uv run refactory ceo \
@@ -89,7 +91,7 @@ uv run refactory package verify first_tuned
 uv run refactory package smoke first_tuned/adaptive
 ```
 
-**3. Let a model drive it** (about 18 minutes on DeepSeek): the same search, with the model reading each round's results and proposing the next changes instead of random settings.
+**3. Let a model drive it** (about 18 minutes on DeepSeek): a similar search, with the model reading each round's results and proposing the next changes instead of random settings.
 
 ```bash
 uv run refactory optimize circle_packing/adaptive \
@@ -139,8 +141,8 @@ Measured with DeepSeek v4-pro as both the task model and the optimizer, on this 
 
 | Task | Command | Start → result | Time |
 |---|---|---|---|
-| Circle packing, 26 circles, maximise the sum of radii (best known 2.6360) | `refactory optimize discovery_math/circle_packing --optimizer autoresearch --epochs 4 --batch-size 4 --max-evaluations 17` | 0.96 → **2.62** in each of 2 runs (2.6175 and 2.6224, 99.3–99.5% of best known); the model rewrote the starting program into a scipy optimiser over the centres with a linear program for the radii | about 80 min |
-| Banking77 intent routing, 12 look-alike intents, 480 messages split 168/156/156 by intent | `refactory optimize banking77/route --optimizer autoresearch --epochs 2 --batch-size 3 --max-evaluations 7` | held-out test 75–78% → **84.0–84.6%** in each of 4 runs (+6.4 to +9.0 points, no overfit flag); the model wrote a decision procedure for the look-alike intents | 50–125 min (DeepSeek speed varies) |
+| Circle packing, 26 circles, maximise the sum of radii (best known 2.6360) | `refactory optimize discovery_math/circle_packing --optimizer autoresearch --epochs 4 --batch-size 4 --max-evaluations 17` | sum of radii 0.96 → **2.6175**, 99.3% of best known (leaderboard score 0.36 → 0.99); a second run reached 2.6224 within its first 5 candidates; the model rewrote the starting program into a scipy optimiser over the centres with a linear program for the radii | about 80 min |
+| Banking77 intent routing, 12 look-alike intents, 480 messages split 168/156/156 by intent | `refactory optimize banking77/route --optimizer autoresearch --epochs 2 --batch-size 3 --max-evaluations 7` | held-out test 75–78% → **84.0–84.6%** in each of 4 runs (+6.4 to +9.0 points; the audited run showed no overfit flag); the model wrote a decision procedure for the look-alike intents | 49–123 min (DeepSeek speed varies) |
 
 The circle-packing task builds its sandboxed Python (numpy, scipy) on first use, about a minute.
 
