@@ -17,6 +17,7 @@ import copy
 import json
 import logging
 import re
+from pathlib import Path
 from typing import Any
 
 from refactory_dsh.graph_op import attempt_op
@@ -27,29 +28,6 @@ log = logging.getLogger(__name__)
 
 OPERATOR_PLAN_FILE = "operator-plan.json"
 SKELETON_STATE_FILE = "skeleton-state.json"
-
-SKELETON_AGENT_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "ops": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "op": {"type": "string"},
-                },
-                "required": ["op"],
-            },
-            "description": (
-                "A sequence of structural operators to apply to the seed graph. "
-                "Each entry is an edit dict with an 'op' key naming the operator "
-                "(insert, loop, route, parallelize, fallback, map, etc.) and the "
-                "operator's own fields."
-            ),
-        },
-    },
-    "required": ["ops"],
-}
 
 SKELETON_PROMPT = (
     "Read the approved design from `design.md` in the run directory.\n\n"
@@ -82,7 +60,7 @@ SKELETON_PROMPT = (
     "ones.\n\n"
     "Output the `ops` array as JSON. Only structural operators — the builder "
     "fills in prompts, op functions, and scoring.\n\n"
-    "{% if data_node_active %}The seed has a data node bound to task "
+    "{% if data_node or task_ref %}The seed has a data node bound to task "
     "`{{task_ref}}` and one agent step `work`.{% else %}The seed has one "
     "agent step `work` (single-shot mode, no data node).{% endif %}\n"
 )
@@ -259,6 +237,103 @@ def route_skeleton(ctx: Any) -> str:
     if ctx.knob("structure_via_operators", False):
         return "skeleton"
     return "proceed"
+
+
+def _discover_mode_names(package_dir: Path) -> list[str]:
+    """Discover mode class ``name`` attributes from mode.py without importing."""
+    import ast
+
+    mode_py = Path(package_dir) / "mode.py"
+    if not mode_py.is_file():
+        return []
+    try:
+        tree = ast.parse(mode_py.read_text())
+    except SyntaxError:
+        return []
+    names: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        for item in node.body:
+            if not isinstance(item, ast.Assign):
+                continue
+            for target in item.targets:
+                if isinstance(target, ast.Name) and target.id == "name":
+                    if isinstance(item.value, ast.Constant) and isinstance(item.value.value, str):
+                        names.append(item.value.value)
+    return names
+
+
+def install_overlay(workdir: Path, package_dir: Path) -> list[str]:
+    """Install the skeleton state as ``_graphop_<mode>.json`` overlays.
+
+    Writes one overlay file per mode discovered in *package_dir*.
+    Returns the mode names that received an overlay, or an empty list
+    when there is no skeleton state to install.
+    """
+    skeleton_path = Path(workdir) / SKELETON_STATE_FILE
+    if not skeleton_path.is_file():
+        return []
+    state_text = skeleton_path.read_text()
+    mode_names = _discover_mode_names(package_dir)
+    if not mode_names:
+        return []
+    for mode_name in mode_names:
+        (Path(package_dir) / f"_graphop_{mode_name}.json").write_text(state_text)
+    return mode_names
+
+
+def check_skeleton_wiring(workdir: Path, package_dir: Path) -> list[str]:
+    """Verify the package's overlay has every skeleton node and edge.
+
+    Returns blocking problems — one per missing node or edge — or an empty
+    list when the wiring is intact.  Called from the structural check
+    (``package_check.structural``) when ``structure_via_operators`` is ON.
+    """
+    skeleton_path = Path(workdir) / SKELETON_STATE_FILE
+    if not skeleton_path.is_file():
+        return []
+    skeleton_graph = json.loads(skeleton_path.read_text()).get("graph", {})
+    expected_nodes = set(skeleton_graph.get("nodes", {}).keys())
+    expected_edges = {
+        (e["source"], e["target"], e.get("condition"))
+        for e in skeleton_graph.get("edges", [])
+    }
+    if not expected_nodes:
+        return []
+
+    mode_names = _discover_mode_names(package_dir)
+    if not mode_names:
+        return ["no mode class found in mode.py; the skeleton overlay cannot be applied"]
+
+    problems: list[str] = []
+    for mode_name in mode_names:
+        overlay_path = Path(package_dir) / f"_graphop_{mode_name}.json"
+        if not overlay_path.is_file():
+            problems.append(
+                f"skeleton overlay _graphop_{mode_name}.json is missing; the skeleton's "
+                "graph structure will not be applied to the built package"
+            )
+            continue
+        overlay_graph = json.loads(overlay_path.read_text()).get("graph", {})
+        resolved_nodes = set(overlay_graph.get("nodes", {}).keys())
+        resolved_edges = {
+            (e["source"], e["target"], e.get("condition"))
+            for e in overlay_graph.get("edges", [])
+        }
+        missing_nodes = expected_nodes - resolved_nodes
+        for nid in sorted(missing_nodes):
+            problems.append(
+                f"skeleton node {nid!r} is missing from the resolved graph of "
+                f"mode {mode_name!r}; the builder dropped it"
+            )
+        missing_edges = expected_edges - resolved_edges
+        for src, tgt, cond in sorted(missing_edges):
+            problems.append(
+                f"skeleton edge {src} → {tgt} (condition={cond}) is missing from "
+                f"mode {mode_name!r}"
+            )
+    return problems
 
 
 SKELETON_BUILDER_ADDENDUM = (

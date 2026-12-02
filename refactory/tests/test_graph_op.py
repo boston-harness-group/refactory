@@ -680,3 +680,282 @@ def test_route_skeleton_respects_knob():
 
     assert route_skeleton(FakeCtxOn()) == "skeleton"
     assert route_skeleton(FakeCtxOff()) == "proceed"
+
+
+# ── PROOF: overlay applied by Mode.__init__ ──────────────────────────────
+
+
+def _copy_counting_as(tmp_path, name):
+    """Copy counting_pack to tmp as a unique package name to avoid PackageClash."""
+    import shutil
+    pkg_src = Path(__file__).resolve().parent.parent / "refactory_packages" / "counting_pack"
+    pkg_dst = tmp_path / name
+    shutil.copytree(pkg_src, pkg_dst, ignore=shutil.ignore_patterns("__pycache__"))
+    init = (pkg_dst / "__init__.py").read_text()
+    init = init.replace("counting_pack", name)
+    (pkg_dst / "__init__.py").write_text(init)
+    return pkg_dst
+
+
+def test_overlay_loaded_from_package_module(tmp_path, monkeypatch):
+    """When _graphop_<mode>.json exists beside a package's mode.py,
+    Mode().__init__ loads it, and the resolved mode shows the edited graph."""
+    import sys
+
+    pkg_name = "overlay_test_pkg"
+    pkg_dst = _copy_counting_as(tmp_path, pkg_name)
+    monkeypatch.setattr(registry, "workspace_root", lambda project: tmp_path)
+
+    # Build an overlay state with a loop applied
+    from refactory_dsh.graph_op import attempt_op
+    mode = FixtureMode()
+    state = mode.state_dict()
+    result = attempt_op(state, {
+        "op": "loop", "step": "work", "judge": "agent",
+        "text": "Check the work.",
+    })
+    assert isinstance(result, Candidate), f"loop refused: {result}"
+    edited_state = result.state
+
+    # Write the edited state as the overlay for random_walk
+    overlay_path = pkg_dst / "_graphop_random_walk.json"
+    overlay_path.write_text(json.dumps(edited_state, indent=2, default=str))
+
+    # Load the mode through the registry — the overlay should be applied
+    registry.install_workspace(tmp_path)
+    for key in list(sys.modules):
+        if pkg_name in key:
+            del sys.modules[key]
+
+    pkg_obj, mode_cls = registry.resolve(tmp_path, f"{pkg_name}/random_walk")
+    resolved_mode = mode_cls()
+    resolved_nodes = sorted(resolved_mode.graph().nodes)
+    # The overlay has the FixtureMode's edited graph (data, work, review, finish + loop gate)
+    # which is different from counting_pack's original (start, step, check, finish)
+    assert len(resolved_nodes) > 4, \
+        f"overlay should give more than 4 nodes, got {resolved_nodes}"
+    gates = [n for n in resolved_mode.graph().nodes
+             if resolved_mode.graph().nodes[n].kind == "gate"]
+    assert len(gates) >= 1, "loop should have added a gate"
+
+
+def test_overlay_state_lowered_for_spine(tmp_path, monkeypatch):
+    """The overlay's nodes appear in the lowered workflow graph (spine parity)."""
+    import sys
+
+    pkg_name = "overlay_spine_pkg"
+    pkg_dst = _copy_counting_as(tmp_path, pkg_name)
+    monkeypatch.setattr(registry, "workspace_root", lambda project: tmp_path)
+
+    # Build overlay with loop + insert
+    from refactory_dsh.graph_op import attempt_op
+    mode = FixtureMode()
+    state = mode.state_dict()
+    r1 = attempt_op(state, {
+        "op": "loop", "step": "work", "judge": "agent",
+        "text": "Check the work.",
+    })
+    assert isinstance(r1, Candidate)
+    r2 = attempt_op(r1.state, {
+        "op": "insert", "after": "work", "kind": "agent",
+        "text": "Double-check.", "takes_over": "work",
+    })
+    assert isinstance(r2, Candidate)
+    edited_state = r2.state
+
+    overlay_path = pkg_dst / "_graphop_random_walk.json"
+    overlay_path.write_text(json.dumps(edited_state, indent=2, default=str))
+
+    registry.install_workspace(tmp_path)
+    for key in list(sys.modules):
+        if pkg_name in key:
+            del sys.modules[key]
+
+    pkg_obj, mode_cls = registry.resolve(tmp_path, f"{pkg_name}/random_walk")
+    resolved_mode = mode_cls()
+    resolved_state = resolved_mode.state_dict()
+
+    # Lower to workflow (spine) and verify nodes
+    from refactory_dsh.lowering import to_workflow
+    workflow = to_workflow(resolved_state, name="test")
+    lowered_node_ids = set(workflow.nodes)
+    edited_graph = Graph.from_state(edited_state["graph"])
+    for node_id in edited_graph.nodes:
+        if edited_graph.nodes[node_id].kind != "data":
+            assert node_id in lowered_node_ids, \
+                f"overlay node {node_id!r} missing from lowered workflow"
+
+
+# ── PROOF: guidance examples accepted by apply_graph_op ─────────────────
+
+
+def test_guidance_loop_example_accepted():
+    """The loop example in STRUCTURAL_OPS_GUIDANCE is accepted by attempt_op."""
+    from refactory_dsh.graph_op import attempt_op
+    mode = FixtureMode()
+    state = mode.state_dict()
+    result = attempt_op(state, {
+        "op": "loop", "step": "work", "judge": "agent",
+        "text": "Check the output.",
+    })
+    assert isinstance(result, Candidate), f"guidance loop example refused: {result}"
+
+
+def test_guidance_insert_example_accepted():
+    """The insert example in STRUCTURAL_OPS_GUIDANCE (with takes_over) is accepted."""
+    from refactory_dsh.graph_op import attempt_op
+    mode = FixtureMode()
+    state = mode.state_dict()
+    result = attempt_op(state, {
+        "op": "insert", "after": "work", "kind": "agent",
+        "text": "Review the result.", "takes_over": "work",
+    })
+    assert isinstance(result, Candidate), f"guidance insert example refused: {result}"
+
+
+# ── PROOF: SKELETON_PROMPT template variable ────────────────────────────
+
+
+def test_skeleton_prompt_data_node_template_variable():
+    """SKELETON_PROMPT uses 'data_node or task_ref' (not 'data_node_active')
+    so the runtime can render it from the available knobs."""
+    from refactory_dsh.skeleton import SKELETON_PROMPT
+    assert "data_node_active" not in SKELETON_PROMPT, \
+        "SKELETON_PROMPT must not use data_node_active (not a knob/fact)"
+    assert "data_node" in SKELETON_PROMPT, \
+        "SKELETON_PROMPT should reference the data_node knob"
+
+
+# ── PROOF: skeleton overlay installed into builder's package ──────────
+
+
+def _make_package_dir(tmp_path, mode_name="test_mode"):
+    """Create a minimal package directory with mode.py declaring *mode_name*."""
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        "from refactory_dsh.nn import Package\n"
+        "from .mode import TestMode\n"
+        f"PACKAGE = Package(name='pkg', modes=[TestMode])\n"
+    )
+    (pkg / "mode.py").write_text(
+        "from refactory_dsh.nn import Graph, Mode, Node\n"
+        f"class TestMode(Mode):\n"
+        f"    name = {mode_name!r}\n"
+        "    def build(self):\n"
+        "        g = Graph()\n"
+        "        g.add(Node('work', 'agent', prompt_template='hi', "
+        "writes=('out.json',), produces=('result',)))\n"
+        "        return g\n"
+        "    def score(self, run): return 0.0\n"
+    )
+    return pkg
+
+
+def test_install_overlay_writes_graphop_file(tmp_path):
+    """install_overlay writes _graphop_<mode>.json beside mode.py."""
+    from refactory_dsh.skeleton import (
+        SKELETON_STATE_FILE, build_seed_state, install_overlay,
+    )
+
+    pkg = _make_package_dir(tmp_path, "my_mode")
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    state = build_seed_state(task_ref="t", data_node=True)
+    (workdir / SKELETON_STATE_FILE).write_text(json.dumps(state))
+
+    installed = install_overlay(workdir, pkg)
+    assert installed == ["my_mode"]
+    overlay = pkg / "_graphop_my_mode.json"
+    assert overlay.is_file()
+    loaded = json.loads(overlay.read_text())
+    assert set(loaded["graph"]["nodes"]) == set(state["graph"]["nodes"])
+
+
+def test_check_skeleton_wiring_passes_when_intact(tmp_path):
+    """check_skeleton_wiring returns no problems when the overlay matches."""
+    from refactory_dsh.skeleton import (
+        SKELETON_STATE_FILE, build_seed_state, install_overlay,
+        check_skeleton_wiring,
+    )
+
+    pkg = _make_package_dir(tmp_path, "my_mode")
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    state = build_seed_state(task_ref="t", data_node=True)
+    (workdir / SKELETON_STATE_FILE).write_text(json.dumps(state))
+    install_overlay(workdir, pkg)
+
+    problems = check_skeleton_wiring(workdir, pkg)
+    assert problems == [], f"unexpected problems: {problems}"
+
+
+def test_check_skeleton_wiring_catches_dropped_node(tmp_path):
+    """A builder change that drops a skeleton node is caught as blocking."""
+    from refactory_dsh.skeleton import (
+        SKELETON_STATE_FILE, build_seed_state, check_skeleton_wiring,
+    )
+
+    pkg = _make_package_dir(tmp_path, "my_mode")
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    state = build_seed_state(task_ref="t", data_node=True)
+    (workdir / SKELETON_STATE_FILE).write_text(json.dumps(state))
+
+    # Write an overlay with a node dropped
+    tampered = json.loads(json.dumps(state))
+    del tampered["graph"]["nodes"]["done"]
+    (pkg / "_graphop_my_mode.json").write_text(json.dumps(tampered))
+
+    problems = check_skeleton_wiring(workdir, pkg)
+    assert any("done" in p and "missing" in p for p in problems), \
+        f"should catch dropped 'done' node, got: {problems}"
+
+
+def test_check_skeleton_wiring_catches_dropped_edge(tmp_path):
+    """A builder change that drops a skeleton edge is caught as blocking."""
+    from refactory_dsh.skeleton import (
+        SKELETON_STATE_FILE, build_seed_state, check_skeleton_wiring,
+    )
+
+    pkg = _make_package_dir(tmp_path, "my_mode")
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    state = build_seed_state(task_ref="t", data_node=True)
+    (workdir / SKELETON_STATE_FILE).write_text(json.dumps(state))
+
+    # Write an overlay with edges removed
+    tampered = json.loads(json.dumps(state))
+    tampered["graph"]["edges"] = []
+    (pkg / "_graphop_my_mode.json").write_text(json.dumps(tampered))
+
+    problems = check_skeleton_wiring(workdir, pkg)
+    assert any("edge" in p.lower() and "missing" in p.lower() for p in problems), \
+        f"should catch dropped edge, got: {problems}"
+
+
+def test_check_skeleton_wiring_catches_missing_overlay(tmp_path):
+    """When the overlay file is missing entirely, the check catches it."""
+    from refactory_dsh.skeleton import (
+        SKELETON_STATE_FILE, build_seed_state, check_skeleton_wiring,
+    )
+
+    pkg = _make_package_dir(tmp_path, "my_mode")
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    state = build_seed_state(task_ref="t", data_node=True)
+    (workdir / SKELETON_STATE_FILE).write_text(json.dumps(state))
+    # Don't install overlay — it's missing
+
+    problems = check_skeleton_wiring(workdir, pkg)
+    assert any("missing" in p for p in problems), \
+        f"should catch missing overlay, got: {problems}"
+
+
+def test_discover_mode_names_from_mode_py(tmp_path):
+    """_discover_mode_names reads mode class name attributes from mode.py."""
+    from refactory_dsh.skeleton import _discover_mode_names
+
+    pkg = _make_package_dir(tmp_path, "custom_name")
+    names = _discover_mode_names(pkg)
+    assert names == ["custom_name"]
