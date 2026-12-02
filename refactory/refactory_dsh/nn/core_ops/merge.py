@@ -110,11 +110,15 @@ def _expand_merge(edit: dict, state: dict) -> list[dict]:
     spec = _spec({**{k: v for k, v in edit.items() if k not in ("op", "steps")},
                   "kind": kind, "text": text, **({"tools": tools} if tools else {})})
     node_id = spec.get("id") or _fresh(graph, f"{a.id}_{b.id}")
+    mg_anchor_node = a if a.kind == "agent" else (b if b.kind == "agent" else None)
+    mg_anchor = (mg_anchor_node if mg_anchor_node is not None
+                 and edit.get("context") is not False else None)
     nodes = _step_nodes(graph, state, spec, node_id,
                         _seen(graph, state, there, view, spec.get("sees")),
                         writes=list(b.writes), produces=list(b.produces),
                         settings_from=a if a.kind == "agent" else (b if b.kind == "agent" else None),
-                        knobs=_shared_knobs(a, b))
+                        knobs=_shared_knobs(a, b),
+                        anchor=mg_anchor)
     if "exit" in _data_ends(graph, b.id):
         build.add(_add_chain(nodes, {"after": b.id}))
         build.add([{"op": "add_edge", "source": e.source, "target": nodes[0]["id"],

@@ -228,6 +228,10 @@ class _PartsMixin:
                     "split_note": f"the val part; the {self._custom_strategy.name} strategy "
                                   "keeps its own selection, which may read it"}
         if self.config.val_gate:
+            if task_module.TEST in (self._parts_manifest or {}):
+                return {"split": task_module.TEST, "independent": True,
+                        "split_note": "the test part; the search selected on val, so test "
+                                      "items are independent of the selection"}
             return {"split": task_module.VAL, "independent": False,
                     "split_note": "the val part, which the search selected on, so this is "
                                   "not an independent check; add a test part for one"}

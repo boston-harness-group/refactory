@@ -108,9 +108,7 @@ class _EvaluateMixin:
         ran it is not this method's business -- see :mod:`refactory_dsh.evaluators`
         for the two that ship and what makes them agree.
 
-        The evaluator runs the train part of the item selection, and the loop takes
-        the size cost off afterwards. ``raw_score`` keeps the evaluator's number, so
-        the report can say whether a candidate won on merit or on size.
+        The evaluator runs the train part of the item selection.
 
         When ``_budget_reserved`` is True, the caller has already pre-incremented
         ``self.evaluations``; this method skips that increment.
@@ -153,7 +151,7 @@ class _EvaluateMixin:
                                 rel_tol=1e-9, abs_tol=1e-9)
             with self._state_lock:
                 self._score_is_item_mean = mean and self._score_is_item_mean is not False
-        candidate.score = result.score - self.config.parsimony * nodes if result.exit_ok else None
+        candidate.score = result.score if result.exit_ok else None
         candidate.mean_score = candidate.raw_score
         candidate.measurements = measurements
         candidate.facts = _trim(result.facts)
@@ -177,7 +175,6 @@ class _EvaluateMixin:
                 score=candidate.score,
                 raw_score=candidate.raw_score,
                 nodes=nodes,
-                parsimony=self.config.parsimony,
                 # The rollout seed, so an export can say what its records were measured
                 # with (``seed_cache``).
                 seed=seed,
@@ -930,8 +927,6 @@ class _EvaluateMixin:
                     "score": candidate.score,
                     "raw_score": candidate.raw_score,
                     "nodes": nodes,
-                    "parsimony": self.config.parsimony,
-                    "size_cost": round(self.config.parsimony * nodes, 6),
                     "exit_ok": candidate.exit_ok,
                     "error": candidate.error,
                     "duration_s": candidate.duration_s,

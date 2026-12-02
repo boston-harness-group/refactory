@@ -129,10 +129,9 @@ def test_best_reports_the_highest_score_in_the_run(finished_run):
 def test_best_breaks_a_tie_the_way_the_run_reports_it(tmp_path):
     """The tie-break is one rule, not two.
 
-    ``Loop.leaderboard()`` orders by score then id. The adopter ordered by journal
-    insertion, so on a tie it returned the seed while the report named a structural
-    winner -- and ``console adopt`` then wrote the baseline as the result. A
-    score-only assertion cannot see that; this pins the order.
+    ``Loop.leaderboard()`` and ``best()`` both break a score tie by population order
+    (the earlier candidate, i.e. the seed, wins when speed and cost are also equal).
+    Before the population-order rule, they used different orders and could disagree.
     """
     import json
 
@@ -158,12 +157,12 @@ def test_best_breaks_a_tie_the_way_the_run_reports_it(tmp_path):
     )
 
     winner = best(run)
-    assert winner["candidate"] == "0000", (
-        "best() returned the first journaled candidate on a tie; the run's report "
-        "orders by id, so the two disagree about who won"
+    assert winner["candidate"] == "ffff", (
+        "best() should return the earlier candidate (the seed) on a full tie; "
+        "Loop.leaderboard() does the same, so both agree"
     )
-    assert winner["edits"] == [{"op": "set_knob", "name": "x", "value": 1}], (
-        "the wrong candidate's edits came with the winner's state"
+    assert winner["edits"] == [], (
+        "the seed's edits (empty) should come with the winner's state"
     )
 
 

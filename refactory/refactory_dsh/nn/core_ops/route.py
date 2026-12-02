@@ -141,9 +141,11 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
     is_sealed = bool(edit.get("sealed"))
     if judge == "agent":
         judge_id = _fresh(graph, f"{gate_id}_judge", taken)
+        anchor_node = anchor if anchor.kind == "agent" and edit.get("context") is not False else None
         nodes = _step_nodes(graph, state, _judge_spec(edit, NEUTRAL_ROUTE),
                             judge_id, seen, verdict=list(routes),
-                            settings_from=anchor if anchor.kind == "agent" else None)
+                            settings_from=anchor if anchor.kind == "agent" else None,
+                            anchor=anchor_node)
         taken += [str(n["id"]) for n in nodes]
         build.add(_at_rejoin(build.graph, anchor.id, nodes) if rejoin
                   else _add_chain(nodes, {"after": anchor.id}))
@@ -178,8 +180,11 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
             redone = {key for key in _readable(graph, state, _outputs(over)) & there
                       if not (key[0] == "file" and is_session_log(key[1]))}
             way_seen = sorted(set(way_seen) | redone, key=lambda key: (key[0] != "fact", key[1]))
+        way_anchor = (anchor if anchor.kind == "agent" and edit.get("context") is not False
+                      and spec.get("context") is not False else None)
         nodes = _step_nodes(graph, state, spec, node_id, way_seen,
                             settings_from=anchor if anchor.kind == "agent" else None,
+                            anchor=way_anchor,
                             **({"writes": list(over.writes), "produces": list(over.produces)}
                                if over is not None else {}))
         taken += [str(n["id"]) for n in nodes]

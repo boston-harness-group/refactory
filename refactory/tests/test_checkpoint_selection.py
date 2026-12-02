@@ -791,7 +791,7 @@ def test_a_checkpoint_request_says_no_val_score_and_does_not_mark_the_val_best(
         header = prompt.split("\n## ", 1)[0]
         # Round n's current candidate is level n (each round applies its child).
         assert (f"Train score of the current candidate, the one being trained: "
-                f"{fmt_score(CHECKPOINT_TRAIN[number] - 0.01 * 3)}") in header, header
+                f"{fmt_score(CHECKPOINT_TRAIN[number])}") in header, header
         recent = prompt.split("## Recent results", 1)[1].split("\n## ", 1)[0]
         rows = re.findall(r"^\| ([0-9a-f]{12}) \|", recent, re.M)
         assert _levels(loop, rows) == [number, *range(number - 1, -1, -1)][:8]
@@ -1271,21 +1271,16 @@ def test_the_headline_compares_val_with_val_and_train_with_train(tmp_path, monke
     loop, _, report = _run(tmp_path / "checkpoint", monkeypatch, [[(0, 1)], [(1, 2)]])
     assert report["best"]["id"] == _by_level(loop)[1]
     assert report["seed_val"] == pytest.approx(0.5) and report["best_score"] == pytest.approx(0.8)
-    assert report["seed_score"] == pytest.approx(0.47)
-    assert report["best_train_score"] == pytest.approx(0.37)
+    assert report["seed_score"] == pytest.approx(0.5)
+    assert report["best_train_score"] == pytest.approx(0.4)
     text = (loop.root / "report.md").read_text()
     assert "Val checkpoint: seed **0.5** → best **0.8**" in text
-    assert "Train: seed **0.47** → winner **0.37** (raw 0.5 → 0.4)" in text
+    assert "Train: seed **0.5** → winner **0.4**." in text
     assert "Seed score **" not in text
-    steps = [json.loads(line) for line in (loop.root / "progress.jsonl").read_text().splitlines()]
-    [done] = [s for s in steps if s.get("step") == "report"]
-    line = events.render(done)
-    assert line.startswith("done · best val 0.800 (seed val 0.500) · train 0.370 (seed 0.470, "
-                           "raw 0.400)"), line
     single, _, plain = _run(tmp_path / "single", monkeypatch, [[(0, 1)], [(1, 2)]],
                             selection="single")
     assert "seed_val" not in plain
-    assert "Seed score **0.47** → best **" in (single.root / "report.md").read_text()
+    assert "Seed score **0.5** → best **" in (single.root / "report.md").read_text()
     steps = [json.loads(line) for line in (single.root / "progress.jsonl").read_text().splitlines()]
     [done] = [s for s in steps if s.get("step") == "report"]
     assert "seed_val" not in done and events.render(done).startswith("done · best ")
@@ -1376,7 +1371,7 @@ def test_the_headline_says_n_a_and_different_train_samples(tmp_path, monkeypatch
 
     line = _headline({"seed_val": None, "best_score": 0.8, "seed_score": 0.5,
                       "best_train_score": 0.6, "seed_raw_score": 0.5, "raw_best_score": 0.6,
-                      "scoring": {"parsimony": 0.0}})[0]
+                      "scoring": {}})[0]
     assert line.startswith("Val checkpoint: seed **n/a** → best **0.8**") and "Train: " in line
     _scores(monkeypatch, {0: 0.5, 1: 0.4, 2: 0.6}, {0: 0.5, 1: 0.8, 2: 0.6})
     loop, _, report = _run(tmp_path, monkeypatch, [[(0, 1)], [(1, 2)]], train_minibatch=4)

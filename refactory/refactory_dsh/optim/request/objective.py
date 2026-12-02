@@ -28,11 +28,7 @@ def time_lines(facts: Mapping[str, Any] | None) -> list[str]:
 
 def _cost_note(parsimony: float | None) -> list[str]:
     """With a cost term in the objective, what the cost column of the results says."""
-    if not parsimony:
-        return []
-    return ["The cost per item column is each candidate's measured model cost (USD) over its "
-            "train items, so a change's cost can be weighed against the size cost the score "
-            "carries; - where it was not measured."]
+    return []
 
 
 def fmt_score(value: Any) -> str:
@@ -76,43 +72,18 @@ def _gate_rule(gated: bool | str, *, none: str, train: str) -> str:
 
 def objective_text(parsimony: float | None, *, item_mean: bool = False,
                    gated: bool | str = False, cost_line: bool = True) -> str:
-    """What the score measures, said from the run's own settings (``LoopConfig.parsimony``,
-    whether the score is the items' mean and whether a validation gate decides), so the
-    optimizer does not trade task score for a cost the run does not count. Empty when
-    ``parsimony`` is not known (``None``). Domain-free: it names no task, and it says
-    that cost is outside the score only as far as the loop knows: a task's own score
-    may measure it.
-
-    With parsimony 0 the score is the task's own score and nothing else. Above 0 the
-    train score carries ``parsimony`` per node of the graph, as `Loop` computes it. Under
-    the validation gate (either way) the gate's own comparison is the task's validation
-    score, which carries no size cost; a train score only breaks a tie between
-    candidates that beat the current one by the same validation score, and a tie with
-    the current one is rejected (``ValidationGate.judge_round``). ``gated`` is the run's
-    selection (``ProposalContext.selection``; True is the strict gate): under
-    ``checkpoint`` the rule is that every change is applied unless its train run fails."""
+    """What the score measures, said from the run's settings (whether the score is the
+    items' mean and whether a validation gate decides), so the optimizer does not trade
+    task score for a cost the run does not count. Empty when settings are not known
+    (``parsimony is None``). Domain-free: it names no task."""
     if parsimony is None:
         return ""
     task = "the task's own score" + (" (the mean of the items' scores)" if item_mean else "")
     unless = "unless the task's own score measures them"
-    if not parsimony:
-        text = (f"The score is {task} and nothing else. This run adds no cost term to it "
-                f"(parsimony is 0): {_UNSCORED} are not part of the score {unless}. A "
-                "change is judged only by the task score it reaches.")
-        return text + (" " + _gate_rule(gated, none="", train="") if gated else "")
-    size = (f"a size cost of {parsimony:g} per node of the pipeline's graph (score = raw "
-            f"score - {parsimony:g} x nodes)")
-    # Said by the compute policy instead when one follows (``cost_line=False``).
-    rest = (" Apart from that size cost, inference cost, latency and the number of model "
-            f"calls are not part of the score {unless}." if cost_line else "")
-    if gated:
-        return (f"The train scores shown are {task} minus {size}. "
-                + _gate_rule(gated,
-                             none=(" (no size cost)" if gated == "checkpoint"
-                                   else ", and that score carries no size cost"),
-                             train=", size cost included" + ("" if gated == "checkpoint" else ","))
-                + rest)
-    return f"The score is {task} minus {size}.{rest}"
+    text = (f"The score is {task} and nothing else. "
+            f"{_UNSCORED} are not part of the score {unless}. A "
+            "change is judged only by the task score it reaches.")
+    return text + (" " + _gate_rule(gated, none="", train="") if gated else "")
 
 
 def objective_lines(parsimony: float | None, *, item_mean: bool = False,
@@ -121,6 +92,27 @@ def objective_lines(parsimony: float | None, *, item_mean: bool = False,
     known."""
     text = objective_with_policy(parsimony, item_mean=item_mean, gated=gated)
     return ["## What the score measures", *text.split("\n"), ""] if text else []
+
+
+def generalisation_lines(*, gated: bool | str = False) -> list[str]:
+    """Guidance for writing changes that generalise to unseen items."""
+    if gated:
+        selects = ("A change is kept only if it scores better on held-out validation "
+                   "items the optimizer never sees.")
+    else:
+        selects = ("A change is kept only if it scores better on the train items shown "
+                   "here; there is no separate validation set.")
+    return [
+        "## Writing changes that generalise",
+        selects,
+        "Write rules that would help on NEW items of the task, motivated by patterns "
+        "across several failures where possible, not by a single item. "
+        "Never quote or closely paraphrase item inputs or expected answers in an edit: "
+        "a rule that embeds a specific item's text will not generalise. "
+        "Before proposing a rule, check it against the PASSING items shown — a rule "
+        "that would flip a passing item is a regression.",
+        "",
+    ]
 
 
 def objective_with_policy(parsimony: float | None, *, item_mean: bool = False,
@@ -136,20 +128,9 @@ def objective_with_policy(parsimony: float | None, *, item_mean: bool = False,
 
 def compute_policy(parsimony: float | None, *, item_mean: bool = False,
                    gated: bool | str = False) -> str:
-    """The run's compute policy in one sentence, from its scoring settings: with
-    parsimony 0, cost is not a reason for or against a change (extra steps and model
-    calls per item are not penalised, so a change that adds them is weighed like any
-    other); with a size cost, that cost (in the train scores, under a validation gate,
-    whose own score carries none) is the only one counted. Empty when the settings are
-    not known."""
+    """The run's compute policy in one sentence. Empty when the settings are not known."""
     if parsimony is None:
         return ""
-    if parsimony:
-        where = " in the train scores" if gated else ""
-        return (f"Compute policy: apart from the size cost{where}, inference cost, latency "
-                "and the number of model calls are no reason for or against a change in "
-                "this run, unless the task's own score measures them.")
-    # What the score text does not say already (it says what the score is).
     return ("Compute policy: cost is not a reason for or against a change in this run"
             + ("; per-item cost is reported separately." if item_mean else "."))
 
@@ -231,15 +212,6 @@ def answer_instructions(catalogue: Sequence[dict[str, Any]], *, parsimony: float
         ]
     else:
         lines.append("- This run permits parameter moves only.")
-    if parsimony:
-        size = f"- Size cost: {parsimony:g} per node (score = raw score - {parsimony:g} x nodes)"
-        if items:
-            # Said only when the raw score is the mean of the items' scores.
-            size += (f"; the raw score is the mean over the {items} train items, so one item "
-                     f"is worth 1/{items} = {1 / items:.3g}")
-        else:
-            size += "; compare it with the size of the score differences between candidates"
-        lines.append(size + ".")
     lines += [
         "- Ground each change in the evidence: a setting, a prompt or a structural change, whose",
         "  effect you can state -- the failure it addresses (the step where it starts), how it",
@@ -383,9 +355,8 @@ TRACE_TEXT_CHARS = 160
 
 
 #: The trace rows about what running a pipeline cost (seconds, inner model calls). Left
-#: out of the request when the loop adds no cost term (parsimony 0) and the score is the
-#: items' mean (so no cost is in it): the run's gradient.json, journal and report keep
-#: them.
+#: out of the request when the score is the items' mean (so no cost is in it): the run's
+#: gradient.json, journal and report keep them.
 UNSCORED_TRACE_KEYS = ("cost",)
 
 

@@ -25,15 +25,55 @@ from .base import (
 )
 from .types import Draft
 
+_TOOL_CALL_CORRECTION = (
+    "You have no tools in this call and cannot read files or run commands; "
+    "everything you need is in this message. Answer now with the requested format.")
+
+
+class _ToolCallGuard:
+    """Wraps a client to detect and retry tool-call markup in text-only calls."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def complete(self, prompt: str, **kwargs: Any) -> str:
+        from refactory_dsh.agent_json import invented_tool_calls
+
+        reply = self._inner.complete(prompt, **kwargs)
+        if not reply or not invented_tool_calls(reply):
+            return reply
+        retry_reply = self._inner.complete(
+            prompt + "\n\n" + reply + "\n\n" + _TOOL_CALL_CORRECTION, **kwargs)
+        return retry_reply
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
 def text_only(model: Any) -> Any:
-    """``model`` with ``tool_policy="none"``, when the client supports one.
+    """``model`` with ``tool_policy="none"`` and a tool-call markup guard.
 
     Every optimizer call -- the proposal and each reader -- is a prompt in and JSON
     out. On an agentic route (``claude_code``) the model would otherwise get tools in a
     working directory next to the run's records. The run's own client is left alone.
+    When the model writes fake tool-call markup instead of JSON, the call is retried
+    once with a correction; a second occurrence is returned as-is for the caller's
+    own error handling.
     """
     with_policy = getattr(model, "with_tool_policy", None)
-    return with_policy("none") if callable(with_policy) else model
+    inner = with_policy("none") if callable(with_policy) else model
+    return _ToolCallGuard(inner)
+
+
+def _client_has_tools(client: Any) -> bool:
+    """Whether ``client`` can give the model tools (not wrapped by `text_only`)."""
+    if not callable(getattr(client, "with_tool_policy", None)):
+        return False
+    return getattr(client, "_tool_policy", "") != "none"
+
+
+_NO_TOOLS = (" You have no tools, cannot read files or run commands; everything you need"
+             " is in this message.")
 
 
 #: How many times one optimizer call is attempted, and how long the loop waits after a
@@ -255,6 +295,8 @@ class AutoresearchOptimizer(Optimizer):
         self._system = system or (
             "You are the optimizer of a search over workflows. You reply with JSON only."
         )
+        if not _client_has_tools(self._client):
+            self._system += _NO_TOOLS
         #: This round's analysis (``ProposalContext.analysts`` on; `_analyse`), for the
         #: loop to journal; ``None`` when no analyst ran.
         self.last_analysis: dict[str, Any] | None = None
@@ -262,6 +304,10 @@ class AutoresearchOptimizer(Optimizer):
     def bind_model(self, model: Any, *, workdir: Any = None) -> None:
         import inspect
         self._client = text_only(model)
+        base = "You are the optimizer of a search over workflows. You reply with JSON only."
+        if not _client_has_tools(self._client):
+            base += _NO_TOOLS
+        self._system = base
         # Keep the original minimal ModelClient protocol compatible. DSH supports
         # an owned workspace, so its proposer receipts belong to this search.
         if workdir is not None and "workdir" in inspect.signature(model.complete).parameters:
@@ -376,13 +422,15 @@ class AutoresearchOptimizer(Optimizer):
         or a missing model choice raise at once (`_fatal`), and a prompt longer than the
         model's context is not asked again at the same length. When every attempt
         fails, the last error is raised: the round then counts as a failed one
-        (``Loop.propose``)."""
+        (``Loop.propose``). Tool-call markup is caught and retried by the shared
+        ``_ToolCallGuard`` in ``text_only()``."""
         from . import analysts
 
+        prompt = question
         for attempt in range(1, CALL_ATTEMPTS + 1):
             text: str | None = None
             try:
-                text = self._client.complete(question, system=self._system,
+                text = self._client.complete(prompt, system=self._system,
                                              **self._completion_options)
                 payload, malformed = answer_json(text)
             except Exception as exc:
@@ -449,7 +497,7 @@ class AutoresearchOptimizer(Optimizer):
 
         def review(index: int) -> tuple[int, dict[str, Any]]:
             entry = ctx.added_steps[index]
-            policy = compute_policy(ctx.parsimony, item_mean=ctx.score_is_item_mean,
+            policy = compute_policy(0.0, item_mean=ctx.score_is_item_mean,
                                     gated=bool(ctx.selection))
             prompt = feedback.review_prompt(entry, ctx.mode_name, policy=policy)
             key = feedback.review_key(prompt)
@@ -669,8 +717,11 @@ class AutoresearchOptimizer(Optimizer):
             clip.update(used)
             return text
 
+        mem_system = memory.MEMORY_SYSTEM
+        if not _client_has_tools(self._client):
+            mem_system += _NO_TOOLS
         found, error, retried, cached = self._ask(
-            ProposalContext(epoch=epoch, generation=generation), memory.MEMORY_SYSTEM, prompt,
+            ProposalContext(epoch=epoch, generation=generation), mem_system, prompt,
             {"kind": "memory"}, memory.parse_note, counts, rebuild=smaller,
             missing='the answer has no "memory" note')
         return {"note": found, "error": error, "context_retry": retried, "cached": cached,
@@ -708,8 +759,11 @@ class AutoresearchOptimizer(Optimizer):
                 clip.update(used)
                 return text
 
+            cmp_system = memory.COMPARE_SYSTEM
+            if not _client_has_tools(self._client):
+                cmp_system += _NO_TOOLS
             found, error, retried, cached = self._ask(
-                ctx, memory.COMPARE_SYSTEM, prompt,
+                ctx, cmp_system, prompt,
                 {"kind": "memory_compare", "part": number, "parts": total, "items": items},
                 memory.parse_observations, counts, rebuild=smaller,
                 missing='the answer has no "observations" list')
@@ -741,8 +795,11 @@ class AutoresearchOptimizer(Optimizer):
             cuts.update(used)
             return text
 
+        syn_system = memory.SYNTHESIS_SYSTEM
+        if not _client_has_tools(self._client):
+            syn_system += _NO_TOOLS
         found, error, retried, cached = self._ask(
-            ctx, memory.SYNTHESIS_SYSTEM, prompt, {"kind": "memory", "parts": total},
+            ctx, syn_system, prompt, {"kind": "memory", "parts": total},
             memory.parse_note, counts, rebuild=smaller,
             missing='the answer has no "memory" note')
         return {**out, "note": found, "error": error, "calls": counts["calls"],
@@ -990,6 +1047,12 @@ class AutoresearchOptimizer(Optimizer):
         """The slim repair call (`optim.repair`): the refused proposal, its reasons and
         what fixing its mechanics needs, not the whole request; the fixed proposal."""
         return _repair(self, ctx, proposal, reasons, parent)
+
+    def revise(self, ctx: ProposalContext, proposal: Proposal, reasons: Sequence[str],
+               parent: Candidate) -> Proposal | None:
+        """One slim call (`optim.revision`): the proposal refused for
+        overfitting, and the pipeline context; the revised proposal."""
+        return _revise_idea(self, ctx, proposal, reasons, parent)
 
     def review_wiring(self, ctx: ProposalContext, proposal: Proposal, warnings: Sequence[str],
                       parent: Candidate) -> Proposal | None:
@@ -1251,6 +1314,33 @@ def _review_wiring(optimizer: AutoresearchOptimizer, ctx: ProposalContext, propo
                           error=None if fixed or not malformed else why,
                           kept=fixed is None, proposals=1 if fixed else 0)
     return fixed
+
+
+def _revise_idea(optimizer: AutoresearchOptimizer, ctx: ProposalContext, proposal: Proposal,
+                 reasons: Sequence[str], parent: Candidate) -> Proposal | None:
+    """`AutoresearchOptimizer.revise`: one slim call (`revision.revision_request`),
+    recorded in the trace (kind ``revision``); the revised proposal, or ``None``
+    when the call fails or carries no revised edits."""
+    from . import revision
+
+    text = revision.revision_request(
+        proposal, reasons, parent.state, catalogue=ctx.catalogue, code_nodes=ctx.code_nodes,
+        person_gates=ctx.person_gates, protected=ctx.protected, max_edits=ctx.max_edits)
+    call = {"kind": "revision", "epoch": ctx.epoch, "generation": ctx.generation,
+            "parent": parent.id, "refused": list(reasons), "system": optimizer._system,
+            "prompt": text}
+    reply, error, _overflow, made = optimizer._complete(call, text, optimizer._system)
+    if reply is None:
+        return None
+    try:
+        payload, malformed = answer_json(reply)
+    except Exception as exc:
+        payload, malformed = {}, f"{type(exc).__name__}: {exc}"
+    revised, why = (None, f"malformed answer: {malformed}") if malformed else \
+        revision.revised_proposal(payload, proposal)
+    optimizer.record_call(**call, attempt=made, reply=reply, error=None if revised else why,
+                          proposals=1 if revised else 0)
+    return revised
 
 
 def _rank_value(value: Any) -> int:

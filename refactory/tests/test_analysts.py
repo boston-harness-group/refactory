@@ -93,16 +93,17 @@ class Client:
                 json.loads(prompt.split("## Failure findings\n")[1].split("\n\n## Success")[0]),
                 json.loads(prompt.split("## Success findings\n")[1].split("\n\n## Answer")[0])]
             return json.dumps({"findings": [f for found in lists for f in found]})
-        if system == memory.MEMORY_SYSTEM:
+        if system.startswith(memory.MEMORY_SYSTEM):
             return json.dumps({"reasoning": "r", "memory": "MEMORY-NOTE"})
         return json.dumps({"diagnosis": "d", "proposals": []})
 
     def of(self, systems: tuple[str, ...]) -> list[str]:
-        return [prompt for system, prompt in self.calls if system in systems]
+        return [prompt for system, prompt in self.calls
+                if any(system.startswith(s) for s in systems)]
 
     def proposal(self) -> str:
         return [p for s, p in self.calls
-                if s not in ANALYST_SYSTEMS + MERGE_SYSTEMS + (memory.MEMORY_SYSTEM,)][-1]
+                if not any(s.startswith(x) for x in ANALYST_SYSTEMS + MERGE_SYSTEMS + (memory.MEMORY_SYSTEM,))][-1]
 
 
 def _ctx(records: list[dict[str, Any]], **settings: Any) -> ProposalContext:
@@ -713,7 +714,7 @@ class Retrying(Client):
         self.answers = 0
 
     def complete(self, prompt: str, *, system: str = "", **kwargs: Any) -> str:
-        if system in ANALYST_SYSTEMS + MERGE_SYSTEMS + (memory.MEMORY_SYSTEM,):
+        if any(system.startswith(x) for x in ANALYST_SYSTEMS + MERGE_SYSTEMS + (memory.MEMORY_SYSTEM,)):
             return super().complete(prompt, system=system, **kwargs)
         with self.lock:
             self.calls.append((system, prompt))
@@ -726,7 +727,7 @@ def test_retries_in_a_step_reuse_its_analysis_and_journal_it_once(tmp_path, monk
     client = Retrying()
     loop = _loop_run(tmp_path, monkeypatch, client, epochs=2, attempts=3)
     proposals = [p for s, p in client.calls
-                 if s not in ANALYST_SYSTEMS + MERGE_SYSTEMS + (memory.MEMORY_SYSTEM,)]
+                 if not any(s.startswith(x) for x in ANALYST_SYSTEMS + MERGE_SYSTEMS + (memory.MEMORY_SYSTEM,))]
     events = _journal(loop, "analyst_findings")
     assert len(proposals) >= 2 * len(events), "setup: every step was retried"
     assert len({e["key"] for e in events}) == len(events) == 2, "one analysis per step"

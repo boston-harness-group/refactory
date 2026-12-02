@@ -241,8 +241,7 @@ def _parts(root: Path) -> Path:
 
 def _config(root: Path, **overrides: Any) -> LoopConfig:
     base: dict[str, Any] = dict(epochs=3, batch_size=2, optimizer="autoresearch", seed=11,
-                                runs_root=root / "run", holdout=0.0, max_evaluations=60,
-                                parsimony=0.01)
+                                runs_root=root / "run", holdout=0.0, max_evaluations=60)
     base.update(overrides)
     if base.get("val_gate"):
         base.setdefault("parts_manifest", str(_parts(root)))
@@ -1072,8 +1071,8 @@ def test_without_the_gate_a_model_edit_lands_on_the_candidate_it_was_written_for
 #: The leaderboard (id, score) of the SkillOpt-matched default on this toy for seed
 #: 42, recorded on the base this change started from (origin/structural-child-knobs).
 DEFAULT_LEADERBOARD: list[tuple[str, float]] = [
-    ("fc7149763faa", 0.626667), ("292e9e280e7c", 0.46), ("5b64391fa673", 0.293333),
-    ("91b1706604b4", 0.126667), ("b33d1d5ff726", -0.04)]
+    ("fc7149763faa", 0.666667), ("292e9e280e7c", 0.5), ("5b64391fa673", 0.333333),
+    ("91b1706604b4", 0.166667), ("b33d1d5ff726", 0.0)]
 
 
 def test_the_skillopt_matched_default_leaderboard_is_unchanged(tmp_path):

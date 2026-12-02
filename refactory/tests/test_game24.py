@@ -262,10 +262,17 @@ class _FakeModel:
     def __init__(self, answer: str = "ok") -> None:
         self.answer = answer
         self.prompts: list[str] = []
+        self._tool_policy = ""
 
     def complete(self, prompt: str, *, system: str = "", **kwargs: Any) -> str:
         self.prompts.append(prompt)
         return self.answer
+
+    def with_tool_policy(self, policy: str) -> _FakeModel:
+        import copy
+        c = copy.copy(self)
+        c._tool_policy = policy
+        return c
 
 
 class _SolverModel:
@@ -278,12 +285,19 @@ class _SolverModel:
         self._solutions = {}
         for inst in task.instances():
             self._solutions[inst.metadata["numbers_str"]] = inst.metadata["solution"]
+        self._tool_policy = ""
 
     def complete(self, prompt: str, *, system: str = "", **kwargs: Any) -> str:
         for nums_str, sol in self._solutions.items():
             if nums_str in prompt:
                 return sol
         return "0"
+
+    def with_tool_policy(self, policy: str) -> _SolverModel:
+        import copy
+        c = copy.copy(self)
+        c._tool_policy = policy
+        return c
 
 
 def test_walker_correct_answer(tmp_path):
@@ -355,3 +369,39 @@ def test_scorer_x_normalize_preserves_words():
     assert v.passed
     from refactory_packages.game24.tasks import _normalize
     assert "max" in _normalize("max(1,2)")
+
+
+# ── tool_policy ──────────────────────────────────────────────────────
+
+
+def test_solve_node_has_no_tools():
+    """The solve node has tool_policy='none' — the solver has no tools."""
+    from refactory_packages.game24.mode import Solve
+
+    mode = Solve()
+    graph = mode.build()
+    solve = graph.nodes["solve"]
+    assert solve.tool_policy == "none"
+
+
+def test_walker_runs_with_tool_policy_none(tmp_path):
+    """Walker evaluation works with tool_policy='none' on the solve node."""
+    from refactory_packages.game24.mode import Solve
+
+    mode = Solve()
+    model = _SolverModel()
+    result = mode.evaluate(tmp_path, model=model)
+    assert result.exit_ok, result.error
+
+
+def test_spine_reserves_tool_markup_retry_for_no_tools():
+    """The spine reserves an extra session for a no-tools step that may write
+    tool-call markup (`node_retry.refuses_tool_markup`). Verify the solve node
+    would trigger that reservation."""
+    from refactory_dsh.node_retry import refuses_tool_markup
+    from refactory_packages.game24.mode import Solve
+
+    mode = Solve()
+    graph = mode.build()
+    solve = graph.nodes["solve"]
+    assert refuses_tool_markup(solve.tool_policy, solve.keeps_tool_markup)

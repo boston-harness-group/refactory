@@ -168,7 +168,7 @@ class Client:
 
     def complete(self, prompt: str, *, system: str = "", **_: Any) -> str:
         self.calls.append((system, prompt))
-        if system == memory.MEMORY_SYSTEM:
+        if system.startswith(memory.MEMORY_SYSTEM):
             if isinstance(self.note, BaseException):
                 raise self.note
             if callable(self.note):
@@ -177,7 +177,7 @@ class Client:
         return json.dumps({"diagnosis": "d", "proposals": []})
 
     def memory_calls(self) -> list[str]:
-        return [p for s, p in self.calls if s == memory.MEMORY_SYSTEM]
+        return [p for s, p in self.calls if s.startswith(memory.MEMORY_SYSTEM)]
 
 
 def _build(room: int) -> tuple[str, dict[str, int]]:
@@ -298,7 +298,7 @@ class Splitting(Client):
     def complete(self, prompt: str, *, system: str = "", **kwargs: Any) -> str:
         import re
 
-        if system == memory.COMPARE_SYSTEM:
+        if system.startswith(memory.COMPARE_SYSTEM):
             self.calls.append((system, prompt))
             if self.compare is not None:
                 return self.compare(prompt)
@@ -306,7 +306,7 @@ class Splitting(Client):
             return json.dumps({"observations": [{
                 "category": "regressed", "observation": f"OBS-PART-{part}",
                 "items": _tasks(prompt), "evidence": ["a quote"]}]})
-        if system == memory.SYNTHESIS_SYSTEM:
+        if system.startswith(memory.SYNTHESIS_SYSTEM):
             self.calls.append((system, prompt))
             if self.synthesis is not None:
                 return self.synthesis(prompt)
@@ -314,7 +314,7 @@ class Splitting(Client):
         return super().complete(prompt, system=system, **kwargs)
 
     def of(self, system: str) -> list[str]:
-        return [p for s, p in self.calls if s == system]
+        return [p for s, p in self.calls if s.startswith(system)]
 
 
 def test_a_pass_too_long_for_one_call_is_split_into_comparisons_and_a_synthesis(tmp_path):
@@ -335,7 +335,9 @@ def test_a_pass_too_long_for_one_call_is_split_into_comparisons_and_a_synthesis(
     compares = sorted(client.of(memory.COMPARE_SYSTEM),
                       key=lambda p: int(re.search(r"part (\d+) of", p).group(1)))
     (synthesis,) = client.of(memory.SYNTHESIS_SYSTEM)
-    assert len(compares) > 1 and client.calls[-1] == (memory.SYNTHESIS_SYSTEM, synthesis)
+    assert len(compares) > 1
+    last_sys, last_prompt = client.calls[-1]
+    assert last_sys.startswith(memory.SYNTHESIS_SYSTEM) and last_prompt == synthesis
     assert client.memory_calls() == [], "no single call"
     for prompt in (*compares, synthesis):
         assert "chars omitted" not in prompt and "clipped head and tail" not in prompt
@@ -386,7 +388,7 @@ def test_a_pass_that_fits_is_one_call_and_its_request_is_the_single_one():
     client = Splitting()
     made = AutoresearchOptimizer(client).write_memory(epoch=3, generation=2, build=request)
     (system, prompt), = client.calls
-    assert system == memory.MEMORY_SYSTEM and made["note"]["text"] == "THE-NOTE"
+    assert system.startswith(memory.MEMORY_SYSTEM) and made["note"]["text"] == "THE-NOTE"
     assert prompt == memory.build_prompt(
         epoch=3, mode_name="m",
         prev={"id": "c1", "pipeline": "PIPE-START", "rollout": "R-PREV"},
@@ -741,7 +743,7 @@ def test_the_autoresearch_proposer_writes_the_note_in_a_real_loop(tmp_path, monk
     (prompt,) = client.of((memory.MEMORY_SYSTEM,))
     assert "# Writing the optimizer's memory -- epoch 2" in prompt
     assert "### Improvements" in prompt or "### Regressions" in prompt
-    proposals = [p for s, p in client.calls if s not in (memory.MEMORY_SYSTEM,)]
+    proposals = [p for s, p in client.calls if not s.startswith(memory.MEMORY_SYSTEM)]
     assert "MEMORY-NOTE" in _section(proposals[-1], "## Optimizer memory")
     trace = [json.loads(line) for line in (loop.root / "optimizer_trace.jsonl").read_text()
              .splitlines()]
@@ -1176,7 +1178,7 @@ class _StopsInItsWait(Client):
     def complete(self, prompt: str, *, system: str = "", **kwargs: Any) -> str:
         from test_analysts import ANALYST_SYSTEMS
 
-        if system in (memory.MEMORY_SYSTEM, *ANALYST_SYSTEMS):
+        if any(system.startswith(s) for s in (memory.MEMORY_SYSTEM, *ANALYST_SYSTEMS)):
             self.calls.append((system, prompt))
             raise RuntimeError("503 overloaded")
         return super().complete(prompt, system=system, **kwargs)
@@ -1242,7 +1244,7 @@ def test_a_stop_during_an_analyst_wait_is_a_stop_and_the_round_is_redone(
     assert loop.optimizer.proposal_rounds == 0, "nor a round counted"
     assert (loop.root / "report.md").exists()
     assert "could not propose" not in (loop.root / "report.md").read_text()
-    proposed = [p for s, p in client.calls if s not in (memory.MEMORY_SYSTEM,)
+    proposed = [p for s, p in client.calls if not s.startswith(memory.MEMORY_SYSTEM)
                 and p.startswith("# Update request")]
     assert proposed == [], "the round never reached its proposal"
     again = Analysts()

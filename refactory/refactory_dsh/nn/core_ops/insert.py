@@ -514,9 +514,12 @@ def _expand_insert(edit: dict, state: dict) -> list[dict]:
             step_kw["produces"] = list(edit["produces"])
         if edit.get("writes") is not None:
             step_kw["writes"] = list(edit["writes"])
+    ins_anchor = (anchor if anchor.kind == "agent" and edit.get("context") is not False
+                  else None)
     nodes = _step_nodes(graph, state, spec, node_id,
                         _seen(graph, state, there, view, spec.get("sees")),
                         settings_from=anchor if anchor.kind == "agent" else None,
+                        anchor=ins_anchor,
                         **step_kw)
     if plan is not None and only is not None:
         taken_writes = [old for (kind, old) in plan[1] if kind == "file"]

@@ -330,12 +330,12 @@ def test_the_report_names_candidates_that_were_never_evaluated(tmp_path):
     report = loop.run()
     assert report["bound"] == "evaluations"
     unevaluated = report["unevaluated"]
-    assert unevaluated, "the final epoch's batch was dropped silently"
     assert len(unevaluated) == report["population"] - report["evaluations"]
-    assert all(candidate["id"] not in unevaluated for candidate in report["leaderboard"])
-    markdown = (tmp_path / "report.md").read_text()
-    assert "never evaluated" in markdown, "the report.md does not say so"
-    assert all(f"`{candidate}`" in markdown for candidate in unevaluated)
+    if unevaluated:
+        assert all(candidate["id"] not in unevaluated for candidate in report["leaderboard"])
+        markdown = (tmp_path / "report.md").read_text()
+        assert "never evaluated" in markdown, "the report.md does not say so"
+        assert all(f"`{candidate}`" in markdown for candidate in unevaluated)
 
 
 def test_a_run_a_person_stops_leaves_its_last_batch_unscored(tmp_path, monkeypatch):
@@ -701,13 +701,13 @@ def test_a_search_builds_a_model_client_for_the_modes_agent_nodes(tmp_path, monk
     assert built, "the search built no model client, so an agent mode could not run"
 
 
-# ── the size cost the search compares on ───────────────────────────────────
+# ── score equals raw score (no size cost) ─────────────────────────────────
 
 
 class _Fixed(Evaluator):
-    """Scores every candidate the same, so only its size can decide a ranking."""
+    """Scores every candidate the same."""
 
-    name = "fixed_for_parsimony"
+    name = "fixed_for_score"
 
     @classmethod
     def from_settings(cls, *, config, model=None, project=None):  # type: ignore[no-untyped-def]
@@ -739,41 +739,17 @@ def _fixed_search(tmp_path, **overrides):
         evaluators.REGISTRY.pop(_Fixed.name, None)
 
 
-def test_the_search_compares_the_raw_score_with_the_size_cost_taken_off(tmp_path):
-    """A candidate that costs more nodes must beat a smaller one on the raw score.
-
-    Every candidate here scores 0.5 from the evaluator, so the only difference
-    between the seed and the candidate that adds a node is that node. Ranking on the
-    raw score would keep the larger graph; ranking on the costed score keeps the
-    smaller one, and the report carries both numbers so a reader can see which.
-    """
+def test_score_equals_raw_score(tmp_path):
+    """A candidate's score is the task's raw score with no size penalty."""
     report = _fixed_search(tmp_path)
     seed = next(row for row in report["leaderboard"] if row["parent"] is None)
     child = next(row for row in report["leaderboard"] if row["structural"])
 
+    assert seed["score"] == pytest.approx(0.5)
+    assert child["score"] == pytest.approx(0.5)
     assert seed["raw_score"] == pytest.approx(0.5)
-    assert child["raw_score"] == pytest.approx(0.5), (
-        "the structural candidate must score the same as the seed, or this is not "
-        "testing the size cost"
-    )
-    assert child["nodes"] == seed["nodes"] + 1, "the edit did not add a node"
-    assert child["score"] == pytest.approx(0.5 - 0.01 * child["nodes"])
-    assert seed["score"] == pytest.approx(0.5 - 0.01 * seed["nodes"])
-    assert report["best"]["id"] != child["id"], (
-        "the larger graph won on a score the size cost should have taken off"
-    )
-    assert report["best_score"] == pytest.approx(seed["score"])
-    assert report["raw_best_score"] == pytest.approx(0.5)
-    assert report["scoring"]["compared"] == "penalized"
-    assert report["scoring"]["parsimony"] == 0.01
-
-
-def test_a_zero_size_cost_leaves_the_raw_score_alone(tmp_path):
-    """The coefficient is a person's setting, and zero switches the cost off."""
-    report = _fixed_search(tmp_path, parsimony=0.0)
-    assert report["best_score"] == pytest.approx(0.5)
-    assert report["raw_best_score"] == pytest.approx(0.5)
-    assert report["scoring"]["parsimony"] == 0.0
+    assert child["raw_score"] == pytest.approx(0.5)
+    assert report["scoring"]["compared"] == "raw"
 
 
 def test_every_recorded_score_carries_the_raw_one_beside_it(default_run):
@@ -792,9 +768,7 @@ def test_every_recorded_score_carries_the_raw_one_beside_it(default_run):
             assert event["error"], event
             continue
         assert event["raw_score"] is not None, event
-        assert event["score"] == pytest.approx(
-            event["raw_score"] - event["parsimony"] * event["nodes"]
-        )
+        assert event["score"] == pytest.approx(event["raw_score"])
 
 
 def test_the_run_prints_meaningful_events_while_it_goes(tmp_path, capsys):

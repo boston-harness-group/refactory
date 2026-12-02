@@ -314,14 +314,18 @@ def _gate_seed(loop: Loop, run: Run, seed: Candidate) -> None:
 
 def _fittest(loop: Loop, candidates: Sequence[Candidate]) -> Candidate:
     """The best of ``candidates`` by what the run selects on: the validation gate's
-    score under ``val_gate`` (a tie by the higher train score, then the earlier), else
-    the train score (the first of equals)."""
+    score under ``val_gate`` (a tie by the higher train score, then faster, then
+    cheaper, then the earlier), else the train score."""
+    from refactory_dsh.loop.config import _candidate_rank_key
     val = loop._val_scores()
+    order = {c.id: index for index, c in enumerate(loop.population)}
+    records = getattr(loop, "_train_item_records", {})
     if val:
-        return max(candidates, key=lambda c: (
-            val.get(c.id, float("-inf")),
-            float(c.score) if c.score is not None else float("-inf")))
-    return max(candidates, key=lambda c: (c.score or 0.0))
+        return min(candidates, key=lambda c: _candidate_rank_key(
+            c, order.get(c.id, len(order)), records.get(c.id),
+            val_score=val.get(c.id, 0.0)))
+    return min(candidates, key=lambda c: _candidate_rank_key(
+        c, order.get(c.id, len(order)), records.get(c.id)))
 
 
 def _sample_from_optimizer(loop: Loop, run: Run, seed: Candidate, width: int,
@@ -410,15 +414,17 @@ class Reflective(Loop):
         # The two best parents: by val under the gate (from the pool), else by train.
         # ``parents`` is in the order the loop holds them, so its first two are not
         # necessarily the best.
+        from refactory_dsh.loop.config import _candidate_rank_key
         val = self._val_scores()
+        order = {c.id: index for index, c in enumerate(self.population)}
+        records = getattr(self, "_train_item_records", {})
         if val:
-            order = {c.id: index for index, c in enumerate(self.population)}
-            left, right = sorted(parents, key=lambda c: (
-                -val.get(c.id, float("-inf")),
-                -(float(c.score) if c.score is not None else float("-inf")),
-                order.get(c.id, len(order))))[:2]
+            left, right = sorted(parents, key=lambda c: _candidate_rank_key(
+                c, order.get(c.id, len(order)), records.get(c.id),
+                val_score=val.get(c.id, 0.0)))[:2]
         else:
-            left, right = sorted(parents, key=lambda c: (-(c.score or 0.0), c.id))[:2]
+            left, right = sorted(parents, key=lambda c: _candidate_rank_key(
+                c, order.get(c.id, len(order)), records.get(c.id)))[:2]
         edits = [
             {"op": "set_knob", "name": name, "value": entry["value"]}
             for name, entry in sorted((right.state.get("knobs") or {}).items())

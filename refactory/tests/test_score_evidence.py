@@ -123,10 +123,10 @@ class TestFmt:
                            se=0.030, per_eval_means=(0.3, 0.25, 0.28, 0.25))
         assert ev.fmt() == "0.270 ± 0.030 (n=4)"
 
-    def test_with_parsimony_cost(self):
+    def test_fmt_with_se(self):
         ev = ScoreEvidence("c1", aggregate_score=0.5, n=2,
                            se=0.01, per_eval_means=(0.48, 0.52))
-        assert ev.fmt(parsimony_cost=0.1) == "0.400 ± 0.010 (n=2)"
+        assert ev.fmt() == "0.500 ± 0.010 (n=2)"
 
 
 # ---------------------------------------------------------------------------

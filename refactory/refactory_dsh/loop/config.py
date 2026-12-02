@@ -256,6 +256,118 @@ def _train_key(candidate: Candidate) -> float:
     """A candidate's train score for breaking a val tie; a failed train run counts lowest."""
     return float(candidate.score) if candidate.score is not None else float("-inf")
 
+
+def _speed_per_item(candidate: Candidate,
+                    records: Sequence[Mapping[str, Any]] | None = None) -> float | None:
+    """Median per-item seconds from train item records, or ``duration_s / items`` as a
+    fallback.  ``None`` when no timing data exists."""
+    if records:
+        durations = sorted(float(r["duration_s"]) for r in records
+                           if isinstance(r.get("duration_s"), (int, float))
+                           and not isinstance(r.get("duration_s"), bool))
+        if durations:
+            middle = len(durations) // 2
+            return (durations[middle] if len(durations) % 2
+                    else (durations[middle - 1] + durations[middle]) / 2)
+    items = len(records) if records else 0
+    if items and candidate.duration_s > 0:
+        return candidate.duration_s / items
+    return None
+
+
+def _cost_per_item(candidate: Candidate,
+                   records: Sequence[Mapping[str, Any]] | None = None) -> float | None:
+    """Model tokens per item (or cost per item when available).  A candidate with
+    ``model_calls == 0`` counts as zero (code-only).  ``None`` when no data exists."""
+    items = len(records) if records else 0
+    if not items:
+        return None
+    if candidate.model_calls == 0:
+        return 0.0
+    cost = (candidate.measurements or {}).get("cost")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+        return float(cost) / items
+    if candidate.model_calls > 0:
+        return float(candidate.model_calls) / items
+    return None
+
+
+def _speed_bucket(speed: float) -> int:
+    """Quantise a per-item speed into power-of-two bands so timing noise doesn't
+    decide.  Speeds in the same band (roughly within a factor of 2) are treated as
+    a tie; speeds at least ~2× apart are always in different bands.
+
+    Everything under a second per item is one band: at that scale the wall clock
+    measures the machine's load, not the harness (a code-only step and a fast one
+    swap places run to run), and a model step takes seconds anyway, so a code step
+    still wins against it."""
+    import math
+    if speed < 1.0:
+        return 0
+    return round(math.log2(speed))
+
+
+def _tiebreak_key(candidate: Candidate,
+                  order: int,
+                  records: Sequence[Mapping[str, Any]] | None = None) -> tuple:
+    """Full tie-break key for ranking candidates beyond val and train scores.
+
+    Returns a tuple that sorts ascending (lower is better for each field):
+      (speed_key, cost_key, order)
+
+    Speed: lower per-item seconds wins.  Speeds are grouped into power-of-two
+    bands; speeds in the same band are treated as a tie.
+
+    Cost: lower model tokens (or dollars) per item wins.
+
+    A missing value never wins: ``inf`` pushes the candidate to the end of that
+    criterion, and the final ``order`` (population index) is the deterministic
+    fallback.
+    """
+    speed = _speed_per_item(candidate, records)
+    cost = _cost_per_item(candidate, records)
+    sbucket = _speed_bucket(speed) if speed is not None else float("inf")
+    cost_key = cost if cost is not None else float("inf")
+    return (sbucket, cost_key, order)
+
+
+def _candidate_rank_key(candidate: Candidate,
+                        order: int,
+                        records: Sequence[Mapping[str, Any]] | None = None,
+                        *,
+                        val_score: float | None = None) -> tuple:
+    """Full ranking key: val score (when given), train score, speed, cost, population
+    order.  Sorts ascending -- negate scores so higher is better.
+
+    Used by every ranking and selection site except ``single`` (SkillOpt's strict
+    "beats the incumbent" acceptance rule, unchanged) and ``paired`` (statistical test).
+    """
+    val = -val_score if val_score is not None else 0.0
+    train = -_train_key(candidate)
+    return (val, train, *_tiebreak_key(candidate, order, records))
+
+
+def _tiebreak_reason(winner: Candidate, loser: Candidate,
+                     winner_records: Sequence[Mapping[str, Any]] | None = None,
+                     loser_records: Sequence[Mapping[str, Any]] | None = None) -> str:
+    """Human-readable explanation of which criterion decided between two tied
+    candidates.  Returns an empty string when no tie-break was needed."""
+    wt, lt = _train_key(winner), _train_key(loser)
+    if wt != lt:
+        return ""
+    ws = _speed_per_item(winner, winner_records)
+    ls = _speed_per_item(loser, loser_records)
+    if ws is not None and ls is not None:
+        if _speed_bucket(ws) != _speed_bucket(ls):
+            return (f"tied on val and train; won on speed: "
+                    f"{ws:.1f} s vs {ls:.1f} s per item")
+    wc = _cost_per_item(winner, winner_records)
+    lc = _cost_per_item(loser, loser_records)
+    if wc is not None and lc is not None and wc != lc:
+        return (f"tied on val and train; won on cost: "
+                f"{wc:.2f} vs {lc:.2f} per item")
+    return ""
+
 @dataclass
 class LoopConfig:
     """How a run is shaped."""
@@ -273,11 +385,6 @@ class LoopConfig:
     #: the winner. One instance cannot be split, which the audit records as a fact
     #: instead of failing the run.
     holdout: float = task_module.DEFAULT_HOLDOUT
-    #: What each node of a candidate's graph costs its score. The reference's
-    #: coefficient: without a size cost a search has no reason not to grow the
-    #: harness, and the report would not say whether a candidate won on merit or on
-    #: size.
-    parsimony: float = 0.01
     runs_root: Path = Path(".factory/loop")
     #: Wall-clock ceiling for one inner run, enforced by the executor's step cap.
     max_steps: int = 2000
@@ -438,21 +545,22 @@ class LoopConfig:
     #: With ``val_gate``, how the validation average selects (``SELECTIONS``):
     #:
     #: - ``checkpoint``: training as in ML. Each round's change is applied (of several,
-    #:   the one with the highest train score, the earlier on a tie) unless its graph is
-    #:   broken: refused by the validator, vetoed by the integrity judge, failing the
-    #:   smoke check after repair, or failing its train run. Only the applied candidate
-    #:   is rolled out on val, once: a checkpoint. The seed's and a round's lone child's val
-    #:   run goes beside its train run, sharing ``max_items_in_flight`` (a round takes
-    #:   about the slower of the two when the limit fits both); val runs after train with
-    #:   several children, ``max_concurrent_evaluations`` 1, a time or token budget, too
-    #:   little ``max_rollouts`` room, its val result already held (a resume), another
-    #:   candidate still waiting for a gate decision (a resume), a parts manifest with no
-    #:   val, or a model client other than ``DshModelClient``. Each run's tokens and cost leave out what
-    #:   the other spent, for workers that write receipts. The winner is
-    #:   the best checkpoint on val (a tie goes to the earlier one); the early stop counts
-    #:   rounds without a new best. No parent is re-scored: train rollouts use one seed
-    #:   for the whole run (the first epoch's), so a child and its parent are compared on
-    #:   the same shuffle.
+    #:   the one with the highest train score; on a tie, the faster per-item, then the
+    #:   cheaper, then the earlier) unless its graph is broken: refused by the validator,
+    #:   vetoed by the integrity judge, failing the smoke check after repair, or failing
+    #:   its train run. Only the applied candidate is rolled out on val, once: a
+    #:   checkpoint. The seed's and a round's lone child's val run goes beside its train
+    #:   run, sharing ``max_items_in_flight`` (a round takes about the slower of the two
+    #:   when the limit fits both); val runs after train with several children,
+    #:   ``max_concurrent_evaluations`` 1, a time or token budget, too little
+    #:   ``max_rollouts`` room, its val result already held (a resume), another candidate
+    #:   still waiting for a gate decision (a resume), a parts manifest with no val, or a
+    #:   model client other than ``DshModelClient``. Each run's tokens and cost leave out
+    #:   what the other spent, for workers that write receipts. The winner is the best
+    #:   checkpoint on val (a tie goes to the faster, then cheaper, then earlier); the
+    #:   early stop counts rounds without a new best. No parent is re-scored: train
+    #:   rollouts use one seed for the whole run (the first epoch's), so a child and its
+    #:   parent are compared on the same shuffle.
     #:   The default loop with a single-parent optimizer only.
     #: - ``single``: SkillOpt's line. A candidate is kept only if its val score strictly
     #:   beats the incumbent's (the gate's current candidate), and the incumbent (with
@@ -461,7 +569,7 @@ class LoopConfig:
     #:   val score (ties at the edge kept). Parents come from the pool, each strategy
     #:   and parent picker choosing among them by val. The incumbent still changes only
     #:   on a strictly higher val score (a tie goes to the higher train score, then the
-    #:   earlier candidate), and it is the winner.
+    #:   faster, then the cheaper, then the earlier candidate), and it is the winner.
     #: - ``paired``: re-scores the incumbent each round and accepts a candidate only
     #:   when a one-sided paired test (McNemar for binary, sign-flip permutation for
     #:   graded) on same-round per-item val scores beats the incumbent, with
@@ -518,18 +626,20 @@ class LoopConfig:
     #: The integrity judge (`optim.integrity`): one call of the optimizer's model per
     #: proposal that became a valid candidate, asking whether its benefit would hold if
     #: the dataset, grader or environment had been built differently, and at the end one
-    #: on the winner's combined change from the seed. ``off`` (the default) makes no
-    #: call and changes nothing. On, every verdict is recorded and shown in the change
-    #: ledger, the next request and the report, and each category has a policy: ``off``
-    #: (not asked about), ``warn`` (shown; the change is still evaluated) or ``veto`` (an
-    #: ``exploit`` or ``suspect`` verdict about what the change adds, naming it, is
-    #: refused before evaluation, ``E-integrity``). An ``inherited`` finding or a failed
-    #: judgement never vetoes. ``on``/``veto`` turn it
-    #: on with every category ``veto`` by default, ``flag``/``warn`` with every one
-    #: ``warn``; ``{"mode": ..., "default": ..., "policy": {category: policy}}`` sets
-    #: categories one by one. A category's policy: the run's own for it, else a Task's
-    #: allowance (``Task.integrity_allowances``: off), else the run's default, else (an
-    #: object with no default) the Tasks' ``integrity_policy``, else veto
+    #: on the winner's combined change from the seed. The operational default is ``on``
+    #: (set in ``profiles.defaults``); the dataclass default is ``off`` so that tests
+    #: creating a bare ``LoopConfig`` without a model do not fail. On, every verdict is
+    #: recorded and shown in the change ledger, the next request and the report, and
+    #: each category has a policy: ``off`` (not asked about), ``warn`` (shown; the
+    #: change is still evaluated) or ``veto`` (an ``exploit`` or ``suspect`` verdict
+    #: about what the change adds, naming it, is refused before evaluation,
+    #: ``E-integrity``). An ``inherited`` finding or a failed judgement never vetoes.
+    #: ``on``/``veto`` turn it on with every category ``veto`` by default,
+    #: ``flag``/``warn`` with every one ``warn``; ``off`` disables it entirely.
+    #: ``{"mode": ..., "default": ..., "policy": {category: policy}}`` sets categories
+    #: one by one. A category's policy: the run's own for it, else a Task's allowance
+    #: (``Task.integrity_allowances``: off), else the run's default, else (an object
+    #: with no default) the Tasks' ``integrity_policy``, else veto
     #: (`optim.integrity.resolve_policy`).
     integrity_judge: str | dict[str, Any] = "off"
     #: With ``selection`` ``paired``: the family-wise error rate for the

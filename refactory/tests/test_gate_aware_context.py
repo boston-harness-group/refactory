@@ -294,7 +294,7 @@ def test_a_prior_gated_runs_val_score_never_reaches_the_prompt(tmp_path, monkeyp
     previous = text[text.index("## Previous runs of this mode"):]
     previous = previous[:previous.index("\n## ", 5)]
     assert str(val_best) not in previous and f"{val_best:.6g}" not in previous
-    assert str(train_best) in previous
+    assert f"{train_best:.4g}" in previous
 
 
 def test_each_proposal_keeps_the_diagnosis_of_the_call_that_made_it(tmp_path, monkeypatch):

@@ -72,7 +72,7 @@ def _experiment(project: Path) -> dict[str, Any]:
     return {
         "optimizer": "random", "strategy": "default", "train_minibatch": 2,
         "repeats": 3, "holdout": 0.0, "parts_manifest": str(project / "parts.json"),
-        "parsimony": 0.02, "knobs": {"data_parallelism": "3"}, "epochs": 2, "batch_size": 2,
+        "knobs": {"data_parallelism": "3"}, "epochs": 2, "batch_size": 2,
         "edit_preset": "conservative", "allowed_ops": ["set_knob"], "allow_code_nodes": False,
         "max_evaluations": 12, "max_elapsed_s": 600.0, "seed": 5,
         "provider": "fake-provider", "model": "task-model",
@@ -174,7 +174,7 @@ def test_a_saved_profile_with_removed_settings_still_loads_and_runs(project):
     file is left as it was), ``val_gate: false`` (the default before #627) reads as
     unset, and the run decides the gate from its parts manifest."""
     old = {**_experiment(project), "val_gate": False, "fresh_evidence": False,
-           "max_edits_per_proposal": 2, "allow_new_node_tools": True}
+           "max_edits_per_proposal": 2, "allow_new_node_tools": True, "parsimony": 0.01}
     profiles.save(project, "old", {"settings": _experiment(project)})
     path = project / profiles.PROFILE_ROOT / "old" / "1.json"
     saved = json.loads(path.read_text())

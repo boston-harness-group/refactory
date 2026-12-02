@@ -566,7 +566,7 @@ def render(project: Path | None = None) -> str:
             '{\n  "mode": "counting_pack/fixed_step",\n  "optimizer": "random",\n'
             '  "evaluator": "walker",\n  "bound": "epochs",\n  "evaluations": 4,\n'
             '  "seed_score": 0.46,\n  "best_score": 0.96,\n  "raw_best_score": 1.0,\n'
-            '  "scoring": {"compared": "penalized", "parsimony": 0.01, ...},\n'
+            '  "scoring": {"compared": "raw", ...},\n'
             '  "holdout": {"train": 1.0, "holdout": null, "overfit": false, ...},\n'
             '  "structural_wins": 0,\n'
             '  "rejection_codes": {"E-shape": 3, "V2": 3, "V7": 6, ...},\n'
