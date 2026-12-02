@@ -1,6 +1,22 @@
 {
   "name": "default_pack-create_fast",
   "nodes": {
+    "adopt_plan": {
+      "id": "adopt_plan",
+      "reads": [
+        "brief.json",
+        "implementation-plan.txt"
+      ],
+      "writes": [
+        "brief.json"
+      ],
+      "blocking": true,
+      "resource_role": "work",
+      "command": "python -m refactory_dsh.run refactory_dsh.fast_ops:adopt_plan_inputs",
+      "callable_name": "refactory_dsh.fast_ops:adopt_plan_inputs",
+      "notes": "adopt the strategy's declared inputs and samples into brief.json",
+      "_type": "FnNode"
+    },
     "done": {
       "id": "done",
       "reads": [],
@@ -285,6 +301,11 @@
   },
   "edges": [
     {
+      "source": "adopt_plan",
+      "target": "emit",
+      "condition": null
+    },
+    {
       "source": "emit",
       "target": "materialise",
       "condition": null
@@ -361,7 +382,7 @@
     },
     {
       "source": "strategy",
-      "target": "emit",
+      "target": "adopt_plan",
       "condition": null
     },
     {

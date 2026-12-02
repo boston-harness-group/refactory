@@ -706,6 +706,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="create only: build a harness for one run of one thing, with no Task "
              "binding; one of --task or --single is required",
     )
+    ceo.add_argument(
+        "--force-fast", action="store_true", default=False,
+        help="override the automatic routing from create_fast to full create when the brief "
+             "targets a repository or folder",
+    )
     # Every other flag is a run's, spelled as the walker's mains spell it (dm-134).
     from refactory_dsh import run_flags
     run_flags.add_arguments(ceo)
