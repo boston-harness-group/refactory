@@ -649,3 +649,112 @@ def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path,
     assert json.loads((run / "adversarial.json").read_text())["status"] == "pass"
     assert json.loads((run / "create.json").read_text())["installed"] is True
     assert sorted(p.name for p in plates.iterdir()) == ["p1.csv"]
+
+
+# ── edit bounds: edits stay within the request's scope ──────────────────────────
+
+
+def test_edit_builder_prompt_carries_bounds_rule():
+    """The edit builder prompt tells the builder not to touch score(), unscored_reason,
+    adversarial_samples.json, __init__.py, or ops imports unless the brief requires it."""
+    from refactory_dsh import fast
+
+    for mode_class in (EditMode, fast.EditFastMode):
+        emit = mode_class().build().nodes["emit"].prompt_template
+        assert "do NOT touch: `score()`" in emit, f"{mode_class.name} missing bounds rule"
+        assert "adversarial_samples.json" in emit
+        assert "__init__.py" in emit
+
+
+def test_new_package_only_guidance_absent_from_edit_prompts():
+    """New-package-only guidance (item_scores declaration, data_parallelism, score() MUST
+    be mean) does not appear in edit prompts when rendered for an edit."""
+    from refactory_dsh import fast
+    from refactory_dsh.nn.executor.context import _render_conditionals
+
+    for mode_class in (EditMode, fast.EditFastMode):
+        emit = mode_class().build().nodes["emit"].prompt_template
+        rendered = _render_conditionals(emit, {"revision_of": "pkg/m", "data_node": "yes"})
+        assert "score()` MUST be the mean" not in rendered
+        assert "data_parallelism" not in rendered
+        assert "MUST declare `produces=(\"item_scores\",)" not in rendered
+
+    # But a NEW package's prompt still has them.
+    rendered_new = _render_conditionals(emit, {"revision_of": "", "data_node": "yes"})
+    assert "A new package declares" in rendered_new or "do NOT touch" not in rendered_new
+
+
+def test_edit_adversarial_guidance_keeps_not_updates():
+    """An edit's builder prompt says to keep existing adversarial cases, not to
+    regenerate or update them."""
+    from refactory_dsh import fast
+    from refactory_dsh.nn.executor.context import _render_conditionals
+
+    for mode_class in (EditMode, fast.EditFastMode):
+        emit = mode_class().build().nodes["emit"].prompt_template
+        rendered = _render_conditionals(emit, {"revision_of": "pkg/m", "data_node": "no"})
+        assert "keeps its package's existing `adversarial_samples.json`" in rendered
+        assert "Do not regenerate" in rendered
+        assert "A new package declares" not in rendered
+
+    rendered_new = _render_conditionals(emit, {"revision_of": "", "data_node": "no"})
+    assert "A new package declares" in rendered_new
+
+
+def test_scope_advisory_lists_out_of_scope_changes(tmp_path):
+    """The scope advisory reports symbols changed outside the brief's apparent scope."""
+    import subprocess
+    import unittest.mock as mock
+    from refactory_dsh.package_check import scope_advisory
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    brief = {"brief": "change the render function"}
+    (run_dir / "brief.json").write_text(json.dumps(brief))
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    pkg = repo / "pkg"
+    pkg.mkdir()
+    base_ops = "def render(ctx):\n    pass\n\ndef score(run):\n    return 1.0\n"
+    edited_ops = "def render(ctx):\n    return 42\n\ndef score(run):\n    return 2.0\n"
+
+    subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t"],
+                   check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"],
+                   check=True, capture_output=True)
+    (pkg / "ops.py").write_text(base_ops)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"],
+                   check=True, capture_output=True)
+    base_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    (pkg / "ops.py").write_text(edited_ops)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "edit"],
+                   check=True, capture_output=True)
+
+    class FakeWorktreeRecord:
+        def __init__(self, path, base):
+            self.path = path
+            self.base = base
+
+    class FakeCtx:
+        def __init__(self):
+            self.workdir = run_dir
+            self.facts = {"revision_of": "pkg/m"}
+
+        def read_json(self, name, default=None):
+            path = run_dir / name
+            if path.exists():
+                return json.loads(path.read_text())
+            return default
+
+    ctx = FakeCtx()
+    record = FakeWorktreeRecord(str(repo), base_sha)
+    with mock.patch("refactory_dsh.worktree.recorded", return_value=record):
+        advisories = scope_advisory(ctx, pkg)
+
+    assert any("score" in a and "not mentioned in the brief" in a for a in advisories), advisories
+    assert not any("render" in a for a in advisories), advisories

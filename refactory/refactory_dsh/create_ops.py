@@ -664,22 +664,22 @@ Rules:
   and last nodes of the per-item subgraph. Bind the requested `task_ref`, or use a
   runtime `source_path` and `source_format`; do not bake instances into the graph.
   It writes `current_item.json` before each pass; declare that write when consumed.
-  A Task-bound data node MUST declare `produces=("item_scores",)` so the spine
+  {% if revision_of %}{% else %}A Task-bound data node MUST declare `produces=("item_scores",)` so the spine
   writes per-item scores to facts.json; without it, the run finishes but records
-  no results.
+  no results.{% endif %}
   The subgraph is entered through these fields, NOT through an ordinary edge.
   The data node has at most one outgoing edge, to the continuation AFTER all items;
   the per-item exit does not need an edge back to the data node or to that
   continuation. For example, `items` with subgraph_entry=`solve` and
   subgraph_exit=`publish` has per-item edges solve -> execute -> explain -> publish
   and one outer edge items -> finish. Do not add items -> solve or publish -> finish.
-  When the requested harness is Task-bound, its start node is the data node
+  {% if revision_of %}{% else %}When the requested harness is Task-bound, its start node is the data node
   and it needs `parallelism_knob: "data_parallelism"` with a frozen int knob
   (default 8, lo 1, hi 64). Default 1 when items share a mutable target.
   For a Task-bound harness, `score()` MUST be the mean of `item_scores`:
   `scores = [e["score"] for e in run.facts.get("item_scores", [])]` then
   `sum(scores) / len(scores) if scores else 0.0`. Do not write a custom
-  `score()` unless the brief explicitly asks for one.
+  `score()` unless the brief explicitly asks for one.{% endif %}
 {% endif %}- A `fork` declares `targets` naming its branch entries. A `join` declares `sources`
   naming the branch exits it waits for. These fields connect the parallel branches;
   do not replace them with extra ordinary edges from the fork or to the join.

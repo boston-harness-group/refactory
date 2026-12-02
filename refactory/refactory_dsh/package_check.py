@@ -252,6 +252,86 @@ def kept_problems(root: Path, keep: list[str] | tuple[str, ...]) -> list[str]:
             "the brief asks for" for name in keep if not (Path(root) / name).is_file()]
 
 
+def scope_advisory(ctx: Any, root: Path) -> list[str]:
+    """Advisory listing symbols an edit changed that the brief does not mention.
+
+    Compares the base commit's Python files against the current ones (using ``ast``),
+    then checks whether each changed symbol appears in the brief text.  Returns one
+    advisory line per out-of-scope symbol.  Silently returns ``[]`` for new packages
+    or when the base is unavailable.
+    """
+    import ast as _ast
+    from refactory_dsh import worktree
+
+    revision = str(ctx.facts.get("revision_of") or "").strip()
+    if not revision:
+        return []
+    found = worktree.recorded(ctx.workdir)
+    if found is None:
+        return []
+    brief_text = str(ctx.read_json("brief.json", {}).get("brief") or "").lower()
+    if not brief_text:
+        return []
+
+    def _symbols(source: str) -> dict[str, str]:
+        try:
+            tree = _ast.parse(source)
+        except SyntaxError:
+            return {}
+        out: dict[str, str] = {}
+        for node in tree.body:
+            if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                out[node.name] = _ast.dump(node)
+            elif isinstance(node, _ast.ClassDef):
+                for item in node.body:
+                    if isinstance(item, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                        out[f"{node.name}.{item.name}"] = _ast.dump(item)
+                    elif isinstance(item, (_ast.Assign, _ast.AnnAssign)):
+                        targets = item.targets if isinstance(item, _ast.Assign) else [item.target]
+                        for t in targets:
+                            if isinstance(t, _ast.Name):
+                                out[f"{node.name}.{t.id}"] = _ast.dump(item)
+            elif isinstance(node, (_ast.Assign, _ast.AnnAssign)):
+                targets = node.targets if isinstance(node, _ast.Assign) else [node.target]
+                for t in targets:
+                    if isinstance(t, _ast.Name):
+                        out[t.id] = _ast.dump(node)
+        return out
+
+    advisories: list[str] = []
+    root = Path(root)
+    repo_root = Path(found.path)
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        try:
+            repo_rel = path.resolve().relative_to(repo_root.resolve()).as_posix()
+        except ValueError:
+            continue
+        try:
+            current_source = path.read_text()
+        except OSError:
+            continue
+        try:
+            base_source = worktree.git(
+                repo_root, "show", f"{found.base}:{repo_rel}",
+            )
+        except (ValueError, Exception):
+            continue
+        base_syms = _symbols(base_source)
+        curr_syms = _symbols(current_source)
+        for name in sorted(set(base_syms) | set(curr_syms)):
+            if base_syms.get(name) == curr_syms.get(name):
+                continue
+            bare = name.split(".")[-1].lower()
+            if bare in brief_text:
+                continue
+            kind = "removed" if name not in curr_syms else "new" if name not in base_syms else "changed"
+            advisories.append(
+                f"edit scope: {rel}:{name} ({kind}) is not mentioned in the brief"
+            )
+    return advisories
+
+
 def structural(ctx: Any, view: Path) -> list[str]:
     """`create_ops.check_package` on the view's package, with the run's requirements:
     everything wrong with it that is found without running it, as a list of reasons. An
@@ -272,6 +352,7 @@ def structural(ctx: Any, view: Path) -> list[str]:
         problems = kept + create_ops.check_package(
             name, project_override=view, requires_input=inputs,
             requires_adversarial=requirements["is_new"], advice=advice, **requirements)
+        advice.extend(scope_advisory(ctx, root))
         from refactory_dsh import hygiene
         hygiene.advise(ctx, advice)
         return problems
