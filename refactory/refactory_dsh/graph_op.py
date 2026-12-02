@@ -37,6 +37,43 @@ def _frozen_knobs(state: dict[str, Any]) -> list[str]:
             if (entry.get("spec") or {}).get("frozen")]
 
 
+_CODEGEN_NAMES = ("Graph", "Node", "Knob")
+
+
+def _ensure_codegen_imports(source: str) -> str:
+    """Ensure ``Graph``, ``Node``, and ``Knob`` are importable as bare names.
+
+    ``render_build`` and ``render_declare`` emit bare ``Graph(...)``,
+    ``Node(...)``, ``Knob(...)`` calls.  Packages that import only the
+    ``nn`` namespace (``from refactory_dsh import nn``) or miss one of
+    the three names need an explicit import line added.
+    """
+    tree = ast.parse(source)
+    imported: set[str] = set()
+    for node in ast.iter_child_nodes(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                name = alias.asname or alias.name
+                if name in _CODEGEN_NAMES:
+                    imported.add(name)
+                if name == "*":
+                    imported.update(_CODEGEN_NAMES)
+    missing = [n for n in _CODEGEN_NAMES if n not in imported]
+    if not missing:
+        return source
+    import_line = f"from refactory_dsh.nn import {', '.join(missing)}\n"
+    lines = source.splitlines(keepends=True)
+    last_import = -1
+    for node in ast.iter_child_nodes(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            last_import = max(last_import, node.end_lineno - 1)
+    if last_import >= 0:
+        lines.insert(last_import + 1, import_line)
+    else:
+        lines.insert(0, import_line)
+    return "".join(lines)
+
+
 def _class_name_for_mode(mode_py: Path, mode_name: str) -> str | None:
     """Find the Python class name in *mode_py* whose ``name`` attribute equals *mode_name*."""
     source = mode_py.read_text()
@@ -192,6 +229,7 @@ def _write_to_mode(
         )
 
     source = mode_py.read_text()
+    source = _ensure_codegen_imports(source)
     source = replace_build(source, class_name, render_build(new_state))
     source = replace_declare(source, class_name, render_declare(new_state))
     mode_py.write_text(source)

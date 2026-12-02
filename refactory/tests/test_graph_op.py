@@ -993,3 +993,262 @@ def test_discover_mode_info_from_mode_py(tmp_path):
     pkg = _make_package_dir(tmp_path, "custom_name")
     info = _discover_mode_info(pkg)
     assert info == [("TestMode", "custom_name")]
+
+
+# ── PROOF-BY-RUNNING: counting_pack with real code-gen ─────────────────
+
+
+def _copy_counting_pack(tmp_path):
+    """Copy counting_pack to a tmp directory, return (pkg_dir, original_source)."""
+    import shutil
+
+    packages_dir = Path(__file__).resolve().parent.parent / "refactory_packages"
+    src = packages_dir / "counting_pack"
+    dst = tmp_path / "counting_pack"
+    shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", ".origin.json"))
+    return dst, (dst / "mode.py").read_text()
+
+
+def _resolve_counting_pack(mode_py):
+    """Return a resolve function that execs the copied counting_pack/mode.py."""
+    def resolve(project, ident):
+        source = mode_py.read_text()
+        ns: dict[str, Any] = {}
+        exec(compile(source, str(mode_py), "exec"), ns)
+        mode_name = ident.split("/", 1)[1]
+        for cls in ns.values():
+            if (isinstance(cls, type) and issubclass(cls, Mode)
+                    and getattr(cls, "name", None) == mode_name):
+                return (None, cls)
+        raise ValueError(f"mode {mode_name!r} not found")
+    return resolve
+
+
+def test_counting_pack_loop_route_codegen_and_smoke(tmp_path, monkeypatch):
+    """(a) Copy counting_pack, apply loop + route via apply_graph_op,
+    then verify the modified mode.py is importable, the graph has the NEW
+    node ids, the state passes runtime validation, and the graph lowers
+    to a workflow with the new nodes."""
+    from refactory_dsh.lowering import to_workflow
+    from refactory_dsh.nn.validate import validate_state
+
+    pkg_dir, _original = _copy_counting_pack(tmp_path)
+    mode_py = pkg_dir / "mode.py"
+    monkeypatch.setattr(registry, "workspace_root", lambda project: tmp_path)
+    monkeypatch.setattr(registry, "resolve", _resolve_counting_pack(mode_py))
+
+    # Apply loop on 'finish', then route after 'start' — two chained ops
+    r1 = apply_graph_op("counting_pack/random_walk", "loop", {
+        "step": "finish", "judge": "agent",
+        "text": "Check the final count is acceptable.",
+    }, project=tmp_path)
+    assert "state" in r1
+
+    r2 = apply_graph_op("counting_pack/random_walk", "route", {
+        "after": "start", "judge": "agent",
+        "text": "Route based on target value.",
+        "to": {"low": "step", "high": "finish"},
+    }, project=tmp_path)
+    assert "state" in r2
+
+    # mode.py is valid Python and importable
+    updated = mode_py.read_text()
+    compile(updated, str(mode_py), "exec")
+    ns: dict[str, Any] = {}
+    exec(compile(updated, str(mode_py), "exec"), ns)
+    mode = ns["RandomWalk"]()
+    resolved_state = mode.state_dict()
+    resolved_graph = Graph.from_state(resolved_state["graph"])
+
+    # New node ids from loop + route are in the graph
+    new_loop_nodes = {"finish_check", "finish_check_judge", "finish_check_judge_inputs"}
+    new_route_nodes = {"start_route", "start_route_judge", "start_route_judge_inputs"}
+    for nid in new_loop_nodes | new_route_nodes:
+        assert nid in resolved_graph.nodes, f"new node {nid!r} missing from graph"
+
+    # State passes runtime validation
+    issues = validate_state(resolved_state, resolve_calls=True)
+    assert issues == [], f"edited state fails runtime validation: {issues}"
+
+    # Lowered workflow contains the new nodes
+    workflow = to_workflow(resolved_state, name="test")
+    for nid in new_loop_nodes | new_route_nodes:
+        if resolved_graph.nodes[nid].kind != "data":
+            assert nid in workflow.nodes, \
+                f"codegen node {nid!r} missing from lowered workflow"
+
+
+def test_counting_pack_codegen_lowered_for_spine(tmp_path, monkeypatch):
+    """(b) The edited mode lowered for the spine contains the new nodes."""
+    from refactory_dsh.lowering import to_workflow
+    from refactory_dsh.nn.validate import validate_state
+
+    pkg_dir, _original = _copy_counting_pack(tmp_path)
+    mode_py = pkg_dir / "mode.py"
+    monkeypatch.setattr(registry, "workspace_root", lambda project: tmp_path)
+    monkeypatch.setattr(registry, "resolve", _resolve_counting_pack(mode_py))
+
+    apply_graph_op("counting_pack/random_walk", "loop", {
+        "step": "finish", "judge": "agent",
+        "text": "Check the final count.",
+    }, project=tmp_path)
+    result = apply_graph_op("counting_pack/random_walk", "route", {
+        "after": "start", "judge": "agent",
+        "text": "Route.", "to": {"low": "step", "high": "finish"},
+    }, project=tmp_path)
+    edited_state = result["state"]
+
+    issues = validate_state(edited_state, resolve_calls=True)
+    assert issues == [], f"spine-bound state invalid: {issues}"
+
+    workflow = to_workflow(edited_state, name="spine_test")
+    edited_graph = Graph.from_state(edited_state["graph"])
+    for nid in edited_graph.nodes:
+        if edited_graph.nodes[nid].kind != "data":
+            assert nid in workflow.nodes, \
+                f"spine node {nid!r} missing from lowered workflow"
+
+
+def test_counting_pack_two_ops_chained(tmp_path, monkeypatch):
+    """(c) Two ops in a row on counting_pack via apply_graph_op:
+    module cache invalidation lets the second op see the first's result."""
+    pkg_dir, _original = _copy_counting_pack(tmp_path)
+    mode_py = pkg_dir / "mode.py"
+    monkeypatch.setattr(registry, "workspace_root", lambda project: tmp_path)
+    monkeypatch.setattr(registry, "resolve", _resolve_counting_pack(mode_py))
+
+    r1 = apply_graph_op("counting_pack/random_walk", "loop", {
+        "step": "finish", "judge": "agent",
+        "text": "Check the final count.",
+    }, project=tmp_path)
+    g1 = Graph.from_state(r1["state"]["graph"])
+    assert "finish_check" in g1.nodes, "first op should add finish_check"
+
+    r2 = apply_graph_op("counting_pack/random_walk", "route", {
+        "after": "start", "judge": "agent",
+        "text": "Route.", "to": {"low": "step", "high": "finish"},
+    }, project=tmp_path)
+    g2 = Graph.from_state(r2["state"]["graph"])
+    assert "finish_check" in g2.nodes, "loop from first op preserved"
+    assert "start_route" in g2.nodes, "route from second op added"
+
+
+def test_counting_pack_fixed_step_byte_identical(tmp_path, monkeypatch):
+    """(d) After applying ops to random_walk, the FixedStep class in mode.py
+    is byte-identical to the original."""
+    import re
+
+    pkg_dir, original_source = _copy_counting_pack(tmp_path)
+    mode_py = pkg_dir / "mode.py"
+    monkeypatch.setattr(registry, "workspace_root", lambda project: tmp_path)
+    monkeypatch.setattr(registry, "resolve", _resolve_counting_pack(mode_py))
+
+    apply_graph_op("counting_pack/random_walk", "loop", {
+        "step": "finish", "judge": "agent",
+        "text": "Check the final count.",
+    }, project=tmp_path)
+    apply_graph_op("counting_pack/random_walk", "route", {
+        "after": "start", "judge": "agent",
+        "text": "Route.", "to": {"low": "step", "high": "finish"},
+    }, project=tmp_path)
+
+    updated_source = mode_py.read_text()
+
+    def _extract_class(source, class_name):
+        """Extract lines from 'class X' to the next top-level class or EOF."""
+        lines = source.splitlines(keepends=True)
+        start = None
+        for i, line in enumerate(lines):
+            if re.match(rf"^class\s+{class_name}\b", line):
+                start = i
+            elif start is not None and re.match(r"^class\s+\w+", line):
+                return "".join(lines[start:i])
+        if start is not None:
+            return "".join(lines[start:])
+        raise ValueError(f"{class_name} not found")
+
+    original_fixed = _extract_class(original_source, "FixedStep")
+    updated_fixed = _extract_class(updated_source, "FixedStep")
+    assert original_fixed == updated_fixed, \
+        "FixedStep must be byte-identical after operating on RandomWalk"
+
+    # Module-level helper functions (before any class) are preserved
+    # except for the added codegen import line
+    def _helper_functions(source):
+        """Extract module-level function defs (helper functions used by both modes)."""
+        lines = source.splitlines()
+        result = []
+        for line in lines:
+            if re.match(r"^def \w+", line) or (result and not re.match(r"^class\s+\w+", line)):
+                result.append(line)
+            elif result and re.match(r"^class\s+\w+", line):
+                break
+        return "\n".join(result)
+
+    assert _helper_functions(original_source) == _helper_functions(updated_source), \
+        "module-level helper functions must be preserved"
+
+
+def test_skeleton_loop_route_in_build_and_wiring_check(tmp_path):
+    """(e) Skeleton: with the knob ON, the package's build() already has the
+    planned loop + route before emit, and dropping the route is caught by
+    the wiring check."""
+    from refactory_dsh.render_mode import replace_build
+    from refactory_dsh.skeleton import (
+        SKELETON_STATE_FILE, build_seed_state, apply_operator_plan,
+        install_skeleton, check_skeleton_wiring,
+    )
+
+    # Single-shot seed (no data node) so both loop + route are accepted
+    seed = build_seed_state()
+    ops = [
+        {"op": "loop", "step": "work", "judge": "agent",
+         "text": "Check whether the work is acceptable."},
+        {"op": "route", "after": "work", "judge": "agent",
+         "text": "Route based on quality.",
+         "to": {"good": {"kind": "agent", "text": "Finalize.", "takes_over": "work"},
+                "revise": {"kind": "agent", "text": "Fix.", "takes_over": "work"}}},
+    ]
+    state, applied, refused = apply_operator_plan(seed, ops)
+    assert len(applied) == 2, f"both ops should be accepted, refused: {refused}"
+
+    skeleton_graph = Graph.from_state(state["graph"])
+    route_nodes = {nid for nid in skeleton_graph.nodes
+                   if "route" in nid}
+    assert route_nodes, "route op should add route nodes"
+
+    # Install skeleton into mode.py
+    pkg = _make_package_dir(tmp_path, "my_mode")
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / SKELETON_STATE_FILE).write_text(json.dumps(state))
+    install_skeleton(workdir, pkg)
+
+    # Verify build() has the route and loop nodes
+    source = (pkg / "mode.py").read_text()
+    for nid in skeleton_graph.nodes:
+        assert f"'{nid}'" in source or f'"{nid}"' in source, \
+            f"skeleton node {nid!r} not found in rendered build()"
+
+    # Wiring check passes when intact
+    problems = check_skeleton_wiring(workdir, pkg)
+    assert problems == [], f"unexpected problems: {problems}"
+
+    # Tamper: use render_build on a state with route nodes removed
+    import copy
+    tampered_state = copy.deepcopy(state)
+    tampered_nodes = {nid: n for nid, n in tampered_state["graph"]["nodes"].items()
+                      if "route" not in nid}
+    tampered_edges = [e for e in tampered_state["graph"]["edges"]
+                      if "route" not in e["source"] and "route" not in e["target"]]
+    tampered_state["graph"]["nodes"] = tampered_nodes
+    tampered_state["graph"]["edges"] = tampered_edges
+    tampered_build = render_build(tampered_state)
+
+    source = (pkg / "mode.py").read_text()
+    source = replace_build(source, "TestMode", tampered_build)
+    (pkg / "mode.py").write_text(source)
+
+    problems = check_skeleton_wiring(workdir, pkg)
+    assert any("route" in p and "missing" in p for p in problems), \
+        f"should catch dropped route nodes, got: {problems}"

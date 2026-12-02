@@ -286,12 +286,8 @@ def install_skeleton(workdir: Path, package_dir: Path) -> list[str]:
 
     mode_py = Path(package_dir) / "mode.py"
     source = mode_py.read_text()
-    if "Knob" not in source:
-        source = source.replace(
-            "from refactory_dsh.nn import ",
-            "from refactory_dsh.nn import Knob, ",
-            1,
-        )
+    from refactory_dsh.graph_op import _ensure_codegen_imports
+    source = _ensure_codegen_imports(source)
     new_build = render_build(state)
     new_declare = render_declare(state)
     for class_name, _mode_name in info:
