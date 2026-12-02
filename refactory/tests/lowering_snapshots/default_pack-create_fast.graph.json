@@ -17,20 +17,6 @@
       "notes": "adopt the strategy's declared inputs and samples into brief.json",
       "_type": "FnNode"
     },
-    "apply_skeleton": {
-      "id": "apply_skeleton",
-      "reads": [
-        "operator-plan.json"
-      ],
-      "writes": [
-        "skeleton-state.json"
-      ],
-      "blocking": true,
-      "command": "python -m refactory_dsh.run refactory_dsh.skeleton:build_skeleton",
-      "callable_name": "refactory_dsh.skeleton:build_skeleton",
-      "notes": "apply the operator plan to a minimal seed and produce the skeleton state",
-      "_type": "FnNode"
-    },
     "done": {
       "id": "done",
       "reads": [],
@@ -236,26 +222,6 @@
       "notes": "commit the emitted files on the run's branch, or write the artifact directory",
       "_type": "FnNode"
     },
-    "plan_skeleton": {
-      "id": "plan_skeleton",
-      "reads": [
-        "brief.json",
-        "implementation-plan.txt"
-      ],
-      "writes": [
-        "operator-plan.json"
-      ],
-      "blocking": true,
-      "role": "ceo",
-      "model": "",
-      "prompt_template": "Read the approved design from `design.md` in the run directory.\n\nYour job: translate the design's graph structure into a sequence of validated structural operators. The runtime starts from a minimal seed (one agent step, or a data node + one agent step for task-bound modes) and applies your operators one at a time.\n\nAvailable operators and their fields:\n- `insert`: add a step. Fields: `after`, `kind` (agent/op), `text`, optionally `takes_over` (the step whose output the new step replaces).\n- `loop`: wrap a step with a judge gate. Fields: `step`, `judge` (agent), `text`.\n- `route`: add a routing judge. Fields: `after`, `judge` (agent), `text`, `to` (dict mapping branch names to targets or inline step specs).\n- `fallback`: add a fallback step. Fields: `step`, `kind` (agent/op), `text`.\n- `parallelize`: run steps in parallel. Fields: `steps` (list of step ids), `copies`.\n- `map`: apply a step to each item. Fields: `step`.\n\nRules:\n1. Each operator is validated by the outer loop. If one is refused, the builder hand-writes that part.\n2. Use `takes_over` on inserted steps so their output is read by the next step (avoids E-unread refusals).\n3. The seed's agent step is called `work`. Refer to it and to steps you insert by their ids.\n4. Order matters: later operators see the graph as modified by earlier ones.\n\nOutput the `ops` array as JSON. Only structural operators \u2014 the builder fills in prompts, op functions, and scoring.\n\n{% if data_node_active %}The seed has a data node bound to task `{{task_ref}}` and one agent step `work`.{% else %}The seed has one agent step `work` (single-shot mode, no data node).{% endif %}\n",
-      "tools": [],
-      "timeout": null,
-      "max_iterations": 1,
-      "post_checks": [],
-      "tool_policy": "none",
-      "_type": "AgentNode"
-    },
     "prepare": {
       "id": "prepare",
       "reads": [],
@@ -297,18 +263,6 @@
       "notes": "report only observed checks and the actual repair limit",
       "_type": "FnNode"
     },
-    "route_skeleton": {
-      "id": "route_skeleton",
-      "reads": [],
-      "writes": [],
-      "blocking": true,
-      "evaluator_type": "fn",
-      "evaluator_role": null,
-      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.skeleton:route_skeleton",
-      "gate_prompt": "Routes only. route to skeleton builder or straight to emit based on structure_via_operators",
-      "max_iterations": 2,
-      "_type": "GateNode"
-    },
     "strategy": {
       "id": "strategy",
       "reads": [
@@ -348,11 +302,6 @@
   "edges": [
     {
       "source": "adopt_plan",
-      "target": "route_skeleton",
-      "condition": null
-    },
-    {
-      "source": "apply_skeleton",
       "target": "emit",
       "condition": null
     },
@@ -422,11 +371,6 @@
       "condition": null
     },
     {
-      "source": "plan_skeleton",
-      "target": "apply_skeleton",
-      "condition": null
-    },
-    {
       "source": "prepare",
       "target": "survey",
       "condition": null
@@ -435,16 +379,6 @@
       "source": "report",
       "target": "install",
       "condition": null
-    },
-    {
-      "source": "route_skeleton",
-      "target": "emit",
-      "condition": "proceed"
-    },
-    {
-      "source": "route_skeleton",
-      "target": "plan_skeleton",
-      "condition": "skeleton"
     },
     {
       "source": "strategy",
@@ -484,7 +418,6 @@
     "check": "",
     "emit__system_prompt": "",
     "focused_qa__system_prompt": "",
-    "plan_skeleton__system_prompt": "",
     "strategy__system_prompt": ""
   },
   "knob_specs": {
@@ -750,17 +683,6 @@
       "values": [],
       "frozen": false,
       "description": "system prompt for focused_qa",
-      "required": false
-    },
-    "plan_skeleton__system_prompt": {
-      "default": "",
-      "kind": "str",
-      "lo": null,
-      "hi": null,
-      "enum": [],
-      "values": [],
-      "frozen": false,
-      "description": "system prompt for plan_skeleton",
       "required": false
     },
     "strategy__system_prompt": {
