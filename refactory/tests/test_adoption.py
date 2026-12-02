@@ -166,6 +166,129 @@ def test_best_breaks_a_tie_the_way_the_run_reports_it(tmp_path):
     )
 
 
+def _strategy_run(run: Path, *, holdout_winner: str | None) -> None:
+    """A SkillOpt-shaped run: ``bbbb`` has the higher train score, ``aaaa`` is the
+    strategy's val-gated best."""
+    import json
+
+    run.mkdir()
+    state = {"version": 1, "graph": {"start": "a", "nodes": {}, "edges": []}, "knobs": {}}
+    entries = [
+        {"event": "candidate", "id": "seed", "parent": None, "edits": [], "state": state},
+        {"event": "score", "id": "seed", "score": 0.5, "exit_ok": True},
+        {"event": "candidate", "id": "aaaa", "parent": "seed",
+         "edits": [{"op": "set_knob", "name": "skill", "value": "a"}], "state": state},
+        {"event": "score", "id": "aaaa", "score": 0.51, "exit_ok": True},
+        {"event": "candidate", "id": "bbbb", "parent": "seed",
+         "edits": [{"op": "set_knob", "name": "skill", "value": "b"}], "state": state},
+        {"event": "score", "id": "bbbb", "score": 0.8, "exit_ok": True},
+        {"event": "strategy_state", "state": {
+            "val_cache": {"seed": 0.6, "aaaa": 0.67, "bbbb": 0.6},
+            "best_candidate_id": "aaaa", "current_candidate_id": "aaaa"}},
+    ]
+    (run / "journal.jsonl").write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+    (run / "config.json").write_text(json.dumps({"strategy": "skillopt", "val_gate": False}))
+    if holdout_winner:
+        (run / "holdout.json").write_text(json.dumps({"winner": holdout_winner,
+                                                      "status": "not_applicable"}))
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_best_names_a_custom_strategys_own_winner(tmp_path, finished):
+    """SkillOpt picks its winner on val (``best_candidate``) and the report, the audit
+    and adoption's audit check name it; best() took the highest train score, so it
+    named another candidate, and adopting it was refused."""
+    run = tmp_path / "skillopt"
+    _strategy_run(run, holdout_winner="aaaa" if finished else None)
+    winner = best(run)
+    assert winner["candidate"] == "aaaa"
+    assert winner["score"] == 0.67 and winner["score_basis"] == "val"
+    assert winner["edits"] == [{"op": "set_knob", "name": "skill", "value": "a"}]
+
+
+def test_best_and_adopt_agree_default_strategy(finished_run, tmp_path):
+    """best(), adopt() and the report must name the same candidate for the default strategy."""
+    import json
+
+    winner = best(finished_run)
+    report = json.loads((finished_run / "report.json").read_text())
+    assert winner["candidate"] == report["best"]["id"], (
+        "best() and the report name different winners"
+    )
+    result = adopt(finished_run, as_name="agree_default", project=tmp_path)
+    assert result["candidate"] == winner["candidate"], (
+        "adopt() and best() name different winners"
+    )
+
+
+def test_best_selects_from_val_gate_when_present(tmp_path):
+    """With the val gate, best() picks the val-gate winner, not the highest train score."""
+    import json
+
+    run = tmp_path / "gated"
+    run.mkdir()
+    state = {"version": 1, "graph": {"start": "a", "nodes": {}, "edges": []}, "knobs": {}}
+    entries = [
+        {"event": "start", "config": {"strategy": "default", "val_gate": True}},
+        {"event": "candidate", "id": "seed", "parent": None, "edits": [], "state": state},
+        {"event": "score", "id": "seed", "score": 0.4, "exit_ok": True},
+        {"event": "candidate", "id": "cccc", "parent": "seed",
+         "edits": [{"op": "set_knob", "name": "x", "value": 1}], "state": state},
+        {"event": "score", "id": "cccc", "score": 0.9, "exit_ok": True},
+        {"event": "candidate", "id": "dddd", "parent": "seed",
+         "edits": [{"op": "set_knob", "name": "x", "value": 2}], "state": state},
+        {"event": "score", "id": "dddd", "score": 0.7, "exit_ok": True},
+        {"event": "strategy_state", "state": {"val_gate": {
+            "val_cache": {"seed": 0.3, "cccc": 0.6, "dddd": 0.8},
+            "accepted": ["cccc", "dddd"], "rejected": [],
+            "best_candidate_id": "dddd", "best_score": 0.8,
+            "current_candidate_id": "dddd", "selection": "single"}}},
+    ]
+    (run / "journal.jsonl").write_text("".join(json.dumps(e) + "\n" for e in entries))
+    (run / "config.json").write_text(json.dumps({"strategy": "default", "val_gate": True}))
+    (run / "holdout.json").write_text(json.dumps({"winner": "dddd", "status": "not_applicable"}))
+
+    winner = best(run)
+    assert winner["candidate"] == "dddd"
+    assert winner["score_basis"] == "val"
+    audit = json.loads((run / "holdout.json").read_text())
+    assert audit["winner"] == winner["candidate"]
+
+
+def test_best_and_adopt_agree_custom_strategy(tmp_path):
+    """For a custom strategy, best() and adopt() name the same candidate."""
+    import json
+
+    run = tmp_path / "custom"
+    run.mkdir()
+    state = {"version": 1, "graph": {"start": "a", "nodes": {}, "edges": []}, "knobs": {}}
+    entries = [
+        {"event": "start", "mode": MODE,
+         "config": {"strategy": "skillopt", "val_gate": False}},
+        {"event": "candidate", "id": "seed", "parent": None, "edits": [], "state": state},
+        {"event": "score", "id": "seed", "score": 0.5, "exit_ok": True},
+        {"event": "candidate", "id": "aaaa", "parent": "seed",
+         "edits": [{"op": "set_knob", "name": "skill", "value": "a"}], "state": state},
+        {"event": "score", "id": "aaaa", "score": 0.51, "exit_ok": True},
+        {"event": "candidate", "id": "bbbb", "parent": "seed",
+         "edits": [{"op": "set_knob", "name": "skill", "value": "b"}], "state": state},
+        {"event": "score", "id": "bbbb", "score": 0.8, "exit_ok": True},
+        {"event": "strategy_state", "state": {
+            "val_cache": {"seed": 0.6, "aaaa": 0.67, "bbbb": 0.6},
+            "best_candidate_id": "aaaa", "current_candidate_id": "aaaa"}},
+    ]
+    (run / "journal.jsonl").write_text("".join(json.dumps(e) + "\n" for e in entries))
+    (run / "config.json").write_text(json.dumps({"strategy": "skillopt", "val_gate": False}))
+    (run / "holdout.json").write_text(json.dumps({"winner": "aaaa", "status": "not_applicable"}))
+
+    winner = best(run)
+    assert winner["candidate"] == "aaaa"
+    result = adopt(run, as_name="agree_custom", project=tmp_path)
+    assert result["candidate"] == winner["candidate"], (
+        "adopt() and best() name different winners for a custom strategy"
+    )
+
+
 def test_a_run_with_no_journal_refuses(tmp_path):
     with pytest.raises(AdoptionError, match="nothing recorded a state"):
         best(tmp_path / "empty")

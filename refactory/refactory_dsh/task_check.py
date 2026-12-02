@@ -149,7 +149,7 @@ def _score_reply(
     workdir, node = _make_workdir(run_dir, state)
 
     try:
-        begin_result = command_begin(node, workdir, index, concurrent=True)
+        begin_result = command_begin(node, workdir, index, concurrent=True, task=task)
     except Exception as exc:
         reason = f"{type(exc).__name__}: {exc}"[:200]
         return None, None, reason
@@ -175,7 +175,7 @@ def _score_reply(
         answer_file.write_text(reply_text)
 
     try:
-        end_result = command_end(node, workdir, index, concurrent=True)
+        end_result = command_end(node, workdir, index, concurrent=True, task=task)
     except Exception as exc:
         reason = f"{type(exc).__name__}: {exc}"[:200]
         return None, None, reason
@@ -427,6 +427,9 @@ def check_determinism(
     items: list[tuple[int, dict[str, Any]]],
     state: dict[str, Any],
     tmpdir: Path,
+    *,
+    task_ref: str = "",
+    project: Path | None = None,
 ) -> CheckResult:
     """Check 2: the same output scored twice gives the same result."""
     nondeterministic: list[str] = []
@@ -439,7 +442,8 @@ def check_determinism(
             continue
 
         score1, passed1, err1 = _score_reply(task, item, ref_output, tmpdir, state, ds_index)
-        score2, passed2, err2 = _score_reply(task, item, ref_output, tmpdir, state, ds_index)
+        fresh_task = load_task(task_ref, project=project) if task_ref else type(task)()
+        score2, passed2, err2 = _score_reply(fresh_task, item, ref_output, tmpdir, state, ds_index)
 
         if err1 or err2:
             continue
@@ -766,7 +770,8 @@ def run_checks(
         report.checks.append(
             check_reference_scoring(task, items, state, td, cases_dir=cases_dir)
         )
-        report.checks.append(check_determinism(task, items, state, td))
+        report.checks.append(check_determinism(task, items, state, td,
+                                                task_ref=task_ref, project=project))
 
     report.checks.append(check_leaks(task, items))
     report.checks.append(check_ids_and_split(task, all_items))

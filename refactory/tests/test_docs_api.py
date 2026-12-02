@@ -115,6 +115,26 @@ def test_the_documents_name_only_modules_that_import(path):
         __import__(module)
 
 
+def test_concepts_describes_every_audit_selection_path():
+    """The concepts page must describe each audit split case from loop/parts.py."""
+    text = (DOCS / "concepts.md").read_text()
+    assert "val scores" in text and "audited on test" in text, (
+        "must describe: val gate + test part → selects on val, audits on test"
+    )
+    assert "not applicable" in text.lower() or "not an independent" in text, (
+        "must describe: val gate + no test part → audit is not applicable"
+    )
+    assert "custom strategy" in text.lower() or "SkillOpt" in text, (
+        "must describe: custom strategy → audit on val, independence unknown"
+    )
+    assert "holdout fraction" in text or "holdout" in text.lower(), (
+        "must describe: no val split → audit on holdout fraction"
+    )
+    assert "no data node" in text.lower() or "not applicable" in text.lower(), (
+        "must describe: no data node → holdout not applicable"
+    )
+
+
 def test_the_architecture_overview_states_the_rule_codes_it_claims():
     """The doc's rule table is the code's rule table, in both directions."""
     from refactory_dsh.nn import RULES

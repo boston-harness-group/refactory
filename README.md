@@ -102,7 +102,24 @@ uv run refactory optimize circle_packing/adaptive \
 
 Measured on two seeds: 0.875 → 1.080 both times, against 0.955 for the random search.
 
-To build a harness of your own from a description, see [Create mode](refactory/docs/tutorials/03-author-with-a-model.md) in the authoring guide. Create writes the new package into a project folder of yours, never into the refactory checkout, so run it from that folder with `REFACTORY_PROJECT` set, for example `mkdir -p ~/my-harnesses && cd ~/my-harnesses && REFACTORY_PROJECT=$PWD uv run --project ~/refactory refactory ceo "A harness that solves Game of 24 puzzles" --mode create_fast --name game24_pack --task refactory_packages.game24.tasks:Game24Task` (about 20 minutes; the package lands in `.factory/packages/game24_pack/`).
+**4. Build a harness from a description** (about 35 minutes on DeepSeek), then **revise it** (about 30 minutes). Create writes each new package into a project folder of its own under `~/refactory-projects/`, never into the refactory checkout ([Create mode →](refactory/docs/tutorials/03-author-with-a-model.md)):
+
+```bash
+mkdir -p ~/my-harnesses && cd ~/my-harnesses
+uv run --project ~/refactory refactory ceo "A harness that solves Game of 24 puzzles" \
+  --mode create_fast --name game24_pack --task refactory_packages.game24.tasks:Game24Task
+```
+
+The run's summary reports `the check passed` and a smoke score, and the package is in `~/refactory-projects/game24_pack/.factory/packages/game24_pack/`. `refactory list` shows its mode; the model names it, here `game24_pack/solve`. To change it, describe the change and pass the same `--name`, so edit revises the package in place instead of writing a new one:
+
+```bash
+cd ~/refactory-projects/game24_pack
+uv run --project ~/refactory refactory ceo "Also report how many puzzles were solved and the average time per puzzle" \
+  --mode edit_fast --revise game24_pack/solve --name game24_pack
+uv run --project ~/refactory refactory list    # still one game24_pack
+```
+
+The revised package's `.origin.json` records `revision_of`, its score after the edit (and before, when edit could compare them), and any default it changed.
 
 ## Optimize your own task
 
