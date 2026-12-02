@@ -362,7 +362,7 @@ def test_the_design_graph_is_a_different_shape_from_a_package_one():
         "record_findings",
         "repair_probes", "report", "rerun_probes", "research_director", "route_refine_design",
         "route_strategy",
-        "scope_reloop", "size_change", "strategy_director", "synthesize_qa",
+        "scope_reloop", "size_change", "synthesize_qa",
         "synthesize_strategy", "verifier", "widen_research",
     ]), "the graph is design-v2's phases, not v1's"
     assert graph.nodes["check"].call.endswith("check_beside_reviews")
@@ -1259,8 +1259,7 @@ def test_large_reference_text_is_in_the_run_directory_not_the_prompts(tmp_path):
     assert {API_FILE, REFERENCE_FILE} <= set(graph.nodes["prepare"].writes)
     assert SURVEY_FILE in graph.nodes["survey"].writes
     for node, files in (("research_director", (API_FILE, REFERENCE_FILE, SURVEY_FILE)),
-                        ("strategy_director", (REFERENCE_FILE, SURVEY_FILE)),
-                        ("synthesize_strategy", (SURVEY_FILE,)),
+                        ("synthesize_strategy", (SURVEY_FILE, REFERENCE_FILE)),
                         ("design", (API_FILE, REFERENCE_FILE)),
                         ("emit", (API_FILE, REFERENCE_FILE))):
         assert set(files) <= set(graph.nodes[node].reads), node

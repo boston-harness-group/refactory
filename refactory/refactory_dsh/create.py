@@ -856,31 +856,22 @@ class CreateMode(build_loop.LoopLimits, Mode):
                    "design, or by plan"),
         ))
         graph.add(Node(
-            "strategy_director", "agent",
-            prompt_template=(
-                "{{intent}}\n\n"
-                "Package name: {{name}}\nBrief: {{brief}}\n\n"
-                "## What already exists\n{{survey}}\n\n"
-                "## What the research found\n{{research}}\n\n"
-                + STRATEGY_DIRECTOR_ROLE
-                + " For a package, one perspective says what its acceptance criteria must "
-                "be, and an ask no perspective covers is named rather than left out.\n\n"
-                "## Reference package\n{{reference}}\n"
-            ),
-            reads=("brief.json", "survey.json", "research-plan.json", SURVEY_FILE,
-                   REFERENCE_FILE),
-            writes=("strategy-plan.json", "strategy/"),
-            produces=("strategy_plan",),
-            notes="choose the strategy perspectives and their intent coverage",
-        ))
-        graph.add(Node(
             "synthesize_strategy", "agent",
             prompt_template=(
                 "{{intent}}\n\n"
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"
                 "## What already exists\n{{survey}}\n\n"
                 "## What the research found\n{{research}}\n\n"
+                "{% if strategy_plan %}"
                 "## The perspectives\n{{strategy_plan}}\n\n"
+                "{% else %}"
+                + STRATEGY_DIRECTOR_ROLE
+                + " For a package, one perspective says what its acceptance criteria must "
+                "be, and an ask no perspective covers is named rather than left out.\n\n"
+                "## Reference package\n{{reference}}\n\n"
+                "Once you have written the perspectives and `strategy-plan.json`, compile "
+                "them into the strategy.\n\n"
+                "{% endif %}"
                 "## What went wrong last time\n{{design_review}}\n\n"
                 "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
                 "## What this mode must take as input\n{{requires_input}}\n\n"
@@ -888,11 +879,11 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 + STRATEGY_TASK + STRATEGY_SCHEMA
             ),
             reads=("brief.json", "survey.json", "research-plan.json",
-                   "strategy-plan.json", "strategy-review.txt",
-                   "research/", "strategy/", SURVEY_FILE),
+                   "strategy-review.txt",
+                   "research/", SURVEY_FILE, REFERENCE_FILE),
             writes=("strategy.json",),
             produces=("strategy",),
-            notes="compile the perspectives into one intent-faithful strategy",
+            notes="spawn perspectives if needed, then compile them into one strategy",
         ))
         # The merged plan (C49, TEMPORARY until the A/B decides): synthesize_strategy's
         # and design's jobs in one session, the same two files for the same readers.
@@ -1077,9 +1068,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
         graph.connect("record_findings", "gate_research")
         graph.connect("gate_research", "research_director", condition="reloop")
         graph.connect("gate_research", "route_perspectives", condition="proceed")
-        graph.connect("route_perspectives", "strategy_director", condition="proceed")
+        graph.connect("route_perspectives", "route_plan", condition="proceed")
         graph.connect("route_perspectives", "route_plan", condition="skip")
-        graph.connect("strategy_director", "route_plan")
         graph.connect("route_plan", "synthesize_strategy", condition="proceed")
         graph.connect("route_plan", "plan", condition="merged")
         graph.connect("synthesize_strategy", "review")

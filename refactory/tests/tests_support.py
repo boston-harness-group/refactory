@@ -568,7 +568,6 @@ def create_script(name: str, emits: list[str]) -> list[str]:
     """
     return [
         RESEARCH_ANSWER,
-        PERSPECTIVES_ANSWER,
         strategy_answer(name),
         DESIGN_ANSWER,
         *emits,

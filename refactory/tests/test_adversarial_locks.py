@@ -75,7 +75,7 @@ def test_a_builder_that_rewrites_its_failing_case_is_told_to_fix_the_tool(tmp_pa
     rewritten = {adversarial.FILE: json.dumps([{**CASE, "expect": "no_success",
                                                 "why": "a folder of notes is fine"}])}
     fixed = {"ops.py": plate_files(NAME, REFUSES)["ops.py"], adversarial.FILE: PLATE_ADVERSARIAL}
-    model = FakeModel([*script()[:4], render(claims), render(rewritten), render(fixed),
+    model = FakeModel([*script()[:3], render(claims), render(rewritten), render(fixed),
                        *PASSING_REVIEWS, OVERWATCH_PASS])
     create_module.create(_config(tmp_path, requires_input="input_dir",
                                  samples=[f"input_dir={plates}"]), client=model)

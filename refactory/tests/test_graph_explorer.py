@@ -414,7 +414,7 @@ def test_recording_twice_keeps_one_heading(tmp_path):
 
 # ── the design graph ──────────────────────────────────────────────────────────
 
-READERS = ("size_change", "research_director", "pitfalls_researcher", "strategy_director",
+READERS = ("size_change", "research_director", "pitfalls_researcher",
            "synthesize_strategy", "design_doc", "emit")
 
 

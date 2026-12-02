@@ -54,13 +54,12 @@ from tests_support import (
 STEPS = {
     "research": "You are the research director.",
     "pitfalls": "You are the pitfalls researcher.",
-    "strategy_director": "You are the strategy director.",
     "synthesize": "Compile the perspectives into one plan",
     "design_doc": "Write the design document",
 }
 
 #: Only the design: a light refine's design phase.
-LIGHT = {"research": 0, "pitfalls": 0, "strategy_director": 0, "synthesize": 0, "design_doc": 1}
+LIGHT = {"research": 0, "pitfalls": 0, "synthesize": 0, "design_doc": 1}
 
 BRIEF = "Add more.py that prints two."
 DESCRIPTION = "WHY-THIS-PULL-REQUEST: the tool prints one, and the next step adds a second tool."
@@ -212,7 +211,7 @@ def test_non_refine_unchanged(tmp_path):
     """A non-refine run walks the full design phase."""
     repo = git_repo(tmp_path / "repo")
     model = FakeModel([
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER, *_build({"tool.py": "def build():\n    print('built')\n"}),
     ])
     mode = DesignMode()
@@ -232,7 +231,7 @@ def test_non_refine_unchanged(tmp_path):
 
     assert run.exit_ok, run.error
     assert run.facts["research_scope"] == "full"
-    assert _steps(model.prompts) == {"research": 1, "pitfalls": 1, "strategy_director": 1,
+    assert _steps(model.prompts) == {"research": 1, "pitfalls": 1,
                                      "synthesize": 1, "design_doc": 1}
     assert run.facts["refine_context"] == ""
 

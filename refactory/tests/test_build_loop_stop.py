@@ -196,7 +196,7 @@ def test_consecutive_refusals_end_the_build_loop(tmp_path):
 
     redo = overwatch_judgment("redo", must_fix=[{"what": "print more"}])
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         emission, *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, redo,
         emission, emission, emission, emission,
@@ -240,7 +240,7 @@ def test_interleaved_refusals_and_successes_converge(tmp_path):
     emit3 = render({"tool.py": "print(1)\n"})  # different → applied, passes check "python tool.py"
 
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         emit1, emit2, emit3,
         *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2],
@@ -413,7 +413,7 @@ def test_a_design_check_limit_ends_the_walker_run_in_a_check_failing_draft(tmp_p
 
     repo = git_repo(tmp_path / "repo")
     emits = [render({"tool.py": f"print({i})\n"}) for i in range(12)]
-    answers = [RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+    answers = [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
                DESIGN_DOC_ANSWER, *emits,
                *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
     result = _design_mode(check_attempts=2, check_attempt_cap=0).run(

@@ -192,7 +192,7 @@ def test_design_on_a_plain_folder_opens_no_pull_request_and_returns_a_patch(fake
     root.chmod(0o555)
     before = _listing(root)
     try:
-        answers = [RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan", DESIGN_DOC_ANSWER,
+        answers = [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
                    render({"tool.py": "print('built')\n"}),
                    *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
         result = DesignMode().run(tmp_path / "run", model=FakeModel(answers), verdicts={"gate_strategy": "proceed"},

@@ -21,7 +21,7 @@ from refactory_dsh import input_guard, package_delivery
 from refactory_dsh.create import CreateConfig, CreateMode
 from refactory_dsh.edit import EditConfig, EditMode
 from refactory_dsh.paths import project_for_nodes
-from tests_support import (DESIGN_ANSWER, OVERWATCH_PASS, PERSPECTIVES_ANSWER, RESEARCH_ANSWER,
+from tests_support import (DESIGN_ANSWER, OVERWATCH_PASS, RESEARCH_ANSWER,
                            VERIFICATION_ANSWER, FakeModel, good_files, render, strategy_answer)
 
 NAME = "looped_pkg"
@@ -46,7 +46,7 @@ def script(*emits: str, reviews_per_round: int = 1) -> list[str]:
     rounds = []
     for emitted in emits:
         rounds += [emitted, *PASSING_REVIEWS]
-    return [RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME), DESIGN_ANSWER,
+    return [RESEARCH_ANSWER, strategy_answer(NAME), DESIGN_ANSWER,
             *rounds, OVERWATCH_PASS]
 
 
@@ -117,7 +117,7 @@ def test_a_failing_package_check_sends_one_fix_up_with_its_reason(tmp_path, proj
     the builder once, with the reason, before any review runs."""
     files = good_files(NAME)
     readme = files.pop("README.md")
-    model = FakeModel([*script()[:4], render(files), render({"README.md": readme}),
+    model = FakeModel([*script()[:3], render(files), render({"README.md": readme}),
                        *PASSING_REVIEWS, OVERWATCH_PASS])
     create_module.create(_config(tmp_path), client=model)
 
@@ -180,7 +180,7 @@ def test_an_edit_starts_from_the_source_and_keeps_what_it_does_not_change(tmp_pa
 def test_an_edit_that_drops_the_readme_goes_back(tmp_path, project):
     source = _install_source(project)
     readme = (source / "README.md").read_text()
-    head = script()[:4]
+    head = script()[:3]
     model = FakeModel([*head, render({"ops.py": NEW_OPS}) + "===DELETE: README.md===\n",
                        render({"README.md": readme}), *PASSING_REVIEWS, OVERWATCH_PASS])
     _edit(tmp_path, model)
@@ -274,10 +274,10 @@ def test_a_correction_given_before_the_approval_reaches_apply_corrections(tmp_pa
     the proceed verdict, after the gate asked, and apply_corrections still gets it."""
     from refactory_dsh import console
     from test_walker_gate_core import _patch_model
-    from tests_support import DESIGN_ANSWER, PERSPECTIVES_ANSWER, RESEARCH_ANSWER, strategy_answer
+    from tests_support import DESIGN_ANSWER, RESEARCH_ANSWER, strategy_answer
 
     run = tmp_path / "run"
-    model = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME)])
+    model = FakeModel([RESEARCH_ANSWER, strategy_answer(NAME)])
     _patch_model(monkeypatch, model)
     assert create_module.main(["--name", NAME, "--brief", "count to a target", "--single",
                                "--workdir", str(run)]) == 2
@@ -314,7 +314,7 @@ def test_a_write_into_the_persons_input_after_the_reviews_is_caught(tmp_path, pr
     (plates / "p1.csv").write_text("well,value\nA1,0.1\nA2,0.2\n")
     files = plate_files(NAME, REFUSES)
     retouched = {"README.md": files["README.md"] + "\nIt never writes into its input.\n"}
-    model = _OverwatchWritesInput([*script()[:4], render(files), *PASSING_REVIEWS, OVERWATCH_PASS,
+    model = _OverwatchWritesInput([*script()[:3], render(files), *PASSING_REVIEWS, OVERWATCH_PASS,
                                    render(retouched), *PASSING_REVIEWS, OVERWATCH_PASS], plates)
     create_module.create(_config(tmp_path, requires_input="input_dir",
                                  samples=[f"input_dir={plates}"]), client=model)
@@ -426,7 +426,7 @@ def test_a_write_by_a_judge_that_sends_the_build_back_is_caught(tmp_path, projec
     redo = overwatch_judgment("redo", must_fix=[{"source": "qa_director", "where": "ops.py:1",
                                                  "what": "say more", "why": "the brief", "kind": "ask",
                                                  "severity": "high", "breaks": "ask"}])
-    model = _QaJudgeWritesInput([*script()[:4], render(files), *PASSING_REVIEWS, redo,
+    model = _QaJudgeWritesInput([*script()[:3], render(files), *PASSING_REVIEWS, redo,
                                  render(retouched), *PASSING_REVIEWS, OVERWATCH_PASS], plates)
     create_module.create(_config(tmp_path, requires_input="input_dir",
                                  samples=[f"input_dir={plates}"]), client=model)
@@ -529,7 +529,7 @@ def test_a_mode_that_fails_on_the_sample_is_fixed_before_any_review(tmp_path, pr
     before = hashlib.sha256((plates / "p1.csv").read_bytes()).hexdigest()
     broken = plate_files(NAME, NEEDS_A_REPO)
     fixed = {"ops.py": plate_files(NAME, REFUSES)["ops.py"]}
-    model = FakeModel([*script()[:4], render(broken), render(fixed), *PASSING_REVIEWS,
+    model = FakeModel([*script()[:3], render(broken), render(fixed), *PASSING_REVIEWS,
                        OVERWATCH_PASS])
     create_module.create(_config(tmp_path, requires_input="input_dir",
                                  samples=[f"input_dir={plates}"]), client=model)
@@ -627,7 +627,7 @@ def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path,
     (plates / "p1.csv").write_text("well,value\nA1,0.1\nA2,0.2\n")
     claims = plate_files(NAME, COUNTS_ANY_FILE)
     fixed = {"ops.py": plate_files(NAME, REFUSES)["ops.py"]}
-    model = FakeModel([*script()[:4], render(claims), render(fixed), *PASSING_REVIEWS,
+    model = FakeModel([*script()[:3], render(claims), render(fixed), *PASSING_REVIEWS,
                        OVERWATCH_PASS])
     create_module.create(_config(tmp_path, requires_input="input_dir",
                                  samples=[f"input_dir={plates}"]), client=model)

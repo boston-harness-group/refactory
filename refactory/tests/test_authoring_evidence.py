@@ -33,7 +33,7 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
         # goes back to the builder as a fix-up, and only the fixed one is reviewed.
         from tests_support import OVERWATCH_PASS, REVIEW_ANSWERS, VERIFICATION_ANSWER
         reviews = [*REVIEW_ANSWERS[:2], VERIFICATION_ANSWER]
-        answers = [*create_script(name, [])[:4], render(bad), render(good), *reviews,
+        answers = [*create_script(name, [])[:3], render(bad), render(good), *reviews,
                    OVERWATCH_PASS]
     client = FakeModel(answers)
     mode = cls()
@@ -853,7 +853,7 @@ def test_full_qa_repair_cannot_spend_final_validation_reserve(tmp_path, monkeypa
     redo = overwatch_judgment("redo", must_fix=[{"source": "code_reviewer", "where": "ops.py:1",
                                                  "what": "intentional check defect", "why": "the brief",
                                                  "kind": "defect", "severity": "high", "breaks": "ask"}])
-    answers = [*create_script("full_reserved", [])[:4], render(good_files("full_reserved")),
+    answers = [*create_script("full_reserved", [])[:3], render(good_files("full_reserved")),
                "BLOCKING: ops.py: intentional check defect\n\ncode review passed", "QA passed",
                VERIFICATION_ANSWER, redo]
 

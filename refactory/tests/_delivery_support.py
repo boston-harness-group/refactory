@@ -183,7 +183,7 @@ def _answers(*emits: str) -> list[str]:
     is empty (no ledger or no corrections), pick_corrections returns "skip"
     and apply_corrections does not run — no model answer consumed.
     """
-    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
             DESIGN_DOC_ANSWER, *emits,
             *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
 
@@ -203,7 +203,7 @@ def _design(workdir: Path, emit: dict[str, str] | None = None, *, mode: DesignMo
     emitted = render(emit or {"tool.py": "print('built')\n"})
     # A refine designs straight from the pull request: no research, pitfalls or
     # strategy answers.
-    answers = (_answers(emitted)[4:] if "refine" in task else _answers(emitted))
+    answers = (_answers(emitted)[3:] if "refine" in task else _answers(emitted))
     model = FakeModel(answers)
     used_mode = mode or DesignMode()
     return used_mode.run(
@@ -259,7 +259,7 @@ def _attempt(emission: str, *, overwatch: str | None = None) -> list[str]:
 def _limited(run: Path, *attempts: list[str], check: str = "python tool.py",
              **knobs: int) -> tuple[nn.RunResult, FakeModel]:
     """A new project's design run through ``attempts``, with ``knobs`` set."""
-    model = FakeModel([RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan", DESIGN_DOC_ANSWER,
+    model = FakeModel([RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
                        *(answer for attempt in attempts for answer in attempt)])
     result = _mode(**knobs).run(run, model=model, verdicts={"gate_strategy": "proceed"},
                                 task={"name": NAME, "brief": "Build a tool\nthat prints built.",

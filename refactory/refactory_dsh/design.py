@@ -584,21 +584,23 @@ class DesignMode(build_loop.LoopLimits, Mode):
             notes="a scoped change is planned straight from the research; a full design weighs perspectives",
         ))
         graph.add(Node(
-            "strategy_director", "agent",
+            "synthesize_strategy", "agent",
             prompt_template=(
                 "Artifact name: {{name}}\nBrief: {{brief}}\n"
-                "It is built in {{source}}; read what is there before choosing.\n\n"
+                "It is built in {{source}}; read what is there before choosing.\n"
+                "The check, run from {{check_root}}:\n    {{check}}\n\n"
                 "## Pitfalls\n{{pitfalls}}\n\n"
                 + CODE_CONTEXT +
                 "## What the research found\n{{research}}\n\n"
+                "{% if strategy_plan %}"
+                "## The perspectives\n{{strategy_plan}}\n\n"
+                "{% else %}"
                 "## Research scope\n{{research_scope}}\n\n"
                 "{% if presize_scope %}{% if presize_scope_reason %}Before research: "
                 "{{presize_scope}} — {{presize_scope_reason}}\n{% endif %}{% endif %}"
                 "{% if research_widened %}Research was widened after a lean pass: "
                 "{{research_widened}}\n{% endif %}"
                 "After research: {{research_scope}} — {{research_scope_reason}}\n\n"
-                # Only when the sizer found it small and research did not reach further: a
-                # full sizing, and a research that was widened, keep today's depth.
                 "{% if presize_scope == 'scoped' %}{% if research_widened == '' %}"
                 "A small, contained change usually needs "
                 "few perspectives, and short ones; the simplest-thing and "
@@ -606,22 +608,10 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "scale and its reason, and ask for a short file that states only findings "
                 "that change what gets built. You decide how many perspectives and how "
                 "long.\n\n{% endif %}{% endif %}"
-                + STRATEGY_DIRECTOR_ROLE
-            ),
-            reads=("brief.json", "research-plan.json", "pitfalls.json", GRAPH_CONTEXT),
-            writes=("strategy-plan.json", "strategy/"),
-            produces=("strategy_plan",),
-            notes="choose the perspectives and record what each one covers",
-        ))
-        graph.add(Node(
-            "synthesize_strategy", "agent",
-            prompt_template=(
-                "Artifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}.\n"
-                "The check, run from {{check_root}}:\n    {{check}}\n\n"
-                "## Pitfalls\n{{pitfalls}}\n\n"
-                + CODE_CONTEXT +
-                "## What the research found\n{{research}}\n\n"
-                "## The perspectives\n{{strategy_plan}}\n\n"
+                + STRATEGY_DIRECTOR_ROLE + "\n\n"
+                "Once you have written the perspectives and `strategy-plan.json`, compile "
+                "them into the strategy.\n\n"
+                "{% endif %}"
                 + _ACCEPTANCE_BASELINE
                 + "Compile the perspectives into one plan: what will be built, which files "
                 "it needs, how the check will pass, and what is deliberately out of "
@@ -638,11 +628,11 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "ids (`FND-<slug>-<n>`). Use the findings that change what will be built, "
                 "citing their ids; the rest stay in those files for the design to read."
             ),
-            reads=("brief.json", "research-plan.json", "strategy-plan.json", "pitfalls.json",
-                   "research/", "strategy/", GRAPH_CONTEXT),
+            reads=("brief.json", "research-plan.json", "pitfalls.json",
+                   "research/", GRAPH_CONTEXT),
             writes=("strategy.json",),
             produces=("strategy",),
-            notes="compile the perspectives into one plan",
+            notes="spawn perspectives if needed, then compile them into one strategy",
         ))
         # design-v2's `design_doc`: the design is a document of its own, written
         # before the code and approved before anything is built.
@@ -828,9 +818,8 @@ class DesignMode(build_loop.LoopLimits, Mode):
         graph.connect("pitfalls_researcher", "gate_pitfalls")
         graph.connect("gate_pitfalls", "pitfalls_researcher", condition="reloop")
         graph.connect("gate_pitfalls", "route_strategy", condition="proceed")
-        graph.connect("route_strategy", "strategy_director", condition="proceed")
+        graph.connect("route_strategy", "synthesize_strategy", condition="proceed")
         graph.connect("route_strategy", "synthesize_strategy", condition="scoped")
-        graph.connect("strategy_director", "synthesize_strategy")
         graph.connect("synthesize_strategy", "design_doc")
         graph.connect("design_doc", "check_design_claims")
         graph.connect("check_design_claims", "gate_design_review")

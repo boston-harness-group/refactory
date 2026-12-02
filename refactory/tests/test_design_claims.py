@@ -845,7 +845,6 @@ def test_unverified_claims_reach_the_card_through_graph(tmp_path):
     answers = [
         RESEARCH_ANSWER,                               # research_director
         PITFALLS_ANSWER,                               # pitfalls_researcher
-        "perspectives",                                # strategy_director
         "one plan",                                    # synthesize_strategy
         _BAD_DESIGN,                                   # design_doc (once)
         render({"tool.py": "print('built')\n"}),       # emit

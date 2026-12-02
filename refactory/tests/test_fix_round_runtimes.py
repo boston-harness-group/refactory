@@ -86,10 +86,9 @@ SCRIPT: dict[str, list[Any]] = {
     "research_director": [LEAN_RESEARCH],
     "pitfalls_researcher": [{"text": PITFALLS_ANSWER,
                              "files": {"pitfalls.md": "# Pitfalls\n\n(scripted)\n"}}],
-    "strategy_director": [{"text": "perspectives", "files": {
+    "synthesize_strategy": [{"text": "one plan", "files": {
         "strategy/simplest.md": "### FND-simplest-1 — the simplest thing\n\n# simplest\n\nDetails.\n",
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],
-    "synthesize_strategy": ["one plan"],
     "design_doc": [DESIGN_DOC_ANSWER],
     "apply_corrections": [DESIGN_DOC_ANSWER],
     "emit": [GOOD_EMIT_1, GOOD_EMIT_2],

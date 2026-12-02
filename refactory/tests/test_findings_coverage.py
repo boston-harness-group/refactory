@@ -375,7 +375,6 @@ def test_scripted_design_run_dropped_finding(tmp_path):
     answers = [
         RESEARCH_ANSWER,
         PITFALLS_ANSWER,
-        "perspectives",
         "one plan",
         DESIGN_DOC_ANSWER,      # does not mention FND-extra-1
         render({"tool.py": "print('built')\n"}),
@@ -460,7 +459,6 @@ def test_scripted_create_run_finding_coverage(tmp_path, monkeypatch):
     name = "test_pkg"
     answers = [
         RESEARCH_ANSWER,
-        "perspectives",
         bad_strategy(name),   # the one strategy pass — drops FND-api-surface-1
         DESIGN_ANSWER,
     ]
@@ -854,7 +852,7 @@ def test_an_exhausted_create_review_reaches_the_gate_instead_of_stopping_the_run
         "writes": ["explain.md"], "produces": ["explanation"]}],
         "edges": [*good["edges"], {"source": "finish", "target": "explain"}]})
     # The repair (C46) answers it unchanged, so it is sent back once; then it goes on.
-    model = FakeModel([RESEARCH_ANSWER, "perspectives", unwired, unwired, unwired, DESIGN_ANSWER])
+    model = FakeModel([RESEARCH_ANSWER, unwired, unwired, unwired, DESIGN_ANSWER])
     result = create(CreateConfig(name="test_pkg", brief="count", single_shot=True,
                                  workdir=tmp_path / "create"), client=model)
     assert result.gate_stop == "gate_strategy", result.error

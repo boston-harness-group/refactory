@@ -175,7 +175,7 @@ def test_words_while_the_run_works_reach_every_later_step(tmp_path, runtime):
     assert said["reply"]["status"] == "applied"
     assert said["text"].endswith(f'Understood: 1 correction ("{MID_RUN}"). Every step from here works with it.')
     calls = world.calls()
-    later = [call for call in calls if call["node"] in ("strategy_director", "synthesize_strategy", "design")]
+    later = [call for call in calls if call["node"] in ("synthesize_strategy", "design")]
     assert later and all(MID_RUN in call["prompt"] for call in later), [c["node"] for c in later]
     research = next(call for call in calls if call["node"] == "research_director")
     assert MID_RUN not in research["prompt"]

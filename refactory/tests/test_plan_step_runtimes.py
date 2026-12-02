@@ -35,7 +35,7 @@ CORRECTION = "CORRECTION-AT-APPROVAL: the README names the target knob."
 REVIEW_PROBLEM = "only 1 approach was considered"
 
 _BASE = {node: answers for node, answers in SCRIPT.items()
-         if node not in ("strategy_director", "synthesize_strategy", "design")}
+         if node not in ("synthesize_strategy", "design")}
 
 
 def _plan(*, spec: dict[str, str] | None, strategy: str | None = None) -> dict[str, Any]:
@@ -188,7 +188,7 @@ def test_a_merged_front_plans_once_and_builds_from_the_plans_design(worlds, arm,
     nodes = [call["node"] for call in world.calls()]
     # One planning session; neither of the two steps it replaces, nor the perspectives.
     assert nodes.count("plan") == 1, nodes
-    for skipped in ("strategy_director", "synthesize_strategy", "design"):
+    for skipped in ("synthesize_strategy", "design"):
         assert skipped not in nodes, (skipped, nodes)
     assert nodes.index("research_director") < nodes.index("plan") < nodes.index("emit")
     # Its prompt carries the perspectives' job instead of their notes.

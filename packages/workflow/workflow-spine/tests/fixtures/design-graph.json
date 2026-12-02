@@ -279,12 +279,6 @@
       "max_iterations": 1,
       "_type": "AgentNode"
     },
-    "strategy_director": {
-      "id": "strategy_director",
-      "role": "ceo",
-      "max_iterations": 1,
-      "_type": "AgentNode"
-    },
     "synthesize_qa": {
       "id": "synthesize_qa",
       "_type": "FnNode"
@@ -581,7 +575,7 @@
     },
     {
       "source": "route_strategy",
-      "target": "strategy_director",
+      "target": "synthesize_strategy",
       "condition": "proceed"
     },
     {
@@ -598,11 +592,6 @@
       "source": "scope_reloop",
       "target": "synthesize_strategy",
       "condition": "approach"
-    },
-    {
-      "source": "strategy_director",
-      "target": "synthesize_strategy",
-      "condition": null
     },
     {
       "source": "synthesize_qa",

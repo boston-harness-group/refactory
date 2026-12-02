@@ -29,7 +29,6 @@ from tests_support import (
     VERIFICATION_ANSWER,
     DESIGN_ANSWER,
     FakeModel,
-    PERSPECTIVES_ANSWER,
     RESEARCH_ANSWER,
     REVIEW_ANSWERS,
     baked_data_files,
@@ -108,7 +107,7 @@ def test_create_mode_loops_back_on_malformed_header(tmp_path):
     answer's only block has a malformed header, so it changes no file. The run succeeds,
     the builder runs twice, and the retry prompt says why."""
     bad_emission = "===FILE: has space.txt===\ncontent\n"
-    model = FakeModel([*create_script(NAME, [])[:4], bad_emission, render(good_files(NAME)),
+    model = FakeModel([*create_script(NAME, [])[:3], bad_emission, render(good_files(NAME)),
                        *LOOP_REVIEWS])
     result = create_module.create(
         _config(name=NAME, brief="count to a target", workdir=tmp_path / "run"),
@@ -212,7 +211,7 @@ def test_create_mode_is_itself_a_mode():
     mode = CreateMode()
     graph = mode.graph()
     front = {"prepare", "survey", "research_director", "record_findings", "gate_research",
-             "strategy_director", "synthesize_strategy", "review", "repair_strategy", "design",
+             "synthesize_strategy", "review", "repair_strategy", "design",
              "check_design_claims", "gate_design_review", "gate_strategy",
              "classify_reloop", "scope_reloop",
              # The front end's A/B switches and the merged plan (C49, TEMPORARY).
@@ -348,7 +347,7 @@ def test_a_package_that_never_works_fails_loudly(tmp_path):
     is kept."""
     broken = {"__init__.py": "PACKAGE = object()\n"}
     retouched = [render({"__init__.py": f"PACKAGE = object()  # try {n}\n"}) for n in range(12)]
-    model = FakeModel([*create_script(NAME, [])[:4], render(broken), *retouched])
+    model = FakeModel([*create_script(NAME, [])[:3], render(broken), *retouched])
     result = create_module.create(
         _config(name=NAME, brief="count", attempts=2, workdir=tmp_path / "run"),
         client=model,
@@ -431,7 +430,7 @@ def test_the_strategy_prompt_carries_the_survey_and_the_schema():
     create_module.create(
         _config(name=NAME, brief="count", workdir=_tmpdir()), client=model
     )
-    strategy_prompt = model.prompts[2]
+    strategy_prompt = model.prompts[1]
     assert "What already exists" in strategy_prompt
     assert "circle_packing/adaptive" in strategy_prompt
     assert '"considered"' in strategy_prompt, "the schema must be in the prompt"
@@ -443,7 +442,7 @@ def test_the_design_prompt_carries_the_chosen_approach():
     create_module.create(
         _config(name=NAME, brief="count", workdir=_tmpdir()), client=model
     )
-    design_prompt = model.prompts[3]
+    design_prompt = model.prompts[2]
     assert "The approach that was chosen" in design_prompt
     assert "count up one at a time" in design_prompt
 
@@ -543,7 +542,7 @@ def test_a_design_without_changes_goes_to_the_gate_with_fail(tmp_path, attempts,
     from refactory_dsh.nn.executor import RunContext, render as render_notes
 
     no_changes = DESIGN_ANSWER.split("## Changes")[0] + "## Tests\n\n- run it\n"
-    model = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME),
+    model = FakeModel([RESEARCH_ANSWER, strategy_answer(NAME),
                        *[no_changes] * writes])
     knobs = [] if attempts is None else [f"design_review_attempts={attempts}"]
     result = create_module.create(
@@ -1059,7 +1058,7 @@ def test_research_problems_reach_the_strategy_card_and_never_stop_the_run(tmp_pa
     from refactory_dsh.nn.executor import RunContext, render as render_notes
 
     one = json.dumps(json.loads(RESEARCH_ANSWER)[:1])
-    model = FakeModel([one, PERSPECTIVES_ANSWER, strategy_answer(NAME)])
+    model = FakeModel([one, strategy_answer(NAME)])
     result = create_module.create(
         CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run"),
         client=model,
@@ -1090,7 +1089,6 @@ def test_creates_research_shape_has_no_scoped_rule():
 
 #: Create's front agents, by the node each step is, to count how often each was asked.
 FRONT_STEPS = {"research": "research_director",
-               "perspectives": "strategy_director",
                "synthesize": "synthesize_strategy",
                "design": "design",
                "classify": "classify_reloop"}
@@ -1110,7 +1108,7 @@ def _reloop_at_the_gate(tmp_path, scope: str, note: str, answers: list[str]):
     from refactory_dsh.steering import Ledger
 
     run = tmp_path / "run"
-    first = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME),
+    first = FakeModel([RESEARCH_ANSWER, strategy_answer(NAME),
                        DESIGN_ANSWER])
     stopped = create_module.create(
         CreateConfig(name=NAME, brief="count", single_shot=True, workdir=run), client=first)
@@ -1126,11 +1124,11 @@ def _reloop_at_the_gate(tmp_path, scope: str, note: str, answers: list[str]):
 
 def test_an_approach_send_back_plans_again_without_the_perspectives(tmp_path):
     """C36-8: a send-back about the approach re-runs synthesize_strategy only; the
-    perspectives and the research are not fanned out again."""
+    research is not fanned out again."""
     second, again = _reloop_at_the_gate(
         tmp_path, "approach", "RELOOP-NOTE: use a single counting node",
         [strategy_answer(NAME), DESIGN_ANSWER])
-    assert _front_steps(second.prompts) == {"research": 0, "perspectives": 0,
+    assert _front_steps(second.prompts) == {"research": 0,
                                             "synthesize": 1, "design": 1, "classify": 1}
     [synthesize] = _step_prompts(second.prompts, "synthesize")
     # The person's words, from the ledger, in the prompt's own section, as design's.
@@ -1142,8 +1140,8 @@ def test_a_send_back_asking_for_new_research_redoes_the_research(tmp_path):
     perspectives, then the plan."""
     second, again = _reloop_at_the_gate(
         tmp_path, "research", "RELOOP-NOTE: read the annealing package first",
-        [RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(NAME), DESIGN_ANSWER])
-    assert _front_steps(second.prompts) == {"research": 1, "perspectives": 1,
+        [RESEARCH_ANSWER, strategy_answer(NAME), DESIGN_ANSWER])
+    assert _front_steps(second.prompts) == {"research": 1,
                                             "synthesize": 1, "design": 1, "classify": 1}
 
 
@@ -1199,7 +1197,7 @@ def test_the_card_shows_the_designs_summary_both_reviews_and_the_advisories(tmp_
     from refactory_dsh.nn.executor import RunContext, render as render_notes
 
     one = json.dumps(json.loads(RESEARCH_ANSWER)[:1])
-    model = FakeModel([one, PERSPECTIVES_ANSWER, strategy_answer(NAME), DESIGN_ANSWER])
+    model = FakeModel([one, strategy_answer(NAME), DESIGN_ANSWER])
     result = create_module.create(
         CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run"),
         client=model)
@@ -1264,7 +1262,7 @@ def test_a_document_send_back_revises_only_the_design(tmp_path):
 
     second, again = _reloop_at_the_gate(
         tmp_path, "document", "RELOOP-NOTE: name the score in the summary", [DESIGN_ANSWER])
-    assert _front_steps(second.prompts) == {"research": 0, "perspectives": 0,
+    assert _front_steps(second.prompts) == {"research": 0,
                                             "synthesize": 0, "design": 1, "classify": 1}
     [design] = _step_prompts(second.prompts, "design")
     assert "RELOOP-NOTE" in design and DOCUMENT_REVISION in design
@@ -1466,7 +1464,7 @@ def test_a_strategy_that_is_not_json_is_sent_back_not_repaired(tmp_path):
 @pytest.mark.parametrize("run", ["c1_m3", "d2_m3"])
 def test_a_wiring_gap_costs_no_second_synthesis(tmp_path, run):
     """On the walker: the synthesis runs once, one small repair, then the design."""
-    model = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, c46_cases.strategy(run),
+    model = FakeModel([RESEARCH_ANSWER, c46_cases.strategy(run),
                        c46_cases.strategy(run, fixed=True), DESIGN_ANSWER])
     result = create_module.create(
         CreateConfig(name=NAME, brief="count", single_shot=True, workdir=tmp_path / "run"),
@@ -3802,7 +3800,7 @@ def test_qa_runs_not_in_declared_writes():
 def test_reask_qa_walker_routes_through_rerun_node(tmp_path):
     """Full walker: a QA director that writes no qa-runs.json no longer costs a re-run:
     the reviews go to the QA judge, which proceeds, and the run installs the package."""
-    model = FakeModel([*create_script(NAME, [])[:4], render(good_files(NAME)), *LOOP_REVIEWS])
+    model = FakeModel([*create_script(NAME, [])[:3], render(good_files(NAME)), *LOOP_REVIEWS])
     result = create_module.create(
         _config(name=NAME, brief="count to a target", workdir=tmp_path / "run"),
         client=model,
@@ -3825,7 +3823,7 @@ def test_reask_qa_capped_by_qa_reasks_counter(tmp_path):
     for n in range(4):
         rounds += [render({"ops.py": good_files(NAME)["ops.py"] + f"\n# try {n}\n"}),
                    *LOOP_REVIEWS[:-1], redo]
-    model = FakeModel([*create_script(NAME, [])[:4], render(good_files(NAME)), *LOOP_REVIEWS[:-1],
+    model = FakeModel([*create_script(NAME, [])[:3], render(good_files(NAME)), *LOOP_REVIEWS[:-1],
                        redo, *rounds])
     result = create_module.create(
         _config(name=NAME, brief="count to a target", workdir=tmp_path / "run"),
@@ -4327,7 +4325,7 @@ def test_the_survey_text_leaves_out_each_nodes_system_prompt_knob(tmp_path, monk
 
 # ── the front's prompts: files, not inlined text, and design's shared wording ─
 
-FRONT = ("research_director", "strategy_director", "synthesize_strategy", "design", "emit")
+FRONT = ("research_director", "synthesize_strategy", "design", "emit")
 
 
 def _front_prompts(tmp_path, cls, revision):
@@ -4359,8 +4357,8 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
     # The design prompt carries design's layout contract, which the build loop's steps read
     # (`design_contract.prompt_contract`), about 1.2k of its size. The builder's carries the
     # rules for an honest built tool (C33), about 1.7k of its size.
-    bounds = {"research_director": 6000, "strategy_director": 4500,
-              "synthesize_strategy": 9800, "design": 4200,
+    bounds = {"research_director": 6000,
+              "synthesize_strategy": 12000, "design": 4200,
               "emit": 7000 + len(BUILT_TOOL_RULES)}
     for node, prompt in prompts.items():
         assert len(prompt) < bounds[node], (node, len(prompt))
@@ -4380,14 +4378,14 @@ def test_create_uses_designs_front_wording_with_its_own_addendum():
     for graph in (created, designed):
         assert design.RESEARCH_DIRECTOR_ROLE in graph.nodes["research_director"].prompt_template
         assert design.RESEARCH_DIRECTOR_WRITE in graph.nodes["research_director"].prompt_template
-        assert design.STRATEGY_DIRECTOR_ROLE in graph.nodes["strategy_director"].prompt_template
+        assert design.STRATEGY_DIRECTOR_ROLE in graph.nodes["synthesize_strategy"].prompt_template
         assert design.COVER_EVERY_ASK in graph.nodes["synthesize_strategy"].prompt_template
     synth = created.nodes["synthesize_strategy"].prompt_template
     assert synth.count(ACCEPTANCE_BASELINE) == 1
     assert "unless the user explicitly agreed to exclude it" not in synth
     assert "Preserve user-approved non-goals" not in synth
     assert "strategy perspectives on how this package could work" not in (
-        created.nodes["strategy_director"].prompt_template)
+        created.nodes["synthesize_strategy"].prompt_template)
 
 
 @pytest.mark.parametrize("edit", [False, True])
