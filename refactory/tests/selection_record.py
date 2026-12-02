@@ -401,7 +401,9 @@ def _patched_harness():  # type: ignore[no-untyped-def]
     duration of a full generation run.  Score maps are set per-scenario
     via ``_set_scenario_scores``."""
     saved = {
-        "val_score": ValidationGate.val_score,
+        # From the class dict: attribute access unwraps the staticmethod, and restoring the
+        # bare function would make every later `self.val_score(run, c)` pass three arguments.
+        "val_score": ValidationGate.__dict__["val_score"],
         "seed_pop": Loop._seed_population,
         "journal": Loop._journal,
         "traces": Loop._write_traces,

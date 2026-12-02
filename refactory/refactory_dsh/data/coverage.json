@@ -20,6 +20,24 @@
       "purpose": "hill-climb a greedy circle packing by accepting non-worsening moves. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
       "reviewed_schema": "5525d21774439d37661d6d5f8c0c7377a861819fc47e0819fffe0a3775d3e575"
     },
+    "banking77/route": {
+      "doc": "refactory/docs/tasks.md",
+      "examples": [
+        {
+          "explanation": "Default configuration: one agent step per message, no tools, 8 items in parallel.",
+          "knobs": {
+            "instruction": "Classify this bank customer message into one of these intents: balance_not_updated_after_bank_transfer, card_not_working, card_payment_not_recognised, compromised_card, contactless_not_working, declined_card_payment, declined_transfer, failed_transfer, pending_card_payment, pending_transfer, transfer_not_received_by_recipient, virtual_card_not_working. Reply with only the intent label."
+          }
+        }
+      ],
+      "interfaces": {
+        "chat": "wf_open mode=banking77/route; use refactory help topic=banking77/route first",
+        "cli": "refactory ceo banking77/route",
+        "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
+      },
+      "purpose": "classify bank customer messages into one of 12 confusable intents. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
+      "reviewed_schema": "fba9498111e4b6ddafe568a74b361a0df170c539b4ca01314324d766f6d43381"
+    },
     "circle_packing/adaptive": {
       "doc": "refactory/docs/concepts.md",
       "examples": [

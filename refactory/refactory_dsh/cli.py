@@ -277,18 +277,70 @@ def cmd_trust(args: argparse.Namespace) -> int:
     return 0
 
 
+
 def cmd_ui(args: argparse.Namespace) -> int:
     """The GUI, launched from this checkout (the panel and the tool both live here)."""
     launcher = _launcher()
     if not launcher.exists():
         print(f"refactory: no launcher at {launcher}", file=sys.stderr)
         return 2
+    # Only a port the person named is checked: without --port the launcher takes the
+    # profile's own port, which this command does not know.
+    problem = _port_in_use(args.port) if args.port else ""
+    if problem:
+        print(problem, file=sys.stderr)
+        return 1
     forwarded = [str(launcher)]
     if args.port:
         forwarded += ["--port", str(args.port)]
     if args.no_open:
         forwarded.append("--no-open")
     return subprocess.call(forwarded, cwd=str(REPO_ROOT))
+
+
+def _port_in_use(port: int) -> str:
+    """If ``port`` is bound by a live listener, return an error message.
+
+    Uses SO_REUSEADDR so a socket in TIME_WAIT (the normal state right after the
+    UI stops) does not trigger a false positive.  Checks both IPv4 and IPv6.
+    """
+    import socket
+
+    import errno
+
+    for family, addr in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        try:
+            sock = socket.socket(family, socket.SOCK_STREAM)
+        except OSError:
+            continue  # this family is not available here (e.g. no IPv6): nothing to check
+        with sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind((addr, port))
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE:
+                    continue  # e.g. ::1 not assigned: not evidence the port is taken
+                suggestion = _next_free_port(port + 1)
+                hint = f" e.g. --port {suggestion}" if suggestion else ""
+                return f"refactory: port {port} is in use; pick another with --port,{hint}"
+    return ""
+
+
+def _next_free_port(start: int, limit: int = 10) -> int | None:
+    """The first free port at or above ``start``, checking up to ``limit`` ports."""
+    import socket
+
+    for candidate in range(start, start + limit):
+        if candidate > 65535:
+            break
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(("127.0.0.1", candidate))
+                return candidate
+            except OSError:
+                continue
+    return None
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -505,9 +557,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             with TemporaryDirectory(prefix="refactory-readiness-") as work:
                 readiness = model_readiness(Path(work), model_context=client.context())
             unverified = readiness.get("status") == "diagnostic-unavailable"
-            checks.append(("sandbox model configuration", None if unverified else True,
-                           f"{readiness['provider']}/{readiness['model']}: {readiness['status']}; authentication not tested"
-                           + (f"; {readiness['warning']}" if readiness.get("warning") else "")))
+            detail = f"{readiness['provider']}/{readiness['model']}: {readiness['status']}"
+            if unverified:
+                detail += ("; credential store checked, authentication not tested"
+                           " — test the key with `uv run refactory ceo <pkg>/<mode>` on a cheap mode")
+            else:
+                detail += "; authentication not tested"
+            if readiness.get("warning"):
+                detail += f"; {readiness['warning']}"
+            checks.append(("sandbox model configuration", None if unverified else True, detail))
         except Exception as exc:
             checks.append(("sandbox model configuration", False, str(exc)))
 
@@ -524,6 +582,40 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         print("\nrefactory doctor: local configuration ready (authentication not tested) — try `refactory list`, or `refactory ceo \"an idea\" --mode design`")
     return 0
+
+
+def _runtime_summary(payload: dict) -> str:
+    """One-line summary of the runtime context for human readers."""
+    nested = payload.get("nested") or {}
+    provider = nested.get("provider", "")
+    model = nested.get("model", "")
+    source_dict = (payload.get("model_route") or {}).get("source") or {}
+    source = source_dict.get("model") or source_dict.get("provider") or "none"
+    ready = nested.get("ready")
+    ready_word = "yes" if ready is True else "no" if ready is False else "unverified"
+    return f"model: {provider}/{model} ({source}) · ready: {ready_word}"
+
+
+def _runtime_human(argv: list[str]) -> int:
+    """Print a one-line summary before the JSON for ``refactory runtime``."""
+    import contextlib
+    import io as _io
+
+    buf = _io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = _forward('refactory_dsh.console', argv)
+    raw = buf.getvalue()
+    try:
+        if code != 0:
+            return code
+        payload = json.loads(raw)
+        if isinstance(payload, dict):
+            print(_runtime_summary(payload), file=sys.stderr)
+    except (json.JSONDecodeError, TypeError):
+        pass
+    finally:
+        print(raw, end='')
+    return code
 
 
 def _smoke_without_a_model(identifier: str) -> str:
@@ -753,6 +845,8 @@ def main(argv: list[str] | None = None) -> int:
     READABLE_VERBS = {'status', 'steer', 'graph-control'}
     if argv and argv[0] in READ_VERBS:
         verb = argv[0]
+        if verb == 'runtime' and '--help' not in argv and '-h' not in argv:
+            return _runtime_human(argv)
         if verb in READABLE_VERBS and '--json' in argv:
             forward_argv = [arg for arg in argv if arg != '--json']
             return _forward('refactory_dsh.console', forward_argv)
@@ -867,6 +961,32 @@ def _cmd_task(args: argparse.Namespace) -> int:
     return 2
 
 
+# Sync with @deepseek-ai/dsh-llm-deepseek DEFAULT_MODELS (lib/index.js).
+KNOWN_MODELS: dict[str, tuple[str, ...]] = {
+    "deepseek-official": (
+        "deepseek-flash",
+        "deepseek-v4-pro",
+    ),
+}
+
+
+def _warn_unknown_model(provider: str, model: str) -> None:
+    """Warn when the model is not in a provider's known catalogue.
+
+    The catalogue is advisory — new models appear — so this warns rather than
+    refuses.
+    """
+    known = KNOWN_MODELS.get(provider)
+    if known is None or model in known:
+        return
+    names = ", ".join(known)
+    print(
+        f"refactory: warning: model {model!r} is not in {provider}'s known list "
+        f"({names}); runs will fail if the provider doesn't have it",
+        file=sys.stderr,
+    )
+
+
 def _cmd_model(args: argparse.Namespace) -> int:
     """Store or show the one model choice (dm-258)."""
     from refactory_dsh import dsh_profile
@@ -878,6 +998,7 @@ def _cmd_model(args: argparse.Namespace) -> int:
         except (ValueError, OSError) as exc:
             print(f"refactory: {exc}", file=sys.stderr)
             return 1
+        _warn_unknown_model(args.provider, args.model)
         print(f"refactory: runs now use {choice['provider']}/{choice['model']} (stored in {path})")
         return 0
     choice = dsh_profile.stored_model_choice()

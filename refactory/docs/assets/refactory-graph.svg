@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="470" viewBox="0 0 1120 470" role="img" aria-labelledby="gtitle gdesc">
+  <title id="gtitle">A harness is a graph</title>
+  <desc id="gdesc">A data node runs its steps over every puzzle: an agent solves it, a code step checks the arithmetic, and a gate either accepts the answer or sends the work back to the agent, up to a limit. Below, the five node kinds: agent, op, gate, fork and join, and data.</desc>
+  <defs>
+    <marker id="garrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 8 4 0 8" fill="#64748b"/></marker>
+    <marker id="garrow-back" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 8 4 0 8" fill="#b4533c"/></marker>
+  </defs>
+  <rect x="1" y="1" width="1118" height="468" rx="18" fill="#f6f9fd" stroke="#d6e1ee"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" fill="#172b46">
+    <text x="32" y="42" font-size="16" font-weight="700">A HARNESS IS A GRAPH</text>
+    <text x="32" y="69" font-size="16" fill="#435875">Steps connected by the flow of work. This one solves a puzzle, checks its own answer, and tries again when it is wrong.</text>
+
+    <!-- data container -->
+    <rect x="32" y="96" width="1056" height="196" rx="16" fill="#f4f0ff" stroke="#baa8e3" stroke-dasharray="7 5"/>
+    <text x="52" y="124" font-size="14" font-weight="700" fill="#5b4a8b">data</text>
+    <text x="92" y="124" font-size="14" fill="#5b4a8b">runs these steps for every puzzle in the task</text>
+
+    <!-- edges -->
+    <g stroke="#64748b" stroke-width="2" fill="none" marker-end="url(#garrow)">
+      <path d="M282 196 H336"/>
+      <path d="M552 196 H606"/>
+      <path d="M840 196 H896"/>
+    </g>
+    <path d="M766 228 V262 H210 V230" stroke="#b4533c" stroke-width="2" fill="none" stroke-dasharray="6 4" marker-end="url(#garrow-back)"/>
+    <rect x="388" y="250" width="292" height="24" rx="12" fill="#f6f9fd"/>
+    <text x="534" y="267" text-anchor="middle" font-size="14" fill="#b4533c">no: send it back (up to N tries)</text>
+    <text x="868" y="186" text-anchor="middle" font-size="13" fill="#435875">yes</text>
+
+    <!-- agent -->
+    <rect x="72" y="160" width="208" height="72" rx="12" fill="#e5edff" stroke="#9fb9eb"/>
+    <text x="176" y="190" text-anchor="middle" font-size="20" font-weight="600">Solve</text>
+    <text x="176" y="214" text-anchor="middle" font-size="14">agent: a model answers</text>
+
+    <!-- op -->
+    <rect x="340" y="160" width="210" height="72" rx="12" fill="#ddf3ec" stroke="#87beab"/>
+    <text x="445" y="190" text-anchor="middle" font-size="20" font-weight="600">Check</text>
+    <text x="445" y="214" text-anchor="middle" font-size="14">op: code checks the math</text>
+
+    <!-- gate -->
+    <path d="M722 160 L838 196 L722 232 L606 196 Z" fill="#fff0d5" stroke="#d6b46e"/>
+    <text x="722" y="192" text-anchor="middle" font-size="18" font-weight="600">Correct?</text>
+    <text x="722" y="212" text-anchor="middle" font-size="13">gate</text>
+
+    <!-- answer -->
+    <rect x="900" y="166" width="160" height="60" rx="30" fill="#ffffff" stroke="#9fb9eb"/>
+    <text x="980" y="202" text-anchor="middle" font-size="18" font-weight="600">Answer</text>
+
+    <!-- legend -->
+    <text x="32" y="330" font-size="14" font-weight="700" fill="#435875">THE FIVE KINDS OF NODE</text>
+    <rect x="32" y="346" width="200" height="88" rx="12" fill="#e5edff" stroke="#9fb9eb"/>
+    <text x="48" y="372" font-size="16" font-weight="700">agent</text>
+    <text x="48" y="396" font-size="13">a model with tools does</text>
+    <text x="48" y="414" font-size="13">a piece of work</text>
+
+    <rect x="246" y="346" width="200" height="88" rx="12" fill="#ddf3ec" stroke="#87beab"/>
+    <text x="262" y="372" font-size="16" font-weight="700">op</text>
+    <text x="262" y="396" font-size="13">a code step: prepare,</text>
+    <text x="262" y="414" font-size="13">check or score</text>
+
+    <rect x="460" y="346" width="200" height="88" rx="12" fill="#fff0d5" stroke="#d6b46e"/>
+    <text x="476" y="372" font-size="16" font-weight="700">gate</text>
+    <text x="476" y="396" font-size="13">code, a model judge or you</text>
+    <text x="476" y="414" font-size="13">decide what happens next</text>
+
+    <rect x="674" y="346" width="200" height="88" rx="12" fill="#fde8ef" stroke="#e0a3b8"/>
+    <text x="690" y="372" font-size="16" font-weight="700">fork / join</text>
+    <text x="690" y="396" font-size="13">run branches in parallel,</text>
+    <text x="690" y="414" font-size="13">then wait for all of them</text>
+
+    <rect x="888" y="346" width="200" height="88" rx="12" fill="#f4f0ff" stroke="#baa8e3" stroke-dasharray="7 5"/>
+    <text x="904" y="372" font-size="16" font-weight="700">data</text>
+    <text x="904" y="396" font-size="13">run the steps inside it</text>
+    <text x="904" y="414" font-size="13">over every item of a task</text>
+  </g>
+</svg>
