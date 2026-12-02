@@ -208,8 +208,7 @@ def build_skeleton(ctx: Any) -> dict[str, Any]:
     result_path.write_text(json.dumps(state, indent=2, default=str))
 
     # Install the skeleton into mode.py so the builder starts from it.
-    from refactory_dsh.package_delivery import PACKAGE_REPO
-    package_dir = workdir / PACKAGE_REPO
+    package_dir = workdir / "package-repo"
     if package_dir.is_dir():
         install_skeleton(workdir, package_dir)
 
