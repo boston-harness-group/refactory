@@ -64,6 +64,9 @@ def test_for_node_propagates_max_completion_tokens():
 # ── credential_source lookup-chain tests ────────────────────────────────
 #
 # Pin the files and env vars credential_source checks, and the priority order.
+# The order matches dsh-credentials-local/lib/index.js (the file-backed
+# credentials provider):
+#   process env > $DSH_HOME/.credentials.yaml > <cwd>/.env > $DSH_HOME/.env
 # No real credential files are opened — the test uses a tmp directory and
 # creates empty sentinels to trigger each branch.
 
@@ -91,8 +94,24 @@ def test_credential_source_prefers_credentials_yaml(monkeypatch, tmp_path):
     assert ".credentials.yaml" in result["source"]
 
 
+def test_credential_source_workdir_dotenv_before_home_dotenv(monkeypatch, tmp_path):
+    """<cwd>/.env ranks above $DSH_HOME/.env (dsh-credentials-local order)."""
+    from refactory_dsh.model import credential_source
+
+    _clean_env(monkeypatch)
+    home = tmp_path / "home"
+    home.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    (home / ".env").write_text("")
+    (work / ".env").write_text("")
+    result = credential_source(home=str(home), workdir=str(work))
+    assert result["configured"]
+    assert str(work / ".env") in result["source"]
+
+
 def test_credential_source_falls_back_to_home_dotenv(monkeypatch, tmp_path):
-    """When `.credentials.yaml` is absent, `{home}/.env` is next."""
+    """When workdir has no .env, $DSH_HOME/.env is the fallback."""
     from refactory_dsh.model import credential_source
 
     _clean_env(monkeypatch)
@@ -101,21 +120,6 @@ def test_credential_source_falls_back_to_home_dotenv(monkeypatch, tmp_path):
     assert result["configured"]
     assert "dotenv" in result["source"]
     assert str(tmp_path / ".env") in result["source"]
-
-
-def test_credential_source_falls_back_to_workdir_dotenv(monkeypatch, tmp_path):
-    """When home has neither file, `{workdir}/.env` is next."""
-    from refactory_dsh.model import credential_source
-
-    _clean_env(monkeypatch)
-    home = tmp_path / "home"
-    home.mkdir()
-    work = tmp_path / "work"
-    work.mkdir()
-    (work / ".env").write_text("")
-    result = credential_source(home=str(home), workdir=str(work))
-    assert result["configured"]
-    assert str(work / ".env") in result["source"]
 
 
 def test_credential_source_vertex_before_api_keys(monkeypatch, tmp_path):
@@ -172,11 +176,11 @@ def test_credential_source_unconfigured_reports_checked(monkeypatch, tmp_path):
 
 
 def test_credential_source_lookup_order(monkeypatch, tmp_path):
-    """The full lookup order matches what DSH's credential service expects.
+    """The file lookup order matches dsh-credentials-local/lib/index.js.
 
-    DSH reads the managed store first (.credentials.yaml), then the dotenv
-    beside it (.env), then the project dotenv, then provider-specific env vars.
-    This test pins that order so a reordering is caught.
+    DSH's order: process env (wins) > .credentials.yaml > <cwd>/.env >
+    $DSH_HOME/.env.  credential_source follows that for the files DSH reads,
+    then appends refactory-only sources (Vertex, base-URL proxy, API keys).
     """
     from refactory_dsh.model import credential_source
 
@@ -186,6 +190,6 @@ def test_credential_source_lookup_order(monkeypatch, tmp_path):
     result = credential_source(home=str(tmp_path), workdir=str(work))
     checked = result["checked"]
     yaml_idx = next(i for i, c in enumerate(checked) if ".credentials.yaml" in c)
-    home_env_idx = next(i for i, c in enumerate(checked) if str(tmp_path / ".env") in c)
     work_env_idx = next(i for i, c in enumerate(checked) if str(work / ".env") in c)
-    assert yaml_idx < home_env_idx < work_env_idx
+    home_env_idx = next(i for i, c in enumerate(checked) if str(tmp_path / ".env") in c)
+    assert yaml_idx < work_env_idx < home_env_idx

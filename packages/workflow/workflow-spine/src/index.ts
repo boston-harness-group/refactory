@@ -38,7 +38,6 @@ import { commandOf, isDeterministic, repeatsOnRedo, runDataCommand, runDetermini
 import type { CommandFailure, CommandOutcome, CommandRunnerConfig } from './execute.ts'
 import type { WorkflowGraph } from './types.ts'
 import { isToolPolicy } from './types.ts'
-import { CEO_DELEGATION_RULES } from './generated-ir-fields.ts'
 import { validateBuild } from './build-stamp.ts'
 import { validateWorkspaceBuild } from './workspace-stamp.ts'
 import { presentCall, presentResult, presentationMeta } from './present.ts'
@@ -2830,13 +2829,25 @@ export function apply(ctx: Context, config: Config): void {
       + `${toolPrefix}_done for it; call ${toolPrefix}_next again and the runtime runs it. `
       + `${toolPrefix}_done is only for a node whose work you or a subagent did.`
     : ''
-  // Sacred Rules 8/9 and check-skip guardrail (#347, #363), from the generated
-  // CEO guide (docs/ceo-guide.md § Delegation and review discipline).
-  const sacredRules = '\n\n' + CEO_DELEGATION_RULES
-    .replace(/wf_edit/g, `${toolPrefix}_edit`)
-    .replace(/wf_redo/g, `${toolPrefix}_redo`)
-    .replace(/wf_steer/g, `${toolPrefix}_steer`)
-    .replace(/wf_next/g, `${toolPrefix}_next`)
+  const sacredRules = '\n\n'
+    + 'You are an orchestrator. Delegate all technical work — writing code, fixing bugs, running checks, '
+    + "performing research — to the graph's agent nodes. Review their output. When an agent fails, retry "
+    + `with better instructions (${toolPrefix}_edit set-prompt/append-prompt (prefer append-prompt for nodes whose prompt contains template placeholders), then ${toolPrefix}_redo) or stop. Never take over `
+    + "the agent's work yourself."
+    + '\n\n'
+    + "Every change that produces a pull request must pass through the graph's review nodes. "
+    + '"The change is small" is not a reason to skip them.'
+    + '\n\n'
+    + 'Never claim, restate, or re-apply a person\'s verdict or approval in a ledger note '
+    + 'or any other message. A user gate is answered only by the person through the runtime; '
+    + 'a ledger note about a gate verdict is your observation, not an answer. '
+    + `Never use ${toolPrefix}_edit skip on a check node (a node that produces runtime evidence). `
+    + 'When a check cannot run, report what stopped it and what would unblock it. '
+    + 'When the person wants to skip the check, give them the exact command: '
+    + '`refactory graph-control skip --run <dir> --node <check_node>`. '
+    + 'When the owner has stopped, the person can resume with '
+    + '`refactory graph-control resume --run <dir> [--acknowledge-failure]`. '
+    + 'If the person skips, the run report and PR say the check did not run.'
   // A configured graph runs many nodes per call and names none of them under `ran`,
   // so the warnings they printed come on the result itself and the CEO is told so.
   const warningInstruction = interactiveOpen

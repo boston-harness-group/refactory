@@ -508,31 +508,30 @@ describe('cross-runtime parity', () => {
     }
   })
 
-  it('fields Python emits that the spine does not read are walker-only or graph-build-time', () => {
-    const spineReads: Record<string, string[]> = {
-      AgentNode: ['id', 'reads', 'writes', 'prompt_template', 'system_prompt', 'model', 'role',
-        'resource_role', 'max_iterations', 'missing_on_crash', 'falls_back', 'workspace', 'route',
-        'tool_policy', 'dispatch_command', 'command_timeout_s'],
-      FnNode: ['id', 'reads', 'writes', 'command', 'command_timeout_s', 'knob_outputs', 'knobs',
-        'produces', 'falls_back', 'notes'],
-      GateNode: ['id', 'reads', 'writes', 'evaluator_type', 'evaluator_command', 'gate_prompt',
-        'max_iterations', 'on_exhausted', 'command_timeout_s'],
-      ForkNode: ['id', 'targets', 'optional_targets'],
-      JoinNode: ['id', 'sources'],
-      DataNode: ['id', 'reads', 'writes', 'task_ref', 'source_path', 'source_format',
-        'inline_items', 'subgraph_entry', 'subgraph_exit', 'limit', 'parallelism'],
-    }
-    const walkerOnlyFields = [
-      'blocking', 'evaluator_role', 'max_items', 'post_checks',
-      'shuffle', 'shuffle_seed', 'keeps_tool_markup',
-    ]
-    for (const field of walkerOnlyFields) {
-      const inIr = Object.entries(IR_NODE_FIELDS).some(
-        ([, fields]) => (fields as readonly string[]).includes(field),
-      )
-      expect(inIr, `${field} should be in the Python IR`).toBe(true)
-      const inSpine = Object.values(spineReads).some(fields => fields.includes(field))
-      expect(inSpine, `${field} should NOT be in the spine reads (it is walker-only)`).toBe(false)
+  it('every IR field is classified: spine-read, worker, walker-only, or build-time', () => {
+    const spineRead = new Set([
+      'id', 'reads', 'writes', 'prompt_template', 'system_prompt', 'model', 'role',
+      'resource_role', 'max_iterations', 'missing_on_crash', 'falls_back', 'workspace',
+      'route', 'tool_policy', 'dispatch_command', 'command_timeout_s', 'command',
+      'knob_outputs', 'knobs', 'produces', 'notes', 'evaluator_type', 'evaluator_command',
+      'gate_prompt', 'on_exhausted', 'targets', 'optional_targets', 'sources', 'task_ref',
+      'source_path', 'source_format', 'inline_items', 'subgraph_entry', 'subgraph_exit',
+      'limit', 'parallelism',
+    ])
+    const worker = new Set([
+      'retry', 'timeout', 'tools', 'post_checks', 'keeps_tool_markup',
+    ])
+    const walkerOnly = new Set(['evaluator_role'])
+    const buildTime = new Set([
+      'blocking', 'callable_name', 'max_items', 'shuffle', 'shuffle_seed', 'split',
+    ])
+    const classified = new Set([...spineRead, ...worker, ...walkerOnly, ...buildTime])
+    for (const [nodeType, fields] of Object.entries(IR_NODE_FIELDS)) {
+      for (const field of fields as readonly string[]) {
+        expect(classified.has(field),
+          `${nodeType}.${field} is not classified — add it to spineRead, worker, walkerOnly, or buildTime`,
+        ).toBe(true)
+      }
     }
   })
 
