@@ -37,7 +37,11 @@ HELPER = "Add helper.py with a helper()."
 
 
 def _emits(model: FakeModel) -> list[str]:
-    return [prompt for prompt in model.prompts if EMIT in prompt]
+    """The builder's sessions: the full prompt, or the short fix prompt a self-check's
+    fix-up gives it (C51, `fix_tier`)."""
+    from refactory_dsh.fix_tier import FIX_MARK
+
+    return [prompt for prompt in model.prompts if EMIT in prompt or FIX_MARK in prompt]
 
 
 def _judged(model: FakeModel) -> list[str]:
@@ -83,6 +87,7 @@ def _edges(edges) -> set[tuple]:
     return {(edge.source, edge.target, edge.condition) for edge in edges}
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped")
 def test_the_judge_is_an_agent_node_beside_the_first_self_check_only():
     """The new graph shape: no fork_self_check/join_self_check/gate_self_check nodes;
     early_asks_check is an optional target of fork_qa; prepare_check → fork_qa (proceed)
@@ -116,6 +121,7 @@ def test_the_judge_is_an_agent_node_beside_the_first_self_check_only():
 # ── the judge's verdict ───────────────────────────────────────────────────────
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped")
 @pytest.mark.parametrize("text, problem", [
     ("", "is empty"),
     ("all built", "holds 0 JSON objects"),
@@ -131,6 +137,7 @@ def test_a_verdict_that_judged_nothing_is_unreadable_never_everything_built(text
         design_ops.parse_early_asks(text, corrections_given=False)
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped")
 def test_a_verdict_lists_the_corrections_when_the_person_gave_some():
     only_asks = early_asks_judgment()
     assert design_ops.parse_early_asks(only_asks, corrections_given=False)[0]["built"] is True
@@ -520,6 +527,7 @@ class _BareCtx:
         (self.root / name).write_text(text)
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped")
 def test_the_early_asks_send_back_has_its_own_bound_and_is_not_a_check_failure(
         tmp_path, monkeypatch):
     """The check passes every round; only the early asks judge finds items not built. Those
@@ -819,6 +827,7 @@ def _gate(run: Path, monkeypatch) -> tuple[int, str, str]:
                    monkeypatch)
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped")
 def test_on_the_spine_the_judge_runs_through_the_worker_and_its_verdict_decides(tmp_path, monkeypatch):
     """The judge is dispatched as every agent node is: its worker renders the prompt from the
     run's facts, calls the model, and its answer becomes early-asks.json, which
@@ -852,6 +861,7 @@ def test_on_the_spine_the_judge_runs_through_the_worker_and_its_verdict_decides(
 # ── combined sendback: check failures + early-asks findings, no attempt spent ─
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped")
 def test_combined_sendback_carries_check_failures_and_review_findings(tmp_path, monkeypatch):
     """When the check fails AND the early asks judge finds items not built, gate_check
     composes one combined send-back with both. combined_sendback_count is incremented,
@@ -975,7 +985,8 @@ class _Builder(FakeModel):
 
     def complete(self, prompt, *, system="", workdir=None, **workspace):
         answer = super().complete(prompt, system=system, workdir=workdir, **workspace)
-        if EMIT in prompt:
+        from refactory_dsh.fix_tier import FIX_MARK
+        if EMIT in prompt or FIX_MARK in prompt:
             assert workspace.get("cwd") is not None, "design's builder works in its workspace"
             return self.said.pop(0) if self.said else "Done."
         return answer
@@ -985,7 +996,9 @@ def test_the_reviewers_and_the_qa_judge_see_the_tests_the_builder_says_it_update
     """dm-270: the builder names, in its completion message, each test it updated and the
     change it follows. The code reviewer and the QA director read that list as they start,
     and the QA judge reads it, beside the test files that failed and changed since, under
-    the rule that a test weakened to pass is a must-fix."""
+    the rule that a test weakened to pass is reported as a `test` finding, which the gate
+    never blocks on (`judges.blocks`): no reviewer or judge is told it is must-fix or
+    BLOCKING."""
     T._Chunks(monkeypatch, emissions=[{PIN}, set()])
     line = "tests/test_pin.py::test_pin (follows ask 1: the version is 2)"
     model = _Builder(T._answers(BREAKS, FIXES_PIN),
@@ -997,12 +1010,19 @@ def test_the_reviewers_and_the_qa_judge_see_the_tests_the_builder_says_it_update
     for reviewer in ("You are the code reviewer.", "You are the QA director."):
         [prompt] = [prompt for prompt in model.prompts if reviewer in prompt]
         assert f"## Tests the builder says it updated\n- {line}\n" in prompt
+        note = prompt.split("## Tests the builder says it updated", 1)[1].split("\n\n", 1)[0]
+        assert "BLOCKING" not in note and "must-fix" not in note and "[non-core]" in note
     synthesis = (run / "reviews/qa-synthesized.md").read_text().split("## Updated tests", 1)[1]
     assert f"- {line}" in synthesis
     assert "failed in a self-check and were changed after it:\n- tests/test_pin.py" in synthesis
     assert "A test weakened to pass" in synthesis
-    [judge] = [prompt for prompt in model.prompts if "You are the QA judge." in prompt]
+    assert "must-fix" not in synthesis and "BLOCKING" not in synthesis
+    assert "`kind` `test`" in synthesis
+    [judge] = [prompt for prompt in model.prompts if "You are the judge." in prompt]
     assert "A test that was updated to pass after failing" in judge
+    weakened = judge.split("A test that was updated to pass after failing", 1)[1].split("\n\n", 1)[0]
+    assert "must-fix" not in weakened and "BLOCKING" not in weakened
+    assert judges.blocks({"kind": "test", "severity": "high", "breaks": "correction"}) is False
     # The emit prompt asks for the line, in the completion message the builder already gives.
     assert "end the message with one line: `Updated tests: <test id>" in _emits(model)[0]
 
@@ -1092,6 +1112,7 @@ def test_no_attempt_sendback_through_graph_to_draft(tmp_path, monkeypatch):
 # ── fix 4: send-back names failing test and review finding ────────────────────
 
 
+@pytest.mark.skip(reason="C62: early_asks_check dropped — test relies on early_asks findings in sendback")
 def test_sendback_names_failing_test_and_review_finding(tmp_path, monkeypatch):
     """The combined send-back message names both a failing test (from the check)
     and a review finding extracted by ``create_ops.blocking_findings``.  Fails on
@@ -1124,9 +1145,8 @@ def test_sendback_names_failing_test_and_review_finding(tmp_path, monkeypatch):
     # Write review files with findings parseable by blocking_findings
     reviews_dir = run / "reviews"
     reviews_dir.mkdir(exist_ok=True)
-    (reviews_dir / "health-check.md").write_text(
-        "# Health check\nBLOCKING: tool.py: the tool does not print 'built'\n")
-    (reviews_dir / "code-review.md").write_text("# Code review\nNo issues.\n")
+    (reviews_dir / "code-review.md").write_text(
+        "# Code review\nBLOCKING: tool.py: the tool does not print 'built'\nNo other issues.\n")
     (reviews_dir / "qa.md").write_text("# QA\nAll adversarial checks passed.\n")
     (reviews_dir / "verification.md").write_text("# Verification\nBLOCKING: tool.py: missing import\n")
     # Write early-asks verdict
@@ -1138,7 +1158,7 @@ def test_sendback_names_failing_test_and_review_finding(tmp_path, monkeypatch):
     # The combined message must name the failing test
     assert "test_pin" in out, "check failure must appear in combined sendback"
     # The combined message must name the review findings
-    assert "the tool does not print" in out, "health-check finding must appear"
+    assert "the tool does not print" in out, "code-review finding must appear"
     assert "missing import" in out, "verification finding must appear"
     # Early asks findings also present
     assert "not built" in out and HELPER in out

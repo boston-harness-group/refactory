@@ -17,22 +17,23 @@ from _design_worktree_support import *  # noqa: F403  (the helpers and fixtures 
 pytestmark = pytest.mark.usefixtures("fake_gh")
 
 
-def test_gate_overwatch_has_no_audit_edge_in_design_graph():
-    """Design mode's gate_overwatch routes on the overwatch's verdict only: the evidence
-    map's problems are the overwatch's evidence (design_ops.audit_corrections), not a
-    free round back to it."""
+def test_the_overwatch_has_no_audit_edge_in_design_graph():
+    """Design mode's judging routes on the overwatch's verdict only: the correction audit
+    is both judges' evidence (design_ops.audit_corrections), not a free round back to it."""
     graph = DesignMode().build()
-    edges = graph.out_edges("gate_overwatch")
-    assert [e for e in edges if e.condition == "audit"] == []
+    for gate in ("read_overwatch", "gate_judges"):
+        assert [e for e in graph.out_edges(gate) if e.condition == "audit"] == []
 
 
-def test_gate_overwatch_audit_edge_exists_in_create_graph():
-    """gate_overwatch has an 'audit' edge back to overwatch in the create graph."""
+def test_creates_judging_edges_are_designs():
+    """On design's loop create's overwatch is design's judge: its read gate rereads an
+    unreadable verdict (``reread``) instead of the old free ``audit`` round, and the one
+    gate after both judges sends a redo to the builder through the loop's entry."""
     graph = CreateModeForGraph().build()
-    edges = graph.out_edges("gate_overwatch")
-    audit_edges = [e for e in edges if e.condition == "audit"]
-    assert len(audit_edges) == 1
-    assert audit_edges[0].target == "overwatch"
+    assert {e.condition: e.target for e in graph.out_edges("read_overwatch")} == {
+        "reread": "overwatch", "proceed": "gate_judges"}
+    assert {e.condition: e.target for e in graph.out_edges("gate_judges")} == {
+        "reloop": "pick_corrections", "proceed": "report"}
 
 
 def test_refused_emission_does_not_spend_attempt_design(tmp_path, monkeypatch):
@@ -186,7 +187,8 @@ def test_an_emission_materialise_cannot_apply_goes_back_to_emit_with_the_reason(
     model = _WorkspaceBuilder(_answers(emission, render({"tool.py": "print('built')\n"})), first, retry)
     result = _design(tmp_path / "run", model, target=str(repo))
     assert result.exit_ok, result.error
-    retry = [prompt for prompt in model.prompts if "Write the artifact `" in prompt][1]
+    from refactory_dsh.fix_tier import FIX_MARK
+    retry = [prompt for prompt in model.prompts if "Write the artifact `" in prompt or FIX_MARK in prompt][1]
     assert reason in retry
     payload = _report(tmp_path / "run")
     assert git(repo, "log", "--format=%s", f"{payload['base']}..{payload['branch']}").splitlines() == [
@@ -347,7 +349,8 @@ def test_without_a_worktree_a_run_takes_whole_files_only(repo, tmp_path, monkeyp
     model = FakeModel(_answers(_edit("tool.py", ("x\n", "y\n")), render({"tool.py": "print('built')\n"})))
     result = _design(tmp_path / "run", model, _mode(worktree=False))
     assert result.exit_ok, result.error
-    emits = [prompt for prompt in model.prompts if "Write the artifact `" in prompt]
+    from refactory_dsh.fix_tier import FIX_MARK
+    emits = [prompt for prompt in model.prompts if "Write the artifact `" in prompt or FIX_MARK in prompt]
     folder = tmp_path / "run" / ".refactory" / "workspaces" / "emit" / "repo"
     assert f"Your workspace is {folder}" in emits[0] and "===EDIT:" not in emits[0]
     assert "has no change from the last attempt" in emits[1]
@@ -527,6 +530,22 @@ def test_a_run_whose_graph_predates_the_refusal_fact_still_materialises(repo, tm
     assert json.loads((run / "facts.json").read_text())["files"] == ["tool.py"]
 
 
+def test_materialise_tolerates_missing_name_fact(repo, tmp_path):
+    """A builder-written mode's graph may lack a 'name' fact; materialise must
+    not crash with KeyError (c2_m8: 'KeyError: name')."""
+    run = tmp_path / "run"
+    worktree.create(repo, "HEAD", "abcdef112233", run)
+    lowering.write_declarations(DesignMode().state_dict(), run)
+    (run / "facts.json").write_text(json.dumps({"check": "python tool.py"}))
+    (run / "emit.txt").write_text(render({"tool.py": "print(1)\n"}))
+    node_runner.run_node(f"{repo_change.OPS}:materialise", workdir=run, node_id="materialise")
+    facts = json.loads((run / "facts.json").read_text())
+    assert facts["files"] == ["tool.py"]
+    found = worktree.recorded(run)
+    msg = worktree.git(found.path, "log", "-1", "--format=%s")
+    assert msg.startswith("mode: attempt 1")
+
+
 def test_an_emit_that_edits_the_worktree_is_refused(repo, tmp_path):
     """The worktree is the run's own, but only materialise writes it (#319)."""
     run = tmp_path / "run"
@@ -572,9 +591,9 @@ def test_a_refused_emit_is_redone_from_a_fresh_emit_txt(repo, tmp_path):
     git(worktree.recorded(run).path, "checkout", "--", "app.py")
 
     redone = DesignMode.resume(run, model=StaleEmitModel([render({"tool.py": "print('redone')\n"}),
-                                                          *REVIEW_ANSWERS[:3],
+                                                          *REVIEW_ANSWERS[:2],
                                                           VERIFICATION_ANSWER,
-                                                          REVIEW_ANSWERS[3]]))
+                                                          REVIEW_ANSWERS[2]]))
     assert redone.error is None
     # The redo's emission is derived from its workspace's diff: the file it wrote, whole.
     assert (run / "emit.txt").read_text() == "===FILE: tool.py===\nprint('redone')\n"
@@ -626,7 +645,8 @@ def test_the_agents_are_told_the_worktree_and_the_reviewers_the_diff_and_the_wra
     found = worktree.recorded(tmp_path / "run")
     assert any(f"answerable by reading {found.path}" in prompt for prompt in model.prompts)
     # The builder works in a clone of the last attempt, and is told the worktree is not its to change.
-    emit = next(prompt for prompt in model.prompts if "Write the artifact `" in prompt)
+    from refactory_dsh.fix_tier import FIX_MARK
+    emit = next(prompt for prompt in model.prompts if "Write the artifact `" in prompt or FIX_MARK in prompt)
     clone = tmp_path / "run" / ".refactory" / "workspaces" / "emit" / "repo"
     assert f"Your workspace is {clone}: a clone of the run's worktree at its last attempt" in emit
     assert f"The run's worktree at {found.path} holds the attempts as committed; do not change it" in emit
@@ -1026,9 +1046,9 @@ def test_a_run_without_a_worktree_never_inherits_one_an_earlier_run_left_in_its_
 # ── design-document contract gate check ────────────────────────────────────────
 
 
-def test_a_design_missing_a_contract_part_reloops_before_the_gate(tmp_path):
-    """A contract-format design with an empty ## Changes reloops from gate_design_review
-    (an empty optional section, such as Rule and sites, does not)."""
+def test_a_design_missing_a_contract_part_is_advisory_since_c42(tmp_path):
+    """C42: a contract-format design with an empty ## Changes proceeds with the finding
+    advisory (design_review_attempts default 0); an empty optional section is not flagged."""
     import refactory_dsh.design_ops as ops
 
     design_text = (
@@ -1048,8 +1068,9 @@ def test_a_design_missing_a_contract_part_reloops_before_the_gate(tmp_path):
     ctx.write_text("design.md", design_text)
     ctx.write_json("brief.json", {"name": "b17_clauses", "brief": "split constraints"})
     verdict = ops.gate_design_review(ctx)
-    assert verdict == "reloop"
-    assert "## Changes" in verdict.reason and "Rule and sites" not in verdict.reason
+    assert verdict == "proceed"
+    assert "## Changes" in ctx.facts["design_review_findings"]
+    assert "Rule and sites" not in ctx.facts.get("design_review_blocking", "")
 
 
 def test_a_rule_site_without_a_marker_is_advisory_at_the_gate(tmp_path):

@@ -156,6 +156,7 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
             )
             ctx.node_id = args_dict["node_id"]
             ctx.iteration = args_dict["iteration"]
+            ctx.attempt = int(args_dict.get("attempt") or 1)
             ctx._declared = tuple(args_dict.get("writes", ()))
             ctx._declared_reads = tuple(args_dict.get("reads", ()))
             ctx._declared_facts = tuple(args_dict.get("produces", ()))

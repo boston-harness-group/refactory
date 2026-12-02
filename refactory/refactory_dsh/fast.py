@@ -8,9 +8,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from refactory_dsh import delivery, repo_change
+from refactory_dsh import delivery, plan_step, repo_change
 from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE
-from refactory_dsh.create import CreateMode
+from refactory_dsh.create import (BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, HARNESS_RULES, REFERENCE_LINE,
+                                  PACKAGE_RULES, PACKAGE_SELF_CHECK_FAST, PACKAGE_VIEW_NOTE,
+                                  CreateMode,
+                                  create_delivery_nodes)
 from refactory_dsh.design import TEST_REVIEW_RULES, TEST_RULES, DesignMode
 from refactory_dsh.edit import EditMode
 from refactory_dsh.nn import Graph, Knob, Node
@@ -44,7 +47,8 @@ def _strategy_node(graph: Graph, *, artifact: bool) -> None:
     graph.add(Node(
         "strategy", "agent", role="strategist", resource_role="work",
         prompt_template=STRATEGY_PROMPT + context,
-        reads=("brief.json", "source-manifest.json" if artifact else "survey.json"),
+        reads=("brief.json", *(("source-manifest.json",) if artifact
+                               else ("survey.json", "api.md", "reference.md"))),
         writes=("implementation-plan.txt",), produces=("implementation_plan",),
         notes="one concise strategy, followed by one coder and one QA agent; no parallel workers",
     ))
@@ -53,7 +57,8 @@ QA_PROMPT = (
     "Perform one focused QA review of the requested change. Brief: {{brief}}\n"
     "Artifact/package path: {{output_path}}\n"
     "Emitted or changed files to review: {{review_files}}\n"
-    "Required check command and its runtime result: {{focused_check}}\n"
+    "Required check command and a summary of its runtime result (focused-check.json in "
+    "the run directory holds all of it): {{focused_check}}\n"
     "Read those files and relevant existing checks; inspect other project source only "
     "when needed to understand a dependency or finding. Use the supplied runtime result "
     "as evidence for the check already executed. Run any additional checks the brief "
@@ -81,23 +86,35 @@ ARTIFACT_QA = ("\nThe change: {{change}}\n"
                "tests fail without the change.\n")
 
 
-def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False) -> None:
+def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False, package: bool = False) -> None:
+    """The focused check, one focused QA and its gate. ``package``: the check is the
+    package check (`fast_ops._package_focused_check`), so the node reads the smoke's knobs,
+    writes its receipts and names the QA's project view; QA is told how to run the
+    package from it."""
+    from refactory_dsh.build_loop import PACKAGE_CHECK_KNOBS, PACKAGE_CHECK_WRITES
+
     graph.add(Node(
         "focused_check", "op", call=f"{OPS}:focused_check", role="validation" if artifact else "ceo",
         resource_role="final_validation",
-        knobs=("check", "check_timeout_s", "check_attempt_cap"),
+        knobs=("check", "check_timeout_s", "check_attempt_cap")
+              + (PACKAGE_CHECK_KNOBS if package else ()),
         reads=("emit.txt",) + (() if artifact else ("authoring-evidence.json", "smoke.json")),
         writes=("focused-check.json", "focused-source.json", "authoring-evidence.json", "check-record.json",
                 "test-guardedness.json", "timeout-output.txt")
-               + (("check.txt", *repo_change.CHECK_WRITES) if artifact else ()),
-        produces=("focused_check", "output_path", "review_files", "runtime_evidence",
+               + (("check.txt", *repo_change.CHECK_WRITES) if artifact else ())
+               + (PACKAGE_CHECK_WRITES if package else ()),
+        produces=("focused_check", "output_path", "review_files", "validation",
+                  "runtime_evidence",
                   "base_unavailable",
                   "check_failures_history",
                   "check_blocker_history",
                   "convergence_extras_used",
                   "convergence_granted")
-                 + (repo_change.CHECK_PRODUCES if artifact else ()),
-        notes="run the explicitly requested bounded check; no implicit full evaluation",
+                 + (repo_change.CHECK_PRODUCES if artifact else ())
+                 + (("package_view",) if package else ()),
+        notes=("run the package check on the attempt: its structure, its smoke and its "
+               "empty-input run" if package else
+               "run the explicitly requested bounded check; no implicit full evaluation"),
     ))
     from refactory_dsh.authoring_evidence import REVIEW_CONTEXT, QA_DIRECTOR_FAST_REVIEW_CONTEXT, AUDIT_INSTRUCTIONS
 
@@ -113,15 +130,18 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False) -> None:
             'e.g. pkg/mod.py::Class.method>", "duplicates":"...", '
             '"callers":"...", "shared_state":"..."}]}',
         )
-    focused_qa_prompt = (
+    from refactory_dsh.delta_review import delta_reviewer_prompt
+    full_qa_prompt = (
         qa_prompt + "\nEach entry in `findings` is a BLOCKING finding. " + SEVERITY_RULE + " " + MARKER_RULE
         + " A check of something non-core that fails ends its name with `[non-core]`.\n"
         + (TEST_REVIEW_RULES if design else "")
         + (ARTIFACT_QA if artifact else "")
+        + (PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW if package else "")
         + ("{{review_instructions}}\nChanged functions:\n{{changed_functions}}\n\n"
            if design else "")
-        + (REVIEW_CONTEXT if design else QA_DIRECTOR_FAST_REVIEW_CONTEXT) + AUDIT_INSTRUCTIONS
+        + (REVIEW_CONTEXT if design else QA_DIRECTOR_FAST_REVIEW_CONTEXT)
     )
+    focused_qa_prompt = delta_reviewer_prompt(full_qa_prompt, "focused-qa.json") + AUDIT_INSTRUCTIONS
 
     # Not test-guardedness.json: only a worktree run writes it, and a declared input must
     # exist before the worker is dispatched, so a worktree-off run would stop here (dm-152).
@@ -146,8 +166,10 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False) -> None:
         + (("changed-functions.json", "reviews/verification.md", "emit.txt", "verifier-response.md")
            if design else ())
     )
+    from refactory_dsh.delta_review import FACTS as _DELTA_FACTS
     gate_qa_produces = ("repair_feedback", "repairs_used", "check_repairs_used",
-                        "review_repairs_used", "qa_passed", "finish_rounds")
+                        "review_repairs_used", "qa_passed", "finish_rounds",
+                        *_DELTA_FACTS)
     gate_qa_writes = (
         ("fast-report.json", "repair.txt",
          "site-revert-results.json", "correction-audit.json",
@@ -167,6 +189,23 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False) -> None:
         notes="repair only within the shared bound; unresolved findings are failure",
     ))
 
+    if design or package:
+        # The check is decided before the review: a failing check goes back to the builder
+        # without spending a QA session on it.
+        graph.add(Node(
+            "gate_check", "gate",
+            evaluator=f"{OPS}:gate_check",
+            resource_role="final_validation",
+            reads=("focused-check.json", "check.txt", "check-record.json"),
+            writes=("fast-report.json", "repair.txt"),
+            produces=("repair_feedback", "repairs_used", "check_repairs_used",
+                      "convergence_extras_used", "convergence_granted", "finish_rounds"),
+            knobs=("repair_attempts", "check_attempt_cap") + (("fix_rounds",) if design else ()),
+            max_iterations=12,
+            notes="route check failures and guardedness blocks; verifier handled in gate_qa",
+        ))
+        graph.connect("focused_check", "gate_check")
+        graph.connect("gate_check", "emit", condition="reloop")
     if design:
         from refactory_dsh.verification import VERIFIER_PROMPT, VERIFIER_TIMEOUT_S
         graph.add(Node(
@@ -188,24 +227,14 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False) -> None:
         graph.add(Node("join_qa", "join",
                        sources=("focused_qa",),
                        notes="wait for focused QA (verifier is optional)"))
-        graph.add(Node(
-            "gate_check", "gate",
-            evaluator=f"{OPS}:gate_check",
-            resource_role="final_validation",
-            reads=("focused-check.json", "check.txt", "check-record.json"),
-            writes=("fast-report.json", "repair.txt"),
-            produces=("repair_feedback", "repairs_used", "check_repairs_used",
-                      "convergence_extras_used", "convergence_granted", "finish_rounds"),
-            knobs=("repair_attempts", "check_attempt_cap", "fix_rounds"),
-            max_iterations=12,
-            notes="route check failures and guardedness blocks; verifier handled in gate_qa",
-        ))
-        graph.connect("focused_check", "gate_check")
         graph.connect("gate_check", "fork_qa", condition="proceed")
-        graph.connect("gate_check", "emit", condition="reloop")
         graph.connect("fork_qa", "join_qa")
         graph.connect("verifier", "join_qa")
         graph.connect("join_qa", "gate_qa")
+        graph.connect("gate_qa", "emit", condition="reloop")
+    elif package:
+        graph.connect("gate_check", "focused_qa", condition="proceed")
+        graph.connect("focused_qa", "gate_qa")
         graph.connect("gate_qa", "emit", condition="reloop")
     else:
         graph.connect("focused_check", "focused_qa")
@@ -214,6 +243,9 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False) -> None:
 
 
 class CreateFastMode(CreateMode):
+    """create's front cut to one strategist, then design_fast's pieces: a workspace builder,
+    the package check as its focused check, one focused QA, and create's install."""
+
     name = "create_fast"
     description = "create a small package with one sequential strategist, coder and QA agent"
     plan_first = True
@@ -221,10 +253,14 @@ class CreateFastMode(CreateMode):
     @classmethod
     def declare(cls) -> dict[str, Knob]:
         knobs = super().declare()
-        for name in ("research_attempts", "design_attempts", "attempts", "review_attempts"):
+        # create's research and review knobs, and the full build loop's, which design_fast
+        # does not declare either.
+        for name in ("design_attempts", "design_review_attempts", "check_attempts", "review_attempts",
+                     "fix_rounds", "judge_rereads", "self_check_fixups", "self_check_timeout_s",
+                     "builder_timeout_s", *plan_step.KNOBS):
             knobs.pop(name, None)
         knobs.update({
-            "repair_attempts": Knob(1, "int", lo=0, hi=3, description="total repairs across admission, runtime validation and focused QA"),
+            "repair_attempts": Knob(2, "int", lo=0, hi=3, description="total repairs across admission, runtime validation and focused QA"),
             "check": Knob("", "str", description="explicit focused check command in the emitted package; empty means not requested"),
             "check_timeout_s": Knob(60, "int", lo=1, hi=600, description="inactivity limit for the explicit focused check (seconds of no output); the shared backstop is the absolute wall cap"),
             "check_attempt_cap": Knob(8, "int", lo=0, description="hard cap on total check attempts including convergence grants; 0 or a value at or below repair_attempts disables the extension"),
@@ -237,95 +273,87 @@ class CreateFastMode(CreateMode):
         graph = Graph()
         graph.add(replace(full.nodes["prepare"], call=f"{OPS}:prepare_package",
                           resource_role="work",
-                          writes=(*full.nodes["prepare"].writes, "repair.txt", "validation.txt"),
+                          writes=(*full.nodes["prepare"].writes, "repair.txt"),
                           produces=(*full.nodes["prepare"].produces, "repair_feedback", "repairs_used")))
+        # The selected reference only: no survey text, so no `survey.md` (`create_ops.survey`).
         graph.add(replace(full.nodes["survey"], call=f"{OPS}:survey_package", resource_role="work",
+                          writes=("survey.json",),
                           notes="record only the explicitly requested reference; fast mode does not research other packages"))
         if self.plan_first:
             _strategy_node(graph, artifact=False)
+        from refactory_dsh.build_loop import (BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_INTRO_FAST,
+                                              WORKSPACE_STOP)
         graph.add(Node(
             "emit", "agent", role="builder", resource_role="work",
             prompt_template=(
-                "Current stage: emit the package into emit.txt.\n"
+                "Current stage: write the package in your workspace.\n"
                 + self.intent + "\nPackage name: {{name}}\nBrief: {{brief}}\n"
                 + ("Implementation plan: {{implementation_plan}}\n" if self.plan_first else "")
                 +
                 "Class of work: {{class_of_work}}\nInputs: {{requires_input}}\n"
                 "API: {{api}}\nSelected reference: {{survey}}\nReference source: {{reference}}\n"
-                "Last structural validation: {{validation}}\nRepair findings: {{repair_feedback}}\n"
+                + REFERENCE_LINE +
+                "Last check: {{validation}}\nRepair findings: {{repair_feedback}}\n"
                 "Implement the smallest complete reusable package that satisfies the brief. "
                 "Use the supplied API and reference source directly. Inspect reference files "
                 "only to resolve a concrete missing dependency or detail; do not search for "
                 "other packages, read framework internals, delivery receipts or prior "
                 "acceptance histories. Preserve Task bindings, feedable inputs and required "
-                "artifact invariants. Do not delegate or launch research or review subagents. A focused QA stage "
-                "and canonical runtime validation follow. Emit the whole package as file "
-                "blocks introduced by ===FILE: <relative path>===, starting with __init__.py "
-                "containing PACKAGE = nn.Package(...). Paths are relative to the package root, "
-                "never prefixed with the package name. A revision starts from the package "
-                "it revises: a file you do not write is kept as it is, and a line of exactly "
-                "===DELETE: <relative path>=== with nothing after it removes one. When the "
-                "run's input is missing or empty, the package raises an error naming what is "
-                "missing (a non-zero exit), writes no results file, not even a report that "
-                "there was no input, and never fabricates, simulates or samples stand-in "
-                "input data. "
-                "Include a README.md with sections covering what the mode does, "
-                "how to run it, its outputs and its limits. "
-                "Never write into the person's input folders: a mode reads them, "
-                "never modifies them. "
-                "Write those blocks to emit.txt. "
-                "Write nothing but emit.txt: do not apply or test your change anywhere — "
-                "the target, the run's worktree or a copy — because materialise and the "
-                "check do that after you answer and send you the result. Then return a "
-                "short completion message. Materialization, registration, structural "
-                "admission, the requested check and canonical smoke belong to later runtime "
-                "nodes; do not invoke them or locate their implementation during emission."
-            ), reads=("brief.json", "survey.json", "repair.txt", "validation.txt")
+                "artifact invariants. "
+                "The package check and one focused QA stage follow.\n\n"
+                + HARNESS_RULES
+                + PACKAGE_RULES
+                + BUILT_TOOL_RULES
+                + WORKSPACE_INTRO_FAST
+                + PACKAGE_SELF_CHECK_FAST
+                + WORKSPACE_STOP
+            ), reads=("brief.json", "survey.json", "repair.txt", "check-record.json", "api.md",
+                      "reference.md")
                      + (("implementation-plan.txt",) if self.plan_first else ()),
-            writes=(repo_change.EMIT_FILE,), produces=("emit",), notes="implement directly from the brief and current source",
+            writes=(repo_change.EMIT_FILE,), produces=("emit",),
+            feedback_keys=("repair_feedback",),
+            workspace=dict(BUILDER_WORKSPACE),
+            # The hard maximum only: the model client stops a silent builder sooner.
+            timeout_s=BUILDER_TIMEOUT_S,
+            notes="write the package in a clone of the last attempt; its diff is the emission",
         ))
-        graph.add(replace(full.nodes["materialise"], resource_role="work"))
-        graph.add(replace(full.nodes["validate"], evaluator=f"{OPS}:validate_package",
-                          resource_role="work",
-                          writes=("validation.txt", "repair.txt", "fast-report.json"),
-                          knobs=("repair_attempts",), max_iterations=4,
-                          produces=("validation", "repair_feedback", "repairs_used",
-                                    "check_repairs_used",
-                                    "check_failures_history",
-                                    "check_blocker_history",
-                                    "convergence_extras_used",
-                                    "convergence_granted")))
-        _qa_nodes(graph, artifact=False, design=False)
-        graph.add(replace(full.nodes["register"], resource_role="work"))
-        graph.add(replace(full.nodes["smoke"], evaluator="refactory_dsh.create_ops:gate_smoke",
-                          knobs=("allow_regression", "sample_knobs", "smoke_timeout_s", "smoke_items",
-                                "profile", "holdout", "parts_manifest", "repair_attempts",
-                                "check_attempt_cap"),
-                          writes=(*full.nodes["smoke"].writes, "repair.txt", "fast-report.json"),
-                          produces=(*full.nodes["smoke"].produces, "repair_feedback", "repairs_used",
-                                    "check_repairs_used", "review_repairs_used",
-                                    "check_failures_history",
-                                    "check_blocker_history",
-                                    "convergence_extras_used",
-                                    "convergence_granted"),
-                          resource_role="final_validation", max_iterations=4))
-        graph.add(replace(full.nodes["report"], call=f"{OPS}:report_package",
-                          resource_role="final_validation",
-                          writes=("create.json", "fast-report.json")))
+        graph.add(repo_change.materialise_node(
+            call=f"{OPS}:materialise_artifact", resource_role="work",
+            knobs=("refusal_attempts",),
+        ))
+        graph.add(Node(
+            "gate_emit", "gate", evaluator=f"{OPS}:gate_emit", resource_role="work",
+            knobs=("repair_attempts",), writes=("fast-report.json", "repair.txt"),
+            produces=("repair_feedback", "repairs_used", "empty_emission_fingerprint"), max_iterations=4,
+            notes="send an emission materialise could not apply back to emit, within the repair bound",
+        ))
+        _qa_nodes(graph, artifact=True, package=True)
+        graph.add(Node(
+            "report", "op", call=f"{OPS}:report_package", resource_role="final_validation",
+            reads=("focused-qa.json", "focused-check.json"), writes=("create.json", "fast-report.json"),
+            produces=("created",), notes="report only observed checks and the actual repair limit",
+        ))
+        install, install_gate = create_delivery_nodes()
+        graph.add(install)
+        graph.add(install_gate)
+        graph.add(Node("done", "op", call="refactory_dsh.design_ops:noop",
+                       notes="terminal node after the package is installed"))
         if self.plan_first:
             graph.connect("survey", "strategy")
             graph.connect("strategy", "emit")
         else:
             graph.connect("survey", "emit")
-        for source, target in (("prepare", "survey"),
-                               ("emit", "materialise"), ("materialise", "validate"),
-                               ("register", "smoke")):
+        for source, target in (("prepare", "survey"), ("emit", "materialise"),
+                               ("materialise", "gate_emit"), ("report", "install"),
+                               ("install", "install_gate")):
             graph.connect(source, target)
-        graph.connect("validate", "emit", condition="reloop")
-        graph.connect("validate", "register", condition="proceed")
-        graph.connect("smoke", "focused_check", condition="proceed")
-        graph.connect("smoke", "emit", condition="reloop")
+        graph.connect("gate_emit", "focused_check", condition="proceed")
+        graph.connect("gate_emit", "emit", condition="reloop")
         graph.connect("gate_qa", "report", condition="proceed")
+        graph.connect("install_gate", "done", condition="proceed")
+        # Never taken (`package_delivery.gate_install` halts instead), as design's delivery
+        # gate's reloop goes back to the builder.
+        graph.connect("install_gate", "emit", condition="reloop")
         return graph
 
 
@@ -364,7 +392,7 @@ class DesignFastMode(DesignMode):
         # none. Its work stays on the run's branch.
         for name in delivery.knobs():
             knobs.pop(name)
-        knobs["repair_attempts"] = Knob(1, "int", lo=0, hi=3, description=(
+        knobs["repair_attempts"] = Knob(2, "int", lo=0, hi=3, description=(
             "total repairs, for an emission materialise could not apply, a failed check or focused QA"))
         knobs["check_attempt_cap"] = Knob(8, "int", lo=0, description=(
             "hard cap on total check attempts including convergence grants; "
@@ -380,7 +408,7 @@ class DesignFastMode(DesignMode):
         graph = Graph()
         graph.add(Node(
             "prepare", "op", call=f"{OPS}:prepare_artifact", resource_role="work",
-            knobs=("name", "brief", "check", "source_project", *repo_change.knob_names()),
+            knobs=("name", "brief", "check", "source_project", *repo_change.knob_names(clone_option=False)),
             writes=("brief.json", "source-manifest.json", "repair.txt", "research-review.txt", "check.txt",
                     "reviews/design-review-feedback.txt",
                     "check-record.json", "feedback-initial.json"),
@@ -389,13 +417,13 @@ class DesignFastMode(DesignMode):
                       "research_scope_reason", "qa_gate",
                       "overwatch_review", "design_review_feedback", "design_review_findings",
                       "deliverable_kind", "review_instructions", "verification_methods",
-                      "requirements_and_corrections",
+                      "stub_warning", "requirements_and_corrections",
                       "source_project", "source_files", "repair_feedback", "repairs_used",
-                      "builder_tests", *repo_change.produces()),
+                      *repo_change.produces()),
             notes="read the artifact brief, and say where the run works",
         ))
         _strategy_node(graph, artifact=True)
-        from refactory_dsh.design import BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_BRIEFING
+        from refactory_dsh.build_loop import BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_BRIEFING_FAST
         from refactory_dsh.create_ops import VERIFIER_RESPONSE_FILE
         graph.add(Node(
             "emit", "agent", role="builder", resource_role="work",
@@ -407,9 +435,8 @@ class DesignFastMode(DesignMode):
                 "Repair feedback: {{repair_feedback}}\n"
                 "Implement the smallest complete change. Read the relevant project files to make "
                 "the change. Do not read framework internals, worker receipts, graph configuration "
-                "or prior acceptance histories. Do not delegate or launch research, reviewer agents "
-                "or an optimizer.\n"
-                + WORKSPACE_BRIEFING
+                "or prior acceptance histories. Do not launch an optimizer.\n"
+                + WORKSPACE_BRIEFING_FAST
                 + "\n## Writing tests\n" + TEST_RULES
                 + "The runtime runs the requested check and one focused QA review next. Preserve all "
                 "requested behavior. Do not invoke downstream graph operations yourself. When the "

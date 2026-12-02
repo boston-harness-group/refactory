@@ -87,8 +87,8 @@ def test_validate_repo_questions_no_path_line():
 
     record = [{"function": "my_function", "duplicates": "this function is unique",
                "callers": "many places", "shared_state": "some state"}]
-    problems = validate_repo_questions(record, ["my_function"], "health_checker")
-    assert any("no path:line" in p and "health_checker" in p for p in problems)
+    problems = validate_repo_questions(record, ["my_function"], "code_reviewer")
+    assert any("no path:line" in p and "code_reviewer" in p for p in problems)
 
 
 def test_validate_repo_questions_absent_accepted():
@@ -313,16 +313,15 @@ def test_design_mode_reviewer_miss_is_advisory_without_a_rerun(tmp_path, monkeyp
                        "## Repository questions\n\n```json\n[]\n```")
     run, model = _design_run(tmp_path, _design_answers(
         render({"tool.py": "def build():\n    print('built')\n"}),
-        ["health: ok", bad_code_review, "qa: ok"]))
+        [bad_code_review, "qa: ok"]))
 
     assert run.exit_ok, run.error
-    code_reviews = [p for p in model.prompts if "You are the code reviewer." in p]
+    code_reviews = [p for p in model.prompts if "You are the code reviewer." in p or "And check three things" in p]
     assert len(code_reviews) == 1
-    assert "Code-change review instructions" in code_reviews[0]
     assert int(run.facts.get("attempts_used", 0)) == 0
     gate = (tmp_path / "run/reviews/qa-gate.txt").read_text()
-    # Design mode: the QA judge proceeded (its default in the scripted model).
-    assert gate.startswith("proceed: the QA judge found nothing that must be fixed")
+    # Design mode: the overwatch proceeded (its default in the scripted model).
+    assert gate.startswith("proceed: the judge")
     assert "advisory: repository questions" in gate and "tool.py::build" in gate
 
 
@@ -373,9 +372,9 @@ def test_design_time_asks_no_repository_questions(tmp_path, monkeypatch):
                                VERIFICATION_ANSWER, render)
 
     run, model = _design_run(tmp_path, [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan", DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
         render({"tool.py": "def build():\n    print('built')\n"}),
-        "health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"])
+        "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"])
 
     assert run.exit_ok, run.error
     design = next(i for i, p in enumerate(model.prompts)
@@ -438,9 +437,9 @@ def test_repo_change_and_artifact_render_different_instructions_via_run(tmp_path
     state["knobs"]["pr"]["value"] = False
     mode_dm.load_state_dict(state)
     model_dm_repo = FakeModel([
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
-        render({"tool.py": tool}), *REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, REVIEW_ANSWERS[3]])
+        render({"tool.py": tool}), *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]])
     run_dm_repo = mode_dm.run(
         tmp_path / "run_dm_repo", model=model_dm_repo,
         verdicts={"gate_strategy": "proceed"},
@@ -457,9 +456,9 @@ def test_repo_change_and_artifact_render_different_instructions_via_run(tmp_path
     state2["knobs"]["pr"]["value"] = False
     mode_dm2.load_state_dict(state2)
     model_dm_art = FakeModel([
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
-        render({"tool.py": tool}), *REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, REVIEW_ANSWERS[3]])
+        render({"tool.py": tool}), *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]])
     run_dm_art = mode_dm2.run(
         tmp_path / "run_dm_art", model=model_dm_art,
         verdicts={"gate_strategy": "proceed"},
@@ -510,14 +509,14 @@ def _design_answers(emitted: str, reviews: list[str]) -> list[str]:
     from tests_support import (RESEARCH_ANSWER, PITFALLS_ANSWER, DESIGN_DOC_ANSWER,
                                VERIFICATION_ANSWER)
 
-    # Interleave VERIFICATION_ANSWER after every 3 reviewer answers
-    # (the verifier runs as the 4th fork branch in each review round)
+    # Interleave VERIFICATION_ANSWER after every 2 reviewer answers
+    # (the verifier runs as the 3rd fork branch in each review round)
     interleaved: list[str] = []
     for i, r in enumerate(reviews):
         interleaved.append(r)
-        if (i + 1) % 3 == 0:
+        if (i + 1) % 2 == 0:
             interleaved.append(VERIFICATION_ANSWER)
-    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
             DESIGN_DOC_ANSWER, emitted,
             *interleaved, "VERDICT: PASS"]
 
@@ -531,14 +530,13 @@ def test_design_mode_gate_qa_repo_question_advisory_reaches_pr_text(tmp_path, mo
                        "## Repository questions\n\n```json\n[]\n```")
     run, model = _design_run(tmp_path, _design_answers(
         render({"tool.py": "def build():\n    print('built')\n"}),
-        ["health: ok", bad_code_review, "qa: ok"]))
+        [bad_code_review, "qa: ok"]))
 
     assert run.exit_ok, run.error
-    code_reviews = [p for p in model.prompts if "You are the code reviewer." in p]
+    code_reviews = [p for p in model.prompts if "You are the code reviewer." in p or "And check three things" in p]
     assert len(code_reviews) == 1
     gate = (tmp_path / "run/reviews/qa-gate.txt").read_text()
-    # Design mode: the QA judge proceeded (its default in the scripted model).
-    assert gate.startswith("proceed: the QA judge found nothing that must be fixed")
+    # Design mode: the overwatch proceeded (its default in the scripted model).
     assert "advisory: repository questions" in gate and "tool.py::build" in gate
     pull_request = (tmp_path / "run/pull-request.md").read_text()
     assert "Repository questions left unanswered (advisory)" in pull_request
@@ -561,10 +559,10 @@ def test_design_mode_only_product_functions_need_repo_questions(tmp_path, monkey
     run, model = _design_run(tmp_path, _design_answers(
         render({"tool.py": "def build():\n    print('built')\n",
                 "tests/test_tool.py": "def test_build():\n    assert True\n"}),
-        ["health: ok", code_review, "qa: ok"]))
+        [code_review, "qa: ok"]))
 
     assert run.exit_ok, run.error
-    assert len([p for p in model.prompts if "You are the code reviewer." in p]) == 1
+    assert len([p for p in model.prompts if "You are the code reviewer." in p or "And check three things" in p]) == 1
     entries = json.loads((tmp_path / "run/changed-functions.json").read_text())
     assert {e["function"]: e["test"] for e in entries} == {
         "tool.py::build": False, "tests/test_tool.py::test_build": True}

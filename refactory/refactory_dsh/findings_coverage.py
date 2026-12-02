@@ -91,6 +91,21 @@ def definitions(text: str) -> list[tuple[str, str, int, str]]:
     return results
 
 
+def slug_mismatch(path: str, file_slug: str,
+                  defs: list[tuple[str, str, int, str]]) -> str | None:
+    """One problem covering every id in the file at *path* whose slug is not the file's.
+
+    Grouped per file, with the count and an example id: a file whose ids all carry
+    another slug once gave one identical line per id (a real run got 100 of them).
+    """
+    wrong = [(full_id, slug) for full_id, slug, _n, _line in defs if slug != file_slug]
+    if not wrong:
+        return None
+    slugs = ", ".join(f"'{slug}'" for slug in dict.fromkeys(slug for _id, slug in wrong))
+    return (f"{path} has {len(wrong)} id(s) whose slug is not the file's slug "
+            f"'{file_slug}' (slug {slugs}; for example {wrong[0][0]})")
+
+
 def _extract_finding_text(line_text: str, full_id: str, full_text: str) -> str:
     """Extract the finding text after the id, falling back to next non-empty line."""
     idx = line_text.find(full_id)
@@ -148,14 +163,10 @@ def collect_findings(
                 })
                 continue
 
+            mismatch = slug_mismatch(rel_path, file_stem, defs)
+            if mismatch:
+                blocking.append(mismatch)
             for full_id, slug, n, line_text in defs:
-                # Check slug matches file stem
-                if slug != file_stem:
-                    blocking.append(
-                        f"{rel_path} has id {full_id} with slug '{slug}' "
-                        f"but the file's slug is '{file_stem}'"
-                    )
-
                 finding_text = _extract_finding_text(line_text, full_id, text)
 
                 findings.append({

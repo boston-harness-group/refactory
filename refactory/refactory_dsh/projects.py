@@ -199,9 +199,50 @@ def new_project(name: str) -> Path:
     if entry is None or entry.get("kind") != "new":
         raise ValueError(
             f"{path} already exists and is not a project refactory created. Choose another "
-            f"name, or pass target={path} if it is a git repository you want this run to change."
+            f"--name, set REFACTORY_PROJECT={path} if it is your project, or run "
+            f"`refactory trust {path}` to use it."
         )
     return worktree.repository_root(path)
+
+
+def ensure_project_for_authoring(name: str) -> Path:
+    """The project a create or edit run writes its package into.
+
+    When the person names one (``REFACTORY_PROJECT`` or a trusted project they stand in),
+    that is the project, as always.  When they do not — a fresh clone, nothing named —
+    a new project is created at ``~/refactory-projects/<name>`` (the same folder design
+    mode uses via ``new_project``), trusted so its packages run, and announced on stderr.
+    An existing ``~/refactory-projects/<name>`` that refactory created is reused; one
+    that is not a refactory project is refused.
+
+    The name is validated first: a name that is not a valid package name, or one that
+    collides with a built-in or installed package, is refused before any folder is
+    created.
+    """
+    from refactory_dsh.nn.package import check_name
+    from refactory_dsh.paths import trusted_project
+    from refactory_dsh.trust import trust
+
+    problem = check_name(name)
+    if problem:
+        raise ValueError(problem)
+    from refactory_dsh import registry
+    try:
+        existing_names = set(registry._scan(registry.packages_root()))
+    except Exception:  # noqa: BLE001
+        existing_names = set()
+    if name in existing_names:
+        raise ValueError(
+            f"package name {name!r} collides with a built-in or installed package; "
+            "choose another name"
+        )
+    existing = trusted_project()
+    if existing is not None:
+        return existing
+    project = new_project(name)
+    trust(project)
+    print(f"No project named; creating your package in {project}", file=sys.stderr)
+    return Path(project)
 
 
 def status(project: dict[str, Any], note: dict[str, Any]) -> str:

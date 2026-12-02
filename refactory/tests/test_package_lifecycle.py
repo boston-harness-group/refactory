@@ -100,7 +100,8 @@ def test_add_records_provenance_and_a_trust_tier(tmp_path):
     source = _make_package(tmp_path / "elsewhere" / "added_pkg", "added_pkg")
     registry.add(tmp_path, source)
     recorded = registry.provenance("added_pkg", tmp_path)
-    assert recorded["trust"] == "generated"
+    # Brought in by hand: not labelled as create's, and not trusted (C45 review).
+    assert recorded["trust"] == registry.IMPORTED
     assert recorded["origin"] == str(source.resolve())
     assert recorded["at"], "provenance without a date is not provenance"
     assert registry.load("added_pkg", tmp_path).trust == "generated", (
@@ -277,4 +278,5 @@ def test_the_listing_marks_a_package_that_is_not_trusted(tmp_path):
     source = _make_package(tmp_path / "elsewhere" / "sketchy", "sketchy")
     registry.add(tmp_path, source)
     listing = registry.render_catalogue(tmp_path)
-    assert "sketchy/" in listing and "generated" in listing
+    [line] = [line for line in listing.splitlines() if line.startswith("sketchy/")]
+    assert registry.IMPORTED in line and "generated" not in line

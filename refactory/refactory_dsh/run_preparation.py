@@ -149,6 +149,8 @@ def print_gate_stop(gate_id: str, workdir: Path, *, graph: Any = None) -> None:
     print(f"  Accepted verdicts: {verdicts_str}", file=sys.stderr)
     print(f"  Answer it (add --note \"...\" to correct the design before it is built):", file=sys.stderr)
     print(f"    refactory steer --run {workdir} --verdict {gate_id}=<verdict> [--note ...]", file=sys.stderr)
+    print(f"  Or say it in your own words (for example \"looks good, but use Decimal\"):", file=sys.stderr)
+    print(f"    refactory steer --run {workdir} \"...\"", file=sys.stderr)
     # Read resume command from run-config.json.
     resume_cmd = ""
     config_path = workdir / ".refactory/run-config.json"

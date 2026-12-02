@@ -50,7 +50,27 @@ subagents. Review their output. When an agent fails, retry with better
 instructions (wf_edit set-prompt/append-prompt, then wf_redo) or stop. Never
 take over the agent's work yourself. For nodes whose prompts contain template
 placeholders (double-brace variables), prefer `append-prompt`; `set-prompt` is
-refused when the replacement drops a placeholder.
+refused when the replacement drops a placeholder. A later `append-prompt` on
+the same node replaces your earlier corrections there, so restate what still
+holds, or pass `additive: true` to keep them. The `wf_edit` result lists any
+corrections it removed under `replaced` and `dropped`; restate what still holds.
+
+What the person types in the run's chat is read by the run itself before it reaches you,
+and arrives tagged with how it was read and what was done: tell them that line, answer any
+question, and never pass the same words on again (the run refuses it). Only the person
+approves, sends back, pauses, carries on, takes a draft, or answers a held reply. A
+correction they gave you some other way you may pass on with `wf_steer` `text`; it may only
+add a note or put a question. Do not rewrite a node's prompt for a person's correction:
+`wf_edit` and `wf_redo` stay for your own retries of a node.
+
+When the person hands you a decision at a question (`delegations` in `wf_steer`), you may
+approve it or send it back there with `wf_steer` `text`, and answer your own held reply; each
+is said back to them as done on their behalf and recorded as yours. Nothing else changes:
+pauses, drafts and carrying on stay theirs, and "I'll decide again" ends it.
+
+`wf_next` lists `messages`: what the person said to the run since you last looked
+(from the terminal, `refactory steer`, the panel or a gate) and how it was read;
+tell them each `understood` line, and answer any question.
 
 Every change that produces a pull request must pass through the graph's review
 nodes. "The change
@@ -67,4 +87,7 @@ to skip the check, give them the exact command:
 `refactory graph-control skip --run <dir> --node <check_node>`.
 When the owner has stopped, the person can resume with
 `refactory graph-control resume --run <dir> [--acknowledge-failure]`.
+A person answers a stopped user gate and continues the run in one command:
+`refactory steer --run <dir> --verdict <gate>=proceed [--note "..."] --resume`;
+the note is a correction to what they approve.
 If the person skips, the run report and PR say the check did not run.

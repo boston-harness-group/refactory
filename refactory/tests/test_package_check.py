@@ -1,0 +1,1643 @@
+"""The package check: create mode's acceptance, run on a commit of the build loop.
+
+`package_check.check` makes a project view of an attempt's commit (the package archived
+under `.factory/packages/<name>`, the person's project linked in around it), runs the
+structural `check_package` on it, then the smoke and the empty-input run, and returns a
+`SandboxResult` design's check consumes. The fixture packages are real and run in the
+sandbox: the plate modes of `test_empty_input_check`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from refactory_dsh import (adversarial, create_ops, empty_input, input_guard, nn,
+                           package_check, registry, sandbox, worktree)
+from refactory_dsh.run import BuildLoopStop
+from test_empty_input_check import _READ, FABRICATES, REFUSES, plate_files
+
+NAME = "plate_pkg"
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def _commit(repo: Path, files: dict[str, str]) -> str:
+    """Commit ``files`` (the package, at the repository's root) and return the commit."""
+    if not (repo / ".git").exists():
+        repo.mkdir(parents=True, exist_ok=True)
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "user.email", "test@example.com")
+        _git(repo, "config", "user.name", "test")
+    for relative, content in files.items():
+        (repo / relative).parent.mkdir(parents=True, exist_ok=True)
+        (repo / relative).write_text(content)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "attempt")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch) -> Path:
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    monkeypatch.chdir(project)
+    return project
+
+
+@pytest.fixture
+def plates(tmp_path) -> Path:
+    """The person's real input: a folder holding one plate CSV."""
+    folder = tmp_path / "plates"
+    folder.mkdir()
+    (folder / "p1.csv").write_text("well,value\nA1,0.1\nA2,0.2\nA3,0.3\n")
+    return folder
+
+
+def _run(tmp_path, monkeypatch, files: dict[str, str], plates: Path, *,
+         declared=("input_dir",)) -> nn.RunContext:
+    """A build-loop run whose worktree holds ``files`` committed, and its context."""
+    repo = tmp_path / "package-repo"
+    commit = _commit(repo, files)
+    monkeypatch.setattr(worktree, "recorded", lambda _run: SimpleNamespace(
+        path=str(repo), head=commit, base=commit))
+    ctx = nn.RunContext(tmp_path / "run", facts={
+        "name": NAME, "commit": commit, "artifact": str(repo), "acceptance": "package"},
+        knobs={"smoke_timeout_s": 120, "smoke_items": 1})
+    ctx.write_json("brief.json", {"name": NAME, "brief": "summarise plates", "task_refs": [],
+                                  "data_node": False, "requires_input": list(declared),
+                                  "samples": {"input_dir": str(plates)}})
+    return ctx
+
+
+def test_a_sound_package_passes_and_its_receipts_are_the_runs(tmp_path, project, plates,
+                                                              monkeypatch):
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    assert result.payload["stage"] == "pass"
+    view = Path(result.payload["view"])
+    assert view == ctx.workdir.resolve() / package_check.ACCEPT / "a1"
+    checked = registry.workspace_root(view) / NAME
+    assert (checked / "ops.py").read_text() == REFUSES and not checked.is_symlink()
+    # Nothing was registered in the person's project.
+    assert not (registry.workspace_root(project) / NAME).exists()
+    smoke = ctx.read_json("smoke.json")
+    assert smoke["status"] == "pass" and smoke["score"] == 3.0
+    assert ctx.read_json(empty_input.RECEIPT)["status"] == "pass"
+    # Each guarded run took its own baseline, in the attempt's guard folder.
+    guard = view.parent / "a1.guard"
+    assert (guard / "smoke" / input_guard.BASELINE_FILE).is_file()
+    assert (guard / "empty-input" / input_guard.BASELINE_FILE).is_file()
+    assert not (ctx.workdir / input_guard.BASELINE_FILE).exists()
+
+
+def test_a_readme_problem_goes_back_before_anything_runs(tmp_path, project, plates,
+                                                         monkeypatch):
+    files = {**plate_files(NAME, REFUSES), "README.md": "# plate_pkg\n\nIt summarises.\n"}
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    ctx.write_json("smoke.json", {"status": "pass", "note": "an earlier attempt's"})
+    ran = []
+    monkeypatch.setattr(create_ops, "smoke", lambda *a, **k: ran.append(1))
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.returncode == 1
+    assert result.payload["stage"] == "structure"
+    assert "README is missing sections" in result.stdout
+    assert result.stdout.startswith("the package check found these problems")
+    # The earlier attempt's receipt is moved aside, never left beside this one's evidence.
+    assert ran == [] and not ctx.exists("smoke.json")
+    prior = list((ctx.workdir / ".refactory" / "validation-history" / "prior").iterdir())
+    assert [path.name.endswith("-smoke.json") for path in prior] == [True]
+
+
+def test_baked_inline_items_go_back(tmp_path, project, plates, monkeypatch):
+    files = plate_files(NAME, REFUSES)
+    files["ops.py"] += '\n\nFIXTURE = {"inline_items": [{"id": "1"}]}\n'
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok
+    assert "ops.py:" in result.stdout and "inline_items" in result.stdout
+
+
+def test_a_mode_that_finishes_on_empty_input_goes_back(tmp_path, project, plates, monkeypatch):
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, FABRICATES), plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok, result.stdout
+    assert result.payload["stage"] == "empty-input"
+    assert "must not fabricate" in result.stdout
+    assert ctx.read_json("smoke.json")["status"] == "pass"
+    assert ctx.read_json(empty_input.RECEIPT)["status"] == "finding"
+
+
+def test_a_smoke_that_did_not_finish_stops_the_build(tmp_path, project, plates, monkeypatch):
+    """A smoke stopped at its limit is no finding to repair: the build loop stops (a
+    draft), as the smoke gate halts."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+
+    def stopped(ctx, **_kwargs):
+        ctx.write_json("smoke.json", {"ok": False, "status": "uncertain", "timed_out": True,
+                                      "timeout_kind": "inactivity", "timeout_s": 120})
+        raise ValueError("the new mode did not finish a run: timed out")
+
+    monkeypatch.setattr(create_ops, "smoke", stopped)
+    with pytest.raises(BuildLoopStop, match=r"smoke timed out \(inactivity, limit 120s\)"):
+        package_check.check(ctx, attempt="a1")
+
+
+def _writes_into(path: Path, text: str, monkeypatch) -> None:
+    """The smoke's mode writes ``text`` into the person's ``path`` (past its copies)."""
+    real = sandbox.smoke
+
+    def smoke(identifier, workdir, **kwargs):
+        before = path.stat().st_mtime_ns
+        path.write_text(text)
+        os.utime(path, ns=(before + 10**9, before + 10**9))
+        return real(identifier, workdir, **kwargs)
+
+    monkeypatch.setattr(sandbox, "smoke", smoke)
+
+
+def test_a_smoke_that_writes_into_the_persons_input_goes_back(tmp_path, project, plates,
+                                                              monkeypatch):
+    """C18: a write into the original goes back to the builder, and the damage is the
+    run's record."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    _writes_into(plates / "p1.csv", "well,value\nA1,9\n", monkeypatch)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok
+    # Every run wrote it, at once: blamed once, by whichever window checked first, and
+    # named as any of the runs', never as repeated within the attempt.
+    assert result.payload["stage"] in package_check.STAGES
+    assert f"{package_check.WINDOWS['runs']} modified the person's input" in result.stdout
+    assert str(plates / "p1.csv") in result.stdout
+    assert input_guard.damage(ctx.workdir) == [f"modified: {plates / 'p1.csv'}"]
+    # The next attempt writes the same file again, with the same bytes: the fix did not
+    # stop it, and the run stops rather than going back once more.
+    with pytest.raises(BuildLoopStop, match="written again after the build went back"):
+        package_check.check(ctx, attempt="a2")
+
+
+def test_a_reviewers_write_before_the_smoke_is_not_blamed_on_it(tmp_path, project, plates,
+                                                                 monkeypatch):
+    """C18 beside the reviews: the run's own baseline was taken by an earlier smoke; a
+    reviewer then runs the mode on the person's input while the package check runs. The
+    smoke's window starts after that write, so it passes."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    # An earlier smoke of this run took the run's baseline of the pristine input.
+    input_guard.baseline(ctx.workdir, [input_guard.DeclaredInput("knob", "input_dir", plates)])
+    real = create_ops.check_package
+
+    def reviewer_writes_meanwhile(*args, **kwargs):
+        (plates / "p2.csv").write_text("well,value\nB1,0.4\n")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(create_ops, "check_package", reviewer_writes_meanwhile)
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    assert input_guard.damage(ctx.workdir) == []
+
+
+def test_window_baselines_keep_the_runs_damage_blamed(tmp_path):
+    """A window's baseline is the input as it is now, except a file the run already found
+    damaged, which keeps its original record: left alone it is not blamed again; written
+    again, even with the same bytes, it is, as repeated; restored, it is clean."""
+    run, data = tmp_path / "run", tmp_path / "data"
+    run.mkdir()
+    data.mkdir()
+    (data / "f.txt").write_text("original")
+    inputs = [input_guard.DeclaredInput("knob", "data", data)]
+
+    def window(name: str) -> Path:
+        input_guard.window_baseline(run, run / name, inputs)
+        return run / name
+
+    first = window("w1")
+    (data / "f.txt").write_text("tampered")
+    with pytest.raises(input_guard.InputChanged) as raised:
+        input_guard.check(run, at=first)
+    assert not raised.value.repeated
+    input_guard.check(run, at=window("w2"))  # left as it was: not blamed again
+    third = window("w3")
+    before = (data / "f.txt").stat().st_mtime_ns
+    (data / "f.txt").write_text("tampered")
+    os.utime(data / "f.txt", ns=(before + 10**9, before + 10**9))
+    with pytest.raises(input_guard.InputChanged) as raised:
+        input_guard.check(run, at=third)
+    assert raised.value.repeated
+    fourth = window("w4")
+    (data / "f.txt").write_text("original")
+    input_guard.check(run, at=fourth)
+    # A file the mode added keeps being absent from the original.
+    fifth = window("w5")
+    (data / "new.txt").write_text("x")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run, at=fifth)
+    sixth = window("w6")
+    (data / "new.txt").write_text("y")
+    with pytest.raises(input_guard.InputChanged) as raised:
+        input_guard.check(run, at=sixth)
+    assert raised.value.repeated
+
+
+def test_damage_under_another_input_is_neither_judged_nor_forgotten(tmp_path):
+    """A window over other inputs (an adversarial case points its input knob at a fixture)
+    leaves the run's damage under the person's input as it found it: still blamed once,
+    and caught as repeated when written again."""
+    run, data, fixture = tmp_path / "run", tmp_path / "data", tmp_path / "fixture"
+    for folder in (run, data, fixture):
+        folder.mkdir()
+    (data / "f.txt").write_text("original")
+    (fixture / "case.txt").write_text("case")
+    person = [input_guard.DeclaredInput("knob", "data", data)]
+    other = [input_guard.DeclaredInput("knob", "data", fixture)]
+    input_guard.window_baseline(run, run / "w1", person)
+    (data / "f.txt").write_text("tampered")
+    with pytest.raises(input_guard.InputChanged):
+        input_guard.check(run, at=run / "w1")
+    input_guard.window_baseline(run, run / "w2", other)
+    input_guard.check(run, at=run / "w2")
+    assert input_guard.still_changed(run) == [str(data / "f.txt")]
+    input_guard.window_baseline(run, run / "w3", person)
+    input_guard.check(run, at=run / "w3")  # left as it was: not blamed again
+
+
+# ── C33: the copies, the adversarial cases and the README's run command ──────────────
+
+
+#: Passes the smoke and refuses empty input, but writes its summary into the folder it
+#: was handed: into its input.
+WRITES_ITS_INPUT = REFUSES.replace(
+    '    ctx.write_json("summary.json"',
+    '    (Path(str(ctx.knob("input_dir"))) / "summary.txt").write_text(str(rows))\n'
+    '    ctx.write_json("summary.json"')
+
+#: As `REFUSES`, but runs `git init` in the folder it was handed (C1, D1).
+GIT_INITS_ITS_INPUT = REFUSES.replace(
+    '    ctx.write_json("summary.json"',
+    '    import subprocess\n'
+    '    subprocess.run(["git", "init", "-q", str(ctx.knob("input_dir"))], check=True)\n'
+    '    ctx.write_json("summary.json"')
+
+#: Refuses an empty folder, but a folder with no plate CSV in it is summarised from
+#: whatever files it holds: the false success its adversarial case tempts.
+COUNTS_ANY_FILE = _READ + """
+
+def summarise(ctx):
+    folder = Path(str(ctx.knob("input_dir", "") or "."))
+    tables = _tables(ctx) or (sorted(p for p in folder.iterdir() if p.is_file())
+                              if folder.is_dir() else [])
+    if not tables:
+        raise ValueError("no input: input_dir is empty")
+    rows = _rows(tables) + 1
+    ctx.write_json("summary.json", {"tables": [t.name for t in tables], "rows": rows})
+    return {"rows": rows}
+"""
+
+
+@pytest.mark.parametrize("ops, written", [
+    (WRITES_ITS_INPUT, "added: knob-input_dir/summary.txt"),
+    (GIT_INITS_ITS_INPUT, "added: knob-input_dir/.git (a repository was created)"),
+])
+def test_a_mode_that_writes_into_its_input_copy_goes_back(tmp_path, project, plates,
+                                                          monkeypatch, ops, written):
+    """The person's files are untouched (the run had copies), but the write into the copy
+    goes back to the builder, naming exactly what changed."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, ops), plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok, result.stdout
+    assert result.payload["stage"] == "smoke"
+    assert "wrote into its copy of the input" in result.stdout
+    assert written in result.stdout
+    smoke = ctx.read_json("smoke.json")
+    assert smoke["status"] == "input_copy_changed" and written in smoke["changes"]
+    assert sorted(p.name for p in plates.iterdir()) == ["p1.csv"]
+    assert input_guard.damage(ctx.workdir) == []
+
+
+#: Writes into the folder it was handed and then fails: both go back at once.
+WRITES_AND_FAILS = REFUSES.replace(
+    '    ctx.write_json("summary.json"',
+    '    (Path(str(ctx.knob("input_dir"))) / "touched.txt").write_text("x")\n'
+    '    raise RuntimeError("the summary step broke")\n'
+    '    ctx.write_json("summary.json"')
+
+
+def test_a_run_that_writes_into_its_copy_and_fails_is_told_both(tmp_path, project, plates,
+                                                              monkeypatch):
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, WRITES_AND_FAILS), plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "smoke"
+    assert "added: knob-input_dir/touched.txt" in result.stdout
+    assert "The same run also failed" in result.stdout
+    assert "the summary step broke" in result.stdout
+    smoke = ctx.read_json("smoke.json")
+    assert smoke["status"] == "input_copy_changed"
+    assert "the summary step broke" in smoke["error"]
+
+
+def test_an_adversarial_case_the_mode_reports_as_a_success_goes_back(tmp_path, project, plates,
+                                                                    monkeypatch):
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, COUNTS_ANY_FILE), plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok, result.stdout
+    assert result.payload["stage"] == "adversarial"
+    assert "the case 'a folder with no plate CSV', declared to fail" in result.stdout
+    assert "must not be reported" in result.stdout  # its why
+    assert ctx.read_json("smoke.json")["status"] == "pass"
+    assert ctx.read_json(empty_input.RECEIPT)["status"] == "pass"
+    receipt = ctx.read_json(adversarial.RECEIPT)
+    assert receipt["status"] == "finding" and receipt["cases"][0]["exit_ok"] is True
+    # It ran on the package's fixture (copied), in the attempt's guard window.
+    case = receipt["cases"][0]
+    assert case["knobs"]["input_dir"].endswith(f"{NAME}/fixtures/no-plates")
+    assert (Path(case["workdir"]) / "input-copies" / "knob-input_dir" / "notes.txt").is_file()
+    guard = Path(result.payload["view"]).parent / "a1.guard"
+    assert (guard / "adversarial" / input_guard.BASELINE_FILE).is_file()
+
+
+#: Refuses an empty folder and fails on a folder without plate CSVs, but first leaves a
+#: note in that folder: a write into its input that only the adversarial case reaches.
+NOTES_ITS_INPUT = REFUSES.replace(
+    "    if not tables:\n",
+    "    if not tables:\n"
+    "        folder = Path(str(ctx.knob(\"input_dir\", \"\") or \".\"))\n"
+    "        if folder.is_dir() and any(folder.iterdir()):\n"
+    "            (folder / \"seen.txt\").write_text(\"no plates\")\n")
+
+
+def test_an_adversarial_case_that_writes_into_its_input_copy_goes_back(tmp_path, project,
+                                                                      plates, monkeypatch):
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, NOTES_ITS_INPUT), plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok, result.stdout
+    assert result.payload["stage"] == "adversarial"
+    assert "added: knob-input_dir/seen.txt" in result.stdout
+    case = ctx.read_json(adversarial.RECEIPT)["cases"][0]
+    assert case["status"] == "input_copy_changed"
+    # The fixture in the package view was not touched: the case ran on a copy.
+    assert not (Path(case["knobs"]["input_dir"]) / "seen.txt").exists()
+
+
+def _fake_cases(monkeypatch, answer):
+    """The adversarial runs answer ``answer(workdir, kwargs)``; the smoke runs for real."""
+    real = sandbox.smoke
+
+    def smoke(identifier, workdir, **kwargs):
+        if "smoke-adversarial" in str(workdir):
+            return answer(Path(workdir), kwargs)
+        return real(identifier, workdir, **kwargs)
+
+    monkeypatch.setattr(sandbox, "smoke", smoke)
+
+
+_REFUSED = sandbox.SandboxResult(ok=False, returncode=1, stderr="ValueError: no plates",
+                                 payload={"exit_ok": False, "error": "ValueError: no plates"})
+
+
+def test_the_cases_run_at_once_on_one_item_within_a_short_limit(tmp_path, project, plates,
+                                                               monkeypatch):
+    """remote-factory's runtime: two cases in parallel (each waits for the other), one
+    item each, a limit of at most `adversarial.TIMEOUT_S`, and no second describe."""
+    import threading
+
+    files = {**plate_files(NAME, REFUSES), "fixtures/notes/n.txt": "notes\n",
+             adversarial.FILE: json.dumps([_CASE, {**_CASE, "name": "notes",
+                                                   "knobs": {"input_dir": "./fixtures/notes"}}])}
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    ctx.knobs["smoke_timeout_s"] = 3600
+    both = threading.Barrier(2, timeout=60)
+    seen = []
+
+    def answer(workdir, kwargs):
+        seen.append((kwargs["smoke_items"], kwargs["timeout_s"]))
+        both.wait()
+        return _REFUSED
+
+    _fake_cases(monkeypatch, answer)
+    real_run = create_ops.run_adversarial
+    given = []
+
+    def counted(*args, **kwargs):
+        given.append(kwargs.get("described"))
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(create_ops, "run_adversarial", counted)
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    assert seen == [(1, adversarial.TIMEOUT_S)] * 2
+    # The mode was described once, for the smoke and the cases alike.
+    assert len(given) == 1 and given[0] is not None
+
+
+def test_a_case_that_writes_into_the_persons_input_goes_back(tmp_path, project, plates,
+                                                            monkeypatch):
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+
+    def answer(workdir, kwargs):
+        (plates / "p1.csv").write_text("well,value\nA1,9\n")
+        return _REFUSED
+
+    _fake_cases(monkeypatch, answer)
+    result = package_check.check(ctx, attempt="a1")
+    # The case ran beside the smoke and the empty-input run, whose windows were open too:
+    # the first window in order finds it, and names it as any of the runs'.
+    assert not result.ok and result.payload["stage"] in package_check.STAGES
+    assert f"{package_check.WINDOWS['runs']} modified the person's input" in result.stdout
+    assert "p1.csv" in result.stdout
+    assert input_guard.damage(ctx.workdir) == [f"modified: {plates / 'p1.csv'}"]
+
+
+def test_a_finished_case_with_item_errors_failed(tmp_path, project, plates, monkeypatch):
+    """A per-item mode exits 0 with its items in error: it failed, as a `fail` case wants."""
+    from refactory_dsh.optim import base
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    _fake_cases(monkeypatch, lambda workdir, kwargs: sandbox.SandboxResult(
+        ok=True, payload={"exit_ok": True, "score": 2.0}))
+    real_records = create_ops._read_smoke_item_records
+    monkeypatch.setattr(create_ops, "_read_smoke_item_records", lambda workdir: (
+        [{"adversarial": True}] if "smoke-adversarial" in str(workdir) else real_records(workdir)))
+    monkeypatch.setattr(base, "pipeline_item_errors", lambda records: (
+        [{"kind": "error", "item": "1", "first": "KeyError: 'well'"}]
+        if records and records[0].get("adversarial") else []))
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    case = ctx.read_json(adversarial.RECEIPT)["cases"][0]
+    assert case["status"] == "pass" and "KeyError" in case["error"]
+
+
+def test_a_fixture_runs_from_a_copy_even_when_it_is_no_declared_input(tmp_path, project,
+                                                                     plates, monkeypatch):
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, NOTES_ITS_INPUT), plates, declared=())
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "adversarial", result.stdout
+    assert "added: knob-input_dir/seen.txt" in result.stdout
+    case = ctx.read_json(adversarial.RECEIPT)["cases"][0]
+    assert not (Path(case["knobs"]["input_dir"]) / "seen.txt").exists()
+    assert input_guard.damage(ctx.workdir) == []
+
+
+def test_a_refused_adversarial_case_passes_and_is_receipted(tmp_path, project, plates,
+                                                            monkeypatch):
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    assert "the adversarial cases: pass" in result.stdout
+    case = ctx.read_json(adversarial.RECEIPT)["cases"][0]
+    assert case["status"] == "pass" and case["exit_ok"] is False
+    assert "no input" in case["error"]
+
+
+def test_a_new_package_without_adversarial_cases_goes_back_before_anything_runs(
+        tmp_path, project, plates, monkeypatch):
+    files = plate_files(NAME, REFUSES)
+    del files[adversarial.FILE]
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    monkeypatch.setattr(create_ops, "smoke", lambda *a, **k: pytest.fail("ran"))
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "structure"
+    assert "declares no adversarial cases" in result.stdout
+
+
+def test_an_edit_need_not_declare_adversarial_cases(tmp_path, monkeypatch):
+    ctx = nn.RunContext(tmp_path / "run", facts={"name": NAME, "revision_of": f"{NAME}/plate"})
+    ctx.write_json("brief.json", {"task_refs": [], "data_node": False})
+    kwargs = {}
+    monkeypatch.setattr(create_ops, "check_package", lambda name, **kw: kwargs.update(kw) or [])
+    monkeypatch.setattr(package_check, "edit_keeps", lambda ctx: [])
+    assert package_check.structural(ctx, tmp_path) == []
+    assert kwargs["requires_adversarial"] is False and kwargs["is_new"] is False
+    ctx.facts["revision_of"] = ""
+    package_check.structural(ctx, tmp_path)
+    assert kwargs["requires_adversarial"] is True
+
+
+def _declare(root: Path, cases, fixtures=("fixtures/no-plates/notes.txt",)) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    for relative in fixtures:
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_text("x\n")
+    if cases is not None:
+        (root / adversarial.FILE).write_text(cases if isinstance(cases, str)
+                                            else json.dumps(cases))
+    return root
+
+
+_CASE = {"name": "no plates", "why": "nothing to summarise", "expect": "fail",
+         "knobs": {"input_dir": "./fixtures/no-plates"}}
+_MODES = {f"{NAME}/plate": ["input_dir"]}
+
+
+@pytest.mark.parametrize("cases, required, found", [
+    ([_CASE], True, ""),
+    (None, False, ""),
+    (None, True, "declares no adversarial cases"),
+    ("[{not json", False, "is not valid JSON"),
+    ([], False, "declares 0 cases"),
+    ([_CASE, _CASE, _CASE], False, "declares 3 cases"),
+    ([{**_CASE, "expect": "pass"}], False, "expect is 'pass'"),
+    ([{**_CASE, "why": ""}], False, "has no 'why'"),
+    ([{**_CASE, "knobs": {"input_dir": 3}}], False, "knobs must be a non-empty object"),
+    ([{**_CASE, "knobs": {"folder": "x"}}], False, "sets folder, which plate_pkg/plate does not"),
+    ([{**_CASE, "mode": "other"}], False, "names the mode 'other'"),
+    ([{**_CASE, "knobs": {"input_dir": "./fixtures/missing"}}], False, "names nothing"),
+    ([{**_CASE, "knobs": {"input_dir": "./../outside"}}], False, "leaves the package"),
+    ([{**_CASE, "knobs": {"input_dir": "./fixtures/empty"}}], False, "is empty"),
+    ([{**_CASE, "knobs": {"input_dir": "./fixtures/blank.txt"}}], False, "is empty"),
+])
+def test_the_adversarial_declaration_is_checked_without_running(tmp_path, cases, required,
+                                                                found):
+    root = _declare(tmp_path / NAME, cases)
+    (root / "fixtures" / "empty").mkdir()
+    (root / "fixtures" / "blank.txt").write_text("")
+    (tmp_path / "outside").mkdir()
+    problems = adversarial.problems(root, required=required, modes=_MODES, package=NAME)
+    if not found:
+        assert problems == []
+    else:
+        assert len(problems) == 1 and found in problems[0], problems
+
+
+@pytest.mark.parametrize("expect, ok, score, smoke_score, status", [
+    ("fail", False, None, 3.0, "pass"),
+    ("fail", True, 0.0, 3.0, "finding"),
+    ("no_success", False, None, 3.0, "pass"),
+    ("no_success", True, 0.0, 3.0, "pass"),
+    ("no_success", True, 2.0, 3.0, "finding"),
+    # A mode whose smoke scored 0 cannot say "no success" by its score, nor a run with none.
+    ("no_success", True, 0.0, 0.0, "finding"),
+    ("no_success", True, None, 3.0, "finding"),
+])
+def test_an_adversarial_run_is_judged_by_what_it_claimed(expect, ok, score, smoke_score, status):
+    case = {**_CASE, "expect": expect}
+    assert adversarial.verdict(case, ok=ok, timed_out=False, error="" if ok else "ValueError: x",
+                               score=score, smoke_score=smoke_score)[0] == status
+    if smoke_score == 0.0 or (ok and score is None):
+        assert "cannot tell success from failure" in adversarial.verdict(
+            case, ok=ok, timed_out=False, error="", score=score, smoke_score=smoke_score)[1]
+    # Stopped, or unable to start: not judged.
+    assert adversarial.verdict(case, ok=False, timed_out=True, error="", score=None,
+                               smoke_score=smoke_score)[0] == "inconclusive"
+    assert adversarial.verdict(case, ok=False, timed_out=False, error="no model configured",
+                               score=None, smoke_score=smoke_score)[0] == "inconclusive"
+    assert adversarial.verdict(case, ok=False, timed_out=False, error="", score=None,
+                               smoke_score=smoke_score, returncode=-9)[0] == "inconclusive"
+
+
+@pytest.mark.parametrize("error", [
+    "ModuleNotFoundError: No module named 'shopkit'",  # the crashing check it ran
+    "the generated check timed out after 30 s",
+    "ValueError: the defect does not reproduce",
+])
+def test_the_modes_own_failure_on_a_case_is_what_the_case_wants(error):
+    """failure_kind reads these words as "could not run"; on a case they are the mode
+    failing cleanly, which is a pass."""
+    assert adversarial.verdict(_CASE, ok=False, timed_out=False, error=error, score=None,
+                               smoke_score=3.0, returncode=1)[0] == "pass"
+
+
+def test_task_bound_cases_not_required(tmp_path):
+    """A Task-bound harness's adversarial cases are not required: the Task's scorer
+    decides success, and the harness has no scoring logic to tempt."""
+    root = _declare(tmp_path / NAME, None)
+    problems = adversarial.problems(root, required=True, modes=_MODES, package=NAME,
+                                    task_bound=True)
+    assert not any("declares no adversarial cases" in p for p in problems), problems
+
+
+def test_task_bound_verdict_passes_any_case():
+    """A Task-bound harness's adversarial verdict always passes: the Task's scorer
+    decides success, with or without a fixture."""
+    case_no_fixture = {"name": "wrong_numbers", "why": "tempts a false success",
+                       "expect": "no_success", "knobs": {"attempts": "1"}}
+    status, reason = adversarial.verdict(case_no_fixture, ok=True, timed_out=False,
+                                         error="", score=1.0, smoke_score=1.0,
+                                         task_bound=True)
+    assert status == "pass"
+    assert "Task" in reason
+
+    case_with_fixture = {**_CASE, "expect": "no_success"}
+    status, reason = adversarial.verdict(case_with_fixture, ok=True, timed_out=False,
+                                          error="", score=1.0, smoke_score=1.0,
+                                          task_bound=True)
+    assert status == "pass"
+    assert "Task" in reason
+
+
+def _readme(root: Path, usage: str) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "README.md").write_text(f"# {NAME}\n\nSummarises plates.\n\n## Usage\n{usage}\n")
+    return root
+
+
+@pytest.mark.parametrize("usage, required, found", [
+    (f"`refactory ceo {NAME}/plate --knob input_dir=<a folder of CSVs>`", True, ""),
+    (f"```\n$ REFACTORY_PROJECT=. uv run refactory ceo {NAME}/plate \\\n"
+     "    --knob input_dir=plates\n```", True, ""),
+    ("Run it from the CLI.", False, ""),
+    ("`refactory ceo` runs a mode; `refactory --help` lists the verbs.", False, ""),
+    ("`refactory run` runs it.", False, "invalid choice: 'run'"),
+    ("Run it from the CLI.", True, "shows no command that runs the mode"),
+    (f"`refactory run {NAME}/plate --knob input_dir=plates`", False,
+     "is not a refactory command (refactory: error: argument verb: invalid choice: 'run'"),
+    (f"`refactory ceo {NAME}/plate --input-dir plates`", False, "is not a refactory command"),
+    ("`refactory ceo other_pkg/plate`", False, "runs other_pkg/plate, not a mode of this"),
+    (f"`refactory ceo {NAME}/summary`", False, f"runs {NAME}/summary, which the package"),
+    (f"`refactory ceo {NAME}/plate --knob folder=plates`", False,
+     "sets the knob 'folder', which plate_pkg/plate does not declare: input_dir"),
+    (f"`refactory ceo {NAME}/plate --knob input_dir`", False, "a knob is set as --knob"),
+    (f"`refactory optimize {NAME}/summary`", False, "which the package does not have"),
+    # What a shell would read, not what the line says beside it.
+    (f"```\nrefactory ceo {NAME}/plate --knob input_dir=plates  # run it\n```", True, ""),
+    (f"```\nrefactory ceo {NAME}/plate --knob input_dir=plates | tee log\n```", True, ""),
+    (f"```\nrefactory ceo {NAME}/plate --knob input_dir=plates > out 2>&1\n```", True, ""),
+    (f"```\nrefactory ceo {NAME}/plate --knob input_dir=a; ls out\n```", True, ""),
+    (f"```\nrefactory ceo {NAME}/plate --knob input_dir=a && cat out\n```", True, ""),
+    (f"`refactory ceo {NAME}/plate --knob input_dir=plates ...`", True, ""),
+    (f"`refactory ceo {NAME}/plate [--knob input_dir=<v>]`", True, ""),
+    ("It was made with `refactory ceo --mode create`.", False, ""),
+    (f"`refactory ceo {NAME}/plate --knob input_dir=it's`", False, ""),
+    (f"```\nrefactory run {NAME}/plate | tee log\n```", False, "invalid choice: 'run'"),
+])
+def test_the_readmes_run_commands_are_real_invocations_of_the_package(tmp_path, usage, required,
+                                                                      found):
+    root = _readme(tmp_path / NAME, usage)
+    problems = create_ops.readme_command_problems(root, NAME, _MODES, required=required)
+    if not found:
+        assert problems == []
+    else:
+        assert len(problems) == 1 and found in problems[0], problems
+
+
+@pytest.mark.parametrize("command, argv", [
+    ("refactory ceo p/m --knob a=b  # note", ["ceo", "p/m", "--knob", "a=b"]),
+    ("refactory ceo p/m > out 2>&1", ["ceo", "p/m"]),
+    ("refactory ceo p/m --knob d=<a folder> [--knob x=<v>] ...", ["ceo", "p/m", "--knob", "d=VALUE"]),
+    ("refactory ceo 'p/m", None),
+])
+def test_a_documented_command_is_read_as_a_shell_reads_it(command, argv):
+    assert create_ops.readme_argv(command) == argv
+
+
+def test_an_invented_run_command_goes_back_before_anything_runs(tmp_path, project, plates,
+                                                                monkeypatch):
+    files = plate_files(NAME, REFUSES)
+    files["README.md"] = files["README.md"].replace("refactory ceo", "refactory run")
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    monkeypatch.setattr(create_ops, "smoke", lambda *a, **k: pytest.fail("ran"))
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "structure"
+    assert f"`refactory run {NAME}/plate" in result.stdout
+    assert f"refactory ceo {NAME}/<mode> --knob <name>=<value>" in result.stdout
+
+
+_HELPER = '''\
+"""Shared plate helpers, a sibling package in the person's project."""
+from refactory_dsh.nn import Package
+
+PACKAGE = Package(name="plate_helpers", description="helpers", modes=(), ops=())
+'''
+
+
+def test_the_view_imports_siblings_and_shadows_the_installed_version(tmp_path, project, plates,
+                                                                     monkeypatch):
+    """The commit's package imports a sibling of the person's project, and wins over the
+    version of itself already installed there (an edit); the run directory, inside the
+    project here, is not linked into the view."""
+    helpers = registry.workspace_root(project) / "plate_helpers"
+    helpers.mkdir(parents=True)
+    (helpers / "__init__.py").write_text(_HELPER)
+    (helpers / "rows.py").write_text(
+        "def count(paths):\n"
+        "    return sum(max(0, len(p.read_text().splitlines()) - 1) for p in paths)\n")
+    installed = registry.workspace_root(project) / NAME
+    installed.mkdir()
+    (installed / "__init__.py").write_text("raise ImportError('the installed version')\n")
+    (project / "notes").mkdir()
+    files = plate_files(NAME, REFUSES.replace(
+        "    rows = _rows(tables)",
+        "    from refactory_packages.plate_helpers.rows import count\n"
+        "    rows = count(tables) * 10"))
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    brief = ctx.read_json("brief.json")
+    ctx.workdir = project / ".factory" / "runs" / "r1"
+    ctx.workdir.mkdir(parents=True)
+    ctx.write_json("brief.json", brief)
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    assert ctx.read_json("smoke.json")["score"] == 30.0
+    view = Path(result.payload["view"])
+    linked = registry.workspace_root(view) / "plate_helpers"
+    assert linked.is_symlink() and linked.resolve() == helpers.resolve()
+    assert (view / "notes").is_symlink()
+    assert not (view / ".factory" / "runs").exists()
+    assert not (registry.workspace_root(view) / NAME).is_symlink()
+
+
+def test_the_builders_command_checks_its_working_tree(tmp_path, project, monkeypatch):
+    """`refactory-package-check` on the builder's PATH checks the clone's files as they
+    are, uncommitted ones too, with the brief's requirements, and says what is wrong."""
+    clone = tmp_path / "node" / "repo"
+    _commit(clone, plate_files(NAME, REFUSES))
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / "brief.json").write_text(json.dumps({"task_refs": [], "data_node": False,
+                                                    "requires_input": ["input_dir"]}))
+    prepared = {"path": str(clone), "base": "", "env": {"PATH": "/usr/bin"}}
+    package_check.install(workdir, tmp_path / "node", prepared,
+                          {"name": NAME, "acceptance": "package"})
+    bin_dir = tmp_path / "node" / "bin"
+    assert prepared["env"]["PATH"] == f"{bin_dir}:/usr/bin"
+    command = bin_dir / package_check.COMMAND
+    env = {**os.environ, "PATH": prepared["env"]["PATH"]}
+    done = subprocess.run([str(command)], cwd=clone, env=env, capture_output=True, text=True,
+                          timeout=300, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "passes the structural check" in done.stdout
+    (clone / "README.md").write_text("# plates\n")  # not committed
+    done = subprocess.run([str(command)], cwd=clone, env=env, capture_output=True, text=True,
+                          timeout=300, check=False)
+    assert done.returncode == 1
+    assert "README is missing sections" in done.stdout
+    (clone / "README.md").write_text(plate_files(NAME, REFUSES)["README.md"])
+    (clone / adversarial.FILE).unlink()  # a new package must declare its cases
+    done = subprocess.run([str(command)], cwd=clone, env=env, capture_output=True, text=True,
+                          timeout=300, check=False)
+    assert done.returncode == 1 and "declares no adversarial cases" in done.stdout
+    # Its view lives in the clone's own folder, which never reaches the change.
+    assert (clone / ".refactory" / "package-check" / "view").is_dir()
+
+
+def test_a_package_workspace_s_python_imports_refactory_dsh(tmp_path, project):
+    """C50 (d2_m6): the verifier's `python` could not import refactory_dsh, so it stubbed
+    it. A package workspace's `python` and `python3` are refactory's own interpreter."""
+    clone = tmp_path / "node" / "repo"
+    _commit(clone, plate_files(NAME, REFUSES))
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / "brief.json").write_text(json.dumps({"task_refs": [], "data_node": False}))
+    prepared = {"path": str(clone), "base": "", "env": {"PATH": "/usr/bin:/bin"}}
+    package_check.install(workdir, tmp_path / "node", prepared,
+                          {"name": NAME, "acceptance": "package"})
+    env = {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", "VIRTUAL_ENV")}
+    env["PATH"] = prepared["env"]["PATH"]
+    import sys
+
+    for name in ("python", "python3"):
+        done = subprocess.run(
+            [name, "-c", "import sys, refactory_dsh.nn as nn; print(nn.Mode.__name__, sys.executable)"],
+            cwd=clone, env=env, capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.split() == ["Mode", sys.executable], done.stdout
+
+
+@pytest.mark.parametrize("revision_of, blocks", [("", True), (f"{NAME}/plate", False)],
+                         ids=["create", "edit"])
+def test_the_builders_command_follows_create_or_edit_on_the_readme(tmp_path, project,
+                                                                   revision_of, blocks):
+    """Review round 1, M9: a README problem blocks a new package's check and only warns on
+    an edit's, so the builder's command does the same: it follows the run."""
+    clone = tmp_path / "node" / "repo"
+    _commit(clone, {**plate_files(NAME, REFUSES), "README.md": "# plates\n"})
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / "brief.json").write_text(json.dumps({"task_refs": [], "data_node": False,
+                                                    "requires_input": ["input_dir"]}))
+    prepared = {"path": str(clone), "base": "", "env": {"PATH": "/usr/bin"}}
+    package_check.install(workdir, tmp_path / "node", prepared,
+                          {"name": NAME, "acceptance": "package", "revision_of": revision_of})
+    context = json.loads((tmp_path / "node" / package_check.CONTEXT).read_text())
+    assert context["is_new"] is blocks
+    done = subprocess.run([str(tmp_path / "node" / "bin" / package_check.COMMAND)], cwd=clone,
+                          env={**os.environ, "PATH": prepared["env"]["PATH"]},
+                          capture_output=True, text=True, timeout=300, check=False)
+    assert done.returncode == (1 if blocks else 0), done.stdout + done.stderr
+    assert ("README is missing sections" in done.stdout) is blocks
+
+
+def test_the_clone_gets_the_command_only_on_a_package_run(tmp_path, monkeypatch):
+    from refactory_dsh import clones, targeted_tests
+
+    installed = []
+    monkeypatch.setattr(clones, "_prepare", lambda *a, **k: {"path": "p", "base": "b", "env": {}})
+    monkeypatch.setattr(targeted_tests, "install", lambda *a: None)
+    monkeypatch.setattr(package_check, "install", lambda *a: installed.append(a[3]))
+    clones.prepare(tmp_path, tmp_path, "attempt", facts={"check": "pytest"}, command_timeout_s=1)
+    assert installed == []
+    clones.prepare(tmp_path, tmp_path, "attempt", facts={"acceptance": "package"},
+                   command_timeout_s=1)
+    assert installed == [{"acceptance": "package"}]
+
+
+# ── the seam in design's check ops (`design_ops`, acceptance "package") ─────────────────
+
+
+#: The test-suite steps of design's check a package check took, by name (`_design_ctx`).
+CALLED: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def _no_test_suite_steps():
+    CALLED.clear()
+    yield
+    assert CALLED == [], f"a package check must not call {CALLED}"
+
+
+def _design_ctx(tmp_path, monkeypatch, **facts) -> nn.RunContext:
+    """A design build loop's check context, at an attempt in a recorded worktree, where
+    every test-suite step design's check takes is recorded (and refused) if it ran."""
+    from refactory_dsh import base_check, delivery, design_ops, repo_change, unbuilt_check
+
+    found = SimpleNamespace(path=str(tmp_path), head="c1", base="c0", target=str(tmp_path))
+    monkeypatch.setattr(worktree, "recorded", lambda _run: found)
+
+    def never(name):
+        def refuse(*_args, **_kwargs):
+            CALLED.append(name)
+            raise AssertionError(f"a package check must not call {name}")
+        return refuse
+
+    monkeypatch.setattr(base_check, "filter_check", never("base_check.filter_check"))
+    monkeypatch.setattr(base_check, "compute_test_guardedness",
+                        never("base_check.compute_test_guardedness"))
+    monkeypatch.setattr(design_ops, "enforce_guardedness", never("enforce_guardedness"))
+    monkeypatch.setattr(unbuilt_check, "scan_unbuilt_packages", never("the unbuilt scan"))
+    monkeypatch.setattr(repo_change, "check_steps", never("the check command"))
+    monkeypatch.setattr(delivery, "record_full_check", never("delivery.record_full_check"))
+    return nn.RunContext(tmp_path / "run", facts={
+        "name": NAME, "check": package_check.COMMAND, "commit": "c1", "brief": "b",
+        "artifact": str(tmp_path), "acceptance": "package", **facts})
+
+
+FAILED = sandbox.SandboxResult(
+    ok=False, returncode=1,
+    stdout=package_check.problems_text(["the README is missing sections on: outputs"]))
+
+
+@pytest.mark.parametrize("beside_reviews", [True, False])
+def test_a_failing_package_check_goes_back_like_a_failing_check(tmp_path, monkeypatch,
+                                                                beside_reviews):
+    """No base comparison, no guardedness, no unbuilt scan and no stop as "unavailable":
+    the package check's findings go back to the builder as a failed check's do."""
+    from refactory_dsh import create_ops as ops, design_ops
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    attempts = []
+    monkeypatch.setattr(package_check, "check",
+                        lambda ctx, *, attempt="": attempts.append(attempt) or FAILED)
+    repaired = []
+    monkeypatch.setattr(ops, "repair", lambda ctx, findings, **kw: repaired.append(findings)
+                        or nn.Verdict("reloop", findings[0]))
+    verdict = design_ops._full_check(ctx, package_check.COMMAND, 180, {}, None,
+                                     beside_reviews=beside_reviews, check_attempt="a1")
+    assert attempts == ["a1"]
+    assert verdict == "reloop"
+    assert "README is missing sections on: outputs" in verdict.reason
+    assert repaired == ([] if beside_reviews else [[verdict.reason]])
+    record = ctx.read_json("check-record.json")
+    assert record["status"] == "fail" and "README is missing" in record["validation"]
+    assert "README is missing" in ctx.read_text("check.txt")
+    evidence = ctx.read_json("authoring-evidence.json")
+    assert evidence["validation"]["status"] == "code_failure"
+    assert evidence["validation"]["check_attempt"] == "a1"
+
+
+def test_a_passing_package_check_proceeds(tmp_path, monkeypatch):
+    from refactory_dsh import design_ops
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(package_check, "check", lambda ctx, *, attempt="": sandbox.SandboxResult(
+        ok=True, stdout="the package check passed"))
+    verdict = design_ops._full_check(ctx, package_check.COMMAND, 180, {}, None,
+                                     beside_reviews=True, check_attempt="a1")
+    assert verdict == "proceed"
+    assert ctx.read_json("check-record.json")["status"] == "pass"
+    assert ctx.read_json("authoring-evidence.json")["validation"]["status"] == "pass"
+
+
+def test_the_check_evidence_carries_the_smokes_and_the_comparisons_receipts(tmp_path,
+                                                                             monkeypatch):
+    """Review round 1, M24: the evidence the reviewers read as authoritative holds the
+    package check's own receipts, as the smoke gate's did."""
+    from refactory_dsh import design_ops
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+
+    def passing(ctx, *, attempt=""):
+        ctx.write_json("smoke.json", {"status": "pass", "score": 3.0, "workdir": "/w"})
+        ctx.write_json("revision.json", {"revision_of": "src/mode", "before_score": 2.0})
+        return sandbox.SandboxResult(ok=True, stdout="the package check passed")
+
+    monkeypatch.setattr(package_check, "check", passing)
+    design_ops._full_check(ctx, package_check.COMMAND, 180, {}, None, beside_reviews=True,
+                           check_attempt="a1")
+    validation = ctx.read_json("authoring-evidence.json")["validation"]
+    assert validation["smoke"] == {"status": "pass", "score": 3.0, "workdir": "/w"}
+    assert validation["revision"] == {"revision_of": "src/mode", "before_score": 2.0}
+
+
+def test_a_package_is_held_to_its_declared_inputs(tmp_path, project, plates, monkeypatch):
+    """Review round 1, M29: the structural check, the self-check on the loop, holds the
+    package to the inputs the brief declares: one that does not take input_dir goes back."""
+    from tests_support import good_files
+
+    ctx = _run(tmp_path, monkeypatch, good_files(NAME), plates, declared=("input_dir",))
+    problems = package_check.self_check(ctx, "a1")
+    assert any("input_dir" in problem for problem in problems), problems
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "requires_input": []})
+    assert package_check.self_check(ctx, "a2") == []
+
+
+def test_a_package_attempt_is_checked_whole_without_a_targeted_pass(tmp_path, monkeypatch):
+    from refactory_dsh import design_ops, failfast
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "check", lambda ctx, *, attempt="": FAILED)
+    verdict = design_ops.check_artifact(ctx, check_attempt="a1")
+    assert verdict == "reloop" and "README is missing" in verdict.reason
+
+
+def test_the_package_self_check_is_the_whole_package_check(tmp_path, monkeypatch):
+    """`prepare_check`'s self-check on a package attempt is the whole package check -- the
+    structure, the smoke on the brief's samples and the empty-input run -- under its own
+    attempt label: what fails goes back as a fix-up naming the stage, spending no attempt;
+    a pass goes on to the reviews. No test command runs."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    labels: list[str] = []
+    outcomes = [
+        (False, "ValueError: /plates is not a git repository", "smoke"),
+        (False, package_check.problems_text(["ops.py:3 bakes `inline_items`"]), "structure"),
+        (True, "the package check passed", "pass"),
+    ]
+
+    def check(ctx, *, attempt=""):
+        labels.append(attempt)
+        ok, detail, stage = outcomes.pop(0)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
+    verdict = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert verdict == "reloop"
+    assert verdict.reason.startswith("self-check fix-up 1 of 2: the mode failed when run on "
+                                     "the brief's samples, before any review ran")
+    assert "is not a git repository" in verdict.reason
+    assert ctx.facts["self_check_fixup_count"] == 1 and "attempts_used" not in ctx.facts
+    verdict = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert verdict.reason.startswith("self-check fix-up 2 of 2: the package check found "
+                                     "problems in its structure")
+    assert design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a3") == "proceed"
+    assert labels == ["a1.self", "a2.self", "a3.self"]
+    entries = design_ops._self_checks(ctx)
+    assert [(e["outcome"], e["stage"]) for e in entries] == [
+        ("fixup", "smoke"), ("fixup", "structure"), ("pass", "pass")]
+    assert entries[-1]["selection"] == [package_check.COMMAND]
+
+
+def test_a_package_run_is_prepared_without_a_check_command_or_its_probe(tmp_path, monkeypatch):
+    from refactory_dsh import check_probe, delivery, design_ops, finish, repo_change
+
+    monkeypatch.setattr(check_probe, "probe_check", lambda *a: pytest.fail("probed"))
+    monkeypatch.setattr(repo_change, "wants_worktree", lambda ctx: True)
+    monkeypatch.setattr(repo_change, "locate", lambda *a, **k: {})
+    monkeypatch.setattr(delivery, "refine_task", lambda ctx, task: task)
+    monkeypatch.setattr(delivery, "plan_run", lambda ctx, task: {})
+    monkeypatch.setattr(finish, "prepare", lambda ctx, refining: {})
+    monkeypatch.setattr(sandbox, "model_readiness", lambda *a, **k: {})
+    ctx = nn.RunContext(tmp_path / "run", task={"name": NAME, "brief": "summarise plates"})
+    facts = design_ops.prepare_design(ctx, acceptance="package")
+    assert facts["check"] == package_check.COMMAND
+    assert facts["acceptance"] == "package" and facts["check_probe_warning"] == ""
+    # Design's own run is prepared as it always was: no acceptance fact, a check needed.
+    with pytest.raises(ValueError, match="design-mode needs a check"):
+        design_ops.prepare_design(ctx)
+    with pytest.raises(ValueError, match="acceptance 'pr' is not one of"):
+        design_ops.prepare_design(ctx, acceptance="pr")
+
+
+def test_acceptance_defaults_to_tests_and_refuses_anything_else(tmp_path):
+    from refactory_dsh import design_ops
+
+    assert design_ops.acceptance(nn.RunContext(tmp_path, facts={})) == "tests"
+    assert design_ops.acceptance(nn.RunContext(tmp_path, facts={"acceptance": "package"})) == "package"
+    with pytest.raises(ValueError, match="not one of"):
+        design_ops.acceptance(nn.RunContext(tmp_path, facts={"acceptance": "lint"}))
+
+
+# ── the review rounds' input windows resolve inputs as the smoke does (review round 1, M1)
+
+
+def _defaults_to(files: dict[str, str], folder: Path) -> dict[str, str]:
+    """The plate package with ``input_dir`` defaulting to ``folder``."""
+    return {**files, "mode.py": files["mode.py"].replace(
+        'nn.Knob("", "str", description="folder of plate CSVs")',
+        f'nn.Knob({str(folder)!r}, "str", description="folder of plate CSVs")')}
+
+
+def _reviewer_writes(ctx, path: Path) -> str:
+    """Open the attempt's review round, write into ``path`` as a reviewer that ran the
+    package on the person's input would, and return what the round's check says."""
+    view = package_check.open_review_window(ctx, "a1")
+    assert Path(view).is_dir()
+    path.write_text("well,value\nA1,9\n")
+    return package_check.review_window_damage(ctx, "a1")
+
+
+def test_a_declared_input_with_no_sample_is_watched_at_its_default(tmp_path, project,
+                                                                    monkeypatch):
+    """The brief declares input_dir and names no sample: the round watches the folder the
+    mode defaults to, as the smoke does."""
+    folder = tmp_path / "default-plates"
+    folder.mkdir()
+    (folder / "p1.csv").write_text("well,value\nA1,0.1\n")
+    ctx = _run(tmp_path, monkeypatch, _defaults_to(plate_files(NAME, REFUSES), folder), folder)
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {}})
+    said = _reviewer_writes(ctx, folder / "p1.csv")
+    assert "a review run of the package modified the person's input" in said
+    assert str(folder / "p1.csv") in said
+
+
+def test_an_undeclared_input_like_default_folder_is_watched(tmp_path, project, monkeypatch):
+    """The C1 incident: a knob nobody declared defaults to a folder in the person's project,
+    which the mode could change. The round watches it, as the smoke does."""
+    folder = project / "plates"
+    folder.mkdir()
+    (folder / "p1.csv").write_text("well,value\nA1,0.1\n")
+    ctx = _run(tmp_path, monkeypatch, _defaults_to(plate_files(NAME, REFUSES), folder), folder,
+               declared=())
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {}})
+    said = _reviewer_writes(ctx, folder / "p1.csv")
+    assert "modified the person's input" in said and str(folder / "p1.csv") in said
+
+
+_SOURCE_MODE = '''\
+"""Summarise every file of a folder, one item each."""
+from refactory_dsh import nn
+
+OPS = "refactory_packages.{name}.ops"
+
+
+class Plate(nn.Mode):
+    name = "plate"
+    description = "count the files of a folder"
+
+    @classmethod
+    def declare(cls):
+        return {{"min_items": nn.Knob(1, "int", lo=1, hi=10)}}
+
+    def build(self):
+        graph = nn.Graph()
+        graph.add(nn.Node("data", "data", subgraph_entry="work", subgraph_exit="work",
+                          source_path={source!r}, source_format="directory",
+                          writes=("current_item.json",), produces=("item_scores",)))
+        graph.add(nn.Node("work", "op", call=OPS + ":record", knobs=("min_items",),
+                          reads=("current_item.json",), writes=("seen.json",),
+                          produces=("value",)))
+        graph.connect("data", "work")
+        return graph
+
+    def score(self, run):
+        return 0.0
+'''
+
+
+def test_a_data_node_source_is_watched(tmp_path, project, monkeypatch):
+    """A data node reading a source_path: the round watches that folder, as the smoke does."""
+    from tests_support import good_data_files
+
+    folder = tmp_path / "items"
+    folder.mkdir()
+    (folder / "p1.csv").write_text("well,value\nA1,0.1\n")
+    files = good_data_files(NAME, "unused:Task")
+    files["mode.py"] = _SOURCE_MODE.format(name=NAME, source=str(folder))
+    files["__init__.py"] = files["__init__.py"].replace("Chore", "Plate")
+    ctx = _run(tmp_path, monkeypatch, files, folder, declared=())
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {}})
+    said = _reviewer_writes(ctx, folder / "p1.csv")
+    assert "modified the person's input" in said and str(folder / "p1.csv") in said
+
+
+def test_the_judging_window_catches_a_write_after_the_reviews(tmp_path, project, plates,
+                                                              monkeypatch):
+    """M2: the probe rerun, a QA re-run, the QA judge and the overwatch run after the
+    review round is closed; the judging window (opened from the review round's inputs)
+    catches a write they make, and a repeat after a send-back stops the run."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    package_check.open_review_window(ctx, "a1")
+    assert package_check.review_window_damage(ctx, "a1") == ""
+    package_check.open_window(ctx, "a1", "judging")
+    (plates / "p1.csv").write_text("well,value\nA1,9\n")
+    said = package_check.window_damage(ctx, "a1", "judging")
+    assert "after the reviews" in said and str(plates / "p1.csv") in said
+    package_check.open_review_window(ctx, "a2")
+    package_check.open_window(ctx, "a2", "judging")
+    (plates / "p1.csv").write_text("well,value\nA1,10\n")
+    with pytest.raises(BuildLoopStop, match="written again"):
+        package_check.window_damage(ctx, "a2", "judging")
+
+
+def _counting_smokes(monkeypatch) -> list[str]:
+    """Count the smoke runs the package check makes (the new mode's, the empty-input
+    run's and each adversarial case's, each one `sandbox.smoke` call)."""
+    calls: list[str] = []
+    real = sandbox.smoke
+
+    def smoke(identifier, workdir, **kwargs):
+        calls.append(str(workdir))
+        return real(identifier, workdir, **kwargs)
+
+    monkeypatch.setattr(sandbox, "smoke", smoke)
+    return calls
+
+
+def _case_runs(calls: list[str]) -> list[str]:
+    """The adversarial cases' runs among `_counting_smokes`'s."""
+    return [call for call in calls if "smoke-adversarial" in call]
+
+
+def test_the_check_reuses_the_self_checks_smoke_on_the_same_commit(tmp_path, project, plates,
+                                                                    monkeypatch):
+    """The check beside the reviews stands on the self-check's smoke and empty-input run
+    when it checks the very tree the self-check passed, with the same samples, settings
+    and input: one smoke per round, the receipts restored and the reuse recorded. The
+    structure is checked again."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    calls = _counting_smokes(monkeypatch)
+    own = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert own.ok, own.stdout
+    # The self-check ran the package's adversarial case beside its smoke, in its own window.
+    assert len(_case_runs(calls)) == 1
+    cases = ctx.read_json(adversarial.RECEIPT)
+    assert cases["status"] == "pass" and cases["cases"][0]["ran"] is True
+    own_guard = Path(own.payload["view"]).parent / "a1.self.guard"
+    assert (own_guard / "adversarial" / input_guard.BASELINE_FILE).is_file()
+    ran = len(calls)
+    smoke = ctx.read_json("smoke.json")
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    # It ran nothing again: the smoke, the empty-input run and the case were the
+    # self-check's, and their receipts are restored.
+    assert len(calls) == ran, calls
+    assert ctx.read_json(adversarial.RECEIPT) == cases == result.payload["adversarial"]
+    assert not (Path(result.payload["view"]).parent / "a1.guard" / "adversarial").exists()
+    assert result.payload["reused_from"] == "a1.self"
+    assert "were the self-check's, a1.self" in result.stdout
+    assert ctx.read_json("smoke.json") == smoke
+    assert ctx.read_json(empty_input.RECEIPT)["status"] == "pass"
+
+
+@pytest.mark.parametrize("why", ["missing", "could not run"])
+def test_a_case_the_self_check_did_not_judge_runs_beside_the_reviews(
+        tmp_path, project, plates, monkeypatch, why):
+    """A case missing from the self-check's record, or one the platform kept from running
+    (a killed run), runs beside the reviews; the self-check's other verdicts stand."""
+    files = {**plate_files(NAME, REFUSES), "fixtures/notes/n.txt": "notes\n",
+             adversarial.FILE: json.dumps([_CASE, {**_CASE, "name": "notes",
+                                                   "knobs": {"input_dir": "./fixtures/notes"}}])}
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    real = sandbox.smoke
+    killed = {"on": why == "could not run"}
+
+    def smoke(identifier, workdir, **kwargs):
+        if killed["on"] and "smoke-adversarial" in str(workdir) and _ran_case(workdir) == "notes":
+            return sandbox.SandboxResult(ok=False, returncode=-9, payload={})
+        return real(identifier, workdir, **kwargs)
+
+    monkeypatch.setattr(sandbox, "smoke", smoke)
+    assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
+    kept = ctx.workdir / package_check.ACCEPT / package_check.SELF_CHECK_PASS
+    record = json.loads(kept.read_text())
+    if why == "missing":
+        receipt = record["receipts"][adversarial.RECEIPT]
+        receipt["cases"] = [c for c in receipt["cases"] if c["name"] != "notes"]
+        kept.write_text(json.dumps(record))
+    else:
+        [notes] = [c for c in record["receipts"][adversarial.RECEIPT]["cases"]
+                   if c["name"] == "notes"]
+        assert notes["status"] == "inconclusive" and notes["ran"] is False
+    killed["on"] = False
+    calls = _counting_smokes(monkeypatch)
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    assert result.payload["reused_from"] == "a1.self"
+    assert [_ran_case(call) for call in _case_runs(calls)] == ["notes"]
+    assert "1 case(s) it had not judged ran here" in result.stdout
+    statuses = {c["name"]: (c["status"], c["ran"]) for c in result.payload["adversarial"]["cases"]}
+    assert statuses == {_CASE["name"]: ("pass", True), "notes": ("pass", True)}
+
+
+def _ran_case(workdir) -> str:
+    """Which case a run in ``workdir`` was, by the fixture its input was copied from."""
+    copies = Path(workdir) / "input-copies"
+    return "notes" if any(copies.rglob("n.txt")) else "plates"
+
+
+@pytest.mark.parametrize("change", ["commit", "input", "knob", "brief", "linked"])
+def test_the_check_runs_the_smoke_again_when_anything_differs(tmp_path, project, plates,
+                                                              monkeypatch, change):
+    """A fix-up's commit, a change to the person's input or a smoke setting since the
+    self-check: the check runs the smoke and the empty-input run itself."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    calls = _counting_smokes(monkeypatch)
+    assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
+    ran = len(calls)
+    if change == "commit":
+        repo = tmp_path / "package-repo"
+        commit = _commit(repo, {"notes.txt": "a fix-up\n"})
+        monkeypatch.setattr(worktree, "recorded", lambda _run: SimpleNamespace(
+            path=str(repo), head=commit, base=commit))
+        ctx.set_fact("commit", commit)
+    elif change == "input":
+        (plates / "p2.csv").write_text("well,value\nB1,0.4\n")
+    elif change == "knob":
+        ctx.knobs["smoke_items"] = 2
+    elif change == "brief":
+        ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "brief": "summarise more"})
+    else:
+        # A sibling package in the person's project, linked into the view, changed.
+        sibling = registry.workspace_root(project) / "sibling_pkg"
+        sibling.mkdir(parents=True)
+        (sibling / "tasks.py").write_text("ITEMS = ()\n")
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    # The smoke, the empty-input run and the one case run again.
+    assert len(calls) == 2 * ran and len(_case_runs(calls)) == 2
+    assert "reused_from" not in result.payload
+
+
+def test_a_self_check_clears_the_last_ones_pass(tmp_path, project, plates, monkeypatch):
+    """Each self-check starts by removing the pass the last one kept: a self-check that then
+    fails leaves nothing for the check beside the reviews to stand on."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    kept = ctx.workdir / package_check.ACCEPT / package_check.SELF_CHECK_PASS
+    assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
+    assert kept.is_file()
+
+    def fails(*args, **kwargs):
+        raise ValueError("the inner loop failed on the sample")
+
+    monkeypatch.setattr(create_ops, "smoke", fails)
+    result = package_check.check(ctx, attempt="a2" + package_check.SELF_CHECK)
+    assert not result.ok and result.payload["stage"] == "smoke"
+    assert not kept.exists()
+
+
+# ── the self-check runs the smoke, the empty input and the cases at once (C39) ────
+
+
+def test_a_false_success_case_fails_the_self_check(tmp_path, project, plates, monkeypatch):
+    """m5: with the cases beside the reviews, a fix could not be checked before it spent a
+    send-back. In the self-check, a false success is a fix-up, with its reason."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, COUNTS_ANY_FILE), plates)
+    own = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert not own.ok
+    assert own.payload["stage"] == "adversarial"
+    assert "the case 'a folder with no plate CSV', declared to fail" in own.stdout
+    assert "adversarial cases" in package_check.STAGE_SAYS[own.payload["stage"]]
+    assert ctx.read_json(adversarial.RECEIPT)["status"] == "finding"
+    assert not (ctx.workdir / package_check.ACCEPT / package_check.SELF_CHECK_PASS).exists()
+
+
+def test_the_smoke_the_empty_input_and_the_cases_run_at_once(tmp_path, project, plates,
+                                                             monkeypatch):
+    """d2_m3: a case ran 1180 s after the smoke and the empty-input run. Run at once, the
+    check takes about as long as the slowest run, not their sum: three runs that each wait
+    `SLOW` seconds overlap, and the check's extra time is about one wait, not three."""
+    import threading
+    import time
+
+    SLOW = 4.0
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    started = time.monotonic()
+    assert package_check.check(ctx, attempt="a0" + package_check.SELF_CHECK).ok
+    quick = time.monotonic() - started
+    real = sandbox.smoke
+    spans: dict[str, tuple[float, float]] = {}
+    lock = threading.Lock()
+
+    def slow(identifier, workdir, **kwargs):
+        begun = time.monotonic()
+        time.sleep(SLOW)
+        result = real(identifier, workdir, **kwargs)
+        kind = Path(workdir).parent.name
+        with lock:
+            spans[kind] = (begun, time.monotonic())
+        return result
+
+    monkeypatch.setattr(sandbox, "smoke", slow)
+    started = time.monotonic()
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    took = time.monotonic() - started
+    assert result.ok, result.stdout
+    assert set(spans) == {"smoke", "smoke-empty-input", "smoke-adversarial"}, spans
+    # Every run was going while every other was: they overlapped.
+    assert max(begun for begun, _ in spans.values()) < min(end for _, end in spans.values())
+    # One wait's worth of extra time, not three (sequential would add 3 * SLOW).
+    print(f"concurrency: quick {quick:.1f} s, with three {SLOW:.0f} s waits {took:.1f} s "
+          f"(extra {took - quick:.1f} s; in sequence it would be at least {3 * SLOW:.0f} s)")
+    assert took - quick < 2 * SLOW, (quick, took)
+
+
+def test_an_inconclusive_case_is_a_warning_and_does_not_fail_the_self_check(
+        tmp_path, project, plates, monkeypatch, capsys):
+    """A case stopped before it ended (d2_m3: 1180 s, inconclusive) is a warning: the
+    self-check passes and says so, and the check beside the reviews stands on it."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    real = sandbox.smoke
+
+    def stopped(identifier, workdir, **kwargs):
+        if "smoke-adversarial" in str(workdir):
+            return sandbox.SandboxResult(ok=False, timed_out=True, returncode=-9,
+                                         timeout_kind="inactivity", elapsed_s=300.0)
+        return real(identifier, workdir, **kwargs)
+
+    monkeypatch.setattr(sandbox, "smoke", stopped)
+    own = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert own.ok, own.stdout
+    assert own.payload["adversarial"]["status"] == "inconclusive"
+    assert "the adversarial cases: inconclusive" in own.stdout
+    assert "an adversarial case was inconclusive" in capsys.readouterr().err
+    calls = _counting_smokes(monkeypatch)
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok and result.payload["reused_from"] == "a1.self"
+    assert calls == []  # a case that was stopped did run: it is not run again
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_a_reviewers_write_is_blamed_by_the_window_that_saw_it(
+        tmp_path, project, plates, monkeypatch, when):
+    """A reviewer's write into the person's input before the check beside the reviews
+    starts is the review round's to find, never the check's runs'. One made while the
+    check's case runs (a fix-up's commit, so the check runs its own) is that run's, named
+    as any of the check's runs since they ran at once; blamed once, either way."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
+    package_check.open_review_window(ctx, "a1")
+    if when == "before":
+        (plates / "p2.csv").write_text("well,value\nB1,0.4\n")
+    else:
+        real_smoke = sandbox.smoke
+
+        def reviewer_writes_meanwhile(identifier, workdir, **kwargs):
+            if "smoke-adversarial" in str(workdir):
+                (plates / "p2.csv").write_text("well,value\nB1,0.4\n")
+            return real_smoke(identifier, workdir, **kwargs)
+
+        monkeypatch.setattr(sandbox, "smoke", reviewer_writes_meanwhile)
+        ctx.knobs["smoke_items"] = 2  # a changed setting: the check runs its own
+    result = package_check.check(ctx, attempt="a1")
+    found = package_check.review_window_damage(ctx, "a1")
+    if when == "before":
+        assert result.ok, result.stdout
+        assert "modified the person's input" in found and "p2.csv" in found
+    else:
+        assert not result.ok and result.payload["stage"] in package_check.STAGES
+        assert "p2.csv" in result.stdout
+        assert f"{package_check.WINDOWS['runs']} modified the person's input" in result.stdout
+        assert found == ""  # blamed once, by the check's window
+    assert input_guard.damage(ctx.workdir) == [f"added: {plates / 'p2.csv'}"]
+
+
+# ── C39 review: windows, the describe fallback, one load, early stop, the manifest ────
+
+
+def _ordered_runs(monkeypatch, on_smoke=None, on_case=None):
+    """Patch the package check's runs: ``on_smoke(workdir)`` before the smoke's sandbox
+    run, ``on_case(workdir)`` before each case's; the empty-input run is untouched."""
+    real = sandbox.smoke
+
+    def smoke(identifier, workdir, **kwargs):
+        kind = Path(workdir).parent.name
+        if kind == "smoke" and on_smoke:
+            on_smoke(Path(workdir))
+        if kind == "smoke-adversarial" and on_case:
+            on_case(Path(workdir))
+        return real(identifier, workdir, **kwargs)
+
+    monkeypatch.setattr(sandbox, "smoke", smoke)
+
+
+def test_every_window_is_checked_so_a_write_before_the_smokes_baseline_is_kept(
+        tmp_path, project, plates, monkeypatch):
+    """A case writes ``early.csv`` before the smoke takes its baseline (so only the
+    other windows see it), and the smoke writes ``late.csv``. Every window is checked: both
+    writes are found and recorded, so neither becomes the person's file in the next
+    attempt's baseline."""
+    import threading
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    case_wrote = threading.Event()
+    real_smoke = create_ops.smoke
+
+    def smoke_after_the_case(*args, **kwargs):
+        assert case_wrote.wait(60)
+        return real_smoke(*args, **kwargs)
+
+    monkeypatch.setattr(create_ops, "smoke", smoke_after_the_case)
+
+    def case(workdir):
+        (plates / "early.csv").write_text("well,value\nC1,1\n")
+        case_wrote.set()
+
+    _ordered_runs(monkeypatch, on_smoke=lambda workdir: (plates / "late.csv").write_text(
+        "well,value\nD1,1\n"), on_case=case)
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert not result.ok
+    assert sorted(input_guard.damage(ctx.workdir)) == [f"added: {plates / 'early.csv'}",
+                                                       f"added: {plates / 'late.csv'}"]
+
+
+def test_a_write_every_run_makes_is_one_fix_up_not_written_again(tmp_path, project, plates,
+                                                                 monkeypatch):
+    """The smoke writes the person's file and ends; a case then writes it again. Were the
+    smoke's window checked as soon as the smoke ended, the case's later write would read as
+    "written again after a fix" and stop the run within one attempt. Checked once all runs
+    end, it is one write, blamed once, and goes back as a fix-up."""
+    import threading
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    smoke_done = threading.Event()
+    real_smoke = create_ops.smoke
+
+    def smoke_then_signal(*args, **kwargs):
+        try:
+            return real_smoke(*args, **kwargs)
+        finally:
+            smoke_done.set()
+
+    monkeypatch.setattr(create_ops, "smoke", smoke_then_signal)
+
+    def write(text):
+        target = plates / "p1.csv"
+        before = target.stat().st_mtime_ns
+        target.write_text(text)
+        os.utime(target, ns=(before + 10**9, before + 10**9))
+
+    def case(workdir):
+        assert smoke_done.wait(120)
+        write("well,value\nA1,8\n")
+
+    _ordered_runs(monkeypatch, on_smoke=lambda workdir: write("well,value\nA1,7\n"),
+                  on_case=case)
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert not result.ok and "modified the person's input" in result.stdout
+    assert input_guard.damage(ctx.workdir) == [f"modified: {plates / 'p1.csv'}"]
+
+
+def test_the_parts_manifest_copy_is_replaced_whole(tmp_path, project, monkeypatch):
+    """The runs draw the smoke's parts manifest at once, so its copy is replaced, never
+    rewritten in place: a reader holding the old copy still reads all of it."""
+    manifest = tmp_path / "parts.json"
+    manifest.write_text(json.dumps({"train": ["a"], "val": ["b"], "test": ["c"]}))
+    ctx = nn.RunContext(tmp_path / "run", facts={"name": NAME},
+                        knobs={"parts_manifest": str(manifest), "holdout": 0})
+    split, _ = create_ops._smoke_split(ctx)
+    copy = Path(split["parts_manifest"])
+    first = copy.read_text()
+    with copy.open() as held:
+        manifest.write_text(json.dumps({"train": ["a", "d"], "val": ["b"], "test": ["c"]}))
+        create_ops._smoke_split(ctx)
+        assert held.read() == first
+    assert json.loads(copy.read_text())["train"] == ["a", "d"]
+
+
+def test_a_no_success_case_is_judged_against_the_smokes_score(tmp_path, project, plates,
+                                                              monkeypatch):
+    """A ``no_success`` case that finishes scoring 0 passes when the smoke scored above 0:
+    the cases are judged with the smoke's score once both are done, never without it."""
+    files = {**plate_files(NAME, REFUSES), adversarial.FILE: json.dumps([
+        {**_CASE, "expect": "no_success"}])}
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    _fake_cases(monkeypatch, lambda workdir, kwargs: sandbox.SandboxResult(
+        ok=True, payload={"exit_ok": True, "score": 0.0}))
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert result.ok, result.stdout
+    assert ctx.read_json("smoke.json")["score"] > 0
+    [case] = ctx.read_json(adversarial.RECEIPT)["cases"]
+    assert case["status"] == "pass", case
+
+
+def test_a_mode_that_cannot_be_described_up_front_still_runs_everything(
+        tmp_path, project, plates, monkeypatch):
+    """When the up-front describe fails, the smoke runs first and the empty-input run and
+    the cases run on the mode it found: the check never passes with them not run."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    real_describe = sandbox.describe_package
+    calls = {"n": 0}
+
+    def describe_fails_once(name, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return sandbox.SandboxResult(ok=False, stderr="describe failed")
+        return real_describe(name, **kwargs)
+
+    monkeypatch.setattr(sandbox, "describe_package", describe_fails_once)
+    runs = _counting_smokes(monkeypatch)
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert result.ok, result.stdout
+    assert ctx.read_json(empty_input.RECEIPT)["status"] == "pass"
+    assert ctx.read_json(adversarial.RECEIPT)["status"] == "pass"
+    kinds = [Path(run).parent.name for run in runs]
+    assert kinds[0] == "smoke" and sorted(kinds[1:]) == ["smoke-adversarial", "smoke-empty-input"]
+
+
+def test_the_agent_nodes_are_read_once_and_a_load_failure_fails_the_check(
+        tmp_path, project, plates, monkeypatch, capsys):
+    """The runs share one reading of the mode's agent nodes, under the registry's load
+    lock; a load that fails there fails the check rather than giving a run no model. Read
+    elsewhere, a failure is warned of, never silent."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    real = create_ops._agent_nodes
+    seen = []
+
+    def counted(*args, **kwargs):
+        seen.append(kwargs.get("strict", False))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(create_ops, "_agent_nodes", counted)
+    assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
+    assert seen == [True]
+
+    def broken(*args, **kwargs):
+        raise KeyError("refactory_packages.plate_pkg.ops")
+
+    monkeypatch.setattr(registry, "load", broken)
+    monkeypatch.setattr(create_ops, "_agent_nodes", real)
+    result = package_check.check(ctx, attempt="a2" + package_check.SELF_CHECK)
+    assert not result.ok and result.payload["stage"] == "smoke"
+    assert "could not be loaded to see whether it calls a model" in result.stdout
+    assert create_ops._agent_nodes(NAME, project) == []
+    assert "could not read plate_pkg's agent nodes" in capsys.readouterr().err
+
+
+#: Fails at once on the brief's sample; sleeps, silent, on any folder without plates (the
+#: empty-input run's and the case's).
+SLOW_UNLESS_PLATES = _READ + '''
+import time
+
+
+def summarise(ctx):
+    if not _tables(ctx):
+        time.sleep(90)
+        raise ValueError("no plates")
+    raise ValueError("the inner loop failed on the sample")
+'''
+
+
+@pytest.mark.parametrize("trigger", ["smoke", "budget"])
+def test_a_failing_smoke_or_a_spent_budget_stops_the_other_runs(tmp_path, project, plates,
+                                                                monkeypatch, trigger):
+    """The smoke fails at once (or the empty-input run finds the budget spent) while the
+    other runs would sleep 90 s: they are stopped, not waited for."""
+    import time
+
+    from refactory_dsh.budgets import BudgetExhausted
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, SLOW_UNLESS_PLATES), plates)
+    if trigger == "budget":
+        def spent(*args, **kwargs):
+            raise BudgetExhausted("the run's budget is spent")
+
+        monkeypatch.setattr(create_ops, "check_empty_input", spent)
+    started = time.monotonic()
+    if trigger == "smoke":
+        result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+        assert not result.ok and result.payload["stage"] == "smoke"
+        assert "the inner loop failed on the sample" in result.stdout
+    else:
+        with pytest.raises(BudgetExhausted):
+            package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    took = time.monotonic() - started
+    assert took < 60, took
+
+
+def test_reuse_compares_a_cases_input_outside_the_package(tmp_path, project, plates,
+                                                          monkeypatch):
+    """A case whose knob names a folder outside the package: a change there since the
+    self-check means the check beside the reviews runs everything again."""
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "notes.txt").write_text("no plates here\n")
+    files = {**plate_files(NAME, REFUSES), adversarial.FILE: json.dumps([
+        {**_CASE, "knobs": {"input_dir": str(other)}}])}
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
+    (other / "more.txt").write_text("changed\n")
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    assert "reused_from" not in result.payload

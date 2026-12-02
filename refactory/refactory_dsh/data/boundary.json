@@ -10,6 +10,7 @@
     "refactory_dsh.attempt_processes",
     "refactory_dsh.budgets",
     "refactory_dsh.control",
+    "refactory_dsh.delegation",
     "refactory_dsh.dsh_profile",
     "refactory_dsh.dsh_runtime",
     "refactory_dsh.emitted_paths",
@@ -24,6 +25,7 @@
     "refactory_dsh.history",
     "refactory_dsh.incidents",
     "refactory_dsh.install_guard",
+    "refactory_dsh.interruption",
     "refactory_dsh.invocations",
     "refactory_dsh.ir",
     "refactory_dsh.items",
@@ -121,16 +123,20 @@
     "refactory_dsh.optim.repair",
     "refactory_dsh.optim.revision",
     "refactory_dsh.optim.request_summary",
+    "refactory_dsh.outcomes",
     "refactory_dsh.outerloop",
     "refactory_dsh.owned_process",
     "refactory_dsh.package_rewrite",
     "refactory_dsh.paths",
     "refactory_dsh.pin",
     "refactory_dsh.profiles",
+    "refactory_dsh.quiet_guard",
+    "refactory_dsh.reach_scan",
     "refactory_dsh.recovery",
     "refactory_dsh.registry",
     "refactory_dsh.run",
     "refactory_dsh.run_artifacts",
+    "refactory_dsh.run_confine",
     "refactory_dsh.run_ownership",
     "refactory_dsh.run_preparation",
     "refactory_dsh.run_state",
@@ -158,12 +164,15 @@
     "refactory_dsh.worker_config",
     "refactory_dsh.worker_node",
     "refactory_dsh.workers",
-    "refactory_dsh.workspace"
+    "refactory_dsh.workspace",
+    "refactory_dsh.trust"
   ],
   "product": [
+    "refactory_dsh.adversarial",
     "refactory_dsh.authoring_evidence",
     "refactory_dsh.base_check",
     "refactory_dsh.brief_guard",
+    "refactory_dsh.build_loop",
     "refactory_dsh.change_view",
     "refactory_dsh.cli",
     "refactory_dsh.clones",
@@ -173,6 +182,7 @@
     "refactory_dsh.create",
     "refactory_dsh.create_ops",
     "refactory_dsh.delivery",
+    "refactory_dsh.delta_review",
     "refactory_dsh.design",
     "refactory_dsh.design_claims",
     "refactory_dsh.design_contract",
@@ -180,21 +190,32 @@
     "refactory_dsh.discovery",
     "refactory_dsh.edit",
     "refactory_dsh.empty_input",
+    "refactory_dsh.claim_check",
+    "refactory_dsh.hygiene",
     "refactory_dsh.fast",
     "refactory_dsh.failfast",
     "refactory_dsh.fast_ops",
     "refactory_dsh.finish",
+    "refactory_dsh.fix_tier",
     "refactory_dsh.findings_coverage",
     "refactory_dsh.input_guard",
+    "refactory_dsh.input_probe",
     "refactory_dsh.interactive",
     "refactory_dsh.judges",
     "refactory_dsh.open_items",
+    "refactory_dsh.package_check",
+    "refactory_dsh.package_delivery",
     "refactory_dsh.pitfalls",
+    "refactory_dsh.plan_step",
     "refactory_dsh.projects",
     "refactory_dsh.readable",
     "refactory_dsh.replay_harness",
+    "refactory_dsh.reply",
     "refactory_dsh.repo_change",
     "refactory_dsh.run_flags",
+    "refactory_dsh.run_inputs",
+    "refactory_dsh.success_check",
+    "refactory_dsh.target_snapshot",
     "refactory_dsh.task_check",
     "refactory_dsh.tools.check_recipes",
     "refactory_dsh.tools.export_design_graph",
@@ -217,9 +238,45 @@
     "refactory_dsh.targeted_tests",
     "refactory_dsh.test_selection",
     "refactory_dsh.probe_rerun",
-    "refactory_dsh.check_probe"
+    "refactory_dsh.check_probe",
+    "refactory_dsh.ending",
+    "refactory_dsh.narration",
+    "refactory_dsh.examples",
+    "refactory_dsh.data.examples.check_writer",
+    "refactory_dsh.data.examples.check_writer.fixtures.already_fixed.calc",
+    "refactory_dsh.data.examples.check_writer.fixtures.missing_import.calc",
+    "refactory_dsh.data.examples.check_writer.fixtures.sample.calc",
+    "refactory_dsh.data.examples.check_writer.mode",
+    "refactory_dsh.data.examples.check_writer.ops",
+    "refactory_dsh.data.examples.fix_repro",
+    "refactory_dsh.data.examples.fix_repro.fixtures.already_passing.calc",
+    "refactory_dsh.data.examples.fix_repro.fixtures.crashing_test.calc",
+    "refactory_dsh.data.examples.fix_repro.fixtures.sample.calc",
+    "refactory_dsh.data.examples.fix_repro.mode",
+    "refactory_dsh.data.examples.fix_repro.ops",
+    "refactory_dsh.data.examples.input_report",
+    "refactory_dsh.data.examples.input_report.fixtures.other_input.app",
+    "refactory_dsh.data.examples.input_report.fixtures.sample.app",
+    "refactory_dsh.data.examples.input_report.fixtures.unreadable.app",
+    "refactory_dsh.data.examples.input_report.mode",
+    "refactory_dsh.data.examples.input_report.ops",
+    "refactory_dsh.data.examples.repro_test",
+    "refactory_dsh.data.examples.repro_test.fixtures.already_fixed.calc",
+    "refactory_dsh.data.examples.repro_test.fixtures.broken_import.calc",
+    "refactory_dsh.data.examples.repro_test.fixtures.sample.calc",
+    "refactory_dsh.data.examples.repro_test.mode",
+    "refactory_dsh.data.examples.repro_test.ops",
+    "refactory_dsh.platform_cases",
+    "refactory_dsh.success_author",
+    "refactory_dsh.success_check"
   ],
   "allowed_leaks": {
+    "refactory_dsh.steering": [
+      {
+        "imports": "refactory_dsh.reply",
+        "reason": "the gate bridge (main, _gate_reply) uses the reply reader to read and apply the person's words at a user gate; moves to a product bridge module after the split"
+      }
+    ],
     "refactory_dsh.run": [
       {
         "imports": "refactory_dsh.base_check",
@@ -241,6 +298,27 @@
       "kind": "string-ref",
       "reason": "DELIVER_ENTRY_POINTS names the product callable as a string",
       "until": "the split \u2014 the string becomes a cross-repo entry point identifier"
+    },
+    {
+      "source": "packages/bundle/graph/src/answerer.ts",
+      "target": "refactory_dsh.reply",
+      "kind": "string-ref",
+      "reason": "comment naming the reply module — documentation only",
+      "until": "the split"
+    },
+    {
+      "source": "packages/bundle/graph/src/index.ts",
+      "target": "refactory_dsh.reply",
+      "kind": "string-ref",
+      "reason": "comments naming the reply module — documentation only",
+      "until": "the split"
+    },
+    {
+      "source": "packages/workflow/workflow-spine/src/index.ts",
+      "target": "refactory_dsh.reply",
+      "kind": "string-ref",
+      "reason": "comments naming the reply module — documentation only",
+      "until": "the split"
     },
     {
       "source": "refactory/refactory_dsh/registry.py",
@@ -356,6 +434,21 @@
       "reason": "no-tools registry guard and provider boundary used by workers"
     },
     {
+      "path": "refactory_dsh/quiet_commands_plugin.mjs",
+      "classification": "core",
+      "reason": "runs each bash call of a node session under quiet_guard, used by workers"
+    },
+    {
+      "path": "refactory_dsh/run_shield.sh",
+      "classification": "core",
+      "reason": "a built mode's command runner: its own /tmp and /run/user, sockets covered, the run's record read only; used by run_confine"
+    },
+    {
+      "path": "refactory_dsh/run_fence_plugin.mjs",
+      "classification": "core",
+      "reason": "a built mode's run fence: no reads of other runs, no wider access, a log of its calls; used by workers"
+    },
+    {
       "path": "refactory_dsh/tools_plugin.mjs",
       "classification": "core",
       "reason": "a sealed step's tool allow-list and escalation guard, used by workers"
@@ -373,6 +466,86 @@
     {
       "path": "refactory_dsh/tools/splits/loop.json",
       "purpose": "split_module mapping for loop.py -> loop/ package"
+    },
+    {
+      "path": "refactory_dsh/data/examples/check_writer/README.md",
+      "classification": "product",
+      "reason": "worked example documentation"
+    },
+    {
+      "path": "refactory_dsh/data/examples/check_writer/adversarial_samples.json",
+      "classification": "product",
+      "reason": "worked example adversarial cases"
+    },
+    {
+      "path": "refactory_dsh/data/examples/check_writer/fixtures/fix.patch",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/check_writer/fixtures/missing_import.patch",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/check_writer/fixtures/no_fix.patch",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/fix_repro/README.md",
+      "classification": "product",
+      "reason": "worked example documentation"
+    },
+    {
+      "path": "refactory_dsh/data/examples/fix_repro/adversarial_samples.json",
+      "classification": "product",
+      "reason": "worked example adversarial cases"
+    },
+    {
+      "path": "refactory_dsh/data/examples/input_report/README.md",
+      "classification": "product",
+      "reason": "worked example documentation"
+    },
+    {
+      "path": "refactory_dsh/data/examples/input_report/adversarial_samples.json",
+      "classification": "product",
+      "reason": "worked example adversarial cases"
+    },
+    {
+      "path": "refactory_dsh/data/examples/input_report/fixtures/other_input/notes.txt",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/input_report/fixtures/sample/notes.txt",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/input_report/fixtures/unreadable/notes.txt",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/repro_test/README.md",
+      "classification": "product",
+      "reason": "worked example documentation"
+    },
+    {
+      "path": "refactory_dsh/data/examples/repro_test/adversarial_samples.json",
+      "classification": "product",
+      "reason": "worked example adversarial cases"
+    },
+    {
+      "path": "refactory_dsh/data/examples/repro_test/fixtures/broken_import.patch",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/repro_test/fixtures/fix.patch",
+      "classification": "product",
+      "reason": "worked example test fixture"
     }
   ]
 }

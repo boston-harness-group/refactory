@@ -178,7 +178,11 @@ def test_every_prompt_placeholder_is_filled_on_the_first_pass(mode):
     knobs = set(mode.declare())
     for node_id, node in _agent_nodes(graph):
         available = knobs | _available_before(graph, node_id)
-        names = set(re.findall(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", node.prompt_template))
+        # Every slot the prompt renders on a pass where its guard (an ``{% if name %}`` on
+        # the same name) lets it through: a slot behind its own guard never reaches the
+        # worker raw (the fix prompt's, C51).
+        from refactory_dsh.nn.validate import required_slots
+        names = required_slots(node.prompt_template)
         assert names <= available, (
             f"{node_id} renders {sorted(names - available)} before any node has produced them"
         )

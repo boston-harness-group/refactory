@@ -11,15 +11,15 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 
 import pytest
 
 from refactory_dsh import create_ops, lowering
-from refactory_dsh.create_ops import MARKER_RULE, OVERWATCH_VERDICT_RULE, SEVERITY_RULE, is_non_core, split_core
+from refactory_dsh.fix_tier import FIX_MARK
+from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE, is_non_core, split_core
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
                            RESEARCH_ANSWER, VERIFICATION_ANSWER, FakeModel, git_repo,
-                           overwatch_judgment, qa_judgment, render)
+                           overwatch_judgment, render)
 
 BUILT = render({"tool.py": "def build():\n    print('built')\n"})
 # A later round must change something: an emission identical to the last is refused.
@@ -46,12 +46,12 @@ def _design_run(tmp_path, answers):
     return run, model
 
 
-def _round(health="health: ok", code="code review: ok", qa="qa: ok"):
-    return [health, code, qa, VERIFICATION_ANSWER]
+def _round(code="code review: ok", qa="qa: ok"):
+    return [code, qa, VERIFICATION_ANSWER]
 
 
 def _planning():
-    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
             DESIGN_DOC_ANSWER]
 
 
@@ -94,31 +94,32 @@ def test_a_non_core_only_round_delivers_with_follow_ups(tmp_path):
     run, model = _design_run(tmp_path, [
         *_planning(), BUILT,
         *_round(code=f"code review: the code matches the design.\n\n{NON_CORE}"),
-        qa_judgment("proceed", follow_ups=[FOLLOW_UP]), overwatch_judgment("pass")])
+        overwatch_judgment("pass", follow_ups=[FOLLOW_UP])])
 
     assert run.exit_ok, run.error
-    assert len([p for p in model.prompts if BUILDER in p]) == 1
+    assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 1
     assert int(run.facts.get("review_attempts_used", 0)) == 0
     follow_ups = (tmp_path / "run/reviews/follow-ups.md").read_text()
     assert "add a test for an empty input file" in follow_ups
     assert (tmp_path / "run/reviews/qa-gate.txt").read_text().startswith(
-        "proceed: the QA judge found nothing that must be fixed")
+        "proceed: the judge passed")
     pull_request = (tmp_path / "run/pull-request.md").read_text()
     # The short description (2026-10-26): one bullet per follow-up under "## Follow-ups".
-    assert "\n## Follow-ups\n\n- tool.py: add a test for an empty input file (qa)\n" in pull_request
+    assert "\n## Follow-ups\n\n- tool.py: add a test for an empty input file (judge)\n" in pull_request
     assert "found no core defect; 1 non-core finding(s) are listed" in pull_request
 
 
 def test_a_blocking_tag_in_a_design_review_decides_nothing(tmp_path):
-    """An untagged finding, core to the parser, with a judge that proceeds: no round."""
+    """An untagged finding, core to the parser, with a judge that dismisses it: no round."""
     untagged = "BLOCKING: tool.py: build() prints nothing when run as a script"
     run, model = _design_run(tmp_path, [
         *_planning(), BUILT,
         *_round(code=f"code review: a defect.\n\n{untagged}"),
-        qa_judgment("proceed"), overwatch_judgment("pass")])
+        overwatch_judgment("pass", dismissed=[
+            {"finding_id": "R1", "rerun": "checked: not a real finding"}])])
 
     assert run.exit_ok, run.error
-    assert len([p for p in model.prompts if BUILDER in p]) == 1
+    assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 1
     assert split_core(create_ops.blocking_findings(untagged))[0], "the parser called it core"
 
 
@@ -126,16 +127,19 @@ def test_non_core_findings_ride_along_with_a_core_defect(tmp_path):
     run, model = _design_run(tmp_path, [
         *_planning(), BUILT,
         *_round(code=f"code review: two findings.\n\n{CORE}\n\n{NON_CORE}"),
-        qa_judgment("redo", must_fix=[MUST_FIX], follow_ups=[FOLLOW_UP]),
-        REBUILT, *_round(), overwatch_judgment("pass")])
+        # An unbuilt ask, so a full round, whose builder gets the follow-ups too (an exact
+        # defect would be a fix round, C51, carrying only what holds the change back).
+        overwatch_judgment("redo", must_fix=[{**MUST_FIX, "kind": "ask", "finding_id": "R1"}],
+                          follow_ups=[FOLLOW_UP]),
+        REBUILT, *_round(), overwatch_judgment("pass", fixed_follow_ups=["F1"])])
 
     assert run.exit_ok, run.error
-    builders = [p for p in model.prompts if BUILDER in p]
+    builders = [p for p in model.prompts if BUILDER in p or FIX_MARK in p]
     assert len(builders) == 2
     assert "prints nothing when run as a script" in builders[1]
     assert "Follow-ups (fix them only if it is cheap" in builders[1]
     assert "add a test for an empty input file" in builders[1]
-    # The second round's judge listed nothing, so nothing is left to follow up.
+    # The second round's judge marked the follow-up fixed; nothing left.
     assert "## Follow-ups" not in (tmp_path / "run/pull-request.md").read_text()
 
 
@@ -143,14 +147,15 @@ def test_a_judge_redo_holds_the_change_back_whatever_the_tags_say(tmp_path):
     """Two reviewers tag one finding differently; the judge's verdict decides."""
     run, model = _design_run(tmp_path, [
         *_planning(), BUILT,
-        *_round(health="health: one gap.\n\nBLOCKING: tool.py: no test for unicode input [non-core]",
+        *_round(code="code review: one gap.\n\nBLOCKING: tool.py: no test for unicode input [non-core]",
                 qa="qa: one gap.\n\nBLOCKING: tool.py: no test for unicode input [core: brief]"),
-        qa_judgment("redo", must_fix=[{"source": "qa_director", "where": "tool.py",
-                                       "what": "unicode input crashes", "why": "the brief"}]),
+        overwatch_judgment("redo", must_fix=[{"source": "qa_director", "where": "tool.py",
+                                       "what": "unicode input crashes", "why": "the brief",
+                                       "finding_id": "Q1"}]),
         REBUILT, *_round(), overwatch_judgment("pass")])
 
     assert run.exit_ok, run.error
-    assert len([p for p in model.prompts if BUILDER in p]) == 2
+    assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 2
 
 
 def test_a_follow_up_a_later_round_fixed_is_not_listed(tmp_path):
@@ -160,13 +165,13 @@ def test_a_follow_up_a_later_round_fixed_is_not_listed(tmp_path):
     run, model = _design_run(tmp_path, [
         *_planning(), BUILT,
         *_round(code=f"code review: one gap.\n\n{NON_CORE}"),
-        qa_judgment("proceed", follow_ups=[FOLLOW_UP]), overwatch_redo,
+        overwatch_redo,
         REBUILT, *_round(), overwatch_judgment("pass")])
 
     assert run.exit_ok, run.error
-    assert len([p for p in model.prompts if BUILDER in p]) == 2
+    assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 2
     assert json.loads((tmp_path / "run/reviews/follow-ups.json").read_text()) == {
-        "qa": [], "overwatch": []}
+        "judge": {}}
     assert "## Follow-ups" not in (tmp_path / "run/pull-request.md").read_text()
 
 
@@ -178,7 +183,7 @@ def test_follow_ups_stay_out_of_the_repository_questions_advisory(tmp_path):
     run, model = _design_run(tmp_path, [
         *_planning(), BUILT,
         *_round(code=bad_code_review),      # one review pass; no re-run for the questions
-        qa_judgment("proceed", follow_ups=[FOLLOW_UP]), overwatch_judgment("pass")])
+        overwatch_judgment("pass", follow_ups=[FOLLOW_UP])])
 
     assert run.exit_ok, run.error
     pull_request = (tmp_path / "run/pull-request.md").read_text()
@@ -189,85 +194,17 @@ def test_follow_ups_stay_out_of_the_repository_questions_advisory(tmp_path):
     assert "empty input file" in pull_request.split("\n## Follow-ups\n", 1)[1]
 
 
-# ── full design: gate_overwatch ───────────────────────────────────────────
+# ── full design: the overwatch judge ──────────────────────────────────────
 
 def test_an_overwatch_pass_naming_non_core_findings_delivers_with_them(tmp_path):
     overwatch = overwatch_judgment("pass", follow_ups=["README.md: document the tool's output"])
     run, model = _design_run(tmp_path, [*_planning(), BUILT, *_round(), overwatch])
 
     assert run.exit_ok, run.error
-    assert len([p for p in model.prompts if BUILDER in p]) == 1
+    assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 1
     recorded = json.loads((tmp_path / "run/reviews/follow-ups.json").read_text())
-    assert recorded["overwatch"] == ["README.md: document the tool's output"]
+    assert "README.md: document the tool's output" in recorded["judge"].values()
     assert "document the tool's output" in (tmp_path / "run/pull-request.md").read_text()
-
-
-class _GateCtx:
-    """The parts of a run context gate_overwatch reads and writes."""
-
-    def __init__(self, workdir: Path, overwatch: str) -> None:
-        self.workdir = workdir
-        self.facts: dict = {}
-        self.knobs: dict = {}
-        (workdir / "reviews").mkdir(parents=True, exist_ok=True)
-        (workdir / "reviews/overwatch.md").write_text(overwatch)
-
-    def exists(self, name):
-        return (self.workdir / name).exists()
-
-    def read_text(self, name):
-        return (self.workdir / name).read_text()
-
-    def read_json(self, name, default=None):
-        path = self.workdir / name
-        return json.loads(path.read_text()) if path.exists() else default
-
-    def write_text(self, name, text):
-        path = self.workdir / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-
-    def write_json(self, name, payload):
-        self.write_text(name, json.dumps(payload))
-
-    def set_fact(self, name, value):
-        self.facts[name] = value
-
-    def knob(self, name, default=None):
-        return self.knobs.get(name, default)
-
-
-def _overwatch_gate(tmp_path, monkeypatch, *, verdict: str, audit: list[str]):
-    from refactory_dsh import authoring_evidence as evidence
-
-    monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
-    monkeypatch.setattr(evidence, "audit_problems", lambda ctx: list(audit))
-    monkeypatch.setattr(evidence, "correction_audit_problems", lambda ctx: [])
-    ctx = _GateCtx(tmp_path, "BLOCKING: README.md: document the output [non-core]\n\n"
-                             f"VERDICT: {verdict}")
-    return ctx, create_ops.gate_overwatch(ctx)
-
-
-def test_a_non_core_finding_with_an_unmet_requirement_does_not_deliver(tmp_path, monkeypatch):
-    ctx, verdict = _overwatch_gate(tmp_path, monkeypatch, verdict="PASS",
-                                   audit=["brief: no requirement evidence in intent audit"])
-    assert verdict == "audit"
-    assert not ctx.exists("reviews/follow-ups.json")
-
-
-def test_an_overwatch_fail_blocks_even_when_its_findings_are_non_core(tmp_path, monkeypatch):
-    # The FAIL may rest on an ask named only in prose; the overwatch is told to state
-    # PASS when only non-core findings remain, so a FAIL is never overridden.
-    ctx, verdict = _overwatch_gate(tmp_path, monkeypatch, verdict="FAIL", audit=[])
-    assert verdict == "reloop"
-    assert not ctx.exists("reviews/follow-ups.json")
-
-
-def test_a_non_core_overwatch_finding_with_every_requirement_met_proceeds(tmp_path, monkeypatch):
-    ctx, verdict = _overwatch_gate(tmp_path, monkeypatch, verdict="PASS", audit=[])
-    assert verdict == "proceed"
-    assert ctx.read_json("reviews/follow-ups.json") == {
-        "overwatch": ["README.md: document the output [non-core]"]}
 
 
 # ── design_fast and create share the rule ─────────────────────────────────
@@ -291,9 +228,10 @@ def test_design_fast_non_core_only_review_proceeds_with_follow_ups(tmp_path, mon
     report = json.loads((tmp_path / "run/fast-report.json").read_text())
     assert report["repairs_used"] == 0
     assert "follow-up: answer.py: add a docstring [non-core]" in report["findings"]
-    assert json.loads((tmp_path / "run/reviews/follow-ups.json").read_text()) == {
-        "focused_qa": ["focused QA check did not pass: module docstring present [non-core]",
-                       "answer.py: add a docstring [non-core]"]}
+    recorded = json.loads((tmp_path / "run/reviews/follow-ups.json").read_text())
+    vals = list(recorded["focused_qa"].values())
+    assert "focused QA check did not pass: module docstring present [non-core]" in vals
+    assert "answer.py: add a docstring [non-core]" in vals
 
 
 CREATE_NAME = "follow_up_pkg"
@@ -310,13 +248,18 @@ def _clean_created_package(tmp_path, monkeypatch):
 
 
 def test_create_non_core_only_review_proceeds_with_follow_ups(tmp_path, _clean_created_package):
+    """On design's build loop the QA judge decides: a non-core finding is a follow-up, the
+    run proceeds and installs the package, and the follow-up is recorded."""
     from refactory_dsh import create as create_module
     from refactory_dsh.create import CreateConfig
-    from tests_support import REVIEW_ANSWERS, create_answers, good_files
+    from tests_support import (REVIEW_ANSWERS, VERIFICATION_ANSWER,
+                               create_script, good_files, overwatch_judgment, render)
 
-    answers = create_answers(CREATE_NAME, good_files(CREATE_NAME))
-    at = answers.index(REVIEW_ANSWERS[1])
-    answers[at] = REVIEW_ANSWERS[1] + "\n\nBLOCKING: ops.py: add a docstring [non-core]"
+    finding = "reviews/code-review.md: ops.py: add a docstring [non-core]"
+    answers = [*create_script(CREATE_NAME, [])[:3], render(good_files(CREATE_NAME)),
+               REVIEW_ANSWERS[0] + "\n\nBLOCKING: ops.py: add a docstring [non-core]",
+               REVIEW_ANSWERS[1], VERIFICATION_ANSWER,
+               overwatch_judgment("pass", follow_ups=[finding])]
     model = FakeModel(answers)
     result = create_module.create(
         CreateConfig(verdicts={"gate_strategy": "proceed"}, single_shot=True,
@@ -325,7 +268,7 @@ def test_create_non_core_only_review_proceeds_with_follow_ups(tmp_path, _clean_c
 
     assert result.smoke_score and result.smoke_score > 0
     recorded = json.loads((tmp_path / "run/reviews/follow-ups.json").read_text())
-    assert recorded["qa"] == ["reviews/code-review.md: ops.py: add a docstring [non-core]"]
+    assert finding in json.dumps(recorded)
 
 
 # ── every reviewer is told, on both runtimes ──────────────────────────────
@@ -333,11 +276,12 @@ def test_create_non_core_only_review_proceeds_with_follow_ups(tmp_path, _clean_c
 @pytest.mark.parametrize("mode_path, reviewers", [
     # Design mode's overwatch is a judge (refactory_dsh.judges): it tags nothing.
     ("refactory_dsh.design:DesignMode",
-     ("health_checker", "code_reviewer", "qa_director")),
+     ("code_reviewer", "qa_director")),
+    # create and edit run design's build loop: the same reviewers and the same judges.
     ("refactory_dsh.create:CreateMode",
-     ("health_checker", "code_reviewer", "qa_director", "overwatch")),
+     ("code_reviewer", "qa_director")),
     ("refactory_dsh.edit:EditMode",
-     ("health_checker", "code_reviewer", "qa_director", "overwatch")),
+     ("code_reviewer", "qa_director")),
     ("refactory_dsh.fast:DesignFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:CreateFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:EditFastMode", ("focused_qa",)),
@@ -350,9 +294,6 @@ def test_every_post_build_reviewer_is_told_to_tag_its_findings(tmp_path, mode_pa
     nodes = mode.graph().nodes
     for reviewer in reviewers:
         assert SEVERITY_RULE in nodes[reviewer].prompt_template, reviewer
-    if "overwatch" in reviewers:
-        # Its FAIL always blocks, so it must be told to state PASS over non-core findings.
-        assert OVERWATCH_VERDICT_RULE in nodes["overwatch"].prompt_template
     # The spine runs the lowered graph: the rule reaches it in each reviewer's prompt.
     path, _workflow = lowering.write_mode_graph(mode.state_dict(), tmp_path, name="x")
     assert path.read_text().count("`[non-core]` otherwise") >= len(reviewers)
@@ -362,11 +303,12 @@ def test_every_post_build_reviewer_is_told_to_tag_its_findings(tmp_path, mode_pa
     # Design mode has no design reviewer, and its overwatch is a judge that writes JSON:
     # neither carries the marker rule.
     ("refactory_dsh.design:DesignMode",
-     ("health_checker", "code_reviewer", "qa_director")),
+     ("code_reviewer", "qa_director")),
+    # create and edit run design's build loop: the same reviewers and the same judges.
     ("refactory_dsh.create:CreateMode",
-     ("health_checker", "code_reviewer", "qa_director", "overwatch")),
+     ("code_reviewer", "qa_director")),
     ("refactory_dsh.edit:EditMode",
-     ("health_checker", "code_reviewer", "qa_director", "overwatch")),
+     ("code_reviewer", "qa_director")),
     ("refactory_dsh.fast:DesignFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:CreateFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:EditFastMode", ("focused_qa",)),
@@ -482,11 +424,11 @@ def test_verifier_prompt_carries_marker_rule():
 
 @pytest.mark.parametrize("mode_path, reviewers", [
     ("refactory_dsh.design:DesignMode",
-     ("health_checker", "code_reviewer", "qa_director", "overwatch")),
+     ("code_reviewer", "qa_director", "overwatch")),
     ("refactory_dsh.create:CreateMode",
-     ("health_checker", "code_reviewer", "qa_director", "overwatch")),
+     ("code_reviewer", "qa_director", "overwatch")),
     ("refactory_dsh.edit:EditMode",
-     ("health_checker", "code_reviewer", "qa_director", "overwatch")),
+     ("code_reviewer", "qa_director", "overwatch")),
     ("refactory_dsh.fast:DesignFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:CreateFastMode", ("focused_qa",)),
     ("refactory_dsh.fast:EditFastMode", ("focused_qa",)),

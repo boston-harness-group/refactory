@@ -665,10 +665,11 @@ def test_design_mode_retries_its_builder_and_verifier():
     from refactory_dsh.design import BUILDER_RETRY, BUILDER_TIMEOUT_S, DesignMode, TIMEOUT_RETRY
 
     graph = DesignMode().build()
-    assert [node.id for node in graph.nodes.values() if node.retry is not None] == ["emit", "verifier"]
-    assert sorted(node.id for node in graph.nodes.values() if node.outputs_only) == [
-        "qa_director_rerun", "verifier"]
+    assert [node.id for node in graph.nodes.values() if node.retry is not None] == ["emit", "verifier", "repair_probes"]
+    assert sorted(node.id for node in graph.nodes.values() if node.outputs_only) == ["repair_probes", "verifier"]
     assert graph.nodes["verifier"].retry == TIMEOUT_RETRY == RULE
+    # The verifier's repair of its broken probes (C50) retries as the verifier does.
+    assert graph.nodes["repair_probes"].retry == TIMEOUT_RETRY
     # The builder's limit is a hard maximum (inactivity stops a stuck one sooner), and its
     # retry has the same maximum rather than twice it. Its timeout retry keeps the
     # workspace, so the second session continues from the first one's edits.
@@ -681,10 +682,20 @@ def test_design_mode_retries_its_builder_and_verifier():
 def test_other_modes_declare_no_retry():
     from test_lowering_smoke import _mode_classes
 
+    from refactory_dsh.design import DesignMode
+
+    design_retries = {k: n["retry"] for k, n in DesignMode().state_dict()["graph"]["nodes"].items()
+                      if "retry" in n}
     for key, mode_cls in _mode_classes():
         if key == "default_pack-design":
             continue
         state = mode_cls().state_dict()
+        if key in ("default_pack-create", "default_pack-edit"):
+            # Design's build loop (`build_loop.wire_build_loop`), so design's retries: the
+            # builder's and the verifier's, and no other.
+            nodes = state["graph"]["nodes"]
+            assert {k: n["retry"] for k, n in nodes.items() if "retry" in n} == design_retries
+            continue
         nodes = state["graph"]["nodes"]
         if key == "spreadsheetbench-solver":
             # SkillOpt's 5 attempts per call (4 retries), on the solve node only; a

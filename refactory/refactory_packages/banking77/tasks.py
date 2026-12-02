@@ -7,6 +7,7 @@ collapsed).
 """
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 from typing import Any
@@ -31,17 +32,18 @@ INTENTS = (
 )
 
 
-def _load_items() -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
+@functools.cache
+def _load_rows() -> tuple[dict[str, Any], ...]:
+    rows: list[dict[str, Any]] = []
     with open(_DATA) as fh:
         for line in fh:
             row = json.loads(line)
-            items.append({
+            rows.append({
                 "id": row["qid"],
                 "message": row["message"],
                 "answer": row["answer"],
             })
-    return items
+    return tuple(rows)
 
 
 class Banking77Dataset(Dataset):
@@ -50,7 +52,7 @@ class Banking77Dataset(Dataset):
     split = {"val": 0.33, "test": 0.33, "seed": 0, "stratify": "answer"}
 
     def __init__(self) -> None:
-        self._items = _load_items()
+        self._items = [dict(r) for r in _load_rows()]
 
     def __len__(self) -> int:
         return len(self._items)

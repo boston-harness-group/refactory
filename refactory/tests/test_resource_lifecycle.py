@@ -44,7 +44,7 @@ def test_fresh_invocation_archives_old_budget_and_workers(tmp_path):
 
 
 def test_final_validation_role_survives_lowering_and_worker_bridge(tmp_path):
-    for cls, node in ((CreateFastMode, "smoke"), (DesignFastMode, "focused_check")):
+    for cls, node in ((CreateFastMode, "focused_check"), (DesignFastMode, "focused_check")):
         workflow = lowering.to_workflow(cls().state_dict())
         assert workflow.to_dict()["nodes"][node]["resource_role"] == "final_validation"
         assert lowering.node_declarations(cls().state_dict())[node]["resource_role"] == "final_validation"

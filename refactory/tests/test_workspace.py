@@ -169,9 +169,15 @@ def test_a_scratch_solver_works_in_a_new_empty_folder_and_its_answer_is_collecte
     assert sorted(policy["workspaceRoot"] for policy in policies) == sorted([first["cwd"], second["cwd"]])
     assert {policy["mode"] for policy in policies} == {"workspace-write"}
     assert all({"id": "approval", "config": {"policy": "never"}} in rows for rows in patches)
+    from refactory_dsh.model import DEFAULT_BACKSTOP_S, DEFAULT_INACTIVITY_S
     for rows in patches:
+        # A silent command is stopped at the inactivity limit (`quiet_guard`), so a
+        # command's only wall is the session's backstop.
+        [quiet] = [entry for row in rows for entry in row.get("insert", [])
+                   if entry["id"] == "refactory-quiet-commands"]
+        assert quiet["config"]["windowS"] == DEFAULT_INACTIVITY_S
         assert {"id": "bash-sandbox", "config": {
-            "timeoutMs": 600_000, "maxTimeoutMs": 600_000}} in rows
+            "timeoutMs": DEFAULT_BACKSTOP_S * 1000, "maxTimeoutMs": DEFAULT_BACKSTOP_S * 1000}} in rows
         assert {"id": "tool-bash", "config": {
             "enableRunInBackground": False, "promoteOnTimeout": False}} in rows
 

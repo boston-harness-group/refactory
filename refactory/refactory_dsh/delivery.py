@@ -82,7 +82,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from refactory_dsh.nn import Verdict
 
-from refactory_dsh import projects, target_guard, worktree
+from refactory_dsh import projects, target_guard, target_snapshot, worktree
 from refactory_dsh.nn import Knob
 from refactory_dsh.paths import project_for_nodes
 
@@ -783,6 +783,12 @@ def plan_run(ctx: Any, *, task: dict[str, Any]) -> dict[str, Any]:
         planned: dict[str, Any] = {"action": "none", "chosen": True, "why": why,
                                    "summary": f"won't open a pull request, because {why}"}
         branch = ""
+    elif (original := target_snapshot.snapshot_of(found.target)) is not None:
+        # A plain folder's snapshot (C31): there is no repository of the person's to push to.
+        why = target_snapshot.no_pull_request(original)
+        planned = {"action": "none", "chosen": True, "why": why,
+                   "summary": f"won't open a pull request, because {why}"}
+        branch = found.branch
     else:
         planned = plan(Path(found.target), base=found.base, branch=found.branch,
                        rev="" if task.get("refining") else str(task.get("base") or ctx.knob("base", "") or ""),
@@ -807,6 +813,9 @@ def preview(*, target: str, name: str, base: str, refine: str, enabled: bool,
     pull = resolve(refine, target=Path(target) if target else None) if refine else None
     if pull is not None:
         root, rev = Path(pull["target"]), pull["head"]
+    elif target and target_snapshot.is_plain_folder(Path(target)):
+        why = target_snapshot.no_pull_request(Path(target).expanduser().resolve())
+        return {"action": "none", "chosen": True, "why": why, "summary": f"won't open a pull request, because {why}"}
     elif target:
         root, rev = worktree.repository_root(Path(target)), base or "HEAD"
     else:
@@ -2287,7 +2296,9 @@ def _follow_ups(ctx: Any) -> list[str]:
     recorded = ctx.read_json(FOLLOW_UPS, {}) if ctx.exists(FOLLOW_UPS) else {}
     sources: dict[str, list[str]] = {}
     for source, findings in (recorded.items() if isinstance(recorded, dict) else ()):
-        for finding in findings if isinstance(findings, list) else ():
+        values = findings.values() if isinstance(findings, dict) else (
+            findings if isinstance(findings, list) else ())
+        for finding in values:
             key = " ".join(str(finding).split())
             if source not in sources.setdefault(key, []):
                 sources[key].append(source)
@@ -2355,8 +2366,8 @@ def _check_line(ctx: Any, found: worktree.Worktree, ev_data: dict[str, Any] | No
 
 
 def _audit_passed(ctx: Any) -> bool:
-    """Whether the acceptance audit passed: a design run's overwatch judged the evidence map
-    and the correction audit (`design_ops.gate_overwatch`), so its pass is the audit's;
+    """Whether the acceptance audit passed: a design run's judge judged the evidence map
+    and the correction audit (`design_ops.read_overwatch`), so its pass is the audit's;
     without its verdict, the audit's own rows decide."""
     from refactory_dsh import authoring_evidence as evidence
     from refactory_dsh import judges
@@ -2385,10 +2396,10 @@ def _reviews_line(ctx: Any, check_passed: bool, left: list[str]) -> str:
     if not (check_passed and _audit_passed(ctx)):
         return "**Reviews:** not all review steps completed."
     if left:
-        return ("**Reviews:** the health check, code review, independent verification, QA and "
+        return ("**Reviews:** the code review, independent verification, QA and "
                 f"overwatch audit found no core defect; {len(left)} non-core finding(s) are "
                 "listed under Follow-ups.")
-    return ("**Reviews:** the health check, code review, independent verification and QA found "
+    return ("**Reviews:** the code review, independent verification and QA found "
             "nothing blocking, and the overwatch audit passed.")
 
 
@@ -2907,6 +2918,10 @@ def _finish_commands(ctx: Any, found: worktree.Worktree, title: str,
     request. Any other target with no GitHub repository gets the local merge instead.
     ``logged_out`` puts `gh auth login` first (dm-260).
     """
+    applying = target_snapshot.apply_command(found, Path(ctx.workdir))
+    if applying is not None:
+        # A plain folder's snapshot (C31): the patch is applied to the folder, nothing pushed.
+        return [applying]
     slug = repo_slug
     if slug is None:
         try:

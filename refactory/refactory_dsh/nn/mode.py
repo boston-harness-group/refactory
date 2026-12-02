@@ -119,6 +119,17 @@ class RunResult:
     #: What stopped the run before it finished: ``'inactivity'`` or ``'backstop'``,
     #: or ``None`` when the run completed or was stopped for another reason.
     timeout_kind: str | None = None
+    #: False when the run finished but its independent verifier did not pass the result
+    #: (``reviews/verification-result.json``, C60); None when nothing says either way.
+    verified: bool | None = None
+
+    @property
+    def outcome(self) -> str:
+        """``done``, ``done, unverified`` (finished with ``verified: false``) or ``failed``,
+        as the spine's run ending says them."""
+        if not self.exit_ok:
+            return "failed"
+        return "done, unverified" if self.verified is False else "done"
 
 
 class _Values:
@@ -154,6 +165,11 @@ class Mode:
     #: inference ("it happens not to override score") into a declaration the
     #: registry, the sandbox and a reader can all check.
     unscored_reason: ClassVar[str] = ""
+    #: The paths a run's change may touch, as globs relative to what it changes (C59):
+    #: the package check refuses a change outside them (a stray ``explanation.txt``),
+    #: and a mode that makes a change without declaring them. Empty for a mode that
+    #: makes no change.
+    output_scope: ClassVar[tuple[str, ...]] = ()
     #: What `upgrade_state` changed in the state this instance loaded, one note each;
     #: empty for a state that needed nothing (a fresh build among them).
     state_upgrades: tuple[str, ...] = ()
@@ -388,8 +404,18 @@ class Mode:
         from .executor import execute
 
         record_state_upgrades(Path(workdir), self.state_upgrades)
+        # A mode create built runs its agents confined to the run folder, on the walker as
+        # on the spine (`refactory_dsh.run_confine`).
+        from refactory_dsh.run_confine import mark_run
+
+        knobs = self.values()
+        if mark_run(Path(workdir), self):
+            # Its inputs are copied into the run first, and its knobs name the copies.
+            from refactory_dsh.run_confine import copy_inputs
+
+            knobs = copy_inputs(Path(workdir), self, knobs)
         return execute(
-            self.graph(), Path(workdir), knobs=self.values(),
+            self.graph(), Path(workdir), knobs=knobs,
             model=model, task=task, memory=memory, **kwargs,
         )
 

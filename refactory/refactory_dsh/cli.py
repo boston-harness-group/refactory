@@ -172,6 +172,15 @@ def cmd_ceo(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 2
 
+    # An invalid package name stops the run before any model call.
+    if args.name and authoring.removesuffix("_fast") in ("create", "edit"):
+        from refactory_dsh.nn.package import check_name
+
+        problem = check_name(args.name)
+        if problem:
+            print(f"refactory: {problem}", file=sys.stderr)
+            return 2
+
     authoring = authoring.removesuffix("_fast")
     check = str(args.check or "")
     if authoring == "design" and not check:
@@ -234,7 +243,37 @@ def cmd_list(args: argparse.Namespace) -> int:
         if args.what == "packages":
             return _forward("refactory_dsh.registry", ["list", "--json"])
         return _forward("refactory_dsh.console", ["modes"])
-    print(registry.render_catalogue(REPO_ROOT), end="")
+    from refactory_dsh.paths import person_project
+
+    # The trusted project the working directory is in, as `ceo` resolves a mode against it;
+    # an untrusted one's packages are never imported (`main` says how to trust it).
+    print(registry.render_catalogue(person_project()), end="")
+    return 0
+
+
+def _say_if_untrusted() -> None:
+    """One line, when the working directory is in a project the person has not trusted:
+    its packages are not used, and how to trust it."""
+    from refactory_dsh.paths import untrusted_project
+    from refactory_dsh.trust import advice
+
+    found = untrusted_project()
+    if found is not None:
+        print(advice(found), file=sys.stderr)
+
+
+def cmd_trust(args: argparse.Namespace) -> int:
+    """Trust a project, so `ceo` and `list` run its packages (`trust`)."""
+    from refactory_dsh.paths import find_project
+    from refactory_dsh.trust import trust
+
+    folder = Path(args.folder).expanduser() if args.folder else (find_project() or Path.cwd())
+    if not folder.is_dir():
+        print(f"refactory: {folder} is not a folder", file=sys.stderr)
+        return 2
+    trusted = trust(folder)
+    print(f"refactory: trusted {trusted}: `refactory ceo` and `refactory list` run from it, or any "
+          "folder inside it, now use the packages in its .factory/packages")
     return 0
 
 
@@ -665,6 +704,13 @@ def build_parser() -> argparse.ArgumentParser:
     from refactory_dsh.profiles import add_cli_arguments
     add_cli_arguments(optimize)
 
+    trusting = sub.add_parser(
+        "trust", help="let `ceo` and `list` run the packages of a project you trust",
+        description=("A project's packages are code, so a project found by walking up from "
+                     "the working directory runs only once you trust it. Trust is kept in "
+                     "refactory's own folder, never in the project."))
+    trusting.add_argument("folder", nargs="?", default="",
+                          help="the project (default: the one the working directory is in, else it)")
     listing = sub.add_parser("list", help="what this checkout can do")
     listing.add_argument("what", nargs="?", default="modes", choices=["modes", "packages"])
     listing.add_argument("--json", action="store_true", help="the console's JSON instead of the listing")
@@ -847,6 +893,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.verb == "ceo":
+        _say_if_untrusted()
         return cmd_ceo(args)
     if args.verb == "optimize":
         forwarded = [args.mode]
@@ -866,7 +913,10 @@ def main(argv: list[str] | None = None) -> int:
                 forwarded.extend(["--preset" if flag == "edit_preset" else name, str(value)])
         return _forward("refactory_dsh.loop", forwarded)
     if args.verb == "list":
+        _say_if_untrusted()
         return cmd_list(args)
+    if args.verb == "trust":
+        return cmd_trust(args)
     if args.verb == "ui":
         return cmd_ui(args)
     if args.verb == "doctor":

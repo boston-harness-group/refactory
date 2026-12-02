@@ -62,14 +62,70 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+#: The filters each repository's configuration defines, by the configuration it read.
+_FILTERS: dict[tuple[Any, ...], list[str]] = {}
+
+#: The git commands that may run a content filter on the work tree.
+_FILTERING = frozenset({"status", "diff"})
+
+
+def _config_key(root: Path) -> tuple[Any, ...]:
+    """What the filters ``root`` sees depend on: its own and the person's config files, by
+    when they last changed, and any configuration the environment gives."""
+    home = Path(os.environ.get("HOME", "~")).expanduser()
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    files = (root / ".git" / "config", home / ".gitconfig", xdg / "git" / "config",
+             Path(os.environ.get("GIT_CONFIG_GLOBAL") or home / ".gitconfig"))
+    stamps = []
+    for path in files:
+        try:
+            stamps.append(path.stat().st_mtime_ns)
+        except OSError:
+            stamps.append(None)
+    return (str(root), *stamps, *sorted((k, v) for k, v in os.environ.items() if k.startswith("GIT_CONFIG")))
+
+
+def _no_filters(root: Path) -> list[str]:
+    """``-c`` settings that turn off every content filter ``root``'s configuration defines.
+
+    A `status` that re-checks a file whose stat changed runs its clean filter, and a
+    filter such as git-lfs's writes into the repository's ``.git`` (``.git/lfs``). Off, the
+    file is hashed as it is on disk: a file a filter would have cleaned then shows as
+    changed, the same way at every watch, so the guard still sees what moves. Reading
+    the configuration runs nothing, and is done once for a repository until one of its
+    configuration files changes (`_config_key`).
+    """
+    key = _config_key(root)
+    if key not in _FILTERS:
+        _FILTERS[key] = _filters_now(root)
+    return _FILTERS[key]
+
+
+def _filters_now(root: Path) -> list[str]:
+    try:
+        listed = subprocess.run([git_exe.program("config"), "-C", str(root), "config", "--get-regexp",
+                                 r"^filter\..*\.(clean|smudge|process|required)$"],
+                                capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    names = {line.split(b" ", 1)[0].decode("utf-8", "surrogateescape")[len("filter."):].rpartition(".")[0]
+             for line in listed.stdout.splitlines() if line.startswith(b"filter.")}
+    return [setting for name in sorted(names) for setting in
+            ("-c", f"filter.{name}.clean=", "-c", f"filter.{name}.process=", "-c", f"filter.{name}.required=false")]
+
+
 def _git(root: Path, *args: str) -> str | None:
     """What a git command prints in ``root``, or None when git cannot answer there.
 
     ``--no-optional-locks`` keeps `status` from refreshing the index, so watching the
-    target never writes to it.
+    target never writes to it, and no fsmonitor, untracked cache or content filter is
+    used, so no hook or filter of the person's runs there (C40, `_no_filters`).
     """
     try:
-        result = subprocess.run([git_exe.program(*args), "--no-optional-locks", "-C", str(root), *args],
+        result = subprocess.run([git_exe.program(*args), "--no-optional-locks", "-C", str(root),
+                                 "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+                                 *(_no_filters(root) if git_exe._subcommand(args) in _FILTERING else ()),
+                                 *args],
                                 capture_output=True, timeout=120)
     except (OSError, subprocess.SubprocessError):
         return None

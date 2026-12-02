@@ -96,11 +96,24 @@
       "notes": "say which branch holds the fix",
       "_type": "FnNode"
     },
+    "verification_inputs": {
+      "id": "verification_inputs",
+      "reads": [],
+      "writes": [
+        "verification-inputs.md"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_dsh.verification:write_verification_inputs",
+      "callable_name": "refactory_dsh.verification:write_verification_inputs",
+      "notes": "write the run's brief and every input in full, for the verifier (C57)",
+      "_type": "FnNode"
+    },
     "verifier": {
       "id": "verifier",
       "reads": [
         "brief.json",
-        "changes.diff"
+        "changes.diff",
+        "verification-inputs.md"
       ],
       "writes": [
         "reviews/verification.md"
@@ -109,7 +122,7 @@
       "resource_role": "final_validation",
       "role": "code_reviewer",
       "model": "",
-      "prompt_template": "Artifact directory (absolute): {{artifact}}\nRead and run the delivered files at this exact path; do not infer it from your working directory. {{change}}\n\nBrief: {{brief}}\n\n\nApply each of these design-blind verification methods to the brief, the diff\nand the repository. Do not read design.md or strategy.json.\n\nM1  Adversarial inputs \u2014 find inputs the change accepts that would produce\n    wrong output or violate the brief's constraints.\nM2  Trace a real case \u2014 pick a concrete scenario the brief describes, trace it\n    through the diff line by line, and report where it goes wrong or is not handled.\nM3  Where else does this pattern appear \u2014 search the repository for every call\n    site, re-export, or copy of the code the diff changes, and report any that\n    the diff does not update.\nM11 Verify claims against code \u2014 for every claim the diff's comments or\n    docstrings make, confirm the code matches.\nM12 Shared state \u2014 identify every file, environment variable, lock or process\n    the diff's code reads or writes, find every other reader/writer in the\n    repository, and report conflicts.\nM13 Boundary values \u2014 for every numeric or string parameter the diff parses,\n    test zero, one, maximum, empty, and type-boundary values against the code.\nM15 Weakened tests \u2014 run `git diff <base> -- <test files>` (the base is the\n    commit the diff starts from) and list every existing test function the diff\n    modifies, by file::name. Compare each one with its base version and list each\n    loosened assertion: an assert removed or relaxed (== to in, exact to approx,\n    a narrower raises), an expected value changed to match the new behaviour, a\n    test renamed or reworded to accept different behaviour, or a skip/xfail added.\n    Report a loosened assertion that would let the test pass when the code is\n    wrong; it does not block, because an expected value updated to match a\n    behaviour the brief asked for looks the same and is the required edit. You\n    may not conclude \"no weakened tests\" without listing the modified test\n    functions you compared (write \"none modified\" when the diff changes no\n    existing test function).\n\nFor each finding, report it as:\nBLOCKING: <file:line>: <description with a runnable counterexample or a cited file:line chain>\nWrite the blocking marker only at the start of a finding line, in its plain form: BLOCKING: <path>: <description>. Never wrap it in backticks, a code span, or quotation marks while explaining a check or describing the parser. When discussing the marker itself, call it \"the blocking marker\". Write every real finding as a plain line outside any fenced code block, because fenced blocks are not read as findings. When you show the format as an example rather than report a finding, put the example inside a fenced code block.\n\ndesign.md is in the run directory. Do NOT read it, or strategy.json, or any review files. You verify the change against the brief and the repository only.\n\nEnd with a line that is exactly VERDICT: PASS when there are no blocking findings, or VERDICT: FAIL when there are any.",
+      "prompt_template": "Artifact directory (absolute): {{artifact}}\nRead and run the delivered files at this exact path; do not infer it from your working directory. {{change}}\n\nBrief: {{brief}}\n\n## What this mode produces, and when it has succeeded\nOutput kind: changes_code, a change to code: the change does what the brief asks, in the code it names.\nSuccess condition, as the package declares it: the check command passes on the changed code, and the change does what the brief asks\nJudge whether the output meets this success condition, on the inputs the run was given. Do not judge it by another standard: if the output is a test or a check, whether the code under test is correct is not what you verify. The full brief and every input this run was given, unshortened, are in verification-inputs.md in the run directory: read it first.\n\n\nApply each of these design-blind verification methods to the brief, the diff\nand the repository. Do not read design.md or strategy.json.\n\nM1  Adversarial inputs \u2014 find inputs the change accepts that would produce\n    wrong output or violate the brief's constraints.\nM2  Trace a real case \u2014 pick a concrete scenario the brief describes, trace it\n    through the diff line by line, and report where it goes wrong or is not handled.\nM3  Where else does this pattern appear \u2014 search the repository for every call\n    site, re-export, or copy of the code the diff changes, and report any that\n    the diff does not update.\nM11 Verify claims against code \u2014 for every claim the diff's comments or\n    docstrings make, confirm the code matches.\nM12 Shared state \u2014 identify every file, environment variable, lock or process\n    the diff's code reads or writes, find every other reader/writer in the\n    repository, and report conflicts.\nM13 Boundary values \u2014 for every numeric or string parameter the diff parses,\n    test zero, one, maximum, empty, and type-boundary values against the code.\nM15 Weakened tests \u2014 run `git diff <base> -- <test files>` (the base is the\n    commit the diff starts from) and list every existing test function the diff\n    modifies, by file::name. Compare each one with its base version and list each\n    loosened assertion: an assert removed or relaxed (== to in, exact to approx,\n    a narrower raises), an expected value changed to match the new behaviour, a\n    test renamed or reworded to accept different behaviour, or a skip/xfail added.\n    Report a loosened assertion that would let the test pass when the code is\n    wrong; it does not block, because an expected value updated to match a\n    behaviour the brief asked for looks the same and is the required edit. You\n    may not conclude \"no weakened tests\" without listing the modified test\n    functions you compared (write \"none modified\" when the diff changes no\n    existing test function).\n\nFor each finding, report it as:\nBLOCKING: <file:line>: <description with a runnable counterexample or a cited file:line chain>\nWrite the blocking marker only at the start of a finding line, in its plain form: BLOCKING: <path>: <description>. Never wrap it in backticks, a code span, or quotation marks while explaining a check or describing the parser. When discussing the marker itself, call it \"the blocking marker\". Write every real finding as a plain line outside any fenced code block, because fenced blocks are not read as findings. When you show the format as an example rather than report a finding, put the example inside a fenced code block.\n\ndesign.md is in the run directory. Do NOT read it, or strategy.json, or any review files, or the session transcripts under .refactory/workers/. You verify the change against the brief and the repository only.\n\nEnd with a line that is exactly VERDICT: PASS when there are no blocking findings, or VERDICT: FAIL when there are any.",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -125,7 +138,7 @@
     },
     {
       "source": "check",
-      "target": "verifier",
+      "target": "verification_inputs",
       "condition": "proceed"
     },
     {
@@ -154,6 +167,11 @@
       "condition": null
     },
     {
+      "source": "verification_inputs",
+      "target": "verifier",
+      "condition": null
+    },
+    {
       "source": "verifier",
       "target": "gate_verification",
       "condition": null
@@ -173,6 +191,7 @@
     "setup": "",
     "generate": "",
     "include_uncommitted": 0.0,
+    "branch_in_target": 0.0,
     "emit__system_prompt": "",
     "verifier__system_prompt": ""
   },
@@ -240,7 +259,7 @@
       "enum": [],
       "values": [],
       "frozen": true,
-      "description": "the git repository to change; empty starts a new project in the projects folder",
+      "description": "the git repository to change, or a plain folder, which the run snapshots and only reads; empty starts a new project in the projects folder",
       "required": false
     },
     "base": {
@@ -295,7 +314,18 @@
       "enum": [],
       "values": [],
       "frozen": true,
-      "description": "start from the target's uncommitted changes instead of only committed HEAD; copies modified, staged, untracked and deleted files into the worktree and commits them as the run's base",
+      "description": "with branch_in_target on, start from the target's uncommitted changes instead of only committed HEAD (copies modified, staged, untracked and deleted files into the worktree and commits them as the run's base); the clone a built mode's run works in by default always starts from them",
+      "required": false
+    },
+    "branch_in_target": {
+      "default": false,
+      "kind": "bool",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": true,
+      "description": "make the run's branch (refactory/run-<id>) and its worktree in the target git repository itself; off (the default), the run works in a clone inside its run folder, the repository is only read, and the change comes back as result/changes.patch and the changed files under result/files/. On, it writes the repository's config once, [extensions] worktreeConfig = true, to give the run's worktree hooks of its own, as design's runs do",
       "required": false
     },
     "emit__system_prompt": {

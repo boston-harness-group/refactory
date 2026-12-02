@@ -706,3 +706,78 @@ def test_a_clone_workspace_dispatch_keeps_the_live_ledger_pointer(tmp_path):
     prompt = agent_delivery.begin(tmp_path, 'build', 'Build it.', ['out.txt'],
                                   workspace=workspace)['prompt']
     assert 'Read the live ledger at `' + str(ledger.path) in prompt
+
+
+# ── the brief, once per prompt ──────────────────────────────────────────────
+_BRIEF = ("when a bug report comes in, write a pytest test that fails now\n"
+          "because of the bug and will pass once it is fixed; never fix the bug.")
+
+
+def _steered_run(tmp_path):
+    ledger = Ledger.seed(tmp_path, _BRIEF)
+    ledger.note("correction", "Name the test file test_regression_<slug>.py.")
+    ledger.note("info", "The sample repo has no conftest.")
+    return ledger
+
+
+def test_a_dispatched_prompt_carries_the_brief_once_and_every_correction_whole(tmp_path):
+    """Every route dispatches through this bracket (the walker's `node_retry` and the spine's
+    worker bridge), and its ledger block points at a brief the prompt already quotes
+    instead of pasting it again. Corrections and notes are rendered as written; a prompt
+    without the brief still gets it in the block."""
+    from refactory_dsh import steering
+
+    _steered_run(tmp_path)
+    task = f"Write result.json.\n\nBrief: {_BRIEF}\n\nRead brief.json too.\n"
+    prompt = agent_delivery.begin(tmp_path, 'check', task, ['result.json'])['prompt']
+    assert prompt.count(_BRIEF) == 1
+    assert "[Initial Idea]** " + steering.INITIAL_IDEA_SHOWN in prompt
+    assert "Name the test file test_regression_<slug>.py." in prompt
+    assert "The sample repo has no conftest." in prompt
+    bare = agent_delivery.begin(tmp_path, 'other', 'Write out.txt.\n', ['out.txt'])['prompt']
+    assert bare.count(_BRIEF) == 1 and steering.INITIAL_IDEA_SHOWN not in bare
+
+
+def test_the_overwatch_prompt_carries_the_brief_once(tmp_path):
+    """The overwatch's prompt quotes the brief, and pastes the evidence summary, whose brief
+    requirement points at that copy (the receipt file keeps the text); the ledger block
+    points at it too. Rendered and dispatched as both runtimes do."""
+    from refactory_dsh import authoring_evidence as evidence
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.nn.executor import render
+
+    _steered_run(tmp_path)
+    payload = {"id": "x", "requirements": [{"id": "brief", "text": _BRIEF},
+                                           {"id": "criterion-1", "text": "keep the API"}],
+               "identity": {"root": "/r", "files": {}}, "validation": {"status": "pass"}}
+    summary = evidence.summary(payload)
+    assert summary["requirements"][1] == {"id": "criterion-1", "text": "keep the API"}
+    facts = {"brief": _BRIEF, "runtime_evidence": json.dumps(summary), "artifact": "/a",
+             "change": "", "check": "refactory-package-check", "gate_corrections": "",
+             "correction_audit": "", "review_feedback": "", "qa_gate": "",
+             "overwatch_review": "", "overwatch_reread": ""}
+    template = CreateMode().build().nodes["overwatch"].prompt_template
+    task = render(template, nn.RunContext(tmp_path, facts=facts))
+    prompt = agent_delivery.begin(tmp_path, 'overwatch', task, ['overwatch-verdict.json'])['prompt']
+    assert prompt.count(_BRIEF) == 1
+    assert json.dumps(_BRIEF)[1:-1] not in prompt, "the evidence summary pasted the brief again"
+
+
+def test_only_the_initial_idea_quoted_as_the_brief_block_gets_the_pointer(tmp_path):
+    """The pointer replaces the Initial Idea only, and only when the prompt carries it as its
+    `Brief:` block: a short brief that merely occurs in other text is still rendered, and a
+    correction is rendered whole even when the prompt quotes its text the same way."""
+    from refactory_dsh import steering
+
+    correction = "Keep the public API unchanged."
+    ledger = Ledger.seed(tmp_path, "add tests")
+    ledger.note("correction", correction)
+    loose = steering.prompt_with_ledger("Write result.json, then add tests for it.\n", ledger)
+    assert "[Initial Idea]** add tests" in loose and steering.INITIAL_IDEA_SHOWN not in loose
+    quoted = steering.prompt_with_ledger(
+        f"Write result.json.\n\nBrief: add tests\nBrief: {correction}\n", ledger)
+    assert "[Initial Idea]** " + steering.INITIAL_IDEA_SHOWN in quoted
+    assert f"[correction]** {correction}" in quoted
+    assert quoted.count(steering.INITIAL_IDEA_SHOWN) == 1
+    assert steering.quotes_brief("Brief: add\n  tests\n", "add tests")
+    assert not steering.quotes_brief("Brief: add tests for the parser\n", "add tests")

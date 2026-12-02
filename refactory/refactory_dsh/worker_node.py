@@ -142,6 +142,9 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
             )
     if callable(getattr(client, 'with_tool_policy', None)):
         client = client.with_tool_policy(tool_policy)
+    # A fix for the builder resumes its last session where the runtime can (`workers.resumable`).
+    from refactory_dsh.workers import resumable
+    client = resumable(client, workdir, node, context.facts)
     # A node that declares a workspace works there (`workspace.py`): prepared before the
     # delivery bracket opens, so the contract can name it, and collected into the node's
     # outputs before the bracket closes, so delivery checks what the workspace produced.
@@ -184,10 +187,13 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
             'workspace': spec.get('workspace')}):
         # A sealed step answers in its reply too, as on the walker (`nn.executor`).
         _capture_final = True
+    # A step the person's pause stopped mid-work is told so, with what it had changed
+    # (`interruption`), as the walker tells it.
+    from refactory_dsh import interruption
     output, receipt = deliver(
-        workdir, node, prompt=with_feedback(render(prompt, context), feedback, previous_output(
+        workdir, node, prompt=interruption.with_notice(with_feedback(render(prompt, context), feedback, previous_output(
             workdir, spec['writes'], sees_run_dir=not tool_policies.no_effect(tool_policy) and not spec.get('workspace'))
-            if feedback else ''),
+            if feedback else ''), workdir, node, writes=spec['writes']),
         writes=spec['writes'], reads=spec['reads'], client=client, ask=ask,
         capture_final=_capture_final, rule=spec.get('retry'),
         timeout_s=spec['model_context'].get('node_wall_s'), budget=getattr(client, '_budget', None),
@@ -279,6 +285,11 @@ def main() -> int:
             from refactory_dsh.run import _read_facts
             before_visit = snapshot_outputs(workdir, spec.get('writes'))
             facts_before = _read_facts(workdir)
+        # A watched run records this worker's process group, its model session's included,
+        # so a run that is stopped ends it even when the runtime that started it, which
+        # would end it by its own disposal, had to be killed (`dsh_runtime._stop_run`).
+        from refactory_dsh import activity
+        record = activity.record_process()
         try:
             receipt = execute(spec, Path.cwd())
             print(json.dumps({'node': receipt['node'], 'status': receipt['status']}))
@@ -321,6 +332,8 @@ def main() -> int:
                 print('--- refactory optional node missing ---', file=sys.stderr)
                 return 0
             raise
+        finally:
+            activity.forget_process(record)
     except Exception as error:
         print(f'worker: {error}', file=sys.stderr)
         # The one line the spine names the failure by (`nodeErrorLine`): the error's type

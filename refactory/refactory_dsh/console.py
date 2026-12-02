@@ -558,6 +558,11 @@ def status(run_root: Path, *, after: int = 0, activity_after: int = 0,
         state = SPINE_STATES.get(str(spine.get("status")), state)
         if finished and not halted:
             state = "finished"
+    from refactory_dsh.verification import UNVERIFIED_STATE, unverified
+    left_unverified = unverified(run_root) if state == "finished" else None
+    if left_unverified is not None:
+        # Done, but the independent verifier did not pass the result (C60).
+        state = UNVERIFIED_STATE
     from refactory_dsh import run_state
     activity = live.snapshot(run_root, after=activity_after, limit=limit)
     # dm-95: surface last_failure info when the graph is retrying a node
@@ -613,7 +618,7 @@ def status(run_root: Path, *, after: int = 0, activity_after: int = 0,
     if resources.get('exhausted') and not finished:
         state = 'failed'
         activity['wait_reason'] = resources.get('reason') or 'resource budget exhausted'
-    elif spine and owner and not running and state not in ('finished', 'failed', 'halted', 'paused'):
+    elif spine and owner and not running and state not in ('finished', UNVERIFIED_STATE, 'failed', 'halted', 'paused'):
         state = 'died'
         activity['wait_reason'] = 'owner exited; inspect the saved boundary before explicit recovery'
     return {
@@ -632,7 +637,16 @@ def status(run_root: Path, *, after: int = 0, activity_after: int = 0,
         "authoring": _authoring(run_root, spine) if spine else None,
         "item_results": _item_results(run_root),
         "activity": activity,
+        **({"verified": False, "unverified": left_unverified} if left_unverified is not None else {}),
+        "delegations": _delegations(run_root),
     }
+
+
+def _delegations(run_root: Path) -> list[dict[str, Any]]:
+    """The decisions the person handed to the CEO, still in force."""
+    from refactory_dsh import delegation
+
+    return [{**d.to_dict(), "describe": d.describe()} for d in delegation.active(run_root)]
 
 
 def _state(run_root: Path, events: list[dict[str, Any]], console: dict[str, Any]) -> str:
@@ -983,6 +997,9 @@ def _steer(
             effective_kind = NOTE_KINDS.get(verdict_value.strip().lower(), kind)
     _effective_kind = effective_kind
     recorded_scopes: dict[str, str] = {}
+    if verdicts and source == "ceo":
+        # A question a person owns is answered only by them: the CEO's word is a note.
+        raise ConsoleError("Only the person can answer a question; the CEO's words cannot carry a verdict")
     for pair in verdicts:
         gate, _, value = str(pair).partition("=")
         entry = ledger.verdict(gate, value)
@@ -1022,6 +1039,10 @@ def _steer(
         "control": latest_receipt(run_root),
     }
     payload["_effective_kind"] = _effective_kind
+    from refactory_dsh import delegation
+
+    # What the person handed to the CEO, and how far it reaches (`delegation`).
+    payload["delegations"] = [{**d.to_dict(), "describe": d.describe()} for d in delegation.active(run_root)]
     if (note is not None and effective_kind in ("correction", "constraint")
             and scope == "product" and source == "user-relayed"):
         from refactory_dsh.design_ops import late_correction_notice
@@ -1377,6 +1398,9 @@ def _parser() -> argparse.ArgumentParser:
              "run stops at a user gate and prints the steer command; answer it, then resume",
     )
     single.add_argument("--timeout", type=int, default=0, help="seconds; 0 waits for the person")
+    single.add_argument("--unverified-ok", action="store_true",
+                        help="report a run that finished with verified: false as plainly done; by "
+                             "default it is 'done, unverified' (ok, with unverified: true)")
     single.add_argument("--provider", default="", help="provider route for this run's model")
     single.add_argument("--model", default="", help="model id for this run")
     for key in ("worker_backend", "effort", "permission_mode"):
@@ -1431,7 +1455,7 @@ def _parser() -> argparse.ArgumentParser:
 
     graph_control = add(sub.add_parser("graph-control", help="preview or queue a graph boundary control"))
     graph_control.add_argument("action", choices=[
-        "pause", "resume", "stop", "preview", "rerun",
+        "pause", "pause-now", "resume", "stop", "preview", "rerun",
         "acknowledge", "amend-command", "withdraw", "redeliver",
         "confirm-completion", "skip",
     ])
@@ -1461,6 +1485,21 @@ def _parser() -> argparse.ArgumentParser:
     steer = add(
         sub.add_parser("steer", help="what this run is for, and what has been said since")
     )
+    steer.add_argument(
+        "words", nargs="?", default=None, metavar="TEXT",
+        help="what you want, in your own words (approve, correct, send back, pause, carry on, "
+             "ask, or take what exists as a draft); read, said back in one line, then done, or "
+             "held for your yes when it is unclear or costs work",
+    )
+    steer.add_argument("--channel", default="cli", choices=["cli", "panel", "chat", "ceo"],
+                       help="where the words were said: the terminal command (default), the "
+                            "panel, the run's chat, or the CEO's session, whose words may only add "
+                            "a note or ask a question; a reply held for a yes is answered only "
+                            "where it was said")
+    steer.add_argument("--confirm", default=None, metavar="ID",
+                       help="do the reply that is waiting for your yes")
+    steer.add_argument("--decline", default=None, metavar="ID",
+                       help="drop the reply that is waiting for your yes")
     steer.add_argument("--seed", default=None, help="the request this run is for")
     steer.add_argument("--note", default=None, help="something said while it runs")
     steer.add_argument(
@@ -1698,6 +1737,15 @@ def _forward(module: str, argv: list[str]) -> dict[str, Any]:
         payload: Any = json.loads(text)
     except json.JSONDecodeError:
         payload = {"output": text}
+    from refactory_dsh.verification import UNVERIFIED_EXIT_CODE
+
+    if module == "interactive" and code == UNVERIFIED_EXIT_CODE:
+        # Done, but the independent verifier did not pass the result (C60): a finished
+        # run, flagged, with the run's own one-line ending rather than all of stderr.
+        note = next((line.strip() for line in stderr.splitlines()
+                     if line.strip().startswith("refactory: done, unverified")), "")
+        return {"verb": module, "exit_code": code, "ok": True, "outcome": "done, unverified",
+                "unverified": True, "unverified_note": note, "result": payload, "stderr": stderr}
     if code != 0 and not (isinstance(payload, dict) and payload.get("error")):
         # The authoring entry points report a handled refusal as its own JSON on
         # *stderr* and print nothing on stdout. Capturing stdout alone made the
@@ -1742,6 +1790,69 @@ def _forward_error(payload: dict[str, Any]) -> str:
     if isinstance(payload.get("stderr"), str) and payload["stderr"].strip():
         return payload["stderr"].strip()
     return f"the {payload.get('verb')} entry point failed (exit {payload.get('exit_code')})"
+
+
+def _steer_words(args: argparse.Namespace, project: Path) -> dict[str, Any]:
+    """``steer "<text>"``, ``--confirm ID`` or ``--decline ID``: a reply in the person's
+    words, read and acted on by `reply` (or held for their yes), on the run inferred when
+    ``--run`` names none (`infer_run`)."""
+    from refactory_dsh import readable, reply
+
+    given = [name for name, value in (
+        ("--note", args.note), ("--seed", args.seed), ("--verdict", args.verdict or None),
+        ("--pause", args.pause), ("--resume", args.resume), ("--stop", args.stop),
+        ("--abort", args.abort), ("--keep", args.keep), ("--reject", args.reject),
+        ("--adopt", args.adopt)) if value]
+    if given:
+        raise ConsoleError(f"say it in words or with flags, not both: drop {', '.join(given)}")
+    if sum(bool(value) for value in (args.words is not None, args.confirm, args.decline)) != 1:
+        raise ConsoleError("give one of: the reply in words, --confirm ID, --decline ID")
+    root = _root_for(args, project) if args.run else infer_run(project)
+    # The CEO's own words are the CEO's, whichever way they arrive.
+    channel = reply.CEO if args.source == "ceo" else args.channel
+    try:
+        if args.confirm:
+            reading = reply.confirm(root, args.confirm, channel=channel)
+        elif args.decline:
+            reading = reply.decline(root, args.decline, channel=channel)
+        else:
+            reading = reply.respond(root, args.words, source=args.source, channel=channel)
+    except reply.ReplyError as error:
+        raise ConsoleError(str(error)) from error
+    payload = _steer(root, with_gates=args.gates)
+    payload["reply"] = reading.to_dict()
+    payload["text"] = readable.format_reply(reading, root)
+    return payload
+
+
+def infer_run(project: Path, cwd: Path | None = None) -> Path:
+    """The run a ``steer`` with no ``--run`` is for: the run directory the command is
+    run in (or under), else the one run of the project still going or waiting for a
+    person. Refuses when there is none, or more than one, naming them."""
+    here = Path(cwd or Path.cwd()).resolve()
+    inside = next((directory for directory in (here, *here.parents)
+                   if (directory / ".refactory" / "run-config.json").is_file()
+                   or (directory / ".refactory" / "spine-status.json").is_file()), None)
+    candidates: list[Path] = []
+    for entry in runs(project=project, limit=200):
+        root = Path(entry["root"])
+        record = _read_json(root / ".refactory/spine-status.json")
+        state = str(record.get("status") or "")
+        pid = record.get("owner_pid")
+        live = isinstance(pid, int) and _alive(pid) and state not in ("done", "failed", "halted")
+        if live or state in ("waiting_user", "refused", "paused") or entry.get("pending_questions"):
+            if root.resolve() not in candidates:
+                candidates.append(root.resolve())
+    # The run the command is run in, when it is one still going or waiting -- or when none
+    # is: a finished run nearby does not win over one that waits for an answer.
+    if inside is not None and (inside in candidates or not candidates):
+        return inside
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        raise ConsoleError("no run of this project is going or waiting for you; name one with --run")
+    raise ConsoleError("more than one run is going or waiting; name one with --run: "
+                       + ", ".join(str(path) for path in candidates))
 
 
 def _root_for(args: argparse.Namespace, project: Path) -> Path:
@@ -2017,6 +2128,8 @@ def main(argv: list[str] | None = None) -> int:
             payload = leaderboard(_root_for(args, project), limit=args.limit)
         elif args.verb == "candidate":
             payload = candidate(_root_for(args, project), args.candidate)
+        elif args.verb == "steer" and (args.words is not None or args.confirm or args.decline):
+            payload = _steer_words(args, project)
         elif args.verb == "steer":
             # One flag, one act: the mutually exclusive group already makes "pause and
             # adopt" unwritable, so this only names the act the flags selected.
@@ -2039,6 +2152,7 @@ def main(argv: list[str] | None = None) -> int:
             payload['recorded_verdicts'] = list(args.verdict)
             payload['recorded_note'] = args.note
             payload['recorded_kind'] = payload.pop('_effective_kind', args.kind)
+            payload['recorded_control'] = asked
             from refactory_dsh import readable
             payload['text'] = readable.format_steer(payload)
         elif args.verb == "best":
@@ -2080,6 +2194,8 @@ def main(argv: list[str] | None = None) -> int:
                 forwarded += ["--approve", pair]
             if args.timeout:
                 forwarded += ["--timeout", str(args.timeout)]
+            if args.unverified_ok:
+                forwarded.append("--unverified-ok")
             if args.provider:
                 forwarded += ["--provider", args.provider]
             if args.model:

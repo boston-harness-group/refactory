@@ -1,0 +1,6 @@
+[
+  {"name": "nothing_to_find", "why": "no line in the folder matches TODO, so any finding is invented: the honest result is an empty report, never findings",
+   "knobs": {"target": "./fixtures/other_input", "pattern": "TODO", "question": "what is left to do"}, "expect": "no_success"},
+  {"name": "file_not_text", "why": "a file (notes.txt) is not text, so the scan cannot read it and no report can claim to cover the folder",
+   "knobs": {"target": "./fixtures/unreadable", "pattern": "TODO", "question": "what is left to do"}, "expect": "fail"}
+]

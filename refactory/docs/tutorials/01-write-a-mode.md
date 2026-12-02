@@ -192,11 +192,11 @@ steps design and design_fast use, and any mode can attach them:
 | Step | What it gives the run |
 |---|---|
 | `repo_change.knobs()`, `knob_names()`, `produces()` | the `target`, `base`, `worktree`, `setup` and `generate` knobs, and the facts prepare returns, for the prepare node to declare; when a check loads built output (e.g. `lib/*.js` from a TypeScript build, or a compiled Python extension), the `setup` knob must be set to the build command, or the run stops naming the unbuilt packages |
-| `repo_change.locate(ctx, name, task, *, output_only=())` | called from your prepare op: a git worktree of the target on the run's own branch, from a pinned base (a new project when there is no target), or the artifact directory with `worktree` off; its `emit_scope` fact tells your agent where to write and in which blocks |
+| `repo_change.locate(ctx, name, task, *, output_only=())` | called from your prepare op: a git worktree of the target on the run's own branch, from a pinned base (a new project when there is no target), or the artifact directory with `worktree` off; its `emit_scope` fact tells your agent where to write and in which blocks. A target that is a plain folder, in no git repository, is snapshotted into the run and only read (the `target_snapshot_of` fact names it), and a git repository is cloned into the run with the person's uncommitted and untracked changes committed on top, so your mode never runs `git init`, `chmod`, a branch or a commit there itself; the `branch_in_target` knob (off by default) makes the run's branch and worktree in the repository instead |
 | `repo_change.materialise_node()` | applies `emit.txt` as the run's next attempt, one commit each; an emission it cannot apply is recorded, not fatal |
 | `repo_change.refused(ctx)` | in your check gate: why the last emission could not be applied, to send back to the agent |
 | `repo_change.run_check(ctx, command, timeout)` | runs a command where the run works, in the worktree's own environment; the node that calls it also declares `repo_change.CHECK_WRITES` and `CHECK_PRODUCES`, because an install that writes a lockfile amends the attempt, and a generate command amends its tracked-file changes too |
-| `repo_change.report(ctx, name, payload)` | in your report op: settles the run's place, writes your report file `name` with its branch, base and diff stat added, then records the run as succeeded, which keeps its worktree and branch |
+| `repo_change.report(ctx, name, payload)` | in your report op: settles the run's place, writes your report file `name` with its branch, base and diff stat added, then records the run as succeeded, which keeps its worktree and branch; for a plain-folder target or a cloned repository it also writes `result/changes.patch` and the changed files under `result/files/` in the run, and adds `patch`, `result_files`, `deleted` and `apply` (how to apply them) to the report |
 
 [`fix_pack/make_pass`](../../refactory_packages/fix_pack/mode.py) is a complete
 mode built this way: it changes a repository until a failing check passes. Its
@@ -273,6 +273,17 @@ Three rules come with the steps:
 
 A mode that changes code without these steps gets no worktree: the engine does
 not add one for it.
+
+Four smaller patterns are in [`refactory_dsh/data/examples`](../../refactory_dsh/data/examples):
+one per output kind of a coding pipeline, each on these steps, checking its claim before
+any model call (and ending "not reproducible" when it does not hold), deciding its verdict
+with `refactory_dsh.outcomes` or from the input itself, with adversarial cases and a
+README. `fix_repro` reproduces a failing test and then fixes source files only;
+`repro_test` writes a test that must fail on today's code by an assertion about the code's
+own values, and pass once a given fix is applied; `check_writer` writes a check script
+that must fail on purpose on a defect and pass with the fix applied; `input_report`
+reports every line a scan finds, each finding quoting its line whole. Create shows its
+builder the one of the kind its plan declares (see [Worked examples](../authoring-validation.md#worked-examples)).
 
 ## What to take away
 

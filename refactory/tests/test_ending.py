@@ -1,0 +1,280 @@
+"""What a run says when it ends (`refactory_dsh.ending`): a finished create run names what
+it built, the exact command to run it, where its results land and how its checks went; a
+halted or draft run says why, where the work is kept and the one command to go on; any
+other run says where its results are. `test_create_runtimes` checks the ending a real
+create run prints on each runtime.
+"""
+from __future__ import annotations
+
+import io
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from refactory_dsh import ending
+from refactory_dsh.invocations import SELF_CHECK_RECORD
+
+README = """# looped_counter
+
+Counts to a target.
+
+## How to run it
+
+From the project folder: `refactory ceo looped_counter/counter --knob target=3`
+
+## Outputs
+
+Each run writes `state.json` to `.factory/interactive/looped_counter-counter/`.
+
+## Limits
+
+Counts only.
+"""
+
+
+_REAL_WHICH = shutil.which
+
+
+def _which(on_path: bool):
+    def which(name, *args, **kwargs):
+        if name == "refactory":
+            return "/usr/bin/refactory" if on_path else None
+        return _REAL_WHICH(name, *args, **kwargs)
+    return which
+
+
+@pytest.fixture(autouse=True)
+def _refactory_on_path(monkeypatch):
+    monkeypatch.setattr(ending.shutil, "which", _which(True))
+
+
+def _write(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(value if isinstance(value, str) else json.dumps(value))
+
+
+def _create_run(tmp_path: Path, *, status: str = "done", facts: dict | None = None,
+                created: dict | None = None) -> tuple[Path, Path]:
+    project, run = tmp_path / "project", tmp_path / "run"
+    package = project / ".factory" / "packages" / "looped_counter"
+    _write(package / "README.md", README)
+    _write(package / "ops.py", "def start(ctx):\n    return {}\n")
+    _write(run / ".refactory" / "run-config.json", {
+        "mode": "default_pack/create", "project": str(project),
+        "resume_command": f"refactory graph-control resume --run {run}"})
+    _write(run / ".refactory" / "spine-status.json", {"status": status})
+    _write(run / "facts.json", {"name": "looped_counter", **(facts or {})})
+    _write(run / "create.json", {"package": "looped_counter", **(created or {})})
+    return project, run
+
+
+def test_a_finished_create_run_says_what_how_where_and_how_it_went(tmp_path):
+    project, run = _create_run(tmp_path, facts={
+        "install_result": "installed", "registered": "looped_counter/counter",
+        "package_path": str(tmp_path / "project/.factory/packages/looped_counter"),
+        "smoke_score": 3.0, "smoke_ok": True})
+    _write(run / SELF_CHECK_RECORD, "\n".join(json.dumps(entry) for entry in (
+        {"attempt": 1, "outcome": "fixup"}, {"attempt": 1, "outcome": "pass"})) + "\n")
+    _write(run / "check-record.json", {"status": "pass"})
+    _write(run / ".refactory" / "final-report.md", "The CEO's whole report.\n" * 50)
+    said = ending.ending(run).splitlines()
+    installed = project / ".factory" / "packages" / "looped_counter"
+    assert said[0] == (f"refactory: finished -- built the package looped_counter "
+                       f"(looped_counter/counter), installed at {installed}")
+    # The README's own command, from the project folder.
+    assert said[1] == f"  Run it: cd {project} && refactory ceo looped_counter/counter --knob target=3"
+    assert said[2].startswith(f"  Results: each run writes to {project}/.factory/interactive/"
+                              "looped_counter-counter/ (--workdir picks another folder)")
+    assert f"its README ({installed / 'README.md'}) lists the outputs" in said[2]
+    assert "result/changes.patch" not in said[2]
+    assert said[3] == ("  Checks: self-check passed on attempt 1 after 1 fix-up · the check passed "
+                       "· smoke score 3.0")
+    # Never truncated: the full report is named, not cut into the ending.
+    assert said[4] == f"  The run's full report: {run / '.refactory' / 'final-report.md'}"
+    assert len(said) == 5
+
+
+def test_the_run_command_is_typed_as_this_machine_runs_refactory(tmp_path, monkeypatch):
+    """Without `refactory` on PATH the command names this checkout's launcher, so it runs
+    as printed; a package whose README shows no command gets the bare form."""
+    monkeypatch.setattr(ending.shutil, "which", _which(False))
+    project, run = _create_run(tmp_path, facts={"install_result": "installed",
+                                                "registered": "looped_counter/counter"})
+    (project / ".factory/packages/looped_counter/README.md").write_text("# looped_counter\n")
+    from refactory_dsh.paths import venv_bin
+    assert f"&& {venv_bin() / 'refactory'} ceo looped_counter/counter" in ending.ending(run)
+
+
+def test_a_package_that_changes_a_repository_says_its_patch_lands_in_the_run_folder(tmp_path):
+    project, run = _create_run(tmp_path, facts={"install_result": "installed",
+                                                "registered": "looped_counter/counter"})
+    (project / ".factory/packages/looped_counter/ops.py").write_text(
+        "from refactory_dsh import repo_change\n")
+    assert "result/changes.patch" in ending.ending(run)
+
+
+def test_a_draft_says_why_where_the_work_is_and_how_to_take_it(tmp_path):
+    project, run = _create_run(tmp_path, status="halted", facts={
+        "install_result": "draft",
+        "install_note": "the reviews did not pass within the run's limits (2 rounds), so "
+                        "nothing was installed"}, created={"commit": "abc1234def5678", "branch": "refactory/run-1"})
+    repo = run / "package-repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    said = ending.ending(run).splitlines()
+    assert said[0] == ("refactory: draft -- the reviews did not pass within the run's limits "
+                       "(2 rounds), so nothing was installed")
+    assert said[1] == f"  Work kept: {repo} (branch refactory/run-1, commit abc1234def56)"
+    destination = project / ".factory" / "packages" / "looped_counter"
+    assert said[2] == (f"  Take the draft (installs it as it is, unreviewed): mkdir -p {destination} && "
+                       f"git -C {repo} archive abc1234def5678 | tar -x -C {destination}")
+    assert len(said) == 3
+
+
+def test_the_take_command_installs_the_drafts_commit(tmp_path):
+    """The printed command, run as printed, puts the draft's files in the project."""
+    project, run = _create_run(tmp_path, status="halted", facts={"install_result": "draft"})
+    repo = run / "package-repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    (repo / "mode.py").write_text("# the draft\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                    "-c", "commit.gpgsign=false", "commit", "-q", "-m", "draft"], check=True)
+    commit = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                            capture_output=True, text=True).stdout.strip()
+    _write(run / "create.json", {"package": "looped_counter", "commit": commit})
+    take = next(line for line in ending.ending(run).splitlines() if "Take the draft" in line)
+    subprocess.run(take.split("): ", 1)[1], shell=True, check=True)
+    assert (project / ".factory/packages/looped_counter/mode.py").read_text() == "# the draft\n"
+
+
+def test_a_halted_create_run_says_why_and_the_command_that_continues_it(tmp_path):
+    _project, run = _create_run(tmp_path, status="failed")
+    _write(run / ".refactory" / "spine-status.json", {
+        "status": "failed", "last_failure": {"node": "emit", "error": "the model\n timed out"}})
+    said = ending.ending(run).splitlines()
+    assert said == [
+        "refactory: halted -- emit: the model timed out",
+        f"  Work kept: the run folder {run.resolve()}",
+        f"  Continue: refactory graph-control resume --run {run} --acknowledge-failure",
+    ]
+
+
+def test_a_run_waiting_at_a_gate_has_no_ending_yet(tmp_path):
+    _project, run = _create_run(tmp_path, status="waiting_user")
+    assert ending.ending(run) == ""
+    _write(run / ".refactory" / "spine-status.json",
+           {"status": "refused", "error": "gate 'gate_strategy' is waiting for a person"})
+    assert ending.ending(run) == ""
+
+
+def _built_run(tmp_path: Path) -> Path:
+    run = tmp_path / "run"
+    _write(run / ".refactory" / "run-config.json", {"mode": "fix_pack/fix"})
+    _write(run / ".refactory" / "spine-status.json", {"status": "done"})
+    _write(run / "facts.json", {"name": "fix"})
+    return run
+
+
+def test_a_built_mode_on_a_copy_says_where_the_patch_is_and_how_to_apply_it(tmp_path):
+    run = _built_run(tmp_path)
+    _write(run / "result" / "changes.patch", "diff --git a/x b/x\n")
+    apply = "Your folder /src was only read. To bring the change into your folder, run `cd /src && git apply p`."
+    _write(run / "fix.json", {"patch": str(run / "result/changes.patch"), "apply": apply})
+    said = ending.ending(run).splitlines()
+    assert said == [
+        "refactory: finished -- fix_pack/fix",
+        f"  Results: the change is {run.resolve()}/result/changes.patch; the changed files are "
+        f"under {run.resolve()}/result/files/",
+        f"  Apply it: {apply}",
+    ]
+
+
+def test_a_built_mode_on_a_branch_names_the_branch(tmp_path):
+    run = _built_run(tmp_path)
+    _write(run / "fix.json", {"branch": "refactory/run-7", "target": "/src/repo", "head": "0123456789abcdef"})
+    assert ending.ending(run).splitlines()[1] == \
+        "  Results: the branch refactory/run-7 in /src/repo (head 0123456789ab)"
+
+
+def test_a_built_mode_lists_the_files_it_made(tmp_path):
+    run = _built_run(tmp_path)
+    for name in ("summary.md", "scores.json"):
+        _write(run / name, "x")
+    assert ending.ending(run).splitlines()[1] == \
+        f"  Results: in {run.resolve()}/: scores.json, summary.md"
+
+
+def test_a_halted_built_mode_says_why_and_how_to_go_on(tmp_path):
+    run = _built_run(tmp_path)
+    _write(run / ".refactory" / "spine-status.json", {"status": "halted", "error": "gate_x halted the run"})
+    said = ending.ending(run).splitlines()
+    assert said[0] == "refactory: halted -- gate_x halted the run"
+    assert said[2] == f"  Continue: refactory graph-control resume --run {run.resolve()}"
+
+
+def test_say_prints_the_ending_and_never_fails_the_run(tmp_path, monkeypatch):
+    run = _built_run(tmp_path)
+    out = io.StringIO()
+    assert ending.say(run, stream=out) is True
+    assert out.getvalue().startswith("refactory: finished -- fix_pack/fix\n")
+    monkeypatch.setattr(ending, "ending", lambda _run: 1 / 0)
+    out = io.StringIO()
+    assert ending.say(run, stream=out) is True
+    assert "could not write the run's ending (ZeroDivisionError" in out.getvalue()
+
+
+def test_a_draft_whose_run_ended_done_is_a_draft_not_a_built_package(tmp_path):
+    """A create run that delivered a draft can end with its status done: the ending says
+    draft, never that it built and installed the package."""
+    _project, run = _create_run(tmp_path, status="done", facts={
+        "install_result": "draft", "install_note": "the reviews did not pass within the run's limits"})
+    said = ending.ending(run)
+    assert said.startswith("refactory: draft -- the reviews did not pass") and "finished" not in said
+
+
+def test_a_regressed_edit_shows_its_scores_and_says_regressed(tmp_path):
+    _project, run = _create_run(tmp_path, facts={
+        "install_result": "installed", "registered": "looped_counter/counter",
+        "revision_of": "looped_counter/counter", "before_score": 3.0, "after_score": 2.0,
+        "regressed": True})
+    compared = [line for line in ending.ending(run).splitlines() if "Compared" in line]
+    assert compared == ["  Compared: score before 3.0, after 2.0 -- regressed"]
+
+
+def test_a_design_draft_says_draft_and_why_its_check_failed(tmp_path):
+    run = _built_run(tmp_path)
+    _write(run / ".refactory" / "run-config.json", {"mode": "default_pack/design"})
+    _write(run / "facts.json", {"draft_delivery": {
+        "reason": "the review limit was reached", "check_failing": True,
+        "check_failure": "tests/test_x.py::test_y failed", "unresolved": [{"text": "QA-1 still open"}]},
+        "pull_request": "https://github.com/acme/app/pull/7"})
+    said = ending.ending(run).splitlines()
+    assert said[:3] == [
+        "refactory: draft -- default_pack/design delivered a draft: the review limit was reached",
+        "  The check failed: tests/test_x.py::test_y failed",
+        "  Unresolved: QA-1 still open"]
+    assert "  Results: the pull request https://github.com/acme/app/pull/7" in said
+
+
+def test_the_design_walkers_halted_run_ends_with_why_and_how_to_go_on(tmp_path, monkeypatch, capsys):
+    """`python -m refactory_dsh.design` on a run that halts prints the halt and then the
+    ending: why, where the work is and the walker's own resume command."""
+    from refactory_dsh import design, nn
+
+    def halted(self, workdir, **_kwargs):
+        _write(Path(workdir) / ".refactory" / "spine-status.json",
+               {"status": "halted", "error": "gate_check halted the run: out of attempts"})
+        return nn.RunResult(exit_ok=False, halted=True, error="gate_check halted the run")
+
+    monkeypatch.setattr(design.DesignMode, "run", halted)
+    monkeypatch.setattr("refactory_dsh.model.require_model_choice", lambda client, **_kwargs: client)
+    monkeypatch.setattr("refactory_dsh.workers.claude_code_preflight", lambda *_a, **_k: None)
+    monkeypatch.chdir(tmp_path)
+    assert design.main(["--name", "tool", "--brief", "a tool", "--check", "true", "--workdir", "run",
+                        "--no-worktree"]) == 2
+    said = capsys.readouterr().err.splitlines()
+    start = said.index("refactory: halted -- gate_check halted the run: out of attempts")
+    assert said[start + 2] == f"  Continue: python -m refactory_dsh.design --resume {Path('run')}"

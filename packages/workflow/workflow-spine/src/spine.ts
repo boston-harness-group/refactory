@@ -113,6 +113,55 @@ export type SpineNext =
 /** How {@link Spine.amendPrompt} changes a node's prompt. */
 export type PromptAmendmentMode = 'set' | 'append'
 
+/**
+ * The most characters of driver corrections (`append-prompt` texts) one node's
+ * prompt keeps. Over it, the oldest corrections are dropped and the prompt says so;
+ * the newest correction is always kept whole.
+ */
+export const PROMPT_AMENDMENT_CAP = 4000
+
+/**
+ * One node's driver corrections, kept apart from the prompt they amend so a later
+ * correction can supersede, dedupe or cap them instead of stacking forever.
+ * `rendered` is the prompt last written to the node; when the node's prompt no
+ * longer equals it, something else rewrote the prompt and that text becomes the base.
+ */
+interface PromptAmendments { base: string; edits: string[]; dropped: number; rendered: string }
+
+/**
+ * What one {@link Spine.amendPrompt} call removed, so the driver can restate what
+ * still holds: `replaced` are earlier corrections this one superseded, `dropped`
+ * those cut by {@link PROMPT_AMENDMENT_CAP}.
+ */
+export interface PromptAmendmentResult { replaced: string[]; dropped: string[] }
+
+/** Whitespace-normalised text, so near-identical corrections compare equal. */
+function normalizeAmendment(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+/** Keep the newest corrections within the cap; the newest always survives. */
+function capAmendments(edits: string[]): { kept: string[]; dropped: string[] } {
+  const kept: string[] = []
+  let total = 0
+  for (let index = edits.length - 1; index >= 0; index--) {
+    const edit = edits[index] as string
+    if (kept.length > 0 && total + edit.length > PROMPT_AMENDMENT_CAP) break
+    kept.unshift(edit)
+    total += edit.length
+  }
+  return { kept, dropped: edits.slice(0, edits.length - kept.length) }
+}
+
+/** The prompt a node carries: its base, a note when corrections were dropped, then the corrections. */
+function renderAmendments(base: string, edits: string[], dropped: number): string {
+  const note = dropped > 0
+    ? `[${dropped} earlier correction${dropped === 1 ? ' was' : 's were'} dropped because this step's `
+      + `corrections passed the ${PROMPT_AMENDMENT_CAP}-character limit; the corrections below are the newest.]`
+    : ''
+  return [base, note, ...edits].filter(part => part !== '').join('\n\n')
+}
+
 const DEFAULT_MAX_ITERATIONS = 3
 
 /** Node types the spine advances through; others are marked unsupported. */
@@ -558,6 +607,8 @@ export class Spine {
   private readonly successors: Record<string, string>
   private readonly log: string[]
   private readonly promptEdits: Set<string>
+  /** Driver corrections per node, so repeats dedupe and later ones supersede ({@link amendPrompt}). */
+  private readonly promptAmendments = new Map<string, PromptAmendments>()
   private readonly gateReasons: Record<string, { reason: string; at: number }>
   private gateReasonSeq: number
   private pass: DataPass | undefined
@@ -1780,6 +1831,31 @@ export class Spine {
       restartData: [...affected].filter(id => this.nodes.get(id)?._type === 'DataNode') }
   }
 
+  /**
+   * A person's reopen: the run goes on from `node`, wherever it was. What the person asked
+   * for there -- the approval question put again for their send-back, or the step a draft
+   * is delivered from -- is decided by them, not by the cursor: every step due now is
+   * dropped from it (a pause stopped them first), and `node` and what follows it are
+   * invalidated, as a redo invalidates them. Iteration counts are kept, so a reopen buys
+   * no extra rounds. Refused inside a data pass. `whilePaused` as for {@link planRedo}.
+   * @param node - the node the run goes on from.
+   * @param opts - `whilePaused` lets a person reopen behind their own pause.
+   * @returns the next state.
+   */
+  reopenAt(node: string, opts?: { whilePaused?: boolean }): SpineNext {
+    if (this.isPaused() && !opts?.whilePaused) throw new Error(`run paused before ${this.pausedAt().join(', ')}; explicitly unpause before reopening work`)
+    if (!this.nodes.has(node)) throw new Error(`unknown node ${node}`)
+    if (this.pass !== undefined) throw new Error(`the run is inside the data pass of ${this.pass.node}; it cannot be reopened at ${node} there`)
+    const affected = this.descendants(node, undefined, { skipRetryEdges: true, followContinuations: true })
+    affected.add(node)
+    this.invalidateNodes(affected, true, true)
+    this.cursor = [node]
+    this.afters.clear()
+    this.halted = undefined
+    this.log.push(`a person reopened the run at ${node}; invalidated ${[...affected].join(', ')}`)
+    return this.next()
+  }
+
   /** Reopen a due node with a command correction and invalidate forward descendants; `whilePaused` as for {@link planRedo}. */
   redoCommandCorrection(node: string, opts?: { whilePaused?: boolean }): SpineNext {
     const plan = this.planRedo(node, { commandCorrection: true, whilePaused: opts?.whilePaused })
@@ -1850,14 +1926,27 @@ export class Spine {
    *
    * Only an `AgentNode` or `LLMNode` carries a prompt. The amendment writes to
    * whichever field that node's view reports, so {@link view} carries the
-   * correction with no further bookkeeping. `set` replaces the prompt; `append`
-   * extends it on its own paragraph, and equals `set` when there is no prompt yet.
+   * correction with no further bookkeeping. `set` replaces the whole prompt and
+   * forgets earlier corrections. `append` adds a correction on its own paragraph
+   * after the prompt as it stood before the first correction, and equals `set`
+   * when there is no prompt yet.
+   *
+   * Corrections do not pile up across redos (c1_1129_2130 grew emit's prompt from
+   * 4.8k to 17.9k chars with four near-copies of one block):
+   * - an `append` replaces this node's earlier corrections unless `additive` is set;
+   * - an additive `append` whose text equals an earlier correction after whitespace
+   *   normalisation replaces that copy rather than adding a second one;
+   * - corrections over {@link PROMPT_AMENDMENT_CAP} characters drop the oldest, keep
+   *   the newest whole, and the prompt notes how many were dropped.
    * @param node - the node id whose prompt is amended.
    * @param text - the amendment text; must not be empty.
-   * @param mode - `set` replaces the prompt, `append` adds a paragraph to it.
-   * @returns nothing; the amended prompt is reported by {@link state} and {@link view}.
+   * @param mode - `set` replaces the prompt, `append` adds a correction paragraph.
+   * @param options - `additive` keeps this node's earlier corrections (`append` only).
+   * @returns the earlier corrections this call replaced or dropped; the amended
+   *   prompt is reported by {@link state} and {@link view}.
    */
-  amendPrompt(node: string, text: string, mode: PromptAmendmentMode): void {
+  amendPrompt(node: string, text: string, mode: PromptAmendmentMode,
+    options: { additive?: boolean } = {}): PromptAmendmentResult {
     const body = this.nodes.get(node)
     if (body === undefined) throw new Error(`unknown node ${node}`)
     const field = promptField(body)
@@ -1892,9 +1981,31 @@ export class Spine {
         }
       }
     }
-    body[field] = mode === 'append' && existing !== '' ? `${existing}\n\n${text}` : text
+    const prior = this.promptAmendments.get(node)
+    const current = prior !== undefined && prior.rendered === existing
+      ? prior
+      : { base: existing, edits: [], dropped: 0, rendered: existing }
+    const result: PromptAmendmentResult = { replaced: [], dropped: [] }
+    if (mode === 'set') {
+      body[field] = text
+      this.promptAmendments.delete(node)
+      result.replaced = [...current.edits]
+    } else {
+      const additive = options.additive === true
+      const key = normalizeAmendment(text)
+      // A restatement of the same text is not a loss, so it is not reported as replaced.
+      const others = current.edits.filter(edit => normalizeAmendment(edit) !== key)
+      if (!additive) result.replaced = others
+      const { kept, dropped } = capAmendments([...(additive ? others : []), text])
+      result.dropped = dropped
+      const total = (additive ? current.dropped : 0) + dropped.length
+      const rendered = renderAmendments(current.base, kept, total)
+      body[field] = rendered
+      this.promptAmendments.set(node, { base: current.base, edits: kept, dropped: total, rendered })
+    }
     this.promptEdits.add(node)
-    this.log.push(`prompt ${node} ${mode}`)
+    this.log.push(`prompt ${node} ${mode}${mode === 'append' && options.additive === true ? ' additive' : ''}`)
+    return result
   }
 
   /** Stop at a graph boundary after owned in-flight work has returned. */
@@ -1937,7 +2048,9 @@ export class Spine {
     return { schema_version: 2, source_graph: this.sourceGraph, state: this.state(),
       graph: { name: this.workflow, project_dir: this.projectDir, start_node: this.cursor[0] ?? '',
         nodes: Object.fromEntries(this.nodes), edges: this.edges },
-      afters_map: Object.fromEntries(this.afters), successors: { ...this.successors }, redo_plans, deferred_redo_plans }
+      afters_map: Object.fromEntries(this.afters), successors: { ...this.successors }, redo_plans, deferred_redo_plans,
+      ...(this.promptAmendments.size === 0 ? {} : { prompt_amendments: Object.fromEntries(
+        [...this.promptAmendments].map(([id, { base, edits, dropped }]) => [id, { base, edits, dropped }])) }) }
   }
 
   /** Restore only an explicit checkpoint of this exact source graph. */
@@ -1985,6 +2098,19 @@ export class Spine {
     this.log.splice(0, this.log.length, ...list(saved.log))
     this.promptEdits.clear()
     for (const node of Object.keys(saved.prompts as object)) this.promptEdits.add(node)
+    // Older checkpoints carry no corrections: the saved prompt is the base for the next one.
+    this.promptAmendments.clear()
+    for (const [id, entry] of Object.entries((value.prompt_amendments ?? {}) as Record<string, unknown>)) {
+      const record = entry as Partial<PromptAmendments> | null
+      if (record === null || typeof record.base !== 'string' || !Array.isArray(record.edits)
+        || !record.edits.every(edit => typeof edit === 'string')) {
+        throw new Error(`invalid checkpoint prompt amendments for ${id}`)
+      }
+      const dropped = typeof record.dropped === 'number' ? record.dropped : 0
+      const edits = [...record.edits] as string[]
+      this.promptAmendments.set(id, { base: record.base, edits, dropped,
+        rendered: renderAmendments(record.base, edits, dropped) })
+    }
     this.pass = saved.pass as DataPass | undefined
     this.halted = saved.halted as TerminalHalt | undefined
     // Restore afters: v2 uses afters_map, v1 uses flat afters array (migration)

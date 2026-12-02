@@ -322,6 +322,17 @@ export interface RefactoryInjected {
    */
   readonly addNote: (tabId: TabId, run: string, note: string, kind: RefactoryNoteKind, signal: AbortSignal) => Promise<boolean>
   /**
+   * Say something to the watched run in the person's own words, or answer the reply it
+   * holds for their yes: the run reads it and acts, or asks (`RefactorySteering.reply`).
+   * @param tabId - the tab being drawn.
+   * @param run - the run id or directory.
+   * @param said - `{ text }` for their words, `{ confirm }` or `{ decline }` for a reply's id.
+   * @param signal - the tab record's lifetime.
+   * @returns whether the run took it.
+   */
+  readonly say?: (tabId: TabId, run: string, said: { text: string } | { confirm: string } | { decline: string },
+    signal: AbortSignal) => Promise<boolean>
+  /**
    * Record a verdict for a gate the watched run is stopped at, and take the ledger
    * it answers with.
    * @param tabId - the tab being drawn.
@@ -898,6 +909,22 @@ export function refactoryFace(
         const generation = nextGeneration(steeringGenerations, tabId)
         try {
           const result = await console.steer({ run, note, kind }, signal)
+          if (signal.aborted || steeringGenerations.get(tabId) !== generation) return false
+          if (result.ok) { actions.steered(tabId, result.value); return true }
+          actions.noticed(tabId, { code: result.error.code, message: result.error.message })
+        } catch (error) {
+          if (!signal.aborted && steeringGenerations.get(tabId) === generation) {
+            actions.noticed(tabId, { code: 'refactory/console-failed', message: error instanceof Error ? error.message : String(error) })
+          }
+        }
+        return false
+      },
+      async say(tabId, run, said, signal) {
+        if (signal.aborted) return false
+        actions.noticed(tabId, null)
+        const generation = nextGeneration(steeringGenerations, tabId)
+        try {
+          const result = await console.steer({ run, ...said }, signal)
           if (signal.aborted || steeringGenerations.get(tabId) !== generation) return false
           if (result.ok) { actions.steered(tabId, result.value); return true }
           actions.noticed(tabId, { code: result.error.code, message: result.error.message })

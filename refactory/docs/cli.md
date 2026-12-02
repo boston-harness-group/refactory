@@ -17,6 +17,7 @@ elapsed/token controls, see [Fast modes and run budgets](budgets-fast-modes.md).
 | `refactory ceo "<what you want>" --mode design --check "<command>"` | design a checked artifact instead of a package; this is the default mode. |
 | `refactory ceo "<what you want>" --mode edit --revise <package>/<mode>` | revise a mode; refuse a measured regression by default and report unavailable comparisons explicitly. |
 | `refactory ceo <package>/<mode>` | run that mode instead of authoring anything. |
+| `refactory trust [<folder>]` | let `ceo` and `list` run the packages of a project found by standing in it (see [Use a mode](#use-a-mode)). |
 
 An edit inherits the source mode's Task and data-node requirements when no new
 `task_ref` or `single_shot` knob is supplied. The final `create.json` describes the
@@ -33,7 +34,7 @@ variants). The refusal names which argument was empty.
 | `--mode <mode>` | `design` (the default), `create`, `edit`, `design_fast`, `create_fast`, `edit_fast`, or `<package>/<mode>`. |
 | `--name <name>` | the package or artifact name; without it your words become the name. |
 | `--check "<command>"` | run in the Design run's worktree, or its artifact directory; fast Create/Edit also accept a focused package check. The check must already run on the repository as it is when the run starts; a check that cannot run stops a worktree run before research starts; without a worktree it is a warning in the run's log and, where the mode has one, on the approval card. Failures enter the bounded repair path. |
-| `--repair-attempts <n>` | fast authoring repairs after the first implementation, from 0 to 3 (default 1); `--knob repair_attempts=<n>`, which the other modes refuse by name. |
+| `--repair-attempts <n>` | fast authoring repairs after the first implementation, from 0 to 3 (default 2); `--knob repair_attempts=<n>`, which the other modes refuse by name. |
 | `--attempts <n>` | an alias of the mode's attempts knob: `check_attempts` for design, `attempts` for create and edit, `repair_attempts` for their `_fast` variants. A named mode, which may declare none, refuses it. |
 | `--source-project <dir>` | fast Design: copy an existing directory into the artifact directory and apply the change there, instead of working in a worktree; it takes no `--target`, `--base`, `--setup` or `--generate`. |
 | `--target <repo>` | Design and fast Design: the git repository to change, given by its root. The run works in a worktree of it on its own branch, `refactory/run-<id>`, and your checkout is left as it is. Without it, the run starts a new project in `~/refactory-projects/<name>`. |
@@ -61,12 +62,14 @@ variants). The refusal names which argument was empty.
 | `--task <module:Class>` | create only: the class of work the produced harness binds a `data` node to. One of `--task` or `--single` is required. |
 | `--single` | create only: build a harness for one run of one thing. |
 | `--knob name=value` | set one of the authoring mode's knobs for this run, e.g. `allow_regression=1`. |
-| `--workdir <dir>` | where the run's evidence lands (default `.factory/interactive/<package>-<mode>`). |
+| `--workdir <dir>` | where the run's evidence lands (default `.factory/interactive/<package>-<mode>` in the project the working directory is in, or in the working directory when it is in none). |
 | `--provider <route>` | the provider route that model is on, e.g. `deepseek-official`. |
 | `--model <id>` | the model this run uses, e.g. `deepseek-v4-pro`. |
 | `--approve <gate>=<value>` | answer a gate up front, e.g. `gate_strategy=proceed`, for a run with nobody at it; `--verdict` is an alias. In live mode, a user gate is shown at the terminal with its prompt and accepted verdicts; pick one and optionally add a multi-line note (end with a line containing only `.`) that is recorded as steering. Without `--approve`, run it and answer the gate when it reaches you. `modes` marks a person's gate `(user)`. |
-| `--headless` | run without a conversation: one task, one report, then exit, for scripts and CI. When a headless run reaches a user gate, it prints the exact `refactory steer --run <dir> --verdict <gate>=<value>` and `refactory graph-control resume --run <dir>` commands. Without it the run is live — step progress prints as it happens during each turn, and a line you type between turns reaches the CEO. |
+| `--headless` | run without a conversation: one task, one report, then exit, for scripts and CI. It prints one line on stderr each time the run's phase changes (see [What a headless run prints](#what-a-headless-run-prints)). When a headless run reaches a user gate, it prints the one command that answers it and continues the run: `refactory steer --run <dir> --verdict <gate>=proceed [--note "..."] --resume`. Without it the run is live — step progress prints as it happens during each turn, and a line you type between turns reaches the CEO. |
+| `--unverified-ok` | exit 0 when the run finished but its independent verifier did not pass the result (`verified: false`). By default such a run is "done, unverified": exit status 5, its ending says so with the first finding, `refactory status` shows the state `finished_unverified`, and the console's `run` answers `ok: true` with `unverified: true` and that one line (`unverified_note`), which the GUI and the CEO's tool show as finished but not verified. A script that only asks whether the run finished passes this flag. Note that pytest uses exit status 5 too (no tests collected): a script that runs both reads the status per command. The walker's mains (design, create, edit) never end unverified: only the generic verification gate of built packages and fix_pack (`wire_verification`) records `verified: false`. |
 | `--omit-steering` | omit the steering ledger from agent prompts (benchmark runs). Gate routing, correction audits and overwatch enforcement still apply. Default: steering included. |
+| `--network` | allow outbound network for the built tool's confined agents; equivalent to `REFACTORY_RUN_NETWORK=1`. Without it, confined agents run with the network cut. The package itself can declare `NETWORK = True` in its mode. |
 | `--timeout <seconds>` | bound the interactive graph process, including authoring; 0 supplies no separate wait limit. An explicit shared elapsed allocation can impose a shorter deadline. The walker's mains, which never wait at a gate, refuse it and name `--max-elapsed-s`. |
 
 The walker's mains (`python -m refactory_dsh.design | create | edit`, below) take these same
@@ -120,7 +123,7 @@ request's reviews as usual; `--no-pr` is refused.
 - **One fix round.** A finish sets `check_attempts=2`, `check_attempt_cap=0` and
   `self_check_fixups=0` (it refuses `--attempts` and larger values), and every gate that
   sends the change back to the builder (`prepare_check`'s self-check, `gate_check`,
-  `gate_qa`, `gate_overwatch`, `delivery_gate`) does so only while that one round is
+  `gate_judges`, `delivery_gate`) does so only while that one round is
   unspent (the `finish_rounds` fact counts it); after it, the run delivers a draft. A
   refused emission's retry is not a round.
 - **Same pull request out.** The run pushes onto the pull request's branch. In the Open
@@ -179,9 +182,38 @@ installed copy.
 
 ## Use a mode
 
-`refactory ceo <package>/<mode>` runs a mode you already have on DSH with your terminal attached, so a gate reaches you. It is the same `ceo` verb that authors a mode; a positional that names one is what says to run it. Only a whole `<package>/<mode>` identifier (lower-case letters, digits and underscores, each side starting with a letter, around one slash) counts. Anything else is a brief for the default design mode, including a brief that mentions a path, such as `"add a version flag to refactory/refactory_dsh/cli.py"`.
+`refactory ceo <package>/<mode>` runs a mode you already have on DSH with your terminal attached, so a gate reaches you. Run it from the project the package is installed in, or any folder inside it: refactory looks for `.factory/packages` in the working directory and each folder above it, as git looks for `.git`, and resolves the mode there, once you trust that project. A project's packages are code, so a project found this way runs nothing until it is trusted: `refactory trust [<folder>]` records it (in refactory's own folder, `~/.refactory/trusted-projects.json`, keyed by its real path, never in the project, and makes `<folder>/.factory/packages` for a new one), and refactory's own create records the project it installs a package into. An untrusted project gets one line saying how to trust it; its packages are not imported, not even by `refactory list`, and its `refactory.workers.json`, read while you stand in it, may not set `worker_backend`, `permission_mode`, `setting_sources`, `claude_executable`, the OpenShell settings or `provider_config`. A project's package never replaces a built-in one of the same name: that is refused by name. `REFACTORY_PROJECT` names the project instead, counts as trust and wins when it is set; with neither, the mode is looked up in this checkout. `refactory list` lists the same project's packages. Only `ceo` and `list` look for the project you stand in: the outer loop's default project, design's model route and the workers file a run reads stay this checkout or `REFACTORY_PROJECT`, as before. It is the same `ceo` verb that authors a mode; a positional that names one is what says to run it. Only a whole `<package>/<mode>` identifier (lower-case letters, digits and underscores, each side starting with a letter, around one slash) counts. Anything else is a brief for the default design mode, including a brief that mentions a path, such as `"add a version flag to refactory/refactory_dsh/cli.py"`.
 
-**A run is a live session.** Step transitions and the CEO's messages print as they happen during each turn, not only between turns; a gate a person owns is shown at the terminal with its prompt and accepted verdicts, and a line you type between turns reaches the CEO — which can amend a node's prompt and re-run it. `--headless` builds the older one-shot argv instead, for a script or CI, and then the run prints only its final JSON; when it stops at a user gate it prints the exact steer and resume commands.
+**A run is a live session.** Step transitions and the CEO's messages print as they happen during each turn, not only between turns; a gate a person owns is shown at the terminal with its prompt and accepted verdicts, and a line you type between turns reaches the CEO — which can amend a node's prompt and re-run it. `--headless` builds the older one-shot argv instead, for a script or CI, and then the run prints a line per phase change and its ending (below); when it stops at a user gate it prints the exact steer and resume commands.
+
+### What a headless run prints
+
+While it runs, one line on stderr each time its phase changes, read from the status records both runtimes already keep in the run's journal (`refactory_dsh.narration`), never more than one per change:
+
+```text
+refactory: started: setup
+refactory: research done (4 min) · now: design
+refactory: design done (9 min) · now: approval
+refactory: waiting for you at the gate gate_strategy: approve it and continue with `refactory steer --run <dir> --verdict gate_strategy=proceed --resume` (add --note "..." to correct it)
+refactory: approval done (12 min) · now: building, attempt 1
+refactory: building, attempt 2: the self-check found 2 failing tests, fixing
+refactory: building done (8 min) · now: reviews, 6 running
+refactory: reviews done (14 min) · now: delivery
+```
+
+The authoring modes' nodes are grouped into setup, research, design, approval, building, reviews and delivery. A built mode's steps are not grouped: a line the first time each starts, and in a loop one `round N` line each time it goes round, never a line per step of a round. The walker's mains (`python -m refactory_dsh.create`, `design`, `edit`) print the same lines; their gate line names the steer command and then the main's own `--resume`, since `steer --resume` continues only a run the graph control resumes.
+
+When it ends, the run says what it made (`refactory_dsh.ending`). A finished create or edit run:
+
+```text
+refactory: finished -- built the package wordcount (wordcount/count), installed at <project>/.factory/packages/wordcount
+  Run it: cd <project> && refactory ceo wordcount/count --knob path=<file>
+  Results: each run writes to <project>/.factory/interactive/wordcount-count/ (--workdir picks another folder); its README (...) lists the outputs
+  Checks: self-check passed on attempt 1 · the check passed · the verifier passed it · smoke score 1.0
+  The run's full report: <run>/.refactory/final-report.md
+```
+
+The run command is the package README's own, from the project folder. A halted run says why, where its work is kept and the one command that continues it (its `graph-control resume`, with `--acknowledge-failure` after a failure); a draft names the commit in its `package-repo` and the command that takes the draft into the project as it is. Any other finished run says where its results are: the patch under `result/changes.patch`, the changed files under `result/files/` and the command that applies them, a branch, a pull request, or the files in its run folder. An edit says its score before and after, and `regressed` when it did; a design run that delivered a draft says so, why, and what its check said when it failed. The facts line the run recorded follows the ending. The CEO's whole final report is kept in `.refactory/final-report.md` (an earlier run's is removed when the run starts); the `final` field of the run's JSON carries its first 400 characters and names that file. The walker's mains print the ending on stderr, after their JSON.
 
 | command | what it does |
 |---|---|
@@ -289,6 +321,7 @@ Set these in a profile (`refactory profile-save --name NAME --spec '{"settings":
 | `refactory adopt --run <id> --as <package>` | write the winner as a new package, input untouched. |
 | `refactory adopt --run <id> --as <package> --allow-overfit` | adopt it anyway, with the audit recorded beside the package. |
 | `refactory steer --run <id> --note "<words>" --kind info\|correction\|constraint [--scope product\|process] [--source user-relayed\|ceo]` | add what you said to the run's intent ledger. The proposer reads the ledger before every generation, so a note steers the next one. An info note records context that is not a testable requirement; correction and constraint entries become requirements the audit must cover. Use `--scope process` for notes about the run's own process (e.g. how the auditor should record something); process-scoped notes are visible to agents and recorded in the evidence payload, but do not become auditable requirements. Use `--source ceo` for the CEO's own observations (context only, not auditable); the CLI default is `user-relayed` (the person's words, auditable). When the CEO relays the person's words through `wf_steer`, it must set `source: "user-relayed"` so they become requirements the audit checks. |
+| `refactory steer [--run <id>] "<words>"` | say what you want in plain words: approve (with corrections), correct, send back, pause, carry on, ask, or take what exists as a draft. It is read, said back in one line, and done, or held for your `yes` when it is unclear or costs work (`--confirm <id>` / `--decline <id>`). Without `--run`, the run you are in, else the project's one run going or waiting. See [live control](live-control.md#answering-in-your-own-words). |
 | `refactory steer --run <id> --verdict <gate>=<value>` | record a gate's answer, so a resume replays it. |
 | `refactory steer --run <id> --pause` / `--resume` | hold a search at its next generation boundary, or release it. |
 | `refactory steer --run <id> --stop` | end a search at its next boundary, recording that a person asked; the final test evaluation still runs. |

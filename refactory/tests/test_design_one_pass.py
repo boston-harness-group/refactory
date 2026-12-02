@@ -63,13 +63,15 @@ ELLIPSIS = "`pkg/sub/engine.py:36`: `return total … # final count`"
 BARE_NAME = "`helper()` at `helpers.py:3`: `def helper():`"
 
 
-def _run_to_the_gate(tmp_path, answers):
+def _run_to_the_gate(tmp_path, answers, *, extra_knobs=None):
     """Run the design graph until the approval gate, which has no verdict here."""
     repo = _target(tmp_path / "repo")
     model = FakeModel(answers)
     mode = DesignMode()
     state = mode.state_dict()
     state["knobs"]["pr"]["value"] = False
+    for name, value in (extra_knobs or {}).items():
+        state["knobs"][name]["value"] = value
     mode.load_state_dict(state)
     run = mode.run(tmp_path / "run", model=model,
                    task={"name": "pass_tool", "brief": "a tool",
@@ -78,7 +80,7 @@ def _run_to_the_gate(tmp_path, answers):
     return run, model
 
 
-FULL_HEAD = [RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan"]
+FULL_HEAD = [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan"]
 
 
 def _card(run) -> list[str]:
@@ -92,12 +94,11 @@ def _writes(model) -> list[str]:
 @pytest.mark.parametrize("research, head", [
     # The code explorer runs first (it answers nothing here: no code context), then the
     # change sizer (nothing either, so the change is sized full).
-    (RESEARCH_ANSWER, ["explorer", "sizing", "research", "pitfalls", "perspectives", "plan"]),
+    (RESEARCH_ANSWER, ["explorer", "sizing", "research", "pitfalls", "plan"]),
     (SCOPED_RESEARCH_ANSWER, ["explorer", "sizing", "research", "pitfalls", "plan"]),
 ], ids=["full", "scoped"])
 def test_no_reviewer_runs_between_the_design_and_the_gate(tmp_path, research, head):
-    answers = [research, PITFALLS_ANSWER, *(["perspectives"] if "perspectives" in head else []),
-               "one plan", DESIGN_DOC_ANSWER]
+    answers = [research, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER]
     run, model = _run_to_the_gate(tmp_path, answers)
 
     # Every scripted answer was used, and the last model call was the design itself.
@@ -144,17 +145,49 @@ def test_an_unverified_claim_is_listed_first_and_costs_no_round(tmp_path):
     assert card[4] == "Claims check (advisory): 1 note"
 
 
-def test_a_design_missing_changes_goes_back_exactly_once(tmp_path):
+def test_a_design_missing_changes_is_advisory_since_c42(tmp_path):
+    """C42: a missing ## Changes no longer sends the design back; the finding is advisory
+    and shown on the person's gate card (design_review_attempts default 0)."""
     without_changes = re.sub(r"## Changes\n\n.*?\n\n(?=## )", "", DESIGN_DOC_ANSWER, flags=re.S)
     without_changes = without_changes.replace("# Do the thing", "# pass_tool")
     assert "## Changes" not in without_changes
-    run, model = _run_to_the_gate(tmp_path, [*FULL_HEAD, without_changes, without_changes])
+    run, model = _run_to_the_gate(tmp_path, [*FULL_HEAD, without_changes])
+
+    writes = _writes(model)
+    assert len(writes) == 1
+    card = _card(run)
+    assert card[:2] == ["Design review: FAIL, 1 unresolved",
+                        "- the design is missing the section the build needs, or it is "
+                        "empty: ## Changes"]
+    assert run.facts["design_review_attempts_used"] == 1
+
+
+def test_a_missing_changes_is_advisory_on_revisit_since_c42(tmp_path):
+    """C42: a design sent back by the person at gate_strategy that then has no ## Changes
+    proceeds with the finding advisory (design_review_attempts default 0)."""
+    ctx = nn.RunContext(tmp_path)
+    ctx.write_text("design.md", DESIGN_DOC_ANSWER)
+    assert design_ops.gate_design_review(ctx) == "proceed"
+    ctx.write_text("design.md", DESIGN_DOC_ANSWER.replace("## Changes", "## Notes"))
+    assert design_ops.gate_design_review(ctx) == "proceed"
+    assert int(ctx.facts.get("design_review_rewrites", 0)) == 0
+    assert "## Changes" in ctx.facts["design_review_findings"]
+
+
+def test_the_rewrite_also_shows_the_advisories(tmp_path):
+    """With design_review_attempts=1, a design missing ## Changes is sent back for one
+    rewrite, and the rewrite prompt includes the advisory findings."""
+    without_changes = re.sub(r"## Changes\n\n.*?\n\n(?=## )", "", DESIGN_DOC_ANSWER, flags=re.S)
+    without_changes = without_changes.replace("# Do the thing", "# pass_tool")
+    assert "## Changes" not in without_changes
+    run, model = _run_to_the_gate(
+        tmp_path, [*FULL_HEAD, without_changes, without_changes],
+        extra_knobs={"design_review_attempts": 1})
 
     writes = _writes(model)
     assert len(writes) == 2
     assert "the design is missing the section the build needs, or it is empty: ## Changes" \
         in writes[1]
-    # The rewrite is also shown what is advisory, to fix while it is there.
     assert "the design's title is the run name" in writes[1]
     card = _card(run)
     assert card[:2] == ["Design review: FAIL, 1 unresolved",
@@ -165,8 +198,8 @@ def test_a_design_missing_changes_goes_back_exactly_once(tmp_path):
 
 def test_a_rewrite_is_counted_not_a_visit(tmp_path):
     """A design that passed, sent back by the person at gate_strategy, that then has no
-    ## Changes still gets its one rewrite."""
-    ctx = nn.RunContext(tmp_path)
+    ## Changes still gets its one rewrite (design_review_attempts=1)."""
+    ctx = nn.RunContext(tmp_path, knobs={"design_review_attempts": 1})
     ctx.write_text("design.md", DESIGN_DOC_ANSWER)
     assert design_ops.gate_design_review(ctx) == "proceed"
     ctx.write_text("design.md", DESIGN_DOC_ANSWER.replace("## Changes", "## Notes"))
@@ -175,10 +208,11 @@ def test_a_rewrite_is_counted_not_a_visit(tmp_path):
     assert ctx.facts["design_review_rewrites"] == 1
 
 
-@pytest.mark.parametrize("changes, verdict", [(True, "proceed"), (False, "reloop")])
-def test_the_gate_runs_through_the_node_runner(tmp_path, monkeypatch, changes, verdict):
+@pytest.mark.parametrize("changes", [True, False], ids=["with-changes", "without-changes"])
+def test_the_gate_runs_through_the_node_runner(tmp_path, monkeypatch, changes):
     """The spine runs gate_design_review as its own process (`refactory_dsh.run`): it
-    reads the claims check's facts, writes the card, and exits 0 on either verdict."""
+    reads the claims check's facts, writes the card, and exits 0.  C42: both cases
+    proceed (design_review_attempts default 0); a missing ## Changes is advisory."""
     from refactory_dsh import lowering
     from refactory_dsh.run import main
 
@@ -202,9 +236,9 @@ def test_the_gate_runs_through_the_node_runner(tmp_path, monkeypatch, changes, v
     code = main(["refactory_dsh.design_ops:gate_design_review", "--node", "gate_design_review"])
 
     assert code == 0, err.getvalue()
-    assert out.getvalue().strip().splitlines()[-1] == verdict
+    assert out.getvalue().strip().splitlines()[-1] == "proceed"
     facts = json.loads((run / "facts.json").read_text())
-    if verdict == "proceed":
+    if changes:
         assert facts["design_review_status"].splitlines()[:6] == [
             "Design review: PASS",
             "Scale: full — no usable footprint in the research",
@@ -213,7 +247,8 @@ def test_the_gate_runs_through_the_node_runner(tmp_path, monkeypatch, changes, v
             "Claims check (advisory): 1 note",
             "- `a.py:3`: cited 3, found at 5"]
     else:
-        assert facts["design_review_findings"] == "(no findings yet)"
+        assert facts["design_review_status"].startswith("Design review: FAIL")
+        assert "## Changes" in facts["design_review_findings"]
 
 
 # ── the light template's consumers ──────────────────────────────────────────────
@@ -278,7 +313,7 @@ ONE_DIRECTION = json.dumps([{"focus": "where the tool prints", "slug": "printing
 
 def test_research_with_one_direction_proceeds_with_a_card_note(tmp_path):
     run, model = _run_to_the_gate(
-        tmp_path, [ONE_DIRECTION, PITFALLS_ANSWER, "perspectives", "one plan", DESIGN_DOC_ANSWER])
+        tmp_path, [ONE_DIRECTION, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER])
 
     assert len([p for p in model.prompts if RESEARCH_DIRECTOR in p]) == 1
     assert ("- research: the plan has 1 direction(s); three to five are suggested"
@@ -301,7 +336,7 @@ def test_unparseable_research_goes_back_once_then_proceeds(tmp_path, monkeypatch
     monkeypatch.setattr(agent_delivery, "begin", strict_begin)
     prose = "The subagents are still running in the background."
     run, model = _run_to_the_gate(
-        tmp_path, [prose, prose, PITFALLS_ANSWER, "perspectives", "one plan", DESIGN_DOC_ANSWER])
+        tmp_path, [prose, prose, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER])
 
     research = [p for p in model.prompts if RESEARCH_DIRECTOR in p]
     assert len(research) == 2
@@ -314,7 +349,7 @@ def test_unparseable_research_goes_back_once_then_proceeds(tmp_path, monkeypatch
 
 def test_unparseable_pitfalls_go_back_once_then_proceed(tmp_path):
     run, model = _run_to_the_gate(
-        tmp_path, [RESEARCH_ANSWER, "no pitfalls", "still none", "perspectives", "one plan",
+        tmp_path, [RESEARCH_ANSWER, "no pitfalls", "still none", "one plan",
                    DESIGN_DOC_ANSWER])
 
     assert len([p for p in model.prompts if PITFALLS_RESEARCHER in p]) == 2
@@ -332,40 +367,43 @@ def test_pitfalls_with_bad_entries_proceed_with_the_problems_listed(tmp_path):
     assert "entry 1: not a JSON object" in advisory
 
 
-def test_create_research_gate_is_unchanged(tmp_path):
+def test_create_uses_designs_research_gate(tmp_path):
+    """C36-2: create's research gate is design's: a plan outside three to five directions
+    proceeds, the count listed as advice, and nothing is raised."""
     from refactory_dsh.create import CreateMode
 
     assert CreateMode().build().nodes["gate_research"].evaluator == (
-        "refactory_dsh.create_ops:gate_research")
+        "refactory_dsh.design_ops:gate_design_research")
     assert DesignMode().build().nodes["gate_research"].evaluator == (
         "refactory_dsh.design_ops:gate_design_research")
-    ctx = nn.RunContext(tmp_path, knobs={"research_attempts": 2})
+    ctx = nn.RunContext(tmp_path)
     ctx.write_text("research-plan.json", ONE_DIRECTION)
     ctx.write_text("research/printing.md", "### FND-printing-1 — tool.py prints nothing\n")
-    verdict = create_ops.gate_research(ctx)
-    assert verdict == "reloop"
-    assert "the plan has 1 direction(s); three to five are required" in verdict.reason
-    with pytest.raises(ValueError, match="the research is still not usable after 2 attempt"):
-        create_ops.gate_research(ctx)
+    assert design_ops.gate_design_research(ctx) == "proceed"
+    assert ctx.facts["research_advisory"] == (
+        "- the plan has 1 direction(s); three to five are suggested")
 
 
 def test_only_design_modes_builder_checks_each_correction_fails_without_its_change():
     """Every extra build round the QA judge caused was a gate correction no test exercised,
     or a fix whose test still passed with the fix reverted (approved 2026-10-26). Design
-    mode's builder is told to run each test with its change reverted in its workspace (it
-    works in a clone of the attempt, so it reverts there, not in a draft emit.txt); no other
-    mode is."""
+    mode's builder is told each correction and ask needs a test that fails without it, and
+    to run it once; it no longer reverts and reruns to prove it (owner, 2026-11-30): test
+    guardedness and the correction audit's site reverts do. No other mode is told this."""
     from refactory_dsh.design import EMIT_CHECKLIST, WORKSPACE_BRIEFING
     from test_lowering_smoke import _mode_classes
 
     emit = DesignMode().build().nodes["emit"].prompt_template
     assert EMIT_CHECKLIST in emit and emit.index(WORKSPACE_BRIEFING) < emit.index(EMIT_CHECKLIST)
-    for line in ("each correction made at the design gate and each ask in the brief",
-                 "revert that change in the workspace and run the same test again: it must fail",
-                 "A correction counts as met only if a test fails without it",
+    for line in ("Each correction made at the design gate and each ask in the brief needs a "
+                 "test that fails without it; run that test once.",
+                 "The check runs your new tests without your change, and the audit reverts "
+                 "each correction's code and reruns its test.",
                  "calls the helper under test", "a verdict list nothing consumes",
                  "results the test built by hand"):
         assert line in EMIT_CHECKLIST, line
+    assert "revert that change in the workspace" not in emit
+    assert "restore the change" not in emit
     others = {key: cls().build().nodes.get("emit") for key, cls in _mode_classes() if cls is not DesignMode}
     assert "default_pack-design_fast" in others
     assert [key for key, node in others.items()
@@ -387,49 +425,47 @@ def test_both_design_modes_builders_and_reviewers_get_the_test_writing_rules():
     assert TEST_REVIEW_RULES in fast["focused_qa"].prompt_template
 
 
-def test_the_workspace_builder_runs_the_tests_its_change_touches_not_the_full_suite():
-    """In the live trial (dm-149) the workspace builder ran the full suites several times:
-    11.6 of its 27 minutes, before the self-check and the check ran them again. Design's and
-    design_fast's builders are told to run the tests their change touches and the brief's
-    own example, and that the check runs the full suite after they answer (approved
-    2026-10-27); design's still reverts each change and reruns its test. No other mode's
-    builder is told this."""
-    from refactory_dsh.design import EMIT_CHECKLIST, WORKSPACE_BRIEFING
+def test_the_workspace_builder_runs_only_the_tests_of_the_code_it_touched():
+    """In the live trial (dm-149) the workspace builder's full-suite runs took 11.6 of its 27
+    minutes; in measure11-structural it edited for 14 minutes and tested for 60, sweeping
+    some 20 files with `refactory-targeted-tests` and reverting to prove its tests. Design's,
+    design_fast's and create's builders are told to run only the test files of the modules
+    they changed and their new tests: no sweeps, no revert-and-rerun proofs (owner,
+    2026-11-30). A silent command is stopped instead of bounded by a wall. design_fast's
+    builder has the briefing with the fast modes' rule on subagents (it works alone)."""
+    from refactory_dsh.build_loop import TEST_SCOPE, WORKSPACE_BRIEFING_FAST
+    from refactory_dsh.design import WORKSPACE_BRIEFING
+    from refactory_dsh.model import DEFAULT_INACTIVITY_S
     from test_lowering_smoke import _mode_classes
 
     modes = dict(_mode_classes())
     told = {key: cls().build().nodes.get("emit") for key, cls in modes.items()}
-    assert sorted(key for key, node in told.items()
-                  if node is not None and WORKSPACE_BRIEFING in node.prompt_template) == [
-        "default_pack-design", "default_pack-design_fast"]
+    briefed = {key: briefing for key, node in told.items() for briefing in
+               (WORKSPACE_BRIEFING, WORKSPACE_BRIEFING_FAST)
+               if node is not None and briefing in node.prompt_template}
+    assert briefed == {"default_pack-design": WORKSPACE_BRIEFING,
+                       "default_pack-design_fast": WORKSPACE_BRIEFING_FAST}
+    scoped = {key for key, node in told.items() if node is not None and TEST_SCOPE in node.prompt_template}
+    assert scoped == {"default_pack-design", "default_pack-design_fast", "default_pack-create",
+                      "default_pack-edit", "default_pack-create_fast", "default_pack-edit_fast"}
+    for line in ("Run only the tests of the code you touched (its modules' test files) and your "
+                 "new tests", "no wider sweeps, no revert-and-rerun proofs"):
+        assert line in TEST_SCOPE, line
+    from refactory_dsh.fix_tier import FIX_MARK
+    has_fix_branch = {k for k in scoped if "{% else %}" in told[k].prompt_template}
+    for key in scoped:
+        emit = told[key].prompt_template
+        full = emit.split("{% else %}", 1)[1].rsplit("{% endif %}", 1)[0] if "{% else %}" in emit else emit
+        assert full.count(TEST_SCOPE) == 1, key
+        for gone in ("refactory-targeted-tests", "{{builder_tests}}", "whole test suite",
+                     "full suite", "`timeout`", "per-command cap", "revert that change"):
+            assert gone not in full, (key, gone)
+    for key in has_fix_branch:
+        assert FIX_MARK in told[key].prompt_template, f"{key}: fix branch must be present"
     for key in ("default_pack-design", "default_pack-design_fast"):
         emit = told[key].prompt_template
-        for line in ("Run there, as often as you need, the tests your change touches",
-                     "the test files you changed or added",
-                     "the tests that import the modules you changed",
-                     "Run the brief's own example or CLI path there too",
-                     ("Before you stop, run `refactory-targeted-tests` and fix what fails. It "
-                      "runs exactly what the self-check will run for your change. "
-                      "{{builder_tests}}"),
-                     ("Do not run the whole test suite: the full check runs after you finish, "
-                      "beside the reviews."),
-                     "Do not wrap `refactory-targeted-tests` in `timeout`. Each command is "
-                     "already bounded by the workspace's 10-minute per-command cap",
-                     "If you wrap another command that might hang in `timeout`, give it about "
-                     "twice the time it needs",
-                     "read that file instead of rerunning"):
-            assert line in emit, (key, line)
+        assert "Run the brief's own example or CLI path there too" in emit, key
+        assert (f"A command that prints nothing for {DEFAULT_INACTIVITY_S // 60} minutes is "
+                "stopped.") in emit, key
         assert "targeted edits" in emit, (key, "targeted edits")
-        assert "subagents only for short" in emit, (key, "subagents only for short")
-        # The only mention of the whole suite is the one telling the builder not to run it,
-        # and no timeout is suggested for the targeted command.
-        assert emit.count("whole test suite") == 1, key
-        assert "full suite" not in emit and "5m" not in emit and "timeout -k" not in emit, key
-        # `timeout` is named only to forbid it on the targeted command and to bound other
-        # commands by what they need: the builder is never told to choose one for this command.
-        assert "twice the time stated" not in emit, key
-        assert emit.count("`timeout`") == 2, key
-        assert "check command runs there" not in emit, key
-    assert "revert that change in the workspace and run the same test again: it must fail" in (
-        EMIT_CHECKLIST)
-    assert EMIT_CHECKLIST in told["default_pack-design"].prompt_template
+        assert ("subagents only for short" in emit) == (key == "default_pack-design"), key

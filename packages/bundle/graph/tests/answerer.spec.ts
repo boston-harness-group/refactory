@@ -132,13 +132,13 @@ describe('graph terminal answerer', () => {
     }
   })
 
-  it('accepts a label, and re-asks after input that is neither an index nor a label', async () => {
+  it('accepts a label, skipping blank lines', async () => {
     const terminal = fakeTerminal()
     try {
       const { ctx, dispose } = await bench()
       const asking = ctx.userQuestions.ask({ questions: [QUESTION] })
       await new Promise(resolve => setTimeout(resolve, 20))
-      terminal.stdin.write('nope\n')
+      terminal.stdin.write('\n')
       await new Promise(resolve => setTimeout(resolve, 20))
       terminal.stdin.write('proceed\n')
       // Skip note
@@ -146,7 +146,41 @@ describe('graph terminal answerer', () => {
       terminal.stdin.write('\n')
       const answer = await asking
       expect(answer.answers).toEqual([{ id: 'approve', selected: ['proceed'] }])
-      expect(terminal.written.join('')).toContain('choose 1-2')
+      await dispose()
+    } finally {
+      terminal.restore()
+    }
+  })
+
+  it('passes anything that is neither an index nor a label on as the person\'s own words', async () => {
+    const terminal = fakeTerminal()
+    try {
+      const { ctx, dispose } = await bench()
+      const asking = ctx.userQuestions.ask({ questions: [QUESTION] })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      terminal.stdin.write('looks good, but use Decimal\n')
+      const answer = await asking
+      // No option chosen and no note asked for: the runtime reads the words (`reply`).
+      expect(answer.answers).toEqual([{ id: 'approve', selected: [], custom: 'looks good, but use Decimal' }])
+      expect(terminal.written.join('')).not.toContain('choose 1-2')
+      expect(terminal.written.join('')).not.toContain('Add a note')
+      await dispose()
+    } finally {
+      terminal.restore()
+    }
+  })
+
+  it('asks no note after a yes or no to what the runtime understood', async () => {
+    const terminal = fakeTerminal()
+    try {
+      const { ctx, dispose } = await bench()
+      const asking = ctx.userQuestions.ask({ questions: [{ id: 'approve.confirm', header: 'Confirm',
+        question: 'Understood: send it back. Do that? (yes/no)', options: [{ label: 'yes' }, { label: 'no' }] }] })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      terminal.stdin.write('yes\n')
+      const answer = await asking
+      expect(answer.answers).toEqual([{ id: 'approve.confirm', selected: ['yes'] }])
+      expect(terminal.written.join('')).not.toContain('Add a note')
       await dispose()
     } finally {
       terminal.restore()

@@ -33,6 +33,7 @@ from .mode import Plate
 
 PACKAGE = Package(name="{name}", description="summarise plate CSVs", modes=(Plate,),
                   ops=("refactory_packages.{name}.ops",))
+INPUTS = ("input_dir",)
 '''
 
 _MODE = '''\
@@ -123,7 +124,7 @@ _PLATE_README = """\
 Summarise a folder of plate CSVs.
 
 ## Usage
-Run via the factory CLI with an input_dir sample.
+Run `refactory ceo {name}/plate --knob input_dir=<folder of plate CSVs>`.
 
 ## Outputs
 Produces a summary JSON with plate statistics.
@@ -143,7 +144,17 @@ def plate_files(name: str, ops: str, *, knobs: str = "", writes: str = "summary.
     return {"__init__.py": _INIT.format(name=name),
             "mode.py": mode.replace("summary.json", writes),
             "ops.py": ops.replace("summary.json", writes),
-            "README.md": _PLATE_README.format(name=name)}
+            "README.md": _PLATE_README.format(name=name),
+            # Its adversarial case (C33): a folder with no plate CSV in it.
+            "adversarial_samples.json": PLATE_ADVERSARIAL,
+            "fixtures/no-plates/notes.txt": "no plates were measured\n"}
+
+
+#: The plate package's adversarial case: a folder that holds no plate CSV must fail.
+PLATE_ADVERSARIAL = json.dumps([{
+    "name": "a folder with no plate CSV",
+    "why": "a summary of plates nobody measured must not be reported",
+    "knobs": {"input_dir": "./fixtures/no-plates"}, "expect": "fail"}]) + "\n"
 
 
 #: A plate mode with a configuration file beside its input, which it must read.
@@ -266,7 +277,7 @@ def data_files(name: str, *, refuses: bool) -> dict[str, str]:
 
 
 class Ctx:
-    """The parts of a run context the smoke gate's steps use, in a run directory."""
+    """The parts of a run context the smoke's steps use, in a run directory."""
 
     def __init__(self, workdir: Path, facts: dict):
         self.workdir, self.facts, self.knobs = workdir, dict(facts), {}
@@ -726,11 +737,11 @@ def test_the_empty_input_run_uses_the_smokes_sample_never_val_or_test(tmp_path, 
     assert ran == ["item_020", "item_021", "item_022"], ran
 
 
-# ── wired into create mode's smoke gate ───────────────────────────────────
+# ── wired into create mode's package check ────────────────────────────────
 
 
 def test_create_sends_a_fabricating_mode_back_to_the_builder(tmp_path, project, plates):
-    """The full create graph on the walker: the first package fabricates, the smoke gate's
+    """The full create graph on the walker: the first package fabricates, the package check's
     empty-input run finds it and reloops to emit with the reason, the second package
     stops on empty input and is accepted."""
     model = FakeModel(create_script(NAME, [render(plate_files(NAME, FABRICATES)),
@@ -741,7 +752,10 @@ def test_create_sends_a_fabricating_mode_back_to_the_builder(tmp_path, project, 
                      requires_input="input_dir", samples=[f"input_dir={plates}"]),
         client=model,
     )
-    emit_prompts = [prompt for prompt in model.prompts if "Write the package" in prompt]
+    # The send-back is a self-check fix-up: the short fix prompt (C51, `fix_tier`).
+    from refactory_dsh.fix_tier import FIX_MARK
+    emit_prompts = [prompt for prompt in model.prompts
+                    if "Write the package" in prompt or FIX_MARK in prompt]
     assert len(emit_prompts) == 2, "the fabricating package must be sent back once"
     assert "empty-input check" in emit_prompts[-1]
     assert "must not fabricate" in emit_prompts[-1]
@@ -781,50 +795,40 @@ def test_a_create_with_no_declared_input_warns_on_the_walker(tmp_path, project, 
     (REFUSES, "summary.json", ["input_dir"], "proceed", "pass"),
     (FABRICATES, "summary.json", [], "proceed", "not_applicable"),
 ], ids=["fabricates", "finding-names-credentials", "refuses", "nothing-declared"])
-def test_the_smoke_gate_runs_the_check_as_the_spine_invokes_it(tmp_path, project, plates, ops,
-                                                                writes, declared, verdict,
-                                                                status):
-    """The spine runs the smoke gate as `python -m refactory_dsh.run ...:gate_smoke` in the
-    run directory, with the lowered declarations and the knobs in the environment. An
-    unjudged check proceeds with a run warning."""
-    import os
-    import subprocess
-    import sys
-
-    from refactory_dsh.create import CreateMode
-    from refactory_dsh.lowering import DECLARATIONS, KNOBS_ENV
-    from refactory_dsh.run import FACTS, NODE_ENV
+def test_the_smoke_and_the_check_are_judged_as_the_package_check_judges_them(
+        tmp_path, project, plates, capfd, ops, writes, declared, verdict, status):
+    """The smoke, then the empty-input check, a failure judged by `create_ops.smoke_failure`,
+    in the order `package_check.check` runs them: a finding goes back to the builder as code
+    to fix, a refusal passes, and an unjudged check passes with a run warning."""
+    from refactory_dsh import nn
 
     _install(project, NAME, plate_files(NAME, ops, writes=writes))
     run = tmp_path / "run"
     run.mkdir()
-    node = CreateMode().build().nodes["smoke"]
+    ctx = nn.RunContext(run, knobs={"sample_knobs": json.dumps([f"input_dir={plates}"]),
+                                    "smoke_timeout_s": 120, "attempts": 3},
+                        facts={"name": NAME,
+                               "package_path": str(registry.workspace_root(project) / NAME)},
+                        enforce_writes=False)
     # What `prepare` leaves for the later steps.
-    (run / "brief.json").write_text(json.dumps({"name": NAME, "brief": "summarise plates",
-                                                "requires_input": declared}))
-    (run / FACTS).write_text(json.dumps({
-        "name": NAME, "package_path": str(registry.workspace_root(project) / NAME)}))
-    (run / DECLARATIONS).parent.mkdir(parents=True, exist_ok=True)
-    (run / DECLARATIONS).write_text(json.dumps({"smoke": {
-        "reads": [], "writes": list(node.writes), "produces": list(node.produces)}}))
-    env = {**os.environ, "REFACTORY_PROJECT": str(project), "REFACTORY_WORKDIR": str(run),
-           KNOBS_ENV: json.dumps({"sample_knobs": json.dumps([f"input_dir={plates}"]),
-                                  "smoke_timeout_s": 120, "attempts": 3}),
-           NODE_ENV: json.dumps({"id": "smoke", "type": "GateNode", "reads": [],
-                                 "writes": list(node.writes)})}
-    done = subprocess.run(
-        [sys.executable, "-m", "refactory_dsh.run", "refactory_dsh.create_ops:gate_smoke"],
-        cwd=str(run), env=env, capture_output=True, text=True, timeout=600, check=False)
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.strip().splitlines()[-1] == verdict, done.stdout
-    assert json.loads((run / empty_input.RECEIPT).read_text())["status"] == status
-    if verdict == "reloop":
-        assert "empty-input check" in done.stdout
+    ctx.write_json("brief.json", {"name": NAME, "brief": "summarise plates",
+                                  "requires_input": declared})
+    try:
+        create_ops.smoke(ctx)
+        create_ops.check_empty_input(ctx)
+        outcome = "proceed"
+    except Exception as exc:  # noqa: BLE001 - judged as the package check judges it
+        action, detail = create_ops.smoke_failure(ctx, exc)
+        assert action == "repair", detail
+        outcome = "reloop"
+        assert "empty-input check" in detail
         evidence = json.loads((run / "authoring-evidence.json").read_text())
         assert evidence["validation"]["status"] == "code_failure"
         assert evidence["validation"]["empty_input"]["status"] == "finding"
-    warned = "run warning: the empty-input check was not applicable" in done.stderr
-    assert warned is (status == "not_applicable"), done.stderr
+    assert outcome == verdict
+    assert json.loads((run / empty_input.RECEIPT).read_text())["status"] == status
+    warned = "run warning: the empty-input check was not applicable" in capfd.readouterr().err
+    assert warned is (status == "not_applicable")
 
 
 def test_a_finding_unmarks_a_package_that_had_passed(tmp_path, project, plates):
@@ -846,40 +850,46 @@ def test_a_finding_unmarks_a_package_that_had_passed(tmp_path, project, plates):
     assert registry.recorded_smoke(package) == registry.SMOKE_PENDING
 
 
-def test_the_report_carries_an_unjudged_check_as_a_warning(tmp_path, project, monkeypatch):
-    from refactory_dsh import authoring_evidence
+def _report(ctx, package: Path) -> dict:
+    """What create's report says (`create_ops.result_payload`, as
+    `package_delivery.report_created` writes it)."""
+    return create_ops.result_payload(ctx, {}, package_dir=str(package))
+
+
+def test_the_report_carries_an_unjudged_check_as_a_warning(tmp_path, project):
+    from refactory_dsh import nn
 
     _install(project, NAME, plate_files(NAME, FABRICATES))
     package = registry.workspace_root(project) / NAME
     (package / "README.md").write_text("# plates\n")
-    ctx = Ctx(tmp_path / "run", {"name": NAME, "package_path": str(package)})
-    ctx.workdir.mkdir()
-    monkeypatch.setattr(authoring_evidence, "require_completion", lambda _ctx: None)
+    (tmp_path / "run").mkdir()
+    ctx = nn.RunContext(tmp_path / "run", facts={"name": NAME, "package_path": str(package)},
+                        enforce_writes=False)
     ctx.write_json(empty_input.RECEIPT, {"mode": f"{NAME}/plate", "status": "inconclusive",
                                          "reason": "the empty-input run was stopped"})
-    created = json.loads(create_ops.write_result(ctx)["created"])
+    created = _report(ctx, package)
     assert created["warnings"] == [
         f"the empty-input check was inconclusive for {NAME}/plate: the empty-input run "
         "was stopped"]
     ctx.write_json(empty_input.RECEIPT, {"mode": f"{NAME}/plate", "status": "pass"})
-    assert "warnings" not in json.loads(create_ops.write_result(ctx)["created"])
+    assert "warnings" not in _report(ctx, package)
 
 
-def test_the_report_lists_input_damage_the_run_found(tmp_path, project, monkeypatch, capsys):
+def test_the_report_lists_input_damage_the_run_found(tmp_path, project, capsys):
     """C18: a run that kept going after a write into the person's input ends by naming
     every file to restore, in the report and on the person's screen."""
-    from refactory_dsh import authoring_evidence, input_guard
+    from refactory_dsh import input_guard, nn
 
     _install(project, NAME, plate_files(NAME, FABRICATES))
     package = registry.workspace_root(project) / NAME
     (package / "README.md").write_text("# plates\n")
-    ctx = Ctx(tmp_path / "run", {"name": NAME, "package_path": str(package)})
-    ctx.workdir.mkdir()
-    monkeypatch.setattr(authoring_evidence, "require_completion", lambda _ctx: None)
+    (tmp_path / "run").mkdir()
+    ctx = nn.RunContext(tmp_path / "run", facts={"name": NAME, "package_path": str(package)},
+                        enforce_writes=False)
     ctx.write_json(empty_input.RECEIPT, {"mode": f"{NAME}/plate", "status": "pass"})
     (ctx.workdir / input_guard.DAMAGE_FILE).write_text(json.dumps(
         {"history": ["modified: /data/a.csv"], "seen": {}}))
-    created = json.loads(create_ops.write_result(ctx)["created"])
+    created = _report(ctx, package)
     assert created["input_damage"] == ["modified: /data/a.csv"]
     assert any("/data/a.csv" in w and "Restore" in w for w in created["warnings"])
     assert "/data/a.csv" in capsys.readouterr().err
@@ -887,8 +897,9 @@ def test_the_report_lists_input_damage_the_run_found(tmp_path, project, monkeypa
 
 @pytest.mark.parametrize("mode", ["create", "edit", "create_fast", "edit_fast"])
 def test_every_create_graph_lowers_the_check_into_its_smoke_gate(mode):
-    """Both runtimes run the smoke gate's own op; the lowered gate (the spine's) declares
-    the receipt and has room for the third sandboxed run."""
+    """Both runtimes run the package check's own op (design's check beside the reviews, or
+    create_fast's focused check), which runs the smoke and the empty-input run; the lowered
+    node (the spine's) declares their receipts and has room for three sandboxed runs."""
     from refactory_dsh.create import CreateMode
     from refactory_dsh.edit import EditMode
     from refactory_dsh.fast import CreateFastMode, EditFastMode
@@ -897,11 +908,13 @@ def test_every_create_graph_lowers_the_check_into_its_smoke_gate(mode):
            "edit_fast": EditFastMode}[mode]
     state = cls().state_dict()
     workflow = lowering.to_workflow(state, name=f"default_pack-{mode}")
-    smoke = workflow.nodes["smoke"]
-    assert empty_input.RECEIPT in smoke.writes
-    assert smoke.evaluator_command.endswith("refactory_dsh.create_ops:gate_smoke")
-    budget = int(state["knobs"]["smoke_timeout_s"]["value"])
-    assert smoke.command_timeout_s >= 3 * budget
+    node, op = (("focused_check", "refactory_dsh.fast_ops:focused_check") if "fast" in mode
+                else ("check", "refactory_dsh.design_ops:check_beside_reviews"))
+    check = workflow.nodes[node]
+    assert empty_input.RECEIPT in check.writes and "smoke.json" in check.writes
+    assert check.command.endswith(op)
+    assert check.command_timeout_s >= lowering._smoke_envelope_s(state, 3)
+    assert "smoke" not in workflow.nodes
 
 
 def test_the_smoke_gates_check_passes_the_smokes_split_on(tmp_path, project):

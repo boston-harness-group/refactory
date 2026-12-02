@@ -6,10 +6,10 @@
  * budget, the work directory, the best score and the CEO's last words — is the run
  * as far as the Python side is concerned.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { Readable } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CONFIGURED_RUN_SERVICE } from '@deepseek-ai/dsh-workflow-spine'
@@ -85,6 +85,8 @@ async function bench(options: {
   statuses?: TurnStatus[]
   stdin?: NodeJS.ReadableStream
   automatic?: { status: TurnStatus; result: Record<string, string> }
+  /** The run's steer command (`refactory steer`), as the startup publishes it. */
+  steer?: { command: string; args: string[] }
 } = {}): Promise<Harness> {
   let out = ''
   let err = ''
@@ -166,6 +168,7 @@ async function bench(options: {
       workdir: runDir, graph: {}, commandEnv: {},
       task: 'drive it', provider: options.provider ?? 'test-provider', model: options.model ?? 'test-model', pythonBin: '/venv/bin',
       chat: options.chat ?? false,
+      ...(options.steer === undefined ? {} : { steerCommand: options.steer.command, steerArgs: options.steer.args }),
     } as GraphStartupValues)
   }
   if (options.automatic !== undefined) {
@@ -279,6 +282,78 @@ describe('graph runner', () => {
     expect(harness.exits).toEqual([0])
   })
 
+  /**
+   * A stand-in `refactory steer`: logs its arguments, and answers words with `first` (a
+   * reading) and `--confirm`/`--decline` with the reading applied or declined.
+   */
+  function fakeSteer(first: { status: string; echo: string }): { command: string; args: string[]; calls: () => string[] } {
+    const dir = workdir()
+    const log = join(dir, 'calls.log')
+    const script = join(dir, 'steer.mjs')
+    writeFileSync(script, `import { appendFileSync } from 'node:fs'
+const argv = process.argv.slice(2)
+appendFileSync(${JSON.stringify(log)}, JSON.stringify(argv) + '\\n')
+const reply = argv.includes('--confirm') ? { id: 'r1', status: 'applied', echo: 'Understood: pause the run. Paused.' }
+  : argv.includes('--decline') ? { id: 'r1', status: 'declined', echo: 'Okay, not doing that.' }
+  : { id: 'r1', ...${JSON.stringify(first)} }
+process.stdout.write(JSON.stringify({ run: 'x', reply }))
+`)
+    return { command: process.execPath, args: [script, 'steer', '--run'],
+      calls: () => { try { return readFileSync(log, 'utf8').trim().split('\n') } catch { return [] } } }
+  }
+
+  it('reads a typed line as the person\'s words to the run, and tells the CEO how it was read', async () => {
+    const steer = fakeSteer({ status: 'applied', echo: 'Understood: 1 correction ("count from two"). Every step from here works with it.' })
+    const harness = await bench({
+      chat: true, chatTurns: ['working', 'noted'], steer,
+      statuses: [{ status: 'ready', nodes: ['publish'] }, { status: 'done' }],
+      stdin: Readable.from(['count from two\n/quit\n']),
+    })
+    const [call] = steer.calls().map(line => JSON.parse(line) as string[])
+    expect(call?.slice(-4)).toEqual(['--source=user-relayed', '--channel=chat', '--', 'count from two'])
+    expect(harness.err()).toContain('⟩ Understood: 1 correction ("count from two"). Every step from here works with it.')
+    // Told it was already acted on, so the CEO does not pass the line on again.
+    expect(harness.followups[1]).toBe('count from two\n\n[Already read and acted on by the run: Understood: 1 correction ("count from two"). Every step from here works with it. Do not pass these words on again.]')
+  })
+
+  it('asks for a yes before a reading the run holds, and confirms it', async () => {
+    const steer = fakeSteer({ status: 'pending', echo: 'Understood: pause the run. Do that? (yes/no)' })
+    // Typed a line at a time, as a person does: the yes comes after the question.
+    const stdin = new PassThrough()
+    const harness = await bench({
+      chat: true, chatTurns: ['working', 'paused'], steer,
+      statuses: [{ status: 'ready', nodes: ['publish'] }, { status: 'done' }],
+      stdin,
+    })
+    stdin.write('stop for now\n')
+    await vi.waitFor(() => { expect(harness.err()).toContain('Do that? (yes/no)') })
+    stdin.write('yes\n')
+    await vi.waitFor(() => { expect(harness.followups).toHaveLength(2) })
+    const calls = steer.calls().map(line => JSON.parse(line) as string[])
+    expect(calls.at(-1)?.slice(-3)).toEqual(['--channel=chat', '--confirm', 'r1'])
+    expect(harness.err()).toContain('⟩ Understood: pause the run. Do that? (yes/no)')
+    expect(harness.followups[1]).toBe('stop for now\n\n[Already read and acted on by the run: Understood: pause the run. Paused. Do not pass these words on again.]')
+    stdin.end()
+  })
+
+  it('declines a held reading when the person says anything but yes', async () => {
+    const steer = fakeSteer({ status: 'pending', echo: 'Understood: pause the run. Do that? (yes/no)' })
+    const stdin = new PassThrough()
+    const harness = await bench({
+      chat: true, chatTurns: ['working', 'kept going'], steer,
+      statuses: [{ status: 'ready', nodes: ['publish'] }, { status: 'done' }],
+      stdin,
+    })
+    stdin.write('stop for now\n')
+    await vi.waitFor(() => { expect(harness.err()).toContain('Do that? (yes/no)') })
+    stdin.write('no\n')
+    await vi.waitFor(() => { expect(harness.followups).toHaveLength(2) })
+    const calls = steer.calls().map(line => JSON.parse(line) as string[])
+    expect(calls.at(-1)?.slice(-3)).toEqual(['--channel=chat', '--decline', 'r1'])
+    expect(calls.some(call => call.includes('--confirm'))).toBe(false)
+    stdin.end()
+  })
+
   it('shows tokens on the step-done line from worker receipts', async () => {
     const dir = workdir()
     mkdirSync(join(dir, '.refactory', 'workers'), { recursive: true })
@@ -343,11 +418,35 @@ describe('graph runner', () => {
     expect((JSON.parse(harness.out()) as { best_score: number | null }).best_score).toBeNull()
   })
 
+  it('keeps the whole final report in the run folder and shows a short version', async () => {
+    // The report used to be cut at 400 characters with nothing pointing at the rest. The
+    // JSON carries its start and names the file that keeps it whole, which the run's
+    // ending names too; an earlier run's report never stands beside this one's.
+    const long = `${'what was built and how to run it. '.repeat(30)}the last line`
+    const dir = workdir({ '.refactory/final-report.md': 'a resumed run\'s old report\n' })
+    const harness = await bench({
+      workdir: dir,
+      events: [{ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: long }] } } }],
+    })
+    const report = JSON.parse(harness.out()) as { final: string; final_file: string }
+    expect(report.final_file).toBe(join(dir, '.refactory', 'final-report.md'))
+    expect(readFileSync(report.final_file, 'utf8')).toBe(`${long}\n`)
+    expect(report.final).toBe(`${long.slice(0, 400)}… (the whole report: ${report.final_file})`)
+  })
+
+  it('removes an earlier report when this run writes none', async () => {
+    const dir = workdir({ '.refactory/final-report.md': 'a resumed run\'s old report\n' })
+    await bench({ workdir: dir, events: [] })
+    expect(existsSync(join(dir, '.refactory', 'final-report.md'))).toBe(false)
+  })
+
   it('reports empty final text when the turn produced none', async () => {
     const harness = await bench({
       events: [{ type: 'user/message' }, { type: 'assistant/message', data: { message: { content: [{ type: 'tool_use' }] } } }],
     })
-    expect((JSON.parse(harness.out()) as { final: string }).final).toBe('')
+    const report = JSON.parse(harness.out()) as { final: string; final_file?: string }
+    expect(report.final).toBe('')
+    expect(report.final_file).toBeUndefined()
   })
 
   it('routes the agent at the provider and model the run named', async () => {

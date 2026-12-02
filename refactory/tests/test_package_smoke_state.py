@@ -1,101 +1,17 @@
 """A created package is marked in `refactory list` until its smoke passes (dm-264).
 
 The walkthrough's create run stopped when readme_pack's smoke failed, and `refactory
-list` still showed readme_pack like any other package. Register has to put a package
-where the smoke can import it, so it is listed from that moment; what the listing owes
-the person is that it says the package has not been shown to run.
+list` still showed readme_pack like any other package. What the listing owes the person
+is that it says a package has not been shown to run.
 """
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 import pytest
-from refactory_dsh import create_ops, nn, registry, sandbox
-from refactory_dsh.create_ops import STAGING_DIR, register
-from refactory_dsh.steering import Ledger
+from refactory_dsh import create_ops, nn, registry
 from tests_support import git_repo
-
-NAME = "smoke_state_pkg"
-
-
-def _project(tmp_path: Path, monkeypatch) -> Path:
-    project = git_repo(tmp_path / "project")
-    (project / ".factory" / "packages").mkdir(parents=True)
-    monkeypatch.setattr("refactory_dsh.paths.project_for_nodes", lambda: project)
-    monkeypatch.setattr("refactory_dsh.create_ops.project_for_nodes", lambda: project)
-    monkeypatch.setattr("refactory_dsh.sandbox.describe_package", lambda name, **_: sandbox.SandboxResult(
-        ok=True, payload={"describe": {"name": name, "modes": []}, "ids": [f"{name}/x"]}))
-    return project
-
-
-def _registered(tmp_path: Path, project: Path) -> nn.RunContext:
-    """A create run that staged a package and registered it, as the graph does."""
-    run = tmp_path / "run"
-    staging = run / STAGING_DIR / ".factory" / "packages" / NAME
-    staging.mkdir(parents=True)
-    (staging / "__init__.py").write_text(
-        "from refactory_dsh.nn import Package\n\n"
-        f"PACKAGE = Package(name={NAME!r}, description='made by a create run')\n")
-    (staging / ".origin.json").write_text(json.dumps({"origin": "create-mode", "trust": "generated"}))
-    ctx = nn.RunContext(run, facts={"name": NAME, "package_root": str(staging), "source_hash": "",
-                                    "source_existed": False, "brief": "make it",
-                                    "artifact": str(run)}, enforce_writes=False)
-    ctx.facts.update(register(ctx))
-    ctx.write_json("brief.json", {"brief": "make it"})
-    ctx.write_json("strategy.json", {"acceptance_criteria": ["it runs"]})
-    Ledger.seed(run, "make it")
-    return ctx
-
-
-def _line(project: Path) -> str:
-    return next(line for line in registry.render_catalogue(project).splitlines()
-                if line.startswith(f"{NAME}/"))
-
-
-def test_a_registered_package_is_unverified_until_its_smoke_passes(tmp_path, monkeypatch):
-    project = _project(tmp_path, monkeypatch)
-    ctx = _registered(tmp_path, project)
-    shared = registry.workspace_root(project) / NAME
-    assert json.loads((shared / registry.ORIGIN).read_text())["smoke"] == "pending"
-    assert _line(project) == f"{NAME}/  made by a create run  [generated, unverified (smoke not passed)]"
-
-    # The smoke fails, as readme_pack's did: still marked.
-    def fails(ctx):
-        raise ValueError("the new mode did not finish a run: WebAssembly.instantiate(): Out of memory")
-
-    monkeypatch.setattr(create_ops, "smoke", fails)
-    assert create_ops.gate_smoke(ctx) == "reloop"
-    assert registry.smoke_state(NAME, project) == "pending"
-    assert "unverified" in _line(project)
-
-    # It passes: listed like any other package.
-    monkeypatch.setattr(create_ops, "smoke", lambda ctx: {"smoke_score": 1.0, "smoke_ok": True})
-    assert create_ops.gate_smoke(ctx) == "proceed"
-    assert registry.smoke_state(NAME, project) == "passed"
-    assert _line(project) == f"{NAME}/  made by a create run  [generated]"
-
-    # A later attempt that fails takes the mark back: a pass is not kept past a failure.
-    monkeypatch.setattr(create_ops, "smoke", fails)
-    create_ops.gate_smoke(ctx)
-    assert registry.smoke_state(NAME, project) == "pending"
-
-
-def test_a_package_written_in_place_is_unverified_from_registration(tmp_path, monkeypatch):
-    """Without a staging directory `materialise` writes the shared package itself."""
-    project = _project(tmp_path, monkeypatch)
-    shared = registry.workspace_root(project) / NAME
-    shared.mkdir()
-    (shared / "__init__.py").write_text(
-        "from refactory_dsh.nn import Package\n\n"
-        f"PACKAGE = Package(name={NAME!r}, description='made in place')\n")
-    (shared / registry.ORIGIN).write_text(json.dumps({"origin": "create-mode", "trust": "generated"}))
-    run = tmp_path / "run"
-    run.mkdir()
-    register(nn.RunContext(run, facts={"name": NAME}, enforce_writes=False))
-    assert registry.smoke_state(NAME, project) == "pending"
-    assert _line(project).endswith("[generated, unverified (smoke not passed)]")
 
 
 def test_a_package_no_run_registered_is_not_marked(tmp_path):
@@ -177,41 +93,12 @@ def test_the_json_catalogue_carries_the_smoke_state(tmp_path):
     assert entries["catalogued_pkg/adaptive"]["smoke"] == "passed"
 
 
-def test_the_package_record_changes_once_after_registering(tmp_path, monkeypatch):
-    """`.origin.json` is in the hash a concurrent run's register compares: a passing smoke
-    changes it once, not twice (pending again, then passed)."""
-    project = _project(tmp_path, monkeypatch)
-    ctx = _registered(tmp_path, project)
-    writes = []
-    original = registry.record_smoke
-    monkeypatch.setattr(registry, "record_smoke", lambda root, status: (writes.append(status),
-                                                                        original(root, status)))
-    monkeypatch.setattr(create_ops, "smoke", lambda ctx: {"smoke_score": 1.0, "smoke_ok": True})
-    assert create_ops.gate_smoke(ctx) == "proceed"
-    assert writes == ["passed"]
-
-    # A revision's smoke records the pass in its own provenance write (`_revision`), so
-    # the gate writes nothing more.
-    def revised(ctx):
-        registry.record_smoke(Path(ctx.facts["package_path"]), "pending")  # set up, not counted
-        writes.clear()
-        origin = Path(ctx.facts["package_path"]) / registry.ORIGIN
-        origin.write_text(json.dumps({**json.loads(origin.read_text()), "smoke": "passed",
-                                      "revision_of": "circle_packing/adaptive"}))
-        return {"smoke_score": 1.0, "smoke_ok": True}
-
-    monkeypatch.setattr(create_ops, "smoke", revised)
-    assert create_ops.gate_smoke(ctx) == "proceed"
-    assert writes == [] and registry.smoke_state(NAME, project) == "passed"
-
-
-
-# ── a smoke that stops before its run ends halts the run, once, on both runtimes ──
+# ── a smoke that stops before its run ends is a halt, not a repair ──
 
 QUIET = "quiet_smoke_pkg"
 
 #: The created package: one mode whose only work goes quiet for a minute, so its smoke
-#: is stopped for inactivity, the outcome `create_ops.gate_smoke` cannot judge.
+#: is stopped for inactivity, an outcome the smoke cannot judge.
 _QUIET_FILES = {
     "__init__.py": (
         "from refactory_dsh.nn import Package\n"
@@ -237,45 +124,8 @@ _QUIET_FILES = {
     ),
 }
 
-#: The reason the halt carries (`create_ops.gate_smoke`), as the person reads it.
+#: The reason the halt carries (`create_ops.smoke_failure`), as the person reads it.
 _HALT = "smoke timed out (inactivity, limit 2s); code repair was not attempted"
-
-
-class _SmokeGate(nn.Mode):
-    """Create's smoke gate as create wires it (reloop to the authoring node), after a node
-    that leaves what the gate reads. The real `create_ops.gate_smoke` runs it."""
-
-    name = "smoke_gate"
-
-    @classmethod
-    def declare(cls):
-        return {
-            "package_name": nn.Knob(QUIET, "str"),
-            "smoke_timeout_s": nn.Knob(2, "int", lo=1, hi=86400),
-            "smoke_items": nn.Knob(3, "int", lo=1),
-            "attempts": nn.Knob(10, "int", lo=0),
-        }
-
-    def build(self):
-        graph = nn.Graph()
-        graph.add(nn.Node("emit", "op", call="loop_ops:name_the_smoked_package",
-                          knobs=("package_name",), writes=("brief.json", "strategy.json"),
-                          produces=("name", "brief", "artifact")))
-        graph.add(nn.Node("smoke", "gate", evaluator="refactory_dsh.create_ops:gate_smoke",
-                          knobs=("smoke_timeout_s", "smoke_items", "attempts"),
-                          reads=("brief.json", "strategy.json"),
-                          writes=("smoke.json", "revision.json", "authoring-evidence.json",
-                                  "validation.txt"),
-                          produces=("smoke_score", "smoke_ok", "smoke_model", "smoke_reason",
-                                    "before_score", "after_score", "regressed", "revision_note",
-                                    "runtime_evidence", "validation", "attempts_used",
-                                    "check_attempts_used", "convergence_extras_used",
-                                    "convergence_granted")))
-        graph.add(nn.Node("done", "op", call="loop_ops:noop"))
-        graph.connect("emit", "smoke")
-        graph.connect("smoke", "done", condition="proceed")
-        graph.connect("smoke", "emit", condition="reloop")
-        return graph
 
 
 def _quiet_project(tmp_path: Path, monkeypatch) -> Path:
@@ -294,43 +144,23 @@ def _smokes(run: Path) -> list[Path]:
     return sorted(path for path in (run / "smoke").glob("*") if path.is_dir())
 
 
-def test_a_smoke_stopped_for_inactivity_halts_the_walker_run_once(tmp_path, monkeypatch):
-    """Walker: the real gate halts with its reason instead of failing or reworking the
-    package, the reason reaches the run's status, and the smoke ran once."""
-    _quiet_project(tmp_path, monkeypatch)
+def test_a_smoke_stopped_for_inactivity_is_a_halt_not_a_repair(tmp_path, monkeypatch):
+    """The real smoke of a mode that goes quiet is stopped for inactivity, and
+    `create_ops.smoke_failure` calls it a halt with the reason the person reads instead of
+    a repair (the package check stops the build loop on it, `package_check.check`); the
+    smoke ran once."""
+    project = _quiet_project(tmp_path, monkeypatch)
     run = tmp_path / "run"
-    result = _SmokeGate().evaluate(run)
-    assert result.halted is True, result.error
-    assert _HALT in (result.error or "")
-    assert result.gate_verdicts.get("smoke") == "halt"
-    status = json.loads((run / ".refactory" / "spine-status.json").read_text())
-    assert status["status"] == "halted" and _HALT in status["error"]
-    assert len(_smokes(run)) == 1
-    assert json.loads((run / "smoke.json").read_text())["timeout_kind"] == "inactivity"
-
-
-def test_a_smoke_stopped_for_inactivity_halts_the_spine_run_once(tmp_path, monkeypatch,
-                                                                 graph_profile_home):
-    """Spine: the same graph, lowered and run by the graph profile's spine
-    (`graph-owner.mjs`, the real spine row with no CEO model), the gate run as DSH runs
-    it (`python -m refactory_dsh.run`). The gate's printed reason is the halt's, in the
-    run's status, and the smoke ran once."""
-    from refactory_dsh.dsh_runtime import run_on_dsh
-    from tests_support import graph_owner_launcher
-
-    launcher = graph_owner_launcher(tmp_path / "dsh")
-    if launcher is None:
-        pytest.skip("the spine owner needs Node and the installed workspace (pnpm install)")
-    _quiet_project(tmp_path, monkeypatch)
-    monkeypatch.setenv("DSH_CLI", str(launcher))
-    tests = str(Path(__file__).resolve().parent)
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(
-        part for part in (tests, os.environ.get("PYTHONPATH", "")) if part))
-    run = tmp_path / "run"
-    done = run_on_dsh(_SmokeGate().state_dict(), run, name="smoke-gate", timeout_s=600)
-    status = json.loads((run / ".refactory" / "spine-status.json").read_text())
-    assert status["status"] == "halted", (status, done.stderr[-3000:])
-    assert _HALT in status["error"], status
+    run.mkdir()
+    ctx = nn.RunContext(run, knobs={"smoke_timeout_s": 2, "smoke_items": 3},
+                        facts={"name": QUIET, "brief": "smoke it",
+                               "artifact": str(registry.where(QUIET, project))},
+                        enforce_writes=False)
+    ctx.write_json("brief.json", {"brief": "smoke it"})
+    ctx.write_json("strategy.json", {"acceptance_criteria": ["it runs"]})
+    with pytest.raises(Exception) as raised:
+        create_ops.smoke(ctx)
+    assert create_ops.smoke_failure(ctx, raised.value) == ("halt", _HALT)
     assert len(_smokes(run)) == 1
     assert json.loads((run / "smoke.json").read_text())["timeout_kind"] == "inactivity"
 

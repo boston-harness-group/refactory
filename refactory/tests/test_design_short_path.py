@@ -43,15 +43,12 @@ def test_the_design_graph_routes_on_the_scale():
     assert ("classify_scale", "widen_research", None) in edges
     assert ("widen_research", "pitfalls_researcher", "proceed") in edges
     assert ("gate_pitfalls", "route_strategy", "proceed") in edges
-    assert ("route_strategy", "strategy_director", "proceed") in edges
+    assert ("route_strategy", "synthesize_strategy", "proceed") in edges
     assert ("route_strategy", "synthesize_strategy", "scoped") in edges
     # The same design path at every scale: no reviewer between the design and the person.
     assert ("check_design_claims", "gate_design_review", None) in edges
     assert ("gate_design_review", "gate_strategy", "proceed") in edges
     assert "design_review" not in graph.nodes and "route_design_review" not in graph.nodes
-    # No other way into the step a scoped change skips.
-    assert {e for e in edges if e[1] == "strategy_director"} == {
-        ("route_strategy", "strategy_director", "proceed")}
 
 
 def test_the_spine_gets_the_same_routes():
@@ -125,7 +122,7 @@ def _design_run(tmp_path, brief, answers):
 
 
 BUILD = [render({"tool.py": "def build():\n    print('built')\n"}),
-         "health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+         "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
 
 
 def test_a_scoped_change_runs_the_short_path_end_to_end(tmp_path, monkeypatch):
@@ -155,29 +152,26 @@ def test_a_scoped_change_runs_the_short_path_end_to_end(tmp_path, monkeypatch):
         "Design review: PASS\nScale: scoped \u2014 ")
 
 
-def test_a_scoped_design_the_checks_block_is_rewritten_once_before_the_gate(tmp_path):
-    """Both 2026-10-22 measurement runs reached the person with a blocking finding the
-    design writer could have fixed; a scoped design gets that one rewrite, now only for
-    the section the build needs (a missing Ask mapping is not even checked)."""
+def test_a_scoped_design_missing_changes_is_advisory_since_c42(tmp_path):
+    """C42: a scoped design missing ## Changes proceeds with the finding advisory on the
+    card (design_review_attempts default 0), no rewrite."""
     import re
     assert "## Changes" in DESIGN_DOC_ANSWER
     without_changes = re.sub(r"## Changes\n\n.*?\n\n(?=## )", "", DESIGN_DOC_ANSWER, flags=re.S)
     assert "## Changes" not in without_changes
     run, model = _design_run(tmp_path, "Make tool.py print built.", [
-        SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", without_changes, DESIGN_DOC_ANSWER,
+        SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", without_changes,
         *BUILD])
 
     assert run.exit_ok, run.error
     writes = [p for p in model.prompts if "Write the design document for this artifact" in p]
-    assert len(writes) == 2
-    assert "the design is missing the section the build needs, or it is empty: ## Changes" \
-        in writes[1]
-    assert run.facts["design_review_status"].startswith("Design review: PASS")
+    assert len(writes) == 1
+    assert run.facts["design_review_status"].startswith("Design review: FAIL")
 
 
 def test_a_full_design_keeps_both_steps(tmp_path):
     run, model = _design_run(tmp_path, "a tool", [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan", DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
         *BUILD])
 
     assert run.exit_ok, run.error
@@ -221,7 +215,7 @@ def test_the_sizing_chain_sits_before_research():
             ("gate_research", "research_director", "reloop"),
             ("gate_research", "classify_scale", "proceed")}
         assert {e for e in edges if e[0] == "route_strategy"} == {
-            ("route_strategy", "strategy_director", "proceed"),
+            ("route_strategy", "synthesize_strategy", "proceed"),
             ("route_strategy", "synthesize_strategy", "scoped")}
         # The sizer is reached through its fork, not an edge.
         assert not {e for e in edges if "size_change" in e[:2] or "explore_code" in e[:2]}

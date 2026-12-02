@@ -103,6 +103,23 @@ def owner_pid(root: Path) -> int | None:
     return pid if isinstance(pid, int) and not isinstance(pid, bool) else None
 
 
+#: What a verification gate leaves when the verifier did not pass the run's result
+#: (`verification.gate_verification_generic`): the run is then done, unverified (C60).
+VERIFICATION_RESULT_FILE = 'reviews/verification-result.json'
+
+
+def unverified(root: Path) -> list[str] | None:
+    """What the verifier left unresolved in the run at ``root``, or None when the run is
+    not marked ``verified: false``."""
+    try:
+        found = json.loads((Path(root) / VERIFICATION_RESULT_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(found, dict) or found.get('verified') is not False:
+        return None
+    return [str(item) for item in found.get('unresolved') or []]
+
+
 def spine_status(root: Path) -> str:
     """Read and return the status string from spine-status.json."""
     path = Path(root) / '.refactory/spine-status.json'

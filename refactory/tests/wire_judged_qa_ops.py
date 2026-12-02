@@ -2,7 +2,7 @@
 
 These mimic the shape of the real ops and gates (same return values and written
 files) but do no real work, so the walker can run a toy graph that exercises
-the subgraph's wiring.
+the subgraph's wiring: the one judge (C62), its read gate, and the gate after it.
 
 Every stub appends to ``.refactory/visit-log.jsonl`` so the test can assert
 the walker's visit order.
@@ -22,6 +22,16 @@ def _log_visit(ctx: Any, node: str) -> None:
         f.write(json.dumps({"node": node}) + "\n")
 
 
+def _once(ctx: Any, name: str) -> bool:
+    """True the first time ``name`` is asked about in this run, False after."""
+    marker = ctx.path(f".refactory/{name}-done")
+    if marker.exists():
+        return False
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("done")
+    return True
+
+
 def stub_rerun_probes(ctx: Any) -> dict[str, Any]:
     _log_visit(ctx, "rerun_probes")
     ctx.write_text("reviews/probe-results.md", "no probes\n")
@@ -32,95 +42,44 @@ def stub_rerun_probes(ctx: Any) -> dict[str, Any]:
 def stub_synthesize_qa(ctx: Any) -> dict[str, Any]:
     _log_visit(ctx, "synthesize_qa")
     ctx.write_text("reviews/qa-synthesized.md", "synthesized\n")
-    return {"qa": "synthesized", "qa_missing": "", "qa_judge_rereads": 0,
-            "qa_judge_reread": "", "overwatch_rereads": 0, "overwatch_reread": "",
-            "correction_audit": ""}
-
-
-def stub_gate_qa(ctx: Any) -> Any:
-    """Route based on a marker file: reloop on first visit, proceed after."""
-    from refactory_dsh.nn import Verdict
-
-    _log_visit(ctx, "gate_qa")
-    marker = ctx.path(".refactory/qa-reloop-done")
-    ctx.write_text("reviews/qa-gate.txt", "stub\n")
-    ctx.write_json("reviews/follow-ups.json", [])
-    ctx.write_text("reviews/follow-ups.md", "")
-    if ctx.facts.get("qa_verdict") == "reloop" and not marker.exists():
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("done")
-        return Verdict("reloop", reason="stub reloop")
-    return Verdict("proceed")
-
-
-def stub_gate_qa_coverage_rerun(ctx: Any) -> Any:
-    """Return coverage_rerun on first visit, proceed after."""
-    from refactory_dsh.nn import Verdict
-
-    _log_visit(ctx, "gate_qa")
-    marker = ctx.path(".refactory/qa-coverage-done")
-    ctx.write_text("reviews/qa-gate.txt", "stub\n")
-    ctx.write_json("reviews/follow-ups.json", [])
-    ctx.write_text("reviews/follow-ups.md", "")
-    if not marker.exists():
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("done")
-        return Verdict("coverage_rerun", reason="stub coverage rerun")
-    return Verdict("proceed")
-
-
-def stub_gate_qa_reread(ctx: Any) -> Any:
-    """Return reread on first visit, proceed after."""
-    from refactory_dsh.nn import Verdict
-
-    _log_visit(ctx, "gate_qa")
-    marker = ctx.path(".refactory/qa-reread-done")
-    ctx.write_text("reviews/qa-gate.txt", "stub\n")
-    ctx.write_json("reviews/follow-ups.json", [])
-    ctx.write_text("reviews/follow-ups.md", "")
-    if not marker.exists():
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("done")
-        return Verdict("reread", reason="stub reread")
-    return Verdict("proceed")
+    return {"qa": "synthesized", "qa_missing": "", "overwatch_rereads": 0,
+            "overwatch_reread": "", "correction_audit": ""}
 
 
 def stub_audit_corrections(ctx: Any) -> dict[str, Any]:
     _log_visit(ctx, "audit_corrections")
-    ctx.write_json("correction-audit.json", {"corrections": []})
+    ctx.write_json("reviews/correction-sites.json", {"requirements": []})
+    ctx.write_json("correction-audit.json", [])
     ctx.write_json("site-revert-results.json", {"sites": []})
     return {"correction_audit": "{}"}
 
 
-def stub_gate_overwatch(ctx: Any) -> Any:
-    """Route based on a marker file: reloop on first visit when overwatch_verdict is reloop."""
+def _read_gate(ctx: Any, node: str, status: str, fact: str) -> Any:
+    """A read gate: ``reread`` once when the run's fact asks for it, else ``proceed``."""
     from refactory_dsh.nn import Verdict
 
-    _log_visit(ctx, "gate_overwatch")
-    marker = ctx.path(".refactory/ow-reloop-done")
-    ctx.write_text("reviews/overwatch-gate.txt", "stub\n")
-    ctx.write_json("reviews/follow-ups.json", [])
-    ctx.write_text("reviews/follow-ups.md", "")
-    if ctx.facts.get("overwatch_verdict") == "reloop" and not marker.exists():
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("done")
-        return Verdict("reloop", reason="stub overwatch reloop")
+    _log_visit(ctx, node)
+    ctx.write_text(status, "stub\n")
+    if ctx.facts.get(fact) == "reread" and _once(ctx, node):
+        return Verdict("reread", reason=f"stub {node} reread")
     return Verdict("proceed")
 
 
-def stub_gate_overwatch_reread(ctx: Any) -> Any:
-    """Return reread on first visit, proceed after."""
+def stub_read_overwatch(ctx: Any) -> Any:
+    return _read_gate(ctx, "read_overwatch", "reviews/overwatch-gate.txt", "overwatch_read")
+
+
+def stub_gate_judges(ctx: Any) -> Any:
+    """Reloop once when the run's ``judges_verdict`` fact says so, else proceed."""
     from refactory_dsh.nn import Verdict
 
-    _log_visit(ctx, "gate_overwatch")
-    marker = ctx.path(".refactory/ow-reread-done")
-    ctx.write_text("reviews/overwatch-gate.txt", "stub\n")
+    _log_visit(ctx, "gate_judges")
+    for name in ("reviews/qa-gate.txt", "reviews/overwatch-gate.txt"):
+        ctx.write_text(name, "stub\n")
     ctx.write_json("reviews/follow-ups.json", [])
     ctx.write_text("reviews/follow-ups.md", "")
-    if not marker.exists():
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("done")
-        return Verdict("reread", reason="stub overwatch reread")
+    if ctx.facts.get("judges_verdict") == "reloop" and _once(ctx, "gate_judges"):
+        return Verdict("reloop", reason="stub reloop")
     return Verdict("proceed")
 
 
@@ -136,17 +95,11 @@ def stub_back_to(ctx: Any) -> dict[str, Any]:
     return stub_start(ctx)
 
 
-def stub_coverage_rerun(ctx: Any) -> dict[str, Any]:
-    """Write all required files and log a visit for coverage_rerun."""
-    _log_visit(ctx, "coverage_rerun")
-    return stub_start(ctx)
-
-
 def stub_start(ctx: Any) -> dict[str, Any]:
     """Write all the files the QA subgraph's nodes declare as reads."""
     for name in ("brief.json", "design.md", "reviews/qa-synthesized.md",
                  "reviews/health-check.md", "reviews/code-review.md",
-                 "reviews/qa.md", "reviews/verification.md", "reviews/qa-rerun.md",
+                 "reviews/qa.md", "reviews/verification.md",
                  "check-record.json", "changed-functions.json",
                  "intent-audit.json", "changes.diff",
                  "reviews/probe-results.md", "reviews/probe-results.json"):

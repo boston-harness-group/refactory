@@ -37,13 +37,14 @@ GRAPH_MODE = "default_pack/design"
 DELIVERY_FLAGS: tuple[str, ...] = ("--no-pr", "--refine", "--review-comments", "--finish", "--items")
 #: The knob ``--attempts N`` sets on each authoring mode.
 ATTEMPTS = {
-    "default_pack/design": "check_attempts", "default_pack/create": "attempts", "default_pack/edit": "attempts",
+    "default_pack/design": "check_attempts", "default_pack/create": "check_attempts", "default_pack/edit": "check_attempts",
     "default_pack/design_fast": "repair_attempts", "default_pack/create_fast": "repair_attempts",
     "default_pack/edit_fast": "repair_attempts",
 }
 #: What a resume may still be told: its resource limits, and how it is run.
 RESUME_TAKES = frozenset({"resume", "acknowledge_failure", "max_elapsed_s", "max_tokens", "validation_reserve_s",
-                          "validation_reserve_tokens", "warn_tokens", "headless", "help", "omit_steering"})
+                          "validation_reserve_tokens", "warn_tokens", "headless", "help", "omit_steering",
+                          "unverified_ok", "network"})
 #: The message the spine's resume refuses changes with (`interactive.run`).
 RESUME_RETAINS = ("resume retains saved inputs, knobs, instructions and routes; changes require "
                   "explicit invalidation")
@@ -74,7 +75,7 @@ def add_authoring_arguments(parser: argparse.ArgumentParser) -> None:
                         help="required for design; optional focused check for create_fast/edit_fast")
     parser.add_argument(
         "--attempts", type=int, default=None, metavar="N",
-        help="an alias: --knob check_attempts=N for design, attempts=N for create and edit, "
+        help="an alias: --knob check_attempts=N for design, create and edit, "
              "repair_attempts=N for their _fast variants",
     )
     parser.add_argument("--repair-attempts", type=int, default=None,
@@ -126,6 +127,9 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
         help="set one of the mode's knobs for this run, e.g. allow_regression=1 (repeatable)",
     )
     parser.add_argument("--workdir", default="", help="the run directory")
+    parser.add_argument("--unverified-ok", action="store_true",
+                        help="exit 0 when the run finished but its verifier did not pass the result "
+                             "(verified: false); by default such a run exits 5, 'done, unverified'")
     parser.add_argument("--worker-backend", default="",
                         help="the backend every agent node runs on: dsh (default), codex or claude_code")
     parser.add_argument("--effort", default="", help="the workers' reasoning effort")
@@ -200,6 +204,11 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
         "--omit-steering", action="store_true", default=False,
         help="omit the steering ledger from agent prompts (benchmark runs); gate "
              "routing, correction audits and overwatch enforcement still apply",
+    )
+    parser.add_argument(
+        "--network", action="store_true", default=False,
+        help="allow outbound network for the built tool's confined agents; equivalent to "
+             "REFACTORY_RUN_NETWORK=1",
     )
 
 
@@ -426,4 +435,8 @@ def interactive_options(args: argparse.Namespace) -> list[str]:
         forwarded += ["--headless"]
     if getattr(args, "omit_steering", False):
         forwarded += ["--omit-steering"]
+    if getattr(args, "unverified_ok", False):
+        forwarded += ["--unverified-ok"]
+    if getattr(args, "network", False):
+        forwarded += ["--network"]
     return forwarded

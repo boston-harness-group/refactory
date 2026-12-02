@@ -56,6 +56,8 @@ CASES: dict[str, tuple[bool, list[str]]] = {
     "--verdict, the alias": (False, ["--verdict", "gate_strategy=proceed"]),
     "--headless": (False, ["--headless"]),
     "--omit-steering": (False, ["--omit-steering"]),
+    "--unverified-ok": (False, ["--unverified-ok"]),
+    "--network": (False, ["--network"]),
 }
 #: The flags one runtime cannot honour, and the runtime that refuses them.
 REFUSED = {"--timeout": "walker", "--intent": "both", "--source": "both", "--source-format": "both"}
@@ -163,10 +165,11 @@ def test_the_aliases_say_what_they_map_to(monkeypatch, tmp_path):
     """`--verdict` is `--approve`, and `--attempts` is each mode's attempts knob."""
     help_text = {action.dest: action.help for action in _parser()._actions}  # noqa: SLF001
     assert "--verdict is an alias of --approve" in help_text["verdict"]
-    assert "check_attempts=N for design" in help_text["attempts"]
+    assert "check_attempts=N for design, create and edit" in help_text["attempts"]
     assert "repair_attempts=N for their _fast variants" in help_text["attempts"]
     assert run_flags.ATTEMPTS["default_pack/design"] == "check_attempts"
-    assert run_flags.ATTEMPTS["default_pack/create"] == run_flags.ATTEMPTS["default_pack/edit"] == "attempts"
+    # create and edit run design's build loop, and take its attempts knob.
+    assert run_flags.ATTEMPTS["default_pack/create"] == run_flags.ATTEMPTS["default_pack/edit"] == "check_attempts"
     walker = _walker(monkeypatch, tmp_path, False, ["--attempts", "2"])
     assert "check_attempts=2" in walker["prepared"]["knobs"] and walker["walked"]["knobs"]["check_attempts"] == 2
 
@@ -252,7 +255,7 @@ def test_each_walker_main_takes_every_run_flag_and_a_resume_refuses_them(main, t
               "--max-tokens": "1000", "--validation-reserve-s": "1", "--validation-reserve-tokens": "1",
               "--warn-tokens": "5", "--source-format": "jsonl", "--timeout": "5"}
     switches = {"--no-worktree", "--no-pr", "--no-graph", "--review-comments", "--finish", "--headless",
-                "--omit-steering"}
+                "--omit-steering", "--unverified-ok", "--network"}
     argv = ["--resume", str(tmp_path / "run")]
     for option in sorted(_shared_options() - {"--verdict"}):
         argv += [option] if option in switches else [option, values.get(option, "x")]
@@ -263,7 +266,7 @@ def test_each_walker_main_takes_every_run_flag_and_a_resume_refuses_them(main, t
     assert run_flags.RESUME_RETAINS in err
     given = err.split("(given: ", 1)[1].split(")", 1)[0].split(", ")
     kept = {"--max-elapsed-s", "--max-tokens", "--validation-reserve-s", "--validation-reserve-tokens",
-            "--warn-tokens", "--headless", "--omit-steering"}
+            "--warn-tokens", "--headless", "--omit-steering", "--unverified-ok", "--network"}
     assert set(given) == _shared_options() - {"--verdict"} - kept
 
 

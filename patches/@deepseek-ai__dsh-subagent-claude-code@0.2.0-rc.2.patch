@@ -1,12 +1,12 @@
 diff --git a/lib/index.js b/lib/index.js
-index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..4c21056976314cf13879f27b95360a730e58264d 100644
+index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d968aae1f 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -6,6 +6,9 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
  import { brandString } from "@deepseek-ai/dsh-brand";
  import { scrubbedParentEnv } from "@deepseek-ai/dsh-subprocess";
  import { EventEmitter } from "node:events";
-+import { appendFileSync, renameSync, writeFileSync, rmdirSync, closeSync, constants as fsConstants, copyFileSync, fstatSync, mkdirSync, mkdtempSync, openSync, readlinkSync, realpathSync, rmSync } from "node:fs";
++import { appendFileSync, renameSync, writeFileSync, rmdirSync, closeSync, constants as fsConstants, copyFileSync, fstatSync, mkdirSync, mkdtempSync, openSync, readlinkSync, realpathSync, rmSync, readFileSync, statSync } from "node:fs";
 +import { homedir, tmpdir } from "node:os";
 +import { basename, dirname, isAbsolute, join, resolve } from "node:path";
  //#region lib/types/process.js
@@ -80,7 +80,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..4c21056976314cf13879f27b95360a73
  /**
  * Consume the complete SDK stream and require one strict success plus normal
  * iterator completion.
-@@ -231,20 +276,290 @@ function successfulResult(message) {
+@@ -231,20 +276,327 @@ function successfulResult(message) {
  * @param onResult - records that the SDK supplied a terminal result message.
  * @returns the completed shared result.
  */
@@ -184,7 +184,43 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..4c21056976314cf13879f27b95360a73
 +function emptySuccess(message) {
 +	return message.subtype === "success" && !message.is_error && typeof message.result === "string" && message.result.trim().length === 0;
 +}
++// Every message of the session, kept in the run folder beside the worker's receipt
++// (refactory C60): Claude Code is told not to persist sessions, so this is the
++// step's only full record of its tool calls. Partial and streaming chunks are left
++// out (the final messages hold them whole), and the file is kept under a cap: past it,
++// its older half goes and a note says so.
++const TRANSCRIPT_MAX_BYTES = 16 * 1024 * 1024;
++function sessionTranscript() {
++	const env = typeof process === "undefined" ? {} : process.env;
++	const receipt = env.REFACTORY_WORKER_RECEIPT;
++	if (!receipt) return void 0;
++	const path = receipt.replace(/\.json$/, "") + ".transcript.jsonl";
++	const cap = Number(env.REFACTORY_TRANSCRIPT_MAX_BYTES) || TRANSCRIPT_MAX_BYTES;
++	let size = 0;
++	try {
++		size = statSync(path).size;
++	} catch {}
++	return (message) => {
++		if (message?.type === "stream_event") return;
++		try {
++			const line = JSON.stringify(message) + "\n";
++			appendFileSync(path, line);
++			size += Buffer.byteLength(line);
++			if (size <= cap) return;
++			const text = readFileSync(path, "utf8");
++			// The latest half, from a message's start, and never less than the last message.
++			const last = text.lastIndexOf("\n", text.length - 2);
++			let from = text.indexOf("\n", Math.max(0, text.length - Math.floor(cap / 2)));
++			if (from < 0 || from > last) from = last;
++			const tail = text.slice(from + 1);
++			const note = JSON.stringify({ type: "refactory_transcript_note", text: `earlier messages were dropped: the transcript passed ${cap} bytes, and this file keeps its latest part` }) + "\n";
++			writeFileSync(path, note + tail);
++			size = Buffer.byteLength(note + tail);
++		} catch {}
++	};
++}
 +async function consumeClaudeQuery(query, onPermissionDenied, onResult, onRefactoryMetadata, sent, releaseInput, abortQuery, askAgain, onActivity) {
++	const transcript = sessionTranscript();
  	let answer;
 -	for await (const message of query) {
 -		if (message.type === "system" && message.subtype === "permission_denied") {
@@ -250,6 +286,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..4c21056976314cf13879f27b95360a73
 +	};
 +	try {
 +		for await (const message of untilGivenUp(query, gaveUp)) {
++			transcript?.(message);
 +			// A sealed step's every tool call must have passed its hook (fail closed).
 +			if (sent?.sealed) sealGuard(sent.sealed, message);
 +			// Every message is a sign of life, a partial one (a thinking or text delta)
@@ -380,7 +417,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..4c21056976314cf13879f27b95360a73
  	});
  	return {
  		output: [{
-@@ -295,15 +610,43 @@ async function disposeClaudeCodeChild(query, child) {
+@@ -295,15 +647,43 @@ async function disposeClaudeCodeChild(query, child) {
  * @returns options that inherit native settings while disabling persistence and user questions.
  */
  function claudeQueryOptions(spec, controller, capture, captureDiagnostic) {
@@ -429,7 +466,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..4c21056976314cf13879f27b95360a73
  		disallowedTools: spec.permissionMode === "plan" ? ["AskUserQuestion", "ExitPlanMode"] : ["AskUserQuestion"],
  		permissionMode: spec.permissionMode,
  		...spec.permissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : { canUseTool: () => {
-@@ -327,8 +670,296 @@ function claudeQueryOptions(spec, controller, capture, captureDiagnostic) {
+@@ -327,8 +707,296 @@ function claudeQueryOptions(spec, controller, capture, captureDiagnostic) {
  			const process = new ManagedClaudeCodeProcess(child);
  			capture(child, process);
  			return process;
@@ -727,7 +764,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..4c21056976314cf13879f27b95360a73
  }
  /**
  * Start one official Claude Agent SDK query and publish its one-shot run.
-@@ -338,6 +969,45 @@ function claudeQueryOptions(spec, controller, capture, captureDiagnostic) {
+@@ -338,6 +1006,45 @@ function claudeQueryOptions(spec, controller, capture, captureDiagnostic) {
  */
  async function startClaudeCodeRun(request, spec) {
  	const prompt = textTask(request.prompt);
@@ -773,7 +810,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..4c21056976314cf13879f27b95360a73
  	if (request.signal.aborted) throw new Error("subagent-claude-code: request was aborted before SDK startup");
  	const controller = new AbortController();
  	const requestCancel = () => {
-@@ -358,6 +1028,8 @@ async function startClaudeCodeRun(request, spec) {
+@@ -358,6 +1065,8 @@ async function startClaudeCodeRun(request, spec) {
  	let query$1;
  	let managedProcess;
  	let diagnostic;
@@ -782,7 +819,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..4c21056976314cf13879f27b95360a73
  	const capturePermissionDiagnostic = (value) => {
  		diagnostic = value;
  	};
-@@ -375,13 +1047,39 @@ async function startClaudeCodeRun(request, spec) {
+@@ -375,13 +1084,39 @@ async function startClaudeCodeRun(request, spec) {
  		childProcessFailure.catch(() => {});
  	};
  	try {
@@ -824,7 +861,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..4c21056976314cf13879f27b95360a73
  		request.signal.removeEventListener("abort", onAbort);
  		const cancelledBeforeCleanup = controller.signal.aborted;
  		await Promise.resolve();
-@@ -434,7 +1132,10 @@ async function startClaudeCodeRun(request, spec) {
+@@ -434,7 +1169,10 @@ async function startClaudeCodeRun(request, spec) {
  					capturePermissionDiagnostic(unattendedDiagnostic(spec.permissionMode, "tool permission", "denied", "Claude Code denied the request before an interactive prompt"));
  				}, () => {
  					receivedResult = true;
@@ -836,7 +873,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..4c21056976314cf13879f27b95360a73
  			} catch (error) {
  				const processOutcome = managedProcess?.outcome;
  				let facts;
-@@ -458,7 +1159,7 @@ async function startClaudeCodeRun(request, spec) {
+@@ -458,7 +1196,7 @@ async function startClaudeCodeRun(request, spec) {
  		},
  		collectOutput: () => [],
  		collectDiagnostic: () => diagnostic,
@@ -845,7 +882,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..4c21056976314cf13879f27b95360a73
  		onError: spec.onError,
  		signal: request.signal,
  		onAbort
-@@ -470,12 +1171,16 @@ async function startClaudeCodeRun(request, spec) {
+@@ -470,12 +1208,16 @@ async function startClaudeCodeRun(request, spec) {
  		onAbort,
  		requestCancel,
  		teardown: async () => {
@@ -862,7 +899,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..4c21056976314cf13879f27b95360a73
  			}
  		}
  	});
-@@ -529,6 +1234,12 @@ var ClaudeCodeProvider = class {
+@@ -529,6 +1271,12 @@ var ClaudeCodeProvider = class {
  			env: this.config.env,
  			disposeGraceMs: this.config.disposeGraceMs,
  			spawn: (spawnSpec) => this.ctx.subprocess.spawn(spawnSpec),

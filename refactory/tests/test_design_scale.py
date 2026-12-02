@@ -716,7 +716,6 @@ def _design_run(tmp_path, brief, answers, *, task_extra=None, sizer=None, to_gat
 
 
 _FULL_BUILD = [
-    "perspectives",
     "one plan",
 ]
 
@@ -732,7 +731,7 @@ def test_structural_brief_naming_files_is_full(tmp_path):
         "wire it into all six graphs across both runtimes"
     )
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
     run, model = _design_run(tmp_path, brief, [
         RESEARCH_ANSWER, PITFALLS_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
         *build])
@@ -752,7 +751,7 @@ def test_one_line_doc_fix_stays_scoped(tmp_path):
 
     brief = "Add one sentence to the live-control doc and update refactory/docs/live-control.md"
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
     run, model = _design_run(tmp_path, brief, [
         SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER, *build])
 
@@ -770,7 +769,7 @@ def test_brief_calling_itself_scoped_is_still_full(tmp_path):
 
     brief = "This is a scoped change, a one-line fix: add a new graph node to design.py"
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
     run, model = _design_run(tmp_path, brief, [
         RESEARCH_ANSWER, PITFALLS_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
         *build])
@@ -810,7 +809,7 @@ def test_no_footprint_means_full_end_to_end(tmp_path):
     )
 
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "health: ok", "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
     run, model = _design_run(tmp_path, "Improve the logging.", [
         RESEARCH_ANSWER, PITFALLS_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
         *build])
@@ -954,7 +953,10 @@ def test_the_gate_card_is_plain_text_summary_review_scale_advisories_then_pitfal
 
     ctx = _card(_CARD_DESIGN)
     assert ctx.facts["design_card"] == (
-        "Design: The tool prints the name it built. Nothing else changes.\n\n"
+        "What it will build: The tool prints the name it built. Nothing else changes. "
+        "A third sentence the card leaves out.\n\n"
+        "How it works:\n"
+        "- `tool.py` \u2014 print the built name\n\n"
         "Design review: PASS, nothing blocks the build\n\n"
         "Scale: scoped \u2014 one file\n\n"
         "Unverified claims (high, advisory): 1\n"
@@ -963,12 +965,13 @@ def test_the_gate_card_is_plain_text_summary_review_scale_advisories_then_pitfal
         "- high-risk pitfall(s) the design does not mention: PIT-001\n\n"
         "Pitfalls: 2\n"
         "- PIT-001 (high): not mentioned\n"
-        "- PIT-002 (low): \u00a7 Anti-patterns to avoid: \"PIT-002: see \u00a7 Changes\"")
+        "- PIT-002 (low): \u00a7 Anti-patterns to avoid: \"PIT-002: see \u00a7 Changes\"\n\n"
+        "Full design: design.md in the run directory")
     notes = DesignMode().build().nodes["gate_strategy"].notes
     facts = {**ctx.facts, "delivery": "this run opens a draft pull request"}
     shown = render(notes, SimpleNamespace(knobs={}, facts=facts))
-    assert shown == (ctx.facts["design_card"] + "\n\nApprove the design before the artifact is written? It is "
-                     "in design.md in the run directory. Then, this run opens a draft pull request; delivery.md "
+    assert shown == (ctx.facts["design_card"] + "\n\nApprove the design before the artifact is written? "
+                     "Then, this run opens a draft pull request; delivery.md "
                      "there says more. Answer proceed to build and deliver it that way, or reloop to have the "
                      "plan redone.")
     assert "#" not in shown
@@ -976,16 +979,126 @@ def test_the_gate_card_is_plain_text_summary_review_scale_advisories_then_pitfal
     # Out of rewrites, the unresolved section is named on the card.
     failed = _card(_CARD_DESIGN.replace("## Changes\n\n- `tool.py` \u2014 print the built name\n\n", ""),
                    attempts=0)
-    assert failed.facts["design_card"].split("\n\n")[:2] == [
-        "Design: The tool prints the name it built. Nothing else changes.",
-        "Design review: FAIL, 1 unresolved\n"
-        "- the design is missing the section the build needs, or it is empty: ## Changes"]
+    card_parts = failed.facts["design_card"].split("\n\n")
+    assert card_parts[0] == ("What it will build: The tool prints the name it built. Nothing else changes. "
+                             "A third sentence the card leaves out.")
+    assert card_parts[1] == ("Design review: FAIL, 1 unresolved\n"
+                             "- the design is missing the section the build needs, or it is empty: ## Changes")
 
     # A design with no Anti-patterns section: its pitfalls are listed all the same.
     card = _card(_CARD_DESIGN.split("## Anti-patterns")[0]).facts["design_card"]
-    assert card.split("\n\n")[-1] == ("Pitfalls: 2\n- PIT-001 (high): not mentioned\n"
+    assert card.split("\n\n")[-2] == ("Pitfalls: 2\n- PIT-001 (high): not mentioned\n"
                                        "- PIT-002 (low): not mentioned")
+    assert card.split("\n\n")[-1] == "Full design: design.md in the run directory"
     assert not any(line.startswith("#") for line in card.splitlines()), "no markdown heading"
+
+
+# ── the gate card shows the design's substance ────────────────────────────────
+
+_FULL_DESIGN = (
+    "# Rewrite the logger\n\n"
+    "## Summary\n\nThe logger drops messages when the buffer is full. This "
+    "replaces the fixed buffer with a ring buffer so nothing is lost.\n\n"
+    "## Changes\n\n"
+    "- `logger.py` — replace FixedBuffer with RingBuffer\n"
+    "- `config.py` — add ring_size setting\n\n"
+    "## Tests\n\n- `tests/test_logger.py::test_overflow` — buffer wraps\n\n"
+    "## Success check\n\nCondition: no messages dropped under load\n"
+    "- writes_test: the overflow regression test\n\n"
+    "## Decisions made for you\n\n"
+    "- Ring size defaults to 4096, not 1024, because the p99 burst is 3200\n"
+    "- Using a lock-free ring to avoid contention\n\n"
+    "## Non-goals\n\n- Compression of old messages\n"
+    "- Persistent storage across restarts\n\n"
+    "## Anti-patterns to avoid\n\n- PIT-001: see § Changes\n"
+)
+
+
+def test_card_shows_all_design_sections_in_order():
+    """The card presents the design's substance: summary, changes, success check,
+    decisions, non-goals, then review status and pitfalls, in that order."""
+    ctx = _card(_FULL_DESIGN)
+    card = ctx.facts["design_card"]
+    paragraphs = card.split("\n\n")
+
+    assert paragraphs[0] == ("What it will build: The logger drops messages when the "
+                             "buffer is full. This replaces the fixed buffer with a ring "
+                             "buffer so nothing is lost.")
+
+    changes_para = paragraphs[1]
+    assert changes_para.startswith("How it works:")
+    assert "- `logger.py` — replace FixedBuffer with RingBuffer" in changes_para
+    assert "- `config.py` — add ring_size setting" in changes_para
+
+    success_para = paragraphs[2]
+    assert success_para.startswith("How success is checked:")
+    assert "no messages dropped under load" in success_para
+    assert "writes_test: the overflow regression test" in success_para
+
+    decisions_para = paragraphs[3]
+    assert decisions_para.startswith("Choices made for you:")
+    assert "Ring size defaults to 4096" in decisions_para
+    assert "lock-free ring" in decisions_para
+
+    nongoals_para = paragraphs[4]
+    assert nongoals_para.startswith("What it won't do:")
+    assert "Compression of old messages" in nongoals_para
+
+    assert "Design review: PASS" in card
+    assert "Full design: design.md in the run directory" in paragraphs[-1]
+
+    for line in card.splitlines():
+        assert not line.startswith("#"), f"markdown heading in card: {line}"
+        assert "```" not in line, f"code block in card: {line}"
+
+
+def test_card_truncates_long_sections():
+    """A section with more than 10 lines is truncated with a marker."""
+    long_changes = "\n".join(f"- `file{i}.py` — change {i}" for i in range(15))
+    design = (
+        "# Big change\n\n## Summary\n\nA big change.\n\n"
+        f"## Changes\n\n{long_changes}\n\n"
+        "## Tests\n\n- smoke\n"
+    )
+    ctx = _card(design)
+    card = ctx.facts["design_card"]
+    assert "... (5 more lines in the full design)" in card
+    assert "file0.py" in card
+    assert "file9.py" in card
+    assert "file10.py" not in card
+
+
+def test_card_renders_cleanly_without_optional_sections():
+    """A design with only Summary, Changes and Tests still renders."""
+    minimal = (
+        "# Small fix\n\n## Summary\n\nFixes a typo.\n\n"
+        "## Changes\n\n- `README.md` — fix typo\n\n"
+        "## Tests\n\n- visual check\n"
+    )
+    ctx = _card(minimal)
+    card = ctx.facts["design_card"]
+    assert "What it will build: Fixes a typo." in card
+    assert "How it works:" in card
+    assert "Choices made for you:" not in card
+    assert "What it won't do:" not in card
+    assert "How success is checked:" not in card
+    assert "Full design:" in card
+
+
+def test_gui_and_terminal_see_the_same_card():
+    """The gate_strategy node's notes render the card identically for both paths."""
+    from types import SimpleNamespace
+
+    from refactory_dsh.nn.executor import render
+
+    ctx = _card(_FULL_DESIGN)
+    # Design mode's gate
+    design_notes = DesignMode().build().nodes["gate_strategy"].notes
+    facts = {**ctx.facts, "delivery": "this run opens a draft pull request"}
+    rendered = render(design_notes, SimpleNamespace(knobs={}, facts=facts))
+    assert rendered.startswith(ctx.facts["design_card"])
+    assert "Approve the design" in rendered
+    assert "It is in design.md" not in rendered
 
 
 # ── sizing before research ──────────────────────────────────────────────────────
@@ -1189,7 +1302,7 @@ def test_presize_uncited_answer_on_a_scoped_sounding_brief_is_full(tmp_path):
 
 def _run_head(tmp_path, brief, sizer, research=RESEARCH_ANSWER, **kw):
     """A design run to the approval gate with a full-scale research answer."""
-    answers = [research, PITFALLS_ANSWER, "perspectives", "one plan", DESIGN_DOC_ANSWER]
+    answers = [research, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER]
     return _design_run(tmp_path, brief, answers, sizer=sizer, to_gate=True, **kw)
 
 
@@ -1253,7 +1366,7 @@ def test_widening_bound_is_in_code(tmp_path):
         state["graph"]["nodes"]["widen_research"]["max_iterations"] = 5
 
     run, model = _design_run(tmp_path, "Change main in app.py.",
-                             [ENGINE_PLAN, ENGINE_PLAN, ENGINE_PLAN, PITFALLS_ANSWER, "perspectives",
+                             [ENGINE_PLAN, ENGINE_PLAN, ENGINE_PLAN, PITFALLS_ANSWER,
                               "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True, state_edit=raise_limit)
     assert len(_asked(model, RESEARCH_DIRECTOR)) == 2
@@ -1400,7 +1513,7 @@ def test_stale_verdict_cannot_pass(tmp_path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     (run_dir / "sizing.json").write_text(_sizing())
-    model = Stale([RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan", DESIGN_DOC_ANSWER],
+    model = Stale([RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
                   sizer=[CompletionTimeout("wall")])
     mode = DesignMode()
     state = mode.state_dict()
@@ -1416,7 +1529,7 @@ def test_stale_verdict_cannot_pass(tmp_path):
 
 def test_lean_research_with_an_engine_widens_once(tmp_path):
     run, model = _design_run(tmp_path, "Change main in app.py.",
-                             [ENGINE_PLAN, RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+                             [ENGINE_PLAN, RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
                               DESIGN_DOC_ANSWER], sizer=[_sizing()], to_gate=True)
     first, second = _asked(model, RESEARCH_DIRECTOR)
     assert "## Research scope\nscoped\n" in first
@@ -1438,7 +1551,7 @@ def test_lean_research_with_an_engine_widens_once(tmp_path):
 ], ids=["scoped", "full", "unknown", "missing", "widened"])
 def test_pitfalls_runs_at_every_scale(tmp_path, sizer, research):
     answers = [research, *([RESEARCH_ANSWER] if research == ENGINE_PLAN else []), PITFALLS_ANSWER,
-               *([] if research == SCOPED_PLAN else ["perspectives"]), "one plan", DESIGN_DOC_ANSWER]
+               "one plan", DESIGN_DOC_ANSWER]
     run, model = _design_run(tmp_path, "Fix main in app.py.", answers, sizer=sizer, to_gate=True)
     assert len(_asked(model, PITFALLS_RESEARCHER)) == 1
     assert run.facts["pitfalls"]
@@ -1447,7 +1560,7 @@ def test_pitfalls_runs_at_every_scale(tmp_path, sizer, research):
 def test_strategy_director_gets_both_scales(tmp_path):
     # Sized scoped, then research adds an item: full after research, not widened.
     run, model = _design_run(tmp_path / "full", "Fix main in app.py.",
-                             [NEW_ITEMS_PLAN, PITFALLS_ANSWER, "perspectives", "one plan", DESIGN_DOC_ANSWER],
+                             [NEW_ITEMS_PLAN, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True)
     [strategy] = _asked(model, STRATEGY_DIRECTOR)
     assert f"Before research: scoped — {ONE_FUNCTION}\n" in strategy
@@ -1461,7 +1574,7 @@ def test_strategy_director_gets_both_scales(tmp_path):
     # Sized scoped, but research found a shared engine and was widened: research
     # overruled the sizer, so the strategy keeps today's depth.
     run, model = _design_run(tmp_path / "widened", "Fix main in app.py.",
-                             [ENGINE_PLAN, RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives",
+                             [ENGINE_PLAN, RESEARCH_ANSWER, PITFALLS_ANSWER,
                               "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True)
     [strategy] = _asked(model, STRATEGY_DIRECTOR)
@@ -1472,7 +1585,7 @@ def test_strategy_director_gets_both_scales(tmp_path):
     # Sized full before research: the strategy director is told both scales, and keeps
     # today's depth, with no word about a small change.
     run, model = _design_run(tmp_path / "sized-full", "Fix main in app.py.",
-                             [RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+                             [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
                               DESIGN_DOC_ANSWER],
                              sizer=[_sizing(engine=("app.py:1",))], to_gate=True)
     [strategy] = _asked(model, STRATEGY_DIRECTOR)
@@ -1552,7 +1665,7 @@ def test_a_graph_without_the_sizer_runs_as_today(tmp_path):
         assert validate_state(state) == []
 
     run, model = _design_run(tmp_path, "Fix main in app.py.",
-                             [RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan", DESIGN_DOC_ANSWER],
+                             [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True, state_edit=without_sizer)
     assert _asked(model, SIZER_MARK) == []
     [research] = _asked(model, RESEARCH_DIRECTOR)

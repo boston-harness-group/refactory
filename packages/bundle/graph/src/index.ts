@@ -6,8 +6,9 @@
  * @module @deepseek-ai/dsh-graph
  */
 
+import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, renameSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Context } from '@deepseek-ai/cordis'
@@ -25,6 +26,9 @@ import type { GraphStartupValues } from './startup.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'graph-runner'
+
+/** The file under the run's `.refactory/` that keeps the CEO's whole final report. */
+export const FINAL_REPORT = 'final-report.md'
 
 /** Core services required before the CEO turn can start. */
 export const inject = ['agents', 'sessions', GRAPH_STARTUP_SERVICE, CONFIGURED_RUN_SERVICE]
@@ -108,6 +112,89 @@ function flushStepTransitions(
   return { completed, nodes }
 }
 
+/**
+ * Print the one-line echo of each reply the run read since the last flush
+ * (`.refactory/replies.jsonl`, written by `refactory_dsh.reply`), whichever way the
+ * person said it: here at a question, with `refactory steer "<text>"`, or in the panel.
+ * Returns the replies' states printed so far, `id:status`, so each is printed once.
+ */
+export function flushReplies(
+  workdir: string,
+  printed: ReadonlySet<string>,
+  io: { stderr: { write(chunk: string): unknown } },
+): Set<string> {
+  const seen = new Set(printed)
+  const path = join(workdir, '.refactory', 'replies.jsonl')
+  if (!existsSync(path)) return seen
+  let lines: string[]
+  try { lines = readFileSync(path, 'utf8').split('\n') } catch { return seen }
+  for (const line of lines) {
+    if (line.trim() === '') continue
+    let entry: { id?: unknown; status?: unknown; echo?: unknown }
+    try { entry = JSON.parse(line) } catch { continue }
+    const key = `${String(entry.id)}:${String(entry.status)}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    // A replaced reading said nothing new; the reading that replaced it is printed.
+    if (entry.status === 'replaced' || typeof entry.echo !== 'string' || entry.echo === '') continue
+    io.stderr.write(`⟩ ${entry.echo}\n`)
+  }
+  return seen
+}
+
+/**
+ * The replies whose echo this session already printed (`flushReplies`). Undefined until
+ * the session's first turn, which takes those already in the run as printed: a resumed
+ * run does not say again what it said before.
+ */
+let printedReplies: Set<string> | undefined
+
+/** One `steer` call on the run (the startup's steer command), and its reply reading. */
+function steerCall(startup: GraphStartupValues, extra: string[]): { echo: string; status: string; id: string } | { error: string } {
+  const ran = spawnSync(startup.steerCommand ?? '', [...(startup.steerArgs ?? []), startup.workdir, ...extra], {
+    encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+  })
+  let payload: Record<string, unknown> = {}
+  try { payload = JSON.parse(ran.stdout) as Record<string, unknown> } catch { /* not JSON */ }
+  const reading = payload.reply as Record<string, unknown> | undefined
+  if (ran.status === 0 && reading !== undefined) {
+    return { echo: String(reading.echo ?? ''), status: String(reading.status ?? ''), id: String(reading.id ?? '') }
+  }
+  const error = typeof payload.error === 'string' ? payload.error
+    : (ran.stderr ?? '').trim().split('\n').pop() || 'the run could not read it'
+  return { error }
+}
+
+/**
+ * Read what the person typed between turns as their words to the run: say back the one
+ * line, and when the run holds it for a yes, ask here and answer `--confirm` or
+ * `--decline`. Returns what the run made of it, for the CEO; undefined when this run has
+ * no steer command, so the line reaches the CEO as it was typed.
+ */
+async function readInWords(startup: GraphStartupValues, typed: string, io: Io): Promise<string | undefined> {
+  if ((startup.steerCommand ?? '') === '') return undefined
+  let read = steerCall(startup, ['--source=user-relayed', '--channel=chat', '--', typed])
+  if ('error' in read) {
+    io.stderr.write(`⟩ ${read.error}\n`)
+    return `not acted on: ${read.error}`
+  }
+  printedReplies = new Set([...(printedReplies ?? []), `${read.id}:${read.status}`])
+  io.stderr.write(`⟩ ${read.echo}\n`)
+  if (read.status === 'pending') {
+    const answer = ((await readLine(io.stdin, io.stdout)) ?? '').trim().toLowerCase()
+    const yes = answer === 'y' || answer === 'yes'
+    const confirmed = steerCall(startup, ['--channel=chat', yes ? '--confirm' : '--decline', read.id])
+    if ('error' in confirmed) {
+      io.stderr.write(`⟩ ${confirmed.error}\n`)
+      return `${read.echo} -- not done: ${confirmed.error}`
+    }
+    printedReplies.add(`${confirmed.id}:${confirmed.status}`)
+    io.stderr.write(`⟩ ${confirmed.echo}\n`)
+    read = confirmed
+  }
+  return read.echo
+}
+
 /** Flush new assistant messages from the session log and return the new offset. */
 function flushMessages(
   agent: Agent,
@@ -145,10 +232,12 @@ async function whenIdleWithProgress(
   let lastCompleted: string[] = []
   let lastNodes: string[] = []
   let lastSeq = seqBefore
+  printedReplies ??= flushReplies(startup.workdir, new Set(), { stderr: { write: () => true } })
   const poll = setInterval(() => {
     const result = flushStepTransitions(startup.workdir, lastCompleted, lastNodes, io)
     lastCompleted = result.completed
     lastNodes = result.nodes
+    printedReplies = flushReplies(startup.workdir, printedReplies ?? new Set(), io)
     // Print new assistant messages as they appear.
     lastSeq = flushMessages(agent, lastSeq, io)
   }, 500)
@@ -159,6 +248,7 @@ async function whenIdleWithProgress(
   }
   // Flush step transitions and messages the poll may not have reached.
   flushStepTransitions(startup.workdir, lastCompleted, lastNodes, io)
+  printedReplies = flushReplies(startup.workdir, printedReplies ?? new Set(), io)
   flushMessages(agent, lastSeq, io)
 }
 
@@ -176,6 +266,33 @@ function finalText(session: Session, firstSeq: SessionLogOffset): string {
     }
   }
   return text
+}
+
+/**
+ * Keep the CEO's whole final report beside the run, at the path the run's ending names
+ * when the run is over, and return its path; `undefined` when there is
+ * no report or it cannot be written (the run's result stands either way).
+ */
+/** How much of the report the JSON carries before it points at the whole file. */
+export const FINAL_SHOWN = 400
+
+/** The report as the JSON shows it: whole when short, else its start and where the rest is. */
+export function shortReport(final: string, file: string | undefined): string {
+  if (final.length <= FINAL_SHOWN || file === undefined) return final
+  return `${final.slice(0, FINAL_SHOWN)}… (the whole report: ${file})`
+}
+
+export function keepFinalReport(workdir: string, final: string): string | undefined {
+  if (final === '') return undefined
+  try {
+    const dir = join(workdir, '.refactory')
+    mkdirSync(dir, { recursive: true })
+    const path = join(dir, FINAL_REPORT)
+    writeFileSync(path, final.endsWith('\n') ? final : `${final}\n`)
+    return path
+  } catch {
+    return undefined
+  }
 }
 
 /** The latest turn's actual failure; a later successful retry clears an earlier one. */
@@ -249,9 +366,13 @@ async function chat(agent: Agent, startup: GraphStartupValues, io: Io, firstSeq:
     if (line === undefined) return
     const typed = line.trim()
     if (typed === '' || typed === '/quit') return
+    // The person's words reach the run first, through the one path every entry point
+    // takes (`refactory steer "<text>"`, `refactory_dsh.reply`); the CEO then gets them
+    // with how the run read them, to tell them and to answer any question.
+    const read = await readInWords(startup, typed, io)
     seqBefore = agent.session.seq
     agent.followup(createUserMessage({
-      content: [{ type: 'text', text: typed }],
+      content: [{ type: 'text', text: read === undefined ? typed : `${typed}\n\n[Already read and acted on by the run: ${read} Do not pass these words on again.]` }],
       source: { kind: 'user' },
     }))
     await whenIdleWithProgress(agent, startup, io, seqBefore)
@@ -260,6 +381,8 @@ async function chat(agent: Agent, startup: GraphStartupValues, io: Io, firstSeq:
 
 async function run(ctx: Context, io: Io): Promise<void> {
   const startup = ctx.get(GRAPH_STARTUP_SERVICE) as GraphStartupValues | undefined
+  // A resumed run's earlier report is not this run's: its ending must never name it.
+  if (startup !== undefined) rmSync(join(startup.workdir, '.refactory', FINAL_REPORT), { force: true })
   await ctx.get('loader')?.await()
   const configured = ctx.get(CONFIGURED_RUN_SERVICE) as ConfiguredRun | undefined
   if (startup !== undefined && !startup.chat && configured?.automatic === true) {
@@ -365,6 +488,8 @@ async function run(ctx: Context, io: Io): Promise<void> {
       ? undefined
       : `the graph did not finish (${status.status}${due})${status.error === undefined ? '' : ` — ${status.error}`}`
   const failure = caughtError ?? turnError(agent.session, firstSeq) ?? graphError
+  const final = finalText(agent.session, firstSeq)
+  const finalFile = keepFinalReport(startup.workdir, final)
   const result = {
     ok: failure === undefined,
     status: status?.status ?? 'not-started',
@@ -375,7 +500,10 @@ async function run(ctx: Context, io: Io): Promise<void> {
     best_score: bestScore(startup.workdir, startup.mode),
     session_id: agent.session.id,
     workdir: startup.workdir,
-    final: finalText(agent.session, firstSeq).slice(0, 400),
+    // A short version: the whole report is the file `final_file` names, which the
+    // run's ending points at.
+    final: shortReport(final, finalFile),
+    ...(finalFile === undefined ? {} : { final_file: finalFile }),
   }
   io.stdout.write(JSON.stringify(result, null, 2) + '\n')
 

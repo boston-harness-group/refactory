@@ -76,26 +76,76 @@ ARTIFACT_REVIEW_INSTRUCTIONS = (
     "presentation quality.\n"
 )
 
+#: A create run's reviewers' instructions (`create_ops.prepare_create`): its deliverable is a
+#: package of modes, so the artifact instructions' rendering and exchange-format checks
+#: apply only to what the package's mode outputs. A missing tool is `_review_rules`' to say.
+PACKAGE_REVIEW_INSTRUCTIONS = (
+    "\n## Artifact review instructions\n"
+    "This is a package of modes: judge it by running it as a person would, and judge what "
+    "its mode delivers by the actual output. When that output is visual or an exchange "
+    "format (an image, SVG, a spreadsheet, a drawing), open a representative one the way "
+    "its consumer would (render it, or load it in an established reader) rather than "
+    "trusting its text or a parser you write. For output that is drawn or measured, try "
+    "small and large sizes and check its units, labels and bounds against the request. A "
+    "requirement you could not check this way is unverified, never a pass.\n"
+)
+
 _PATH_LINE_RE = re.compile(r'\b[\w/._-]+\.\w+:\d+\b')
 
 from refactory_dsh.invocations import EVIDENCE  # canonical in invocations
 AUDIT = "intent-audit.json"
+
+#: Each correction's sites in the diff, in the evidence map's row shape (`AUDIT_INSTRUCTIONS`),
+#: as the code reviewer named them in its report (`correction_sites`): the correction audit
+#: writes them here and measures them before both judges (`design_ops.audit_corrections`),
+#: which judge in parallel (C52).
+CORRECTION_SITES = "reviews/correction-sites.json"
+
+#: The key of the one JSON object in the code review that names the sites.
+CORRECTION_SITES_KEY = "correction_sites"
+
+
+def correction_sites(review: str) -> tuple[list[dict[str, Any]], str]:
+    """``(rows, problem)``: the correction rows the code reviewer gave in its report, as
+    the last JSON object in it with a ``correction_sites`` list (`agent_json`), or none and
+    why. A report with no such object names no site: the audit measures nothing, and the
+    judges decide each correction from the code. Never a reason to fail the review, which
+    would end a run over the audit's bookkeeping."""
+    from refactory_dsh import agent_json
+
+    found = [value for value in agent_json.objects(review)
+             if isinstance(value, dict) and CORRECTION_SITES_KEY in value]
+    if not found:
+        return [], ""
+    rows = found[-1][CORRECTION_SITES_KEY]
+    if not isinstance(rows, list):
+        return [], f"its {CORRECTION_SITES_KEY} is not a list"
+    return [row for row in rows if isinstance(row, dict)], ""
 from refactory_dsh.invocations import CHECK_PREP, REVIEWERS  # canonical in invocations
 INPUTS = ("brief.json", "strategy.json", "design.md", "implementation-plan.txt")
 # Longer inputs are cited by path and sha256: the evidence is inlined into every reviewer prompt.
 INLINE_LIMIT = 2048
 SETTINGS = ("sample_knobs", "allow_regression", "check", "task_ref", "single_shot", "requires_input")
 
-_REVIEW_RULES = (
-    "A numeric "
-    "score, source inspection and requirement coverage are different evidence. "
+#: Who may change the asks. The build loop's reviewers and judges read it in their
+#: acceptance baseline (`build_loop.REVIEWER_BASELINE`, `build_loop.JUDGE_BASELINE`), so
+#: only a review context used without that baseline states it (`REVIEW_CONTEXT`).
+_ASKS_RULE = (
     "The brief, accepted criteria/design and current user intent ledger are binding. "
     "Only explicit user changes or exclusions can alter them; an author, coordinator, "
-    "reviewer or README cannot waive an ask. Missing required evidence is failed or "
-    "unverified, never pending-but-passed. Do not modify the implementation. "
-    "If a required tool/credential is unavailable, write `UNAVAILABLE:` with the "
-    "dependency and exact unblock action; do not request recoding or unchanged retries.\n"
+    "reviewer or README cannot waive an ask. "
 )
+
+
+def _review_rules(asks: str = "") -> str:
+    return (
+        "A numeric "
+        "score, source inspection and requirement coverage are different evidence. "
+        + asks + "Missing required evidence is failed or "
+        "unverified, never pending-but-passed. Do not modify the implementation. "
+        "If a required tool/credential is unavailable, write `UNAVAILABLE:` with the "
+        "dependency and exact unblock action; do not request recoding or unchanged retries.\n"
+    )
 
 REVIEW_CONTEXT = (
     "\n## Authoritative validation and intent baseline\n{{runtime_evidence}}\n"
@@ -106,12 +156,13 @@ REVIEW_CONTEXT = (
     "{{repair_feedback}}\n{{qa_gate}}\n{{overwatch_review}}\n"
     "The runtime has already executed canonical smoke/acceptance on this revision. "
     "Read its receipt and actual output files; do not repeat a full model/Task feed. "
-    "Use targeted spot checks only for a concrete uncovered requirement. " + _REVIEW_RULES
+    "Use targeted spot checks only for a concrete uncovered requirement. " + _review_rules(_ASKS_RULE)
 )
 
 #: The review context of a reviewer that runs beside the check (`wire_reviews` with
 #: ``check_beside``): the check's receipt does not exist yet when it starts, so it gets
-#: the requirements and what sent the build back from `design_ops.prepare_check`.
+#: the requirements and what sent the build back from `design_ops.prepare_check`. Who may
+#: change the asks is in its baseline (`build_loop.REVIEWER_BASELINE`).
 BESIDE_CHECK_REVIEW_CONTEXT = (
     "\n## The check runs beside this review\n"
     "The check `{{check}}` runs at the same time as this review, on the same commit, and "
@@ -126,14 +177,15 @@ BESIDE_CHECK_REVIEW_CONTEXT = (
     "A test that also fails on the unchanged base is not this change's defect: the check "
     "compares its failures with the base. Report a failing test as BLOCKING only when the "
     "change causes it. Leave the run's worktree as you found it: write scratch files "
-    "outside it.\n" + _REVIEW_RULES
+    "outside it.\n" + _review_rules()
 )
 
 #: The review context of a judge (`wire_reviews` with ``judge_nodes``): the receipt and
 #: the rules of evidence, as a reviewer gets them, but everything it decides goes in its
 #: JSON verdict, so it is told nothing about writing markers or reports. What sent the
 #: attempt back is `review_feedback`, as the reviewers beside the check get it: by the
-#: time a judge runs, `validation` holds only this round's check and QA results.
+#: time a judge runs, `validation` holds only this round's check and QA results. Who may
+#: change the asks is in the judge's baseline (`build_loop.JUDGE_BASELINE`).
 JUDGE_REVIEW_CONTEXT = (
     "\n## Authoritative validation and intent baseline\n{{runtime_evidence}}\n"
     "Large requirement inputs (design, strategy, plan) are referenced by path and "
@@ -143,13 +195,9 @@ JUDGE_REVIEW_CONTEXT = (
     "The runtime has already run the check on this revision. Read its receipt and actual "
     "output files; do not run it again. Use targeted spot checks only for a concrete "
     "uncovered requirement. A numeric score, source inspection and requirement coverage "
-    "are different evidence. The brief, accepted criteria/design and current user intent "
-    "ledger are binding. Only explicit user changes or exclusions can alter them; an "
-    "author, coordinator, reviewer or README cannot waive an ask. Missing required "
+    "are different evidence. Missing required "
     "evidence is failed or unverified, never pending-but-passed. Do not modify the "
-    "implementation. Everything you decide goes in your JSON verdict file, including a "
-    "tool or credential you need and do not have: that is a must_fix item whose `what` "
-    "starts with `UNAVAILABLE:`.\n"
+    "implementation. Everything you decide goes in your JSON verdict file.\n"
 )
 
 # A full graph's repair writes its findings to `validation` (create_ops.repair);
@@ -203,7 +251,7 @@ AUDIT_INSTRUCTIONS = (
     "A site inside a test file is not a code site. "
     "The `sites` value must be a JSON array (even if empty); omitting it or "
     "setting it to a non-array value is a structural failure.\n"
-    "Scope means (from code_reviewer.md category 8, quoted as written):\n"
+    "Scope means:\n"
     "- local: a unit test exists that tests the stated outcome in isolation\n"
     "- connected: a test exists that calls a real entry point crossing a module boundary, mocking only external I/O\n"
     "- assembled: a smoke test or startup check verifies end-to-end behavior\n"
@@ -365,8 +413,133 @@ def record(ctx: Any, outcome: dict[str, Any]) -> dict[str, Any]:
         path = ctx.workdir / name
         if path.is_file():
             (history / name).write_bytes(path.read_bytes())
-    ctx.set_fact("runtime_evidence", json.dumps(payload))
+    # The fact is what a reviewer's prompt pastes (`{{runtime_evidence}}`), so it is the
+    # summary; the whole receipt stays in the file above, which reviewers read.
+    ctx.set_fact("runtime_evidence", json.dumps(summary(payload)))
     return payload
+
+
+#: How much of the check's output the evidence summary keeps: its tail.
+OUTPUT_TAIL_CHARS = 4000
+#: The validation fields that hold the check's output, gathered into the summary's tail.
+_OUTPUT_FIELDS = ("stdout", "stderr", "detail", "digest")
+#: Past this many characters (as JSON) a validation field is named in the summary, not shown.
+_FIELD_CHARS = 600
+
+
+def summary(payload: dict[str, Any]) -> dict[str, Any]:
+    """The evidence receipt as reviewers' prompts show it (the ``runtime_evidence`` fact).
+
+    The receipt hashes every file of the artifact and keeps the check's whole output, so
+    pasted whole it ran to over 200k characters on a large repository. The summary keeps
+    what a reviewer judges from (the requirements, process notes, settings, the check's
+    status and which receipts it recorded), the tail of the check's output, and file
+    counts instead of hashes; everything else is in ``authoring-evidence.json``.
+    """
+    outputs: list[tuple[str, str]] = []
+    validation = _brief(payload.get("validation") or {}, "validation", outputs)
+    identity = payload.get("identity") or {}
+    runtime = payload.get("outputs") or {}
+    result: dict[str, Any] = {
+        "summary_of": EVIDENCE,
+        "note": (f"A summary of the validation receipt. {EVIDENCE} in the run directory "
+                 "holds all of it (every file's hash, the check's whole output and each "
+                 "field shown here as omitted); read it for anything this leaves out."),
+        "id": payload.get("id"),
+        "status": validation.get("status") if isinstance(validation, dict) else None,
+        "requirements": [_requirement_shown(row) for row in payload.get("requirements", [])],
+        "process_notes": payload.get("process_notes", []),
+        "settings": payload.get("settings", {}),
+        "checks_recorded": sorted(payload.get("receipts") or {}),
+        "validation": validation,
+        "artifact": {"root": identity.get("root"), "files": len(identity.get("files") or {})},
+    }
+    if runtime:
+        result["outputs"] = {"root": runtime.get("root"), "files": len(runtime.get("files") or {})}
+    if outputs:
+        result["output_tail"] = _output_tail(outputs, OUTPUT_TAIL_CHARS)
+    return result
+
+
+#: How the evidence summary shows the brief: every prompt that pastes the summary
+#: (``{{runtime_evidence}}``) quotes the brief in its own ``Brief:`` line.
+BRIEF_SHOWN = "(the brief, quoted in full above; also in brief.json)"
+
+
+def _requirement_shown(row: Any) -> Any:
+    """A requirement as the summary shows it: the brief's text points at the prompt's copy;
+    every other requirement is kept whole (`authoring-evidence.json` keeps the brief's)."""
+    if isinstance(row, dict) and row.get("id") == "brief" and "text" in row:
+        return {**row, "text": BRIEF_SHOWN}
+    return row
+
+
+#: The focused check's whole record (`fast_ops.focused_check`), which `check_summary`
+#: points at.
+CHECK_RECORD = "focused-check.json"
+
+
+def check_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    """The focused check's result as fast QA's prompt shows it (the ``focused_check`` fact),
+    cut down as `summary` cuts down the receipt for reviewers: its status, which checks
+    ran, the tail of their output and the other small fields. `CHECK_RECORD` keeps all of
+    it, the whole output included."""
+    outputs: list[tuple[str, str]] = []
+    kept = _brief(payload, "", outputs, source=CHECK_RECORD)
+    requested = payload.get("requested_check")
+    ran = [payload.get("command"), payload.get("targeted_command"),
+           requested.get("command") if isinstance(requested, dict) else None]
+    result: dict[str, Any] = {
+        "summary_of": CHECK_RECORD,
+        "note": (f"A summary of the check's result. {CHECK_RECORD} in the run directory "
+                 "holds all of it (the whole output and each field shown here as omitted); "
+                 "read it for anything this leaves out."),
+        "status": payload.get("status"),
+        "checks_ran": list(dict.fromkeys(str(command) for command in ran if command)),
+        **kept,
+    }
+    if outputs:
+        result["output_tail"] = _output_tail(outputs, OUTPUT_TAIL_CHARS)
+    return result
+
+
+def _brief(value: Any, path: str, outputs: list[tuple[str, str]], *,
+           source: str = EVIDENCE) -> Any:
+    """*value* with its output fields moved to *outputs* and its large fields named, as
+    fields of *source*."""
+    if isinstance(value, dict):
+        kept: dict[str, Any] = {}
+        for key, item in value.items():
+            where = f"{path}.{key}" if path else str(key)
+            if key in _OUTPUT_FIELDS and isinstance(item, str):
+                if item.strip():
+                    outputs.append((where, item))
+                continue
+            kept[key] = _brief(item, where, outputs, source=source)
+        return kept
+    size = len(json.dumps(value, default=str))
+    if size > _FIELD_CHARS:
+        return f"(omitted: {size} characters; see {path} in {source})"
+    return value
+
+
+def _output_tail(outputs: list[tuple[str, str]], limit: int) -> str:
+    """The end of each output, labelled, sharing *limit* characters: a short output keeps
+    all of itself and leaves the rest to the longer ones."""
+    texts = {where: text.rstrip() for where, text in outputs}
+    shown: dict[str, str] = {}
+    left = limit
+    by_length = sorted(texts, key=lambda where: len(texts[where]))
+    for index, where in enumerate(by_length):
+        share = left // (len(by_length) - index)
+        shown[where] = texts[where][-share:] if share else ""
+        left -= len(shown[where])
+    sections = []
+    for where, text in texts.items():
+        cut = len(text) - len(shown[where])
+        label = f"[{where}: its last {len(shown[where])} of {len(text)} characters]" if cut else f"[{where}]"
+        sections.append(label + "\n" + shown[where])
+    return "\n".join(sections)
 
 
 def runtime_outputs(ctx: Any) -> dict[str, Any]:
@@ -704,6 +877,50 @@ def failure_kind(detail: str, *, timed_out: bool = False, returncode: int | None
     return "code_failure"
 
 
+#: Python's report of an import it could not make: the exception's own line,
+#: ``ModuleNotFoundError: No module named 'x.y'``, as a traceback ends with it and as the
+#: runtime quotes a failed node's error.
+_NO_MODULE = re.compile(r"""ModuleNotFoundError: No module named ['"]([\w.]+)['"]""")
+
+
+def missing_modules(detail: str) -> list[str]:
+    """The top-level modules a failure could not import, in the order it names them: each
+    ``ModuleNotFoundError`` it raised or quotes (`_NO_MODULE`)."""
+    names: list[str] = []
+    for found in _NO_MODULE.finditer(detail):
+        top = found.group(1).split(".", 1)[0]
+        if top not in names:
+            names.append(top)
+    return names
+
+
+def module_failure_kind(detail: str, *, declared: set[str] | frozenset[str],
+                        provided: set[str] | frozenset[str],
+                        timed_out: bool = False, returncode: int | None = None) -> str:
+    """`failure_kind` for a built mode's run, with a missing module judged by who owes it,
+    never by the words ``ModuleNotFoundError`` alone.
+
+    A module the built package or its input provides (``provided``: the package's own
+    modules, the target repository's) or one it imports without declaring it is the
+    product's defect: ``code_failure``, which goes back to the builder. Only a module
+    the package declares it needs (``declared``: its ``tools.py``, `toolchain`) and that
+    is not here is the environment's gap: ``unavailable``. What else the failure says is
+    classified as `failure_kind` classifies it, the missing modules aside.
+    """
+    kind = failure_kind(detail, timed_out=timed_out, returncode=returncode)
+    missing = missing_modules(detail)
+    if kind != "unavailable" or not missing:
+        return kind
+    # Unavailable for a reason besides the modules (a credential, a command not found)?
+    rest = failure_kind(_NO_MODULE.sub("", detail).replace("ModuleNotFoundError", ""),
+                        timed_out=timed_out, returncode=returncode)
+    if rest == "unavailable":
+        return rest
+    if any(name in declared and name not in provided for name in missing):
+        return "unavailable"
+    return "code_failure"
+
+
 def stop_unrepairable(kind: str, detail: str) -> None:
     if kind != "code_failure":
         raise ValueError(f"validation {kind}: {detail}. Preserve the artifact; "
@@ -719,10 +936,11 @@ def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "o
     check writes while they run, and they get `BESIDE_CHECK_REVIEW_CONTEXT`. The
     overwatch runs after the check either way and reads its receipt.
 
-    ``audit_node`` is the node that writes the evidence map (`AUDIT`): the overwatch,
-    except in design mode, where the QA judge writes it so that the correction audit can
-    measure it before the overwatch judges (`design_ops.audit_corrections`). It runs after
-    the check too, and reads its receipt.
+    ``audit_node`` is the node that writes the evidence map (`AUDIT`): the overwatch, which
+    in the build loop is its one judge (C62); the correction audit has already measured
+    the sites the code reviewer named (`CORRECTION_SITES`, `design_ops.audit_corrections`)
+    before it starts. It runs after the check too, and
+    reads its receipt.
 
     ``judge_nodes`` are reviewers that write a JSON verdict instead of a report (design
     mode's overwatch): they get `JUDGE_REVIEW_CONTEXT`, which asks for no markers.
@@ -731,7 +949,7 @@ def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "o
 
     # A repair must re-enter work admission rather than spend validation reserve.
     graph.nodes["emit"] = replace(graph.nodes["emit"], resource_role="work")
-    for name in ("fork_qa", "join_qa", "synthesize_qa", "gate_qa", "gate_overwatch", "report"):
+    for name in ("fork_qa", "join_qa", "synthesize_qa", "gate_judges", "report"):
         graph.nodes[name] = replace(graph.nodes[name], resource_role="final_validation")
     for name in dict.fromkeys((*REVIEWERS[:-1], audit_node)):
         node = graph.nodes[name]
@@ -749,15 +967,12 @@ def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "o
             writes=(*node.writes, AUDIT) if audit else node.writes,
             resource_role="final_validation",
         )
-    # Where the overwatch writes the map, its gate runs the correction audit; in design
-    # mode an op of its own does (`design_ops.audit_corrections`) and declares its files.
-    audit_files = ("site-revert-results.json", "correction-audit.json") if audit_node == "overwatch" else ()
-    for name in ("gate_qa", "gate_overwatch"):
-        node = graph.nodes[name]
-        graph.nodes[name] = replace(node, reads=(*node.reads, EVIDENCE, *((AUDIT,) if name == "gate_overwatch" else ())), max_iterations=12,
-                                   writes=(*node.writes, "validation.txt", *audit_files),
-                                   produces=(*node.produces, "validation", "attempts_used", "review_attempts_used"),
-                                   knobs=(*node.knobs, "review_attempts"))
+    gate = graph.nodes["gate_judges"]
+    graph.nodes["gate_judges"] = replace(
+        gate, reads=(*gate.reads, EVIDENCE, AUDIT), max_iterations=12,
+        writes=(*gate.writes, "validation.txt"),
+        produces=(*gate.produces, "validation", "attempts_used", "review_attempts_used"),
+        knobs=(*gate.knobs, "review_attempts"))
     report = graph.nodes["report"]
     graph.nodes["report"] = replace(report, reads=(*report.reads, EVIDENCE, AUDIT))
 
@@ -949,12 +1164,17 @@ def _outside_site(sr: dict[str, Any], outside: str, key: str, clause_number: int
     return True
 
 
-def correction_audit_problems(ctx: Any, *, removed_sites: bool = False) -> list[str]:
+def correction_audit_problems(ctx: Any, *, removed_sites: bool = False,
+                              sites_from: str = AUDIT) -> list[str]:
     """Compute per-correction audit: check sites, reverts and scope.
 
-    Called from ``create_ops.gate_overwatch`` and, in design mode, from
+    Called from ``fast_ops.gate_qa`` and, in design, create and edit, from
     ``design_ops.audit_corrections``.  Writes ``correction-audit.json`` with the
     per-clause results.  Returns a list of blocking messages.
+
+    ``sites_from`` is the file whose rows name each correction's sites: the evidence map
+    (`AUDIT`) by default, the code reviewer's `CORRECTION_SITES` in the build loop, where
+    the audit runs before both judges (C52).
 
     With ``removed_sites`` (design mode, where the audit is evidence for the overwatch
     and blocks nothing by itself) a cited site the diff adds nothing to is reported by
@@ -967,7 +1187,7 @@ def correction_audit_problems(ctx: Any, *, removed_sites: bool = False) -> list[
         return []
     evidence_data = ctx.read_json(EVIDENCE, {})
     try:
-        audit = ctx.read_json(AUDIT, {})
+        audit = ctx.read_json(sites_from, {}) if ctx.exists(sites_from) else {}
     except ValueError:
         audit = {}
     rows = audit.get("requirements", []) if isinstance(audit, dict) else []

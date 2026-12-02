@@ -280,6 +280,10 @@ export function renderResult(args: Args, value: unknown): ContentBlock[] {
       // process — the terminal's stdout, not the console's buffer — so the console
       // reads the run directory back and reports that instead.
       lines.push(`Ran ${scalar(args.mode)}${data.ok === true ? '' : ' and it did not finish'}.`)
+      if (data.unverified === true) {
+        // Done, unverified (C60): finished, but the independent verifier did not pass it.
+        lines.push(`It finished, but its result is not verified: ${scalar(data.unverified_note) || 'the independent verifier did not pass it'}. Read reviews/verification-unresolved.md in the run directory.`)
+      }
       const single = isRecord(data.run) ? data.run : {}
       if (typeof single.workdir === 'string') {
         lines.push(`Run directory: ${single.workdir}. Read it with action "status", or "artifacts" for what it left.`)

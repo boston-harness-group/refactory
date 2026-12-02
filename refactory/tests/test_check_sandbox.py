@@ -11,13 +11,9 @@ Each test fails without the corresponding production change.
 | test_sigxcpu_exit_classified | check_failure_kind returns code_failure for 152 | authoring_evidence.py 128+N block |
 | test_sigabrt_exit_code_failure | (regression guard — 134 must NOT be uncertain) | authoring_evidence.py allowlist |
 | test_normal_exits_still_code_failure | (regression guard) | (no production change needed) |
-| test_create_materialise_refuses_truncated | create_ops.materialise has no guard | create_ops.py refuse_truncated call |
 | test_review_reloops_independent | repair() uses a single counter | create_ops.py repair() rewrite |
 | test_exhausted_limits_name_which | the stop message is generic | create_ops.py repair() rewrite |
-| test_gate_overwatch_increments_review_counter | kind='review' removed from gate_overwatch | gate_overwatch repair(kind='review') |
-| test_gate_qa_increments_review_counter | kind='review' removed from gate_qa | gate_qa repair(kind='review') |
 | test_check_artifact_gate_increments_check_counter | repair() default kind changed | check_artifact repair(kind='check') |
-| test_gate_smoke_increments_check_counter | repair() default kind changed | gate_smoke repair(kind='check') |
 | test_fast_gate_qa_review_kind_counter | kind='review' removed from fast gate_qa | fast_ops.gate_qa review path |
 | test_fast_gate_qa_check_kind_counter | kind='check' removed from fast gate_qa | fast_ops.gate_qa check path |
 """
@@ -180,45 +176,6 @@ def test_exit_1_is_code_failure():
     """A check that ends with exit 1 is a code failure, not infrastructure."""
     result = FakeResult(returncode=1)
     assert evidence.check_failure_kind(result) == "code_failure"
-
-
-# ── R2: truncation guard in create materialiser ──────────────────────────────
-
-def test_create_materialise_refuses_truncated(tmp_path, monkeypatch):
-    """create_ops.materialise refuses a file with a truncation marker.
-
-    Fails without the fix: create_ops.materialise has no truncation guard.
-    """
-    from refactory_dsh import create_ops, registry
-    from refactory_dsh.worktree import AttemptRefused
-
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    # Set up a minimal workspace root so registry.workspace_root works
-    ws = tmp_path / ".factory" / "packages"
-    ws.mkdir(parents=True)
-    name = "truncation_probe"
-
-    marker = "... (line truncated to 2000 chars)"
-    content = f"print('hello')\n{marker}\nprint('world')\n"
-    emit = f"===FILE: __init__.py===\n{content}"
-
-    class FakeCtx:
-        workdir = tmp_path
-        facts = {"name": name}
-
-        def read_text(self, n):
-            if n == "emit.txt":
-                return emit
-            return ""
-
-        def write_json(self, n, payload):
-            import json
-            dest = tmp_path / n
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(json.dumps(payload))
-
-    with pytest.raises(AttemptRefused, match="truncated"):
-        create_ops.materialise(FakeCtx())
 
 
 # ── R4: separate check and review attempt counters ───────────────────────────
@@ -387,67 +344,6 @@ def _gate_context(tmp_path, knobs=None):
     return ctx
 
 
-def test_gate_overwatch_increments_review_counter(tmp_path):
-    """gate_overwatch calls repair(kind='review'), incrementing review_attempts_used.
-
-    Fails if kind='review' is removed from gate_overwatch's repair() call:
-    repair() would default to kind='check', incrementing check_attempts_used
-    instead of review_attempts_used.
-    """
-    from refactory_dsh import create_ops
-    from refactory_dsh.agent_delivery import begin, finish
-
-    ctx = _gate_context(tmp_path, knobs={"attempts": "10", "review_attempts": "5"})
-
-    # Deliver an audit so the overwatch receipt exists.
-    begin(tmp_path, "overwatch", "Audit each ask",
-          ["reviews/overwatch.md", evidence.AUDIT])
-    ev = ctx.read_json(evidence.EVIDENCE, {})
-    rows = []
-    for item in ev.get("requirements", []):
-        row = {"id": item["id"], "requirement": item["text"], "status": "pass",
-               "evidence": [{"path": "artifact/answer.txt", "detail": "ok"}]}
-        if item.get("kind") in ("correction", "constraint"):
-            row["clauses"] = [{"clause": item.get("text", ""),
-                               "evidence": [{"path": "artifact/answer.txt",
-                                             "detail": "ok"}]}]
-        rows.append(row)
-    ctx.write_json(evidence.AUDIT, {"requirements": rows})
-    # Write a failing overwatch review so the gate reloops.
-    ctx.write_text("reviews/overwatch.md",
-                   "BLOCKING: test failure\nVERDICT: FAIL")
-    finish(tmp_path, "overwatch")
-
-    result = create_ops.gate_overwatch(ctx)
-    assert result == "reloop"
-    assert ctx.facts.get("review_attempts_used", 0) >= 1, \
-        "gate_overwatch should increment review_attempts_used"
-    assert ctx.facts.get("check_attempts_used", 0) == 0, \
-        "gate_overwatch should NOT increment check_attempts_used"
-
-
-def test_gate_qa_increments_review_counter(tmp_path):
-    """gate_qa calls repair(kind='review'), incrementing review_attempts_used.
-
-    Fails if kind='review' is removed from gate_qa's repair() call.
-    The reloop is triggered because the review workers have no current
-    delivery receipts, which current_problems detects.
-    """
-    from refactory_dsh import create_ops
-
-    ctx = _gate_context(tmp_path, knobs={"attempts": "10", "review_attempts": "5"})
-    # Write a minimal qa-synthesized.md so gate_qa can read it.
-    ctx.write_text("reviews/qa-synthesized.md", "# QA synthesis\n0 reviews\n")
-    # Don't deliver any review workers → current_problems finds them missing → reloop.
-
-    result = create_ops.gate_qa(ctx)
-    assert result == "reloop"
-    assert ctx.facts.get("review_attempts_used", 0) >= 1, \
-        "gate_qa should increment review_attempts_used"
-    assert ctx.facts.get("check_attempts_used", 0) == 0, \
-        "gate_qa should NOT increment check_attempts_used"
-
-
 def test_check_artifact_gate_increments_check_counter(tmp_path, monkeypatch):
     """check_artifact calls repair() with the default kind='check'.
 
@@ -472,30 +368,6 @@ def test_check_artifact_gate_increments_check_counter(tmp_path, monkeypatch):
         "check_artifact should increment check_attempts_used"
     assert ctx.facts.get("review_attempts_used", 0) == 0, \
         "check_artifact should NOT increment review_attempts_used"
-
-
-def test_gate_smoke_increments_check_counter(tmp_path, monkeypatch):
-    """gate_smoke calls repair() with the default kind='check' when smoke fails.
-
-    Fails if the default kind is changed from 'check'.
-    """
-    from refactory_dsh import create_ops
-
-    def _fail_smoke(ctx):
-        raise ValueError("smoke failed")
-
-    monkeypatch.setattr(create_ops, "smoke", _fail_smoke)
-
-    ctx = _gate_context(tmp_path, knobs={
-        "attempts": "10", "check_attempts": "5",
-    })
-
-    result = create_ops.gate_smoke(ctx)
-    assert result == "reloop"
-    assert ctx.facts.get("check_attempts_used", 0) == 1, \
-        "gate_smoke should increment check_attempts_used"
-    assert ctx.facts.get("review_attempts_used", 0) == 0, \
-        "gate_smoke should NOT increment review_attempts_used"
 
 
 def test_fast_gate_qa_review_kind_counter(tmp_path):

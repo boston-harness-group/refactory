@@ -16,6 +16,7 @@ the mode: the graph is the author's, plus what the person said.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import time
@@ -24,7 +25,8 @@ from typing import Any
 
 from refactory_dsh import lowering, registry, steering
 from refactory_dsh.dsh_runtime import TASK
-from refactory_dsh.paths import REPO_ROOT, dsh_command, require_build, venv_bin, project_root, project_for_nodes
+from refactory_dsh.paths import (REPO_ROOT, dsh_command, person_project, require_build, venv_bin,
+                                 project_for_nodes)
 from refactory_dsh.run_ownership import ownership
 from refactory_dsh.owned_process import run_owned
 
@@ -55,6 +57,24 @@ def with_knobs(state: dict[str, Any], overrides: list[str]) -> dict[str, Any]:
             raise ValueError(f"--knob takes NAME=VALUE, not {pair!r}")
         state = nn.edits.configure(state, name, value)
     return state
+
+
+#: Mode identifiers whose runs write packages into a project.
+_PACKAGE_AUTHORING_PREFIXES = ("default_pack/create", "default_pack/edit")
+
+
+def _is_package_authoring(identifier: str) -> bool:
+    return any(identifier.startswith(prefix) for prefix in _PACKAGE_AUTHORING_PREFIXES)
+
+
+def _knob_value(knobs: list[str] | None, name: str) -> str:
+    """The last value of ``name`` in a knob list, or ``""``."""
+    value = ""
+    for pair in knobs or []:
+        key, sep, val = str(pair).partition("=")
+        if sep and key.strip() == name:
+            value = val.strip()
+    return value
 
 
 def calls_models(state: Any) -> bool:
@@ -142,7 +162,7 @@ def prepare(
     before creating anything (`run` does), so it is not run twice.
     """
     workdir = Path(workdir).expanduser().resolve()
-    project = Path(project or project_root())
+    project = Path(project or person_project())
     if not resume:
         if "/" not in identifier:
             raise ValueError(f"{identifier!r} is not a <package>/<mode> identifier")
@@ -200,6 +220,12 @@ def prepare(
             model_context['budget_ledger'] = str(workdir / LEDGER)
 
         name = f"{package}-{mode_name}"
+        # A mode create built runs its agents confined to the run folder (`run_confine`),
+        # on copies of its inputs made here, before anything is lowered (`run_inputs`).
+        from refactory_dsh.run_confine import mark_run
+        if mark_run(workdir, mode):
+            from refactory_dsh.run_confine import copy_inputs_state
+            state = copy_inputs_state(workdir, mode, state, project=project)
         from refactory_dsh.run_preparation import prepare_run
         graphs = prepare_run(
             state, workdir,
@@ -283,13 +309,19 @@ def command(
 
 
 def default_workdir(identifier: str) -> Path:
-    """The run directory a mode gets when the caller names none.
+    """The run directory a mode gets when the caller names none: under the project the
+    person names or stands in and trusts (`paths.trusted_project`), where a created
+    package's ending and README say its results land; else under the working directory.
 
     One owner for the default, because a reader that has to find the run afterwards —
-    the console attaching the run to its JSON, a person looking for the evidence —
-    must compute the same directory this run used.
+    the console attaching the run to its JSON, a person looking for the evidence, a
+    created package's ending saying where its results land — must compute the same
+    directory this run used.
     """
-    return (DEFAULT_ROOT / identifier.replace("/", "-")).expanduser().resolve()
+    from refactory_dsh.paths import trusted_project
+
+    base = trusted_project() or Path.cwd()
+    return (base / DEFAULT_ROOT / identifier.replace("/", "-")).expanduser().resolve()
 
 
 def run(
@@ -332,6 +364,7 @@ def run(
     if workdir is None:
         workdir = default_workdir(identifier)
     workdir = Path(workdir).expanduser().resolve()
+    _LAST_WORKDIR.append(workdir)
     # Pre-flight: both checks raise on failure before ownership() creates
     # the run directory, so a refused start leaves nothing behind.
     # On resume and respawn, use check_only so a stale build warns instead
@@ -374,16 +407,30 @@ def run(
     # nodes needs none; if its graph still needs the CEO, the graph runner refuses.
     interactive = not headless and sys.stdin.isatty()
     if not resume:
-        route_project = Path(project or project_root())
+        # The project is settled once, here: the lowering, the knobs the DSH argv carries
+        # and the run's `REFACTORY_PROJECT` all resolve the mode against the same one, so a
+        # run started from a folder inside a project finds the packages installed there.
+        # Create and edit write packages into a project; when the person names none, a new
+        # one is made in ~/refactory-projects/<name> (the same folder design uses).
+        # Resolve the model from the person's current project before an authoring
+        # project may replace it: a new project has no refactory.workers.json, so
+        # provider_config (the endpoint the provider needs) would be lost.
+        invoking_project = Path(project or person_project())
+        if project is None and _is_package_authoring(identifier):
+            pkg_name = _knob_value(knobs, "name")
+            if pkg_name:
+                from refactory_dsh.projects import ensure_project_for_authoring
+                project = ensure_project_for_authoring(pkg_name)
+        project = Path(project or person_project())
         if model_context is None:
             from refactory_dsh.model import DshModelClient
             timeout_kwargs = {"timeout_s": model_timeout_s} if model_timeout_s is not None else {}
-            model_context = DshModelClient(project=route_project, provider=provider, model=model, worker_backend=worker_backend,
+            model_context = DshModelClient(project=invoking_project, provider=provider, model=model, worker_backend=worker_backend,
                                            effort=effort, permission_mode=permission_mode,
                                            setting_sources=setting_sources,
                                            claude_executable=claude_executable,
                                            role_routes=role_routes, node_routes=node_routes, **timeout_kwargs).context()
-        run_mode = registry.resolve(route_project, identifier)[1]()
+        run_mode = registry.resolve(invoking_project, identifier)[1]()
         state = with_knobs(run_mode.state_dict(), list(knobs or []))
         needed = not headless or calls_models(state)
         if needed:
@@ -518,19 +565,24 @@ def run(
             def _terminal_stop() -> bool:
                 return _rs.spine_status(workdir) in _rs.TERMINAL
             stop_condition = _terminal_stop
+        # A headless run prints nothing of its own for an hour; a line per phase change
+        # says where it is (`narration`). A live session prints each step already.
+        from refactory_dsh import narration
+        narrating = narration.follow(workdir) if headless else contextlib.nullcontext()
         try:
-            if model_context is not None or resource_limits:
-                from refactory_dsh.model import DshModelClient
-                from refactory_dsh.workers import run_graph_command
-                # Older unrouted checkpoints did not record a worker policy.
-                # Keep their native policy instead of upgrading them to skip.
-                context = model_context or DshModelClient(permission_mode='default').context()
-                code = run_graph_command(argv, workdir=workdir, context=context, cwd=str(REPO_ROOT),
-                                         timeout=timeout_s, env=env,
-                                         stop_condition=stop_condition, **inherited).returncode
-            else:
-                code = run_owned(argv, cwd=str(REPO_ROOT), timeout=timeout_s, env=env,
-                                 stop_condition=stop_condition, **inherited).returncode
+            with narrating:
+                if model_context is not None or resource_limits:
+                    from refactory_dsh.model import DshModelClient
+                    from refactory_dsh.workers import run_graph_command
+                    # Older unrouted checkpoints did not record a worker policy.
+                    # Keep their native policy instead of upgrading them to skip.
+                    context = model_context or DshModelClient(permission_mode='default').context()
+                    code = run_graph_command(argv, workdir=workdir, context=context, cwd=str(REPO_ROOT),
+                                             timeout=timeout_s, env=env,
+                                             stop_condition=stop_condition, **inherited).returncode
+                else:
+                    code = run_owned(argv, cwd=str(REPO_ROOT), timeout=timeout_s, env=env,
+                                     stop_condition=stop_condition, **inherited).returncode
         finally:
             if budget is not None:
                 budget.pause()
@@ -558,7 +610,7 @@ def run(
         import logging
         logging.getLogger(__name__).warning("run-end cleanup under %s: %s", workdir, exc)
     # In headless mode, when the run stopped at a user gate, print the exact
-    # commands a person uses to answer it and resume. Printed once, only here.
+    # command a person uses to answer it and resume. Printed once, only here.
     if headless and code != 0:
         try:
             from refactory_dsh import console
@@ -572,10 +624,13 @@ def run(
                 if prompt:
                     for line in prompt.splitlines():
                         print(f"  {line}", file=sys.stderr)
-                print(f"  Answer it with one of {verdicts_str} (add --note \"...\" to correct the design before it is built):", file=sys.stderr)
-                print(f"    refactory steer --run {workdir} --verdict {gate_id}=<verdict>", file=sys.stderr)
+                if gate_info.get("ceo_notes"):
+                    print(f"  CEO observation:", file=sys.stderr)
+                    for ceo_line in gate_info["ceo_notes"].splitlines():
+                        print(f"    {ceo_line}", file=sys.stderr)
                 # Read the resume command from run-config.json when available.
-                resume_cmd = f"refactory graph-control resume --run {workdir}"
+                graph_resume = f"refactory graph-control resume --run {workdir}"
+                resume_cmd = graph_resume
                 config_path = workdir / ".refactory/run-config.json"
                 if config_path.exists():
                     try:
@@ -584,12 +639,26 @@ def run(
                         resume_cmd = _cfg.get("resume_command", resume_cmd)
                     except (OSError, ValueError):
                         pass
-                if gate_info.get("ceo_notes"):
-                    print(f"  CEO observation:", file=sys.stderr)
-                    for ceo_line in gate_info["ceo_notes"].splitlines():
-                        print(f"    {ceo_line}", file=sys.stderr)
-                print(f"  Then continue the run:", file=sys.stderr)
-                print(f"    {resume_cmd}", file=sys.stderr)
+                steer = f"refactory steer --run {workdir} --verdict {gate_id}="
+                if resume_cmd != graph_resume:
+                    # `steer --resume` is the graph control's resume; a run another
+                    # command continues is answered, then continued with that command.
+                    print(f"  Answer it with one of {verdicts_str} (add --note \"...\" to correct the design before it is built):", file=sys.stderr)
+                    print(f"    {steer}<verdict>", file=sys.stderr)
+                    print(f"  Then continue the run:", file=sys.stderr)
+                    print(f"    {resume_cmd}", file=sys.stderr)
+                    continue
+                # One command answers the gate and continues the run: the verdict, then
+                # the note, are in the ledger before the run reads them.
+                approve = "proceed" if "proceed" in verdicts else "<verdict>"
+                act = "Approve" if approve == "proceed" else "Answer"
+                print(f"  {act} it and continue the run:", file=sys.stderr)
+                print(f"    {steer}{approve} --resume", file=sys.stderr)
+                print(f"  {act} it with a correction for the design and continue the run:", file=sys.stderr)
+                print(f"    {steer}{approve} --note \"...\" --resume", file=sys.stderr)
+                print(f"  Accepted verdicts: {verdicts_str}; give another in place of {approve} to answer differently.", file=sys.stderr)
+                print(f"  Or say it in your own words, which answers it and continues the run:", file=sys.stderr)
+                print(f"    refactory steer --run {workdir} \"looks good, but ...\"", file=sys.stderr)
         except (OSError, ValueError, KeyError, TypeError):
             pass  # gate diagnostic; do not mask the run's exit code
         # A run that stopped short of its end names the nodes it never reached;
@@ -612,7 +681,13 @@ def run(
                 code = result
         except Exception:
             pass  # supervision is best-effort; don't mask the run's exit code
+    # What was made, how to run it and where it is; or why the run stopped, where its
+    # work is kept and the one command that goes on (`ending`). A run waiting at a gate
+    # says nothing more here: the gate's message above is its ending.
+    from refactory_dsh import ending
+    ending.say(workdir, stream=sys.stdout)
     if code == 0:
+        # Every fact the run recorded, beside the ending that reads a few of them.
         summary = run_summary(workdir)
         if summary:
             print(summary)
@@ -629,6 +704,41 @@ SUMMARY_KEYS = (
     "smoke_score", "smoke_reason",
     "revision_of", "before_score", "after_score", "regressed", "revision_note",
 )
+
+
+#: The run directory ``run`` used, for `main`'s ending (set by `run`).
+_LAST_WORKDIR: list[Path] = []
+
+
+def workdir_of(given: str) -> Path | None:
+    """The run directory the last `run` used: the one given, else the one it made."""
+    return Path(given) if given else (_LAST_WORKDIR[-1] if _LAST_WORKDIR else None)
+
+
+def run_ending(code: int, workdir: Path | None, *, unverified_ok: bool = False) -> int:
+    """The end of a run that finished: what its copy of the person's folder left out
+    (`target_snapshot.skipped_ending`), and its exit code (`verified_exit`)."""
+    if code == 0 and workdir is not None:
+        from refactory_dsh.target_snapshot import skipped_ending
+
+        left_out = skipped_ending(workdir)
+        if left_out:
+            print(left_out)
+    return verified_exit(code, workdir, unverified_ok=unverified_ok)
+
+
+def verified_exit(code: int, workdir: Path | None, *, unverified_ok: bool = False) -> int:
+    """A finished run's exit code: 0, or `verification.UNVERIFIED_EXIT_CODE` with the
+    run's ending saying "done, unverified" when it finished with ``verified: false`` (C60)."""
+    from refactory_dsh.verification import UNVERIFIED_EXIT_CODE, unverified, unverified_message
+
+    if code != 0 or workdir is None:
+        return code
+    found = unverified(workdir)
+    if found is None:
+        return code
+    print(unverified_message(found), file=sys.stderr)
+    return 0 if unverified_ok else UNVERIFIED_EXIT_CODE
 
 
 def run_summary(workdir: Path) -> str:
@@ -695,6 +805,8 @@ def main(argv: list[str] | None = None) -> int:
 
     from refactory_dsh.model import ModelChoiceError
 
+    if getattr(args, "network", False):
+        os.environ["REFACTORY_RUN_NETWORK"] = "1"
     workdir = Path(args.workdir) if args.workdir else None
     try:
         code = run(
@@ -716,6 +828,7 @@ def main(argv: list[str] | None = None) -> int:
             resource_limits=run_flags.resource_limits(args),
             omit_steering=getattr(args, 'omit_steering', False),
         )
+        code = run_ending(code, workdir_of(args.workdir), unverified_ok=args.unverified_ok)
     except ModelChoiceError as exc:  # no model to run on: the message says how to choose one
         print(f"refactory: {exc}", file=sys.stderr)
         return 1

@@ -483,6 +483,9 @@ def run_node(
         directory, node_id,
         task={"node": node_id, "type": manifest.get("type", "")},
     )
+    from refactory_dsh.nn.executor.context import count_attempt
+
+    ctx.attempt = count_attempt(directory, node_id)
     missing_inputs(directory, declarations(directory, node_id).get("required_reads") or ())
     node_type = manifest.get("type", "")
     is_retryable = node_type not in ("gate", "GateNode")

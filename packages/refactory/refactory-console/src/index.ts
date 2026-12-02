@@ -69,6 +69,8 @@ import type {
   RefactorySingleRunRequest,
   RefactoryStartReceipt,
   RefactoryStartRequest,
+  RefactoryDelegation,
+  RefactoryReply,
   RefactorySteering,
   RefactorySteerRequest,
   RefactoryStopReceipt,
@@ -239,6 +241,30 @@ function gateList(value: unknown): readonly RefactoryGate[] {
 function gateVerdicts(value: unknown): Readonly<Record<string, string>> {
   if (!isRecord(value)) return {}
   return Object.fromEntries(Object.entries(value).map(([gate, verdict]) => [gate, scalar(verdict)]))
+}
+
+
+/**
+ * The run's reading of the person's words, when this call carried any.
+ * @param value - the console's `reply` member.
+ * @returns `{ reply }`, or nothing when the call read no words.
+ */
+function delegationsOf(value: unknown): { delegations?: readonly RefactoryDelegation[] } {
+  if (!Array.isArray(value) || value.length === 0) return {}
+  return { delegations: value.filter(isRecord).map(entry => ({
+    id: text(entry.id), scope: text(entry.scope), gate: text(entry.gate), at: text(entry.at),
+    describe: text(entry.describe),
+  })) }
+}
+
+/**
+ * The run's reading of the person's words, when this call carried any.
+ * @param value - the console's `reply` member.
+ * @returns `{ reply }`, or nothing when the call read no words.
+ */
+function replyOf(value: unknown): { reply?: RefactoryReply } {
+  if (!isRecord(value)) return {}
+  return { reply: { id: text(value.id), status: text(value.status), echo: text(value.echo), action: text(value.action) } }
 }
 
 /** A durable control receipt, including refusals and recovered legacy choices. */
@@ -569,8 +595,10 @@ export class RefactoryConsole extends TypertRemoteService {
     const answer = isRecord(result.value) ? result.value : {}
     const single = answer.run
     const progress = isRecord(single) ? authoring(single.authoring) : null
+    // Done, but the independent verifier did not pass the result (C60): finished, flagged.
+    const unverified = result.ok && answer.ok === true && answer.unverified === true
     const failed = !result.ok || answer.ok === false
-      || (typeof answer.exit_code === 'number' && answer.exit_code !== 0)
+      || (typeof answer.exit_code === 'number' && answer.exit_code !== 0 && !unverified)
     const failure = !result.ok ? result.error
       : typeof answer.error === 'string' ? answer.error : `the run of "${mode}" failed (exit ${String(answer.exit_code)})`
     const stopped = progress !== null && ['failed', 'refused', 'halted'].includes(progress.spine)
@@ -595,6 +623,10 @@ export class RefactoryConsole extends TypertRemoteService {
       // nested values, survive JavaScript's number range. Keep older consoles usable.
       facts: facts(isRecord(single.facts_text) ? single.facts_text : single.facts),
       item_results: itemResults(single.item_results),
+      ...(unverified ? {
+        unverified: true,
+        unverified_note: typeof answer.unverified_note === 'string' ? answer.unverified_note : '',
+      } : {}),
     }
   }
 
@@ -725,10 +757,20 @@ export class RefactoryConsole extends TypertRemoteService {
     const addressed = this.runAddress(request.run)
     const note = (request.note ?? '').trim()
     const verdicts = (request.verdicts ?? []).map(entry => entry.trim()).filter(entry => entry !== '')
+    // The person's own words go as `steer "<text>"` (after `--`, so words that start
+    // with a dash stay words); a waiting reply is confirmed or dropped by its id.
+    const words = (request.text ?? '').trim()
+    const confirm = (request.confirm ?? '').trim()
+    const decline = (request.decline ?? '').trim()
     const invocation: ConsoleInvocation = {
       verb: 'steer',
+      ...words === '' ? {} : { positional: ['--', words] },
       options: {
         run: addressed,
+        // The panel's own words and answers: a reply held here is answered only here.
+        ...words === '' && confirm === '' && decline === '' ? {} : { channel: 'panel' },
+        ...confirm === '' ? {} : { confirm },
+        ...decline === '' ? {} : { decline },
         // An empty note is not a note: the console refuses one, and a caller that
         // asked to read the ledger must not accidentally try to write to it.
         ...note === '' ? {} : { note },
@@ -757,6 +799,8 @@ export class RefactoryConsole extends TypertRemoteService {
       problems: stringList(answer.problems, 'ledger problems'),
       finished: answer.finished === true,
       control: controlReceipt(answer.control),
+      ...replyOf(answer.reply),
+      ...delegationsOf(answer.delegations),
     }
   }
 

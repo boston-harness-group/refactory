@@ -26,29 +26,161 @@ Graph activity is appended to `.refactory/events.jsonl`; checkpoints, worker rec
 
 Pending user gates retain their prompt and accepted verdicts.
 
-**Live mode (no `--headless`).** When a run reaches a user gate, the terminal shows the gate's own prompt (including the delivery line, with the run's facts filled in), the accepted verdicts, and asks the person to pick one. After choosing a verdict, the person may add an optional multi-line note (ending with a line containing only `.`); the note is recorded as steering in the intent ledger — a correction with reloop, a constraint with proceed.
+**Live mode (no `--headless`).** When a run reaches a user gate, the terminal shows the gate's own prompt (including the delivery line, with the run's facts filled in), the accepted verdicts, and asks the person to pick one. After choosing a verdict, the person may add an optional multi-line note (ending with a line containing only `.`); the note is recorded as a correction in the intent ledger, with reloop or proceed alike, so a proceed's note is built into the design it approves.
 
-**Headless mode.** A headless DSH run stops at a user gate and prints the exact commands to answer it later. A walker run (``python -m refactory_dsh.design`` etc.) stops with ``GateStop`` and prints the same commands:
+**Headless mode.** A headless DSH run stops at a user gate and prints the one command that answers it and continues the run:
 
 ```
 refactory: <gate> is waiting for a person.
   <the gate's prompt>
-  Answer it with one of <verdicts> (add --note "..." to say why):
-    refactory steer --run <dir> --verdict <gate>=<verdict>
-  Then continue the run:
-    refactory graph-control resume --run <dir>
+  Approve it and continue the run:
+    refactory steer --run <dir> --verdict <gate>=proceed --resume
+  Approve it with a correction for the design and continue the run:
+    refactory steer --run <dir> --verdict <gate>=proceed --note "..." --resume
+  Accepted verdicts: <verdicts>; give another in place of proceed to answer differently.
 ```
 
-A walker run names its own main instead (`python -m refactory_dsh.design --resume <dir>`):
-graph-control has no controls for a walked run and refuses it by naming that command.
+One `steer` call writes the verdict first, then the note (recorded as a correction when the verdict is proceed or reloop and no `--kind` is given), then resumes the run, so the run reads both. A note given on its own while the gate is asking, before the verdict, counts too: an approval's corrections, and a reloop's feedback, are what the person said from the gate's question to the verdict, and after it. A note given after the design the gate shows (`design.md`; a gate without one, its newest input) was last written, and after the last answer, counts for its question too, though the question was not yet put (a gate's visit records that time as `written`). Another input written later, such as a refreshed delivery plan, does not move it: it is the design the person answers. A note given before that, or while another question was asking, belongs to an earlier step. A steered verdict that expires (the gate's review inputs changed before the run used it) takes the notes typed before it along: the gate asks again, and only what is said from then on counts, so give the correction again with the new answer. Running the same `steer` command twice (for example after a refused `--resume`) records it twice; the correction is applied once. `refactory status` on a run waiting at a gate suggests the same single command.
+
+**Walker runs need the resume step.** A walker run (`refactory design`, `refactory create`, `python -m refactory_dsh.design` etc.) stops with `GateStop`. `steer --resume` cannot continue it: graph-control has no controls for a walked run, so `--resume` records the verdict and the note and then refuses. Such a run, and `refactory status` on it, prints the steer command without `--resume` and then its own main to continue:
+
+```
+refactory steer --run <dir> --verdict gate_strategy=proceed --note "..."
+python -m refactory_dsh.design --resume <dir>
+```
 
 You can also answer via the native panel, the owning CEO session, or an explicit verdict:
 
 ```bash
-uv run refactory steer --run /absolute/run --verdict gate_name=proceed
+uv run refactory steer --run /absolute/run --verdict gate_name=proceed --note "use Decimal" --resume
 ```
 
 The allowed verdict comes from that gate. The answer is scoped to the run and invocation, not to whichever chat is visible. Reading or answering a persisted question does not grant a second session permission to drive the graph. Each CEO session owns its workflow; concurrent runs need distinct work directories. A native question left pending after a disconnect stays pending until a valid answer reaches the owner. A restarted owner must pass the recovery checks below.
+
+### Answering in your own words
+
+Anywhere a run asks or listens, you can say what you want in plain words instead of a verdict
+and flags: at the question in the terminal (type it instead of an option number), or with
+
+```bash
+refactory steer "Looks good, but use Decimal for money"
+refactory steer --run <dir> "No, redo the design with a queue"
+```
+
+Without `--run`, `steer` uses the run of the project that is going or waiting for you: the
+run directory it is run in when that run is one of them (or when none is), else the only one,
+and it refuses, naming them, when there are several. Its line names the run
+(`run c1_1130: Understood: ...`).
+
+A model reads the words once (`refactory_dsh.reply`, no tools, the run's own model route) and
+says what it understood as one structured reading: approve, correct, send back, pause, carry
+on, a question, or "give me what you have" (a draft). The corrections are your own words, each
+a whole clause of what you wrote: a correction the reader did not copy word for word, or one
+that drops the start of its clause ("use floats" out of "do not use floats"), is replaced by
+your whole reply, and you are asked before anything is done. The reading drives nothing by
+itself: the code records the same answer and notes the flags record (`--verdict`, `--note`,
+`--resume`), and the graph routes on them as before, on either runtime, in design mode and
+create mode alike.
+
+It says what it understood in one line, for example
+`Understood: approve, with 1 correction ("use Decimal"). Going ahead.`, and acts at once. It
+asks first (`Do that? (yes/no)`) when it is not sure, when your reply points two ways ("looks
+good but redo the design"), when it is conditional or doubtful ("I'd approve if...", "not sure
+about the cache", a question mark), when a correction is not your own clause, or when the step
+costs work: a send-back, a pause or a draft. Only an explicit yes does it: at the question
+that is a second question; in the panel, its Yes button; with `steer` or the run's chat, a
+reply of `yes`, or `refactory steer --confirm <id>` (`--decline <id>` drops it). Saying the same
+thing again does not confirm it: it is read again and held again.
+
+A held reply belongs to where it was said and to the question it was said at. Each way in is
+its own channel -- the question itself, the panel, the run's chat, `refactory steer` -- and a
+"yes" in one never answers a reply held in another (`--confirm` from another channel is
+refused and names where to answer it). It expires when its question is answered some other
+way or is put again, and when the run moves on to another question.
+
+The CEO cannot decide for you unless you hand it the decision (see
+[Handing a decision to the CEO](#handing-a-decision-to-the-ceo)). Words that come through the CEO's session (`wf_steer text`,
+or `steer --source ceo`) may add a note or put a question for you; anything else -- approve,
+send back, pause, carry on, a draft, or a yes or no to a held reply -- is refused, and so is a
+`--verdict` with `--source ceo`. A line you typed in the run's chat is read by the run before
+the CEO sees it, and the CEO is told it was acted on; passing it on again is refused.
+
+Between questions, while the run works: a correction is recorded as yours and every step
+from then on works with it; once the design is approved it is written into the design
+before the builder's next round, and the run does not finish until it is built (past the
+final review it is too late, and it says so). An approval with nothing waiting is noted. A
+question is answered by whoever drives the run (the CEO sees it in `wf_next`'s
+`messages`); headless, the line says where the run is. A pause stops the run now, keeping
+everything (see [Pause now](#pause-now)); "carry on" continues it.
+
+At the approval question: an approval with corrections goes ahead and the corrections are built
+into the design (as `--verdict gate_strategy=proceed --note ...`); a send-back redoes it with
+your words as the feedback (as `reloop`); a correction with no approval is noted, and the
+question is put again showing what you have corrected so far, applied when you approve. A
+pause is never a halt: nothing is deleted. `steer` continues a spine run it answered (as
+`--resume` does), and prints the main that continues a walked run. Every reply and what became
+of it is in `.refactory/replies.jsonl`; a live terminal prints each one's line, whichever way
+it was said. A reply that cannot be read changes nothing and says so; the flags always work.
+
+### Handing a decision to the CEO
+
+You can hand a decision to whoever drives the run, in your own words: "you decide on the
+design gate", "you decide this time", "use your judgement for the rest of this run". That
+reply is read and applied with your authority, like any other, and asked about first. It
+reaches one asking of the question (`visit`), the question every time it is asked (`gate`),
+or every question for the rest of the run (`run`). "I'll decide again" takes every
+delegation back.
+
+While a delegation covers a question, the CEO's words (`wf_steer text`) may approve it, send
+it back, or answer the CEO's own reply held there. Each is said back as done for you, for
+example `CEO approved on your behalf (you delegated gate_strategy at 14:02).`, and recorded in
+the ledger as the CEO's (`by: ceo`, with the delegation's id); the CEO's corrections with it
+are its own notes, not your requirements. Without a delegation, or once you take it back,
+the CEO's words never decide. Decisions between questions -- a pause, a draft, carrying on --
+stay yours. `refactory status`, `refactory steer` (its `delegations`) and the panel show
+what you handed over. Delegations are kept in `.refactory/delegations.jsonl`.
+
+### Sending the design back, or taking a draft, while the run works
+
+"Send it back" while the run builds (after the design was approved) stops the run, then puts
+the approval question again with the send-back already given: it routes as a send-back at
+the question does (`classify_reloop` sorts document or approach), with the person's words as
+its feedback, and the redone design asks for approval again. Before anything is approved it
+is refused, and a correction is suggested instead. A step the pause stopped that the reopen
+runs again from scratch does not carry on from its stopped work: its workspace is moved under
+`.refactory/set-aside/`, not deleted.
+
+"Give me what you have" stops the run and delivers its latest commit whose check ran, as a
+draft, the way a limit stop makes one (`design_ops._draft_for_stop`): a draft pull request in
+design mode, a package kept and not installed in create mode, listing what is unresolved and
+saying the person asked for it. When nothing checked has been built yet it is refused before
+anything stops. Both always ask first.
+
+Both reopen the run at a step: the spine's `reopen` control (`Spine.reopenAt`: the steps due
+are dropped, the step and what follows it are no longer counted done, and reloop counts are
+kept, so a reopen buys no extra rounds), and on the walker its progress record moved to that
+step.
+
+### Pause now
+
+"Pause" (in words, or `refactory graph-control pause-now --run <dir>`) stops the steps that are
+running at once, and keeps everything. On the spine, the owner watches for the request while
+steps run and aborts their commands; on the walker, `steer` interrupts the walking process, and
+the walker takes that interrupt as the pause because `steer` left `.refactory/pause-requested.json`
+first (any other interrupt is still a crash). Either way:
+
+- each stopped step is recorded in `.refactory/interrupted/<step>.json` and is neither failed
+  nor completed: it is still due, and runs again when the run carries on, with no retry spent
+  and no `--acknowledge-failure` needed (its delivery record does not hold the resume back);
+- its work is kept: a step that works in a workspace keeps the clone it was editing (the
+  run-end sweep leaves it), and a step's files in the run stay where it wrote them;
+- when it runs again, it is told it was interrupted and what it had already changed (the
+  workspace's changed and new files with their line counts, or the files it had written),
+  and to carry on from there rather than redo or undo that work. It is told once.
+
+"Carry on" (or `--resume`) unpauses a live spine run, starts a new owner for a stopped one,
+and names the main's `--resume` for a walked run. The older `graph-control pause` is
+unchanged: it holds the run at its next boundary and lets running steps finish.
 
 ### Steering note kinds
 
@@ -274,9 +406,9 @@ uv run refactory graph-control acknowledge --run /absolute/run
 
 This writes an acknowledgement bound to the checkpoint's SHA, moves pending
 delivery markers and outputs whose fingerprints differ from the checkpoint's
-recorded values under `.refactory/set-aside/<timestamp>/`, never deleting them,
-and lists them in the command's output and in a `manifest.json` inside the
-directory.
+recorded values under `.refactory/set-aside/<timestamp>/`, and lists them in the
+command's output and in a `manifest.json` inside the directory. Only the latest
+three set-aside directories are kept; older ones are removed automatically.
 
 For a fork with some branches completed before the crash: completed branches'
 outputs match the checkpoint's recorded fingerprints and stay in place.
@@ -445,13 +577,13 @@ accepted by `require_completion`. A CEO's `wf_edit` skip records
 
 Replaying a node invalidates only its forward path. Nodes reached exclusively
 through a gate's reloop back-edge are not invalidated or archived. Example:
-replaying `overwatch` invalidates `{overwatch, gate_overwatch, report,
-deliver}` but not `{emit, materialise, check, reviews, synth}`.
+replaying `overwatch` invalidates `{overwatch, read_overwatch, join_judges,
+gate_judges, report, deliver}` but not `{emit, materialise, check, reviews, synth}`.
 
 The forward path of a node inside a fork branch, or of a director's child,
 continues where the scheduler would take it: the fork's join, or the
 director's successor. Replaying `code_reviewer` invalidates
-`{code_reviewer, join_qa, synthesize_qa, gate_qa, ...}` and leaves the other
+`{code_reviewer, join_qa, synthesize_qa, gate_judges, ...}` and leaves the other
 reviewers' answers in place; once `code_reviewer` runs again, the join and the
 gate after it run again too.
 
@@ -517,6 +649,38 @@ none and no records are cleared, so an unrelated `send_message` does not
 refuse faithful reviewers. Only top-level CEO calls are recorded; a
 reviewer subagent's own `send_message` is not recorded as a CEO prompt.
 
+### CEO prompt corrections
+
+A person's own correction does not go through here: the CEO passes their words to
+the run with `wf_steer` `text` ([answering in your own words](#answering-in-your-own-words)),
+and the run builds it in. `wf_edit` is the CEO's own tool for retrying a node with
+better instructions.
+
+A CEO corrects a node with `wf_edit` and then reruns it with `wf_redo`.
+Corrections stay with the node for every later visit, so the spine keeps them
+apart from the prompt they amend and stops them from piling up
+(`Spine.amendPrompt`, `spine.ts`):
+
+- `set-prompt` replaces the whole prompt and forgets earlier corrections.
+- `append-prompt` adds a correction paragraph after the prompt as it stood
+  before the first correction. By default it **replaces** that node's earlier
+  `append-prompt` corrections, so the latest correction is the one that holds.
+  Pass `additive: true` to keep the earlier ones and add this one after them.
+- An additive correction whose text matches an earlier one, ignoring
+  differences in whitespace, replaces that copy instead of adding a second.
+- Corrections are capped at 4000 characters per node. Over the cap, the oldest
+  are dropped, the newest is always kept whole, and the prompt carries a note
+  saying how many earlier corrections were dropped.
+- The `wf_edit` result lists the text of every correction the edit removed,
+  under `replaced` (superseded) and `dropped` (cut by the cap), so the CEO can
+  restate anything a person said that still holds. `additive` with
+  `set-prompt` is ignored, and the result carries a `warning` saying so.
+
+The corrections are saved in the checkpoint (`prompt_amendments`), so the rule
+holds after a resume. A checkpoint written before this rule existed restores
+its saved prompt as the base for the next correction. Only the TypeScript
+spine has this: the Python walker has no CEO driver and no `wf_edit`.
+
 ### CEO redo and attempt limits
 
 When the CEO redoes a completed node through `wf_redo`, the redo preserves
@@ -546,7 +710,7 @@ changed" if it does not.
 ### Gate replay
 
 Gate replay is not needed. Forward-only invalidation limits the blast radius:
-replaying the upstream agent (e.g. `overwatch` for `gate_overwatch`) re-runs
+replaying the upstream agent (e.g. `overwatch` for `read_overwatch`) re-runs
 only that agent, this gate and what follows, not the loop body. The refusal
 message names this alternative.
 
@@ -582,6 +746,6 @@ When a check's command changes its working directory outside the run's worktree,
 
 ## Worktree and staging isolation
 
-Design and design_fast modes use a git worktree of the target repository, on a branch `refactory/run-<id>`. Create, create_fast, edit and edit_fast modes stage their package in a per-run directory (`<run>/.factory-staging/.factory/packages/<name>/`), so two parallel runs never collide. At registration, the staged package is copied atomically (rename the old aside, rename the new in, then delete the old) to the shared `.factory/packages/<name>/`. If the shared package's state differs from what prepare recorded — including when it now exists but did not before — registration refuses, naming the other run (read from `.origin.json`). After a successful register the origin stamp in `.origin.json` identifies the registering run so a reloop does not refuse itself. Modes that only write into their run directory (loop, optimize) need no isolation.
+Design and design_fast modes use a git worktree of the target repository, on a branch `refactory/run-<id>`. Create, create_fast, edit and edit_fast modes build their package in the run's own scratch repository (`<run>/package-repo`), so two parallel runs never collide. Only the reviewed commit is installed, copied atomically (rename the old aside, rename the new in, then delete the old) to the shared `.factory/packages/<name>/`. If the shared package's state differs from what prepare recorded — including when it now exists but did not before — the install refuses, naming the other run (read from `.origin.json`). After a successful install the origin stamp in `.origin.json` identifies the installing run so a reloop does not refuse itself. Modes that only write into their run directory (loop, optimize) need no isolation.
 
 [Profiles and candidate evidence](optimization-profiles.md) · [Fast modes and resource recovery](budgets-fast-modes.md) · [Worker capabilities](models.md#model-provider-versus-coding-agent)

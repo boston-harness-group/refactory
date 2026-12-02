@@ -410,6 +410,31 @@ describe('refactoryConsole — using one mode once', () => {
     ])
   })
 
+  it('reports a run that finished unverified (exit 5) as done and flagged, not as a failure', async () => {
+    const { service, subprocess } = await setup()
+    const note = 'refactory: done, unverified — the independent verifier did not pass this result (1 finding(s); the first: x)'
+    subprocess.script = [
+      { stdout: JSON.stringify([ADAPTIVE]) },
+      { stdout: singleRun({ ...SINGLE, state: 'finished_unverified' },
+                          { exit_code: 5, ok: true, unverified: true, outcome: 'done, unverified', unverified_note: note }) },
+    ]
+    const run = await service.run({ mode: 'p/adaptive' }, signal())
+    expect(run.state).toBe('finished_unverified')
+    expect(run.finished).toBe(true)
+    expect(run.unverified).toBe(true)
+    expect(run.unverified_note).toBe(note)
+  })
+
+  it('still fails a nonzero exit the console did not mark unverified', async () => {
+    const { service, subprocess } = await setup()
+    subprocess.script = [
+      { stdout: JSON.stringify([ADAPTIVE]) },
+      { stdout: singleRun(SINGLE, { exit_code: 5, ok: true }) },
+    ]
+    const failure = await failureOf(service.run({ mode: 'p/adaptive' }, signal()))
+    expect(failure.code).toBe('refactory/console-failed')
+  })
+
   it('reports a nonzero exit with work still due as a console failure, naming the run', async () => {
     const { service, subprocess } = await setup()
     // The spine stopped with work still due and the forwarded entry point exits
@@ -644,6 +669,42 @@ describe('refactoryConsole — steering a run', () => {
       '/repo/.venv/bin/python', '-m', 'refactory_dsh.console', 'steer', '--run', '/runs/live',
       '--note', 'use a smaller grid', '--kind', 'correction', '--gates',
     ])
+  })
+
+  it('says the person\'s words to the run, and takes how the run read them', async () => {
+    const { service, subprocess } = await setup()
+    subprocess.answer({ ...STEERING, reply: { id: 'r1', status: 'pending', echo: 'Understood: pause the run. Do that? (yes/no)', action: 'stop', text: '-x' } })
+    const steering = await service.steer({ run: '/runs/live', text: ' -- stop for now ' }, signal())
+    // After `--`, so words that start with a dash stay words.
+    expect(subprocess.lastArgv).toEqual([
+      '/repo/.venv/bin/python', '-m', 'refactory_dsh.console', 'steer', '--run', '/runs/live', '--channel', 'panel',
+      '--gates', '--', '-- stop for now',
+    ])
+    expect(steering.reply).toEqual({ id: 'r1', status: 'pending', echo: 'Understood: pause the run. Do that? (yes/no)', action: 'stop' })
+  })
+
+  it('carries what the person handed to the CEO to the panel', async () => {
+    const { service, subprocess } = await setup()
+    subprocess.answer({ ...STEERING, delegations: [{ id: 'd1', scope: 'gate', gate: 'gate_strategy',
+      at: '2026-11-30T14:02:00+00:00', describe: 'gate_strategy, every time it is asked (since 14:02)', given_by: 'r1' }] })
+    const steering = await service.steer({ run: '/runs/live' }, signal())
+    expect(steering.delegations).toEqual([{ id: 'd1', scope: 'gate', gate: 'gate_strategy',
+      at: '2026-11-30T14:02:00+00:00', describe: 'gate_strategy, every time it is asked (since 14:02)' }])
+  })
+
+  it('confirms or drops a waiting reply by its id', async () => {
+    const { service, subprocess } = await setup()
+    subprocess.answer(STEERING)
+    const steering = await service.steer({ run: '/runs/live', confirm: 'r1' }, signal())
+    expect(subprocess.lastArgv).toEqual([
+      '/repo/.venv/bin/python', '-m', 'refactory_dsh.console', 'steer', '--run', '/runs/live', '--channel', 'panel',
+      '--confirm', 'r1', '--gates',
+    ])
+    // A call that carried no words reports no reading.
+    expect(steering.reply).toBeUndefined()
+    subprocess.answer(STEERING)
+    await service.steer({ run: '/runs/live', decline: 'r1' }, signal())
+    expect(subprocess.lastArgv).toContain('--decline')
   })
 
   it('records a gate verdict as the console\'s own `GATE=VALUE`', async () => {

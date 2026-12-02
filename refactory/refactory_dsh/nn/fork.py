@@ -16,9 +16,8 @@ if TYPE_CHECKING:
     from .executor import Executor
     from .graph import Node
 
-# A bound on simultaneous branch work, not another mode knob or API setting. Design
-# mode's review fork has five branches: three reviews, the verifier and the check.
-MAX_WORKERS = 5
+# A bound on simultaneous branch work, not another mode knob or API setting.
+MAX_WORKERS = 6
 
 
 def _overlap(left: Path, right: Path) -> bool:

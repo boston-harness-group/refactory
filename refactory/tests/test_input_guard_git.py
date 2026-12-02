@@ -338,3 +338,70 @@ def test_after_a_failed_read_only_copy_the_next_attempt_still_copies(tmp_path):
         assert (Path(knobs["target"]) / "sub" / "ok.txt").read_text() == "ok\n"
     finally:
         _writable(src)
+
+
+# ── the copies are checked too (C33) ────────────────────────────────────────────────
+
+
+def test_a_read_only_look_at_a_copied_repository_is_no_write(tmp_path):
+    """`git status`, `git log` and `git diff` rewrite git's own index, never its state:
+    a mode that only reads the repository it was handed has written nothing."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (_repo(tmp_path / "repo") / "money.py").write_text("changed\n")
+    input_guard.copy([_inp(tmp_path / "repo")], run_dir / "input-copies", run_dir=run_dir)
+    before = input_guard.snapshot_copies(run_dir / "input-copies")
+    copy = run_dir / "input-copies" / "knob-target"
+    for args in (("status", "--porcelain"), ("log", "--oneline"), ("diff",)):
+        _git(copy, *args)
+    assert input_guard.copy_changes(before, input_guard.snapshot_copies(
+        run_dir / "input-copies")) == []
+
+
+def test_every_kind_of_write_into_a_copy_is_named(tmp_path):
+    """C1/D1: `git init` in a plain folder, a commit, a chmod, an edit, an added and a
+    removed file each show, by their path in the copies."""
+    copies = tmp_path / "input-copies"
+    plain = copies / "knob-target"
+    plain.mkdir(parents=True)
+    (plain / "a.py").write_text("a = 1\n")
+    (plain / "b.py").write_text("b = 1\n")
+    repo = _repo(copies / "knob-repo")
+    before = input_guard.snapshot_copies(copies)
+    assert "knob-repo/.git" in before and "knob-repo/.git/HEAD" in before
+
+    _git(plain, "init", "-q")
+    changes = input_guard.copy_changes(before, input_guard.snapshot_copies(copies))
+    assert "added: knob-target/.git (a repository was created)" in changes
+
+    before = input_guard.snapshot_copies(copies)
+    (repo / "money.py").write_text("def split(total, n):\n    return total // n\n")
+    _git(repo, "commit", "-q", "-am", "the mode commits in its input")
+    (plain / "a.py").chmod(0o755)
+    (plain / "b.py").unlink()
+    (plain / "c.py").write_text("c = 1\n")
+    changes = input_guard.copy_changes(before, input_guard.snapshot_copies(copies))
+    assert "modified: knob-repo/money.py" in changes
+    assert any(change.startswith("modified: knob-repo/.git/refs/heads/main")
+               for change in changes), changes
+    assert any(change.startswith("permissions changed: knob-target/a.py") for change in changes)
+    assert "removed: knob-target/b.py" in changes and "added: knob-target/c.py" in changes
+    assert "never write into its inputs" in str(input_guard.InputCopyChanged(changes))
+
+
+def test_the_caches_a_read_only_run_leaves_are_no_write(tmp_path):
+    """pytest in the copy writes `__pycache__`, `*.pyc` and `.pytest_cache`; mypy and ruff
+    their caches. None of them is a write into the input."""
+    copies = tmp_path / "input-copies"
+    (copies / "knob-repo" / "pkg").mkdir(parents=True)
+    (copies / "knob-repo" / "pkg" / "m.py").write_text("x = 1\n")
+    before = input_guard.snapshot_copies(copies)
+    for cache in ("pkg/__pycache__/m.cpython-312.pyc", ".pytest_cache/v/cache/lastfailed",
+                  ".mypy_cache/3.12/m.json", ".ruff_cache/0.5/x", "pkg/stray.pyc"):
+        path = copies / "knob-repo" / cache
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("cache")
+    assert input_guard.copy_changes(before, input_guard.snapshot_copies(copies)) == []
+    (copies / "knob-repo" / "pkg" / "new.py").write_text("y = 2\n")
+    assert input_guard.copy_changes(before, input_guard.snapshot_copies(copies)) == [
+        "added: knob-repo/pkg/new.py"]

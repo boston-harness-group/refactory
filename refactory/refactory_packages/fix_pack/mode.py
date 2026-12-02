@@ -22,7 +22,7 @@ class MakePass(nn.Mode):
     """Change a repository until its check passes."""
 
     name = "make_pass"
-    description = "change a repository until a failing check passes, on a branch of its own"
+    description = "change a repository until a failing check passes, in a clone of its own; the fix comes back as a patch"
     unscored_reason = "it is judged by whether the check it was given passes, which its own gate requires"
 
     @classmethod
@@ -87,5 +87,7 @@ class MakePass(nn.Mode):
         graph.connect("check", "report", condition="proceed")
         # Independent verification step: any mode that uses repo_change gets the verifier.
         from refactory_dsh.verification import wire_verification
-        wire_verification(graph, check_node="check", proceed_target="report")
+        wire_verification(graph, check_node="check", proceed_target="report", output_kind="changes_code",
+                          success_condition="the check command passes on the changed code, and the change "
+                                            "does what the brief asks")
         return graph

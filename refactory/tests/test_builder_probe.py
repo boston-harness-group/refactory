@@ -1231,7 +1231,7 @@ def test_walker_design_run_that_ends_before_materialise_leaves_no_warm_clone(tmp
     _git(repo, "commit", "-q", "-m", "tests")
     check = f"{sys.executable} -m pytest -q"
     builder = _ProbingBuilder(
-        [RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan", DESIGN_DOC_ANSWER],
+        [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
         end=end, facts={"check": check})
     run = tmp_path / "run"
     task = {"name": "probe_tool", "brief": "a tool", "check": check, "target": str(repo)}

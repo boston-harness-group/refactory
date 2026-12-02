@@ -250,6 +250,16 @@ def test_card_keeps_the_qid_ids():
     assert sorted(card_ids) == sorted(class_ids)
 
 
+def test_cache_isolation():
+    """Mutating one dataset instance's items must not affect a new instance."""
+    from refactory_packages.banking77.tasks import Banking77Dataset
+
+    ds1 = Banking77Dataset()
+    ds1[0]["message"] = "MUTATED"
+    ds2 = Banking77Dataset()
+    assert ds2[0]["message"] != "MUTATED"
+
+
 def test_splits_balanced_by_intent():
     """Stratified by the answer: every intent has the same count (to within one) in each split."""
     from collections import Counter

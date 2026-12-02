@@ -48,11 +48,14 @@ def _isolate_refactory_home(tmp_path_factory: pytest.TempPathFactory, monkeypatc
 def _isolate_home(patch: pytest.MonkeyPatch, home: Path) -> None:
     patch.setenv("REFACTORY_HOME", str(home / "home"))
     patch.setenv("REFACTORY_PROJECTS_DIR", str(home / "projects"))
+    patch.delenv("REFACTORY_PROJECT", raising=False)
     # A design run that passes delivers a pull request, and may create a repository
     # (#350), so no test may reach the person's own gh login: gh starts logged out.
     patch.setenv("GH_CONFIG_DIR", str(home / "gh"))
     for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
         patch.delenv(name, raising=False)
+    # A prior create/edit call may have set this; a test must not inherit it.
+    patch.delenv("REFACTORY_PROJECT", raising=False)
     # A person's own Claude Code choice would change every claude_code worker's route.
     patch.delenv("REFACTORY_CLAUDE_EXECUTABLE", raising=False)
     patch.delenv("REFACTORY_BACKGROUND_QUIET_S", raising=False)

@@ -31,12 +31,20 @@ from refactory_dsh.paths import REPO_ROOT
 from refactory_dsh.run import main as node_main
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
                            RESEARCH_ANSWER, REVIEW_ANSWERS, VERIFICATION_ANSWER, FakeModel,
-                           early_asks_judgment, git, git_repo, render)
+                           git, git_repo, render)
 
 NAME = "selfcheck_tool"
 CHECK = "python -m pytest -q tests"
-HEALTH = "You are the health checker."
+HEALTH = "You are the code reviewer."
 EMIT = "Write the artifact `"
+
+
+def _is_emit(prompt: str) -> bool:
+    """A builder session: the full prompt, or the short fix prompt a self-check's fix-up
+    gives it (C51, `fix_tier`)."""
+    from refactory_dsh.fix_tier import FIX_MARK
+
+    return EMIT in prompt or FIX_MARK in prompt
 PIN = "tests/test_pin.py::test_pin"
 
 
@@ -80,9 +88,9 @@ PINNED = {
 
 
 def _answers(*emits: str) -> list[str]:
-    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "perspectives", "one plan",
+    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
             DESIGN_DOC_ANSWER, *emits,
-            *REVIEW_ANSWERS[:3], VERIFICATION_ANSWER, REVIEW_ANSWERS[3]]
+            *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
 
 
 def _mode(**knobs) -> DesignMode:
@@ -106,6 +114,8 @@ def _records(run: Path) -> list[dict]:
 
 
 def _count(model: FakeModel, marker: str) -> int:
+    if marker == EMIT:
+        return sum(_is_emit(prompt) for prompt in model.prompts)
     return sum(marker in prompt for prompt in model.prompts)
 
 
@@ -271,7 +281,7 @@ def test_a_stale_generated_file_and_a_pinned_test_are_fixed_inside_the_attempt(t
     assert set(first["ran"]) == {"tests/test_generated.py", "tests/test_pin.py"} and not first["cut"]
     assert second["outcome"] == "pass" and second["fixups_before"] == 1
     # The fix-up reached emit, led by its reason.
-    second_emit = [prompt for prompt in model.prompts if EMIT in prompt][1]
+    second_emit = [prompt for prompt in model.prompts if _is_emit(prompt)][1]
     assert "self-check fix-up 1 of 2" in second_emit and PIN in second_emit
     # Nothing was spent, and the reviews ran once, on the fixed attempt.
     assert not result.facts.get("attempts_used") and not result.facts.get("check_attempts_used")
@@ -317,7 +327,7 @@ def test_the_bound_then_the_early_stop_spends_one_attempt(tmp_path, monkeypatch)
     assert result.facts["attempts_used"] == 1 and result.facts["total_self_check_fixups_used"] == 2
     # The reviews ran once, after the fourth emission; none ran during the fix-ups.
     first_review = next(i for i, prompt in enumerate(model.prompts) if HEALTH in prompt)
-    emits = [i for i, prompt in enumerate(model.prompts) if EMIT in prompt]
+    emits = [i for i, prompt in enumerate(model.prompts) if _is_emit(prompt)]
     assert len(emits) == 4 and emits[-1] < first_review and _count(model, HEALTH) == 1
     # The fix-ups were amended into attempt 1; the early stop started attempt 2.
     assert _commits(run) == [f"{NAME}: attempt 2", f"{NAME}: attempt 1"]
@@ -733,7 +743,7 @@ def test_a_fixup_that_undoes_the_whole_attempt_is_refused_not_a_crash(tmp_path, 
     run = tmp_path / "run"
     result = _design(run, model, repo)
     assert result.exit_ok, result.error
-    emits = [prompt for prompt in model.prompts if EMIT in prompt]
+    emits = [prompt for prompt in model.prompts if _is_emit(prompt)]
     assert len(emits) == 3 and "undoes the whole attempt" in emits[2]
     assert [entry["outcome"] for entry in _records(run)] == ["fixup", "pass"]
     assert _commits(run) == [f"{NAME}: attempt 1"]
@@ -759,7 +769,7 @@ def test_an_empty_diff_attempt_is_sent_back_as_a_fixup(tmp_path, monkeypatch):
     outcomes = [entry["outcome"] for entry in _records(run)]
     assert outcomes == ["fixup", "empty_diff_fixup", "pass"]
     # The empty-diff fix-up routed back to emit (a third emission prompt exists).
-    emits = [prompt for prompt in model.prompts if EMIT in prompt]
+    emits = [prompt for prompt in model.prompts if _is_emit(prompt)]
     assert len(emits) == 3 and "generate put back everything" in emits[2]
     # Fix-up count incremented.
     found = worktree.recorded(run)
@@ -853,13 +863,13 @@ def test_a_slow_file_at_the_cut_does_not_hide_cheap_failures_after_it(tmp_path, 
     assert record["selection"][-1] == "tests/test_a_slow.py" and record["cut"] == ["tests/test_a_slow.py"]
 
 
-def test_the_builder_is_told_to_run_the_self_checks_tests_and_how_long_they_took(tmp_path):
-    """In design runs A1 and A2 the builder ran the whole suite under its own 5-minute
-    `timeout`, which killed it with no output, up to nine times a session; and a builder that
-    stopped without running the tests its change broke was sent back to a cold session by the
-    self-check. Its briefing, the first dispatch's too, names ``refactory-targeted-tests``,
-    which runs the self-check's selection with the check's options kept (so `-n 4` stays);
-    a fix-up's adds the seconds the self-check measured, and the first has no time to name."""
+def test_the_self_check_runs_its_selection_and_the_builder_runs_only_its_own_tests(tmp_path):
+    """The self-check runs its selection with the check's options kept (so `-n 4` stays).
+    The builder is not told to run that selection itself (``refactory-targeted-tests``) nor
+    how long it took: it runs only the tests of the code it touched, and the self-check
+    sends back what fails (owner, 2026-11-30; measure11's builder swept for 60 minutes)."""
+    from refactory_dsh.build_loop import TEST_SCOPE
+
     repo = _target(tmp_path / "repo", PINNED)
     check = "python -m pytest -q -n 4 tests"
     breaks = render({"tool.py": "VERSION = 2\n"})
@@ -872,13 +882,13 @@ def test_the_builder_is_told_to_run_the_self_checks_tests_and_how_long_they_took
     first, _ = _records(run)
     [ran] = first["commands"]
     assert "-n 4" in ran and "tests/test_pin.py" in ran
-    first_emit, second_emit = [prompt for prompt in model.prompts if EMIT in prompt]
-    told = ("Before you stop, run `refactory-targeted-tests` and fix what fails. It runs exactly "
-            "what the self-check will run for your change. ")
-    assert f"{told}{design_ops.NO_BUILDER_TESTS}\n" in first_emit
-    assert "none yet" not in first_emit and "tests took about" not in first_emit
+    first_emit, second_emit = [prompt for prompt in model.prompts if _is_emit(prompt)]
+    assert "refactory-targeted-tests" not in first_emit
+    assert TEST_SCOPE.rstrip() in first_emit
+    assert "refactory-targeted-tests" not in second_emit
+    assert TEST_SCOPE.rstrip() in second_emit
     seconds = max(1, round(first["duration_s"]))
-    assert f"{told}The last self-check's tests took about {seconds} s.\n" in second_emit
+    assert f"The last self-check's tests took about {seconds} s." in second_emit
     assert "{{builder_tests}}" not in first_emit + second_emit
 
 
@@ -1282,7 +1292,7 @@ def test_the_full_check_still_runs_and_binds_after_a_self_check_cut_at_the_limit
     for i, rec in enumerate(records):
         assert rec["outcome"] == "inconclusive", (
             f"record {i} should be inconclusive (slow test always cut), got {rec['outcome']}")
-    assert len([p for p in model.prompts if EMIT in p]) == 3, (
+    assert len([p for p in model.prompts if _is_emit(p)]) == 3, (
         "the run needed 3 emissions: inconclusive self-check → full check failure → send-back, twice, then success")
 
 

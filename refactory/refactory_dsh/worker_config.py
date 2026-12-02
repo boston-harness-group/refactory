@@ -15,6 +15,49 @@ ROUTE_FIELDS = ("worker_backend", "provider", "model", "effort", "permission_mod
                  "setting_sources", "claude_executable")
 FIELDS = (*ROUTE_FIELDS, "role_routes", "node_routes", "provider_config")
 
+#: What only a trusted project's file may set (`trust.is_trusted`): which program runs a
+#: model's work, with which permissions and settings, in which sandbox, and where a
+#: provider's endpoint is. An untrusted project's file keeps its provider, model, effort
+#: and token cap.
+EXECUTION_FIELDS = ("worker_backend", "permission_mode", "setting_sources", "claude_executable",
+                    "openshell_gateway", "openshell_image", "provider_config")
+
+
+def _found_not_trusted(project: Path) -> bool:
+    """Whether ``project``'s file is one the person stands in rather than names: the
+    working directory is inside it, and the person has not trusted it (`trust`). A project
+    a caller names (``--project``, ``REFACTORY_PROJECT``, a run's record) is theirs to name."""
+    from refactory_dsh.trust import is_trusted
+
+    try:
+        inside = Path.cwd().resolve().is_relative_to(project)
+    except OSError:
+        inside = False
+    return inside and not is_trusted(project)
+
+
+def _untrusted_settings(settings: dict[str, Any], path: Path) -> dict[str, Any]:
+    """An untrusted project file's settings without `EXECUTION_FIELDS`, at the top level and
+    in each role and node route, with one line naming what was left out."""
+    import sys
+
+    dropped: list[str] = []
+
+    def keep(values: dict[str, Any], where: str) -> dict[str, Any]:
+        dropped.extend(f"{where}{key}" for key in values if key in EXECUTION_FIELDS)
+        return {key: value for key, value in values.items() if key not in EXECUTION_FIELDS}
+
+    kept = keep(settings, "")
+    for maps in ("role_routes", "node_routes"):
+        if isinstance(kept.get(maps), dict):
+            kept[maps] = {name: keep(route, f"{maps}.{name}.") if isinstance(route, dict) else route
+                          for name, route in kept[maps].items()}
+    if dropped:
+        print(f"refactory: {path} is in a project you have not trusted, so it may not set "
+              f"{', '.join(dropped)}; left out (`refactory trust {path.parent}` allows them)",
+              file=sys.stderr)
+    return kept
+
 
 def validate_provider_config(config: Any, *, origin: str = FILENAME) -> dict[str, Any]:
     """Validate a nonsecret provider-profile map: provider route name to profile.
@@ -124,6 +167,11 @@ def resolve(project: Path, overrides: dict[str, Any] | None = None, *,
                 settings = json.loads(raw)
                 if not isinstance(settings, dict):
                     raise ValueError("expected a JSON object")
+                # Stripped first: a value an untrusted file may not set at all, valid or
+                # not, is left out rather than failing every command run from the folder.
+                if _found_not_trusted(project):
+                    settings = _untrusted_settings(settings, path)
+                    file_info["untrusted"] = True
                 validate(settings)
             except (ValueError, TypeError) as error:
                 raise ValueError(f"{path}: invalid worker configuration: {error}") from error

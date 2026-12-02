@@ -87,7 +87,7 @@ TARGET_FILES = {
     "tool.py": "VERSION = 1\n",
     "tests/test_pin.py": "import tool\n\n\ndef test_pin():\n    assert tool.VERSION == 1\n",
 }
-REVIEWERS = ("health_checker", "code_reviewer", "qa_director", "verifier")
+REVIEWERS = ("code_reviewer", "qa_director", "verifier")
 #: Each reviewer answers once all four have started, waiting at most 20 s: far above any
 #: one's preparation, and short enough that four run one after another (three waits)
 #: still finish inside the driver's timeout and fail the overlap check rather than hang.
@@ -121,10 +121,9 @@ SCRIPT: dict[str, list[Any]] = {
                                  "cross_cutting": []}])],
     "research_director": [LEAN_RESEARCH],
     "pitfalls_researcher": [{"text": PITFALLS_ANSWER, "files": {"pitfalls.md": "# Pitfalls\n\n(scripted)\n"}}],
-    "strategy_director": [{"text": "perspectives", "files": {
+    "synthesize_strategy": [{"text": "one plan", "files": {
         "strategy/simplest.md": "### FND-simplest-1 — the simplest thing\n\n# simplest\n\nDetails.\n",
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],
-    "synthesize_strategy": ["one plan"],
     "design_doc": [DESIGN_DOC_ANSWER],
     "apply_corrections": [DESIGN_DOC_ANSWER.replace("## Changes\n\n- tool.py\n",
                                                     "## Changes\n\n- tool.py, with a NAME constant\n")],
@@ -132,15 +131,13 @@ SCRIPT: dict[str, list[Any]] = {
     # fix-up updates the test.
     "emit": [_files({"tool.py": "VERSION = 2\nNAME = 'tool'\n"}),
              _files({"tests/test_pin.py": "import tool\n\n\ndef test_pin():\n    assert tool.VERSION == 2\n    assert tool.NAME == 'tool'\n"})],
-    "early_asks_check": [{"judge": "early_asks"}],
     # Reviewers run at once overlap however long each one's preparation takes (the
     # verifier's workspace is a clone, seconds on a machine with slow process spawns), and
     # reviewers run one after another do not (`MEET`, `test_the_review_branches_run_at_once`).
-    "health_checker": [{"text": REVIEW_ANSWERS[0], "repo_questions": True, **MEET}],
-    "code_reviewer": [{"text": REVIEW_ANSWERS[1], "repo_questions": True, **MEET}],
-    "qa_director": [{"text": REVIEW_ANSWERS[2], "repo_questions": True, **MEET}],
+    "code_reviewer": [{"text": REVIEW_ANSWERS[0], "repo_questions": True,
+                       "correction_sites": True, **MEET}],
+    "qa_director": [{"text": REVIEW_ANSWERS[1], "repo_questions": True, **MEET}],
     "verifier": [{"text": VERIFICATION_ANSWER, **MEET}],
-    "qa_judge": [{"text": QA_PROCEED, "judge": "intent_audit"}],
     "overwatch": [{"judge": "correction_overwatch"}],
 }
 
@@ -198,7 +195,7 @@ def _world(base: Path, gh_shim: Path, answers: list[Any], *, built: bool = True)
     (dsh / "scenario.json").write_text(json.dumps(scenario))
     (dsh / "owner-script.json").write_text(json.dumps({"answers": answers}))
     launcher = dsh / "dsh"
-    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_DSH}" --scenario "{dsh}" '
+    launcher.write_text(f'#!/bin/sh\nexec "{PYTHON}" "{FAKE_DSH}" --scenario "{dsh}" '
                         f'--owner "{OWNER}" --node-bin "{NODE}" "$@"\n')
     launcher.chmod(0o755)
     env = {key: value for key, value in os.environ.items()
@@ -640,13 +637,27 @@ class Gap:
         return f"{self.name} ({self.tracker}): {self.title}"
 
 
+def _route_strategy_label(aspect: str, key: str, side: str, value: str | None) -> str | None:
+    if value is None or aspect != "visits":
+        return value
+    return value.replace("route_strategy: ? -> synthesize_strategy",
+                         "route_strategy: proceed")
+
+
 GAPS: dict[str, Gap] = {}
+
+GAPS["route-strategy-merged"] = Gap(
+    name="route-strategy-merged",
+    tracker="fe-cuts",
+    title="Both route_strategy conditions target synthesize_strategy; the spine records '? -> target'",
+    rewrite=_route_strategy_label,
+)
 
 #: The gaps open in each scenario. A gap that closes makes its xfail pass, which fails:
 #: take it out of here then.
 SCENARIO_GAPS: dict[str, list[str]] = {
-    "card": [],
-    "resumed": [],
+    "card": ["route-strategy-merged"],
+    "resumed": ["route-strategy-merged"],
     "complex": [],
 }
 
@@ -738,9 +749,9 @@ def test_each_run_went_through_the_whole_scenario(runs, runtime):
     assert "fork_size branches: size_change=completed" in visits, visits
     assert "widen_research: proceed" in visits, visits
     assert visits.count("research_director: completed") == 1, visits
-    assert "strategy_director: completed" in visits, visits
+    assert "synthesize_strategy: completed" in visits, visits
     calls = [json.loads(line) for line in (runs["worlds"][runtime].dsh / "calls.jsonl").read_text().splitlines()]
-    [strategy] = [call["prompt"] for call in calls if call["node"] == "strategy_director"]
+    [strategy] = [call["prompt"] for call in calls if call["node"] == "synthesize_strategy"]
     assert "Before research: scoped — touches 1 existing function(s)" in strategy
     assert "A small, contained change usually needs few perspectives" in strategy
     assert "NAME constant" in observed["artifacts"]["design.md"]
@@ -753,24 +764,19 @@ def test_each_run_went_through_the_whole_scenario(runs, runtime):
 
 
 @pytest.mark.parametrize("runtime", ["walker", "card", "resumed"])
-def test_the_builder_is_told_to_run_the_self_checks_tests_on_each_runtime(runs, runtime):
-    """The builder runs the tests its change breaks in its own session, so the self-check does
-    not send it back to a cold one. Its very first briefing names ``refactory-targeted-tests``,
-    which runs the self-check's own selection; the fix-up's adds the time the self-check
-    measured. Neither runtime's builder is told to run the whole suite or given a fixed
-    timeout."""
+def test_the_builder_is_told_to_run_only_its_own_tests_on_each_runtime(runs, runtime):
+    """Each runtime's builder, first dispatch and self-check fix-up alike, is told to run only
+    the tests of the code it touched: no sweep (``refactory-targeted-tests``), no whole suite,
+    no revert-and-rerun proof and no fixed timeout (owner, 2026-11-30)."""
+    from refactory_dsh.build_loop import TEST_SCOPE
+
     world = runs["worlds"][runtime]
     calls = [json.loads(line) for line in (world.dsh / "calls.jsonl").read_text().splitlines()]
     first, fixup = [call["prompt"] for call in calls if call["node"] == "emit"]
-    told = ("Before you stop, run `refactory-targeted-tests` and fix what fails. It runs "
-            "exactly what the self-check will run for your change. ")
-    assert f"{told}No self-check has timed these tests yet.\n" in first
-    assert f"{told}The last self-check's tests took about " in fixup
     for prompt in (first, fixup):
-        assert "none yet" not in prompt and "Your targeted test command" not in prompt
-        assert "Do not run the whole test suite: the full check runs after you finish" in prompt
-        assert "Do not wrap `refactory-targeted-tests` in `timeout`." in prompt
-        assert "twice the time stated" not in prompt
+        assert TEST_SCOPE in prompt
+        assert "refactory-targeted-tests" not in prompt and "whole test suite" not in prompt
+        assert "`timeout`" not in prompt and "revert that change" not in prompt
         assert "5m" not in prompt and "{{builder_tests}}" not in prompt
 
 
@@ -1070,7 +1076,7 @@ def _complex_world(base: Path, gh_shim: Path, answers: list[Any]) -> World:
     (dsh / "scenario.json").write_text(json.dumps(_COMPLEX_SCRIPT))
     (dsh / "owner-script.json").write_text(json.dumps({"answers": answers}))
     launcher = dsh / "dsh"
-    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_DSH}" --scenario "{dsh}" '
+    launcher.write_text(f'#!/bin/sh\nexec "{PYTHON}" "{FAKE_DSH}" --scenario "{dsh}" '
                         f'--owner "{OWNER}" --node-bin "{NODE}" "$@"\n')
     launcher.chmod(0o755)
     env = {key: value for key, value in os.environ.items()
@@ -1278,7 +1284,7 @@ def test_halt_inside_fork_branch_both_runtimes(tmp_path, _real_gh_shim):
     (dsh / "scenario.json").write_text("{}")
     (dsh / "owner-script.json").write_text(json.dumps({"answers": []}))
     launcher = dsh / "dsh"
-    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_DSH}" --scenario "{dsh}" '
+    launcher.write_text(f'#!/bin/sh\nexec "{PYTHON}" "{FAKE_DSH}" --scenario "{dsh}" '
                         f'--owner "{OWNER}" --node-bin "{NODE}" "$@"\n')
     launcher.chmod(0o755)
     env = {key: value for key, value in os.environ.items()
