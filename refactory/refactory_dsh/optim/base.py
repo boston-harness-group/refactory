@@ -25,6 +25,7 @@ from typing import Any, Sequence
 
 from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn import validate_state
+from refactory_dsh.nn.graph import GraphError
 from refactory_dsh.nn.knob import Knob
 from refactory_dsh.nn.validate import Invariant
 
@@ -795,6 +796,8 @@ class Optimizer:
                     state = nn_edits.apply(edit, before_step, edit_reports=reports)
             except nn_edits.EditError as exc:
                 return [_at(f"{exc.code}: {exc}", index, steps)]
+            except GraphError as exc:
+                return [_at(f"E-precondition: {exc}", index, steps)]
             except Exception as exc:  # an operator bug is reported, not swallowed
                 return [_at(f"E-internal: {type(exc).__name__}: {exc}", index, steps)]
             missed = _patch_targets_missing(edit, reports)

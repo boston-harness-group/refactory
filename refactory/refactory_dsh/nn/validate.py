@@ -1006,6 +1006,11 @@ def available_inputs(graph: Graph) -> dict[str, set[tuple[str, str]]]:
     ends = {join: [_branch_ends(graph, branch, join)
                    for branch in fork_branches(graph, graph.nodes[fork], join)]
             for join, fork in joined.items()}
+    optional_branches: dict[str, list[bool]] = {
+        join: [target in graph.nodes[fork].optional_targets
+               for target in graph.nodes[fork].targets]
+        for join, fork in joined.items()
+    }
     # Only what the run can reach feeds a node: an unreachable predecessor (V2's to
     # report) leaves nothing on a path, and nothing is guaranteed at an unreachable node.
     reachable = graph.reachable()
@@ -1031,8 +1036,9 @@ def available_inputs(graph: Graph) -> dict[str, set[tuple[str, str]]]:
                 continue
             if node_id in joined:
                 new = set(avail[joined[node_id]])
-                for branch_ends in ends[node_id]:
-                    if branch_ends:
+                opt = optional_branches.get(node_id, [])
+                for i, branch_ends in enumerate(ends[node_id]):
+                    if branch_ends and not (i < len(opt) and opt[i]):
                         new |= set.intersection(*(left_by(end, "out") for end in branch_ends))
             else:
                 incoming = [left_by(source, how) for source, how in preds[node_id]]

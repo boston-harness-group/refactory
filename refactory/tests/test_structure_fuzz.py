@@ -282,6 +282,56 @@ def test_downstream_ids_does_not_crash_on_a_graph_with_an_ungated_cycle():
     assert result == {"a", "b", "check"}
 
 
+def test_graph_error_in_attempt_path_is_a_refusal_not_e_internal(monkeypatch):
+    """A GraphError raised inside ``nn_edits.apply`` must be caught by the attempt
+    path as E-precondition, not escape as E-internal (#806 finding 1)."""
+    from refactory_dsh.nn.graph import GraphError
+    from refactory_dsh.optim import Candidate, base as optim_base
+
+    seed = sf.seeds()["fuzz_data_pass"]
+    applier = sf.Applier(seed)
+    parent = Candidate.from_state(applier.seed_state)
+    edit = {"op": "loop", "step": "report",
+            "judge": "structure_fuzz_graphs:proceed"}
+
+    def _apply_raises(ed, state, **kw):
+        raise GraphError("cycle ['a','b','c'] has 3 gates after explicit "
+                         "reloop edges are removed")
+
+    monkeypatch.setattr(optim_base.nn_edits, "apply", _apply_raises)
+    outcome = applier.attempt(parent, edit, set())
+    assert isinstance(outcome, list), "GraphError should be caught as a refusal"
+    assert any(r.startswith("E-precondition") for r in outcome), (
+        f"GraphError must map to E-precondition, not E-internal: {outcome}")
+
+
+def test_required_read_from_optional_fork_branch_is_refused():
+    """An op with required_reads referencing a file produced only by an optional fork
+    branch must be refused by V15 (#806 finding 2)."""
+    from refactory_dsh import nn
+    from refactory_dsh.nn import validate_state
+
+    graph = nn.Graph()
+    graph.add(nn.Node("start", "op", call="json:dumps", writes=("a.txt",)))
+    graph.add(nn.Node("fork", "fork", targets=("left", "right"),
+                      optional_targets=("left", "right")))
+    graph.add(nn.Node("left", "op", call="json:dumps", writes=("left.txt",)))
+    graph.add(nn.Node("right", "op", call="json:dumps", writes=("right.txt",)))
+    graph.add(nn.Node("join", "join", sources=("left", "right")))
+    graph.add(nn.Node("reader", "op", call="json:dumps",
+                      reads=("left.txt",), required_reads=("left.txt",),
+                      writes=("out.txt",)))
+    graph.connect("start", "fork")
+    graph.connect("fork", "join")
+    graph.connect("left", "join")
+    graph.connect("right", "join")
+    graph.connect("join", "reader")
+
+    issues = validate_state({"graph": graph.to_state(), "knobs": {}})
+    assert any(i.code == "V15" and "reader" in i.node for i in issues), (
+        f"V15 should refuse required_reads from optional branches: {issues}")
+
+
 def test_rendered_copy_excludes_internal_node_fields():
     """When a ``takes_over`` insert makes the edit layer set ``renames`` on a node,
     ``_rendered_copy`` must not include that field: the product's
