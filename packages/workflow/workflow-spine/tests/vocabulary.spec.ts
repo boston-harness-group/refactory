@@ -508,6 +508,34 @@ describe('cross-runtime parity', () => {
     }
   })
 
+  it('fields Python emits that the spine does not read are walker-only or graph-build-time', () => {
+    const spineReads: Record<string, string[]> = {
+      AgentNode: ['id', 'reads', 'writes', 'prompt_template', 'system_prompt', 'model', 'role',
+        'resource_role', 'max_iterations', 'missing_on_crash', 'falls_back', 'workspace', 'route',
+        'tool_policy', 'dispatch_command', 'command_timeout_s'],
+      FnNode: ['id', 'reads', 'writes', 'command', 'command_timeout_s', 'knob_outputs', 'knobs',
+        'produces', 'falls_back', 'notes'],
+      GateNode: ['id', 'reads', 'writes', 'evaluator_type', 'evaluator_command', 'gate_prompt',
+        'max_iterations', 'on_exhausted', 'command_timeout_s'],
+      ForkNode: ['id', 'targets', 'optional_targets'],
+      JoinNode: ['id', 'sources'],
+      DataNode: ['id', 'reads', 'writes', 'task_ref', 'source_path', 'source_format',
+        'inline_items', 'subgraph_entry', 'subgraph_exit', 'limit', 'parallelism'],
+    }
+    const walkerOnlyFields = [
+      'blocking', 'evaluator_role', 'max_items', 'post_checks',
+      'shuffle', 'shuffle_seed', 'keeps_tool_markup',
+    ]
+    for (const field of walkerOnlyFields) {
+      const inIr = Object.entries(IR_NODE_FIELDS).some(
+        ([, fields]) => (fields as readonly string[]).includes(field),
+      )
+      expect(inIr, `${field} should be in the Python IR`).toBe(true)
+      const inSpine = Object.values(spineReads).some(fields => fields.includes(field))
+      expect(inSpine, `${field} should NOT be in the spine reads (it is walker-only)`).toBe(false)
+    }
+  })
+
   it('run status terminal names match the Python IR', () => {
     expect([...RUN_STATUS_TERMINAL].sort()).toEqual([...IR_STATUS_TERMINAL].sort())
   })

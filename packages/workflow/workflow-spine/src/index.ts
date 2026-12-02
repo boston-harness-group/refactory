@@ -201,7 +201,7 @@ const DEFAULT_CEO_DENY = [
 export const Config = z.object({
   graph: z.any(),
   toolPrefix: z.string().default('wf'),
-  maxIterations: z.natural().default(3),
+  maxIterations: z.natural().default(500),
   interactiveOpen: z.boolean().default(false),
   personAttached: z.boolean().default(false),
   openCommand: z.string().default(''),
