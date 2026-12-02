@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
 from typing import Any
 
 from refactory_dsh.graph_op import attempt_op
@@ -67,7 +68,9 @@ SKELETON_PROMPT = (
     "`text`.\n"
     "- `parallelize`: run steps in parallel. Fields: `steps` (list of step "
     "ids), `copies`.\n"
-    "- `map`: apply a step to each item. Fields: `step`.\n\n"
+    "- `map`: apply a step to each item in a list. Fields: `after` (the step "
+    "whose output contains the list), `over` (the fact or file naming the list), "
+    "optionally `text` (what to do with one element) and `combine`.\n\n"
     "Rules:\n"
     "1. Each operator is validated by the outer loop. If one is refused, the "
     "builder hand-writes that part.\n"
@@ -136,6 +139,10 @@ def build_seed_state(
 def apply_operator_plan(
     seed_state: dict[str, Any],
     ops: list[dict[str, Any]],
+    *,
+    invariants: tuple = (),
+    protected: tuple[str, ...] = (),
+    graders: tuple[str, ...] = (),
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     """Apply a sequence of operators to a seed state.
 
@@ -148,7 +155,8 @@ def apply_operator_plan(
     refused: list[dict[str, Any]] = []
 
     for edit in ops:
-        outcome = attempt_op(state, edit)
+        outcome = attempt_op(state, edit, invariants=invariants,
+                             protected=protected, graders=graders)
         if isinstance(outcome, list):
             refused.append({"edit": edit, "reasons": outcome})
             log.info("skeleton: operator refused: %s — %s", edit.get("op"), outcome)
@@ -168,7 +176,7 @@ def build_skeleton(ctx: Any) -> dict[str, Any]:
     """
     workdir = ctx.workdir
     task_ref = str(ctx.facts.get("task_ref") or "")
-    data_node_active = bool(ctx.facts.get("data_node") or task_ref)
+    data_node_active = bool(ctx.knob("data_node", False) or task_ref)
 
     plan_path = workdir / OPERATOR_PLAN_FILE
     if not plan_path.exists():
@@ -177,15 +185,33 @@ def build_skeleton(ctx: Any) -> dict[str, Any]:
             "skeleton_status": "no operator plan found",
         }
 
+    raw = plan_path.read_text()
+    raw = re.sub(r"^```(?:json)?\s*\n", "", raw.strip(), flags=re.MULTILINE)
+    raw = re.sub(r"\n```\s*$", "", raw.strip(), flags=re.MULTILINE)
     try:
-        plan = json.loads(plan_path.read_text())
+        plan = json.loads(raw)
     except (json.JSONDecodeError, OSError) as exc:
         return {
             "skeleton_built": False,
             "skeleton_status": f"operator plan is not valid JSON: {exc}",
         }
 
-    ops = plan if isinstance(plan, list) else plan.get("ops", [])
+    if isinstance(plan, dict):
+        ops = plan.get("ops", [])
+    elif isinstance(plan, list):
+        ops = plan
+    else:
+        return {
+            "skeleton_built": False,
+            "skeleton_status": f"operator plan must be a JSON object or array, got {type(plan).__name__}",
+        }
+
+    if not isinstance(ops, list) or not all(isinstance(e, dict) for e in ops):
+        return {
+            "skeleton_built": False,
+            "skeleton_status": "operator plan 'ops' must be an array of objects",
+        }
+
     if not ops:
         return {
             "skeleton_built": False,

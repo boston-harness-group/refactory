@@ -417,6 +417,7 @@ class CreateFastMode(CreateMode):
             ), reads=("brief.json", "design.md", "survey.json", "repair.txt", "check-record.json",
                       "api.md", "reference.md"),
             writes=(repo_change.EMIT_FILE,), produces=("emit",),
+            knobs=("structure_via_operators",),
             feedback_keys=("repair_feedback",),
             workspace=dict(BUILDER_WORKSPACE),
             timeout_s=BUILDER_TIMEOUT_S,
@@ -482,9 +483,6 @@ class CreateFastMode(CreateMode):
         # ── edges ──
         graph.connect("prepare", "survey")
         graph.connect("survey", SHORT_RESEARCH)
-        # wire_front_end_short wired: short_research → short_design →
-        # check_design_claims → gate_design_review → gate_strategy,
-        # gate_strategy → short_design (reloop).
         if self.values().get("structure_via_operators"):
             graph.connect(APPROVAL, "route_skeleton", condition="proceed")
             graph.connect("route_skeleton", "emit", condition="proceed")

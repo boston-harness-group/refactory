@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import copy
 import json
-import pprint
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +31,10 @@ def _frozen_knobs(state: dict[str, Any]) -> list[str]:
     """Knob names whose spec declares them frozen."""
     return [name for name, entry in (state.get("knobs") or {}).items()
             if (entry.get("spec") or {}).get("frozen")]
+
+
+def _graphop_state_path(package_root: Path, mode_name: str) -> Path:
+    return package_root / f"_graphop_{mode_name}.json"
 
 
 def attempt_op(
@@ -93,7 +96,15 @@ def apply_graph_op(
 
     _package, mode_class = registry.resolve(project, mode_id)
     mode = mode_class()
-    parent_state = mode.state_dict()
+
+    package_name = mode_id.split("/", 1)[0]
+    mode_name = mode_id.split("/", 1)[1]
+    package_root = registry.workspace_root(project) / package_name
+    saved = _graphop_state_path(package_root, mode_name)
+    if saved.exists():
+        parent_state = json.loads(saved.read_text())
+    else:
+        parent_state = mode.state_dict()
     parent = Candidate.from_state(parent_state)
 
     edit: dict[str, Any] = {"op": op_name, **op_args}
@@ -135,8 +146,7 @@ def apply_graph_op(
     if dry_run:
         return result
 
-    package_name = mode_id.split("/", 1)[0]
-    _write_state(package_name, mode_id, parent_state, new_state, edit, project)
+    _write_state(package_name, mode_id, new_state, edit, project)
 
     return result
 
@@ -144,45 +154,24 @@ def apply_graph_op(
 def _write_state(
     package_name: str,
     mode_id: str,
-    parent_state: dict[str, Any],
     new_state: dict[str, Any],
     edit: dict[str, Any],
     project: Path,
 ) -> None:
-    """Write the operator-edited state back into the package.
+    """Write the operator-edited state to a JSON overlay file.
 
-    Uses the adopt-style pinned-state pattern: a ``mode.py`` that subclasses the
-    original mode and pins the new state as a ``PINNED`` dict literal. The
-    package's other files stay untouched.
+    Writes ``_graphop_<mode>.json`` alongside mode.py so the original source is
+    never overwritten. Subsequent ``apply_graph_op`` calls read from this file,
+    allowing chained edits. The package's mode.py and all its mode classes stay
+    intact.
     """
     package_root = registry.workspace_root(project) / package_name
     if not package_root.is_dir():
         raise GraphOpError(f"package directory {package_root} does not exist")
 
-    _package, mode_class = registry.resolve(project, mode_id)
     mode_name = mode_id.split("/", 1)[1]
-    class_name = mode_class.__name__
-
-    source = (
-        '"""An operator-edited mode: a structural operator applied to an existing mode.\n\n'
-        f"Edited from `{mode_id}` via `graph-op`. The class is the one the operator\n"
-        "was applied to, so its ops, its knobs and its `score()` are the same code;\n"
-        "only the state differs. Written by `refactory_dsh.graph_op`; edit it like\n"
-        "any other mode.\n"
-        '"""\n\n'
-        "from __future__ import annotations\n\n"
-        "from typing import Any\n\n"
-        f"from {mode_class.__module__} import {class_name}\n\n"
-        "#: The operator-edited state.\n"
-        f"PINNED: dict[str, Any] = {pprint.pformat(new_state, width=88, sort_dicts=True)}\n\n\n"
-        f"class Edited({class_name}):\n"
-        '    """The mode after a structural operator, pinned."""\n\n'
-        f"    name = {mode_name!r}\n\n"
-        "    def __init__(self, state: dict[str, Any] | None = None) -> None:\n"
-        "        super().__init__(state=state if state is not None else PINNED)\n"
-    )
-
-    (package_root / "mode.py").write_text(source)
+    state_path = _graphop_state_path(package_root, mode_name)
+    state_path.write_text(json.dumps(new_state, indent=2, default=str))
 
     origin_path = package_root / registry.ORIGIN
     origin: dict[str, Any] = {}
@@ -191,14 +180,11 @@ def _write_state(
             origin = json.loads(origin_path.read_text())
         except (json.JSONDecodeError, OSError):
             pass
-    if "revision_of" not in origin:
-        origin["revision_of"] = mode_id
+    origin["revision_of"] = mode_id
     ops_log = origin.get("graph_ops", [])
     ops_log.append(copy.deepcopy(edit))
     origin["graph_ops"] = ops_log
     origin_path.write_text(json.dumps(origin, indent=2, default=str))
-
-    registry.install_workspace(project)
 
 
 def main(argv: list[str] | None = None) -> int:

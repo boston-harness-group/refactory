@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -218,7 +219,7 @@ def test_unknown_operator_refused():
 
 
 def test_frozen_knob_is_protected():
-    """An edit that changes a frozen knob is refused."""
+    """An edit that changes a frozen knob is refused by Optimizer.attempt."""
     mode = FixtureMode()
     result = _attempt(mode, {
         "op": "set_knob", "name": "frozen_knob", "value": "changed",
@@ -228,28 +229,24 @@ def test_frozen_knob_is_protected():
 
 
 def test_protected_node_cannot_be_removed():
-    """Removing a protected node is refused with E-protected."""
-    mode = FixtureMode()
-    result = _attempt(mode, {"op": "remove_node", "id": "finish"})
-    assert isinstance(result, list), "should have been refused"
-    assert any("E-protected" in r or "protected" in r.lower() for r in result)
+    """Removing a protected node is refused via apply_graph_op."""
+    with pytest.raises(GraphOpError, match="(?i)protected"):
+        with _patch_registry(FixtureMode):
+            apply_graph_op("test_pkg/fixture", "remove",
+                           {"step": "finish"}, dry_run=True)
 
 
 # ── mutation check: validation is really applied ──────────────────────────
 
 
 def test_validation_catches_dangling_edge():
-    """An edit that leaves a dangling reference is refused by validation."""
-    mode = FixtureMode()
-    result = _attempt(mode, {
-        "op": "insert", "after": "work", "kind": "op",
-        "call": "nonexistent_module:nonexistent_function",
-        "text": "import nonexistent_module",
-    })
-    # This should either be refused (validation) or accepted. The key test is
-    # that if the call is bogus, validation catches it.
-    if isinstance(result, list):
-        assert len(result) >= 1
+    """Inserting after a nonexistent node is refused by apply_graph_op."""
+    with pytest.raises(GraphOpError):
+        with _patch_registry(FixtureMode):
+            apply_graph_op("test_pkg/fixture", "insert", {
+                "after": "nonexistent_node", "kind": "agent",
+                "text": "No such node.",
+            }, dry_run=True)
 
 
 # ── apply_graph_op integration tests (with disk) ─────────────────────────
@@ -279,9 +276,8 @@ def test_apply_graph_op_dry_run_does_not_write(tmp_path, monkeypatch):
 
 
 def test_apply_graph_op_writes_state_and_origin(tmp_path, monkeypatch):
-    """A non-dry-run apply writes mode.py and .origin.json."""
+    """A non-dry-run apply writes _graphop_<mode>.json and .origin.json."""
     monkeypatch.setattr(registry, "workspace_root", lambda project: tmp_path)
-    monkeypatch.setattr(registry, "install_workspace", lambda project: None)
     pkg_dir = tmp_path / "test_pkg"
     pkg_dir.mkdir()
     (pkg_dir / "__init__.py").write_text("pass\n")
@@ -293,9 +289,11 @@ def test_apply_graph_op_writes_state_and_origin(tmp_path, monkeypatch):
                             _valid_insert(), dry_run=False, project=tmp_path)
 
     assert result["dry_run"] is False
-    mode_py = (pkg_dir / "mode.py").read_text()
-    assert "PINNED" in mode_py
-    assert "Edited" in mode_py
+    state_file = pkg_dir / "_graphop_fixture.json"
+    assert state_file.exists(), "state overlay file not created"
+    saved = json.loads(state_file.read_text())
+    assert "graph" in saved
+    assert (pkg_dir / "mode.py").read_text() == "pass\n", "mode.py must not be overwritten"
 
     origin = json.loads((pkg_dir / ".origin.json").read_text())
     assert origin["revision_of"] == "test_pkg/fixture"
@@ -305,15 +303,14 @@ def test_apply_graph_op_writes_state_and_origin(tmp_path, monkeypatch):
 
 
 def test_origin_accumulates_ops(tmp_path, monkeypatch):
-    """.origin.json accumulates multiple graph-op entries."""
+    """.origin.json accumulates multiple graph-op entries and always updates revision_of."""
     monkeypatch.setattr(registry, "workspace_root", lambda project: tmp_path)
-    monkeypatch.setattr(registry, "install_workspace", lambda project: None)
     pkg_dir = tmp_path / "test_pkg"
     pkg_dir.mkdir()
     (pkg_dir / "__init__.py").write_text("pass\n")
     (pkg_dir / "mode.py").write_text("pass\n")
     (pkg_dir / ".origin.json").write_text(json.dumps({
-        "revision_of": "test_pkg/fixture",
+        "revision_of": "old_pkg/old_mode",
         "graph_ops": [
             {"op": "insert", "after": "x", "kind": "agent", "text": "earlier"},
         ],
@@ -327,7 +324,7 @@ def test_origin_accumulates_ops(tmp_path, monkeypatch):
     }, dry_run=False, project=tmp_path)
 
     origin = json.loads((pkg_dir / ".origin.json").read_text())
-    assert origin["revision_of"] == "test_pkg/fixture"
+    assert origin["revision_of"] == "test_pkg/fixture", "revision_of must update on every edit"
     assert len(origin["graph_ops"]) == 2
     assert origin["graph_ops"][0]["op"] == "insert"
     assert origin["graph_ops"][1]["op"] == "loop"
@@ -357,34 +354,87 @@ def test_unsound_op_leaves_package_unchanged(tmp_path, monkeypatch):
 
 
 def test_attempt_validates_not_just_precheck():
-    """Confirm that attempt runs the full validation, not just precheck.
+    """Full validation through apply_graph_op: a valid insert succeeds and
+    produces a graph with the new step; an unsound insert is refused."""
+    with _patch_registry(FixtureMode):
+        result = apply_graph_op("test_pkg/fixture", "insert", {
+            "after": "work", "kind": "agent",
+            "text": "Check the output.", "takes_over": "work",
+        }, dry_run=True)
+    graph = Graph.from_state(result["state"]["graph"])
+    agent_ids = [n for n in graph.nodes if graph.nodes[n].kind == "agent"]
+    assert len(agent_ids) >= 2, "valid insert should add a step"
 
-    We test this by inserting a step that produces an output nothing reads
-    (E-unread): precheck alone would not catch this, but attempt does.
-    """
-    mode = FixtureMode()
-    state = mode.state_dict()
-    parent = Candidate.from_state(state)
-    optimizer = Optimizer()
-    optimizer.answered_gates = True
+    with pytest.raises(GraphOpError):
+        with _patch_registry(FixtureMode):
+            apply_graph_op("test_pkg/fixture", "insert", {
+                "after": "nonexistent", "kind": "agent", "text": "fail",
+            }, dry_run=True)
 
-    edit = {
-        "op": "insert", "after": "review", "kind": "agent",
-        "text": "An isolated step.",
-        "produces": ["orphan_fact"],
-    }
-    proposal = Proposal(edit=edit)
-    frozen = _frozen_knobs(state)
-    result = optimizer.attempt(
-        proposal, parent, mode.invariants(), True, frozen, [parent.id],
-        seed_state=state, protected=mode.protected_nodes(),
-        graders=mode.grader_nodes(), record=False,
-    )
-    # The result may or may not be refused (depends on whether the output
-    # reaches a consumer). The important thing is attempt ran full validation.
-    # If it passes, the state is valid; if refused, E-unread is in the reasons.
-    if isinstance(result, list):
-        assert any("E-" in r for r in result)
+
+# ── two ops on a real package: mode.py stays intact ─────────────────────────
+
+
+def test_two_ops_do_not_overwrite_mode_py(tmp_path, monkeypatch):
+    """Apply two ops to a package via apply_graph_op.
+    mode.py must be untouched and all modes (RandomWalk, FixedStep) importable.
+    Uses FixtureMode to have agent steps, copies counting_pack to verify mode.py survival."""
+    import shutil
+
+    monkeypatch.setattr(registry, "workspace_root", lambda project: tmp_path)
+    pkg_src = Path(__file__).resolve().parent.parent / "refactory_packages" / "counting_pack"
+    pkg_dst = tmp_path / "counting_pack"
+    shutil.copytree(pkg_src, pkg_dst, ignore=shutil.ignore_patterns("__pycache__"))
+    original_mode_py = (pkg_dst / "mode.py").read_text()
+
+    monkeypatch.setattr(registry, "resolve",
+                        lambda project, ident: (None, FixtureMode))
+
+    result1 = apply_graph_op("counting_pack/fixture", "loop", {
+        "step": "work", "judge": "agent",
+        "text": "Is the output correct? Say proceed or reloop.",
+    }, project=tmp_path)
+    assert "state" in result1
+
+    result2 = apply_graph_op("counting_pack/fixture", "insert", {
+        "after": "work", "kind": "agent",
+        "text": "Double-check the work.", "takes_over": "work",
+    }, project=tmp_path)
+    assert "state" in result2
+
+    assert (pkg_dst / "mode.py").read_text() == original_mode_py, \
+        "mode.py was overwritten — all other modes would be destroyed"
+    assert (pkg_dst / "_graphop_fixture.json").exists(), \
+        "state overlay file not created"
+
+    from importlib import import_module, reload
+    mod = import_module("refactory_packages.counting_pack.mode")
+    reload(mod)
+    assert hasattr(mod, "RandomWalk"), "RandomWalk class must survive"
+    assert hasattr(mod, "FixedStep"), "FixedStep class must survive"
+
+    final = json.loads((pkg_dst / "_graphop_fixture.json").read_text())
+    graph = Graph.from_state(final["graph"])
+    gates = [n for n in graph.nodes if graph.nodes[n].kind == "gate"]
+    assert len(gates) >= 1, "loop should have added a gate"
+    agents = [n for n in graph.nodes if graph.nodes[n].kind == "agent"]
+    assert len(agents) >= 2, "insert should have added an agent"
+
+
+def test_apply_graph_op_passes_invariants_and_protected():
+    """apply_graph_op forwards the mode's invariants and protected nodes.
+    A valid insert succeeds; removing a protected node is refused."""
+    with _patch_registry(FixtureMode):
+        result = apply_graph_op("test_pkg/fixture", "insert", {
+            "after": "work", "kind": "agent",
+            "text": "Check the work.", "takes_over": "work",
+        }, dry_run=True)
+    assert "state" in result, "valid insert should succeed through apply_graph_op"
+
+    with pytest.raises(GraphOpError, match="(?i)protected"):
+        with _patch_registry(FixtureMode):
+            apply_graph_op("test_pkg/fixture", "remove",
+                           {"step": "finish"}, dry_run=True)
 
 
 # ── skeleton: build_seed_state + apply_operator_plan ───────────────────────
@@ -463,6 +513,21 @@ def test_skeleton_partial_success_reports_both():
     assert len(refused) == 1
 
 
+def _fake_ctx(tmp_path, task_ref="", data_node=False):
+    class FakeCtx:
+        workdir = tmp_path
+        class facts:
+            @staticmethod
+            def get(key):
+                return task_ref if key == "task_ref" and task_ref else None
+        @staticmethod
+        def knob(name, default=None):
+            if name == "data_node":
+                return data_node
+            return default
+    return FakeCtx()
+
+
 def test_build_skeleton_op_writes_state_file(tmp_path):
     """build_skeleton reads operator-plan.json and writes skeleton-state.json."""
     from refactory_dsh.skeleton import (
@@ -473,14 +538,7 @@ def test_build_skeleton_op_writes_state_file(tmp_path):
              "text": "Check it."}]
     (tmp_path / OPERATOR_PLAN_FILE).write_text(json.dumps(plan))
 
-    class FakeCtx:
-        workdir = tmp_path
-        class facts:
-            @staticmethod
-            def get(key):
-                return TASK_REF if key == "task_ref" else None
-
-    result = build_skeleton(FakeCtx())
+    result = build_skeleton(_fake_ctx(tmp_path, task_ref=TASK_REF))
     assert result["skeleton_built"] is True
     assert result["skeleton_applied"] == 1
     assert (tmp_path / SKELETON_STATE_FILE).exists()
@@ -495,15 +553,7 @@ def test_build_skeleton_op_reports_failure_on_empty_plan(tmp_path):
     from refactory_dsh.skeleton import build_skeleton, OPERATOR_PLAN_FILE
 
     (tmp_path / OPERATOR_PLAN_FILE).write_text("[]")
-
-    class FakeCtx:
-        workdir = tmp_path
-        class facts:
-            @staticmethod
-            def get(key):
-                return None
-
-    result = build_skeleton(FakeCtx())
+    result = build_skeleton(_fake_ctx(tmp_path))
     assert result["skeleton_built"] is False
     assert "empty" in result["skeleton_status"]
 
@@ -512,16 +562,108 @@ def test_build_skeleton_op_reports_failure_on_missing_plan(tmp_path):
     """build_skeleton handles a missing operator-plan.json gracefully."""
     from refactory_dsh.skeleton import build_skeleton
 
-    class FakeCtx:
-        workdir = tmp_path
-        class facts:
-            @staticmethod
-            def get(key):
-                return None
-
-    result = build_skeleton(FakeCtx())
+    result = build_skeleton(_fake_ctx(tmp_path))
     assert result["skeleton_built"] is False
     assert "no operator plan" in result["skeleton_status"]
+
+
+def test_build_skeleton_strips_code_fences(tmp_path):
+    """build_skeleton strips markdown code fences before parsing JSON."""
+    from refactory_dsh.skeleton import build_skeleton, OPERATOR_PLAN_FILE, SKELETON_STATE_FILE
+
+    fenced = '```json\n[{"op": "loop", "step": "work", "judge": "agent", "text": "Check."}]\n```'
+    (tmp_path / OPERATOR_PLAN_FILE).write_text(fenced)
+    result = build_skeleton(_fake_ctx(tmp_path, task_ref=TASK_REF))
+    assert result["skeleton_built"] is True
+    assert result["skeleton_applied"] == 1
+
+
+def test_build_skeleton_accepts_object_with_ops_key(tmp_path):
+    """build_skeleton accepts {ops: [...]} format."""
+    from refactory_dsh.skeleton import build_skeleton, OPERATOR_PLAN_FILE
+
+    plan = {"ops": [{"op": "loop", "step": "work", "judge": "agent", "text": "Check."}]}
+    (tmp_path / OPERATOR_PLAN_FILE).write_text(json.dumps(plan))
+    result = build_skeleton(_fake_ctx(tmp_path, task_ref=TASK_REF))
+    assert result["skeleton_built"] is True
+
+
+def test_build_skeleton_rejects_non_dict_entries(tmp_path):
+    """build_skeleton rejects ops entries that are not dicts."""
+    from refactory_dsh.skeleton import build_skeleton, OPERATOR_PLAN_FILE
+
+    plan = {"ops": ["not a dict", 42]}
+    (tmp_path / OPERATOR_PLAN_FILE).write_text(json.dumps(plan))
+    result = build_skeleton(_fake_ctx(tmp_path))
+    assert result["skeleton_built"] is False
+    assert "array of objects" in result["skeleton_status"]
+
+
+def test_build_skeleton_uses_data_node_knob_not_fact(tmp_path):
+    """build_skeleton uses ctx.knob('data_node') not ctx.facts.get('data_node')."""
+    from refactory_dsh.skeleton import build_skeleton, OPERATOR_PLAN_FILE, SKELETON_STATE_FILE
+
+    plan = [{"op": "loop", "step": "work", "judge": "agent", "text": "Check."}]
+    (tmp_path / OPERATOR_PLAN_FILE).write_text(json.dumps(plan))
+    result = build_skeleton(_fake_ctx(tmp_path, data_node=True))
+    assert result["skeleton_built"] is True
+    state = json.loads((tmp_path / SKELETON_STATE_FILE).read_text())
+    graph = Graph.from_state(state["graph"])
+    assert "data" in graph.nodes, "data_node=True via knob should produce data node"
+
+
+def test_documented_operator_examples_accepted_by_attempt_op():
+    """Every operator example in SKELETON_PROMPT is accepted by attempt_op on the seed."""
+    from refactory_dsh.skeleton import build_seed_state
+    from refactory_dsh.graph_op import attempt_op
+
+    seed = build_seed_state(task_ref=TASK_REF, data_node=True)
+    examples = [
+        {"op": "insert", "after": "work", "kind": "agent",
+         "text": "Double-check.", "takes_over": "work"},
+        {"op": "loop", "step": "work", "judge": "agent",
+         "text": "Is the output correct? Say proceed or reloop."},
+        {"op": "fallback", "step": "work", "kind": "agent",
+         "text": "A simpler approach."},
+    ]
+    for ex in examples:
+        result = attempt_op(seed, ex)
+        assert not isinstance(result, list), f"{ex['op']} refused: {result}"
+
+
+def test_loop_route_edited_state_passes_runtime_validation():
+    """A FixtureMode edited with loop + route passes validate_state(resolve_calls=True),
+    the same check both the walker and the spine run before execution."""
+    from refactory_dsh.graph_op import attempt_op
+    from refactory_dsh.nn.validate import validate_state
+
+    mode = FixtureMode()
+    state = mode.state_dict()
+
+    loop_result = attempt_op(state, {
+        "op": "loop", "step": "work", "judge": "agent",
+        "text": "Is the output correct? Say proceed or reloop.",
+    }, invariants=mode.invariants(), protected=mode.protected_nodes(),
+       graders=mode.grader_nodes())
+    assert isinstance(loop_result, Candidate), f"loop refused: {loop_result}"
+
+    route_result = attempt_op(loop_result.state, {
+        "op": "route", "after": "work", "judge": "agent",
+        "text": "Pick the branch.",
+        "to": {"proceed": "review",
+               "revise": {"kind": "agent", "text": "Fix it.", "takes_over": "work"}},
+    }, invariants=mode.invariants(), protected=mode.protected_nodes(),
+       graders=mode.grader_nodes())
+    assert isinstance(route_result, Candidate), f"route refused: {route_result}"
+
+    issues = validate_state(route_result.state, resolve_calls=True)
+    assert issues == [], f"edited state fails runtime validation: {issues}"
+
+    graph = Graph.from_state(route_result.state["graph"])
+    gates = [n for n in graph.nodes if graph.nodes[n].kind == "gate"]
+    assert len(gates) >= 2, "loop + route should produce at least 2 gates"
+    agents = [n for n in graph.nodes if graph.nodes[n].kind == "agent"]
+    assert len(agents) >= 2, "route should add an agent branch"
 
 
 def test_route_skeleton_respects_knob():

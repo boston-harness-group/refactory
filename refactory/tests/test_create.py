@@ -221,8 +221,7 @@ def test_create_mode_is_itself_a_mode():
              "plan", "check_codespec", *plan_step.ROUTERS}
     loop = (LOOP_NODES - {"deliver", "delivery_gate"}) | {"install", "install_gate",
                                                          "start_success_author"}
-    skeleton = {"route_skeleton", "plan_skeleton", "apply_skeleton"}
-    assert set(graph.nodes) == front | loop | skeleton, "the graph is create's front and design's loop"
+    assert set(graph.nodes) == front | loop, "the graph is create's front and design's loop"
     assert {node.kind for node in graph.nodes.values()} == {
         "op", "agent", "gate", "fork", "join",
     }
@@ -1246,9 +1245,7 @@ def test_the_gate_comes_after_the_design_and_its_checks():
     assert routes[("gate_design_review", "reloop")] == "route_redesign"
     assert routes[("route_redesign", "proceed")] == "design"
     assert routes[("gate_design_review", "proceed")] == "gate_strategy"
-    assert routes[("gate_strategy", "proceed")] == "route_skeleton"
-    assert routes[("route_skeleton", "proceed")] == ENTRY
-    assert routes[("route_skeleton", "skeleton")] == "plan_skeleton"
+    assert routes[("gate_strategy", "proceed")] == ENTRY
     assert graph.nodes["gate_design_review"].evaluator == (
         "refactory_dsh.create_ops:gate_package_design_review")
     assert "design.md" in graph.nodes["gate_strategy"].reads
@@ -4413,15 +4410,14 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     prompts = _front_prompts(tmp_path, EditMode if edit else CreateMode,
                              "sympy_pack/exact" if edit else "")
-    from refactory_dsh.create import BUILT_TOOL_RULES, STRUCTURAL_OPS_GUIDANCE
-    from refactory_dsh.skeleton import SKELETON_BUILDER_ADDENDUM
+    from refactory_dsh.create import BUILT_TOOL_RULES
 
     # The design prompt carries design's layout contract, which the build loop's steps read
     # (`design_contract.prompt_contract`), about 1.2k of its size. The builder's carries the
     # rules for an honest built tool (C33), about 1.7k of its size.
     bounds = {"research_director": 6000,
               "synthesize_strategy": 12000, "design": 4200,
-              "emit": 7000 + len(BUILT_TOOL_RULES) + len(STRUCTURAL_OPS_GUIDANCE) + len(SKELETON_BUILDER_ADDENDUM)}
+              "emit": 7000 + len(BUILT_TOOL_RULES)}
     for node, prompt in prompts.items():
         assert len(prompt) < bounds[node], (node, len(prompt))
         assert "def check_identity" not in prompt, node
@@ -4538,16 +4534,30 @@ def test_structure_via_operators_knob_exists_on_all_four_modes():
         assert knobs["structure_via_operators"].default is False
 
 
-def test_skeleton_nodes_wired_in_create_and_fast():
-    """Skeleton nodes are present in create and create_fast graphs."""
+def test_skeleton_nodes_wired_when_knob_on():
+    """When structure_via_operators is ON, skeleton nodes are present and wired."""
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.fast import CreateFastMode
+
+    for mode_cls in (CreateMode, CreateFastMode):
+        mode = mode_cls()
+        mode._knobs["structure_via_operators"]["value"] = True
+        graph = mode.build()
+        assert "route_skeleton" in graph.nodes, f"{mode_cls.name} missing route_skeleton"
+        assert "plan_skeleton" in graph.nodes, f"{mode_cls.name} missing plan_skeleton"
+        assert "apply_skeleton" in graph.nodes, f"{mode_cls.name} missing apply_skeleton"
+        skeleton_edges = [e for e in graph.edges if "skeleton" in e.source or "skeleton" in e.target]
+        assert len(skeleton_edges) >= 4, f"{mode_cls.name} has too few skeleton edges"
+
+
+def test_skeleton_nodes_absent_when_knob_off():
+    """When structure_via_operators is OFF (default), no skeleton nodes exist."""
     from refactory_dsh.create import CreateMode
     from refactory_dsh.fast import CreateFastMode
 
     for mode_cls in (CreateMode, CreateFastMode):
         mode = mode_cls()
         graph = mode.graph()
-        assert "route_skeleton" in graph.nodes, f"{mode_cls.name} missing route_skeleton"
-        assert "plan_skeleton" in graph.nodes, f"{mode_cls.name} missing plan_skeleton"
-        assert "apply_skeleton" in graph.nodes, f"{mode_cls.name} missing apply_skeleton"
-        skeleton_edges = [e for e in graph.edges if "skeleton" in e.source or "skeleton" in e.target]
-        assert len(skeleton_edges) >= 4, f"{mode_cls.name} has too few skeleton edges"
+        assert "route_skeleton" not in graph.nodes, f"{mode_cls.name} has route_skeleton with OFF"
+        assert "plan_skeleton" not in graph.nodes, f"{mode_cls.name} has plan_skeleton with OFF"
+        assert "apply_skeleton" not in graph.nodes, f"{mode_cls.name} has apply_skeleton with OFF"

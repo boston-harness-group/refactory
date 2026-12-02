@@ -982,6 +982,10 @@ class CreateMode(build_loop.LoopLimits, Mode):
         ))
         # ── the build loop ──
         install, install_gate = create_delivery_nodes()
+        emit_reads = CREATE_EMIT_READS
+        if self.values().get("structure_via_operators"):
+            from refactory_dsh.skeleton import SKELETON_STATE_FILE
+            emit_reads = emit_reads + (SKELETON_STATE_FILE,)
         wire_build_loop(
             graph,
             emit_prompt=CREATE_EMIT_PROMPT,
@@ -991,7 +995,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
             acceptance="package",
             defaults={name: knob.default for name, knob in self.declare().items()},
             values=self.values(),
-            emit_reads=CREATE_EMIT_READS,
+            emit_reads=emit_reads,
             pitfalls=False,
             review_notes={"code_reviewer": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW + CODESPEC_REVIEW,
                           "qa_director": (QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW
@@ -1000,6 +1004,10 @@ class CreateMode(build_loop.LoopLimits, Mode):
             report_produces=("created",),
             codespec=True,
         )
+
+        emit = graph.nodes["emit"]
+        graph.nodes["emit"] = replace(emit,
+                                      knobs=emit.knobs + ("structure_via_operators",))
 
         verifier = graph.nodes["verifier"]
         graph.nodes["verifier"] = replace(verifier,
@@ -1031,40 +1039,41 @@ class CreateMode(build_loop.LoopLimits, Mode):
         graph.connect("route_redesign", "plan", condition="merged")
         graph.connect("scope_reloop", "route_redesign", condition="document")
         graph.connect("scope_reloop", "route_plan", condition="approach")
-        # ── skeleton step (behind structure_via_operators knob) ──
-        graph.add(Node(
-            "route_skeleton", "gate",
-            evaluator=f"{SKELETON}:route_skeleton",
-            knobs=("structure_via_operators",),
-            max_iterations=2,
-            notes=(steering.ROUTER_MARK + " route to skeleton builder or straight "
-                   "to the build loop based on structure_via_operators"),
-        ))
-        from refactory_dsh.skeleton import OPERATOR_PLAN_FILE, SKELETON_STATE_FILE
-        graph.add(Node(
-            "plan_skeleton", "agent",
-            prompt_template=SKELETON_PROMPT,
-            reads=("design.md", "brief.json"),
-            writes=(OPERATOR_PLAN_FILE,),
-            produces=("operator_plan",),
-            tool_policy="none",
-            notes="translate the approved design into a sequence of structural operators",
-        ))
-        graph.add(Node(
-            "apply_skeleton", "op",
-            call=f"{SKELETON}:build_skeleton",
-            reads=(OPERATOR_PLAN_FILE,),
-            writes=(SKELETON_STATE_FILE,),
-            produces=("skeleton_built", "skeleton_status", "skeleton_applied",
-                      "skeleton_refused", "skeleton_refused_detail"),
-            notes="apply the operator plan to a minimal seed and produce the skeleton state",
-        ))
-
-        graph.connect(APPROVAL, "route_skeleton", condition="proceed")
-        graph.connect("route_skeleton", build_loop.ENTRY, condition="proceed")
-        graph.connect("route_skeleton", "plan_skeleton", condition="skeleton")
-        graph.connect("plan_skeleton", "apply_skeleton")
-        graph.connect("apply_skeleton", build_loop.ENTRY)
+        if self.values().get("structure_via_operators"):
+            from refactory_dsh.skeleton import OPERATOR_PLAN_FILE, SKELETON_STATE_FILE
+            graph.add(Node(
+                "route_skeleton", "gate",
+                evaluator=f"{SKELETON}:route_skeleton",
+                knobs=("structure_via_operators",),
+                max_iterations=2,
+                notes=(steering.ROUTER_MARK + " route to skeleton builder or straight "
+                       "to the build loop based on structure_via_operators"),
+            ))
+            graph.add(Node(
+                "plan_skeleton", "agent",
+                prompt_template=SKELETON_PROMPT,
+                reads=("design.md", "brief.json"),
+                writes=(OPERATOR_PLAN_FILE,),
+                produces=("operator_plan",),
+                tool_policy="none",
+                notes="translate the approved design into a sequence of structural operators",
+            ))
+            graph.add(Node(
+                "apply_skeleton", "op",
+                call=f"{SKELETON}:build_skeleton",
+                reads=(OPERATOR_PLAN_FILE,),
+                writes=(SKELETON_STATE_FILE,),
+                produces=("skeleton_built", "skeleton_status", "skeleton_applied",
+                          "skeleton_refused", "skeleton_refused_detail"),
+                notes="apply the operator plan to a minimal seed and produce the skeleton state",
+            ))
+            graph.connect(APPROVAL, "route_skeleton", condition="proceed")
+            graph.connect("route_skeleton", build_loop.ENTRY, condition="proceed")
+            graph.connect("route_skeleton", "plan_skeleton", condition="skeleton")
+            graph.connect("plan_skeleton", "apply_skeleton")
+            graph.connect("apply_skeleton", build_loop.ENTRY)
+        else:
+            graph.connect(APPROVAL, build_loop.ENTRY, condition="proceed")
         return graph
 
 
