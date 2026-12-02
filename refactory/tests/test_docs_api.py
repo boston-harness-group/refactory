@@ -115,6 +115,18 @@ def test_the_documents_name_only_modules_that_import(path):
         __import__(module)
 
 
+def test_concepts_describes_the_val_test_selection_path():
+    """Since #839, a task with a val split selects on val and audits on test.
+    The concepts page must say so, not claim everything uses training+holdout."""
+    text = (DOCS / "concepts.md").read_text()
+    assert "selects on val" in text or "selected on val" in text, (
+        "concepts.md must describe the val-based selection path introduced in #839"
+    )
+    assert "audited on test" in text or "audit on test" in text or "audited on test items" in text, (
+        "concepts.md must describe the test-part audit for tasks with a val split"
+    )
+
+
 def test_the_architecture_overview_states_the_rule_codes_it_claims():
     """The doc's rule table is the code's rule table, in both directions."""
     from refactory_dsh.nn import RULES
