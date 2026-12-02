@@ -83,7 +83,9 @@ uv run refactory leaderboard --run .factory/loop/first-search
 uv run refactory best --run .factory/loop/first-search
 ```
 
-8 candidates, score 0.875 → 0.955. Keep the winner as a new package:
+8 candidates, score 0.875 → 0.955. Keep the winner as a new package — `adopt`
+writes the winner's graph and knob defaults as readable `build()` and `declare()`
+methods, so the adopted mode is ordinary Python you can read and edit:
 
 ```bash
 uv run refactory adopt --run .factory/loop/first-search --as first_tuned

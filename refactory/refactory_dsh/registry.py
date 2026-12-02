@@ -830,13 +830,18 @@ def verify(project: Path, name: str | None = None) -> dict[str, list[str]]:
                 problems.append(f"requires {required!r}, which is not installed")
         for mode_class in package.modes:
             identifier = f"{package_name}/{mode_class.name}"
-            # Legacy adopted packages pass a PINNED state dict through __init__
-            # instead of rendering build() and declare(). They still work, but
-            # re-adopting writes readable code.
             mode_module = sys.modules.get(mode_class.__module__)
-            if mode_module is not None and hasattr(mode_module, "PINNED"):
+            has_pinned = mode_module is not None and hasattr(mode_module, "PINNED")
+            has_adopted = getattr(mode_class, "adopted", False) is True
+            if has_pinned and not has_adopted:
                 problems.append(
-                    f"WARN: {identifier}: legacy pinned state; re-adopt to convert"
+                    f"WARN: {identifier}: uses a PINNED state literal and is not "
+                    "marked adopted; re-adopt with the current tool to convert to code"
+                )
+            elif has_pinned:
+                problems.append(
+                    f"WARN: {identifier}: uses a PINNED state literal instead of "
+                    "rendered build()/declare(); re-adopt to convert to code"
                 )
             try:
                 mode = mode_class()

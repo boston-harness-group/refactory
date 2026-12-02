@@ -396,7 +396,7 @@ def _mode_source(
     """
     from refactory_dsh.render_mode import render_build, render_declare
 
-    cls_name = _class_name(package, mode_name, project)
+    module, cls_name = _resolve_mode_class(package, mode_name, project)
     build_src = render_build(state)
     declare_src = render_declare(state)
 
@@ -410,7 +410,7 @@ def _mode_source(
         "from __future__ import annotations\n\n"
         "from refactory_dsh.nn.graph import Graph, Node\n"
         "from refactory_dsh.nn.knob import Knob\n\n"
-        f"from refactory_packages.{package}.mode import {cls_name}\n\n\n"
+        f"from {module} import {cls_name}\n\n\n"
         f"class Adopted({cls_name}):\n"
         '    """The winner of a run, as a mode of its own."""\n\n'
         f"    name = {mode_name!r}\n"
@@ -420,21 +420,78 @@ def _mode_source(
     )
 
 
-def _class_name(package: str, mode_name: str, project: Path) -> str:
-    """The class named by a mode, read from the package rather than guessed.
+def _resolve_mode_class(package: str, mode_name: str, project: Path
+                        ) -> tuple[str, str]:
+    """The module path and class name for a mode, read from the package.
 
-    ``project`` is required rather than defaulted: the searched package may be a
-    workspace package, and the run happened in its own process, so this one has to
-    install that root itself or the import fails for a mode it just searched.
+    Returns ``(module, class_name)`` so the import in the generated source
+    points to the class's own module, not a guessed ``<package>.mode``.
     """
     loaded = registry.load(package, project)
     for mode_class in loaded.modes:
         if mode_class.name == mode_name:
-            return mode_class.__name__
+            return mode_class.__module__, mode_class.__qualname__
     raise AdoptionError(
         f"{package} has no mode {mode_name!r}; known: "
         f"{[m.name for m in loaded.modes]}"
     )
+
+
+def _verify_round_trip(
+    mode_class: type, winner_state: dict[str, Any], destination: Path
+) -> None:
+    """Construct the written mode and compare its state with the winner's.
+
+    Refuses (cleans up *destination*) on any mismatch so a silently-wrong
+    adoption is never committed.  ``render_declare`` bakes the value as the
+    new default, so ``spec.default`` is expected to change; every other field
+    — values, graph, ports, memory, spec kind/lo/hi/enum/frozen — must match.
+    """
+    import shutil
+
+    adopted = mode_class()
+    got = adopted.state_dict()
+    mismatches: list[str] = []
+
+    if got["graph"] != winner_state["graph"]:
+        mismatches.append("graph differs")
+
+    winner_knobs = winner_state.get("knobs") or {}
+    got_knobs = got.get("knobs") or {}
+    if set(got_knobs) != set(winner_knobs):
+        extra = set(got_knobs) - set(winner_knobs)
+        missing = set(winner_knobs) - set(got_knobs)
+        parts = []
+        if extra:
+            parts.append(f"extra knobs {sorted(extra)}")
+        if missing:
+            parts.append(f"missing knobs {sorted(missing)}")
+        mismatches.append("; ".join(parts))
+    for kname in winner_knobs:
+        if kname not in got_knobs:
+            continue
+        orig = winner_knobs[kname]
+        actual = got_knobs[kname]
+        if actual["value"] != orig["value"]:
+            mismatches.append(
+                f"knob {kname!r}: value {actual['value']!r} != winner {orig['value']!r}"
+            )
+        orig_spec = {k: v for k, v in orig["spec"].items() if k != "default"}
+        got_spec = {k: v for k, v in actual["spec"].items() if k != "default"}
+        if got_spec != orig_spec:
+            mismatches.append(f"knob {kname!r}: spec (excluding default) differs")
+
+    if got.get("ports") != winner_state.get("ports"):
+        mismatches.append("ports differ")
+    if got.get("memory") != winner_state.get("memory"):
+        mismatches.append("memory differs")
+
+    if mismatches:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise AdoptionError(
+            f"round-trip verification failed for {mode_class.name!r}: "
+            + "; ".join(mismatches)
+        )
 
 
 def _check_holdout(run_root: Path, candidate_id: str, *, allow_overfit: bool) -> None:
@@ -565,6 +622,7 @@ def adopt(
 
     registry.install_workspace(project)
     loaded = registry.load(as_name, project)
+    _verify_round_trip(loaded.modes[0], winner["state"], destination)
     result = {
         "package": as_name,
         "mode": f"{as_name}/{loaded.modes[0].name}",
