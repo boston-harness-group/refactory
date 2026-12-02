@@ -13,11 +13,12 @@ and there is no command that turns either into something runnable. The full stat
 in `journal.jsonl` — re-running it reproduces the score exactly — but reading a
 journal by hand is not an interface.
 
-**What adopting produces.** A package whose mode is the winner's state, pinned. The
-mode subclasses the one that was searched, so its ops, its knobs and its `score()`
-are the same code, and only the state differs. That is what makes the comparison
-meaningful: the baseline and the adoption are the same mode at two points in the
-search, which is exactly what D15's "so the baseline stays measurable" asks for.
+**What adopting produces.** A package whose mode is the winner's state, as code. The
+mode subclasses the one that was searched, so its ops and its `score()` are the same
+code; the graph and knob defaults are what the search found, rendered as readable
+``build()`` and ``declare()`` methods. That is what makes the comparison meaningful:
+the baseline and the adoption are the same mode at two points in the search, which is
+exactly what D15's "so the baseline stays measurable" asks for.
 
 **What it never does.** It does not touch the source package. Ordinary adoption
 reads the run; a legacy pending finished-run selection is first recovered into
@@ -38,7 +39,7 @@ from refactory_dsh.loop.config import _tiebreak_key
 from refactory_dsh.optim import Candidate
 from refactory_dsh.paths import project_for_nodes
 
-#: Where the pinned state and the provenance of an adoption live, beside the mode.
+#: Where the provenance of an adoption lives, beside the mode.
 ADOPTED = ".adopted.json"
 
 #: A package's source file. Small on purpose: everything else is inherited.
@@ -386,33 +387,36 @@ def _score_basis(entries: list[dict[str, Any]], candidate_id: str, score: float)
 def _mode_source(
     package: str, mode_name: str, state: dict[str, Any], project: Path
 ) -> str:
-    """The adopted package's mode: the searched class, pinned to the winner's state.
+    """The adopted package's mode as readable code: ``declare()`` and ``build()``.
 
-    Inherited rather than regenerated. A regenerated mode would be a *new*
-    implementation that happens to score the same, and then a comparison against the
-    baseline would be measuring two things at once.
+    The class subclasses the searched one (keeping its ops and ``score()``), with a
+    rendered ``declare()`` whose defaults are the winner's knob values and a rendered
+    ``build()`` that reconstructs the winner's graph.  No state literal, no sidecar
+    file: the code IS the source of truth, readable and editable like any other mode.
     """
-    import pprint
+    from refactory_dsh.render_mode import render_build, render_declare
+
+    cls_name = _class_name(package, mode_name, project)
+    build_src = render_build(state)
+    declare_src = render_declare(state)
 
     return (
-        '"""An adopted mode: the winner of a run, pinned.\n\n'
+        '"""An adopted mode: the winner of a run, as code.\n\n'
         f"Adopted from `{package}/{mode_name}`. The class is the one that was\n"
-        "searched, so its ops, its knobs and its `score()` are the same code; only\n"
-        "the state differs, and the state is what the search found. Written by\n"
-        "`refactory_dsh.adopt`; edit it like any other mode.\n"
+        "searched, so its ops and its `score()` are the same code; the graph and\n"
+        "the knob defaults are what the search found, rendered as `build()` and\n"
+        "`declare()`. Written by `refactory_dsh.adopt`; edit it like any other mode.\n"
         '"""\n\n'
         "from __future__ import annotations\n\n"
-        "from typing import Any\n\n"
-        f"from refactory_packages.{package}.mode import {_class_name(package, mode_name, project)}\n\n"
-        "#: The winning state. A dict literal rather than a sidecar file so the mode\n"
-        "#: is reproducible from the source alone.\n"
-        f"PINNED: dict[str, Any] = {pprint.pformat(state, width=88, sort_dicts=True)}\n\n\n"
-        f"class Adopted({_class_name(package, mode_name, project)}):\n"
+        "from refactory_dsh.nn.graph import Graph, Node\n"
+        "from refactory_dsh.nn.knob import Knob\n\n"
+        f"from refactory_packages.{package}.mode import {cls_name}\n\n\n"
+        f"class Adopted({cls_name}):\n"
         '    """The winner of a run, as a mode of its own."""\n\n'
         f"    name = {mode_name!r}\n"
         "    adopted = True\n\n"
-        "    def __init__(self, state: dict[str, Any] | None = None) -> None:\n"
-        "        super().__init__(state=state if state is not None else PINNED)\n"
+        f"{declare_src}\n\n"
+        f"{build_src}\n"
     )
 
 
