@@ -419,7 +419,8 @@ class TestPnpmTargeting:
 
 # ── scripted mode runs ───────────────────────────────────────────────────
 
-PLAN = "Change only the requested file, preserve its public behavior, and review the required check result."
+from tests_support import FAST_RESEARCH, FAST_DESIGN
+FAST_FRONT = [FAST_RESEARCH, FAST_DESIGN]
 QA_PASS = json.dumps({
     "status": "pass",
     "checks": [{"name": "requested behavior", "command": "source inspection",
@@ -452,13 +453,14 @@ class TestScriptedModeRuns:
         bad = f"===FILE: answer.py===\nassert False, 'test_bar'\n"
         good = f"===FILE: answer.py===\nassert True\n"
 
-        client = FakeModel([PLAN, bad, good, QA_PASS, VERIFICATION_ANSWER])
+        client = FakeModel([*FAST_FRONT, bad, good, QA_PASS, VERIFICATION_ANSWER])
         state = mode.state_dict()
         state["knobs"]["repair_attempts"]["value"] = 2
         mode.load_state_dict(state)
 
         run = mode.run(
             tmp_path / "run", model=client,
+            verdicts={"gate_strategy": "proceed"},
             task={"name": "prepass_fix", "brief": "assert true",
                   "check": f"{sys.executable} answer.py"},
         )
@@ -477,13 +479,14 @@ class TestScriptedModeRuns:
 
         bad = f"===FILE: answer.py===\nassert False, 'test_bar'\n"
 
-        client = FakeModel([PLAN, bad, bad, QA_PASS, VERIFICATION_ANSWER])
+        client = FakeModel([*FAST_FRONT, bad, bad, QA_PASS, VERIFICATION_ANSWER])
         state = mode.state_dict()
         state["knobs"]["repair_attempts"]["value"] = 2
         mode.load_state_dict(state)
 
         run = mode.run(
             tmp_path / "run", model=client,
+            verdicts={"gate_strategy": "proceed"},
             task={"name": "prepass_stuck", "brief": "assert true",
                   "check": f"{sys.executable} answer.py"},
         )
@@ -501,13 +504,14 @@ class TestScriptedModeRuns:
         # Both attempts produce the same failing code.
         bad = f"===FILE: answer.py===\nassert False, 'test_bar'\n"
 
-        client = FakeModel([PLAN, bad, bad, QA_PASS, VERIFICATION_ANSWER])
+        client = FakeModel([*FAST_FRONT, bad, bad, QA_PASS, VERIFICATION_ANSWER])
         state = mode.state_dict()
         state["knobs"]["repair_attempts"]["value"] = 2
         mode.load_state_dict(state)
 
         run = mode.run(
             tmp_path / "run", model=client,
+            verdicts={"gate_strategy": "proceed"},
             task={"name": "stuck_detect", "brief": "assert true",
                   "check": f"{sys.executable} answer.py"},
         )
@@ -533,7 +537,8 @@ class TestCreateFastEditFastUnchanged:
         mode.load_state_dict(state)
         run = mode.run(
             tmp_path / "run",
-            model=FakeModel([PLAN, render(good_files(name)), QA_PASS]),
+            model=FakeModel([*FAST_FRONT, render(good_files(name)), QA_PASS]),
+            verdicts={"gate_strategy": "proceed"},
             task={"name": name, "brief": "a reusable counter"},
         )
         assert run.exit_ok, run.error

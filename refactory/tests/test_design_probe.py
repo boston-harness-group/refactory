@@ -120,12 +120,12 @@ def test_design_probe_steps_all_modes(tmp_path):
         f"to_workflow(): expected design, got {result_ir}"
     )
 
-    # DesignFastMode — no design
+    # DesignFastMode — short_design writes design.md
     dfm = DesignFastMode()
-    assert steering.design_probe_steps(dfm.build()) == {}
+    assert steering.design_probe_steps(dfm.build()) == {"short_design": "writer"}
     assert steering.design_probe_steps(
         lowering.to_workflow(dfm.state_dict(), name="design_fast")
-    ) == {}
+    ) == {"short_design": "writer"}
 
     # CreateMode — its design writers, since C36-3 put design's claims check between them
     # and the design review, and the person's gate reads design.md, as in design mode:

@@ -685,7 +685,7 @@ def test_design_fast_and_the_sequential_check_keep_the_dm128_prepass(tmp_path, m
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     monkeypatch.setenv(self_check_fakes.STATE_ENV, str(tmp_path / "spy.json"))
     child_patches.for_test(monkeypatch).setattr(failfast, "targeted_prepass", self_check_fakes.record_prepass)
-    plan = "Change only the requested file and review the required check result."
+    from tests_support import FAST_RESEARCH, FAST_DESIGN
     qa = json.dumps({"status": "pass", "checks": [{"name": "behaviour", "command": "inspection",
                                                    "status": "pass", "evidence": "it holds"}],
                      "findings": [], "not_run": []})
@@ -696,7 +696,8 @@ def test_design_fast_and_the_sequential_check_keep_the_dm128_prepass(tmp_path, m
     state["knobs"]["repair_attempts"]["value"] = 2
     fast.load_state_dict(state)
     assert "self_check_fixups" not in state["knobs"] and "self_check_timeout_s" not in state["knobs"]
-    fast.run(tmp_path / "fast", model=FakeModel([plan, bad, good, qa, VERIFICATION_ANSWER]),
+    fast.run(tmp_path / "fast", model=FakeModel([FAST_RESEARCH, FAST_DESIGN, bad, good, qa, VERIFICATION_ANSWER]),
+             verdicts={"gate_strategy": "proceed"},
              task={"name": "fast_tool", "brief": "assert true", "check": f"{sys.executable} answer.py"})
     calls = self_check_fakes.prepass_calls()
     assert calls and all("selection" not in kw for _, kw in calls)

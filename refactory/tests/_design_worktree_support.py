@@ -22,7 +22,8 @@ from refactory_dsh.fast import DesignFastMode
 from refactory_dsh.nn import Verdict
 from refactory_dsh.paths import REPO_ROOT
 from refactory_dsh.projects import projects_dir
-from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
+from tests_support import (DESIGN_DOC_ANSWER, FAST_DESIGN, FAST_RESEARCH,
+                           PITFALLS_ANSWER,
                            RESEARCH_ANSWER, VERIFICATION_ANSWER,
                            REVIEW_ANSWERS, FakeModel,
                            StaleEmitModel, git, git_repo, render, stub)
@@ -185,15 +186,14 @@ class _HookChangingModel(FakeModel):
 
 
 # ── design_fast, on the same steps (`repo_change`) ─────────────────────────────
-#: What design_fast's strategist and focused QA answer; the coder's answers are each test's own.
-FAST_PLAN = "Change only the requested file."
+#: What design_fast's short front end and focused QA answer; the coder's answers are each test's own.
 FAST_QA = json.dumps({"status": "pass", "checks": [{"name": "runs", "command": "python tool.py",
                                                     "status": "pass", "evidence": "exit 0"}],
                       "findings": [], "not_run": []})
 
 
 def _fast(workdir: Path, *emits: str, refused: int = 0, knobs: dict | None = None, **task: str):
-    """A design_fast run: the strategist, then each emission and, once one applies, its focused QA.
+    """A design_fast run: short research, short design, approval gate, then each emission and, once one applies, its focused QA.
 
     The first ``refused`` emissions are ones materialise cannot apply, so no QA follows them.
     """
@@ -202,10 +202,11 @@ def _fast(workdir: Path, *emits: str, refused: int = 0, knobs: dict | None = Non
     for name, value in (knobs or {}).items():
         state["knobs"][name]["value"] = value
     mode.load_state_dict(state)
-    answers = [FAST_PLAN] + [answer for index, emit in enumerate(emits)
+    answers = [FAST_RESEARCH, FAST_DESIGN] + [answer for index, emit in enumerate(emits)
                              for answer in ((emit,) if index < refused
                                             else (emit, FAST_QA, VERIFICATION_ANSWER))]
     return mode.run(workdir, model=FakeModel(answers),
+                    verdicts={"gate_strategy": "proceed"},
                     task={"name": NAME, "brief": "a tool", "check": "python tool.py", **task})
 
 

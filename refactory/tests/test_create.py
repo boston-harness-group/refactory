@@ -22,6 +22,8 @@ from refactory_dsh import create_ops, sandbox
 from refactory_dsh.create_ops import parse_files
 from refactory_dsh.paths import REPO_ROOT, project_for_nodes
 from test_fast_modes import PLAN, QA_PASS
+from tests_support import FAST_RESEARCH, FAST_DESIGN
+FAST_FRONT = [FAST_RESEARCH, FAST_DESIGN]
 import c46_cases
 from tests_support import (
     smoke_state,
@@ -133,8 +135,9 @@ def test_create_fast_mode_loops_back_on_malformed_header(tmp_path, monkeypatch):
     state = mode.state_dict()
     state["knobs"]["single_shot"]["value"] = True
     mode.load_state_dict(state)
-    client = FakeModel([PLAN, bad_emission, good_emission, QA_PASS])
+    client = FakeModel([*FAST_FRONT, bad_emission, good_emission, QA_PASS])
     run = mode.run(tmp_path / "run", model=client,
+                   verdicts={"gate_strategy": "proceed"},
                    task={"name": name, "brief": "a reusable counter"})
     assert run.exit_ok, run.error
     emit_prompts = [p for p in client.prompts if "write the package in your workspace" in p]
@@ -971,8 +974,10 @@ def test_create_fast_sends_a_path_it_cannot_place_back_to_emit(tmp_path, monkeyp
     mode.load_state_dict(state)
     bad_emission = render(good_files(name)) + f"===FILE: {bad_path}===\ncontent\n"
     fix = [f"===DELETE: {bad_path}===\n"] if said else []
-    client = FakeModel([PLAN, bad_emission, *fix, QA_PASS])
-    run = mode.run(tmp_path / "run", model=client, task={"name": name, "brief": "a reusable counter"})
+    client = FakeModel([*FAST_FRONT, bad_emission, *fix, QA_PASS])
+    run = mode.run(tmp_path / "run", model=client,
+                   verdicts={"gate_strategy": "proceed"},
+                   task={"name": name, "brief": "a reusable counter"})
     assert run.exit_ok, run.error
     emit_prompts = [p for p in client.prompts if "write the package in your workspace" in p]
     assert len(emit_prompts) == (2 if said else 1)

@@ -1311,7 +1311,7 @@ def test_design_fast_broken_guarantee_with_credentials_is_repaired(tmp_path, mon
     subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "add check"],
                    capture_output=True, check=True)
 
-    FAST_PLAN = "Change only the requested file."
+    from tests_support import FAST_RESEARCH, FAST_DESIGN
     FAST_QA = json.dumps({"status": "pass",
                           "checks": [{"name": "runs", "command": "python check.py",
                                       "status": "pass", "evidence": "exit 0"}],
@@ -1323,9 +1323,10 @@ def test_design_fast_broken_guarantee_with_credentials_is_repaired(tmp_path, mon
     # Second emit: fixes flag.txt so check passes.
     good_emit = _render({"flag.txt": "good\n", "tool.py": "print('ok')\n"})
 
-    model = _FakeModel([FAST_PLAN, bad_emit, good_emit, FAST_QA, VERIFICATION_ANSWER])
+    model = _FakeModel([FAST_RESEARCH, FAST_DESIGN, bad_emit, good_emit, FAST_QA, VERIFICATION_ANSWER])
     result = DesignFastMode().run(
         tmp_path / "run", model=model,
+        verdicts={"gate_strategy": "proceed"},
         task={"name": "creds_test", "brief": "a tool",
               "check": "python check.py", "target": str(repo)},
     )
@@ -1381,7 +1382,7 @@ def test_design_fast_base_double_crash_continues_with_note(tmp_path, monkeypatch
     uv_script.chmod(0o755)
     monkeypatch.setenv("PATH", f"{stub_bin}{os.pathsep}{os.environ['PATH']}")
 
-    FAST_PLAN = "Change only the requested file."
+    from tests_support import FAST_RESEARCH, FAST_DESIGN
     FAST_QA = json.dumps({"status": "pass",
                           "checks": [{"name": "runs", "command": "python tool.py",
                                       "status": "pass", "evidence": "exit 0"}],
@@ -1392,9 +1393,10 @@ def test_design_fast_base_double_crash_continues_with_note(tmp_path, monkeypatch
     # Second emit: tool.py that passes.
     good_emit = _render({"tool.py": "print('ok')\n"})
 
-    model = _FakeModel([FAST_PLAN, bad_emit, good_emit, FAST_QA, VERIFICATION_ANSWER])
+    model = _FakeModel([FAST_RESEARCH, FAST_DESIGN, bad_emit, good_emit, FAST_QA, VERIFICATION_ANSWER])
     result = DesignFastMode().run(
         tmp_path / "run", model=model,
+        verdicts={"gate_strategy": "proceed"},
         task={"name": "r2fast", "brief": "a tool",
               "check": "python tool.py", "target": str(repo)},
     )

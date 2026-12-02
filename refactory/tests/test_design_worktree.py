@@ -1169,14 +1169,15 @@ def test_design_fast_changes_a_repository_in_a_worktree_and_delivers_nothing(rep
     # Passes only where app.py is as committed and the setup command has run: the worktree, prepared.
     tool = ("import pathlib\nassert pathlib.Path('app.py').read_text() == \"print('app')\\n\"\n"
             "assert pathlib.Path('built.txt').exists()\n")
-    model = FakeModel([FAST_PLAN, render({"tool.py": tool}), FAST_QA, VERIFICATION_ANSWER])
-    result = DesignFastMode().run(tmp_path / "run", model=model, task={
-        "name": NAME, "brief": "a tool", "check": "python tool.py", "target": str(repo),
+    model = FakeModel([FAST_RESEARCH, FAST_DESIGN, render({"tool.py": tool}), FAST_QA, VERIFICATION_ANSWER])
+    result = DesignFastMode().run(tmp_path / "run", model=model,
+        verdicts={"gate_strategy": "proceed"},
+        task={"name": NAME, "brief": "a tool", "check": "python tool.py", "target": str(repo),
         "setup": "python -c \"open('built.txt', 'w').write('built')\""})
     assert result.exit_ok, result.error
-    assert "a clone of the run's worktree at its last attempt" in model.prompts[1], \
+    assert "a clone of the run's worktree at its last attempt" in model.prompts[3], \
         "emit is told it works in a clone of the last attempt"
-    assert str(worktree.WRAPPER) in model.prompts[2], "focused QA is told how to run a command in the worktree"
+    assert str(worktree.WRAPPER) in model.prompts[4], "focused QA is told how to run a command in the worktree"
     assert (git(repo, "rev-parse", "HEAD"), (repo / "app.py").read_text()) == (head, "print('mine, not committed')\n")
     payload = _report(tmp_path / "run")
     assert (payload["target"], payload["base"]) == (str(repo.resolve()), head)

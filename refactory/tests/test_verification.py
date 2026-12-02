@@ -476,14 +476,15 @@ def test_crashed_branch_full_mode(tmp_path, monkeypatch, crash, survives):
                                              ("Perform one focused QA review", False)])
 def test_crashed_branch_fast_mode(tmp_path, monkeypatch, crash, survives):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    from tests_support import render
+    from tests_support import FAST_RESEARCH, FAST_DESIGN, render
     fast_qa = json.dumps({"status": "pass", "checks": [{"name": "runs", "command": "python tool.py",
                                                          "status": "pass", "evidence": "exit 0"}],
                           "findings": [], "not_run": []})
     other = fast_qa if survives else "No blocking findings.\n\nVERDICT: PASS"
-    model = _CrashingModel(["Change only the requested file.", render({"tool.py": "print('ok')\n"}), other],
+    model = _CrashingModel([FAST_RESEARCH, FAST_DESIGN, render({"tool.py": "print('ok')\n"}), other],
                            crash)
     result = DesignFastMode().run(tmp_path / "run", model=model,
+                                  verdicts={"gate_strategy": "proceed"},
                                   task={"name": "crash", "brief": "a tool", "check": "python tool.py"})
     assert model.crashes == 1
     assert result.exit_ok is survives, result.error
@@ -547,14 +548,13 @@ def test_finding_sources_json(tmp_path):
 def test_verifier_only_findings_cost_no_repair_fast_mode(tmp_path, monkeypatch):
     """Verifier FAIL with focused QA PASS: no builder round; the finding is listed."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    from tests_support import FakeModel, render
-    FAST_PLAN = "Change only the requested file."
+    from tests_support import FAST_RESEARCH, FAST_DESIGN, FakeModel, render
     FAST_QA = json.dumps({"status": "pass", "checks": [{"name": "runs", "command": "python tool.py",
                                                          "status": "pass", "evidence": "exit 0"}],
                           "findings": [], "not_run": []})
     VERIFICATION_FAIL = "BLOCKING: tool.py:1: negative values accepted\n\nVERDICT: FAIL"
     answers = [
-        FAST_PLAN,
+        FAST_RESEARCH, FAST_DESIGN,
         render({"tool.py": "print('built')\n"}),
         # fork: focused_qa, verifier
         FAST_QA,
@@ -567,11 +567,12 @@ def test_verifier_only_findings_cost_no_repair_fast_mode(tmp_path, monkeypatch):
     model = FakeModel(answers)
     result = mode.run(
         tmp_path / "run", model=model,
+        verdicts={"gate_strategy": "proceed"},
         task={"name": "advisory_fast", "brief": "a tool", "check": "python tool.py"},
     )
     assert result.exit_ok, result.error
     assert int(result.facts.get("repairs_used", 0)) == 0
-    assert len(model.prompts) == 4, "plan, emit, focused QA, verifier: no second build"
+    assert len(model.prompts) == 6, "research, design, emit, focused QA, verifier: no second build"
     unresolved = (tmp_path / "run" / "reviews" / "verification-unresolved.md").read_text()
     assert "negative values accepted" in unresolved
 
@@ -579,16 +580,16 @@ def test_verifier_only_findings_cost_no_repair_fast_mode(tmp_path, monkeypatch):
 def test_verification_pass_proceeds_fast_mode(tmp_path, monkeypatch):
     """A PASS verdict in fast mode proceeds to report."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    from tests_support import FakeModel, render
-    FAST_PLAN = "Change only the requested file."
+    from tests_support import FAST_RESEARCH, FAST_DESIGN, FakeModel, render
     FAST_QA = json.dumps({"status": "pass", "checks": [{"name": "runs", "command": "python tool.py",
                                                          "status": "pass", "evidence": "exit 0"}],
                           "findings": [], "not_run": []})
     VERIFICATION_PASS = "No blocking findings.\n\nVERDICT: PASS"
-    answers = [FAST_PLAN, render({"tool.py": "print('built')\n"}),
+    answers = [FAST_RESEARCH, FAST_DESIGN, render({"tool.py": "print('built')\n"}),
                FAST_QA, VERIFICATION_PASS]
     result = DesignFastMode().run(
         tmp_path / "run", model=FakeModel(answers),
+        verdicts={"gate_strategy": "proceed"},
         task={"name": "verify_fast_pass", "brief": "a tool", "check": "python tool.py"},
     )
     assert result.exit_ok, result.error
@@ -597,14 +598,13 @@ def test_verification_pass_proceeds_fast_mode(tmp_path, monkeypatch):
 def test_fast_mode_failing_check_routes_through_gate_check(tmp_path, monkeypatch):
     """A failing check routes through gate_check, not through the verifier."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    from tests_support import FakeModel, render
-    FAST_PLAN = "Change only the requested file."
+    from tests_support import FAST_RESEARCH, FAST_DESIGN, FakeModel, render
     FAST_QA = json.dumps({"status": "pass", "checks": [{"name": "runs", "command": "python tool.py",
                                                          "status": "pass", "evidence": "exit 0"}],
                           "findings": [], "not_run": []})
     VERIFICATION_PASS = "No blocking findings.\n\nVERDICT: PASS"
     answers = [
-        FAST_PLAN,
+        FAST_RESEARCH, FAST_DESIGN,
         render({"tool.py": "import sys; sys.exit(1)\n"}),   # check fails
         # gate_check routes to _repair (no verifier runs yet)
         render({"tool.py": "print('fixed')\n"}),             # second emit
@@ -617,6 +617,7 @@ def test_fast_mode_failing_check_routes_through_gate_check(tmp_path, monkeypatch
     model = FakeModel(answers)
     result = mode.run(
         tmp_path / "run", model=model,
+        verdicts={"gate_strategy": "proceed"},
         task={"name": "check_fail_fast", "brief": "a tool", "check": "python tool.py"},
     )
     assert result.exit_ok, result.error
@@ -648,8 +649,7 @@ def test_rebuttal_fate_fast_mode(tmp_path, monkeypatch):
     """A verifier finding that rode along with a core repair and was rebutted is
     recorded with the 'rebutted' fate in finding-sources.json."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    from tests_support import FakeModel, render
-    FAST_PLAN = "Change only the requested file."
+    from tests_support import FAST_RESEARCH, FAST_DESIGN, FakeModel, render
     FAST_QA = json.dumps({"status": "pass", "checks": [{"name": "runs", "command": "python tool.py",
                                                          "status": "pass", "evidence": "exit 0"}],
                           "findings": [], "not_run": []})
@@ -658,7 +658,7 @@ def test_rebuttal_fate_fast_mode(tmp_path, monkeypatch):
         {"name": "runs", "command": "python tool.py", "status": "pass", "evidence": "exit 0"}],
         "findings": ["tool.py: prints the wrong greeting"], "not_run": []})
     answers = [
-        FAST_PLAN,
+        FAST_RESEARCH, FAST_DESIGN,
         render({"tool.py": "print('built')\n"}),
         FAST_QA_FAIL,
         VERIFICATION_FAIL,
@@ -674,6 +674,7 @@ def test_rebuttal_fate_fast_mode(tmp_path, monkeypatch):
     model = FakeModel(answers)
     result = mode.run(
         tmp_path / "run", model=model,
+        verdicts={"gate_strategy": "proceed"},
         task={"name": "advisory_fast", "brief": "a tool", "check": "python tool.py"},
     )
     assert result.exit_ok, result.error

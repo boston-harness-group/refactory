@@ -16,8 +16,8 @@ pytestmark = pytest.mark.usefixtures("configured_model_home")
 
 
 @pytest.mark.parametrize('mode_class,node_id', [
-    (CreateFastMode, 'strategy'), (CreateFastMode, 'emit'),
-    (EditFastMode, 'emit'), (DesignFastMode, 'strategy'), (DesignFastMode, 'emit')])
+    (CreateFastMode, 'short_research'), (CreateFastMode, 'emit'),
+    (EditFastMode, 'emit'), (DesignFastMode, 'short_research'), (DesignFastMode, 'emit')])
 def test_initial_fast_inputs_reach_lowered_worker_dispatch(tmp_path, monkeypatch, mode_class, node_id):
     monkeypatch.setenv('REFACTORY_PROJECT', str(tmp_path))
     mode = mode_class()
@@ -28,8 +28,9 @@ def test_initial_fast_inputs_reach_lowered_worker_dispatch(tmp_path, monkeypatch
     if mode_class is not DesignFastMode:
         ctx.facts.update(fast_ops.survey_package(ctx))
     if node_id == 'emit' and mode_class is not EditFastMode:
-        ctx.write_text('implementation-plan.txt', 'Implement the brief, then review the requested check.')
-        ctx.facts['implementation_plan'] = ctx.read_text('implementation-plan.txt')
+        ctx.write_text('design.md', '# Design\n\n## Summary\nFix the assertion.\n\n## Changes\n- answer.py: fix it\n')
+        ctx.write_text('strategy.json', '{"chosen": "direct edit"}')
+        ctx.facts['implementation_plan'] = ctx.read_text('design.md')
     (ctx.workdir / 'facts.json').write_text(json.dumps(ctx.facts))
     workers.lower_workflow(lowering.to_workflow(mode.state_dict()), ctx.workdir, DshModelClient().context())
     spec = next(json.loads(path.read_text()) for path in (ctx.workdir / '.refactory/worker-specs').glob('*.json')

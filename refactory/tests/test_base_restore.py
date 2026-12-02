@@ -972,7 +972,7 @@ def test_e2e_fast_survives_guarded_test(tmp_path, monkeypatch):
     """DesignFastMode: same scenario — goes back to builder, not environment failure."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from refactory_dsh.fast import DesignFastMode
-    from tests_support import (FakeModel, render, VERIFICATION_ANSWER)
+    from tests_support import (FAST_RESEARCH, FAST_DESIGN, FakeModel, render, VERIFICATION_ANSWER)
 
     repo = _make_e2e_repo(tmp_path)
 
@@ -1006,10 +1006,8 @@ def test_e2e_fast_survives_guarded_test(tmp_path, monkeypatch):
         "app.py": "print('fixed')\n",
     })
 
-    # Since #475 the verifier is a branch of the review fork, which runs only once
-    # the check passes: focused QA, then the verifier.
     answers = [
-        "Change only the requested file.",   # strategy
+        FAST_RESEARCH, FAST_DESIGN,          # short front end
         first_emit,                          # first emit (the check fails)
         second_emit,                         # second emit (the check passes)
         FAST_QA,                             # focused QA
@@ -1025,6 +1023,7 @@ def test_e2e_fast_survives_guarded_test(tmp_path, monkeypatch):
     result = mode.run(
         tmp_path / "run",
         model=FakeModel(answers),
+        verdicts={"gate_strategy": "proceed"},
         task={
             "name": "e2e_fast_restore",
             "brief": "a tool that uses helpers",

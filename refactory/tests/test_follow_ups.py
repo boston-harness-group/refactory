@@ -219,10 +219,13 @@ def test_design_fast_non_core_only_review_proceeds_with_follow_ups(tmp_path, mon
         {"name": "module docstring present [non-core]", "command": "source inspection",
          "status": "fail", "evidence": "answer.py has no docstring"}],
         "findings": ["answer.py: add a docstring [non-core]"], "not_run": []})
-    client = FakeModel(["a plan", "===FILE: answer.py===\nassert 1 + 1 == 2\n", qa,
+    from tests_support import FAST_RESEARCH, FAST_DESIGN
+    client = FakeModel([FAST_RESEARCH, FAST_DESIGN,
+                        "===FILE: answer.py===\nassert 1 + 1 == 2\n", qa,
                         VERIFICATION_ANSWER])
-    run = DesignFastMode().run(tmp_path / "run", model=client, task={
-        "name": "small", "brief": "assert two", "check": f"{sys.executable} answer.py"})
+    run = DesignFastMode().run(tmp_path / "run", model=client,
+        verdicts={"gate_strategy": "proceed"},
+        task={"name": "small", "brief": "assert two", "check": f"{sys.executable} answer.py"})
 
     assert run.exit_ok, run.error
     report = json.loads((tmp_path / "run/fast-report.json").read_text())

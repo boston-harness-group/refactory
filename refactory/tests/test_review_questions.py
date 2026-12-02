@@ -340,8 +340,9 @@ def test_design_fast_repo_questions_are_advisory_without_a_rerun(tmp_path, monke
         "findings": [], "not_run": [],
         "repo_questions": [],
     })
+    from tests_support import FAST_RESEARCH, FAST_DESIGN
     model = FakeModel([
-        "Change only the requested file.",                       # strategy
+        FAST_RESEARCH, FAST_DESIGN,                              # short front end
         render({"tool.py": "def build():\n    print('built')\n"}),  # emit
         bad_qa,                                                   # focused_qa
         VERIFICATION_ANSWER,                                      # verifier
@@ -349,6 +350,7 @@ def test_design_fast_repo_questions_are_advisory_without_a_rerun(tmp_path, monke
 
     run = DesignFastMode().run(
         tmp_path / "run", model=model,
+        verdicts={"gate_strategy": "proceed"},
         task={"name": "rq_fast", "brief": "a tool",
               "check": f"{sys.executable} tool.py",
               "target": str(repo)})
@@ -401,15 +403,16 @@ def test_repo_change_and_artifact_render_different_instructions_via_run(tmp_path
     repo = git_repo(tmp_path / "repo")
     tool = "def build():\n    print('built')\n"
 
-    PLAN = "Change only the requested file."
+    from tests_support import FAST_RESEARCH, FAST_DESIGN
     QA = json.dumps({"status": "pass", "checks": [{"name": "runs", "command": "test",
                      "status": "pass", "evidence": "exit 0"}],
                      "findings": [], "not_run": []})
 
     # ── DesignFastMode with target (repository change) ──
-    model_repo = FakeModel([PLAN, render({"tool.py": tool}), QA, VERIFICATION_ANSWER])
+    model_repo = FakeModel([FAST_RESEARCH, FAST_DESIGN, render({"tool.py": tool}), QA, VERIFICATION_ANSWER])
     run_repo = DesignFastMode().run(
         tmp_path / "run_fast_repo", model=model_repo,
+        verdicts={"gate_strategy": "proceed"},
         task={"name": "fast_repo", "brief": "a tool",
               "check": f"{sys.executable} tool.py", "target": str(repo)})
     assert run_repo.exit_ok, run_repo.error
@@ -418,9 +421,10 @@ def test_repo_change_and_artifact_render_different_instructions_via_run(tmp_path
         "repo-change DesignFastMode should have code-change instructions"
 
     # ── DesignFastMode without target (artifact) ──
-    model_art = FakeModel([PLAN, render({"tool.py": tool}), QA, VERIFICATION_ANSWER])
+    model_art = FakeModel([FAST_RESEARCH, FAST_DESIGN, render({"tool.py": tool}), QA, VERIFICATION_ANSWER])
     run_art = DesignFastMode().run(
         tmp_path / "run_fast_art", model=model_art,
+        verdicts={"gate_strategy": "proceed"},
         task={"name": "fast_art", "brief": "a tool",
               "check": f"{sys.executable} tool.py"})
     assert run_art.exit_ok, run_art.error

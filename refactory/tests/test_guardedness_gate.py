@@ -310,7 +310,7 @@ def test_guardedness_reloops_in_fast_mode_integration(tmp_path, monkeypatch):
     completes.
     """
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    from tests_support import FakeModel, git_repo, render, VERIFICATION_ANSWER
+    from tests_support import FAST_RESEARCH, FAST_DESIGN, FakeModel, git_repo, render, VERIFICATION_ANSWER
     from refactory_dsh.fast import DesignFastMode
 
     repo = git_repo(tmp_path / "repo")
@@ -322,7 +322,7 @@ def test_guardedness_reloops_in_fast_mode_integration(tmp_path, monkeypatch):
     })
 
     answers = [
-        "Change only the requested file.",          # strategy
+        FAST_RESEARCH, FAST_DESIGN,                  # short front end
         render({"tool.py": "print('v1')\n",
                 "test_foo.py": "def test_foo():\n    assert True\n"}),  # first emit: not guarding
         # gate_check sees guardedness_blocked → reloops to emit
@@ -338,6 +338,7 @@ def test_guardedness_reloops_in_fast_mode_integration(tmp_path, monkeypatch):
     mode.load_state_dict(state)
     result = mode.run(
         tmp_path / "run", model=FakeModel(answers),
+        verdicts={"gate_strategy": "proceed"},
         task={"name": "guard_fast", "brief": "a tool", "check": "python -m pytest -q",
               "target": str(repo)},
     )

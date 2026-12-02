@@ -10,8 +10,10 @@ from refactory_dsh.create import CreateMode
 from refactory_dsh.edit import EditMode
 from refactory_dsh.fast import CreateFastMode, EditFastMode
 from refactory_dsh.steering import Ledger
-from tests_support import FakeModel, create_script, good_files, render
+from tests_support import FAST_RESEARCH, FAST_DESIGN, FakeModel, create_script, good_files, render
 from test_fast_modes import PLAN, QA_PASS
+
+FAST_FRONT = [FAST_RESEARCH, FAST_DESIGN]
 
 
 #: A design run plans its delivery by asking gh for its login, so it asks the fake (dm-271).
@@ -26,7 +28,7 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
     bad = {**good, "ops.py": good["ops.py"].replace('target = int(ctx.knob("target", 3))',
                                                            'raise ValueError("deliberate runtime defect")')}
     is_fast = cls in (CreateFastMode, EditFastMode)
-    answers = ([PLAN] if cls is CreateFastMode else []) + [render(bad), render(good), QA_PASS]
+    answers = (FAST_FRONT if cls is CreateFastMode else []) + [render(bad), render(good), QA_PASS]
     if not is_fast:
         # On design's build loop the run's self-check runs the package on the brief's
         # samples before any review (`design_ops._package_self_check`): the failing attempt
@@ -93,10 +95,11 @@ def test_unrepairable_validation_does_not_recode(tmp_path, monkeypatch, error, t
                    "ops.py": good_files("blocked")["ops.py"].replace(
                        'target = int(ctx.knob("target", 3))',
                        f'raise ValueError({error!r})')}
-    client = FakeModel([PLAN, render(error_files)])
-    run = mode.run(tmp_path / "run", task={"name": "blocked", "brief": "count"}, model=client)
+    client = FakeModel([*FAST_FRONT, render(error_files)])
+    run = mode.run(tmp_path / "run", task={"name": "blocked", "brief": "count"}, model=client,
+                   verdicts={"gate_strategy": "proceed"})
     assert not run.exit_ok and kind in run.error
-    assert len(client.prompts) == 2
+    assert len(client.prompts) == 4
     assert run.facts["repairs_used"] == 0
     assert not (tmp_path / "run/create.json").exists()
 
@@ -890,10 +893,11 @@ def test_unresolved_runtime_defect_stops_at_shared_repair_bound(tmp_path, monkey
     state["knobs"]["repair_attempts"]["value"] = 1
     mode.load_state_dict(state)
     again = {**files, "mode.py": files["mode.py"] + "# tried again\n"}
-    client = FakeModel([PLAN, render(files), render(again)])
-    run = mode.run(tmp_path / "run", task={"name": "never_passes", "brief": "count"}, model=client)
+    client = FakeModel([*FAST_FRONT, render(files), render(again)])
+    run = mode.run(tmp_path / "run", task={"name": "never_passes", "brief": "count"}, model=client,
+                   verdicts={"gate_strategy": "proceed"})
     assert not run.exit_ok and "after 1 repair(s)" in run.error
-    assert len(client.prompts) == 3
+    assert len(client.prompts) == 5
     assert not (tmp_path / "run/create.json").exists()
 
 
