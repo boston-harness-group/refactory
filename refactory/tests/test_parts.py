@@ -1562,3 +1562,71 @@ def test_multiple_data_nodes_disagree_raises(tmp_path):
         )
         with pytest.raises(LoopError, match="disagree"):
             loop.init()
+
+
+# ── test_audit_split_uses_test_under_val_gate ──────────────────────────────
+
+def test_audit_split_uses_test_under_val_gate(tmp_path):
+    """Under val_gate with a test partition, the audit runs on test items.
+
+    The TEST branch in _audit_split returns split='test' and independent=True.
+    Reverting it would fall through to split='val', independent=False, which
+    this test catches.
+    """
+    import dataclasses
+    with _patch_mode(PartsProbe):
+        loop = _make_loop_with_manifest(tmp_path, {
+            "train": ["alpha", "beta", "gamma", "delta"],
+            "val": ["epsilon"],
+            "test": ["zeta"],
+        })
+        loop.init()
+        loop.config = dataclasses.replace(loop.config, val_gate=True)
+
+        split = loop._audit_split()
+        assert split["split"] == task_module.TEST, (
+            f"expected split='test' under val_gate with a test part, got {split['split']!r}"
+        )
+        assert split["independent"] is True, (
+            f"expected independent=True when auditing test items, got {split['independent']!r}"
+        )
+
+
+# ── test_audit_holdout_scores_test_items_under_val_gate ────────────────────
+
+def test_audit_holdout_scores_test_items_under_val_gate(tmp_path):
+    """Under val_gate the held-out audit scores TEST items, not val items.
+
+    Val has 1 item, test has 2.  When _audit_split returns split='test',
+    audit_holdout proceeds to score the 2 test items (mocked to 0.7).
+    Reverting the TEST branch makes _audit_split return independent=False,
+    which short-circuits audit_holdout to 'not_applicable' — no score, no gap.
+    """
+    import copy
+    import dataclasses
+    with _patch_mode(PartsProbe):
+        loop = _make_loop_with_manifest(tmp_path, {
+            "train": ["alpha", "beta", "gamma"],
+            "val": ["delta"],
+            "test": ["epsilon", "zeta"],
+        })
+        loop.init()
+        loop.config = dataclasses.replace(loop.config, val_gate=True)
+        seed = loop.population[0]
+        seed.evaluated = seed.exit_ok = True
+        seed.score = seed.raw_score = seed.mean_score = 0.9
+        loop.evaluations = 1
+        loop._holdout_score = lambda winner: (0.7, "")
+
+        audit = loop.audit_holdout(winner=seed)
+
+    assert audit["status"] == "measured", (
+        f"expected status='measured', got {audit['status']!r} — "
+        f"note: {audit.get('note', '')!r}"
+    )
+    assert audit["holdout"] == 0.7, f"expected holdout=0.7, got {audit['holdout']}"
+    assert audit["gap"] == pytest.approx(0.2), f"expected gap=0.2, got {audit['gap']}"
+    assert audit["instances"][task_module.HOLDOUT] == 2, (
+        f"expected 2 test items held out, got {audit['instances'][task_module.HOLDOUT]}"
+    )
+    assert audit["split"] == task_module.TEST

@@ -230,7 +230,7 @@ def test_failed_trial_never_becomes_a_winner(tmp_path):
 
 
 def test_required_artifact_is_enforced_and_reported(tmp_path):
-    profiles.save(tmp_path, "required", {"settings": {"optimizer": "random", "epochs": 1, "batch_size": 1}, "contract": {"required_artifacts": ["required.txt"]}})
+    profiles.save(tmp_path, "required", {"settings": {"optimizer": "random", "epochs": 1, "batch_size": 1, "integrity_judge": "off"}, "contract": {"required_artifacts": ["required.txt"]}})
     snapshot = profiles.resolve(tmp_path, "circle_packing/adaptive", name="required")
     config = LoopConfig.from_dict({**snapshot["settings"], "runs_root": tmp_path / "run", "resolved_profile": snapshot})
     report = Loop("circle_packing/adaptive", config, project=tmp_path).run()

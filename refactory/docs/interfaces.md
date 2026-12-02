@@ -51,7 +51,7 @@ Use the exact directory returned by the run, including for runs opened in chat. 
 
 ## Configure a launch
 
-CLI and GUI share the same resolved configuration: strategy, optimizer, evaluator, starting/frozen knobs, permitted edits, epochs, batch size, candidate cap, retained parents, proposal attempts, seed, holdout and parsimony. The panel also exposes bounded repeats, resource limits/reserves, backend/provider/model/effort and role/node routing. Capability-aware controls disable unsupported external-backend options. See [profiles](optimization-profiles.md), [resources and fast modes](budgets-fast-modes.md) and [worker routing](models.md).
+CLI and GUI share the same resolved configuration: strategy, optimizer, evaluator, starting/frozen knobs, permitted edits, epochs, batch size, candidate cap, retained parents, proposal attempts, seed and holdout. The panel also exposes bounded repeats, resource limits/reserves, backend/provider/model/effort and role/node routing. Capability-aware controls disable unsupported external-backend options. See [profiles](optimization-profiles.md), [resources and fast modes](budgets-fast-modes.md) and [worker routing](models.md).
 
 New workers select **Skip permission checks (default)**. This grants the tools OS-account access, including full DSH/Codex native sandbox bypass. Choose **Native permission policy** or CLI `--permission-mode default` to retain backend checks. Saved profiles and runs retain their effective policies.
 

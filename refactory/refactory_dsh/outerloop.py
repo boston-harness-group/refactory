@@ -40,6 +40,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
 import structlog
@@ -1154,19 +1155,23 @@ class ValidationGate:
             best = self.offer_best(candidate.id, score, run=run)
         return Verdict(accepted=accepted, score=score, cached=cached, incumbent=incumbent, best=best)
 
-    def judge_round(self, run: Run, candidates: Sequence[Candidate]) -> tuple[list[Candidate], list[Candidate]]:
+    def judge_round(self, run: Run, candidates: Sequence[Candidate],
+                    item_records: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+                    ) -> tuple[list[Candidate], list[Candidate]]:
         """Judge one round's candidates together: ``(accepted, rejected)``, in order.
 
         Each is scored on val against the same bar, the current candidate's score as
         the round starts; the order they were proposed in cannot raise it. Of those that
         strictly beat it, the one with the highest val score is accepted and becomes
-        current (and best, when it beats the best); ties go to the higher train score
-        (``Candidate.score``; a failed train run counts lowest), then to the earlier.
+        current (and best, when it beats the best); ties go to the higher train score,
+        then lower speed, then lower cost, then to the earlier.
         The others are rejected, a candidate that beat the bar but lost to a sibling
         included. A rollout that raises (``OuterLoopError``) stops the round: what was
         scored before it is judged, then the error propagates, and the rest stay
         unjudged.
         """
+        from refactory_dsh.loop.config import _candidate_rank_key
+
         incumbent = self.current_score
         scored: list[tuple[Candidate, float]] = []
         error: OuterLoopError | None = None
@@ -1176,8 +1181,6 @@ class ValidationGate:
             except OuterLoopError as exc:
                 error = exc
                 break
-        # On the items every one of them and the incumbent was scored on, when a harness
-        # incident left one out of any (`shared`): the bar and the ranking alike.
         shared = self.shared(run, [self.current_id, *(c.id for c, _ in scored)])
 
         def compared(candidate: Candidate, score: float) -> float:
@@ -1188,11 +1191,11 @@ class ValidationGate:
                   if compared(candidate, score) > bar]
         winner = None
         if better:
-            def train(candidate: Candidate) -> float:
-                return float(candidate.score) if candidate.score is not None else float("-inf")
-
-            _index, winner, score = max(
-                better, key=lambda entry: (compared(entry[1], entry[2]), train(entry[1]), -entry[0]))
+            recs = item_records or {}
+            _index, winner, score = min(
+                better, key=lambda entry: _candidate_rank_key(
+                    entry[1], entry[0], recs.get(entry[1].id),
+                    val_score=compared(entry[1], entry[2])))
             self.current_id, self.current_score = winner.id, score
             self.offer_best(winner.id, score, run=run)
         accepted = [winner] if winner is not None else []

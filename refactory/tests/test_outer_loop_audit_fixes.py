@@ -660,11 +660,10 @@ def test_a_readers_ids_outside_its_group_are_dropped_and_said(tmp_path):
 # ── request labels ──────────────────────────────────────────────────────────
 
 
-def test_scoring_is_raw_without_a_size_cost():
-    raw = Loop.scoring(SimpleNamespace(config=SimpleNamespace(parsimony=0.0)))
-    assert raw["compared"] == "raw" and "penalized" not in json.dumps(raw)
-    sized = Loop.scoring(SimpleNamespace(config=SimpleNamespace(parsimony=0.01)))
-    assert sized["compared"] == "penalized"
+def test_scoring_is_always_raw():
+    result = Loop.scoring(SimpleNamespace(config=SimpleNamespace()))
+    assert result["compared"] == "raw"
+    assert "penalized" not in json.dumps(result)
 
 
 def test_the_mean_is_named_for_what_it_is_over(tmp_path, monkeypatch):

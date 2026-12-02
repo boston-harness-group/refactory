@@ -111,7 +111,7 @@ def test_a_code_replacing_hint_is_checked_without_a_code_dry_run_and_says_so(mon
 
 def test_the_loop_line_says_what_the_judge_sees_and_how_often_the_step_runs():
     line = core_ops.OPERATORS["loop"]["line"]
-    assert "The judge is handed what the step read and wrote, unless 'sees' says otherwise" in line
+    assert "judge is handed what the step read and wrote and what the step was asked to do" in line
     default = core_ops.LOOP_ITERATIONS[0]
     assert f"default {default}: up to {default + 1} runs" in line
 

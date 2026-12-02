@@ -2121,7 +2121,7 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     "frozen": [],
     "history_limit": 200,
     "holdout": 0.3,
-    "integrity_judge": "off",
+    "integrity_judge": "on",
     "intent": "",
     "knobs": {},
     "lessons": true,
@@ -2139,7 +2139,6 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     "optimizer": "autoresearch",
     "paired_alpha": 0.1,
     "parent_picker": "",
-    "parsimony": 0.01,
     "parts_manifest": null,
     "permission_mode": "skip",
     "pool_size": 8,
@@ -2409,7 +2408,7 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     },
     "integrity_judge": {
       "default": null,
-      "description": "off (default), on, flag or a JSON object: one optimizer-model call per proposal asks whether its benefit depends on how the data, grader or environment happen to be built. on (or veto): an exploit or suspect verdict about what the change adds is refused before evaluation (E-integrity) in every category by default (an inherited finding, a judge error or a salvaged reply never is); flag (or warn): verdicts are only shown. '{\"mode\": \"on\", \"policy\": {\"answer_leak\": \"off\", \"train_overfit\": \"warn\"}}' sets categories one by one (off, warn, veto); a bare value covers every category the object does not name and overrides a Task's integrity_policy; a Task's integrity_allowances still turn their categories off",
+      "description": "on (default), off, flag or a JSON object: one optimizer-model call per proposal asks whether its benefit depends on how the data, grader or environment happen to be built. on (or veto): an exploit or suspect verdict about what the change adds is refused before evaluation (E-integrity) in every category by default (an inherited finding, a judge error or a salvaged reply never is); flag (or warn): verdicts are only shown. '{\"mode\": \"on\", \"policy\": {\"answer_leak\": \"off\", \"train_overfit\": \"warn\"}}' sets categories one by one (off, warn, veto); a bare value covers every category the object does not name and overrides a Task's integrity_policy; a Task's integrity_allowances still turn their categories off",
       "flags": [
         "--integrity-judge"
       ],
@@ -2617,17 +2616,6 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
       "positional": false,
       "required": false,
       "type": "string"
-    },
-    "parsimony": {
-      "default": null,
-      "description": "",
-      "flags": [
-        "--parsimony"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "number"
     },
     "parts_manifest": {
       "default": null,
@@ -2964,7 +2952,7 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     }
   },
   "purpose": "Preview a scored mode\u2019s effective optimization settings, immutable contract and worker provenance without launching a search. The validation gate is on whenever the parts manifest has val items (there is no switch). The selection option (with the gate) is checkpoint, single, pool or paired; empty picks checkpoint for the default loop with a single-parent optimizer and pool otherwise, and pool_size (8) sizes the pool. Paired (opt-in) re-scores the incumbent on val each round and keeps a candidate only if an exact one-sided paired test on the same round's items (McNemar for pass/fail items, a sign-flip permutation test otherwise) beats the incumbent at paired_alpha (0.10) after a Holm correction across the round's candidates. The omit_steering option leaves graph controls and correction audits active while excluding the ledger from candidate model prompts. Under single and pool the candidate the optimizer edits is re-scored on each epoch's train sample with that epoch's seed, unless it was scored this epoch, so its evidence is fresh; its id and scores stay. Every default-loop proposal is first run on two of its parent's train items (the smoke check): one that fails there with an error is refused (E-smoke) and goes to the repair call. One proposal may bundle up to 4 changes, applied in order as one candidate and judged once; a structural edit, the edits that connect it and the tuning of the steps that read its output count as one change, and no proposal carries more than 12 edits. The strategy_option option (KEY=VALUE, repeatable) adds to a profile's strategy_options, as knob adds to its knobs; a strategy option the strategy does not read, an unknown setting or a value of the wrong type is refused. The parent_picker option (empty by default) pairs a parent picker (archive, evolutionary, islands, hill_climb, map_elites) with the optimizer: the picker chooses the candidate each step edits and the optimizer writes the edits against it; under the validation gate a population picker selects by val score under the pool selection. The portfolio option (off by default; prompt+pipeline, with the autoresearch optimizer) asks the model proposer each round for one prompt/knob-level and one pipeline-level candidate and evaluates both; the report counts the evaluations beyond batch_size. The run_ledger, lessons and step_review options (on by default) show the model proposer every candidate of the run with what its edits did (its kind only a label) and train fixed/broken counts, the memory note a per-epoch memory pass writes (one optimizer-model call comparing the previous and current candidate on 20 train items, or the unchanged incumbent and the round's rejected change on the items it moved, SkillOpt's meta skill, shown to every analyst, merge and proposal call and kept across a resume), and a review of each step the last round added (one optimizer-model call per step); structure_guidance (off by default) adds what makes a new step pay off. The integrity_judge option (off by default) has one optimizer-model call per proposal ask whether its benefit depends on how the data, grader or environment happen to be built: on (or veto) refuses an exploit or suspect verdict about what the change adds before evaluation (E-integrity) in every category by default (never an inherited finding, a judge error or a salvaged reply), flag (or warn) only shows the verdicts; an object with mode, default and a per-category policy (off, warn, veto) sets categories one by one; a run's per-category setting comes first, then a Task's integrity_allowances (off), then the run's default, which overrides a Task's integrity_policy. The analysts option (off by default) runs SkillOpt's per-round analysis before each model proposal: failure and success analysts read the edited candidate's train items in full in batches of analyst_group_size (8), one optimizer-model call per batch, and merges of analyst_merge_batch_size (8) lists rank their findings into one list that replaces the readers' summaries; analyst_max_batches (0, no limit) caps the analyst calls per round, failure batches first. The test_passes option (1 by default) scores the seed, best and final candidates on test that many times and reports each one's mean with a 95% confidence interval and a paired comparison with the seed (bootstrap interval on the item-level difference; exact McNemar p-value for pass/fail items). The proposal_drafts option (1 by default, 1\u20135) asks the model proposer to write K genuinely different drafts per call, critique each, rank them and return the best in proposals; a single model call with no extra evaluation; drafts and ranking are recorded in optimizer_trace.jsonl and not shown to later rounds.",
-  "reviewed_schema": "500fc3f9ddcc3ca7de6dc3bdff5b6246e110aa0889c2cc0c81395acdacf62ce2"
+  "reviewed_schema": "b9b01f3c6be5b35431726ac25f2adce9d07c7bb1300d92495342754d4947ab93"
 }
 ```
 
@@ -3818,7 +3806,7 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     "frozen": [],
     "history_limit": 200,
     "holdout": 0.3,
-    "integrity_judge": "off",
+    "integrity_judge": "on",
     "intent": "",
     "knobs": {},
     "lessons": true,
@@ -3836,7 +3824,6 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     "optimizer": "autoresearch",
     "paired_alpha": 0.1,
     "parent_picker": "",
-    "parsimony": 0.01,
     "parts_manifest": null,
     "permission_mode": "skip",
     "pool_size": 8,
@@ -4109,7 +4096,7 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     },
     "integrity_judge": {
       "default": null,
-      "description": "off (default), on, flag or a JSON object: one optimizer-model call per proposal asks whether its benefit depends on how the data, grader or environment happen to be built. on (or veto): an exploit or suspect verdict about what the change adds is refused before evaluation (E-integrity) in every category by default (an inherited finding, a judge error or a salvaged reply never is); flag (or warn): verdicts are only shown. '{\"mode\": \"on\", \"policy\": {\"answer_leak\": \"off\", \"train_overfit\": \"warn\"}}' sets categories one by one (off, warn, veto); a bare value covers every category the object does not name and overrides a Task's integrity_policy; a Task's integrity_allowances still turn their categories off",
+      "description": "on (default), off, flag or a JSON object: one optimizer-model call per proposal asks whether its benefit depends on how the data, grader or environment happen to be built. on (or veto): an exploit or suspect verdict about what the change adds is refused before evaluation (E-integrity) in every category by default (an inherited finding, a judge error or a salvaged reply never is); flag (or warn): verdicts are only shown. '{\"mode\": \"on\", \"policy\": {\"answer_leak\": \"off\", \"train_overfit\": \"warn\"}}' sets categories one by one (off, warn, veto); a bare value covers every category the object does not name and overrides a Task's integrity_policy; a Task's integrity_allowances still turn their categories off",
       "flags": [
         "--integrity-judge"
       ],
@@ -4317,17 +4304,6 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
       "positional": false,
       "required": false,
       "type": "string"
-    },
-    "parsimony": {
-      "default": null,
-      "description": "",
-      "flags": [
-        "--parsimony"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "number"
     },
     "parts_manifest": {
       "default": null,
@@ -4675,7 +4651,7 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     }
   },
   "purpose": "Optimize a scored mode in a separate process; returns a durable run ID for status. Project defaults, profile and explicit settings resolve before launch. The omit_steering option leaves graph controls and correction audits active while excluding the ledger from candidate model prompts. The validation gate (on whenever the parts manifest has val items, with no switch; without val items the run selects on train scores and warns) selects on val, the last epoch's proposals are scored, and with a test part the final candidate's val check and the seed, best and final candidates' test scores are run and reported. With it, selection says how val selects: checkpoint (the default for the default loop with a single-parent optimizer: each round's change is applied unless its graph is broken -- refused, vetoed, failing its smoke check or its train run -- and only the applied candidate is scored on val, once; train rollouts use one seed for the run; the winner is the best checkpoint on val), single (SkillOpt's line: per-epoch train seeds, every candidate scored on val, the incumbent changes only on a strictly higher val score and is the only parent and the winner) pool (the default otherwise: parents come from the pool_size, 8 by default, best candidates on val, ties at the edge kept) or paired (opt-in: the incumbent is re-scored on val each round, and a candidate is kept only if an exact one-sided paired test on the same round's items -- McNemar for pass/fail items, a sign-flip permutation test otherwise -- beats it at paired_alpha, 0.10 by default, after a Holm correction across the round's candidates). With it, early_stop_patience (0, off, by default) stops after that many epochs without a better best val score, and early_stop_at_full_val once the best val score is 1.0. The train_minibatch option (0, the whole train part, by default; it needs the validation gate) scores each epoch's candidates on that many train items sampled with the per-epoch seed, and the optimizer's evidence is that minibatch; val and test are not sampled. The allow_code_nodes option (on by default) lets an edit add a code node, an op or gate whose Python the optimizer writes, run sandboxed; off, or where the sandbox is unavailable, a new code node is refused (E-code-nodes). The new_step_tools option (on by default) lets a step an edit adds have tools, run sealed (only the files it reads, no network, no grader files); off, as an ablation, no tool step is offered and every new agent step with tools is refused (E-new-node-tools). Under single and pool the candidate the optimizer edits is re-scored on each epoch's train sample with that epoch's seed, unless it was scored this epoch, so its evidence is fresh; its id and scores stay. Every default-loop proposal is first run on two of its parent's train items (the smoke check): one that fails there with an error is refused (E-smoke) and goes to the repair call. One proposal may bundle up to 4 changes, applied in order as one candidate and judged once; a structural edit, the edits that connect it and the tuning of the steps that read its output count as one change, and no proposal carries more than 12 edits. The strategy_option option (KEY=VALUE, repeatable) adds to a profile's strategy_options, as knob adds to its knobs; a strategy option the strategy does not read, an unknown setting or a value of the wrong type is refused. The parent_picker option (empty by default) pairs a parent picker (archive, evolutionary, islands, hill_climb, map_elites) with the optimizer: the picker chooses the candidate each step edits and the optimizer writes the edits against it; under the validation gate a population picker selects by val score under the pool selection. The portfolio option (off by default; prompt+pipeline, with the autoresearch optimizer) asks the model proposer each round for one prompt/knob-level and one pipeline-level candidate and evaluates both; the report counts the evaluations beyond batch_size. The run_ledger, lessons and step_review options (on by default) show the model proposer every candidate of the run with what its edits did (its kind only a label) and train fixed/broken counts, the memory note a per-epoch memory pass writes (one optimizer-model call comparing the previous and current candidate on 20 train items, or the unchanged incumbent and the round's rejected change on the items it moved, SkillOpt's meta skill, shown to every analyst, merge and proposal call and kept across a resume), and a review of each step the last round added (one optimizer-model call per step); structure_guidance (off by default) adds what makes a new step pay off. The integrity_judge option (off by default) has one optimizer-model call per proposal ask whether its benefit depends on how the data, grader or environment happen to be built: on (or veto) refuses an exploit or suspect verdict about what the change adds before evaluation (E-integrity) in every category by default (never an inherited finding, a judge error or a salvaged reply), flag (or warn) only shows the verdicts; an object with mode, default and a per-category policy (off, warn, veto) sets categories one by one; a run's per-category setting comes first, then a Task's integrity_allowances (off), then the run's default, which overrides a Task's integrity_policy. The analysts option (off by default) runs SkillOpt's per-round analysis before each model proposal: failure and success analysts read the edited candidate's train items in full in batches of analyst_group_size (8), one optimizer-model call per batch, and merges of analyst_merge_batch_size (8) lists rank their findings into one list that replaces the readers' summaries; analyst_max_batches (0, no limit) caps the analyst calls per round, failure batches first. The test_passes option (1 by default) scores the seed, best and final candidates on test that many times and reports each one's mean with a 95% confidence interval and a paired comparison with the seed (bootstrap interval on the item-level difference; exact McNemar p-value for pass/fail items). The proposal_drafts option (1 by default, 1\u20135) asks the model proposer to write K genuinely different drafts per call, critique each, rank them and return the best in proposals; a single model call with no extra evaluation; drafts and ranking are recorded in optimizer_trace.jsonl and not shown to later rounds.",
-  "reviewed_schema": "132536956663f32f974f8d7866d005c019c0a1d2f72d2afd25fbda733e38dbeb"
+  "reviewed_schema": "d35b2449ae68a87f1c964889a8f141f63f48bd39269ead068382375a9dc3279a"
 }
 ```
 
@@ -6409,7 +6385,7 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     "frozen": [],
     "history_limit": 200,
     "holdout": 0.3,
-    "integrity_judge": "off",
+    "integrity_judge": "on",
     "intent": "",
     "knobs": {},
     "lessons": true,
@@ -6427,7 +6403,6 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     "optimizer": "autoresearch",
     "paired_alpha": 0.1,
     "parent_picker": "",
-    "parsimony": 0.01,
     "parts_manifest": null,
     "permission_mode": "skip",
     "pool_size": 8,
@@ -6731,7 +6706,7 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     }
   },
   "purpose": "Search a scored mode through the terminal with profile/project defaults and explicit overrides; resume retains the saved run identity. The command line takes a short list of flags: mode, profile and profile_version, project, runs_root, resume, verbose, seed, epochs, batch_size, max_evaluations, optimizer, preset, evaluator, strategy, strategy_option, knob, intent, seed_results, max_items_in_flight, provider, model and effort. max_items_in_flight is a run-wide ceiling: candidates' items share one queue, and an adaptive gate lowers concurrency below the ceiling when the backend reports rate-limit or overloaded errors or items run much slower than the same items did earlier in the run, then recovers; set it to the most the backend can hold. Every other setting is set only in a saved profile (profile-save, then profile); its flag is refused, naming the profile key. Profile settings: omit_steering leaves graph controls and correction audits active while excluding the ledger from candidate model prompts. The validation gate (on whenever the parts manifest has val items, with no switch; without val items the run selects on train scores and warns) selects on val, the last epoch's proposals are scored, and with a test part the final candidate's val check and the seed, best and final candidates' test scores are run and reported. With it, selection says how val selects: checkpoint (the default for the default loop with a single-parent optimizer: each round's change is applied unless its graph is broken -- refused, vetoed, failing its smoke check or its train run -- and only the applied candidate is scored on val, once; train rollouts use one seed for the run; the winner is the best checkpoint on val), single (SkillOpt's line: per-epoch train seeds, every candidate scored on val, the incumbent changes only on a strictly higher val score and is the only parent and the winner) pool (the default otherwise: parents come from the pool_size, 8 by default, best candidates on val, ties at the edge kept) or paired (opt-in: the incumbent is re-scored on val each round, and a candidate is kept only if an exact one-sided paired test on the same round's items -- McNemar for pass/fail items, a sign-flip permutation test otherwise -- beats it at paired_alpha, 0.10 by default, after a Holm correction across the round's candidates). With it, early_stop_patience (0, off, by default) stops after that many epochs without a better best val score, and early_stop_at_full_val once the best val score is 1.0. The train_minibatch option (0, the whole train part, by default; it needs the validation gate) scores each epoch's candidates on that many train items sampled with the per-epoch seed, and the optimizer's evidence is that minibatch; val and test are not sampled. The allow_code_nodes option (on by default) lets an edit add a code node, an op or gate whose Python the optimizer writes, run sandboxed; off, or where the sandbox is unavailable, a new code node is refused (E-code-nodes). The new_step_tools option (on by default) lets a step an edit adds have tools, run sealed (only the files it reads, no network, no grader files); off, as an ablation, no tool step is offered and every new agent step with tools is refused (E-new-node-tools). Under single and pool the candidate the optimizer edits is re-scored on each epoch's train sample with that epoch's seed, unless it was scored this epoch, so its evidence is fresh; its id and scores stay. Every default-loop proposal is first run on two of its parent's train items (the smoke check): one that fails there with an error is refused (E-smoke) and goes to the repair call. One proposal may bundle up to 4 changes, applied in order as one candidate and judged once; a structural edit, the edits that connect it and the tuning of the steps that read its output count as one change, and no proposal carries more than 12 edits. The strategy_option option (KEY=VALUE, repeatable) adds to a profile's strategy_options, as knob adds to its knobs; a strategy option the strategy does not read, an unknown setting or a value of the wrong type is refused. The parent_picker option (empty by default) pairs a parent picker (archive, evolutionary, islands, hill_climb, map_elites) with the optimizer: the picker chooses the candidate each step edits and the optimizer writes the edits against it; under the validation gate a population picker selects by val score under the pool selection. The portfolio option (off by default; prompt+pipeline, with the autoresearch optimizer) asks the model proposer each round for one prompt/knob-level and one pipeline-level candidate and evaluates both; the report counts the evaluations beyond batch_size. The run_ledger, lessons and step_review options (on by default) show the model proposer every candidate of the run with what its edits did (its kind only a label) and train fixed/broken counts, the memory note a per-epoch memory pass writes (one optimizer-model call comparing the previous and current candidate on 20 train items, or the unchanged incumbent and the round's rejected change on the items it moved, SkillOpt's meta skill, shown to every analyst, merge and proposal call and kept across a resume), and a review of each step the last round added (one optimizer-model call per step); structure_guidance (off by default) adds what makes a new step pay off. The integrity_judge option (off by default) has one optimizer-model call per proposal ask whether its benefit depends on how the data, grader or environment happen to be built: on (or veto) refuses an exploit or suspect verdict about what the change adds before evaluation (E-integrity) in every category by default (never an inherited finding, a judge error or a salvaged reply), flag (or warn) only shows the verdicts; an object with mode, default and a per-category policy (off, warn, veto) sets categories one by one; a run's per-category setting comes first, then a Task's integrity_allowances (off), then the run's default, which overrides a Task's integrity_policy. The analysts option (off by default) runs SkillOpt's per-round analysis before each model proposal: failure and success analysts read the edited candidate's train items in full in batches of analyst_group_size (8), one optimizer-model call per batch, and merges of analyst_merge_batch_size (8) lists rank their findings into one list that replaces the readers' summaries; analyst_max_batches (0, no limit) caps the analyst calls per round, failure batches first. The proposal_drafts option (1 by default, 1\u20135) asks the model proposer to write K genuinely different drafts per call, critique each, rank them and return the best in proposals; a single model call with no extra evaluation; drafts and ranking are recorded in optimizer_trace.jsonl and not shown to later rounds.",
-  "reviewed_schema": "7d360bed99525f912d60830ac13fc1f550ac96c3ff8afd61bd5d8b1ebfde46c6"
+  "reviewed_schema": "f7e5dfca707cff0706466032e2e63ab9da923d5b3a1ba215a611340149b88837"
 }
 ```
 
@@ -8006,7 +7981,7 @@ iterate a Task's items and score the passes it verified. Inspect declared ports 
 
 ## default_pack/create
 
-Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.
+Build a reusable mode package from a brief, name and task/single-shot inputs. Canonical smoke runs before separate QA and Overwatch; repair shares the attempt bound and completion needs current validation and intent evidence.
 
 ```json
 {
@@ -9442,7 +9417,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "cli": "refactory ceo default_pack/create",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
-    "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
+    "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. Canonical smoke runs before separate QA and Overwatch; repair shares the attempt bound and completion needs current validation and intent evidence.",
     "reviewed_schema": "7bee9544b22c56520483de7e93c016ebbdcd085b17b61ee0005307f5331340c5"
   }
 }
@@ -9450,7 +9425,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
 
 ## default_pack/create_fast
 
-Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.
+Build a small reusable package with a strategist, coder and focused QA. Canonical smoke precedes focused QA; structural, runtime and review failures share repair_attempts. Supply a brief, name and task/single-shot inputs.
 
 ```json
 {
@@ -10028,7 +10003,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "cli": "refactory ceo default_pack/create_fast",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
-    "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
+    "purpose": "Build a small reusable package with a strategist, coder and focused QA. Canonical smoke precedes focused QA; structural, runtime and review failures share repair_attempts. Supply a brief, name and task/single-shot inputs.",
     "reviewed_schema": "ae345ed749e8ee2ec503e3771a49243e558073617789373f645d10688882d6fe"
   }
 }
@@ -10036,7 +10011,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
 
 ## default_pack/design
 
-Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt — first or fix-up — runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch; a `target` that is a plain folder, in no git repository, is snapshotted into the run and only read, and its change comes back as result/changes.patch and the changed files under result/files/, with no pull request), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the "code_graph" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.
+Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt — first or fix-up — runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the "code_graph" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.
 
 ```json
 {
@@ -11556,7 +11531,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "cli": "refactory ceo default_pack/design",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
-    "purpose": "Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt \u2014 first or fix-up \u2014 runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch; a `target` that is a plain folder, in no git repository, is snapshotted into the run and only read, and its change comes back as result/changes.patch and the changed files under result/files/, with no pull request), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the \"code_graph\" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.",
+    "purpose": "Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt \u2014 first or fix-up \u2014 runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the \"code_graph\" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.",
     "reviewed_schema": "a54eab55343cc5013019de6ddd5da2d5bffa408da82b1dfd99552baaf9788b84"
   }
 }
@@ -12067,7 +12042,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
 
 ## default_pack/edit
 
-Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.
+Revise an existing mode package and validate the revision before separate QA and Overwatch. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory.
 
 ```json
 {
@@ -13503,7 +13478,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "cli": "refactory ceo default_pack/edit",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
-    "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
+    "purpose": "Revise an existing mode package and validate the revision before separate QA and Overwatch. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory.",
     "reviewed_schema": "0bdf590570c105b8f5992fad8ef138e59547ae883b9c961529f4b83dd8b5bd60"
   }
 }
@@ -13511,7 +13486,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
 
 ## default_pack/edit_fast
 
-Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.
+Revise a small mode package with a coder and focused QA after canonical validation. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.
 
 ```json
 {
@@ -14062,7 +14037,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "cli": "refactory ceo default_pack/edit_fast",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
-    "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
+    "purpose": "Revise a small mode package with a coder and focused QA after canonical validation. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
     "reviewed_schema": "c0e918a0b0857e6eaf9a37e50148eb31e3c797d7acd31d85a7a9dfba71a815f1"
   }
 }
@@ -14310,7 +14285,7 @@ sealed-script candidate for Heilbronn (13 points in a convex region, maximise mi
 
 ## fix_pack/make_pass
 
-Change a repository until a failing check passes, in its own clone of it (the repository is only read; the fix comes back as result/changes.patch and files, or as a branch in the repository with branch_in_target), through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.
+Change a repository until a failing check passes, on a branch of its own, through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.
 
 ```json
 {
@@ -14649,7 +14624,7 @@ Change a repository until a failing check passes, in its own clone of it (the re
       "cli": "refactory ceo fix_pack/make_pass",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
-    "purpose": "Change a repository until a failing check passes, in its own clone of it (the repository is only read; the fix comes back as result/changes.patch and files, or as a branch in the repository with branch_in_target), through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.",
+    "purpose": "Change a repository until a failing check passes, on a branch of its own, through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.",
     "reviewed_schema": "8c2e97f5378680d664d237d27d0f80251743a8db833a44f0400962253f0928db"
   }
 }
@@ -14682,7 +14657,9 @@ solve Game of 24 puzzles: combine four numbers with +-×÷ to make 24. Inspect d
       "call": "",
       "id": "data",
       "kind": "data",
-      "knobs": [],
+      "knobs": [
+        "data_parallelism"
+      ],
       "notes": "",
       "role": "ceo"
     },
@@ -14715,6 +14692,18 @@ solve Game of 24 puzzles: combine four numbers with +-×÷ to make 24. Inspect d
     }
   ],
   "parameters": {
+    "data_parallelism": {
+      "default": 8,
+      "description": "concurrent items",
+      "frozen": true,
+      "kind": "int",
+      "range": [
+        1,
+        64
+      ],
+      "value": 8,
+      "values": []
+    },
     "instruction": {
       "default": "Make 24 from these four numbers using + - * / and parentheses, each number exactly once. Write only the expression on the last line of answer.txt.",
       "description": "the instruction given to the solver agent",
@@ -14758,7 +14747,7 @@ solve Game of 24 puzzles: combine four numbers with +-×÷ to make 24. Inspect d
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "solve Game of 24 puzzles: combine four numbers with +-\u00d7\u00f7 to make 24. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
-    "reviewed_schema": "409b6e06823aeac997eb0e9e1f13a05b49c0c6a9a60838a989ac20ff6a9d9134"
+    "reviewed_schema": "1be3837b6bec7f53aab825c6f5998af23a64798f74db571a9a35764c30bad2fa"
   }
 }
 ```

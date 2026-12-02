@@ -31,6 +31,8 @@ from typing import Any
 
 __all__ = ["invented_tool_calls", "objects", "parse_agent_json"]
 
+_DSML_PREFIX = re.compile(r"(</?)[｜|]{2}DSML[｜|]{2}")
+
 #: A tool-call transcript written into a reply as text: a call or its result, in the
 #: tag spellings models use. Never the agent's answer -- an agent that really called a
 #: tool did so through its runtime, not in its reply.
@@ -137,6 +139,7 @@ def invented_tool_calls(text: str) -> list[str]:
         return []
     except ValueError:
         pass
+    text = _DSML_PREFIX.sub(r"\1", text)
     shown = _shown_only(text)
     found: list[str] = []
     called = False

@@ -378,6 +378,157 @@ def test_loop_never_makes_a_gate_a_person_or_an_agent_answers():
         assert all(n.gate_kind == "fn" for n in _graph(out).nodes.values() if n.kind == "gate")
 
 
+# ── anchor instructions (G8) ────────────────────────────────────────────
+
+
+def _prompt(candidate: Candidate, node_id: str) -> str:
+    return str(_graph(candidate).nodes[node_id].prompt_template or "")
+
+
+def test_loop_judge_sees_anchor_instructions():
+    """An agent loop judge's prompt includes live references to the anchor's leaf knobs."""
+    _a, out = _ok("fuzz_draft_review", {"op": "loop", "step": "draft", "judge": "agent"})
+    prompt = _prompt(out, "draft_check_judge")
+    assert "## What `draft` was asked to do" in prompt
+    assert "{{draft__system_prompt}}" in prompt
+
+
+def test_loop_judge_anchor_instructions_suppressed_by_context_false():
+    _a, out = _ok("fuzz_draft_review", {"op": "loop", "step": "draft", "judge": "agent",
+                                         "context": False})
+    prompt = _prompt(out, "draft_check_judge")
+    assert "## What `draft` was asked to do" not in prompt
+
+
+def test_loop_judge_anchor_instructions_suppressed_by_explicit_sees():
+    _a, out = _ok("fuzz_draft_review",
+                   {"op": "loop", "step": "draft", "judge": "agent", "sees": ["task"]})
+    prompt = _prompt(out, "draft_check_judge")
+    assert "## What `draft` was asked to do" not in prompt
+
+
+def test_insert_new_step_sees_anchor_instructions():
+    _a, out = _ok("fuzz_draft_review",
+                   {"op": "insert", "after": "draft", "kind": "agent", "text": "List issues."})
+    prompt = _prompt(out, "draft_next")
+    assert "## What `draft` was asked to do" in prompt
+    assert "{{draft__system_prompt}}" in prompt
+
+
+def test_insert_context_false_suppresses_anchor_instructions():
+    _a, out = _ok("fuzz_draft_review",
+                   {"op": "insert", "after": "draft", "kind": "agent", "text": "List issues.",
+                    "context": False})
+    prompt = _prompt(out, "draft_next")
+    assert "## What `draft` was asked to do" not in prompt
+
+
+def test_route_judge_and_new_branches_see_anchor_instructions():
+    _a, out = _built("fuzz_data_pass",
+                      {"op": "route", "after": "solve", "judge": "agent", "text": "Which way?",
+                       "to": {"proceed": "check",
+                              "revise": {"kind": "agent", "text": "Try again."}}})
+    judge_prompt = _prompt(out, "solve_route_judge")
+    assert "## What `solve` was asked to do" in judge_prompt
+    revise_prompt = _prompt(out, "solve_revise")
+    assert "## What `solve` was asked to do" in revise_prompt
+
+
+def test_split_pieces_see_anchor_instructions():
+    _a, out = _ok("fuzz_draft_review", {"op": "split", "step": "finalize", "into": [
+        {"kind": "agent", "text": "Outline."},
+        {"kind": "agent", "text": "Write out."}]})
+    for step_id in ("finalize_a", "finalize_b"):
+        if step_id in _graph(out).nodes:
+            prompt = _prompt(out, step_id)
+            assert "## What `finalize` was asked to do" in prompt
+
+
+def test_fallback_step_sees_anchor_instructions():
+    _a, out = _ok("fuzz_data_pass",
+                   {"op": "fallback", "step": "solve", "kind": "agent", "text": "Try another way."})
+    prompt = _prompt(out, "solve_fallback")
+    assert "## What `solve` was asked to do" in prompt
+
+
+def test_branch_no_anchor_when_no_agent_predecessor():
+    """A branch from a fork whose predecessors are all ops gets no anchor instructions."""
+    _a, out = _ok("livemath_skill_graph",
+                   {"op": "branch", "fork": "step_fork", "kind": "agent", "text": "Elaborate."})
+    new_id = next(n for n in _graph(out).nodes if n.startswith("step_fork_branch"))
+    prompt = _prompt(out, new_id)
+    assert "## What " not in prompt
+
+
+def test_parallelize_new_branches_see_anchor_instructions():
+    _a, out = _built("fuzz_data_pass",
+                      {"op": "parallelize", "after": "solve",
+                       "new": [{"kind": "agent", "text": "Rethink."},
+                               {"kind": "agent", "text": "Elaborate."}]})
+    prompt = _prompt(out, "solve_branch1")
+    assert "## What `solve` was asked to do" in prompt
+    prompt2 = _prompt(out, "solve_branch2")
+    assert "## What `solve` was asked to do" in prompt2
+
+
+def test_merge_sees_anchor_instructions():
+    _a, out = _ok("fuzz_draft_review",
+                   {"op": "merge", "steps": ["review", "finalize"]})
+    prompt = _prompt(out, "review_finalize")
+    assert "## What " in prompt
+
+
+def test_anchor_instructions_are_live_references():
+    """A set_knob on the anchor's instruction knob changes what the judge's rendered
+    prompt shows, because the section holds ``{{name}}`` references, not a copy."""
+    from refactory_packages.game24.mode import Solve
+    from refactory_dsh.nn.edits import apply
+
+    state = Solve().state_dict()
+    looped = apply({"op": "loop", "step": "solve"}, state)
+    graph = Graph.from_state(looped["graph"])
+    judge = graph.nodes["solve_check_judge"]
+    assert "{{instruction}}" in judge.prompt_template
+    assert "instruction" in judge.knobs
+
+    updated = apply({"op": "set_knob", "name": "instruction", "value": "NEW TASK TEXT"}, looped)
+    knobs = {name: (entry or {}).get("value") if isinstance(entry, dict) else entry
+             for name, entry in (updated.get("knobs") or {}).items()}
+    template = Graph.from_state(updated["graph"]).nodes["solve_check_judge"].bound(
+        "prompt_template", knobs)
+    import re
+    rendered = re.sub(r"\{\{\s*([A-Za-z_]\w*)\s*\}\}",
+                      lambda m: str(knobs.get(m.group(1), m.group(0))), template)
+    assert "NEW TASK TEXT" in rendered
+    assert "Make 24" not in rendered
+
+
+def test_anchor_instructions_lowered_as_reference():
+    """The lowered graph carries ``{{instruction}}`` in the judge's prompt, not a copy."""
+    from pathlib import Path
+    from refactory_packages.game24.mode import Solve
+    from refactory_dsh.nn.edits import apply
+    from refactory_dsh import lowering
+    import json
+    import tempfile
+
+    state = Solve().state_dict()
+    looped = apply({"op": "loop", "step": "solve"}, state)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path, _ = lowering.write_mode_graph(looped, Path(tmpdir), name="game24-loop")
+        graph_json = json.loads(path.read_text())
+    prompt = graph_json["nodes"]["solve_check_judge"]["prompt_template"]
+    assert "{{instruction}}" in prompt
+    assert "Make 24" not in prompt
+
+
+def test_anchor_instructions_mutation_check(monkeypatch):
+    """With ``_anchor_instructions`` returning no references, the live-update test fails."""
+    _breaks(monkeypatch, "_anchor_instructions", lambda anchor, state: ("", []),
+            "fuzz_draft_review", {"op": "loop", "step": "draft", "judge": "agent"},
+            lambda c: "## What `draft` was asked to do" in _prompt(c, "draft_check_judge"))
+
+
 # ── route ─────────────────────────────────────────────────────────────────
 
 
@@ -840,15 +991,10 @@ def test_one_timeout_moves_the_longest_never_the_median():
     assert (spread["per_item_p90_s"], spread["per_item_max_s"]) == (9, 10)
 
 
-def test_cost_is_plainly_no_reason_without_a_cost_term_and_shown_per_item_with_one():
+def test_cost_is_plainly_no_reason_without_a_cost_term():
     zero = _context("fuzz_draft_review", parsimony=0.0).render()
     assert "cost is not a reason for or against a change in this run." in zero
     assert "cost per item" not in zero
-    row = {"id": "c1", "parent": None, "score": 0.5, "structural": False, "edits": [],
-           "cost_per_item": 0.0123}
-    priced = _context("fuzz_draft_review", parsimony=0.01, leaderboard=[row]).render()
-    assert "cost per item" in priced and "0.0123" in priced
-    assert "cost is not a reason for or against" not in priced
 
 
 def test_the_time_facts_are_of_one_candidate_when_no_parent_was_selected():

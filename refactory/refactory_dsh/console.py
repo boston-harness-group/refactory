@@ -61,7 +61,6 @@ SETTINGS: tuple[tuple[str, str, type], ...] = (
     ("preset", "which edits the optimizer may use", str),
     ("max_evaluations", "hard ceiling on inner runs", int),
     ("holdout", "the fraction of the Task's items held out of the search", float),
-    ("parsimony", "what each node of a candidate's graph costs its score", float),
 )
 
 #: The audit a run writes of its winner against the items no candidate saw.
@@ -868,7 +867,6 @@ def comparison(run_root: Path) -> dict[str, Any]:
         measured = _measured(root, event["id"])
         row["status"] = "unmeasured" if not measured else "measured" if measured.get("exit_ok") is True else "failed"
         row.setdefault("score", None)
-        row.setdefault("raw_score", None)
         row.setdefault("duration_s", None)
         row["tokens"] = (measured.get("measurements") or {}).get("tokens")
         row["cost"] = (measured.get("measurements") or {}).get("cost")

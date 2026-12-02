@@ -1256,6 +1256,13 @@ def test_an_optional_branch_whose_declared_retry_is_spent_at_its_wall_is_declare
 #: (create benchmark H2: 1999997 = 19 x 105263).
 INVENTED = ('<tool_call>{"name": "sympy", "arguments": {"code": "isprime(1999997)"}}</tool_call>\n'
             '<tool_result>True</tool_result>\n1999997 is prime.')
+INVENTED_DSML = (
+    '<｜｜DSML｜｜tool_calls>\n'
+    '<｜｜DSML｜｜invoke name="bash">\n'
+    '<｜｜DSML｜｜parameter name="command" string="true">ls -la'
+    '</｜｜DSML｜｜parameter>\n'
+    '</｜｜DSML｜｜invoke>\n'
+    '</｜｜DSML｜｜tool_calls>')
 #: Text of `node_retry.NO_TOOLS_NOTE`: a scripted plan keyed by it answers only a retry
 #: that was told.
 TOLD = "This step has no tools"
@@ -1299,6 +1306,23 @@ def test_a_tool_less_reply_with_invented_tool_calls_is_retried_once_told_so(tmp_
     assert "<tool_call>, <tool_result>" in event["error"]
     receipts = [json.loads(p.read_text()) for p in (workdir / ".refactory/agent-delivery").glob("*/receipt.json")]
     assert sorted(r["status"] for r in receipts) == ["delivered", "superseded"]
+
+
+def test_dsml_tool_call_markup_is_retried_once(tmp_path):
+    """DeepSeek's DSML form (full-width bars U+FF5C) is detected and retried.
+
+    Both runtimes use the same Python detector: ``agent_json.invented_tool_calls``
+    imported at node_retry.py:685, called at :739.  The walker tests it in-process;
+    the spine dispatches a subprocess through the same ``deliver`` call path
+    (worker_node.py:187), so fixing the detector once fixes both.
+    """
+    ok, error, calls = _no_tools_run("walker", tmp_path, {
+        "": [{"answer": INVENTED_DSML}], TOLD: [{"answer": CLEAN}]})
+    assert ok, error
+    assert calls == 2
+    assert (tmp_path / "run" / REPORT).read_text().strip() == CLEAN
+    [event] = _retried(tmp_path / "run")
+    assert event["reason"] == INVENTED_TOOL_CALLS
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)

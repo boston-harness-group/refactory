@@ -60,9 +60,12 @@ def _expand_fallback(edit: dict, state: dict) -> list[dict]:
     node_id = spec.get("id") or _fresh(graph, f"{node.id}_fallback", (gate_id,))
     there = _available(graph).get(node.id, set())
     seen = _seen(graph, state, there, _consumed(node, state), spec.get("sees"))
+    fb_anchor = (node if node.kind == "agent" and edit.get("context") is not False
+                 else None)
     nodes = _step_nodes(graph, state, spec, node_id, seen, writes=list(node.writes),
                         produces=list(node.produces),
-                        settings_from=node if node.kind == "agent" else None)
+                        settings_from=node if node.kind == "agent" else None,
+                        anchor=fb_anchor)
     onward = _sole_out(graph, node.id)
     if onward is None:
         onward = _fresh(graph, f"{node.id}_done", (gate_id, *(str(n["id"]) for n in nodes)))

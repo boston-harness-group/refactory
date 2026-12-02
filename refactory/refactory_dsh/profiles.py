@@ -18,7 +18,7 @@ from typing import Any
 SCHEMA_VERSION = 1
 PROFILE_ROOT = Path(".factory/profiles")
 SNAPSHOT = "resolved-profile.json"
-SELECTION_RULE = "max_valid_mean_score_minus_parsimony"
+SELECTION_RULE = "max_valid_mean_score"
 #: ``LoopConfig`` fields that are not search settings: where and how a run is
 #: driven, and ``val_gate``, which the run decides from its parts manifest (on when
 #: it has val items, for a built-in strategy) and records in ``config.json``.
@@ -32,7 +32,7 @@ RUNTIME_FIELDS = {"runs_root", "resume", "progress", "print_events", "verbose",
 #: a new step's tools always run sealed, so ``allow_new_node_tools`` has no switch;
 #: whether a new step may have tools at all is ``new_step_tools``).
 OBSOLETE_SETTINGS = frozenset({"fresh_evidence", "max_edits_per_proposal", "val_gate",
-                               "allow_new_node_tools"})
+                               "allow_new_node_tools", "parsimony"})
 
 
 class ProfileError(ValueError):
@@ -45,7 +45,9 @@ def digest(value: Any) -> str:
 
 def defaults() -> dict[str, Any]:
     from refactory_dsh.loop import LoopConfig
-    return {k: v for k, v in LoopConfig().to_dict().items() if k not in RUNTIME_FIELDS}
+    d = {k: v for k, v in LoopConfig().to_dict().items() if k not in RUNTIME_FIELDS}
+    d["integrity_judge"] = "on"
+    return d
 
 
 #: The list-valued command-line options that add to a mapping setting, one
@@ -143,6 +145,15 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
     if unknown:
         raise ProfileError(f"unknown search settings: {', '.join(sorted(unknown))}")
     result.update({key: value for key, value in settings.items() if value is not None})
+    if result.get("strategy", "default") != "default" and "integrity_judge" not in settings:
+        result["integrity_judge"] = "off"
+    if "integrity_judge" not in settings:
+        try:
+            optimizer_cls = optim.resolve(result["optimizer"], project)
+        except (ValueError, Exception):
+            optimizer_cls = None
+        if optimizer_cls is not None and not getattr(optimizer_cls, "uses_model", False):
+            result["integrity_judge"] = "off"
     _check_types(result)
     # A new recipe records its effective policy, rather than depending on a
     # future worker default. Explicit native defaults remain a distinct choice.
@@ -164,7 +175,7 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
     except (ValueError, _PE) as error:
         raise ProfileError(str(error)) from error
     result["proposal_ranker"] = ranker
-    for key in ("holdout", "parsimony", "max_elapsed_s", "max_tokens", "validation_reserve_s", "validation_reserve_tokens", "max_rollouts"):
+    for key in ("holdout", "max_elapsed_s", "max_tokens", "validation_reserve_s", "validation_reserve_tokens", "max_rollouts"):
         value = result.get(key)
         if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value < 0):
             raise ProfileError(f"{key} must be a finite nonnegative number")
@@ -363,7 +374,8 @@ def save(project: Path, name: str, spec: dict[str, Any]) -> dict[str, Any]:
     unknown = set(contract) - {"objective", "required_artifacts", "selection_rule"}
     if unknown:
         raise ProfileError(f"unsupported contract fields: {', '.join(sorted(unknown))}; the mode owns scoring and invariants")
-    if contract.get("selection_rule", SELECTION_RULE) != SELECTION_RULE:
+    rule = contract.get("selection_rule", SELECTION_RULE)
+    if rule != SELECTION_RULE:
         raise ProfileError(f"supported selection_rule is {SELECTION_RULE}; latency and cost are reported, not ranked")
     required = contract.get("required_artifacts") or []
     if not isinstance(required, list) or any(not isinstance(p, str) or Path(p).is_absolute() or ".." in Path(p).parts for p in required):
@@ -437,6 +449,14 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
                                   profile={key: value for key, value in profile["settings"].items() if key in FIELDS})
         chosen.update(routing["settings"])
     settings = normalize(chosen, project) if validate_settings else {**defaults(), **chosen}
+    if "integrity_judge" not in overrides and validate_settings:
+        from refactory_dsh import optim as _optim
+        try:
+            opt_cls = _optim.resolve(settings["optimizer"], project)
+        except (ValueError, Exception):
+            opt_cls = None
+        if opt_cls is not None and not getattr(opt_cls, "uses_model", False):
+            settings["integrity_judge"] = "off"
     _package, klass = registry.resolve(project, mode_id)
     mode = klass()
     state = mode.state_dict()
@@ -626,7 +646,7 @@ SETTING_HELP = {
                                 "8, SkillOpt's; at least 2)",
     "analyst_max_batches": "with --analysts 1: the most analyst calls per round, failure "
                            "batches first (default: 0, no limit, as SkillOpt)",
-    "integrity_judge": "off (default), on, flag or a JSON object: one optimizer-model call per "
+    "integrity_judge": "on (default), off, flag or a JSON object: one optimizer-model call per "
                        "proposal asks whether its benefit depends on how the data, grader "
                        "or environment happen to be built. on (or veto): an exploit or "
                        "suspect verdict about what the change adds is refused before "
@@ -659,7 +679,7 @@ def add_arguments(parser: Any) -> None:
         if key in ("knobs", "frozen", "allowed_ops", "role_routes", "node_routes", "provider_config", "strategy_options"):
             continue
         # A path given as ~/... is stored expanded: a route's executable is absolute.
-        kind = os.path.expanduser if key == "claude_executable" else float if key in ("holdout", "parsimony", "max_elapsed_s", "validation_reserve_s") else int if isinstance(value, int) or key in ("max_tokens", "max_rollouts", "max_items_in_flight") else str
+        kind = os.path.expanduser if key == "claude_executable" else float if key in ("holdout", "max_elapsed_s", "validation_reserve_s") else int if isinstance(value, int) or key in ("max_tokens", "max_rollouts", "max_items_in_flight") else str
         parser.add_argument(flag, dest=key, type=kind, default=None, help=SETTING_HELP.get(key))
     parser.add_argument("--knob", action="append", default=None, metavar="NAME=VALUE")
     parser.add_argument("--frozen", action="append", default=None, metavar="KNOB")

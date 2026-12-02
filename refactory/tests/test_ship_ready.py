@@ -127,13 +127,9 @@ def test_asking_a_module_for_help_is_not_an_error(module):
 # ── the tour runs, and produces what it promises ───────────────────────────
 
 
-@pytest.mark.parametrize("seed,expected", [("5", "0.875")])
+@pytest.mark.parametrize("seed,expected", [("5", "0.955")])
 def test_the_tour_produces_the_numbers_it_documents(tmp_path, seed, expected):
-    """The five-minute tour's headline result, run exactly as written.
-
-    The compared score is the raw one minus the loop's size cost, so the seed's
-    number moves with the cost the same way every candidate's does.
-    """
+    """The five-minute tour's headline result, run exactly as written."""
     # The loop boots DSH even for this deterministic tour. Never let upstream's
     # global-settings migration rename the developer's real settings.yaml.
     # Keep epochs=2, batch-size=4, seed=5 below: epochs=1/batch-size=2 skips
@@ -159,9 +155,12 @@ def test_the_tour_produces_the_numbers_it_documents(tmp_path, seed, expected):
     assert not settings.with_name("settings.yaml.imported").exists()
     assert result.returncode == 0, result.stderr[-2000:]
     report = json.loads(result.stdout[result.stdout.index("{"):])
-    assert str(report["seed_score"]) == "0.795", report["seed_score"]
+    assert str(report["seed_score"]) == "0.875", report["seed_score"]
     assert str(report["best_score"]) == expected, (
         f"the tutorial documents best_score {expected} and got {report['best_score']}"
+    )
+    assert "integrity" not in report, (
+        "the demo runs with no model key; the judge must be off by default"
     )
 
 

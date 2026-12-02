@@ -96,12 +96,15 @@ def _expand_split_line(edit: dict, state: dict) -> list[dict]:
             there = there | {("fact", n) for n in made.get("produces") or ()} | {
                 ("file", n) for n in made.get("writes") or ()}
             view = view | {("fact", n) for n in made.get("produces") or ()}
+        sp_anchor = (node if node.kind == "agent" and edit.get("context") is not False
+                     else None)
         nodes = _step_nodes(graph, state, spec, node_id,
                             _seen(graph, state, there, view, spec.get("sees")),
                             writes=list(node.writes) if last else None,
                             produces=list(node.produces) if last else None,
                             settings_from=node if node.kind == "agent" else None,
-                            knobs=_shared_knobs(node) if last else ())
+                            knobs=_shared_knobs(node) if last else (),
+                            anchor=sp_anchor)
         taken += [str(n["id"]) for n in nodes]
         built.append(nodes)
     if len(built) == 1:

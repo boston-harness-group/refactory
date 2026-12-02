@@ -51,7 +51,7 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import EpochSummary, NOT_APPLIED, NO_VALIDATION, _item_sources, _train_key
+from refactory_dsh.loop.config import EpochSummary, NOT_APPLIED, NO_VALIDATION, _candidate_rank_key, _item_sources, _train_key
 from refactory_dsh.loop.report import _codes, _edit_record, _yield
 
 
@@ -110,8 +110,10 @@ class _LatestSelector(_Selector):
               pending: Sequence[Candidate]) -> tuple[list[Candidate], list[Candidate]]:
         parent = gate.current_id
         order = {c.id: index for index, c in enumerate(pending)}
+        records = getattr(loop, "_train_item_records", {})
         trained = [c for c in pending if c.exit_ok and c.score is not None]
-        chosen = (max(trained, key=lambda c: (float(c.score or 0.0), -order[c.id]))
+        chosen = (min(trained, key=lambda c: _candidate_rank_key(
+                      c, order[c.id], records.get(c.id)))
                   if trained else None)
         best = False
         if chosen is not None:
@@ -142,8 +144,9 @@ class _ValSelector(_Selector):
     def round(self, loop: Any, run: Run, gate: ValidationGate,
               pending: Sequence[Candidate]) -> tuple[list[Candidate], list[Candidate]]:
         from refactory_dsh.outerloop import RoundStopped
+        records = getattr(loop, "_train_item_records", None)
         try:
-            accepted, rejected = gate.judge_round(run, pending)
+            accepted, rejected = gate.judge_round(run, pending, item_records=records)
         except RoundStopped as stop:
             accepted, rejected = stop.accepted, stop.rejected
             run.log(f"val gate stopped: {stop.error}")
@@ -719,10 +722,13 @@ class _GatingMixin:
                 last = epoch
         entered: set[str] = set()
         seen: list[Candidate] = []
+        records = getattr(self, "_train_item_records", {})
         for ids in rounds:
             seen.extend(by_id[cid] for cid in ids)
             top = {c.id for c in self._top(sorted(
-                seen, key=lambda c: (-gate.cache[c.id], -_train_key(c), order[c.id])))}
+                seen, key=lambda c: _candidate_rank_key(
+                    c, order[c.id], records.get(c.id),
+                    val_score=gate.cache[c.id])))}
             entered |= {cid for cid in ids if cid in top}
         self._pool_entered_memo = (key, entered)
         return entered
@@ -730,14 +736,17 @@ class _GatingMixin:
     def _judged_ranked(self) -> list[Candidate]:
         """Every judged candidate a person has not rejected (each has a val score),
         ranked as the pool ranks: val score, a tie by train score (a failed train run
-        lowest), then the earlier; the incumbent first."""
+        lowest), speed, cost, then the earlier; the incumbent first."""
         gate = self._gate()
         judged = set(self._gate_accepted) | set(self._gate_rejected)
         order = {c.id: index for index, c in enumerate(self.population)}
+        records = getattr(self, "_train_item_records", {})
         ranked = sorted(
             (c for c in self._evaluated()
              if c.id in judged and c.id in gate.cache and c.id not in self.rejected),
-            key=lambda c: (-gate.cache[c.id], -_train_key(c), order[c.id]))
+            key=lambda c: _candidate_rank_key(
+                c, order[c.id], records.get(c.id),
+                val_score=gate.cache[c.id]))
         incumbent = next((c for c in ranked if c.id == gate.current_id), None)
         if incumbent is not None:
             ranked = [incumbent] + [c for c in ranked if c is not incumbent]

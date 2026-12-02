@@ -189,8 +189,10 @@ def test_the_writer_changes_no_request_journal_or_report(tmp_path, monkeypatch):
         text = re.sub(r"\b1[6-9]\d{8}(?:\.\d+)?\b", "<clock>", text.replace(str(root), "<root>"))
         # A request's "Time per item" is a measured wall time too (said only from 1 s up).
         text = re.sub(r"## Time per item\n[^\n]*\n\n?", "", text)
-        return re.sub(r'"(\w+_s|started|finished|ts|time)": [^,}\]]+',
+        text = re.sub(r'"(\w+_s|started|finished|ts|time)": [^,}\]]+',
                       r'"\1": 0', text)
+        text = re.sub(r'"tiebreak_reason": "[^"]*"', '"tiebreak_reason": null', text)
+        return text
 
     assert on.seen and [same(s, on_root) for s in on.seen] == [same(s, off_root) for s in off.seen]
     assert same((on_root / JOURNAL).read_text(), on_root) == same(

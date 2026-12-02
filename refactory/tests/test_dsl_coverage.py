@@ -546,7 +546,7 @@ def test_a_frozen_prompt_is_said_and_a_tool_step_taking_over_is_shown(name):
 
     lines = _composition_lines(_composition_modes()[name]())
     said = next(line for line in lines if line.startswith(base.REFUSED_LEAD))
-    assert ("a new agent step: knob 'solve__prompt_template' is frozen and cannot be moved"
+    assert ("knob 'solve__prompt_template' is frozen and cannot be moved"
             in said), said
     assert "nothing reads the output of new step 'solve_next'" in said, said  # every form's
     assert base.COMPOSITION_SHAPES[5] not in said, said

@@ -1304,3 +1304,27 @@ def test_a_loop_says_what_happens_past_its_cap_unless_it_goes_on():
     line = next(l for l in pv.render(looped).splitlines() if "loop(solve" in l)
     assert line.rstrip().endswith(", past the cap: fail_item)"), line
     assert "past the cap: fail_item" in base.PIPELINE_VIEW_LEAD
+
+
+def test_told_includes_template_referenced_knobs():
+    """A knob referenced as ``{{name}}`` in an agent's template, but not bound via
+    ``field_bindings``, appears in the view's ``told`` alongside bound knobs."""
+    state = _seed("fuzz_fork_join")
+    view = pv._View(state, ())
+    told = view.told("decide")
+    assert 'style "plain"' in told, told
+    # Bound knob still there.
+    assert 'decide__system_prompt "You decide."' in told, told
+
+
+def test_told_template_knobs_mutation_check(monkeypatch):
+    """With ``template_names`` patched to return nothing, template-referenced knobs vanish
+    from ``told``."""
+    import sys
+    state = _seed("fuzz_fork_join")
+    view_before = pv._View(state, ())
+    assert 'style "plain"' in view_before.told("decide")
+    _val = sys.modules["refactory_dsh.nn.validate"]
+    monkeypatch.setattr(_val, "template_names", lambda text: set())
+    view_after = pv._View(state, ())
+    assert 'style "plain"' not in view_after.told("decide")

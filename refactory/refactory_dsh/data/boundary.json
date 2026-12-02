@@ -109,6 +109,7 @@
     "refactory_dsh.optim.types",
     "refactory_dsh.optim.checks",
     "refactory_dsh.optim.compose",
+
     "refactory_dsh.optim.edit_count",
     "refactory_dsh.optim.edit_effect",
     "refactory_dsh.optim.evidence",
@@ -120,6 +121,7 @@
     "refactory_dsh.optim.random_optimizer",
     "refactory_dsh.optim.ranking",
     "refactory_dsh.optim.repair",
+    "refactory_dsh.optim.revision",
     "refactory_dsh.optim.request_summary",
     "refactory_dsh.outcomes",
     "refactory_dsh.outerloop",

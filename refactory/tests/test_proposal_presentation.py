@@ -3,8 +3,8 @@ catalogue and the node schema, and only what the run permits.
 
 A run that permits structural ops sees a structural example and a bundle that adds a
 node with its own prompt knob; a parameters-only run sees neither. New nodes are said to
-come from the node schema when a mode declares no blocks; the size cost is stated with
-what it means in score units. No task or domain words appear in the template. Each test
+come from the node schema when a mode declares no blocks. No task or domain words
+appear in the template. Each test
 fails when the behaviour it names is reverted.
 """
 
@@ -134,22 +134,18 @@ def test_new_nodes_come_from_the_schema_without_blocks_and_blocks_are_optional()
     assert '"call": "x:y"' in some
 
 
-def test_the_size_cost_is_stated_in_score_units():
-    """The 1/N comparison only when the score is known to be the items' mean;
-    otherwise the size cost is set against score differences between candidates."""
-    records = [{"id": f"i{n}"} for n in range(40)] + [{"id": "i0"}]  # a repeat counts once
-    mean = _answer(_render("broad", parsimony=0.02, item_records=records, score_is_item_mean=True))
-    assert "0.02 per node (score = raw score - 0.02 x nodes)" in mean
-    assert "the raw score is the mean over the 40 train items, so one item is worth 1/40 = 0.025" in mean
-    other = _answer(_render("broad", parsimony=0.02, item_records=records))
-    assert "1/40" not in other and "score differences between candidates" in other
-    assert "Size cost" not in _answer(_render("broad", parsimony=0.0))
+def test_no_size_cost_in_answer():
+    """No size cost line appears in the answer instructions."""
+    records = [{"id": f"i{n}"} for n in range(40)]
+    text = _answer(_render("broad", item_records=records, score_is_item_mean=True))
+    assert "Size cost" not in text
+    assert "parsimony" not in text.lower()
     assert "Size cost" not in _answer(_render("broad"))
 
 
 @pytest.mark.parametrize("mean", [False, True])
-def test_the_loop_hands_its_parsimony_and_what_its_score_is(tmp_path, monkeypatch, mean):
-    """A run whose every score is the items' mean says one item is worth 1/N; one whose
+def test_the_loop_hands_what_its_score_is(tmp_path, monkeypatch, mean):
+    """A run whose every score is the items' mean detects it; one whose
     score is another metric of the run (here: the mean, shifted) does not."""
     from refactory_dsh.loop import Loop
     from test_skillopt import _patch_mode
@@ -165,11 +161,10 @@ def test_the_loop_hands_its_parsimony_and_what_its_score_is(tmp_path, monkeypatc
 
     monkeypatch.setattr(Loop, "_measure", measure)
     with _patch_mode(LevelProbe):
-        loop = _loop(tmp_path, parsimony=0.03, epochs=1)
+        loop = _loop(tmp_path, epochs=1)
         loop.run()
         context = loop._context()
-    assert context.parsimony == 0.03 and context.score_is_item_mean is mean
-    assert ("so one item is worth" in context.render()) is mean
+    assert context.parsimony == 0.0 and context.score_is_item_mean is mean
 
 
 DENYLIST = ("math", "theorem", "option", "LiveMath", "proof", "answer choice")
@@ -178,7 +173,7 @@ DENYLIST = ("math", "theorem", "option", "LiveMath", "proof", "answer choice")
 def test_the_template_names_no_task_or_domain():
     """The request's own words, with no mode data in it, and the reader and optimizer
     prompts: no benchmark or domain vocabulary."""
-    texts = [_render("broad", max_edits=4, parsimony=0.01), _render("knob_only", max_edits=4),
+    texts = [_render("broad", max_edits=4), _render("knob_only", max_edits=4),
              READER_SYSTEM, READER_ANSWER, AutoresearchOptimizer(object())._system,
              base.bundle_instructions(4, edits.catalogue("broad")),
              base.bundle_instructions(4, edits.catalogue("broad"), proposals=1)]

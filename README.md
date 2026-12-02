@@ -81,7 +81,7 @@ uv run refactory leaderboard --run .factory/loop/first-search
 uv run refactory best --run .factory/loop/first-search
 ```
 
-8 candidates, score 0.795 → 0.875. Keep the winner as a new package:
+8 candidates, score 0.875 → 0.955. Keep the winner as a new package:
 
 ```bash
 uv run refactory adopt --run .factory/loop/first-search --as first_tuned

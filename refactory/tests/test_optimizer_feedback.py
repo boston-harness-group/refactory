@@ -1417,12 +1417,11 @@ def test_a_step_review_says_the_run_s_compute_policy_once(tmp_path):
     policy (`base.compute_policy`), the same sentence the proposer reads, once."""
     from refactory_dsh.optim import base as base_mod
 
-    for parsimony in (0.0, 0.02):
-        client = _Answering({"proposals": []}, REVIEW)
-        optimizer = AutoresearchOptimizer(client)
-        ctx = ProposalContext(mode_name="m", added_steps=_added(), parsimony=parsimony,
-                              score_is_item_mean=True)
-        optimizer.propose(ctx, 1, [])
-        policy = base_mod.compute_policy(parsimony, item_mean=True)
-        assert policy and client.reviews[0].count(policy) == 1, parsimony
-        assert client.proposals[0].count(policy) == 1
+    client = _Answering({"proposals": []}, REVIEW)
+    optimizer = AutoresearchOptimizer(client)
+    ctx = ProposalContext(mode_name="m", added_steps=_added(), parsimony=0.0,
+                          score_is_item_mean=True)
+    optimizer.propose(ctx, 1, [])
+    policy = base_mod.compute_policy(0.0, item_mean=True)
+    assert policy and client.reviews[0].count(policy) == 1
+    assert client.proposals[0].count(policy) == 1

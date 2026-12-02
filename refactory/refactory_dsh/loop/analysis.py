@@ -62,7 +62,7 @@ class _AnalysisMixin:
         evaluated = self._evaluated()
         scored = [c for c in evaluated if c.exit_ok and c.score is not None]
         scores = [c.score for c in scored]
-        raw_scores = [c.raw_score for c in scored if c.raw_score is not None]
+        raw_scores = [c.score for c in scored if c.score is not None]
         best = max(scores) if scores else None
         mean = (sum(scores) / len(scores)) if scores else None
         # What this epoch is compared with: the last epoch's best, or for the first epoch
@@ -78,7 +78,6 @@ class _AnalysisMixin:
             "mean": mean,
             "best": best,
             "raw_best": max(raw_scores) if raw_scores else None,
-            "parsimony": self.config.parsimony,
             "best_ever": max([s for s in (previous, best) if s is not None], default=None),
             "improved": bool(best is not None and previous is not None and best > previous),
             "run_failures": [c.id for c in self.population if c.evaluated and not c.exit_ok],
@@ -116,9 +115,9 @@ class _AnalysisMixin:
     def _knob_attribution(self, evaluated: Sequence[Candidate]) -> dict[str, Any]:
         """What each parameter value was worth, over everything evaluated so far.
 
-        The score attributed here is the one the search compares -- the evaluator's
-        number minus the run's size cost -- so a value is credited with what choosing
-        it did to the search's objective rather than to the raw measurement.
+        The score attributed here is the one the search compares -- the task's raw
+        score -- so a value is credited with what choosing it did to the search's
+        objective.
 
         ``untried`` is part of the gradient, not decoration: an optimizer reading
         only the values that have run has no way to tell a value that failed from

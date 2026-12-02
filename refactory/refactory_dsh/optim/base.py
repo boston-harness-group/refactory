@@ -639,6 +639,50 @@ class Optimizer:
         """How many slim repair calls `repair_refused` made in ``epoch``."""
         return int(self.__dict__.get("_repair_calls", {}).get(epoch, 0))
 
+    # ── revising an idea-level refusal (`optim.revision`) ────────────────
+    def revise(self, ctx: ProposalContext, proposal: Proposal, reasons: Sequence[str],
+               parent: Candidate) -> Proposal | None:
+        """A revised version of a proposal refused for overfitting, or ``None``.
+        The default makes none: an optimizer that asks a model overrides it
+        (`AutoresearchOptimizer.revise`)."""
+        return None
+
+    def revise_refused(self, ctx: ProposalContext, proposal: Proposal, reasons: Sequence[str],
+                       parent: Candidate, attempt: Any) -> Candidate | None:
+        """Ask `revise` to revise a proposal refused for overfitting and validate
+        the revision with ``attempt`` (the caller's attempt path):
+        the candidate, or ``None``. Only a revisable refusal (`revision.revisable`)
+        is sent, at most once per proposal and `revision.REVISION_CALLS_PER_EPOCH`
+        times in ``ctx.epoch``; the outcome is traced (kind ``revision_outcome``).
+        ``last_revision_refusal`` holds the revision's refusal when it fails."""
+        from . import revision
+
+        self.last_revision_refusal: list[str] = []
+        if type(self).revise is Optimizer.revise:
+            return None
+        if not revision.revisable(reasons):
+            return None
+        used: dict[int, int] = self.__dict__.setdefault("_revision_calls", {})
+        if used.get(ctx.epoch, 0) >= revision.REVISION_CALLS_PER_EPOCH:
+            return None
+        used[ctx.epoch] = used.get(ctx.epoch, 0) + 1
+        revised = self.revise(ctx, proposal, reasons, parent)
+        if revised is None:
+            return None
+        outcome = attempt(revised)
+        self.record_call(kind="revision_outcome", epoch=ctx.epoch, parent=parent.id,
+                         accepted=isinstance(outcome, Candidate),
+                         candidate=outcome.id if isinstance(outcome, Candidate) else None,
+                         reasons=[] if isinstance(outcome, Candidate) else list(outcome))
+        if isinstance(outcome, Candidate):
+            return outcome
+        self.last_revision_refusal = list(outcome)
+        return None
+
+    def revisions_used(self, epoch: int) -> int:
+        """How many revision calls `revise_refused` made in ``epoch``."""
+        return int(self.__dict__.get("_revision_calls", {}).get(epoch, 0))
+
     def _pick_parent(
         self, proposal: Proposal, parents: Sequence[Candidate]
     ) -> Candidate:

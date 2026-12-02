@@ -137,6 +137,11 @@ class _ResumeMixin:
             # Historical evidence is usable only with the same implementation,
             # input, route and contract. Runtime addressing is deliberately absent.
             if previous.get("context_hash") != snapshot.get("context_hash"):
+                old_settings = (previous.get("settings") or {})
+                if "parsimony" in old_settings and "parsimony" not in (snapshot.get("settings") or {}):
+                    raise LoopError(
+                        "this run was started before scores stopped including "
+                        "the size penalty; start a new run")
                 raise LoopError("evaluation context changed; start a new run instead of reusing cached scores")
             if snapshot.get("profile") and (snapshot.get("evaluation_context", {}).get("routing") or {}).get("status") == "runtime_defaults_unresolved":
                 raise LoopError("the saved profile's inherited model route is unresolved; start a new run with an explicit model before reusing evidence")
@@ -331,7 +336,7 @@ class _ResumeMixin:
                     "with the same package version, or start a new run")
     #: The settings that shape how a run selects, which a resumed run keeps as it
     #: recorded them (``_keep_recorded_run_shape``): the epochs already run selected so.
-    RESUME_KEEPS = ("selection", "pool_size")
+    RESUME_KEEPS = ("selection", "pool_size", "integrity_judge")
 
     def _keep_recorded_run_shape(self) -> None:
         """On resume, put back the run's recorded ``RESUME_KEEPS`` settings from its
@@ -366,12 +371,16 @@ class _ResumeMixin:
             if key == "pool_size" and (isinstance(value, bool) or not isinstance(value, int)
                                        or value < 1):
                 continue
+            if key == "integrity_judge" and not isinstance(value, (str, dict)):
+                continue
             current = getattr(self.config, key)
             if self._shape_value(key, current) == self._shape_value(key, value):
                 continue
             given = (key in overrides if isinstance(overrides, dict)
                      else current != getattr(defaults, key))
             if given:
+                if key == "integrity_judge" and self._shape_value(key, value) == "off":
+                    continue
                 raise LoopError(
                     f"this run was started with {key} {self._shown(key, value)} and this "
                     f"resume asks for {key} {self._shown(key, current)}; resume it without "
@@ -433,9 +442,12 @@ class _ResumeMixin:
 
     def _shape_value(self, key: str, value: Any) -> Any:
         """A ``RESUME_KEEPS`` value as it acts: an empty ``selection`` is the default
-        it resolves to."""
+        it resolves to; an ``integrity_judge`` dict is compared by its mode alone
+        (a policy change is not a shape change)."""
         if key == "selection" and not value:
             return self._default_selection
+        if key == "integrity_judge" and isinstance(value, dict):
+            return value.get("mode", "on")
         return value
 
     def _resolve_val_gate(self) -> None:
@@ -494,14 +506,18 @@ class _ResumeMixin:
 
     def _manifest_val_ids(self) -> list[str]:
         """The val ids of the parts manifest this run will load (``parts_manifest``, else
-        the run root's ``parts.json``); empty when there is none or it cannot be read
-        (``_load_parts_manifest`` then refuses an unreadable one)."""
+        the run root's ``parts.json``, else the task's own split); empty when there is
+        none or it cannot be read (``_load_parts_manifest`` then refuses an unreadable
+        one)."""
         source = (Path(self.config.parts_manifest) if self.config.parts_manifest
                   else self.root / task_module.MANIFEST)
         try:
             data = json.loads(source.read_text())
         except (OSError, ValueError):
-            return []
+            manifest = self._task_parts_manifest()
+            if manifest is None:
+                return []
+            data = manifest
         ids = data.get(task_module.VAL) if isinstance(data, dict) else None
         return [str(item) for item in ids] if isinstance(ids, list) else []
 
@@ -637,12 +653,11 @@ class _ResumeMixin:
         rescore_measurements = 0
 
         def apply_score(candidate: Candidate, record: dict[str, Any]) -> None:
-            candidate.score = record.get("score")
-            # A journal written before the size cost existed has no `raw_score`;
-            # its `score` is the evaluator's own number, which is then the raw
-            # one too.
+            # Old journals may carry a penalized `score` and an unpenalized
+            # `raw_score`; use raw_score (the task's own score) for both.
             raw = record.get("raw_score", record.get("score"))
             candidate.raw_score = None if raw is None else float(raw)
+            candidate.score = candidate.raw_score
             # Old records without an explicit outcome cannot establish a
             # successful run. Keep them inspectable but ineligible, matching
             # adoption and console winner selection.
