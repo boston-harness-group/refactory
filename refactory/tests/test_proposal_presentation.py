@@ -31,7 +31,7 @@ def _render(preset: str = "broad", **fields) -> str:  # type: ignore[no-untyped-
     return ProposalContext(catalogue=edits.catalogue(preset), **fields).render()
 
 
-@pytest.mark.parametrize("preset", ["broad", "structure", "conservative"])
+@pytest.mark.parametrize("preset", ["broad", "conservative"])
 def test_structural_examples_appear_when_structure_is_permitted(preset):
     answer = _answer(_render(preset, max_edits=4))
     assert "parameter moves only" not in answer

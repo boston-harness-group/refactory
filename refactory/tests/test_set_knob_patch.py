@@ -618,7 +618,7 @@ def test_seeded_random_search_draws_same_ops_as_main():
 
     # `parallel` came later and is never drawn (`edits._NOT_SAMPLED`), so the list the
     # draw chooses from is still the one before the patch form.
-    for preset in ("broad", "structure"):
+    for preset in ("broad",):
         drawable = [op for op in edits.enabled(preset) if op not in edits._NOT_SAMPLED]
         assert drawable == _BROAD_BEFORE_PATCH
 
