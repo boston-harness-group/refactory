@@ -211,9 +211,11 @@ class Narrator:
     already there, so a resumed run narrates from where it is now, not its history.
     """
 
-    def __init__(self, workdir: Path, *, after: int = 0) -> None:
+    def __init__(self, workdir: Path, *, after: int = 0,
+                 clock: Any = time.monotonic) -> None:
         self.workdir = Path(workdir)
         self.cursor = after
+        self._clock = clock
         self.phase: str | None = None
         self.since: datetime | None = None
         self.attempt = 0
@@ -290,7 +292,7 @@ class Narrator:
             return []
         self.waiting = None
         started = [node for node in nodes if node not in self.active]
-        now = time.monotonic()
+        now = self._clock()
         for node in started:
             self._node_since[node] = now
         for node in list(self._node_since):

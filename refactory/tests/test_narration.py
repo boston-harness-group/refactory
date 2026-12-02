@@ -242,7 +242,7 @@ def _write_worker(workdir: Path, node_id: str, *, state: str = "completed") -> N
 def test_heartbeat_for_a_long_step_shows_calls_and_elapsed(tmp_path, shape):
     """A step running longer than HEARTBEAT_S produces heartbeat lines with
     increasing call counts and elapsed times; a step that ends stops them."""
-    narrator = narration.Narrator(_run(tmp_path))
+    narrator = narration.Narrator(_run(tmp_path), clock=lambda: 1000.0)
     _said(narrator, [shape("executing", "focused_qa", minute=0)])
     _write_worker(tmp_path, "focused_qa")
     # Pretend 70 s have passed since the node started.
@@ -262,7 +262,7 @@ def test_heartbeat_for_a_long_step_shows_calls_and_elapsed(tmp_path, shape):
 @pytest.mark.parametrize("shape", [_spine, _walker], ids=["spine", "walker"])
 def test_no_heartbeat_for_a_short_step(tmp_path, shape):
     """A step that completes in less than HEARTBEAT_S never prints a heartbeat."""
-    narrator = narration.Narrator(_run(tmp_path))
+    narrator = narration.Narrator(_run(tmp_path), clock=lambda: 1000.0)
     _said(narrator, [shape("executing", "design", minute=0)])
     _write_worker(tmp_path, "design")
     t0 = narrator._node_since["design"]
@@ -275,7 +275,7 @@ def test_no_heartbeat_for_a_short_step(tmp_path, shape):
 @pytest.mark.parametrize("shape", [_spine, _walker], ids=["spine", "walker"])
 def test_parallel_steps_each_get_a_heartbeat(tmp_path, shape):
     """When multiple nodes run in parallel, each gets its own heartbeat line."""
-    narrator = narration.Narrator(_run(tmp_path))
+    narrator = narration.Narrator(_run(tmp_path), clock=lambda: 1000.0)
     _said(narrator, [shape("executing", "check", "health_checker", "code_reviewer", minute=0)])
     _write_worker(tmp_path, "check")
     _write_worker(tmp_path, "health_checker")
@@ -291,7 +291,7 @@ def test_parallel_steps_each_get_a_heartbeat(tmp_path, shape):
 
 def test_router_steps_are_invisible_in_heartbeats(tmp_path):
     """Router gates (ROUTER_MARK in the checkpoint) never produce heartbeat lines."""
-    narrator = narration.Narrator(_run(tmp_path))
+    narrator = narration.Narrator(_run(tmp_path), clock=lambda: 1000.0)
     # Write a spine checkpoint with a router gate.
     checkpoint = {"graph": {"nodes": {
         "route_design": {"_type": "GateNode", "gate_prompt": "Routes only. stuff"},
@@ -311,7 +311,7 @@ def test_router_steps_are_invisible_in_heartbeats(tmp_path):
 def test_heartbeat_mutation_check_calls_must_increase(tmp_path):
     """Mutation check: if the call count in the heartbeat line does not increase when
     a new worker is added, the heartbeat would lie about progress."""
-    narrator = narration.Narrator(_run(tmp_path))
+    narrator = narration.Narrator(_run(tmp_path), clock=lambda: 1000.0)
     _said(narrator, [_spine("executing", "focused_qa", minute=0)])
     _write_worker(tmp_path, "focused_qa")
     t0 = narrator._node_since["focused_qa"]
@@ -330,7 +330,7 @@ def test_heartbeat_mutation_check_calls_must_increase(tmp_path):
 def test_no_heartbeat_while_waiting_at_a_gate(tmp_path, shape):
     """While a run waits at a gate, heartbeat must return nothing: the person sees
     'waiting for you', not 'working — 3 min'."""
-    narrator = narration.Narrator(_run(tmp_path))
+    narrator = narration.Narrator(_run(tmp_path), clock=lambda: 1000.0)
     _said(narrator, [shape("executing", "design", minute=0)])
     _write_worker(tmp_path, "design")
     t0 = narrator._node_since["design"]
