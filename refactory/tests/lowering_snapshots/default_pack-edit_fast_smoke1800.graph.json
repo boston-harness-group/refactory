@@ -363,7 +363,7 @@
     "platform_cases": 1.0,
     "success_author": 1.0,
     "allow_regression": 0.0,
-    "repair_attempts": 1.0,
+    "repair_attempts": 2.0,
     "check": "",
     "emit__system_prompt": "",
     "focused_qa__system_prompt": ""
@@ -579,7 +579,7 @@
       "required": false
     },
     "repair_attempts": {
-      "default": 1,
+      "default": 2,
       "kind": "int",
       "lo": 0,
       "hi": 3,

@@ -9837,7 +9837,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "values": []
     },
     "repair_attempts": {
-      "default": 1,
+      "default": 2,
       "description": "total repairs across admission, runtime validation and focused QA",
       "frozen": false,
       "kind": "int",
@@ -9845,7 +9845,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
         0,
         3
       ],
-      "value": 1,
+      "value": 2,
       "values": []
     },
     "requires_input": {
@@ -9977,7 +9977,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-    "reviewed_schema": "ae345ed749e8ee2ec503e3771a49243e558073617789373f645d10688882d6fe"
+    "reviewed_schema": "f6808969a93b8c49a055c4160a2862ad6744ad485b397b7a1bf3c47019f3ce95"
   }
 }
 ```
@@ -11868,7 +11868,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "values": []
     },
     "repair_attempts": {
-      "default": 1,
+      "default": 2,
       "description": "total repairs, for an emission materialise could not apply, a failed check or focused QA",
       "frozen": false,
       "kind": "int",
@@ -11876,7 +11876,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
         0,
         3
       ],
-      "value": 1,
+      "value": 2,
       "values": []
     },
     "setup": {
@@ -11981,7 +11981,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small artifact with one sequential strategist, coder and QA agent, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none (`worktree=0` writes .factory/artifacts instead; `source_project` copies a directory there). The check runs in that worktree before focused QA. It has no approval gate, so it opens no pull request: the branch is left for you to push. The coder works in a prepared clone of the last attempt, whose diff becomes the attempt.",
-    "reviewed_schema": "9abe52203bcd2385fe5404170e706ac538f56c075ae1ecd390ee1bc76df9d943"
+    "reviewed_schema": "f79d24768f5cff7472a7297d2e8c3a9deb1ebea50c4c54e6da4b116c4eafa5be"
   }
 }
 ```
@@ -13829,7 +13829,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "values": []
     },
     "repair_attempts": {
-      "default": 1,
+      "default": 2,
       "description": "total repairs across admission, runtime validation and focused QA",
       "frozen": false,
       "kind": "int",
@@ -13837,7 +13837,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
         0,
         3
       ],
-      "value": 1,
+      "value": 2,
       "values": []
     },
     "requires_input": {
@@ -13957,7 +13957,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-    "reviewed_schema": "c0e918a0b0857e6eaf9a37e50148eb31e3c797d7acd31d85a7a9dfba71a815f1"
+    "reviewed_schema": "c1e5e822551d68bd1542882909a70dee9e4ca8578a075d530bb1bbc28b2e6fa2"
   }
 }
 ```
