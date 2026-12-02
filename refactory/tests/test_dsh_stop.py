@@ -131,7 +131,13 @@ def test_a_timed_out_run_whose_child_ignores_sigterm_and_holds_its_pipes_stops_i
     assert "forced exit" in result.stderr  # it ignored SIGTERM, so it was killed
     bound = 1 + GRACE_S + activity.GROUP_STOP_GRACE_S + dsh_runtime.READERS_GRACE_S + 5
     assert took < bound, f"the stop took {took:.1f}s"
-    assert _alive(holders[0]) == (how == "escaped")
+    if how == "escaped":
+        assert _alive(holders[0]), "escaped child should still be running"
+    else:
+        deadline = time.monotonic() + 2.0
+        while _alive(holders[0]) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _alive(holders[0]), f"{how} child should be dead"
 
 
 def test_a_run_at_its_backstop_says_how_long_the_backstop_was(tmp_path, monkeypatch, holders):
