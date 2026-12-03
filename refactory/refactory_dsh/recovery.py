@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from refactory_dsh.run_state import DELIBERATELY_PAUSED as _PAUSED, TERMINAL as _TERMINAL
+
 
 def fingerprint(path: Path) -> Any:
     if not path.exists():
@@ -50,7 +52,8 @@ def configuration_fingerprints(root: Path, identifier: str, project: Path) -> di
 
 
 #: The checkpoint statuses a resume goes on from without an acknowledgement.
-RESUMABLE = frozenset({'ready', 'paused', 'halted', 'done', 'cancelled', 'waiting_user', 'refused'})
+#: Derived from run_state: terminal (except failed) + deliberately paused + ready.
+RESUMABLE = (_TERMINAL - {'failed'}) | _PAUSED | {'ready'}
 #: Where a resume's acknowledgement is kept, bound to the checkpoint it acknowledges.
 RESUME_REQUEST = '.refactory/resume-request.json'
 

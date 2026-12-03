@@ -11,6 +11,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.counting_pack.ops:check",
+      "command_timeout_s": 3600,
       "gate_prompt": "retry while the count is below the target, then proceed to the result",
       "max_iterations": 32,
       "_type": "GateNode"
@@ -27,6 +28,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.counting_pack.ops:finish",
       "callable_name": "refactory_packages.counting_pack.ops:finish",
       "notes": "publish the count the run reached, the number of steps it took, and closeness = 1 / (1 + abs(final_count - target))",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "start": {
@@ -40,6 +42,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.counting_pack.ops:start",
       "callable_name": "refactory_packages.counting_pack.ops:start",
       "notes": "open the count at zero, record the target the gate stops at, and begin the empty trace; the same op serves both modes",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "step": {
@@ -56,6 +59,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.counting_pack.ops:step_fixed",
       "callable_name": "refactory_packages.counting_pack.ops:step_fixed",
       "notes": "add one increment at this step index and append it to the trace",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     }
   },

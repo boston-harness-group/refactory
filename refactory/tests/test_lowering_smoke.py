@@ -53,7 +53,7 @@ def test_smoke_predicate_is_sole_discriminator():
     # With the predicate disabled, the gate does NOT get the smoke envelope.
     with patch.object(lowering, '_is_smoke_node', return_value=False):
         workflow2 = lowering.to_workflow(state, name="test_mode")
-    assert workflow2.nodes["smoke"].command_timeout_s is None, (
+    assert workflow2.nodes["smoke"].command_timeout_s == lowering.DEFAULT_COMMAND_TIMEOUT_S, (
         "disabling _is_smoke_node must remove the smoke envelope"
     )
 

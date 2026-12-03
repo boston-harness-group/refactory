@@ -12,6 +12,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.sympy_pack.ops:budget_check",
+      "command_timeout_s": 3600,
       "gate_prompt": "reloop while an identity remains unattempted",
       "max_iterations": 8,
       "_type": "GateNode"
@@ -30,6 +31,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.sympy_pack.ops:check_identity",
       "callable_name": "refactory_packages.sympy_pack.ops:check_identity",
       "notes": "derive one closed form and check the conjectures for it exactly",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "finish": {
@@ -46,6 +48,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.sympy_pack.ops:finish",
       "callable_name": "refactory_packages.sympy_pack.ops:finish",
       "notes": "publish how many identities were established exactly",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "task_input": {
@@ -58,6 +61,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.sympy_pack.ops:load_problems",
       "callable_name": "refactory_packages.sympy_pack.ops:load_problems",
       "notes": "write the identities this run will attempt",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     }
   },
