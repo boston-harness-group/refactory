@@ -2023,7 +2023,7 @@
         "panel": "Read help and project defaults button shows effective routing and provenance. RuntimeControls selects explicit overrides."
       },
       "purpose": "Inspect effective project worker routing and provenance. Configure refactory.workers.json, CLI or panel; this read-only action never changes workers or the CEO model.",
-      "reviewed_schema": "74369255142b8e91d6b48bb2019deca715f081002b6f40975055aa667f06d0e7"
+      "reviewed_schema": "a1bb9679c2ec344660c96344388a3f919fca22beea74498046bd0d093a5afec8"
     }
   }
 }
