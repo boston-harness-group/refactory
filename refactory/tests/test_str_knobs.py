@@ -73,7 +73,7 @@ def test_every_kind_can_be_moved():
 
 
 def test_a_str_knob_may_not_declare_values_of_another_kind():
-    with pytest.raises(nn.KnobError, match="only a 'str' knob"):
+    with pytest.raises(nn.KnobError, match="only a 'str' or 'code' knob"):
         nn.Knob(1, "int", values=("a",))
     with pytest.raises(nn.KnobError, match="must be a string"):
         nn.Knob("a", "str", values=(1,))

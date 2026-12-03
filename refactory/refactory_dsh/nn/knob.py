@@ -180,7 +180,9 @@ class Knob:
             low = int(self.lo if self.lo is not None else 0)
             high = int(self.hi if self.hi is not None else low + 10)
             return [value for value in range(low, high + 1) if value != current]
-        if self.kind in ("str", "code"):
+        if self.kind == "code":
+            return _code_mutations(str(current if current is not None else self.default))
+        if self.kind == "str":
             return _mutations(str(current if current is not None else self.default))
         return []
 
@@ -252,6 +254,17 @@ def check_required_knobs(
                  "give it one")
             )
     return violations
+
+
+def _code_mutations(text: str) -> list[str]:
+    """Syntactically valid Python mutations of a code knob value."""
+    out: list[str] = []
+    lines = text.splitlines()
+    if len(lines) > 1:
+        out.append("\n".join(lines[:-1]))
+    out.append(text.rstrip() + "\n# mutated\n")
+    out.append(text.rstrip() + "\n# variant\n")
+    return [v for v in dict.fromkeys(out) if v.strip() and v != text]
 
 
 def _mutations(text: str) -> list[str]:
