@@ -11,10 +11,11 @@ Each primitive returns new source; the rest of the file stays byte-identical.
 from __future__ import annotations
 
 import ast
+import json as _json
 import sys
 import types
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, Node
 from refactory_dsh.nn.knob import Knob
@@ -692,7 +693,8 @@ def add_node(source: str, class_name: str, node_state: dict[str, Any],
     return _insert_line(source, insert_pos, rendered)
 
 
-def remove_node(source: str, class_name: str, node_id: str) -> str:
+def remove_node(source: str, class_name: str, node_id: str,
+                *, package: str = "") -> str:
     """Remove the ``graph.add(Node(node_id, ...))`` and every ``graph.connect``
     naming it.  Falls back to imperative removal for dynamic patterns.
 
@@ -705,33 +707,26 @@ def remove_node(source: str, class_name: str, node_id: str) -> str:
     except AnchorError:
         return _imperative_remove_node(source, class_name, node_id)
     connect_ranges = _find_connect_stmts(source, class_name, node_id)
-    # Check whether each graph edge referencing this node has a matching
-    # literal connect statement.  Edges created dynamically (by helper
-    # functions called from build()) won't have one, so fall back to
-    # imperative removal which works at graph-object level.
-    try:
-        _m, st = load_mode_from_source(source, class_name)
-        g = Graph.from_state(st["graph"])
-        literal_edges = set()
-        for start, _end in connect_ranges:
-            result = None
-            for scope in _build_scopes(source, class_name):
-                for stmt in ast.walk(scope):
-                    res = _is_graph_connect(stmt)
-                    if res and stmt.lineno - 1 == start:
-                        result = res
-                        break
-                if result:
+    _m, st = load_mode_from_source(source, class_name, package=package)
+    g = Graph.from_state(st["graph"])
+    literal_edges = set()
+    for start, _end in connect_ranges:
+        result = None
+        for scope in _build_scopes(source, class_name):
+            for stmt in ast.walk(scope):
+                res = _is_graph_connect(stmt)
+                if res and stmt.lineno - 1 == start:
+                    result = res
                     break
             if result:
-                literal_edges.add(result)
-        for e in g.edges:
-            if e.source == node_id or e.target == node_id:
-                key = (e.source, e.target, e.condition)
-                if key not in literal_edges:
-                    return _imperative_remove_node(source, class_name, node_id)
-    except Exception:
-        pass
+                break
+        if result:
+            literal_edges.add(result)
+    for e in g.edges:
+        if e.source == node_id or e.target == node_id:
+            key = (e.source, e.target, e.condition)
+            if key not in literal_edges:
+                return _imperative_remove_node(source, class_name, node_id)
     all_ranges = sorted([node_range] + connect_ranges, key=lambda r: r[0])
     return _delete_lines(source, all_ranges)
 
@@ -1131,6 +1126,15 @@ def _apply_set_knob(
                            package=package)
 
 
+def _state_cache_key(state: Mapping[str, Any]) -> str:
+    """Content-based key for matching a state to its source snapshot."""
+    kv = {}
+    for k, entry in (state.get("knobs") or {}).items():
+        kv[k] = entry.get("value")
+    return _json.dumps({"g": state.get("graph"), "k": kv},
+                       sort_keys=True, default=str)
+
+
 def _apply_structural(
     source: str,
     class_name: str,
@@ -1143,17 +1147,16 @@ def _apply_structural(
 ) -> CodeEdit | Refusal:
     """Apply a structural op as minimal AST edits to the source.
 
-    The expand function produces a plan (list of primitive edits).  Each
-    primitive is applied directly to the source as a targeted AST edit —
-    ``add_node`` inserts a ``graph.add(Node(...))`` statement, ``connect``
-    inserts a ``graph.connect(...)`` statement, etc.  The author's code
-    outside the touched statements stays byte-identical.
+    Planning and application are unified: the expand function's internal
+    ``_simulate`` calls are routed through code-patch primitives and
+    ``load_mode_from_source``, so intermediate state comes from the patched
+    source, not from ``nn_edits.apply``.
 
-    No ``nn_edits.apply``, ``render_build`` or ``render_declare``: the code
-    IS the state.  Context for each primitive comes from reloading the
-    patched source.
+    No ``nn_edits.apply``, ``render_build`` or ``render_declare`` anywhere
+    in this path: the code IS the state.
     """
     from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.core_ops.build import _simulate_override
 
     try:
         _mode, orig_state = load_mode_from_source(source, class_name, package=package)
@@ -1168,16 +1171,6 @@ def _apply_structural(
     if not spec.macro:
         return Refusal("E-op", f"{op_name!r} is a primitive, not a structural op")
 
-    reason = nn_edits.precheck(op, orig_state)
-    if reason:
-        return Refusal("E-precondition", reason)
-
-    try:
-        plan = spec.expand(op, dict(orig_state))
-    except Exception as exc:
-        return Refusal("E-precondition", str(exc))
-
-    context_state = dict(orig_state)
     new_source = source
     try:
         new_source = _ensure_build_override(new_source, class_name)
@@ -1188,22 +1181,58 @@ def _apply_structural(
     except AnchorError:
         pass
 
-    for prim in plan:
+    try:
+        _m, prepared_state = load_mode_from_source(
+            new_source, class_name, package=package)
+    except Exception:
+        prepared_state = dict(orig_state)
+
+    # Code-based simulator: each _simulate call applies primitives as
+    # source patches and reloads, so expand plans from the actual code.
+    source_cache: dict[str, str] = {}
+    initial_key = _state_cache_key(prepared_state)
+    source_cache[initial_key] = new_source
+    final_source = [new_source]
+
+    def _code_sim(state: Mapping[str, Any],
+                  steps: Sequence[dict]) -> dict[str, Any]:
+        key = _state_cache_key(state)
+        src = source_cache.get(key, source_cache.get(initial_key, new_source))
+        current_state = dict(state)
+        for step in steps:
+            src = _apply_code_primitive(
+                src, class_name, step, current_state, package=package)
+            _m, current_state = load_mode_from_source(
+                src, class_name, package=package)
+        source_cache[_state_cache_key(current_state)] = src
+        final_source[0] = src
+        return current_state
+
+    token = _simulate_override.set(_code_sim)
+    try:
+        # Precheck with code simulator (save/restore source state).
+        saved_cache = dict(source_cache)
+        saved_final = final_source[0]
         try:
-            new_source = _apply_code_primitive(
-                new_source, class_name, prim, context_state,
-                package=package,
-            )
-        except (AnchorError, ValueError) as exc:
-            return Refusal(
-                getattr(exc, "code", "E-code-anchor"), str(exc),
-            )
-        try:
-            _m, context_state = load_mode_from_source(
-                new_source, class_name, package=package,
-            )
-        except Exception:
-            pass
+            reason = nn_edits.precheck(op, dict(prepared_state))
+        except Exception as exc:
+            reason = str(exc)
+        finally:
+            source_cache.clear()
+            source_cache.update(saved_cache)
+            final_source[0] = saved_final
+        if reason:
+            return Refusal("E-precondition", reason)
+
+        spec.expand(op, dict(prepared_state))
+    except (AnchorError, ValueError) as exc:
+        return Refusal(getattr(exc, "code", "E-code-anchor"), str(exc))
+    except Exception as exc:
+        return Refusal("E-precondition", str(exc))
+    finally:
+        _simulate_override.reset(token)
+
+    new_source = final_source[0]
 
     result = _load_and_check(new_source, class_name, source,
                              protected=protected, frozen=frozen, graders=graders,
@@ -1235,7 +1264,7 @@ def _apply_code_primitive(
         return _code_add_node(source, class_name, prim, running_state)
     if op == "remove_node":
         node_id = prim["id"]
-        source = remove_node(source, class_name, node_id)
+        source = remove_node(source, class_name, node_id, package=package)
         graph = Graph.from_state(running_state["graph"])
         node = graph.nodes.get(node_id)
         if node is not None:
@@ -1383,15 +1412,17 @@ def _promote_auto_knob(
     node_id = name.removesuffix(_AUTO_SYSTEM_PROMPT_SUFFIX)
     knob = Knob(value, "str", description=f"system prompt for {node_id}")
     source = add_knob(source, class_name, name, knob)
-    bind_lines = (
-        f'        graph.nodes["{node_id}"] = __import__("dataclasses").replace(\n'
-        f'            graph.nodes["{node_id}"],\n'
-        f'            knobs=(*graph.nodes["{node_id}"].knobs, "{name}"),\n'
-        f'            field_bindings=(*graph.nodes["{node_id}"].field_bindings,\n'
-        f'                            ("system_prompt_template", "{name}")),\n'
-        f'        )\n'
-    )
     return_pos = _find_return_graph(source, class_name)
+    indent = _indent_at(source, return_pos)
+    extra = indent + "    "
+    bind_lines = (
+        f'{indent}graph.nodes["{node_id}"] = __import__("dataclasses").replace(\n'
+        f'{extra}graph.nodes["{node_id}"],\n'
+        f'{extra}knobs=(*graph.nodes["{node_id}"].knobs, "{name}"),\n'
+        f'{extra}field_bindings=(*graph.nodes["{node_id}"].field_bindings,\n'
+        f'{extra}                ("system_prompt_template", "{name}")),\n'
+        f'{indent})\n'
+    )
     return _insert_line(source, return_pos, bind_lines)
 
 

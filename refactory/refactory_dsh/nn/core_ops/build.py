@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 from typing import Any, Collection, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, Node
@@ -401,7 +402,14 @@ def _renamed(state: Mapping[str, Any], old: str, new: Sequence[str], *, joins: b
     return steps
 
 
+_simulate_override: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "_simulate_override", default=None)
+
+
 def _simulate(state: Mapping[str, Any], steps: Sequence[dict]) -> dict[str, Any]:
+    override = _simulate_override.get()
+    if override is not None:
+        return override(state, steps)
     return _edits().apply_many(steps, state)
 
 

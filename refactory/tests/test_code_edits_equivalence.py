@@ -436,28 +436,82 @@ def test_programs_in_package_data() -> None:
     assert '"*/prompts/*.md"' in text
 
 
-# ── static: _apply_structural must not call nn_edits.apply, render_build, render_declare ──
+# ── static: code path must not call nn_edits.apply, render_build, render_declare ──
 
 
-def test_apply_structural_has_no_forbidden_calls() -> None:
-    """_apply_structural must not call nn_edits.apply, render_build, or render_declare."""
+def test_code_path_has_no_forbidden_calls() -> None:
+    """Every function the code path reaches must not call nn_edits.apply,
+    apply_many, render_build, or render_declare."""
     import inspect
     from refactory_dsh import code_edits
 
-    source = inspect.getsource(code_edits._apply_structural)
-    tree = ast.parse(textwrap.dedent(source))
-    forbidden = {"apply", "render_build", "render_declare"}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            func = node.func
-            name = None
-            if isinstance(func, ast.Attribute):
-                name = func.attr
-            elif isinstance(func, ast.Name):
-                name = func.id
-            assert name not in forbidden, (
-                f"_apply_structural calls {name!r}, which is forbidden"
-            )
+    forbidden = {"apply", "apply_many", "render_build", "render_declare"}
+    code_path_functions = [
+        code_edits._apply_structural,
+        code_edits._apply_set_knob,
+        code_edits._apply_code_primitive,
+        code_edits._code_add_node,
+        code_edits._load_and_check,
+        code_edits._promote_auto_knob,
+        code_edits.add_node,
+        code_edits.remove_node,
+        code_edits.connect,
+        code_edits.disconnect,
+        code_edits.set_knob_default,
+        code_edits.add_knob,
+        code_edits.remove_knob,
+        code_edits.set_node_field,
+        code_edits._state_cache_key,
+    ]
+    for fn in code_path_functions:
+        source = inspect.getsource(fn)
+        tree = ast.parse(textwrap.dedent(source))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                func = node.func
+                name = None
+                if isinstance(func, ast.Attribute):
+                    name = func.attr
+                elif isinstance(func, ast.Name):
+                    name = func.id
+                assert name not in forbidden, (
+                    f"{fn.__name__} calls {name!r}, which is forbidden"
+                )
+
+
+def test_code_path_no_nn_edits_at_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Monkeypatch nn_edits.apply and apply_many to raise, then run
+    apply_code_op with structural operations.  Proves the code path never
+    calls them, even indirectly through _simulate."""
+    from refactory_dsh import code_edits
+    from refactory_dsh.nn import edits as nn_edits
+
+    def _boom(*args: object, **kwargs: object) -> None:
+        raise AssertionError("nn_edits.apply called in code path")
+
+    def _boom_many(*args: object, **kwargs: object) -> None:
+        raise AssertionError("nn_edits.apply_many called in code path")
+
+    monkeypatch.setattr(nn_edits, "apply", _boom)
+    monkeypatch.setattr(nn_edits, "apply_many", _boom_many)
+
+    source = _mode_source("banking77")
+    _mode, state = code_edits.load_mode_from_source(
+        source, "Route", package="refactory_packages.banking77")
+
+    result = code_edits.apply_code_op(
+        source, "Route",
+        {"op": "insert", "after": "solve", "kind": "agent"},
+        package="refactory_packages.banking77",
+    )
+    assert isinstance(result, CodeEdit), f"insert refused: {result}"
+
+    result = code_edits.apply_code_op(
+        source, "Route",
+        {"op": "fallback", "step": "solve", "kind": "agent"},
+        package="refactory_packages.banking77",
+    )
+    assert isinstance(result, CodeEdit), f"fallback refused: {result}"
 
 
 # ── hand-written preservation test ──────────────────────────────────────
