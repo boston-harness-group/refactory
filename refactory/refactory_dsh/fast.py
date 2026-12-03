@@ -472,7 +472,8 @@ class CreateFastMode(CreateMode):
                 reads=(OPERATOR_PLAN_FILE,),
                 writes=(SKELETON_STATE_FILE,),
                 produces=("skeleton_built", "skeleton_status", "skeleton_applied",
-                          "skeleton_refused", "skeleton_refused_detail"),
+                          "skeleton_refused", "skeleton_refused_detail",
+                          "skeleton_ops_summary"),
                 notes="apply the operator plan to a minimal seed and produce the skeleton state",
             ))
             emit = graph.nodes["emit"]

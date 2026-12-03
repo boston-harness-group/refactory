@@ -2116,3 +2116,113 @@ def test_skeleton_edited_graph_executes_on_spine(tmp_path, monkeypatch):
             assert nid in completed, \
                 f"new node {nid!r} (kind={edited_graph.nodes[nid].kind}) " \
                 f"not among completed nodes: {sorted(completed)}"
+
+
+# ── skeleton_ops_summary visibility tests ────────────────────────────────
+
+
+def test_skeleton_ops_summary_in_reviewer_prompts():
+    """The code_reviewer and qa_director prompt templates include
+    skeleton_ops_summary so reviewers see what operators the skeleton applied."""
+    from refactory_dsh import build_loop
+
+    graph = Graph()
+    defaults = {k: v.default for k, v in build_loop.build_loop_knobs().items()}
+    build_loop.wire_build_loop(
+        graph,
+        emit_prompt="build {{brief}}",
+        report="__:noop",
+        deliver=Node("deliver", "op", call="__:noop"),
+        delivery_gate=Node("delivery_gate", "gate", evaluator="__:noop"),
+        acceptance="package",
+        defaults=defaults,
+        values=defaults,
+    )
+    cr = graph.nodes["code_reviewer"]
+    qa = graph.nodes["qa_director"]
+    assert "skeleton_ops_summary" in cr.prompt_template, \
+        "code_reviewer prompt must reference skeleton_ops_summary"
+    assert "skeleton_ops_summary" in qa.prompt_template, \
+        "qa_director prompt must reference skeleton_ops_summary"
+
+
+def test_skeleton_ops_summary_in_delivery_body(tmp_path):
+    """The delivery PR body includes a Skeleton section when
+    skeleton_ops_summary is set as a fact."""
+    import subprocess
+    from types import SimpleNamespace
+
+    from refactory_dsh import delivery
+
+    subprocess.run(["git", "init", str(tmp_path)], capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "t@t"],
+                   capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "T"],
+                   capture_output=True, check=True)
+    (tmp_path / "f.txt").write_text("a\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."],
+                   capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-m", "init"],
+                   capture_output=True, check=True)
+    base = subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "HEAD"],
+                          capture_output=True, text=True, check=True).stdout.strip()
+    (tmp_path / "tool.py").write_text("print('built')\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."],
+                   capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-m", "attempt"],
+                   capture_output=True, check=True)
+    head = subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "HEAD"],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+    class _Ctx:
+        def __init__(self):
+            self.facts = {
+                "brief": "Build a tool.",
+                "name": "pkg",
+                "skeleton_ops_summary": "Structure added by operators: loop(work, judge=agent)",
+            }
+            self.workdir = tmp_path
+        def exists(self, name):
+            return False
+        def read_text(self, name):
+            return ""
+
+    found = SimpleNamespace(path=str(tmp_path), base=base, head=head, branch="b")
+    body = delivery._body(_Ctx(), found)
+    assert "## Skeleton" in body
+    assert "loop(work, judge=agent)" in body
+
+
+def test_skeleton_ops_summary_in_narration(tmp_path):
+    """The narrator emits the ops summary line when transitioning from
+    skeleton to building."""
+    from datetime import datetime, timezone
+
+    from refactory_dsh import narration
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / "facts.json").write_text(json.dumps({
+        "skeleton_ops_summary": "Structure added by operators: loop(work, judge=code)",
+    }))
+    refactory_dir = workdir / ".refactory"
+    refactory_dir.mkdir()
+    (refactory_dir / "run-config.json").write_text(json.dumps({
+        "mode": "default_pack/create",
+    }))
+
+    narrator = narration.Narrator(workdir)
+    t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    t1 = datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc)
+    t2 = datetime(2026, 1, 1, 0, 2, tzinfo=timezone.utc)
+
+    narrator.feed({"status": "running", "running_nodes": [{"id": "prepare"}],
+                   "at": t0.isoformat()})
+    narrator.feed({"status": "running", "running_nodes": [{"id": "apply_skeleton"}],
+                   "at": t1.isoformat()})
+    lines = narrator.feed({"status": "running",
+                           "running_nodes": [{"id": "emit"}],
+                           "at": t2.isoformat()})
+    text = "\n".join(lines)
+    assert "Structure added by operators: loop(work, judge=code)" in text, \
+        f"expected ops summary in narration, got: {text}"
