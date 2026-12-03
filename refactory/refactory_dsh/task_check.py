@@ -663,11 +663,41 @@ def check_ids_and_split(
     )
 
 
+def check_scorer_callable(
+    task: Task,
+    items: list[tuple[int, dict[str, Any]]],
+    state: dict[str, Any],
+    tmpdir: Path,
+) -> CheckResult:
+    """Check 6: score-only scorer can be called without raising."""
+    if not isinstance(task, DsTask):
+        return CheckResult("scorer_callable", "SKIP", "not a Dataset task")
+    ds = task._dataset
+    if getattr(ds, "answer", ""):
+        return CheckResult("scorer_callable", "SKIP", "task has an answer field")
+    if not items:
+        return CheckResult("scorer_callable", "SKIP", "no items")
+    ds_index, item = items[0]
+    try:
+        score, passed, err = _score_reply(task, item, "", tmpdir, state, ds_index)
+        if err:
+            return CheckResult(
+                "scorer_callable", "FAIL",
+                f"scorer raised on empty reply: {err}",
+            )
+    except Exception as exc:
+        return CheckResult(
+            "scorer_callable", "FAIL",
+            f"scorer raised on empty reply: {exc}",
+        )
+    return CheckResult("scorer_callable", "PASS", "scorer ran on empty reply")
+
+
 def check_label_balance(
     task: Task,
     items: list[tuple[int, dict[str, Any]]],
 ) -> CheckResult:
-    """Check 5: label balance for multiple-choice tasks.
+    """Check 5: label balance for classification tasks.
 
     Threshold: one option holds more than LABEL_IMBALANCE_RATIO (1.5) times its
     fair share.
@@ -676,7 +706,7 @@ def check_label_balance(
     if isinstance(task, DsTask):
         choices_field = getattr(task._dataset, "choices_field", None)
     if not choices_field:
-        return CheckResult("label_balance", "SKIP", "not a multiple-choice task")
+        return CheckResult("label_balance", "SKIP", "not a classification task")
 
     labels: list[str] = []
     for ds_index, item in items:
@@ -776,6 +806,9 @@ def run_checks(
     report.checks.append(check_leaks(task, items))
     report.checks.append(check_ids_and_split(task, all_items))
     report.checks.append(check_label_balance(task, items))
+
+    with tempfile.TemporaryDirectory(prefix="task-check-sc-") as tmpdir2:
+        report.checks.append(check_scorer_callable(task, items, state, Path(tmpdir2)))
 
     report.elapsed_s = round(time.monotonic() - t0, 2)
     return report

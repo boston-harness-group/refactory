@@ -809,6 +809,13 @@ def build_parser() -> argparse.ArgumentParser:
                             help="cases directory for file-based tasks")
     task_check.add_argument("--project", default=None, help="project root")
 
+    task_from = task_sub.add_parser(
+        "from",
+        help="generate a TOML task card from a data source (JSONL, CSV or HF dataset)",
+    )
+    from refactory_dsh.task_from import add_arguments as _add_task_from_args
+    _add_task_from_args(task_from)
+
     # ── pin management ──
     pin_group = sub.add_parser("pin", help="manage driver pins")
     pin_sub = pin_group.add_subparsers(dest="pin_action")
@@ -955,7 +962,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _cmd_task(args: argparse.Namespace) -> int:
-    """Task utilities: check."""
+    """Task utilities: check, from."""
     if args.task_action == "check":
         from refactory_dsh.task_check import cli_main
 
@@ -971,7 +978,10 @@ def _cmd_task(args: argparse.Namespace) -> int:
         if args.project:
             check_argv += ["--project", args.project]
         return cli_main(check_argv)
-    print("usage: refactory task {check}", file=sys.stderr)
+    if args.task_action == "from":
+        from refactory_dsh.task_from import run_from_args
+        return run_from_args(args)
+    print("usage: refactory task {check,from}", file=sys.stderr)
     return 2
 
 

@@ -864,7 +864,7 @@ def test_label_balance_skips_non_mc():
     assert bal_check.status == "SKIP", (
         f"expected SKIP for non-MC task, got {bal_check.status}: {bal_check.message}"
     )
-    assert "not a multiple-choice task" in bal_check.message
+    assert "not a classification task" in bal_check.message
 
 
 def test_label_balance_runs_for_mc():
