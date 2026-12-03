@@ -1089,7 +1089,14 @@ def load_mode_from_source(
             raise ValueError(f"class {class_name!r} not found in loaded source")
         if not (isinstance(cls, type) and issubclass(cls, Mode)):
             raise ValueError(f"{class_name!r} is not a Mode subclass")
-        instance = cls(knobs=knob_values) if knob_values else cls()
+        if knob_values:
+            try:
+                instance = cls(knobs=knob_values)
+            except TypeError:
+                instance = cls()
+                instance._apply_knob_values(knob_values)
+        else:
+            instance = cls()
         return instance, instance.state_dict()
     finally:
         sys.modules.pop(full_name, None)
@@ -1188,9 +1195,12 @@ def _apply_set_knob(
             return Refusal("E-code-anchor",
                            f"knob {name!r} not found in {class_name}.declare()")
 
+    edited_knob_values = (
+        {k: v for k, v in knob_values.items() if k != name}
+        if knob_values else None) or None
     result = _load_and_check(new_source, class_name, source,
                              protected=protected, frozen=frozen, graders=graders,
-                             package=package, knob_values=knob_values)
+                             package=package, knob_values=edited_knob_values)
     if isinstance(result, Refusal):
         return result
     return result

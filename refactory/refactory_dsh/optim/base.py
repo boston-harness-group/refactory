@@ -843,19 +843,27 @@ class Optimizer:
                     defaulted = (core_ops.default_item_inputs(edit, before_step, state)
                                  if getattr(self, "new_step_tools", True) else None)
                     if defaulted is not None:
+                        first_reports = reports
                         edit, reports = defaulted, []
                         state, source, reports = _apply_via_code(
                             edit, before_step, before_source,
                             parent.class_name, parent.package,
                             knob_values=parent.run_inputs or None,
                             source_file=parent.source_file)
+                        reports = first_reports + reports
+                    for kn, kv in (before_step.get("knobs") or {}).items():
+                        child_knob = (state.get("knobs") or {}).get(kn)
+                        if child_knob and "spec" in kv and "spec" in child_knob:
+                            child_knob["spec"]["default"] = kv["spec"]["default"]
                 else:
                     state = nn_edits.apply(edit, state, edit_reports=reports)
                     defaulted = (core_ops.default_item_inputs(edit, before_step, state)
                                  if getattr(self, "new_step_tools", True) else None)
                     if defaulted is not None:
+                        first_reports = reports
                         edit, reports = defaulted, []
                         state = nn_edits.apply(edit, before_step, edit_reports=reports)
+                        reports = first_reports + reports
             except nn_edits.EditError as exc:
                 return [_at(f"{exc.code}: {exc}", index, steps)]
             except Exception as exc:  # an operator bug is reported, not swallowed
