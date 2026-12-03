@@ -43,9 +43,18 @@ def _completed(state: Mapping[str, Any], bundle: list[dict[str, Any]]
         return bundle
     for _ in range(2 * len(bundle) + 2):
         states, current = [], dict(state)
+        src = ""
         try:
             for edit in bundle:
-                current = nn_edits.apply(edit, current)
+                if not src:
+                    from refactory_dsh.code_edits import Refusal, apply_code_op
+                    from refactory_dsh.code_edits import source_for_state
+                    src, cls_name, pkg = source_for_state(current)
+                r = apply_code_op(src, cls_name, edit, package=pkg)
+                if isinstance(r, Refusal):
+                    raise nn_edits.EditError(r.message, code=r.code)
+                src = r.source
+                current = r.state
                 states.append(current)
         except nn_edits.EditError as exc:
             # An operator's own refusal here (a take-over that reaches nothing) is not

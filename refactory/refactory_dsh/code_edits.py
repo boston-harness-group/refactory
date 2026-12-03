@@ -1063,6 +1063,9 @@ def load_mode_from_source(
     if package:
         mod.__path__ = []
 
+    from refactory_dsh.task import TASKS as _task_registry
+    saved_tasks = dict(_task_registry)
+
     sys.modules[full_name] = mod
     try:
         code = compile(source, mod.__file__, "exec")
@@ -1076,6 +1079,8 @@ def load_mode_from_source(
         return instance, instance.state_dict()
     finally:
         sys.modules.pop(full_name, None)
+        _task_registry.clear()
+        _task_registry.update(saved_tasks)
 
 
 # ── apply_code_op ────────────────────────────────────────────────────────
@@ -1113,6 +1118,11 @@ def apply_code_op(
     if op_name == "remove_knob":
         return _apply_remove_knob(source, class_name, op, protected=protected,
                                   frozen=frozen, graders=graders, package=package)
+
+    spec = nn_edits._specs().get(op_name)
+    if spec is not None and not spec.macro:
+        return _apply_bare_primitive(source, class_name, op, protected=protected,
+                                     frozen=frozen, graders=graders, package=package)
 
     return _apply_structural(source, class_name, op, protected=protected,
                              frozen=frozen, graders=graders, package=package)
@@ -1196,6 +1206,33 @@ def _apply_remove_knob(
     except AnchorError:
         return Refusal("E-code-anchor",
                        f"knob {name!r} not removable from {class_name}.declare()")
+    return _load_and_check(new_source, class_name, source,
+                           protected=protected, frozen=frozen, graders=graders,
+                           package=package)
+
+
+def _apply_bare_primitive(
+    source: str,
+    class_name: str,
+    op: dict[str, Any],
+    *,
+    protected: Sequence[str] = (),
+    frozen: Sequence[str] = (),
+    graders: Sequence[str] = (),
+    package: str = "",
+) -> CodeEdit | Refusal:
+    """Apply a bare primitive (add_node, remove_node, add_edge, etc.) via code."""
+    try:
+        _mode, current_state = load_mode_from_source(source, class_name, package=package)
+    except Exception as exc:
+        return Refusal("E-load", f"cannot load source: {exc}")
+    try:
+        new_source = _apply_code_primitive(
+            source, class_name, op, current_state, package=package)
+    except (AnchorError, ValueError) as exc:
+        return Refusal("E-code-anchor", str(exc))
+    except Exception as exc:
+        return Refusal("E-op", str(exc))
     return _load_and_check(new_source, class_name, source,
                            protected=protected, frozen=frozen, graders=graders,
                            package=package)

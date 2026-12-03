@@ -335,9 +335,6 @@ from .types import (  # noqa: F401, E402
 )
 
 
-_CODE_FALLBACK_CODES = frozenset({"E-code-anchor", "E-load", "E-op"})
-
-
 def _apply_via_code(
     edit: dict[str, Any],
     state: dict[str, Any],
@@ -347,29 +344,31 @@ def _apply_via_code(
 ) -> tuple[dict[str, Any], str, list[dict[str, Any]]]:
     """Apply one edit via ``apply_code_op``, returning (state, source, reports).
 
-    For ``set_knob`` with ``patch``, resolves the patch to a plain value first.
-    When the code path fails with a code-specific error (anchor, load, or
-    primitive), falls back to ``nn_edits.apply`` and clears source so the
-    rest of the chain uses the state path.
-    Raises ``nn_edits.EditError`` on semantic refusal (frozen, precondition).
+    For ``set_knob`` with ``patch``, resolves the patch to a plain value first
+    using the text-patch helper, then sets the resolved value via code.
+    Raises ``nn_edits.EditError`` on refusal so the caller's error handling works.
     """
-    from refactory_dsh.code_edits import CodeEdit, Refusal, apply_code_op
+    from refactory_dsh.code_edits import Refusal, apply_code_op
 
     reports: list[dict[str, Any]] = []
     if edit.get("op") == "set_knob" and "patch" in edit:
-        temp_reports: list[dict[str, Any]] = []
-        patched = nn_edits.apply(edit, state, edit_reports=temp_reports)
-        value = patched["knobs"][edit["name"]]["value"]
+        from refactory_dsh.nn.edits import _patch_knob
+        from refactory_dsh.nn.knob import Knob
+
+        name = edit["name"]
+        entries = dict(state.get("knobs") or {})
+        knob = Knob.from_spec(entries[name]["spec"])
+        patched = _patch_knob(state, edit, name, knob, entries)
+        report = patched.pop("_patch_report", None)
+        if report is not None:
+            reports.append(report)
+        value = patched["knobs"][name]["value"]
         resolved = {k: v for k, v in edit.items() if k not in ("patch", "config")}
         resolved["value"] = value
-        reports = temp_reports
         result = apply_code_op(source, class_name, resolved, package=package)
     else:
         result = apply_code_op(source, class_name, edit, package=package)
     if isinstance(result, Refusal):
-        if result.code in _CODE_FALLBACK_CODES:
-            new_state = nn_edits.apply(edit, state, edit_reports=reports)
-            return new_state, "", reports
         raise nn_edits.EditError(result.message, code=result.code)
     return result.state, result.source, reports
 

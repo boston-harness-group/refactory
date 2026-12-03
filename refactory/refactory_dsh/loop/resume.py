@@ -277,7 +277,8 @@ class _ResumeMixin:
                 seed_src = _f.read()
             import ast as _ast
             from refactory_dsh.code_edits import (
-                AnchorError, _find_class, _find_knob_entry, _find_method,
+                AnchorError, _find_class, _find_method,
+                load_mode_from_source, set_knob_default,
             )
             _tree = _ast.parse(seed_src)
             cls_name = self.mode_class.__name__
@@ -287,17 +288,23 @@ class _ResumeMixin:
                 has_build = _find_method(cls_node, "build") is not None
                 has_declare = _find_method(cls_node, "declare") is not None
                 if has_build and has_declare:
-                    anchorable = True
-                    for kname in seed_state.get("knobs", {}):
-                        try:
-                            _find_knob_entry(seed_src, cls_name, kname)
-                        except AnchorError:
-                            anchorable = False
-                            break
-                    if anchorable:
-                        seed.source = seed_src
-                        seed.class_name = cls_name
-                        seed.package = pkg
+                    _m, loaded = load_mode_from_source(
+                        seed_src, cls_name, package=pkg,
+                        source_file=seed_source_path)
+                    if loaded.get("graph") == seed_state.get("graph"):
+                        anchorable = True
+                        for kname in loaded.get("knobs", {}):
+                            try:
+                                set_knob_default(seed_src, cls_name, kname,
+                                                 loaded["knobs"][kname]["value"],
+                                                 package=pkg)
+                            except AnchorError:
+                                anchorable = False
+                                break
+                        if anchorable:
+                            seed.source = seed_src
+                            seed.class_name = cls_name
+                            seed.package = pkg
         except Exception:
             pass
         # Persist the original seed state for tool-policy admission checks.

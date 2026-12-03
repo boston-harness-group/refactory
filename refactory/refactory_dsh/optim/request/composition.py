@@ -591,8 +591,17 @@ def _example_refusal(state: Mapping[str, Any], bundle: Sequence[dict[str, Any]],
     state = {**state, "knobs": knobs}
     states, current = [], dict(state)
     try:
+        src = ""
         for edit in bundle:
-            current = nn_edits.apply(edit, current)
+            if not src:
+                from refactory_dsh.code_edits import Refusal, apply_code_op
+                from refactory_dsh.code_edits import source_for_state
+                src, cls_name, pkg = source_for_state(current)
+            r = apply_code_op(src, cls_name, edit, package=pkg)
+            if isinstance(r, Refusal):
+                return r.message
+            src = r.source
+            current = r.state
             states.append(current)
     except Exception as exc:  # noqa: BLE001 - a refused example is said, not shown
         return str(exc)
