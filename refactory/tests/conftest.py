@@ -138,6 +138,7 @@ def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     Non-anchorable modes (no source) legitimately use the state path.
     """
     import contextvars
+    import functools
 
     from refactory_dsh import code_edits
     from refactory_dsh.nn import edits as nn_edits
@@ -155,21 +156,25 @@ def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     orig_load_mode = code_edits.load_mode_from_source
     orig_attempt = Optimizer.attempt
 
+    @functools.wraps(orig_apply)
     def _guarded_apply(*args: Any, **kwargs: Any) -> Any:
         if _code_attempt.get(False):
             raise AssertionError("nn_edits.apply called on code-path candidate-evolution")
         return orig_apply(*args, **kwargs)
 
+    @functools.wraps(orig_apply_many)
     def _guarded_apply_many(*args: Any, **kwargs: Any) -> Any:
         if _code_attempt.get(False):
             raise AssertionError("nn_edits.apply_many called on code-path candidate-evolution")
         return orig_apply_many(*args, **kwargs)
 
+    @functools.wraps(orig_load_state_dict)
     def _guarded_load_state_dict(self: Any, state: Any, *args: Any, **kwargs: Any) -> Any:
         if _code_attempt.get(False) and not _loading.get(False) and (state.get("graph") if isinstance(state, dict) else False):
             raise AssertionError("Mode.load_state_dict with graph on code-path candidate-evolution")
         return orig_load_state_dict(self, state, *args, **kwargs)
 
+    @functools.wraps(orig_load_mode)
     def _loading_wrapper(*args: Any, **kwargs: Any) -> Any:
         token = _loading.set(True)
         try:
@@ -177,6 +182,7 @@ def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
         finally:
             _loading.reset(token)
 
+    @functools.wraps(orig_attempt)
     def _guarded_attempt(self: Any, proposal: Any, parent: Any, *args: Any, **kwargs: Any) -> Any:
         if getattr(parent, "source", ""):
             token = _code_attempt.set(True)
