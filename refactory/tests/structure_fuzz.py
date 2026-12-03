@@ -236,7 +236,7 @@ class Applier:
 
     def replay(self, edits: list[Any]) -> tuple[list[Candidate], list[str] | None]:
         """Apply ``edits`` in order: the states accepted, and the refusal that stopped it."""
-        current = self._with_source(Candidate.from_state(self.seed_state))
+        current = Candidate.from_state(self.seed_state)
         seen = {current.id}
         states = [current]
         for edit in edits:
@@ -2274,7 +2274,7 @@ class Fuzzer:
         rng = random.Random(f"{self.seed}:{seed.name}:{walk}")
         applier = Applier(seed)
         generator = EditGenerator(rng, code_nodes=self.code_nodes)
-        current = applier._with_source(Candidate.from_state(applier.seed_state))
+        current = Candidate.from_state(applier.seed_state)
         seen = {current.id}
         accepted: list[Any] = []
         for _ in range(self.walk_length):
@@ -2515,7 +2515,7 @@ def violations_of(applier: Applier, edits: list[Any], *, spine: bool = False,
     ``refusal_raises`` violation.  When ``only`` includes a refusal invariant and the
     last edit is refused, that edit's refusal is checked too.
     """
-    current = applier._with_source(Candidate.from_state(applier.seed_state))
+    current = Candidate.from_state(applier.seed_state)
     seen = {current.id}
     for index, edit in enumerate(edits):
         try:
@@ -2618,7 +2618,7 @@ def generate_record(seed: int = RECORD_SEED,
         rng = random.Random(f"{seed}:{s.name}:{walk}")
         applier = Applier(s)
         generator = EditGenerator(rng, code_nodes=CODE_NODES)
-        current = applier._with_source(Candidate.from_state(applier.seed_state))
+        current = Candidate.from_state(applier.seed_state)
         seen = {current.id}
         for step_index in range(edits_per_walk):
             edit = generator.edit(current.state)

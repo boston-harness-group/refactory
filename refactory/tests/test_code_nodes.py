@@ -335,7 +335,7 @@ def test_e_secret_refuses_code_that_carries_a_grader_secret():
     state = _accepted([DIGEST])
     applier = _applier()
     applier.optimizer.grader_secrets = frozenset({secret})
-    parent = applier._with_source(Candidate.from_state(state))
+    parent = Candidate.from_state(state)
     again = applier.attempt(parent, {"op": "set_knob", "name": "digest__code",
                                      "value": f"def main(inp):\n    return {{'x': {secret!r}}}\n"},
                             {parent.id})
