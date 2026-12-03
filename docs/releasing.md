@@ -1,6 +1,7 @@
 # Releasing
 
-What a release does, based on v0.4.x and v0.5.0 history.
+What a release does. The version discipline described here is new from v0.5.1
+onward; v0.5.0 was tagged with both pyproject files still at 0.1.0.
 
 ## Version rule
 

@@ -65,7 +65,7 @@ LOOP_OPTIONS: tuple[tuple[str, str, str], ...] = (
     ("--optimizer", "how the next candidates are proposed (table below)", "autoresearch"),
     ("--strategy", "which outer loop drives the search (table below)", "the harness's own"),
     ("--evaluator", "which runtime scores a candidate: `walker` (fast) or `dsh` (ships)", "walker"),
-    ("--preset", "which edits the optimizer may use: `broad`, `structure`, `conservative`, `knob_only`", "broad"),
+    ("--preset", "which edits the optimizer may use: `broad`, `conservative`, `knob_only`", "broad"),
     ("--seed", "the search RNG seed; model responses can still vary", "0"),
     ("--max-evaluations", "a hard ceiling on evaluated candidates, whatever the epochs say", "64"),
     ("--profile", "a saved profile: every other setting (parents per round, attempts, holdout, "

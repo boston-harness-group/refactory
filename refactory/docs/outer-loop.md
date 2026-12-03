@@ -2968,7 +2968,7 @@ reaches no step: it is left out of `to` hints, a `to` naming it is refused `E-wi
 setting it is refused `E-unread`, naming the step it reached before
 (`core_ops.dead_text_knobs`).
 
-**Turning it off.** The operators are in the `broad` and `structure` presets; the
+**Turning it off.** The operators are in the `broad` preset; the
 `conservative` and `knob_only` presets are unchanged, and a run that allows only some
 operations (`allowed_ops`) sees only those. The raw primitives and the written-out macros
 stay as they were.

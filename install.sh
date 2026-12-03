@@ -11,7 +11,7 @@
 #   uv run refactory ceo "an idea" --mode design
 #
 #   git clone https://github.com/boston-harness-group/refactory.git
-#   cd refactory-dsh
+#   cd refactory
 #   ./install.sh
 #   uv run refactory ceo "a mode that drafts a haiku and counts its syllables" --mode create
 #

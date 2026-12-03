@@ -123,7 +123,7 @@ export function ProfileControls({ api, mode, settings, knobs, knobDefaults = [],
     </div>)}
     <FieldLabel htmlFor="refactory-preset" help={controlHelp['preset']!}>Permitted edit preset</FieldLabel>
     <select className={css.control} id="refactory-preset" value={String(additional.edit_preset ?? 'broad')} onChange={event => { change('edit_preset', event.target.value) }}>
-      {['broad', 'conservative', 'knob_only', 'structure'].map(value => <option key={value}>{value}</option>)}
+      {['broad', 'conservative', 'knob_only'].map(value => <option key={value}>{value}</option>)}
     </select>
     {(['frozen', 'allowed_ops'] as const).map(key => <div className={css.field} key={key}>
       <FieldLabel htmlFor={`refactory-profile-${key}`} help={controlHelp[key]!}>{key === 'frozen' ? 'Frozen knobs (comma separated)' : 'Allowed operations (comma separated; empty uses preset)'}</FieldLabel>
