@@ -465,9 +465,12 @@ def test_the_workspace_builder_runs_only_the_tests_of_the_code_it_touched():
             non_fix = emit[fix_else + len("{% else %}"):fix_end - len("{% endif %}")]
         else:
             non_fix = emit
+        assert non_fix.count(TEST_SCOPE) == 1, key
         for gone in ("refactory-targeted-tests", "{{builder_tests}}", "whole test suite",
                      "full suite", "`timeout`", "per-command cap", "revert that change"):
             assert gone not in non_fix, (key, gone)
+    for key in has_fix_branch:
+        assert FIX_MARK in told[key].prompt_template, f"{key}: fix branch must be present"
     for key in ("default_pack-design", "default_pack-design_fast"):
         emit = told[key].prompt_template
         assert "Run the brief's own example or CLI path there too" in emit, key

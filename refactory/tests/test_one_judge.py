@@ -208,7 +208,7 @@ def test_one_judge_two_reviewers_and_no_early_asks_judge(mode):
     prompt = graph.nodes["overwatch"].prompt_template
     assert "Findings to account for" in prompt and "finding_id" in prompt
     review = graph.nodes["code_reviewer"].prompt_template
-    assert "README" in review and "git diff" in review
+    assert "README" in review and "knob" in review and "git diff" in review
     assert "end to end at least once" in graph.nodes["qa_director"].prompt_template
     assert "advisory" in graph.nodes["verifier"].prompt_template
 

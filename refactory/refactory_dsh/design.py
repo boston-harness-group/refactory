@@ -267,9 +267,8 @@ SIZER_PROMPT = (
     "- No web: no search, no fetch.\n"
     "- Cite every claim as path:line from code you read.\n\n"
     "## Footprint\n"
-    "Record a `footprint` with keys `existing_functions`, `new_items`, `shared_engine` "
-    "(each a list; see the research director's definitions).\n\n"
-    "A caller in another module is a cross-cutting sign only when this change forces a "
+    + FOOTPRINT_DEFINITIONS
+    + "A caller in another module is a cross-cutting sign only when this change forces a "
     "change in that caller's code or its tests (its signature, the return shape it reads, "
     "or a result it asserts on), and its entry says which; a caller that keeps working as "
     "written is not one, and a caller search too broad to finish is: list each sign in "
@@ -529,7 +528,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "answer by reading that code (running it if useful), not to survey the "
                 "repository or search the web, to write a short note citing file:line, and "
                 "to report any further reach in the footprint: the run widens the research "
-                "when it finds some. Each subagent should finish within 120 seconds. " + RESEARCH_DIRECTOR_SPAWN
+                "when it finds some. Keep subagents to a few minutes each; stop when the build has what it needs. " + RESEARCH_DIRECTOR_SPAWN
                 + "{% if graph_context %}, telling each the code "
                 "context lines its question needs,{% endif %}" + RESEARCH_DIRECTOR_WRITE
                 + "## Footprint\n"

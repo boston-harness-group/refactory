@@ -300,6 +300,40 @@ def test_audit_accepts_a_path_relative_to_the_delivered_artifact(tmp_path):
     assert "nowhere.txt" in evidence.audit_problems(ctx)[0]
 
 
+def test_not_re_run_with_evidence_is_accepted(tmp_path):
+    ctx = audit_context(tmp_path)
+    deliver_audit(ctx)
+    audit = ctx.read_json(evidence.AUDIT)
+    audit["requirements"][0]["status"] = "not_re_run"
+    ctx.write_json(evidence.AUDIT, audit)
+    problems = evidence.audit_problems(ctx)
+    assert not any("failed or unverified" in p for p in problems), problems
+
+
+def test_not_re_run_without_evidence_is_unverified(tmp_path):
+    ctx = audit_context(tmp_path)
+    deliver_audit(ctx)
+    audit = ctx.read_json(evidence.AUDIT)
+    audit["requirements"][0]["status"] = "not_re_run"
+    audit["requirements"][0]["evidence"] = []
+    ctx.write_json(evidence.AUDIT, audit)
+    problems = evidence.audit_problems(ctx)
+    assert any("failed or unverified" in p for p in problems), problems
+
+
+def test_not_re_run_without_evidence_blocks_gate_qa(tmp_path):
+    """not_re_run with no evidence feeds a problem into gate_qa via audit_problems."""
+    ctx = audit_context(tmp_path)
+    deliver_audit(ctx)
+    audit = ctx.read_json(evidence.AUDIT)
+    audit["requirements"][0]["status"] = "not_re_run"
+    audit["requirements"][0]["evidence"] = []
+    ctx.write_json(evidence.AUDIT, audit)
+    problems = evidence.audit_problems(ctx)
+    assert len(problems) >= 1
+    assert "failed or unverified" in problems[0]
+
+
 def test_audit_instructions_tell_probing_reviewers_to_stage_fixtures_in_the_run():
     """A reviewer told to probe but not where to put fixtures cites /tmp and loses the cycle.
 
@@ -627,6 +661,16 @@ def test_overwatch_audit_refuses_clause_with_no_evidence(tmp_path):
     problems = evidence.audit_problems(ctx)
     assert any("skipping retry edges" in p and "no evidence" in p for p in problems), (
         f"expected clause evidence failure, got {problems}"
+    )
+
+
+def test_overwatch_prompt_has_review_feedback_exactly_once():
+    """review_feedback must appear once in the overwatch prompt, not duplicated."""
+    from refactory_dsh.design import DesignMode
+    graph = DesignMode().build()
+    prompt = graph.nodes["overwatch"].prompt_template
+    assert prompt.count("{{review_feedback}}") == 1, (
+        f"expected exactly 1 {{{{review_feedback}}}}, found {prompt.count('{{review_feedback}}')}"
     )
 
 

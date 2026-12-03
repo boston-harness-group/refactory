@@ -404,7 +404,6 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     if problems:
         return result(False, problems_text(problems), stage="structure", problems=problems)
     literal = literal_advice(ctx, view)
-    knob_hits = knob_advice(ctx, view)
     self_check = attempt.endswith(SELF_CHECK)
     guard = view.parent / f"{attempt}.guard"
     reused = None if self_check else _reusable(ctx, guard)
@@ -454,7 +453,7 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
                    + ")")
     return result(True, detail, stage="pass", smoke=smoke, empty_input=empty,
                   adversarial=cases, platform_cases=platform, authored_cases=authored,
-                  literal_matches=literal, knob_advice=knob_hits, **reuse)
+                  literal_matches=literal, **reuse)
 
 
 #: The package check's runs of the mode, each in its own input-guard window, in the order
@@ -676,57 +675,6 @@ def literal_advice(ctx: Any, view: Path) -> list[str]:
                           "their words would: " + "; ".join(hits[:5]))
     return hits
 
-
-def knob_advice(ctx: Any, view: Path) -> list[str]:
-    """Advisory: flag hard-coded tunables that no declared knob covers."""
-    import ast
-    import re
-    from refactory_dsh import registry
-
-    root = registry.workspace_root(view) / str(ctx.facts["name"])
-    if not root.is_dir():
-        return []
-    init = root / "__init__.py"
-    if not init.is_file():
-        return []
-    try:
-        tree = ast.parse(init.read_text())
-    except SyntaxError:
-        return []
-    declared: set[str] = set()
-    frozen: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "Knob":
-            kw = {k.arg: k for k in node.keywords}
-            name_node = node.args[0] if node.args else kw.get("name")
-            if name_node and isinstance(name_node, (ast.Constant, ast.keyword)):
-                val = name_node.value if isinstance(name_node, ast.keyword) else name_node
-                if isinstance(val, ast.Constant) and isinstance(val.value, str):
-                    declared.add(val.value)
-            if "frozen" in kw:
-                v = kw["frozen"].value
-                if isinstance(v, ast.Constant) and v.value:
-                    frozen.add(val.value if isinstance(val, ast.Constant) and isinstance(val.value, str) else "")
-
-    hits: list[str] = []
-    tunable_re = re.compile(r"\b(timeout|temperature|max_tokens|model|retry|retries|parallel|workers)\b", re.IGNORECASE)
-    for py in root.rglob("*.py"):
-        if py.name == "__init__.py":
-            continue
-        try:
-            source = py.read_text()
-        except OSError:
-            continue
-        for i, line in enumerate(source.splitlines(), 1):
-            stripped = line.strip()
-            if stripped.startswith("#"):
-                continue
-            m = tunable_re.search(stripped)
-            if m and not any(k in stripped for k in declared):
-                hits.append(f"{py.relative_to(root)}:{i}: hard-coded {m.group(0)}")
-    if len(hits) > 10:
-        hits = hits[:10]
-    return hits
 
 
 def _budget_ran_out(exc: BaseException | None) -> bool:

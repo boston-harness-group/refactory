@@ -191,7 +191,7 @@ JUDGE_REVIEW_CONTEXT = (
     "Large requirement inputs (design, strategy, plan) are referenced by path and "
     "sha256 above rather than inlined. Read those files from the run directory and "
     "read authoring-evidence.json for the full validation receipt.\n"
-    "What sent this attempt back: {{review_feedback}}\n{{qa_gate}}\n{{overwatch_review}}\n"
+    "{{qa_gate}}\n{{overwatch_review}}\n"
     "The runtime has already run the check on this revision. Read its receipt and actual "
     "output files; do not run it again. Use targeted spot checks only for a concrete "
     "uncovered requirement. A numeric score, source inspection and requirement coverage "
@@ -795,7 +795,10 @@ def audit_problems(ctx: Any) -> list[str]:
                 if not isinstance(clause_evidence, list) or not clause_evidence:
                     problems.append(f"{key}: clause {ci + 1} ({clause.get('clause', '')!r}) has no evidence")
         refs = row.get("evidence")
-        if row.get("status") != "pass" or not row.get("requirement") or not isinstance(refs, list) or not refs:
+        status = row.get("status")
+        if status == "not_re_run" and isinstance(refs, list) and refs:
+            continue
+        if status != "pass" or not row.get("requirement") or not isinstance(refs, list) or not refs:
             problems.append(f"{key}: required evidence is failed or unverified: {row.get('reason', 'no supporting evidence')}")
             continue
         for ref in refs:

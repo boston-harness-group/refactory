@@ -213,7 +213,7 @@ def test_only_reviewers_are_told_to_mark_noncompliance_blocking():
     for key in FULL:
         for node in ("code_reviewer", "qa_director"):
             prompt = graphs[key].nodes[node].prompt_template
-            assert "BLOCKING" in prompt, (key, node)
+            assert prompt.count(BLOCKING_LINE) == 1, (key, node)
 
 
 def test_a_finding_about_the_design_has_one_rule_for_where_it_goes():

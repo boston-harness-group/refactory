@@ -42,9 +42,9 @@ SHORT_RESEARCH_PACKAGE_PROMPT = (
     "3. The success check.\n"
     "4. 3–5 pitfalls a correct design must account for, each with an id "
     "(PIT-001, PIT-002, …), a risk (high/medium/low) and a one-line prescription.\n\n"
-    "Do not spawn subagents or research alternatives. Keep research under "
-    "120 seconds. Read only the relevant project files, the API and the "
-    "reference source.\n\n"
+    "Do not spawn subagents or research alternatives. Keep subagents to a few minutes "
+    "each; stop when the build has what it needs. Read only the relevant project files, "
+    "the API and the reference source.\n\n"
     "Write `research-plan.json` as one JSON array:\n"
     '[{"focus": "<what was investigated>", "slug": "<file-safe-name>", '
     '"finding": "<the answer>", "ids": ["FND-<slug>-1"]}]\n\n'
@@ -64,8 +64,8 @@ SHORT_RESEARCH_ARTIFACT_PROMPT = (
     "3. The success check.\n"
     "4. 3–5 pitfalls a correct design must account for, each with an id "
     "(PIT-001, PIT-002, …), a risk (high/medium/low) and a one-line prescription.\n\n"
-    "Do not spawn subagents or research alternatives. Keep research under "
-    "120 seconds. Read only the relevant source files.\n\n"
+    "Do not spawn subagents or research alternatives. Keep subagents to a few minutes "
+    "each; stop when the build has what it needs. Read only the relevant source files.\n\n"
     "Write `research-plan.json` as one JSON array:\n"
     '[{"focus": "<what was investigated>", "slug": "<file-safe-name>", '
     '"finding": "<the answer>", "ids": ["FND-<slug>-1"]}]\n\n'

@@ -109,6 +109,8 @@ HEALTH_DUTIES = (
     "were (git status and git diff in the person's checkout, and the input folders the "
     "artifact reads). Anything the artifact changed there is BLOCKING.\n"
     "2. The README's run command works as written: run it exactly as the README gives it.\n"
+    "3. Every knob the artifact declares is read by its code: a declared knob nothing reads "
+    "is a finding.\n"
 )
 
 #: The QA director runs the built pipeline itself (C62, owner: "the key thing is that QA
@@ -157,8 +159,7 @@ TEST_RULES = (
     "{% if target_is_refactory %}"
     f"- A test over the CI time budget ({CI_TIME_BUDGET_S} s) needs an explicit `slow` mark and "
     "a reason.\n"
-    "{% endif %}"
-    "{% if not target_is_refactory %}"
+    "{% else %}"
     "- Run the repo's own tests for the changed code.\n"
     "{% endif %}"
 )
@@ -243,12 +244,18 @@ ACCEPTANCE_BASELINE = (
     "instead of silently narrowing scope.\n\n"
 )
 
-#: The acceptance baseline as a reviewer reads it. The baseline itself covers
-#: noncompliance; no extra line needed.
-REVIEWER_BASELINE = ACCEPTANCE_BASELINE
+#: The acceptance baseline as a reviewer reads it: what it holds the change to, and how
+#: it marks a shortfall. Builders and authors get `ACCEPTANCE_BASELINE` without that line.
+REVIEWER_BASELINE = ACCEPTANCE_BASELINE + (
+    "Reviews must mark observed noncompliance as BLOCKING even when the limitation is "
+    "documented.\n\n"
+)
 
-#: The acceptance baseline as a judge reads it.
-JUDGE_BASELINE = ACCEPTANCE_BASELINE
+#: The acceptance baseline as a judge reads it: a judge writes no markers, so
+#: noncompliance is a defect to judge rather than a line to mark.
+JUDGE_BASELINE = ACCEPTANCE_BASELINE + (
+    "Observed noncompliance is a defect even when the limitation is documented.\n\n"
+)
 
 #: Where a reviewer reports a finding (the build loop's health checker, code reviewer and
 #: QA director): one rule, so a finding about the design lands where it can be fixed.
@@ -454,7 +461,7 @@ OVERWATCH_PROMPT = (
     "each correction above and say what proves it (a test that fails without the change, "
     "or a command and its output) or that nothing does. Run the 2–3 most critical "
     "CORE requirements yourself, with the exact command and its output. For the rest, "
-    "judge from evidence (reviews, tests, transcripts) and mark each `not re-run` — "
+    "judge from evidence (reviews, tests, transcripts) and mark each `not_re_run` — "
     "not `unverified` or `blocking`. Do not promote a "
     "syntax check, file-presence check, self-report or label-string check into semantic "
     "evidence. If required validation is unavailable, keep that requirement unverified "

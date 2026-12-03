@@ -4525,7 +4525,7 @@ def test_refactory_test_rules_gated_on_target():
     from refactory_dsh.build_loop import TEST_RULES, TEST_REVIEW_RULES
     assert "{% if target_is_refactory %}" in TEST_RULES
     assert "spine or walker" in TEST_RULES
-    assert "{% if not target_is_refactory %}" in TEST_RULES
+    assert "{% else %}" in TEST_RULES
     assert "Run the repo" in TEST_RULES
     assert "{% if target_is_refactory %}" in TEST_REVIEW_RULES
 
@@ -4550,10 +4550,10 @@ def test_knob_advisory_in_harness_rules():
     assert "knob" in HARNESS_RULES
 
 
-def test_knob_advisory_function_exists():
-    """Item 14: package_check.knob_advice exists and returns a list."""
-    from refactory_dsh.package_check import knob_advice
-    assert callable(knob_advice)
+def test_unfrozen_speed_knob_advice_exists():
+    """hygiene._unfrozen_speed_knob_advice is callable."""
+    from refactory_dsh.hygiene import _unfrozen_speed_knob_advice
+    assert callable(_unfrozen_speed_knob_advice)
 
 
 def test_design_optional_sections_include_knobs():
@@ -4563,30 +4563,60 @@ def test_design_optional_sections_include_knobs():
     assert "Knobs" in text
 
 
-def test_knob_advice_flags_hardcoded_tunable(tmp_path):
-    """Item 14 mutation check: knob_advice flags a hard-coded timeout in ops code."""
-    from refactory_dsh.package_check import knob_advice
+def test_unfrozen_speed_knob_flagged(tmp_path):
+    """An unfrozen knob named 'timeout' is flagged by hygiene._unfrozen_speed_knob_advice."""
+    import ast
+    from refactory_dsh.hygiene import _unfrozen_speed_knob_advice
 
-    pkg = tmp_path / "test_pkg"
-    pkg.mkdir()
-    (pkg / "__init__.py").write_text(
-        "from refactory_dsh.nn import Package, Knob\n"
-        "PACKAGE = Package('test_pkg')\n"
+    src = (
+        "from refactory_dsh.nn import Knob\n"
+        "timeout = Knob(30, 'int', description='request timeout')\n"
     )
-    (pkg / "ops.py").write_text(
-        "TIMEOUT = 30\n"
-        "def run(ctx):\n"
-        "    return ctx.knob('depth')\n"
-    )
-    import types
-    ctx = types.SimpleNamespace(
-        facts={"name": "test_pkg"},
-        workdir=str(tmp_path),
-    )
-    import unittest.mock as mock
-    with mock.patch("refactory_dsh.registry.workspace_root", return_value=tmp_path):
-        hits = knob_advice(ctx, tmp_path)
+    path = tmp_path / "mode.py"
+    path.write_text(src)
+    hits = _unfrozen_speed_knob_advice({path: ast.parse(src)})
     assert any("timeout" in h.lower() for h in hits), f"expected timeout flag, got {hits}"
+
+
+def test_unfrozen_speed_knob_flagged_dict_style(tmp_path):
+    """An unfrozen knob in a dict-style declare() is flagged."""
+    import ast
+    from refactory_dsh.hygiene import _unfrozen_speed_knob_advice
+
+    src = (
+        "from refactory_dsh.nn import Knob\n"
+        "def declare():\n"
+        "    return {'retry_limit': Knob(3, 'int')}\n"
+    )
+    path = tmp_path / "mode.py"
+    path.write_text(src)
+    hits = _unfrozen_speed_knob_advice({path: ast.parse(src)})
+    assert any("retry" in h.lower() for h in hits), f"expected retry flag, got {hits}"
+
+
+def test_frozen_speed_knob_not_flagged(tmp_path):
+    """A frozen knob named 'timeout' is NOT flagged."""
+    import ast
+    from refactory_dsh.hygiene import _unfrozen_speed_knob_advice
+
+    src = (
+        "from refactory_dsh.nn import Knob\n"
+        "timeout = Knob(30, 'int', frozen=True, description='request timeout')\n"
+    )
+    path = tmp_path / "mode.py"
+    path.write_text(src)
+    hits = _unfrozen_speed_knob_advice({path: ast.parse(src)})
+    assert not hits, f"frozen knob should not be flagged, got {hits}"
+
+
+def test_speed_knob_advice_skips_unreadable(tmp_path):
+    """Unreadable files (None AST) are skipped without crash."""
+    from refactory_dsh.hygiene import _unfrozen_speed_knob_advice
+
+    path = tmp_path / "broken.py"
+    path.write_bytes(b'\x80\x81\x82')
+    hits = _unfrozen_speed_knob_advice({path: None})
+    assert hits == []
 
 
 def test_target_is_refactory_detection_in_build_loop_start(tmp_path):
@@ -4625,3 +4655,26 @@ def test_target_is_refactory_detection_in_build_loop_start(tmp_path):
     result2 = build_loop_start(ctx2, brief="test", deliverable_kind="repository_change")
     assert result2["target_is_refactory"] is False
     assert result2["probe_import_extra"] == ""
+
+
+def test_test_rules_render_correctly_for_both_targets():
+    """Item 2: the else branch renders the non-refactory test rule correctly."""
+    from refactory_dsh.build_loop import TEST_RULES
+    from refactory_dsh.nn.executor import render
+    from refactory_dsh import nn
+
+    refactory_ctx = nn.RunContext(
+        Path("/tmp/test-render-ref"), knobs={}, task={},
+        facts={"target_is_refactory": True},
+    )
+    rendered_ref = render(TEST_RULES, refactory_ctx)
+    assert "spine or walker" in rendered_ref
+    assert "Run the repo" not in rendered_ref
+
+    other_ctx = nn.RunContext(
+        Path("/tmp/test-render-other"), knobs={}, task={},
+        facts={"target_is_refactory": False},
+    )
+    rendered_other = render(TEST_RULES, other_ctx)
+    assert "spine or walker" not in rendered_other
+    assert "Run the repo" in rendered_other
