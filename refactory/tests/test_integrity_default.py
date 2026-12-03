@@ -54,10 +54,8 @@ def test_explicit_on_with_random_honoured():
 
 
 def test_resume_keeps_integrity_judge_from_config_json(tmp_path):
-    """A run recorded with integrity_judge 'off' resumes as 'off', even though
-    defaults() now says 'on'.  The earlier test_resume_keeps_recorded_value tested
-    normalize() (profile resolution), not the resume path through
-    _keep_recorded_run_shape which reads config.json."""
+    """A run recorded with integrity_judge 'off' resumes as 'off' when no
+    explicit override is given, even though the default is now 'on'."""
     import json
     from refactory_dsh.loop.resume import _ResumeMixin
 
@@ -70,7 +68,6 @@ def test_resume_keeps_integrity_judge_from_config_json(tmp_path):
     from refactory_dsh.loop.config import LoopConfig
     cfg = LoopConfig()
     cfg.resume = True
-    cfg.integrity_judge = "on"
     cfg.resolved_profile = {"overrides": {}}
 
     class FakeLoop(_ResumeMixin):

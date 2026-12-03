@@ -35,7 +35,7 @@ jobs:
         run: ./install.sh
       - name: Long tier
         env:
-          STRUCTURE_FUZZ_REPORT: structure-fuzz.json
+          STRUCTURE_FUZZ_REPORT: ${{ runner.temp }}/structure-fuzz.json
         # One process: it is one file, and conftest keeps a file on one worker anyway.
         run: >-
           uv run python -m pytest refactory/tests/test_structure_fuzz.py
@@ -45,7 +45,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: structure-fuzz-long
-          path: structure-fuzz.json
+          path: ${{ runner.temp }}/structure-fuzz.json
           if-no-files-found: ignore
 
   # Fresh shard durations from the last five green CI runs on main, as an artifact. It

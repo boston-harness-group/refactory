@@ -441,6 +441,33 @@ before resuming, becomes a gate correction written into `design.md` before the b
 An up-front `--verdict gate_strategy=proceed` is persisted as a run-scoped ledger
 entry and survives a resume.
 
+## Task from
+
+`refactory task from <source>` generates a TOML task card from a data source, infers field roles and kind, and runs `task check`.
+
+```
+refactory task from <source> [--id F] [--inputs F,...] [--answer F] [--kind K] [--scorer S]
+                             [--val 0.2 --test 0.2 --seed 0] [--stratify F|none] [--limit N]
+                             [--out my_task.toml] [--force]
+```
+
+Sources: a `.jsonl` or `.csv` path, or `hf:<dataset>[:<config>]:<split>` (requires `pip install datasets`).
+
+| option | what it does |
+|---|---|
+| `--id F` | field name for item IDs (default: inferred from `id`/`qid`/`uid`) |
+| `--inputs F,...` | comma-separated input fields (default: every field except id and answer) |
+| `--answer F` | gold-answer field (default: inferred from `answer`/`label`/`target`/`output`) |
+| `--kind K` | task kind: `classification`, `exact-answer`, `numeric`, `score-only` (default: inferred) |
+| `--scorer S` | scorer name or `module:fn` (default: per kind) |
+| `--val`, `--test`, `--seed` | split fractions and seed (defaults: 0.2, 0.2, 0) |
+| `--stratify F\|none` | stratify field, or `none` to disable |
+| `--limit N` | use only the first *N* rows |
+| `--out FILE` | output card path (default: `<source-stem>.toml`) |
+| `--force` | overwrite an existing output file |
+
+Every inferred choice is printed with its reason. Exit code 0 when `task check` passes, 1 otherwise. The card stays on disk either way.
+
 ## Task check
 
 `refactory task check <task-ref>` runs cheap (no model calls) checks that tell

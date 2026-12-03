@@ -452,6 +452,7 @@ def test_an_off_run_resumes_with_the_judge_on(tmp_path, monkeypatch):
     with _patch_mode(LevelProbe):
         again = _loop(tmp_path, **{"epochs": 3, "val_gate": False, "max_evaluations": 50,
                                    "integrity_judge": "on", "resume": True})
+        again.config.resolved_profile = {"overrides": {"integrity_judge": "on"}}
         again.optimizer = Recording([[(3, 2)], []])
         again.integrity_client = judge
         again.run()

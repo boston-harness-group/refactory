@@ -5367,16 +5367,20 @@ Documentation: [refactory/docs/worker-routing.md](../../../refactory/docs/worker
       }
     },
     "fields": [
-      "worker_backend",
-      "provider",
-      "model",
+      "bash_output_chars",
+      "bash_timeout_ms",
+      "claude_executable",
       "effort",
-      "permission_mode",
+      "max_completion_tokens",
+      "max_thinking_tokens",
+      "max_turns",
+      "model",
       "openshell_gateway",
       "openshell_image",
-      "max_completion_tokens",
+      "permission_mode",
+      "provider",
       "setting_sources",
-      "claude_executable",
+      "worker_backend",
       "role_routes",
       "node_routes",
       "provider_config"
@@ -5432,7 +5436,7 @@ Documentation: [refactory/docs/worker-routing.md](../../../refactory/docs/worker
     }
   },
   "purpose": "Inspect effective project worker routing and provenance. Configure refactory.workers.json, CLI or panel; this read-only action never changes workers or the CEO model.",
-  "reviewed_schema": "74369255142b8e91d6b48bb2019deca715f081002b6f40975055aa667f06d0e7"
+  "reviewed_schema": "a1bb9679c2ec344660c96344388a3f919fca22beea74498046bd0d093a5afec8"
 }
 ```
 
@@ -6964,7 +6968,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
 ## cli:task
 
-Offline sanity checks for a Task: reference-output scoring, scorer determinism, answer leaks, ID uniqueness and split integrity, and label balance. No model calls. Exit 0 when no check FAILs.
+Task utilities: offline sanity checks (task check) and card generation from data sources (task from). No model calls. Exit 0 when no check FAILs.
 
 Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
@@ -6984,11 +6988,23 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
         "task_action": "check"
       },
       "explanation": "Check only 10 items and get machine-readable JSON output: refactory task check my_tasks:QA --json --items 10"
+    },
+    {
+      "arguments": {
+        "task_action": "from"
+      },
+      "explanation": "Generate a TOML task card from a JSONL file, inferring fields and kind: refactory task from data.jsonl --out my_task.toml"
+    },
+    {
+      "arguments": {
+        "task_action": "from"
+      },
+      "explanation": "Generate a card from a Hugging Face dataset, limiting to 100 rows: refactory task from hf:squad:validation --limit 100"
     }
   ],
   "interfaces": {
     "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
-    "cli": "refactory task check <task-ref> [--json] [--items N] [--part P] [--cases DIR]",
+    "cli": "refactory task check <task-ref> [--json] [--items N] [--part P] [--cases DIR] | refactory task from <source> [--id F] [--inputs F,...] [--answer F] [--kind K] [--scorer S] [--out FILE]",
     "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
   },
   "parameters": {
@@ -6996,7 +7012,8 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "default": null,
       "description": "",
       "enum": [
-        "check"
+        "check",
+        "from"
       ],
       "flags": [],
       "nargs": "A...",
@@ -7006,8 +7023,8 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "type": "string"
     }
   },
-  "purpose": "Offline sanity checks for a Task: reference-output scoring, scorer determinism, answer leaks, ID uniqueness and split integrity, and label balance. No model calls. Exit 0 when no check FAILs.",
-  "reviewed_schema": "411971ffdeb0b7096b3496833c450d782d519fce649f5e7cc0c785e2a00a20a8"
+  "purpose": "Task utilities: offline sanity checks (task check) and card generation from data sources (task from). No model calls. Exit 0 when no check FAILs.",
+  "reviewed_schema": "6ab5c0e141b123eeea16c3905c2593f308b9dc1f13dce2825e2305e9f98827ea"
 }
 ```
 

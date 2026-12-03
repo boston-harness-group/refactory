@@ -43,11 +43,27 @@ def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def integrity_judge_default(strategy: str = "default", optimizer: str = "autoresearch",
+                            project: "Path | None" = None) -> str:
+    """The integrity judge setting a run gets when nobody names one.
+
+    On for the default strategy with a model optimizer; off for a non-default
+    strategy, a non-model optimizer, SkillOpt or GEPA."""
+    if strategy != "default":
+        return "off"
+    from refactory_dsh import optim
+    try:
+        optimizer_cls = optim.resolve(optimizer, project)
+    except (ValueError, Exception):
+        return "on"
+    if not getattr(optimizer_cls, "uses_model", False):
+        return "off"
+    return "on"
+
+
 def defaults() -> dict[str, Any]:
     from refactory_dsh.loop import LoopConfig
-    d = {k: v for k, v in LoopConfig().to_dict().items() if k not in RUNTIME_FIELDS}
-    d["integrity_judge"] = "on"
-    return d
+    return {k: v for k, v in LoopConfig().to_dict().items() if k not in RUNTIME_FIELDS}
 
 
 #: The list-valued command-line options that add to a mapping setting, one
@@ -145,15 +161,9 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
     if unknown:
         raise ProfileError(f"unknown search settings: {', '.join(sorted(unknown))}")
     result.update({key: value for key, value in settings.items() if value is not None})
-    if result.get("strategy", "default") != "default" and "integrity_judge" not in settings:
-        result["integrity_judge"] = "off"
     if "integrity_judge" not in settings:
-        try:
-            optimizer_cls = optim.resolve(result["optimizer"], project)
-        except (ValueError, Exception):
-            optimizer_cls = None
-        if optimizer_cls is not None and not getattr(optimizer_cls, "uses_model", False):
-            result["integrity_judge"] = "off"
+        result["integrity_judge"] = integrity_judge_default(
+            result.get("strategy", "default"), result.get("optimizer", "autoresearch"), project)
     _check_types(result)
     # A new recipe records its effective policy, rather than depending on a
     # future worker default. Explicit native defaults remain a distinct choice.
@@ -446,19 +456,18 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
     chosen = {key: value for key, value in {**profile["settings"], **overrides}.items()
               if key not in OBSOLETE_SETTINGS}
     routing = None
+    route_only: dict[str, Any] = {}
     if recipe is None and validate_settings:
         routing = resolve_workers(project, {key: value for key, value in (overrides or {}).items() if key in FIELDS},
                                   profile={key: value for key, value in profile["settings"].items() if key in FIELDS})
-        chosen.update(routing["settings"])
+        search_keys = set(defaults())
+        route_only = {k: v for k, v in routing["settings"].items() if k not in search_keys}
+        chosen.update({k: v for k, v in routing["settings"].items() if k in search_keys})
     settings = normalize(chosen, project) if validate_settings else {**defaults(), **chosen}
+    settings.update(route_only)
     if "integrity_judge" not in overrides and validate_settings:
-        from refactory_dsh import optim as _optim
-        try:
-            opt_cls = _optim.resolve(settings["optimizer"], project)
-        except (ValueError, Exception):
-            opt_cls = None
-        if opt_cls is not None and not getattr(opt_cls, "uses_model", False):
-            settings["integrity_judge"] = "off"
+        settings["integrity_judge"] = integrity_judge_default(
+            settings.get("strategy", "default"), settings.get("optimizer", "autoresearch"), project)
     _package, klass = registry.resolve(project, mode_id)
     mode = klass()
     state = mode.state_dict()

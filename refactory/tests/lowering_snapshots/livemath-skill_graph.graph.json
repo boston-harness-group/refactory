@@ -88,6 +88,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.livemath.skill_graph:decide_prompt",
       "callable_name": "refactory_packages.livemath.skill_graph:decide_prompt",
       "notes": "",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "extract_answer": {
@@ -101,6 +102,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.livemath.skill_graph:extract_answer",
       "callable_name": "refactory_packages.livemath.skill_graph:extract_answer",
       "notes": "",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "finish": {
@@ -113,6 +115,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.livemath.ops:finish",
       "callable_name": "refactory_packages.livemath.ops:finish",
       "notes": "",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "hypotheses": {
@@ -152,6 +155,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.livemath.skill_graph:notes_prompts",
       "callable_name": "refactory_packages.livemath.skill_graph:notes_prompts",
       "notes": "",
+      "command_timeout_s": 3600,
       "knob_outputs": {
         "precision_prompt": [
           "precision_task"
@@ -207,6 +211,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.livemath.skill_graph:prepare",
       "callable_name": "refactory_packages.livemath.skill_graph:prepare",
       "notes": "",
+      "command_timeout_s": 3600,
       "knob_outputs": {
         "user_prompt": [],
         "compare_prompt": [
