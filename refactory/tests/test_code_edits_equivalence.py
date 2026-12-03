@@ -674,3 +674,32 @@ def test_code_edits_preserve_comments_and_helpers() -> None:
         assert "# Scoring step uses the helper." in result.source, (
             f"{op_name}: score comment was deleted"
         )
+
+
+# ── nn_edits.apply must not be called on the code path ──────────────────
+
+
+def test_nn_edits_apply_is_not_called_during_a_code_path_loop_run(tmp_path, monkeypatch):
+    """A whole outer-loop run on a mode with anchorable source must never call
+    nn_edits.apply.  The monkeypatch makes it raise so any call is caught."""
+    original_apply = nn_edits.apply
+
+    def _guarded_apply(edit, state, **kw):
+        op = edit.get("op", "?") if isinstance(edit, dict) else "?"
+        raise AssertionError(
+            f"nn_edits.apply was called on the code path (op={op})"
+        )
+
+    monkeypatch.setattr(nn_edits, "apply", _guarded_apply)
+
+    from refactory_dsh.loop import Loop, LoopConfig
+    from pathlib import Path
+
+    config = LoopConfig(
+        epochs=1, batch_size=3, optimizer="random", seed=5,
+        elite=3, max_evaluations=64, runs_root=tmp_path,
+    )
+    result = Loop("circle_packing/adaptive", config, project=Path(".")).run()
+    assert result["evaluations"] >= 2, (
+        f"expected at least 2 evaluations, got {result['evaluations']}"
+    )
