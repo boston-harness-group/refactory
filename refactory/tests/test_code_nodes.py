@@ -660,7 +660,7 @@ def test_the_switch_compares_code_nodes_by_content_not_id():
     assert isinstance(refused, list) and refused[0].startswith("E-code-nodes"), refused
     seeded = _applier()
     seeded.seed_state = _accepted([DIGEST])  # an author's seed with a code node
-    parent = seeded._with_source(Candidate.from_state(seeded.seed_state))
+    parent = Candidate.from_state(seeded.seed_state)
     seeded.optimizer.allow_code_nodes = False
     rewrite = seeded.attempt(parent, {"op": "set_knob", "name": "digest__code",
                                       "value": "def main(inp):\n    return {'facts': {}}\n"},

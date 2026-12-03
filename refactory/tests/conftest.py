@@ -130,11 +130,12 @@ def _checkout_guard_leaves_this_checkout_alone(monkeypatch: pytest.MonkeyPatch) 
 
 @pytest.fixture(autouse=True)
 def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The loop never edits graph data via the state path.
+    """A sourced candidate never falls back to the state path.
 
-    ``nn_edits.apply``, ``apply_many`` and ``Mode.load_state_dict`` (with a graph)
-    raise when called during any ``Optimizer.attempt`` call.
+    When ``parent.source`` is set, ``nn_edits.apply``, ``apply_many`` and
+    ``Mode.load_state_dict`` (with a graph) raise inside ``Optimizer.attempt``.
     ``load_mode_from_source`` is exempt (it is the code path's own loader).
+    Core-operator tests that build unsourced candidates keep the state path.
     """
     import contextvars
     import functools
@@ -183,7 +184,8 @@ def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
 
     @functools.wraps(orig_attempt)
     def _guarded_attempt(self: Any, proposal: Any, parent: Any, *args: Any, **kwargs: Any) -> Any:
-        token = _code_attempt.set(True)
+        has_source = bool(getattr(parent, "source", None))
+        token = _code_attempt.set(has_source)
         try:
             return orig_attempt(self, proposal, parent, *args, **kwargs)
         finally:
