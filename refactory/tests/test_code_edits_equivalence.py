@@ -26,38 +26,52 @@ from refactory_dsh.code_edits import (
 from refactory_dsh.nn import edits as nn_edits
 
 # ── shipped modes ────────────────────────────────────────────────────────
+# (package, class, source_file) — source_file defaults to "mode.py".
 
-MODES: list[tuple[str, str]] = [
-    ("annealing_pack", "Anneal"),
-    ("banking77", "Route"),
-    ("circle_packing", "CirclePacking"),
-    ("counting_pack", "RandomWalk"),
-    ("counting_pack", "FixedStep"),
-    ("dataset_probe", "Dataset"),
-    ("discovery_math", "CirclePackingProgram"),
-    ("discovery_math", "HeilbronnProgram"),
-    ("discovery_math", "C2Program"),
-    ("fix_pack", "MakePass"),
-    ("game24", "Solve"),
-    ("java_build_pack", "BuildPack"),
-    ("lean_pack", "Prover"),
-    ("livemath", "Solver"),
-    ("loop_mode", "LoopAsMode"),
-    ("review_pack", "Review"),
-    ("spreadsheetbench", "Solver"),
-    ("sympy_pack", "Exact"),
+MODES: list[tuple[str, str, str]] = [
+    ("annealing_pack", "Anneal", "mode.py"),
+    ("banking77", "Route", "mode.py"),
+    ("circle_packing", "CirclePacking", "mode.py"),
+    ("counting_pack", "RandomWalk", "mode.py"),
+    ("counting_pack", "FixedStep", "mode.py"),
+    ("dataset_probe", "Dataset", "mode.py"),
+    ("discovery_math", "CirclePackingProgram", "mode.py"),
+    ("discovery_math", "HeilbronnProgram", "mode.py"),
+    ("discovery_math", "C2Program", "mode.py"),
+    ("fix_pack", "MakePass", "mode.py"),
+    ("game24", "Solve", "mode.py"),
+    ("java_build_pack", "BuildPack", "mode.py"),
+    ("lean_pack", "Prover", "mode.py"),
+    ("livemath", "Solver", "mode.py"),
+    ("livemath", "SolverVerify", "mode.py"),
+    ("livemath", "SolverJudge", "mode.py"),
+    ("livemath", "SolverSelfCheck", "mode.py"),
+    ("livemath", "SkillGraph", "skill_graph.py"),
+    ("loop_mode", "LoopAsMode", "mode.py"),
+    ("review_pack", "Review", "mode.py"),
+    ("spreadsheetbench", "Solver", "mode.py"),
+    ("spreadsheetbench", "Agent", "agent_mode.py"),
+    ("spreadsheetbench_v2", "Agent", "agent_mode.py"),
+    ("spreadsheetbench_v2", "Swe", "swe_mode.py"),
+    ("spreadsheetbench_v2", "Steps", "steps_mode.py"),
+    ("sympy_pack", "Exact", "mode.py"),
 ]
+
+# Excluded: default_pack's 6 modes (CreateMode, EditMode, DesignMode and their
+# Fast variants) are authoring modes defined in core code (create.py, edit.py,
+# design.py), not in a package mode.py. They have no standalone source file to
+# patch; they switch to code edits with the create session, not the search path.
 
 # ── helpers ──────────────────────────────────────────────────────────────
 
 
-def _mode_source(pkg: str) -> str:
+def _mode_source(pkg: str, source_file: str = "mode.py") -> str:
     path = os.path.join(
         os.path.dirname(__file__),
         "..",
         "refactory_packages",
         pkg,
-        "mode.py",
+        source_file,
     )
     with open(path) as f:
         return f.read()
@@ -110,11 +124,19 @@ def _can_anchor(source: str, cls: str, knob_name: str, package: str = "") -> boo
 
 # ── parametrize over (mode, knob) pairs ──────────────────────────────────
 
+def _source_file(pkg: str, cls: str) -> str:
+    """The source file for a mode class, looked up from MODES."""
+    for p, c, sf in MODES:
+        if p == pkg and c == cls:
+            return sf
+    return "mode.py"
+
+
 def _collect_cases() -> list[tuple[str, str, str]]:
     """Collect (pkg, cls, knob_name) triples for all patchable knobs."""
     cases: list[tuple[str, str, str]] = []
-    for pkg, cls in MODES:
-        source = _mode_source(pkg)
+    for pkg, cls, src in MODES:
+        source = _mode_source(pkg, src)
         package = f"refactory_packages.{pkg}"
         try:
             _mode, state = load_mode_from_source(source, cls, package=package)
@@ -137,7 +159,7 @@ _IDS = [f"{pkg}/{cls}/{knob}" for pkg, cls, knob in _CASES]
 @pytest.mark.parametrize("pkg,cls,knob_name", _CASES, ids=_IDS)
 def test_set_knob_equivalence(pkg: str, cls: str, knob_name: str) -> None:
     """set_knob via code-patch produces the same graph and knob values as nn.edits.apply."""
-    source = _mode_source(pkg)
+    source = _mode_source(pkg, _source_file(pkg, cls))
     package = f"refactory_packages.{pkg}"
     _mode, orig_state = load_mode_from_source(source, cls, package=package)
 
@@ -177,8 +199,8 @@ def test_set_knob_equivalence(pkg: str, cls: str, knob_name: str) -> None:
 def _collect_unanchorable() -> list[tuple[str, str, str]]:
     """Modes whose declare() uses helpers, so knobs can't be anchored statically."""
     cases: list[tuple[str, str, str]] = []
-    for pkg, cls in MODES:
-        source = _mode_source(pkg)
+    for pkg, cls, src in MODES:
+        source = _mode_source(pkg, src)
         package = f"refactory_packages.{pkg}"
         try:
             _mode, state = load_mode_from_source(source, cls, package=package)
@@ -200,7 +222,7 @@ _UIDS = [f"{pkg}/{cls}/{knob}" for pkg, cls, knob in _UNANCHORABLE]
 @pytest.mark.parametrize("pkg,cls,knob_name", _UNANCHORABLE, ids=_UIDS)
 def test_unanchorable_refused(pkg: str, cls: str, knob_name: str) -> None:
     """A knob whose default can't be located statically is refused with E-code-anchor."""
-    source = _mode_source(pkg)
+    source = _mode_source(pkg, _source_file(pkg, cls))
     package = f"refactory_packages.{pkg}"
     _mode, orig_state = load_mode_from_source(source, cls, package=package)
     value = orig_state["knobs"][knob_name]["value"]

@@ -780,6 +780,11 @@ def _apply_set_knob(
         new_source = set_knob_default(source, class_name, name, value)
     except AnchorError:
         if name.endswith(_AUTO_SYSTEM_PROMPT_SUFFIX):
+            mode_obj, _ = load_mode_from_source(source, class_name,
+                                                package=package)
+            if name in type(mode_obj).declare():
+                return Refusal("E-code-anchor",
+                               f"knob {name!r} declared via helper; not anchorable")
             new_source = _promote_auto_knob(source, class_name, name, value)
         else:
             return Refusal("E-code-anchor",

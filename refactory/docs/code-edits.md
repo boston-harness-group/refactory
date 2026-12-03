@@ -116,6 +116,54 @@ mode and the release-check matches its baselines, the code path is switched on a
 editing path is **deleted** in the same change. The rollback is git: the deletion is one
 revertible merge, and its PR names the last commit with the state path.
 
+## Code values are code files (owner, 2026-12-03)
+
+Editable code inside a harness (a code step's program, `refactory_dsh.snippet:run`, and a
+code gate's evaluator, `snippet:gate`) is today a plain `str` knob, so nothing marks it as
+Python. Change:
+
+1. **A `code` knob kind.** Its value must parse as Python and define the callable the step runs,
+   checked before any candidate runs.
+2. **Its source of truth is a file in the package** (e.g. `programs/<step>.py`), which the step
+   runs. A loop edit to the knob writes that file; the harness reloads and the usual checks run.
+   Authors and reviewers see a normal Python file; tests can import it.
+3. **Migration:** discovery_math's three programs move from strings to files, proven equivalent
+   (an identical loaded harness and identical scores on the demo and the real task).
+
+Long prompts may optionally be backed by `prompts/*.md` files through the same mechanism; that
+is not required.
+
+## The general rule: content that is code, or long, lives in files (owner, 2026-12-03)
+
+Executable content, and long content people review, lives in **files in the package**; the
+harness's code refers to them; every edit (by people, create, edit or the outer loop) writes
+files. Instances: code steps and code gates (`programs/<step>.py`, `code` knobs), long prompts
+(optional, `prompts/*.md`), check and setup scripts for design and create runs (`checks/*.sh`;
+create session).
+
+- **Automatic, not left to the model.** An operator that adds a code step creates
+  `programs/<step>.py` with the proposed code, adds the `Node(...)` that runs it, and declares a
+  `code` knob backed by that file. Later edits to that knob rewrite the file. The proposer
+  supplies only the code text, and its request shows code knobs as files.
+- **A candidate is a set of files.** A candidate is the package's files (`mode.py` plus
+  `programs/`, `prompts/`, ...), journaled as its changed files plus a fingerprint; `adopt` writes
+  the winning file set; resume rebuilds from those files.
+
+## Compatibility of file-backed values
+
+- **The file is resolved into the knob's value when the harness loads.** Everything downstream is
+  unchanged: the validator, the snippet runner (the sandbox needs no file access), the walker, the
+  spine (the lowered JSON still carries the code), and the proposer's request (it shows the value,
+  labelled with its file).
+- **Fingerprints** used for resume and pins cover `programs/`, `prompts/` and `checks/` as well as
+  `mode.py` and `ops.py`.
+- **Packaging:** package-data ships those folders; a test installs a package and checks the
+  files are present.
+- **Program files are not package modules.** The sandbox runs them; the harness never imports them.
+  Tests may load them explicitly.
+- **Equivalence:** discovery_math with file-backed programs loads an identical harness and scores
+  the same on the demo and the real task.
+
 ## Phases
 
 1. Primitives + `apply_code_op` + the equivalence harness; settings as `declare()` edits.
