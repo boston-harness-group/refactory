@@ -118,7 +118,7 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
     its package folder and the installed ones, a package switched off left out), as
     the run that uses them does; without a project, in the installed packages only."""
     from refactory_dsh import optim, strategies
-    from refactory_dsh.nn.edits import PRESETS, catalogue, removed
+    from refactory_dsh.nn.edits import PRESETS, _REMOVED_PRESETS, catalogue, removed
 
     settings = {key: value for key, value in settings.items() if key not in OBSOLETE_SETTINGS}
     if "preset" in settings:
@@ -264,6 +264,8 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
                          ("evaluator", ("walker", "dsh")), ("edit_preset", PRESETS),
                          ("worker_backend", ("dsh", "codex", "claude_code"))):
         if result[key] not in choices:
+            if key == "edit_preset" and result[key] in _REMOVED_PRESETS:
+                raise ProfileError(_REMOVED_PRESETS[result[key]])
             raise ProfileError(f"unknown {key}: {result[key]}")
     picker = result.get("parent_picker") or ""
     if picker:
