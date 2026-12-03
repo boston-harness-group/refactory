@@ -19,6 +19,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.annealing_pack.ops:accept_or_revert",
       "callable_name": "refactory_packages.annealing_pack.ops:accept_or_revert",
       "notes": "keep the move when the task score does not fall",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "finish": {
@@ -34,6 +35,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.annealing_pack.ops:finish",
       "callable_name": "refactory_packages.annealing_pack.ops:finish",
       "notes": "publish the best score and the best placement",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "iterations_gate": {
@@ -46,6 +48,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.annealing_pack.ops:iterations_gate",
+      "command_timeout_s": 3600,
       "gate_prompt": "loop while iterations remain, then proceed to the result",
       "max_iterations": 400,
       "_type": "GateNode"
@@ -64,6 +67,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.annealing_pack.ops:perturb_circle",
       "callable_name": "refactory_packages.annealing_pack.ops:perturb_circle",
       "notes": "move one random circle by a small offset and score the result",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "seed_placement": {
@@ -79,6 +83,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.annealing_pack.ops:seed_placement",
       "callable_name": "refactory_packages.annealing_pack.ops:seed_placement",
       "notes": "seed the working and best placement from the greedy packer",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     }
   },

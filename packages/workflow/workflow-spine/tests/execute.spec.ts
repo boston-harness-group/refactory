@@ -354,6 +354,24 @@ describe("a node's own time limit", () => {
     completed(await runDeterministic(recordingShell(limits), due(spine), config))
     expect(limits).toEqual([4_321_000, 10_500_000])
   })
+
+  it('command_timeout_s bypasses the shell default maximum (3600 s parity)', async () => {
+    // Lowering sets command_timeout_s: 3600 on every unclassified op and fn gate.
+    // execute.ts overrides resolved.timeoutMs AFTER shell.resolve(), so the shell's
+    // maxTimeoutMs (default 600 000 ms) does not cap the lowered budget.
+    const graph: WorkflowGraph = {
+      name: 't', start_node: 'op',
+      nodes: {
+        op: { _type: 'FnNode', id: 'op', command: 'true', command_timeout_s: 3600, reads: [], writes: [] },
+      },
+      edges: [],
+    }
+    const spine = new Spine(graph)
+    const limits: number[] = []
+    // config.timeoutMs is small — without the override, the shell would clamp to it
+    completed(await runDeterministic(recordingShell(limits), due(spine), { ...config, timeoutMs: 10_000 }))
+    expect(limits).toEqual([3_600_000])
+  })
 })
 
 describe('deterministic op with lowered envelope', () => {

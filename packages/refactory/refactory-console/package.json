@@ -32,7 +32,7 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "@deepseek-ai/dsh-tool-refactory": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-tool-refactory": "workspace:*",
     "@deepseek-ai/schemastery": "3.18.4",
     "zod": "^4.4.3"
   },
