@@ -200,12 +200,14 @@ def credential_source(home: str | Path | None = None,
                       workdir: str | Path | None = None) -> dict[str, Any]:
     """Where a nested model command finds its credential, naming sources only.
 
-    The model client never reads a key itself: DSH's credentials service reads the
-    managed store (and a dotenv beside it) in the selected model home, and the harness's
-    providers answer through the environment (Vertex, a base-URL proxy). This reports the
-    first source the client would rely on, by name or path, and never a value. Exported
-    provider keys are named last because nested workers scrub them, so on their own they
-    are not a credential for a worker.
+    The lookup order matches dsh-credentials-local (lib/index.js):
+      1. $DSH_HOME/.credentials.yaml  (provider-managed store)
+      2. <workdir>/.env               (project dotenv)
+      3. $DSH_HOME/.env               (home dotenv)
+    Then refactory-only sources (not part of DSH's chain):
+      4. CLAUDE_CODE_USE_VERTEX
+      5. base-URL proxy env vars
+      6. API key env vars (scrubbed for nested workers)
     """
     from refactory_dsh.dsh_profile import model_home
 
@@ -219,15 +221,16 @@ def credential_source(home: str | Path | None = None,
     checked.append(str(store))
     if store.is_file():
         return {"configured": True, "source": f"credential store {store}"}
-    dotenv = selected / ".env"
-    checked.append(str(dotenv))
-    if dotenv.is_file():
-        return {"configured": True, "source": f"dotenv {dotenv}"}
     if workdir is not None:
         project = Path(workdir) / ".env"
         checked.append(str(project))
         if project.is_file():
             return {"configured": True, "source": f"dotenv {project}"}
+    dotenv = selected / ".env"
+    checked.append(str(dotenv))
+    if dotenv.is_file():
+        return {"configured": True, "source": f"dotenv {dotenv}"}
+    # Refactory-only sources below — not part of DSH's credential chain.
     vertex = (os.environ.get("CLAUDE_CODE_USE_VERTEX") or "").strip().lower()
     if vertex not in ("", "0", "false"):
         return {"configured": True, "source": "Vertex (CLAUDE_CODE_USE_VERTEX)"}
@@ -237,8 +240,6 @@ def credential_source(home: str | Path | None = None,
             return {"configured": True, "source": f"base-url proxy ({name})"}
     for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"):
         if (os.environ.get(name) or "").strip():
-            # A worker's own environment reaches DSH, so this runs the top-level worker;
-            # the scrubbed nested paths (checks, validation) do not see it.
             checked.append(f"{name} (scrubbed for nested workers)")
             return {"configured": True,
                     "source": f"environment ({name}; scrubbed for nested workers)"}
@@ -949,8 +950,10 @@ class DshModelClient:
         #: Likewise: set only when a caller chose it; otherwise `DEFAULT_BACKSTOP_S`.
         backstop_s = backstop_s if backstop_s is not None else inherited.get("backstop_s")
         self._backstop_s = int(backstop_s) if backstop_s is not None else None
-        self._worker_backend = worker_backend or os.environ.get("REFACTORY_WORKER_BACKEND", "dsh")
-        self._effort = effort or (os.environ.get("REFACTORY_MODEL_EFFORT", "") if self._worker_backend == "dsh" and not routes_resolved else "")
+        from refactory_dsh.worker_config import MODEL_ENV_VARS
+        _env_map = dict(MODEL_ENV_VARS)
+        self._worker_backend = worker_backend or os.environ.get(_env_map["worker_backend"], "dsh")
+        self._effort = effort or (os.environ.get(_env_map["effort"], "") if self._worker_backend == "dsh" and not routes_resolved else "")
         # Both ride `context()`, so a dispatched worker rebuilt from it (`worker_node`)
         # takes them as arguments, as the walker's client inherits them.
         self._max_completion_tokens = max_completion_tokens or inherited.get("max_completion_tokens", "")
@@ -1014,8 +1017,8 @@ class DshModelClient:
         self._runtime_root = Path(runtime_root or dsh_root()).expanduser().resolve()
         self._python_bin = Path(python_bin or venv_bin()).expanduser().resolve()
         self._dsh_cli = (dsh_cli if dsh_cli is not None else os.environ.get("DSH_CLI", "")).strip()
-        self._model = model or (os.environ.get("REFACTORY_MODEL_ID", "") if self._worker_backend == "dsh" and not routes_resolved else "")
-        self._provider = provider or (os.environ.get("REFACTORY_MODEL_PROVIDER", "") if self._worker_backend == "dsh" and not routes_resolved else "")
+        self._model = model or (os.environ.get(_env_map["model"], "") if self._worker_backend == "dsh" and not routes_resolved else "")
+        self._provider = provider or (os.environ.get(_env_map["provider"], "") if self._worker_backend == "dsh" and not routes_resolved else "")
         # Resolve before containment rewrites HOME. This is a location, never a key.
         from refactory_dsh.dsh_profile import model_home
         self._dsh_home = model_home(dsh_home)
@@ -1328,10 +1331,12 @@ class DshModelClient:
     def _environment(self, *, target_workdir: "Path | None" = None) -> dict[str, str]:
         # Never resolve a credential here or copy it into the environment. The DSH
         # credentials service reads its managed store in the selected home.
+        from refactory_dsh.worker_config import MODEL_ENV_VARS
+        _attrs = {"provider": self._provider, "model": self._model,
+                  "effort": self._effort, "worker_backend": self._worker_backend}
         result = {**os.environ, "DSH_HOME": str(self._dsh_home),
                   "REFACTORY_MODEL_DSH_HOME": str(self._dsh_home),
-                  "REFACTORY_MODEL_PROVIDER": self._provider, "REFACTORY_MODEL_ID": self._model,
-                  "REFACTORY_MODEL_EFFORT": self._effort, "REFACTORY_WORKER_BACKEND": self._worker_backend,
+                  **{env_name: _attrs[field] for field, env_name in MODEL_ENV_VARS},
                   "REFACTORY_RUNTIME_ROOT": str(self._runtime_root)}
         # Clear inherited values because this client owns the current call.
         result.pop("REFACTORY_SYSTEM_PROMPT", None)

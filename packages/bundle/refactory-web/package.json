@@ -33,10 +33,10 @@
     }
   },
   "dependencies": {
-    "@deepseek-ai/dsh-refactory-console": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-client-ui-refactory": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-client-ui-brand-refactory": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-workflow-spine": "0.2.0-rc.2"
+    "@deepseek-ai/dsh-refactory-console": "workspace:*",
+    "@deepseek-ai/dsh-client-ui-refactory": "workspace:*",
+    "@deepseek-ai/dsh-client-ui-brand-refactory": "workspace:*",
+    "@deepseek-ai/dsh-workflow-spine": "workspace:*"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "4.0.4",

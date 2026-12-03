@@ -161,10 +161,10 @@ def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
                                 version=args.profile_version, overrides=overrides)
 
     def client(snapshot: dict[str, Any]) -> DshModelClient:
+        from refactory_dsh.worker_config import FIELDS as _WC_FIELDS
         settings = snapshot["settings"]
-        return (_client_factory or DshModelClient)(routes_resolved=True, routing_provenance=(snapshot.get("worker_configuration") or {}).get("provenance"), **{key: settings[key] for key in
-            ("worker_backend", "provider", "model", "effort", "permission_mode", "setting_sources", "role_routes", "node_routes", "provider_config")
-            }, **({"claude_executable": ce} if (ce := settings.get("claude_executable")) else {}))
+        return (_client_factory or DshModelClient)(routes_resolved=True, routing_provenance=(snapshot.get("worker_configuration") or {}).get("provenance"),
+            **{key: settings[key] for key in _WC_FIELDS if key in settings})
 
     try:
         snapshot = settle()

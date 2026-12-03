@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { Spine, validateGraph } from '../src/spine.ts'
+import { IR_NODE_FIELDS, IR_STATUS_TERMINAL, IR_STATUS_PAUSED } from '../src/generated-ir-fields.ts'
+import { RUN_STATUS_TERMINAL, RUN_STATUS_PAUSED } from '../src/types.ts'
 import type { WorkflowGraph } from '../src/types.ts'
 
 function ids(spine: Spine): string[] {
@@ -473,5 +475,71 @@ describe('an op\'s knob_outputs', () => {
     graph.nodes.prepare = { ...prepare, _type: 'AgentNode' }
     expect(validateGraph(graph)).toContainEqual(
       { node: 'prepare', message: "node type 'AgentNode' declares knob_outputs; only an op does" })
+  })
+})
+
+describe('cross-runtime parity', () => {
+  it('the generated IR field list contains every node type the spine validates', () => {
+    const spineNodeTypes = ['AgentNode', 'FnNode', 'GateNode', 'ForkNode', 'JoinNode', 'DataNode']
+    for (const nodeType of spineNodeTypes) {
+      expect(IR_NODE_FIELDS).toHaveProperty(nodeType)
+    }
+  })
+
+  it('fields the spine reads are in the Python IR', () => {
+    const spineReads: Record<string, string[]> = {
+      AgentNode: ['id', 'reads', 'writes', 'prompt_template', 'system_prompt', 'model', 'role',
+        'resource_role', 'max_iterations', 'missing_on_crash', 'falls_back', 'workspace', 'route',
+        'tool_policy', 'dispatch_command', 'command_timeout_s'],
+      FnNode: ['id', 'reads', 'writes', 'command', 'command_timeout_s', 'knob_outputs', 'knobs',
+        'produces', 'falls_back', 'notes'],
+      GateNode: ['id', 'reads', 'writes', 'evaluator_type', 'evaluator_command', 'gate_prompt',
+        'max_iterations', 'on_exhausted', 'command_timeout_s'],
+      ForkNode: ['id', 'targets', 'optional_targets'],
+      JoinNode: ['id', 'sources'],
+      DataNode: ['id', 'reads', 'writes', 'task_ref', 'source_path', 'source_format',
+        'inline_items', 'subgraph_entry', 'subgraph_exit', 'limit', 'parallelism'],
+    }
+    for (const [nodeType, fields] of Object.entries(spineReads)) {
+      const irFields = new Set<string>(IR_NODE_FIELDS[nodeType as keyof typeof IR_NODE_FIELDS])
+      for (const field of fields) {
+        expect(irFields.has(field), `${nodeType}.${field} missing from Python IR`).toBe(true)
+      }
+    }
+  })
+
+  it('every IR field is classified: spine-read, worker, walker-only, or build-time', () => {
+    const spineRead = new Set([
+      'id', 'reads', 'writes', 'prompt_template', 'system_prompt', 'model', 'role',
+      'resource_role', 'max_iterations', 'missing_on_crash', 'falls_back', 'workspace',
+      'route', 'tool_policy', 'dispatch_command', 'command_timeout_s', 'command',
+      'knob_outputs', 'knobs', 'produces', 'notes', 'evaluator_type', 'evaluator_command',
+      'gate_prompt', 'on_exhausted', 'targets', 'optional_targets', 'sources', 'task_ref',
+      'source_path', 'source_format', 'inline_items', 'subgraph_entry', 'subgraph_exit',
+      'limit', 'parallelism',
+    ])
+    const worker = new Set([
+      'retry', 'timeout', 'tools', 'post_checks', 'keeps_tool_markup',
+    ])
+    const walkerOnly = new Set(['evaluator_role'])
+    const buildTime = new Set([
+      'blocking', 'callable_name', 'max_items', 'shuffle', 'shuffle_seed', 'split',
+    ])
+    const classified = new Set([...spineRead, ...worker, ...walkerOnly, ...buildTime])
+    for (const [nodeType, fields] of Object.entries(IR_NODE_FIELDS)) {
+      for (const field of fields as readonly string[]) {
+        expect(classified.has(field),
+          `${nodeType}.${field} is not classified — add it to spineRead, worker, walkerOnly, or buildTime`,
+        ).toBe(true)
+      }
+    }
+  })
+
+  it('run status terminal names match the Python IR', () => {
+    expect([...RUN_STATUS_TERMINAL].sort()).toEqual([...IR_STATUS_TERMINAL].sort())
+  })
+
+  it('run status paused names match the Python IR', () => {
+    expect([...RUN_STATUS_PAUSED].sort()).toEqual([...IR_STATUS_PAUSED].sort())
   })
 })
