@@ -479,39 +479,97 @@ def test_code_path_has_no_forbidden_calls() -> None:
                 )
 
 
-def test_code_path_no_nn_edits_at_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Monkeypatch nn_edits.apply and apply_many to raise, then run
-    apply_code_op with structural operations.  Proves the code path never
-    calls them, even indirectly through _simulate."""
+def _pick_proof_cases() -> list[tuple[str, str, str, dict]]:
+    """Pick at least 3 modes per operator from _STRUCTURAL (or all available)."""
+    from collections import defaultdict
+    by_op: dict[str, list[tuple[str, str, str, dict]]] = defaultdict(list)
+    for pkg, cls, op_name, edit in _STRUCTURAL:
+        by_op[op_name].append((pkg, cls, op_name, edit))
+    cases: list[tuple[str, str, str, dict]] = []
+    for op_name in ("insert", "remove", "parallelize", "serialize", "branch",
+                    "rewire", "loop", "route", "split", "merge", "fallback", "map"):
+        cases.extend(by_op[op_name][:3])
+    return cases
+
+
+_PROOF_CASES = _pick_proof_cases()
+
+
+def test_no_mutation_all_ops(monkeypatch: pytest.MonkeyPatch) -> None:
+    """All 12 operators × ≥3 modes, with nn_edits.apply/apply_many,
+    Graph.add/connect (outside mode loading), and Mode.load_state_dict
+    patched to raise.  apply_code_op must succeed for every case."""
+    import contextvars
     from refactory_dsh import code_edits
     from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.graph import Graph
+    from refactory_dsh.nn.mode import Mode
 
-    def _boom(*args: object, **kwargs: object) -> None:
-        raise AssertionError("nn_edits.apply called in code path")
+    _loading: contextvars.ContextVar[bool] = contextvars.ContextVar(
+        "_loading", default=False)
 
-    def _boom_many(*args: object, **kwargs: object) -> None:
-        raise AssertionError("nn_edits.apply_many called in code path")
+    orig_load = code_edits.load_mode_from_source
+    orig_graph_add = Graph.add
+    orig_graph_connect = Graph.connect
 
-    monkeypatch.setattr(nn_edits, "apply", _boom)
-    monkeypatch.setattr(nn_edits, "apply_many", _boom_many)
+    # nn_edits.apply / apply_many must never fire
+    monkeypatch.setattr(nn_edits, "apply",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("nn_edits.apply called")))
+    monkeypatch.setattr(nn_edits, "apply_many",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("nn_edits.apply_many called")))
 
-    source = _mode_source("banking77")
-    _mode, state = code_edits.load_mode_from_source(
-        source, "Route", package="refactory_packages.banking77")
+    # Graph.add / Graph.connect only allowed inside load_mode_from_source
+    def _guarded_add(self: Graph, node: Any) -> Any:
+        if _loading.get(False):
+            return orig_graph_add(self, node)
+        raise AssertionError(
+            f"Graph.add({node.id!r}) called outside mode loading")
 
-    result = code_edits.apply_code_op(
-        source, "Route",
-        {"op": "insert", "after": "solve", "kind": "agent"},
-        package="refactory_packages.banking77",
-    )
-    assert isinstance(result, CodeEdit), f"insert refused: {result}"
+    def _guarded_connect(self: Graph, source: str, target: str,
+                         condition: str | None = None) -> Any:
+        if _loading.get(False):
+            return orig_graph_connect(self, source, target, condition)
+        raise AssertionError(
+            f"Graph.connect({source!r},{target!r}) called outside loading")
 
-    result = code_edits.apply_code_op(
-        source, "Route",
-        {"op": "fallback", "step": "solve", "kind": "agent"},
-        package="refactory_packages.banking77",
-    )
-    assert isinstance(result, CodeEdit), f"fallback refused: {result}"
+    monkeypatch.setattr(Graph, "add", _guarded_add)
+    monkeypatch.setattr(Graph, "connect", _guarded_connect)
+
+    # Mode.load_state_dict must never fire
+    monkeypatch.setattr(Mode, "load_state_dict",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("Mode.load_state_dict called")))
+
+    # Wrap load_mode_from_source to allow Graph.add/connect during build()
+    def _loading_wrapper(*args: Any, **kwargs: Any) -> Any:
+        token = _loading.set(True)
+        try:
+            return orig_load(*args, **kwargs)
+        finally:
+            _loading.reset(token)
+    monkeypatch.setattr(code_edits, "load_mode_from_source", _loading_wrapper)
+
+    from collections import Counter
+    op_counts: Counter[str] = Counter()
+    failures: list[str] = []
+    for pkg, cls, op_name, edit in _PROOF_CASES:
+        source = _mode_source(pkg, _source_file(pkg, cls))
+        package = f"refactory_packages.{pkg}"
+        result = code_edits.apply_code_op(
+            source, cls, edit, package=package)
+        if isinstance(result, CodeEdit):
+            op_counts[op_name] += 1
+        else:
+            failures.append(f"{pkg}/{cls}/{op_name}: {result}")
+
+    assert not failures, (
+        f"{len(failures)} case(s) failed:\n" + "\n".join(failures))
+    for op_name in ("insert", "remove", "parallelize", "serialize", "branch",
+                    "rewire", "loop", "route", "split", "merge", "fallback",
+                    "map"):
+        assert op_counts[op_name] >= 1, f"no passing case for {op_name}"
 
 
 # ── hand-written preservation test ──────────────────────────────────────
