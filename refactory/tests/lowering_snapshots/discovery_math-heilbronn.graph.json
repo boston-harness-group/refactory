@@ -13,6 +13,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.snippet:run",
       "callable_name": "refactory_dsh.snippet:run",
       "notes": "",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "data": {
@@ -46,6 +47,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.discovery_math.ops:finish",
       "callable_name": "refactory_packages.discovery_math.ops:finish",
       "notes": "",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     }
   },

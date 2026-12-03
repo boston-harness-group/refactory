@@ -222,6 +222,7 @@
     "refactory_dsh.tools.export_design_graph",
     "refactory_dsh.tools.gen_api_reference",
     "refactory_dsh.tools.gen_discovery",
+    "refactory_dsh.tools.gen_spine_types",
     "refactory_dsh.tools.gen_tutorial",
     "refactory_dsh.tools.task_fixtures",
     "refactory_dsh.tools.recipes",
@@ -319,6 +320,13 @@
       "target": "refactory_dsh.reply",
       "kind": "string-ref",
       "reason": "comments naming the reply module — documentation only",
+      "until": "the split"
+    },
+    {
+      "source": "packages/workflow/workflow-spine/src/generated-ir-fields.ts",
+      "target": "refactory_dsh.tools.gen_spine_types",
+      "kind": "string-ref",
+      "reason": "auto-generated header names the generator tool — documentation only",
       "until": "the split"
     },
     {

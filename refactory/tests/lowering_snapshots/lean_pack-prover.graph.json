@@ -15,6 +15,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.lean_pack.ops:write_solution",
       "callable_name": "refactory_packages.lean_pack.ops:write_solution",
       "notes": "write the next strategy's proof into the solution file",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "finish": {
@@ -30,6 +31,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.lean_pack.ops:finish",
       "callable_name": "refactory_packages.lean_pack.ops:finish",
       "notes": "publish the checker's verdict and the attempts it took",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "repair_gate": {
@@ -43,6 +45,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.lean_pack.ops:retry_gate",
+      "command_timeout_s": 3600,
       "gate_prompt": "reloop while an untried strategy remains",
       "max_iterations": 8,
       "_type": "GateNode"
@@ -60,6 +63,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.lean_pack.ops:scaffold_project",
       "callable_name": "refactory_packages.lean_pack.ops:scaffold_project",
       "notes": "write the lakefile and the statement, then check the statement alone",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "task_input": {
@@ -72,6 +76,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.lean_pack.ops:load_problem",
       "callable_name": "refactory_packages.lean_pack.ops:load_problem",
       "notes": "write the theorem to be proved and its proof strategies",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "tool_check": {
@@ -86,6 +91,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.lean_pack.ops:check_toolchain",
       "callable_name": "refactory_packages.lean_pack.ops:check_toolchain",
       "notes": "refuse the run here, with the install command, if Lean is absent",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "verify": {
@@ -102,6 +108,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.lean_pack.ops:check_with_lean",
       "callable_name": "refactory_packages.lean_pack.ops:check_with_lean",
       "notes": "run the Lean proof checker; its verdict is the run's number",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     }
   },

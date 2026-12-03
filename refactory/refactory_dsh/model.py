@@ -200,12 +200,14 @@ def credential_source(home: str | Path | None = None,
                       workdir: str | Path | None = None) -> dict[str, Any]:
     """Where a nested model command finds its credential, naming sources only.
 
-    The model client never reads a key itself: DSH's credentials service reads the
-    managed store (and a dotenv beside it) in the selected model home, and the harness's
-    providers answer through the environment (Vertex, a base-URL proxy). This reports the
-    first source the client would rely on, by name or path, and never a value. Exported
-    provider keys are named last because nested workers scrub them, so on their own they
-    are not a credential for a worker.
+    The lookup order matches dsh-credentials-local (lib/index.js):
+      1. $DSH_HOME/.credentials.yaml  (provider-managed store)
+      2. <workdir>/.env               (project dotenv)
+      3. $DSH_HOME/.env               (home dotenv)
+    Then refactory-only sources (not part of DSH's chain):
+      4. CLAUDE_CODE_USE_VERTEX
+      5. base-URL proxy env vars
+      6. API key env vars (scrubbed for nested workers)
     """
     from refactory_dsh.dsh_profile import model_home
 
@@ -219,15 +221,16 @@ def credential_source(home: str | Path | None = None,
     checked.append(str(store))
     if store.is_file():
         return {"configured": True, "source": f"credential store {store}"}
-    dotenv = selected / ".env"
-    checked.append(str(dotenv))
-    if dotenv.is_file():
-        return {"configured": True, "source": f"dotenv {dotenv}"}
     if workdir is not None:
         project = Path(workdir) / ".env"
         checked.append(str(project))
         if project.is_file():
             return {"configured": True, "source": f"dotenv {project}"}
+    dotenv = selected / ".env"
+    checked.append(str(dotenv))
+    if dotenv.is_file():
+        return {"configured": True, "source": f"dotenv {dotenv}"}
+    # Refactory-only sources below — not part of DSH's credential chain.
     vertex = (os.environ.get("CLAUDE_CODE_USE_VERTEX") or "").strip().lower()
     if vertex not in ("", "0", "false"):
         return {"configured": True, "source": "Vertex (CLAUDE_CODE_USE_VERTEX)"}
@@ -237,8 +240,6 @@ def credential_source(home: str | Path | None = None,
             return {"configured": True, "source": f"base-url proxy ({name})"}
     for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"):
         if (os.environ.get(name) or "").strip():
-            # A worker's own environment reaches DSH, so this runs the top-level worker;
-            # the scrubbed nested paths (checks, validation) do not see it.
             checked.append(f"{name} (scrubbed for nested workers)")
             return {"configured": True,
                     "source": f"environment ({name}; scrubbed for nested workers)"}

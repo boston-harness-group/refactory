@@ -200,7 +200,7 @@ const DEFAULT_CEO_DENY = [
 export const Config = z.object({
   graph: z.any(),
   toolPrefix: z.string().default('wf'),
-  maxIterations: z.natural().default(3),
+  maxIterations: z.natural().default(500),
   interactiveOpen: z.boolean().default(false),
   personAttached: z.boolean().default(false),
   openCommand: z.string().default(''),
@@ -2829,7 +2829,6 @@ export function apply(ctx: Context, config: Config): void {
       + `${toolPrefix}_done for it; call ${toolPrefix}_next again and the runtime runs it. `
       + `${toolPrefix}_done is only for a node whose work you or a subagent did.`
     : ''
-  // Sacred Rules 8/9 and check-skip guardrail (#347, #363).
   const sacredRules = '\n\n'
     + 'You are an orchestrator. Delegate all technical work — writing code, fixing bugs, running checks, '
     + "performing research — to the graph's agent nodes. Review their output. When an agent fails, retry "

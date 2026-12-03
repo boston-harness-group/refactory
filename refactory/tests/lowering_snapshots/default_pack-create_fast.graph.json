@@ -9,6 +9,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.design_ops:noop",
       "callable_name": "refactory_dsh.design_ops:noop",
       "notes": "terminal node after the package is installed",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "emit": {
@@ -115,6 +116,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.fast_ops:gate_check",
+      "command_timeout_s": 3600,
       "gate_prompt": "route check failures and guardedness blocks; verifier handled in gate_qa",
       "max_iterations": 12,
       "_type": "GateNode"
@@ -131,6 +133,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.fast_ops:gate_emit",
+      "command_timeout_s": 3600,
       "gate_prompt": "send an emission materialise could not apply back to emit, within the repair bound",
       "max_iterations": 4,
       "_type": "GateNode"
@@ -158,6 +161,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.fast_ops:gate_qa",
+      "command_timeout_s": 3600,
       "gate_prompt": "repair only within the shared bound; unresolved findings are failure",
       "max_iterations": 12,
       "_type": "GateNode"
@@ -176,6 +180,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.package_delivery:install_package",
       "callable_name": "refactory_dsh.package_delivery:install_package",
       "notes": "install the reviewed commit's package in the person's project, unless another run changed it since this run's prepare",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "install_gate": {
@@ -186,6 +191,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.package_delivery:gate_install",
+      "command_timeout_s": 3600,
       "gate_prompt": "done once installed; a conflict or a draft halts the run, the work kept on its branch",
       "max_iterations": 2,
       "_type": "GateNode"
@@ -204,6 +210,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.fast_ops:materialise_artifact",
       "callable_name": "refactory_dsh.fast_ops:materialise_artifact",
       "notes": "commit the emitted files on the run's branch, or write the artifact directory",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "prepare": {
@@ -228,6 +235,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.fast_ops:prepare_package",
       "callable_name": "refactory_dsh.fast_ops:prepare_package",
       "notes": "read the brief, open the run's worktree on its own package repository, and publish to the prompts",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "report": {
@@ -245,6 +253,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.fast_ops:report_package",
       "callable_name": "refactory_dsh.fast_ops:report_package",
       "notes": "report only observed checks and the actual repair limit",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "strategy": {
@@ -280,6 +289,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.fast_ops:survey_package",
       "callable_name": "refactory_dsh.fast_ops:survey_package",
       "notes": "record only the explicitly requested reference; fast mode does not research other packages",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     }
   },

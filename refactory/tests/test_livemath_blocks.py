@@ -256,7 +256,7 @@ def _make_route_client():
 #: node keeps a reply that writes out tool calls as it is (``keeps_tool_markup``), as
 #: SkillOpt's harness does. Then the frozen system-prompt knob's description became a
 #: plain "(frozen)" (no longer pointing at the skill knob); its prompts are unchanged.
-BASELINE_SNAPSHOT_SHA256 = "e83b66443a8738da07c1028db24998d4b2c76295854de2d69e87e663e2069fc4"
+BASELINE_SNAPSHOT_SHA256 = "8e94e0da531aa2cb9fc1e8d8f6b3da3c53633a96454b490754431f75210e80fe"
 
 
 @pytest.mark.parametrize("explicit", [False, True])
