@@ -580,7 +580,7 @@ class SmokeProbe(nn.Mode):
 
     @classmethod
     def declare(cls):  # type: ignore[no-untyped-def]
-        return {"level": nn.Knob(default=0, kind="int", lo=0, hi=99, description="a level")}
+        return {"level": nn.Knob(0, "int", lo=0, hi=99, description="a level")}
 
     def build(self) -> nn.Graph:
         graph = nn.Graph()
@@ -1159,6 +1159,12 @@ class TrainFails(FitProbe):
     """FitProbe whose level 1 fails on train items and scores ``VAL_OF_ONE`` on val."""
 
     name = "train_fails"
+
+    @classmethod
+    def declare(cls):  # type: ignore[no-untyped-def]
+        from refactory_dsh import nn
+
+        return {"level": nn.Knob(0, "int", lo=0, hi=99, description="a level")}
 
     def score(self, run):  # type: ignore[no-untyped-def]
         ids = [str(e.get("id")) for e in run.facts.get("item_scores", []) if isinstance(e, dict)]

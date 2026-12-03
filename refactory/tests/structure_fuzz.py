@@ -190,6 +190,8 @@ class Applier:
     """Applies edits to one seed's states exactly as the outer loop's attempt does."""
 
     def __init__(self, seed: Seed) -> None:
+        import inspect
+
         self.seed = seed
         mode = seed.mode()
         self.seed_state = mode.state_dict()
@@ -202,6 +204,13 @@ class Applier:
         # person or an agent answers here; the outer loop's candidates run headless and
         # refuse them (``E-gate-kind``, `optim.checks`), which its own tests check.
         self.optimizer.answered_gates = True
+        src_path = inspect.getfile(seed.mode_class)
+        with open(src_path) as f:
+            self._source = f.read()
+        self._source_file = src_path
+        self._class_name = seed.mode_class.__name__
+        mod_name = seed.mode_class.__module__
+        self._package = mod_name.rsplit(".", 1)[0] if "." in mod_name else ""
 
     def attempt(self, parent: Candidate, edit: Any, seen: set[str]) -> Candidate | list[str]:
         """`Run.attempt`'s checks, then `Optimizer.attempt` with this mode's protection.
@@ -218,9 +227,16 @@ class Applier:
             graders=self.graders,
         )
 
+    def _with_source(self, candidate: Candidate) -> Candidate:
+        candidate.source = self._source
+        candidate.source_file = self._source_file
+        candidate.class_name = self._class_name
+        candidate.package = self._package
+        return candidate
+
     def replay(self, edits: list[Any]) -> tuple[list[Candidate], list[str] | None]:
         """Apply ``edits`` in order: the states accepted, and the refusal that stopped it."""
-        current = Candidate.from_state(self.seed_state)
+        current = self._with_source(Candidate.from_state(self.seed_state))
         seen = {current.id}
         states = [current]
         for edit in edits:
@@ -2258,7 +2274,7 @@ class Fuzzer:
         rng = random.Random(f"{self.seed}:{seed.name}:{walk}")
         applier = Applier(seed)
         generator = EditGenerator(rng, code_nodes=self.code_nodes)
-        current = Candidate.from_state(applier.seed_state)
+        current = applier._with_source(Candidate.from_state(applier.seed_state))
         seen = {current.id}
         accepted: list[Any] = []
         for _ in range(self.walk_length):
@@ -2499,7 +2515,7 @@ def violations_of(applier: Applier, edits: list[Any], *, spine: bool = False,
     ``refusal_raises`` violation.  When ``only`` includes a refusal invariant and the
     last edit is refused, that edit's refusal is checked too.
     """
-    current = Candidate.from_state(applier.seed_state)
+    current = applier._with_source(Candidate.from_state(applier.seed_state))
     seen = {current.id}
     for index, edit in enumerate(edits):
         try:
@@ -2602,7 +2618,7 @@ def generate_record(seed: int = RECORD_SEED,
         rng = random.Random(f"{seed}:{s.name}:{walk}")
         applier = Applier(s)
         generator = EditGenerator(rng, code_nodes=CODE_NODES)
-        current = Candidate.from_state(applier.seed_state)
+        current = applier._with_source(Candidate.from_state(applier.seed_state))
         seen = {current.id}
         for step_index in range(edits_per_walk):
             edit = generator.edit(current.state)

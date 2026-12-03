@@ -11,6 +11,7 @@ Each primitive returns new source; the rest of the file stays byte-identical.
 from __future__ import annotations
 
 import ast
+import contextvars
 import json as _json
 import sys
 import types
@@ -910,6 +911,16 @@ def set_knob_default(source: str, class_name: str, knob_name: str,
         except Exception:
             pass
 
+    try:
+        mode_obj, _st = load_mode_from_source(source, class_name, package=package)
+        knobs = type(mode_obj).declare()
+        if knob_name in knobs:
+            old_knob = knobs[knob_name]
+            new_knob = Knob.from_spec({**old_knob.spec(), "default": value})
+            return add_knob(source, class_name, knob_name, new_knob)
+    except Exception:
+        pass
+
     raise AnchorError(
         f"knob {knob_name!r} not anchorable in {class_name}.declare()"
     )
@@ -1025,6 +1036,9 @@ def source_for_state(
 
 _LOADER_COUNTER = 0
 
+source_file_ctx: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "source_file_ctx", default="")
+
 
 def load_mode_from_source(
     source: str, class_name: str, *, package: str = "",
@@ -1044,7 +1058,7 @@ def load_mode_from_source(
     module_name = f"_code_edits_loader_{_LOADER_COUNTER}"
     full_name = f"{package}.{module_name}" if package else module_name
 
-    file_path = source_file
+    file_path = source_file or source_file_ctx.get("")
     if not file_path and package:
         import importlib, os
         try:

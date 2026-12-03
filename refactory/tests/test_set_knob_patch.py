@@ -12,6 +12,7 @@ import json
 
 import pytest
 
+from refactory_dsh import nn
 from refactory_dsh.nn import edits
 from refactory_dsh.nn.edits import EditError, SKILLOPT_PATCH_CONFIG, apply
 from refactory_dsh.optim.base import Candidate, Proposal
@@ -560,11 +561,38 @@ def test_skillopt_default_protected_markers():
     ]
 
 
+class _PatchablePrompt(nn.Mode):
+    """Mode with a str prompt knob, for testing patch via Optimizer.attempt."""
+
+    name = "patchable_prompt"
+
+    @classmethod
+    def declare(cls) -> dict[str, nn.Knob]:
+        return {"prompt": nn.Knob("a\nb", "str", description="a text prompt")}
+
+    def build(self) -> nn.Graph:
+        graph = nn.Graph()
+        graph.add(nn.Node("start", "op", call="json:dumps", knobs=("prompt",)))
+        return graph
+
+    def score(self, run: nn.RunResult) -> float:
+        return 0.0
+
+
 def test_attempt_stores_patch_report_on_candidate():
     """Optimizer.attempt keeps the patch report on candidate.edit_reports."""
+    import inspect
+
     from refactory_dsh.optim.base import Optimizer
 
-    parent = Candidate.from_state(_state("a\nb"))
+    mode = _PatchablePrompt()
+    parent = Candidate.from_state(mode.state_dict())
+    src_path = inspect.getfile(_PatchablePrompt)
+    with open(src_path) as f:
+        parent.source = f.read()
+    parent.source_file = src_path
+    parent.class_name = "_PatchablePrompt"
+    parent.package = ""
     edit = _patch(
         [{"kind": "insert_after", "target": "a", "content": "X"}],
         config=dict(SKILLOPT_PATCH_CONFIG),

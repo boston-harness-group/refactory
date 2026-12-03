@@ -81,7 +81,7 @@ class Probe(nn.Mode):
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
-        return {"level": nn.Knob(default=5, kind="int", lo=0, hi=9, description="a level")}
+        return {"level": nn.Knob(5, "int", lo=0, hi=9, description="a level")}
 
     def build(self) -> nn.Graph:
         graph = nn.Graph()

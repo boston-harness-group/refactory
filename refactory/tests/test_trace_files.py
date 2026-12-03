@@ -52,7 +52,7 @@ class TraceProbe(nn.Mode):
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
-        return {"level": nn.Knob(default=5, kind="int", lo=0, hi=9, description="a level")}
+        return {"level": nn.Knob(5, "int", lo=0, hi=9, description="a level")}
 
     def build(self) -> nn.Graph:
         graph = nn.Graph()
@@ -202,7 +202,12 @@ def test_the_writer_changes_no_request_journal_or_report(tmp_path, monkeypatch):
     on_md, off_md = (_without_timings(same((root / "report.md").read_text(), root))
                      for root in (on_root, off_root))
     assert on_md == off_md
-    assert f"/{traces.TRACES_DIR}/" not in (on_root / JOURNAL).read_text()
+    for jline in (on_root / JOURNAL).read_text().splitlines():
+        entry = json.loads(jline)
+        entry.pop("source", None)
+        if "state" in entry:
+            entry["state"].pop("source", None)
+        assert f"/{traces.TRACES_DIR}/" not in json.dumps(entry)
 
 
 def test_a_rewrite_replaces_the_files_and_drops_stale_calls(tmp_path):

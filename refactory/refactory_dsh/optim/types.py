@@ -174,6 +174,7 @@ class Candidate:
     #: The candidate's mode.py source text. When set, the state is what
     #: loading this source gives; edits are applied via ``apply_code_op``.
     source: str = ""
+    source_file: str = ""
     class_name: str = ""
     package: str = ""
     #: Run-input knob values (from ``--knob``).  Applied at load time so the

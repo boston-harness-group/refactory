@@ -284,28 +284,40 @@ class _ResumeMixin:
             cls_name = self.mode_class.__name__
             pkg = self.mode_class.__module__.rsplit(".", 1)[0]
             cls_node = _find_class(_tree, cls_name)
-            if cls_node is not None:
-                has_build = _find_method(cls_node, "build") is not None
-                has_declare = _find_method(cls_node, "declare") is not None
-                if has_build and has_declare:
-                    _m, loaded = load_mode_from_source(
-                        seed_src, cls_name, package=pkg,
-                        source_file=seed_source_path)
-                    if loaded.get("graph") == seed_state.get("graph"):
-                        anchorable = True
-                        for kname in loaded.get("knobs", {}):
-                            try:
-                                set_knob_default(seed_src, cls_name, kname,
-                                                 loaded["knobs"][kname]["value"],
-                                                 package=pkg)
-                            except AnchorError:
-                                anchorable = False
-                                break
-                        if anchorable:
-                            seed.source = seed_src
-                            seed.class_name = cls_name
-                            seed.package = pkg
-                            seed.run_inputs = dict(self.config.knobs)
+            anchor_cls = cls_name
+            has_declare = (cls_node is not None
+                           and _find_method(cls_node, "declare") is not None)
+            if not has_declare:
+                for _base in self.mode_class.__mro__[1:]:
+                    _bn = _base.__name__
+                    _bc = _find_class(_tree, _bn)
+                    if _bc is not None and _find_method(_bc, "declare") is not None:
+                        has_declare = True
+                        anchor_cls = _bn
+                        break
+            if has_declare:
+                _m, loaded = load_mode_from_source(
+                    seed_src, cls_name, package=pkg,
+                    source_file=seed_source_path)
+                if loaded.get("graph") == seed_state.get("graph"):
+                    declared = set(_m.declare())
+                    anchorable = True
+                    for kname in loaded.get("knobs", {}):
+                        if kname not in declared:
+                            continue
+                        try:
+                            set_knob_default(seed_src, anchor_cls, kname,
+                                             loaded["knobs"][kname]["value"],
+                                             package=pkg)
+                        except AnchorError:
+                            anchorable = False
+                            break
+                    if anchorable:
+                        seed.source = seed_src
+                        seed.source_file = seed_source_path
+                        seed.class_name = cls_name
+                        seed.package = pkg
+                        seed.run_inputs = dict(self.config.knobs)
         except Exception:
             pass
         # Persist the original seed state for tool-policy admission checks.
@@ -893,6 +905,15 @@ class _ResumeMixin:
         if not order:
             raise LoopError(f"{journal} holds no candidate, so there is nothing to resume")
         self.population = [by_id[node_id] for node_id in order]
+        import inspect as _insp
+        try:
+            _sf = _insp.getfile(self.mode_class)
+        except (TypeError, OSError):
+            _sf = ""
+        if _sf:
+            for c in self.population:
+                if c.source and not c.source_file:
+                    c.source_file = _sf
         self.evaluations = sum(1 for c in self.population if c.evaluated) + rescores
         self.measurements = (sum(c.measurements.get("count", 1) for c in self.population if c.evaluated)
                              + rescore_measurements)

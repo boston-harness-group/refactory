@@ -130,12 +130,11 @@ def _checkout_guard_leaves_this_checkout_alone(monkeypatch: pytest.MonkeyPatch) 
 
 @pytest.fixture(autouse=True)
 def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The loop never edits graph data via the state path when source is present.
+    """The loop never edits graph data via the state path.
 
     ``nn_edits.apply``, ``apply_many`` and ``Mode.load_state_dict`` (with a graph)
-    raise when called during ``Optimizer.attempt`` on a candidate whose parent has
-    source.  ``load_mode_from_source`` is exempt (it is the code path's own loader).
-    Non-anchorable modes (no source) legitimately use the state path.
+    raise when called during any ``Optimizer.attempt`` call.
+    ``load_mode_from_source`` is exempt (it is the code path's own loader).
     """
     import contextvars
     import functools
@@ -184,13 +183,11 @@ def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
 
     @functools.wraps(orig_attempt)
     def _guarded_attempt(self: Any, proposal: Any, parent: Any, *args: Any, **kwargs: Any) -> Any:
-        if getattr(parent, "source", ""):
-            token = _code_attempt.set(True)
-            try:
-                return orig_attempt(self, proposal, parent, *args, **kwargs)
-            finally:
-                _code_attempt.reset(token)
-        return orig_attempt(self, proposal, parent, *args, **kwargs)
+        token = _code_attempt.set(True)
+        try:
+            return orig_attempt(self, proposal, parent, *args, **kwargs)
+        finally:
+            _code_attempt.reset(token)
 
     monkeypatch.setattr(nn_edits, "apply", _guarded_apply)
     monkeypatch.setattr(nn_edits, "apply_many", _guarded_apply_many)
@@ -940,3 +937,21 @@ def patch_in_package(monkeypatch: pytest.MonkeyPatch, package: str, name: str,
 def patch_core_op(monkeypatch: pytest.MonkeyPatch, name: str, value: Any) -> None:
     """``patch_in_package`` for ``refactory_dsh.nn.core_ops``."""
     patch_in_package(monkeypatch, "refactory_dsh.nn.core_ops", name, value)
+
+
+def seed_candidate(mode: Any, mode_class: type | None = None) -> Any:
+    """Create a Candidate with source from an anchorable mode."""
+    import inspect
+
+    from refactory_dsh.optim import Candidate
+
+    cls = mode_class or type(mode)
+    candidate = Candidate.from_state(mode.state_dict())
+    src_path = inspect.getfile(cls)
+    with open(src_path) as f:
+        candidate.source = f.read()
+    candidate.source_file = src_path
+    candidate.class_name = cls.__name__
+    mod_name = cls.__module__
+    candidate.package = mod_name.rsplit(".", 1)[0] if "." in mod_name else ""
+    return candidate

@@ -178,7 +178,7 @@ class BonusProbe(Probe):
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
-        return {"bonus": nn.Knob(default=0, kind="int", lo=0, hi=9, description="a bonus")}
+        return {"bonus": nn.Knob(0, "int", lo=0, hi=9, description="a bonus")}
 
     def build(self) -> nn.Graph:
         graph = _probe_graph(TASK_REF)

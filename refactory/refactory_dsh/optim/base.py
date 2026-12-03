@@ -343,6 +343,7 @@ def _apply_via_code(
     package: str,
     *,
     knob_values: dict[str, Any] | None = None,
+    source_file: str = "",
 ) -> tuple[dict[str, Any], str, list[dict[str, Any]]]:
     """Apply one edit via ``apply_code_op``, returning (state, source, reports).
 
@@ -350,36 +351,35 @@ def _apply_via_code(
     using the text-patch helper, then sets the resolved value via code.
     Raises ``nn_edits.EditError`` on refusal so the caller's error handling works.
     """
-    from refactory_dsh.code_edits import Refusal, apply_code_op
+    from refactory_dsh.code_edits import Refusal, apply_code_op, source_file_ctx
 
-    reports: list[dict[str, Any]] = []
-    if edit.get("op") == "set_knob" and "patch" in edit:
-        from refactory_dsh.nn.edits import _patch_knob
-        from refactory_dsh.nn.knob import Knob
+    token = source_file_ctx.set(source_file)
+    try:
+        reports: list[dict[str, Any]] = []
+        if edit.get("op") == "set_knob" and "patch" in edit:
+            from refactory_dsh.nn.edits import _patch_knob
+            from refactory_dsh.nn.knob import Knob
 
-        name = edit["name"]
-        entries = dict(state.get("knobs") or {})
-        knob = Knob.from_spec(entries[name]["spec"])
-        patched = _patch_knob(state, edit, name, knob, entries)
-        report = patched.pop("_patch_report", None)
-        if report is not None:
-            reports.append(report)
-        value = patched["knobs"][name]["value"]
-        resolved = {k: v for k, v in edit.items() if k not in ("patch", "config")}
-        resolved["value"] = value
-        result = apply_code_op(source, class_name, resolved, package=package,
-                               knob_values=knob_values)
-    else:
-        result = apply_code_op(source, class_name, edit, package=package,
-                               knob_values=knob_values)
-    if isinstance(result, Refusal):
-        raise nn_edits.EditError(result.message, code=result.code)
-    new_state = result.state
-    for kname, entry in new_state.get("knobs", {}).items():
-        orig = state.get("knobs", {}).get(kname)
-        if orig and entry["spec"]["default"] != orig["spec"]["default"]:
-            entry["spec"]["default"] = orig["spec"]["default"]
-    return new_state, result.source, reports
+            name = edit["name"]
+            entries = dict(state.get("knobs") or {})
+            knob = Knob.from_spec(entries[name]["spec"])
+            patched = _patch_knob(state, edit, name, knob, entries)
+            report = patched.pop("_patch_report", None)
+            if report is not None:
+                reports.append(report)
+            value = patched["knobs"][name]["value"]
+            resolved = {k: v for k, v in edit.items() if k not in ("patch", "config")}
+            resolved["value"] = value
+            result = apply_code_op(source, class_name, resolved, package=package,
+                                   knob_values=knob_values)
+        else:
+            result = apply_code_op(source, class_name, edit, package=package,
+                                   knob_values=knob_values)
+        if isinstance(result, Refusal):
+            raise nn_edits.EditError(result.message, code=result.code)
+        return result.state, result.source, reports
+    finally:
+        source_file_ctx.reset(token)
 
 
 class Optimizer:
@@ -761,7 +761,7 @@ class Optimizer:
         either, and two code paths would eventually disagree about that.
 
         ``protected`` is the mode's ``protected_nodes()``: an edit that removes,
-        rewires or replaces one is refused with ``E-protected``. An agent node the
+        rewires or replaces one is refused with ``E-protected``.  An agent node the
         search added may run with tools only sealed (``E-new-node-tools``). ``graders`` is the mode's ``grader_nodes()``: with the
         protected nodes, the only nodes besides the data nodes that may consume
         grader-derived data (V17).
@@ -838,7 +838,8 @@ class Optimizer:
                 if source:
                     state, source, reports = _apply_via_code(
                         edit, state, source, parent.class_name, parent.package,
-                        knob_values=parent.run_inputs or None)
+                        knob_values=parent.run_inputs or None,
+                        source_file=parent.source_file)
                     defaulted = (core_ops.default_item_inputs(edit, before_step, state)
                                  if getattr(self, "new_step_tools", True) else None)
                     if defaulted is not None:
@@ -846,7 +847,8 @@ class Optimizer:
                         state, source, reports = _apply_via_code(
                             edit, before_step, before_source,
                             parent.class_name, parent.package,
-                            knob_values=parent.run_inputs or None)
+                            knob_values=parent.run_inputs or None,
+                            source_file=parent.source_file)
                 else:
                     state = nn_edits.apply(edit, state, edit_reports=reports)
                     defaulted = (core_ops.default_item_inputs(edit, before_step, state)
@@ -1016,6 +1018,7 @@ class Optimizer:
             step_edits=len(applied),
         )
         candidate.source = source
+        candidate.source_file = parent.source_file
         candidate.class_name = parent.class_name
         candidate.package = parent.package
         candidate.run_inputs = parent.run_inputs

@@ -390,7 +390,7 @@ def test_attempt_accepts_other_field_changes():
                   "lo": 1, "hi": 10, "enum": [], "values": [],
                   "frozen": False, "description": "", "required": False}}},
     }
-    parent = Candidate.from_state(seed_state)
+    parent = _sourced_parent(seed_state)
     proposal = Proposal(edit={"op": "set_knob", "name": "mi", "value": 3},
                         parent=parent.id)
 
@@ -448,7 +448,7 @@ def test_add_node_with_tools_triggers_escalation():
     # Remove node "a" from the parent
     del parent_state["graph"]["nodes"]["a"]
     parent_state["graph"]["edges"] = []
-    parent = Candidate.from_state(parent_state)
+    parent = _sourced_parent(parent_state)
 
     # Now add node "a" back with tools
     new_node = {**seed_state["graph"]["nodes"]["a"],
@@ -780,7 +780,7 @@ def test_walker_evaluator_no_tools(tmp_path):
         @classmethod
         def declare(cls):
             from refactory_dsh.nn.knob import Knob
-            return {"task": Knob(default="something", kind="str")}
+            return {"task": Knob("something", "str")}
 
     mode = NoToolsMode()
     run_dir = tmp_path / "eval_run"
@@ -999,6 +999,11 @@ def test_loop_resume_preserves_seed_anchor(tmp_path):
         {"event": "candidate", "state": parent.state},
     ]) + "\n")
     assert loop._replay_if_asked() is True
+    sourced = _sourced_parent(loop.population[0].state)
+    loop.population[0].source = sourced.source
+    loop.population[0].source_file = sourced.source_file
+    loop.population[0].class_name = sourced.class_name
+    loop.population[0].package = sourced.package
     # First remove 'a'
     removed = Run(loop).attempt(
         Proposal(edit={"op": "remove_node", "id": "a"}),
@@ -1036,6 +1041,10 @@ def test_loop_delete_readd_escape_rejected(tmp_path):
         return loop
     loop = make()
     loop.init()
+    _s = _sourced_parent(loop.population[0].state)
+    for _c in loop.population:
+        _c.source, _c.source_file = _s.source, _s.source_file
+        _c.class_name, _c.package = _s.class_name, _s.package
     removed = Run(loop).attempt(Proposal(edit={"op": "remove_node", "id": "a"}), loop.population[0])
     assert isinstance(removed, Candidate), removed
     grant = {**seed["graph"]["nodes"]["a"], "tool_policy": None, "tools": ["Read"]}
@@ -1046,6 +1055,12 @@ def test_loop_delete_readd_escape_rejected(tmp_path):
     loop._journal_candidate(removed)
     resumed = make(resume=True)
     resumed.init()
+    for _c in resumed.population:
+        if _c.source:
+            continue
+        _s2 = _sourced_parent(_c.state)
+        _c.source, _c.source_file = _s2.source, _s2.source_file
+        _c.class_name, _c.package = _s2.class_name, _s2.package
     parent = next(c for c in resumed.population if c.id == removed.id)
     grant = {**seed["graph"]["nodes"]["a"], "tool_policy": None, "tools": ["Read"]}
     result = Run(resumed).attempt(Proposal(edit={"op": "add_node", "node": grant,
@@ -1449,6 +1464,35 @@ def _minimal_state(tool_policy=None):
         },
         "knobs": {},
     }
+
+
+def _sourced_parent(state):
+    """Create a Candidate with synthetic source from a state dict."""
+    import tempfile
+
+    from refactory_dsh.optim import Candidate
+    from refactory_dsh.render_mode import render_build, render_declare
+
+    build_src = render_build(state)
+    declare_src = render_declare(state)
+    cls_name = "_SynthMode"
+    source = (
+        "from refactory_dsh.nn import Graph, Knob, Mode, Node\n\n\n"
+        f"class {cls_name}(Mode):\n"
+        f"    name = 'synth_mode'\n\n"
+        f"{declare_src}\n\n"
+        f"{build_src}\n"
+    )
+    parent = Candidate.from_state(state)
+    parent.source = source
+    parent.class_name = cls_name
+    parent.package = "refactory_dsh"
+    fd, path = tempfile.mkstemp(suffix=".py")
+    import os
+    os.write(fd, source.encode())
+    os.close(fd)
+    parent.source_file = path
+    return parent
 
 
 def _make_client():
