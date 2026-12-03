@@ -1019,8 +1019,8 @@ def test_the_reviewers_and_the_qa_judge_see_the_tests_the_builder_says_it_update
     assert "must-fix" not in synthesis and "BLOCKING" not in synthesis
     assert "`kind` `test`" in synthesis
     [judge] = [prompt for prompt in model.prompts if "You are the judge." in prompt]
-    assert "A test that was updated to pass after failing" in judge
-    weakened = judge.split("A test that was updated to pass after failing", 1)[1].split("\n\n", 1)[0]
+    assert "A weakened existing test" in judge
+    weakened = judge.split("A weakened existing test", 1)[1].split("\n\n", 1)[0]
     assert "must-fix" not in weakened and "BLOCKING" not in weakened
     assert judges.blocks({"kind": "test", "severity": "high", "breaks": "correction"}) is False
     # The emit prompt asks for the line, in the completion message the builder already gives.
