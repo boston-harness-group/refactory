@@ -128,6 +128,71 @@ def _checkout_guard_leaves_this_checkout_alone(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv(target_guard.UNWATCHED_ENV, str(REPO_ROOT))
 
 
+@pytest.fixture(autouse=True)
+def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The loop never edits graph data via the state path when source is present.
+
+    ``nn_edits.apply``, ``apply_many`` and ``Mode.load_state_dict`` (with a graph)
+    raise when called during ``Optimizer.attempt`` on a candidate whose parent has
+    source.  ``load_mode_from_source`` is exempt (it is the code path's own loader).
+    Non-anchorable modes (no source) legitimately use the state path.
+    """
+    import contextvars
+
+    from refactory_dsh import code_edits
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.mode import Mode
+    from refactory_dsh.optim.base import Optimizer
+
+    _code_attempt: contextvars.ContextVar[bool] = contextvars.ContextVar(
+        "_code_attempt", default=False)
+    _loading: contextvars.ContextVar[bool] = contextvars.ContextVar(
+        "_loading", default=False)
+
+    orig_apply = nn_edits.apply
+    orig_apply_many = nn_edits.apply_many
+    orig_load_state_dict = Mode.load_state_dict
+    orig_load_mode = code_edits.load_mode_from_source
+    orig_attempt = Optimizer.attempt
+
+    def _guarded_apply(*args: Any, **kwargs: Any) -> Any:
+        if _code_attempt.get(False):
+            raise AssertionError("nn_edits.apply called on code-path candidate-evolution")
+        return orig_apply(*args, **kwargs)
+
+    def _guarded_apply_many(*args: Any, **kwargs: Any) -> Any:
+        if _code_attempt.get(False):
+            raise AssertionError("nn_edits.apply_many called on code-path candidate-evolution")
+        return orig_apply_many(*args, **kwargs)
+
+    def _guarded_load_state_dict(self: Any, state: Any, *args: Any, **kwargs: Any) -> Any:
+        if _code_attempt.get(False) and not _loading.get(False) and (state.get("graph") if isinstance(state, dict) else False):
+            raise AssertionError("Mode.load_state_dict with graph on code-path candidate-evolution")
+        return orig_load_state_dict(self, state, *args, **kwargs)
+
+    def _loading_wrapper(*args: Any, **kwargs: Any) -> Any:
+        token = _loading.set(True)
+        try:
+            return orig_load_mode(*args, **kwargs)
+        finally:
+            _loading.reset(token)
+
+    def _guarded_attempt(self: Any, proposal: Any, parent: Any, *args: Any, **kwargs: Any) -> Any:
+        if getattr(parent, "source", ""):
+            token = _code_attempt.set(True)
+            try:
+                return orig_attempt(self, proposal, parent, *args, **kwargs)
+            finally:
+                _code_attempt.reset(token)
+        return orig_attempt(self, proposal, parent, *args, **kwargs)
+
+    monkeypatch.setattr(nn_edits, "apply", _guarded_apply)
+    monkeypatch.setattr(nn_edits, "apply_many", _guarded_apply_many)
+    monkeypatch.setattr(Mode, "load_state_dict", _guarded_load_state_dict)
+    monkeypatch.setattr(code_edits, "load_mode_from_source", _loading_wrapper)
+    monkeypatch.setattr(Optimizer, "attempt", _guarded_attempt)
+
+
 _TESTS_DIR = Path(__file__).resolve().parent
 
 

@@ -176,6 +176,9 @@ class Candidate:
     source: str = ""
     class_name: str = ""
     package: str = ""
+    #: Run-input knob values (from ``--knob``).  Applied at load time so the
+    #: loaded state carries the run's inputs without baking them into source.
+    run_inputs: dict[str, Any] = field(default_factory=dict)
     #: The score the search compares: the evaluator's number minus the run's size
     #: cost. Set by the loop, which is the only place the cost is known.
     score: float | None = None

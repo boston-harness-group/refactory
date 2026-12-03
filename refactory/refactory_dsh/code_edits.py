@@ -1029,6 +1029,7 @@ _LOADER_COUNTER = 0
 def load_mode_from_source(
     source: str, class_name: str, *, package: str = "",
     source_file: str = "",
+    knob_values: dict[str, Any] | None = None,
 ) -> tuple[Mode, dict[str, Any]]:
     """Load a Mode class from source, return ``(instance, state_dict)``.
 
@@ -1074,7 +1075,7 @@ def load_mode_from_source(
             raise ValueError(f"class {class_name!r} not found in loaded source")
         if not (isinstance(cls, type) and issubclass(cls, Mode)):
             raise ValueError(f"{class_name!r} is not a Mode subclass")
-        instance = cls()
+        instance = cls(knobs=knob_values) if knob_values else cls()
         return instance, instance.state_dict()
     finally:
         sys.modules.pop(full_name, None)
@@ -1093,6 +1094,7 @@ def apply_code_op(
     frozen: Sequence[str] = (),
     graders: Sequence[str] = (),
     package: str = "",
+    knob_values: dict[str, Any] | None = None,
 ) -> CodeEdit | Refusal:
     """Apply an edit operation as a code patch, load the result, and validate.
 
@@ -1112,19 +1114,23 @@ def apply_code_op(
 
     if op_name == "set_knob":
         return _apply_set_knob(source, class_name, op, protected=protected,
-                               frozen=frozen, graders=graders, package=package)
+                               frozen=frozen, graders=graders, package=package,
+                               knob_values=knob_values)
 
     if op_name == "remove_knob":
         return _apply_remove_knob(source, class_name, op, protected=protected,
-                                  frozen=frozen, graders=graders, package=package)
+                                  frozen=frozen, graders=graders, package=package,
+                                  knob_values=knob_values)
 
     spec = nn_edits._specs().get(op_name)
     if spec is not None and not spec.macro:
         return _apply_bare_primitive(source, class_name, op, protected=protected,
-                                     frozen=frozen, graders=graders, package=package)
+                                     frozen=frozen, graders=graders, package=package,
+                                     knob_values=knob_values)
 
     return _apply_structural(source, class_name, op, protected=protected,
-                             frozen=frozen, graders=graders, package=package)
+                             frozen=frozen, graders=graders, package=package,
+                             knob_values=knob_values)
 
 
 _AUTO_SYSTEM_PROMPT_SUFFIX = "__system_prompt"
@@ -1139,6 +1145,7 @@ def _apply_set_knob(
     frozen: Sequence[str] = (),
     graders: Sequence[str] = (),
     package: str = "",
+    knob_values: dict[str, Any] | None = None,
 ) -> CodeEdit | Refusal:
     """Apply ``set_knob`` as ``set_knob_default`` in declare()."""
     name = op.get("name")
@@ -1169,18 +1176,9 @@ def _apply_set_knob(
 
     result = _load_and_check(new_source, class_name, source,
                              protected=protected, frozen=frozen, graders=graders,
-                             package=package)
+                             package=package, knob_values=knob_values)
     if isinstance(result, Refusal):
         return result
-    try:
-        _orig_mode, orig_state = load_mode_from_source(source, class_name,
-                                                        package=package)
-    except Exception:
-        return result
-    for kname, entry in result.state.get("knobs", {}).items():
-        orig_entry = orig_state.get("knobs", {}).get(kname)
-        if orig_entry and entry["spec"]["default"] != orig_entry["spec"]["default"]:
-            entry["spec"]["default"] = orig_entry["spec"]["default"]
     return result
 
 
@@ -1193,6 +1191,7 @@ def _apply_remove_knob(
     frozen: Sequence[str] = (),
     graders: Sequence[str] = (),
     package: str = "",
+    knob_values: dict[str, Any] | None = None,
 ) -> CodeEdit | Refusal:
     """Apply ``remove_knob`` as source-level removal from declare()."""
     name = op.get("name")
@@ -1207,7 +1206,7 @@ def _apply_remove_knob(
                        f"knob {name!r} not removable from {class_name}.declare()")
     return _load_and_check(new_source, class_name, source,
                            protected=protected, frozen=frozen, graders=graders,
-                           package=package)
+                           package=package, knob_values=knob_values)
 
 
 def _apply_bare_primitive(
@@ -1219,6 +1218,7 @@ def _apply_bare_primitive(
     frozen: Sequence[str] = (),
     graders: Sequence[str] = (),
     package: str = "",
+    knob_values: dict[str, Any] | None = None,
 ) -> CodeEdit | Refusal:
     """Apply a bare primitive (add_node, remove_node, add_edge, etc.) via code."""
     try:
@@ -1234,7 +1234,7 @@ def _apply_bare_primitive(
         return Refusal("E-op", str(exc))
     return _load_and_check(new_source, class_name, source,
                            protected=protected, frozen=frozen, graders=graders,
-                           package=package)
+                           package=package, knob_values=knob_values)
 
 
 def _state_cache_key(state: Mapping[str, Any]) -> str:
@@ -1255,6 +1255,7 @@ def _apply_structural(
     frozen: Sequence[str] = (),
     graders: Sequence[str] = (),
     package: str = "",
+    knob_values: dict[str, Any] | None = None,
 ) -> CodeEdit | Refusal:
     """Apply a structural op as minimal AST edits to the source.
 
@@ -1349,7 +1350,7 @@ def _apply_structural(
 
     result = _load_and_check(new_source, class_name, source,
                              protected=protected, frozen=frozen, graders=graders,
-                             package=package)
+                             package=package, knob_values=knob_values)
     if isinstance(result, Refusal):
         return result
 
@@ -1548,10 +1549,12 @@ def _load_and_check(
     frozen: Sequence[str] = (),
     graders: Sequence[str] = (),
     package: str = "",
+    knob_values: dict[str, Any] | None = None,
 ) -> CodeEdit | Refusal:
     """Load the patched source and run the same checks ``Optimizer.attempt`` runs."""
     try:
-        mode, state = load_mode_from_source(new_source, class_name, package=package)
+        mode, state = load_mode_from_source(new_source, class_name, package=package,
+                                            knob_values=knob_values)
     except Exception as exc:
         return Refusal("E-load", f"patched source cannot be loaded: {exc}")
 
@@ -1560,7 +1563,8 @@ def _load_and_check(
     if protected or frozen or graders:
         try:
             _orig_mode, orig_state = load_mode_from_source(
-                original_source, class_name, package=package)
+                original_source, class_name, package=package,
+                knob_values=knob_values)
         except Exception:
             orig_state = {}
 

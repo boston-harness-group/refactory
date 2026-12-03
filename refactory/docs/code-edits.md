@@ -164,6 +164,16 @@ create session).
 - **Equivalence:** discovery_math with file-backed programs loads an identical harness and scores
   the same on the demo and the real task.
 
+## The state dict carries values only (owner, 2026-12-03)
+
+In the final phase, together with deleting the state-editing path: `state_dict()` holds knob
+**values** only, plus a fingerprint of the code it came from — the PyTorch "weights".
+`load_state_dict()` accepts values only, so there is no graph to load. The graph is compiled
+output: `mode.graph()` builds it from code, and everything that reads it (the validator,
+lowering, the proposer's pipeline view, the UI, fingerprints) uses that. Records that keep a
+compiled-graph snapshot label it as one, and no loader accepts it as input. This makes editing
+the graph impossible, not just refused.
+
 ## Phases
 
 1. Primitives + `apply_code_op` + the equivalence harness; settings as `declare()` edits.

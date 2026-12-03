@@ -371,7 +371,8 @@ def _grader_side_knobs(state: dict[str, Any], nodes: Sequence[str]) -> dict[str,
 
 def _dead_edit(steps: Sequence[dict[str, Any]], start: dict[str, Any],
                result: dict[str, Any], *, source: str = "",
-               class_name: str = "", package: str = "") -> int | None:
+               class_name: str = "", package: str = "",
+               knob_values: dict[str, Any] | None = None) -> int | None:
     """The index of a compound proposal's first edit the result does not depend on: the
     other edits, applied without it, reach the same state (a later edit overwrote it or
     undid it). ``None`` for a single edit, or when every edit counts. Protected nodes need
@@ -388,7 +389,8 @@ def _dead_edit(steps: Sequence[dict[str, Any]], start: dict[str, Any],
                 if other != index:
                     if src:
                         from refactory_dsh.code_edits import Refusal, apply_code_op
-                        r = apply_code_op(src, class_name, edit, package=package)
+                        r = apply_code_op(src, class_name, edit, package=package,
+                                          knob_values=knob_values)
                         if isinstance(r, Refusal):
                             raise nn_edits.EditError(r.message, code=r.code)
                         state, src = r.state, r.source

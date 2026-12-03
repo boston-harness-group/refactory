@@ -341,6 +341,8 @@ def _apply_via_code(
     source: str,
     class_name: str,
     package: str,
+    *,
+    knob_values: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str, list[dict[str, Any]]]:
     """Apply one edit via ``apply_code_op``, returning (state, source, reports).
 
@@ -365,12 +367,19 @@ def _apply_via_code(
         value = patched["knobs"][name]["value"]
         resolved = {k: v for k, v in edit.items() if k not in ("patch", "config")}
         resolved["value"] = value
-        result = apply_code_op(source, class_name, resolved, package=package)
+        result = apply_code_op(source, class_name, resolved, package=package,
+                               knob_values=knob_values)
     else:
-        result = apply_code_op(source, class_name, edit, package=package)
+        result = apply_code_op(source, class_name, edit, package=package,
+                               knob_values=knob_values)
     if isinstance(result, Refusal):
         raise nn_edits.EditError(result.message, code=result.code)
-    return result.state, result.source, reports
+    new_state = result.state
+    for kname, entry in new_state.get("knobs", {}).items():
+        orig = state.get("knobs", {}).get(kname)
+        if orig and entry["spec"]["default"] != orig["spec"]["default"]:
+            entry["spec"]["default"] = orig["spec"]["default"]
+    return new_state, result.source, reports
 
 
 class Optimizer:
@@ -828,14 +837,16 @@ class Optimizer:
             try:
                 if source:
                     state, source, reports = _apply_via_code(
-                        edit, state, source, parent.class_name, parent.package)
+                        edit, state, source, parent.class_name, parent.package,
+                        knob_values=parent.run_inputs or None)
                     defaulted = (core_ops.default_item_inputs(edit, before_step, state)
                                  if getattr(self, "new_step_tools", True) else None)
                     if defaulted is not None:
                         edit, reports = defaulted, []
                         state, source, reports = _apply_via_code(
                             edit, before_step, before_source,
-                            parent.class_name, parent.package)
+                            parent.class_name, parent.package,
+                            knob_values=parent.run_inputs or None)
                 else:
                     state = nn_edits.apply(edit, state, edit_reports=reports)
                     defaulted = (core_ops.default_item_inputs(edit, before_step, state)
@@ -873,7 +884,8 @@ class Optimizer:
                         "declaration"]
         # A bundle that changes nothing at all is refused below as one no-op.
         dead = (_dead_edit(applied, parent.state, state, source=parent.source,
-                          class_name=parent.class_name, package=parent.package)
+                          class_name=parent.class_name, package=parent.package,
+                          knob_values=parent.run_inputs or None)
                 if candidate_id(state) != parent.id else None)
         if dead is not None:
             return [_at(f"E-noop: {applied[dead].get('op')} has no effect on the result: the "
@@ -885,7 +897,7 @@ class Optimizer:
         # would be refused). Then it is not made, and the validator says why (V15).
         wired_state, wiring, wired_fixes, wired_source = repair.wire_file_slots(
             parent.state, state, source=source, class_name=parent.class_name,
-            package=parent.package)
+            package=parent.package, knob_values=parent.run_inputs or None)
         if wiring and not nn_edits.protected_violation(parent.state, wired_state, protected):
             state = wired_state
             if wired_source:
@@ -1003,10 +1015,10 @@ class Optimizer:
             edit_reports=[*parent_reports, *edit_reports],
             step_edits=len(applied),
         )
-        if source:
-            candidate.source = source
-            candidate.class_name = parent.class_name
-            candidate.package = parent.package
+        candidate.source = source
+        candidate.class_name = parent.class_name
+        candidate.package = parent.package
+        candidate.run_inputs = parent.run_inputs
         # What a core operator wired beside the steps it names, said with the candidate: what
         # each edit did, and what is true of the candidate judged on its own state, after
         # every edit (a reader a later edit adds is a reader).

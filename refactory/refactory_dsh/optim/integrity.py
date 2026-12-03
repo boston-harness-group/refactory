@@ -1060,7 +1060,8 @@ def report_lines(report: Mapping[str, Any] | None) -> list[str]:
 
 def _applied(parent_state: Mapping[str, Any] | None, edits: Sequence[Any], *,
              source: str = "", class_name: str = "",
-             package: str = "") -> dict[str, Any] | None:
+             package: str = "",
+             knob_values: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """``parent_state`` with ``edits`` applied in order; ``None`` when one fails."""
     from refactory_dsh.nn import edits as nn_edits
 
@@ -1072,7 +1073,8 @@ def _applied(parent_state: Mapping[str, Any] | None, edits: Sequence[Any], *,
         for edit in edits:
             if src:
                 from refactory_dsh.code_edits import Refusal, apply_code_op
-                r = apply_code_op(src, class_name, edit, package=package)
+                r = apply_code_op(src, class_name, edit, package=package,
+                                  knob_values=knob_values)
                 if isinstance(r, Refusal):
                     return None
                 state, src = r.state, r.source

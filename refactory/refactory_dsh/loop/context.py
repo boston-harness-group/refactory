@@ -1120,7 +1120,8 @@ class _ContextMixin:
         try:
             return summary(count(candidate.own_edits(), parent.state,
                                source=parent.source, class_name=parent.class_name,
-                               package=parent.package))
+                               package=parent.package,
+                               knob_values=parent.run_inputs or None))
         except Exception:  # noqa: BLE001 - a count is a report, never a failure
             return None
 
