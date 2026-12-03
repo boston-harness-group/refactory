@@ -302,6 +302,12 @@ class _ResumeMixin:
                                 anchorable = False
                                 break
                         if anchorable:
+                            for kname, kentry in loaded.get("knobs", {}).items():
+                                if (kentry.get("spec") or {}).get("frozen"):
+                                    if kentry != seed_state.get("knobs", {}).get(kname):
+                                        anchorable = False
+                                        break
+                        if anchorable:
                             seed.source = seed_src
                             seed.class_name = cls_name
                             seed.package = pkg
