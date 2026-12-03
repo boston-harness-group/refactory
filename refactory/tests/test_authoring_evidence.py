@@ -67,7 +67,7 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
     if not is_fast:
         # The runtime failure cost a self-check fix-up, not a review round: one round of
         # reviews, one attempt, and the fix-up names the smoke as what failed.
-        assert sum("check three things" in prompt for prompt in client.prompts) == 1
+        assert sum("check two things" in prompt for prompt in client.prompts) == 1
         assert int(run.facts.get("attempts_used") or 0) == 0
         records = [json.loads(line) for line in
                    (tmp_path / "run/self-check-record.jsonl").read_text().splitlines()]

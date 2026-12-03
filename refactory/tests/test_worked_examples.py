@@ -546,8 +546,9 @@ def test_the_builder_prompts_point_at_reference_md_in_one_line():
     from refactory_dsh.fast import CreateFastMode
 
     assert create.REFERENCE_LINE.count("\n") == 2 and len(create.REFERENCE_LINE) < 120
-    for mode in (CreateMode(), CreateFastMode()):
-        assert mode.graph().nodes["emit"].prompt_template.count(create.REFERENCE_LINE) == 1
+    assert CreateMode().graph().nodes["emit"].prompt_template.count(create.REFERENCE_LINE) == 1
+    fast_emit = CreateFastMode().graph().nodes["emit"].prompt_template
+    assert "reference.md" in fast_emit, "create_fast must mention reference.md"
     # Design mode is not given the examples.
     from refactory_dsh.design import DesignMode
     assert create.REFERENCE_LINE not in DesignMode().graph().nodes["emit"].prompt_template

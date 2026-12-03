@@ -316,7 +316,7 @@ def test_design_mode_reviewer_miss_is_advisory_without_a_rerun(tmp_path, monkeyp
         [bad_code_review, "qa: ok"]))
 
     assert run.exit_ok, run.error
-    code_reviews = [p for p in model.prompts if "You are the code reviewer." in p or "And check three things" in p]
+    code_reviews = [p for p in model.prompts if "You are the code reviewer." in p or "And check two things" in p]
     assert len(code_reviews) == 1
     assert int(run.facts.get("attempts_used", 0)) == 0
     gate = (tmp_path / "run/reviews/qa-gate.txt").read_text()
@@ -537,7 +537,7 @@ def test_design_mode_gate_qa_repo_question_advisory_reaches_pr_text(tmp_path, mo
         [bad_code_review, "qa: ok"]))
 
     assert run.exit_ok, run.error
-    code_reviews = [p for p in model.prompts if "You are the code reviewer." in p or "And check three things" in p]
+    code_reviews = [p for p in model.prompts if "You are the code reviewer." in p or "And check two things" in p]
     assert len(code_reviews) == 1
     gate = (tmp_path / "run/reviews/qa-gate.txt").read_text()
     # Design mode: the overwatch proceeded (its default in the scripted model).
@@ -566,7 +566,7 @@ def test_design_mode_only_product_functions_need_repo_questions(tmp_path, monkey
         [code_review, "qa: ok"]))
 
     assert run.exit_ok, run.error
-    assert len([p for p in model.prompts if "You are the code reviewer." in p or "And check three things" in p]) == 1
+    assert len([p for p in model.prompts if "You are the code reviewer." in p or "And check two things" in p]) == 1
     entries = json.loads((tmp_path / "run/changed-functions.json").read_text())
     assert {e["function"]: e["test"] for e in entries} == {
         "tool.py::build": False, "tests/test_tool.py::test_build": True}

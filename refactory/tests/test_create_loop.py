@@ -128,7 +128,7 @@ def test_a_failing_package_check_sends_one_fix_up_with_its_reason(tmp_path, proj
     from refactory_dsh import fix_tier
     assert fix_tier.FIX_MARK in builds[1] and BUILDER not in builds[1]
     # The fix-up ran no review: one review round, after the second build.
-    reviews = [i for i, prompt in enumerate(model.prompts) if "check three things" in prompt]
+    reviews = [i for i, prompt in enumerate(model.prompts) if "check two things" in prompt]
     assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])
     assert (registry.workspace_root(project) / NAME / "README.md").read_text() == readme
 
@@ -544,7 +544,7 @@ def test_a_mode_that_fails_on_the_sample_is_fixed_before_any_review(tmp_path, pr
     # It also wrote into its copy of the sample (C33): the builder is told both at once.
     assert "wrote into its copy of the input" in told and "touched.txt" in told
     # The fix-up ran no review; the one review round followed the fixed build.
-    reviews = [i for i, p in enumerate(model.prompts) if "check three things" in p]
+    reviews = [i for i, p in enumerate(model.prompts) if "check two things" in p]
     assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])
     run = tmp_path / "run"
     records = [json.loads(line) for line in (run / "self-check-record.jsonl").read_text().splitlines()]
@@ -637,7 +637,7 @@ def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path,
     assert "on its adversarial cases and with its input scripts swapped for a probe, all at once, before any review" in builds[0]
     told = _told(builds[1])
     assert "the case 'a folder with no plate CSV', declared to fail" in told
-    reviews = [i for i, p in enumerate(model.prompts) if "check three things" in p]
+    reviews = [i for i, p in enumerate(model.prompts) if "check two things" in p]
     assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])
     run = tmp_path / "run"
     records = [json.loads(line) for line in (run / "self-check-record.jsonl").read_text().splitlines()]
