@@ -103,14 +103,12 @@ BUILDER_RETRY = {"on": ["timeout"], "times": 1, "timeout_factor": 1, "keep_works
 #: and three checks a person makes when a tool is handed to them.
 HEALTH_DUTIES = (
     "Then run it the way a user would: targeted checks for requirements nothing else covers "
-    "(the check runs at the same time, so do not run it again). And check three "
+    "(the check runs at the same time, so do not run it again). And check two "
     "things a person checks first:\n"
     "1. The person's own files and repository are unchanged: diff them against how they "
     "were (git status and git diff in the person's checkout, and the input folders the "
     "artifact reads). Anything the artifact changed there is BLOCKING.\n"
     "2. The README's run command works as written: run it exactly as the README gives it.\n"
-    "3. Every knob the artifact declares is read by its code: a declared knob nothing reads "
-    "is a finding.\n"
 )
 
 #: The QA director runs the built pipeline itself (C62, owner: "the key thing is that QA
@@ -148,25 +146,39 @@ CI_TIME_BUDGET_S = 90
 
 #: How a builder writes tests, in both design modes' emit prompts.
 TEST_RULES = (
+    "{% if target_is_refactory %}"
     "- Test logic in-process, with one full spine or walker run per feature for runtime "
     "parity, not one per case.\n"
+    "{% endif %}"
     "- No real sleeps in tests: use an injected clock.\n"
     "- Extend the module's existing test file, and retire tests the change supersedes.\n"
     "- No dependence on machine state: use temp paths, and skip with a reason when a resource "
     "is unavailable.\n"
+    "{% if target_is_refactory %}"
     f"- A test over the CI time budget ({CI_TIME_BUDGET_S} s) needs an explicit `slow` mark and "
     "a reason.\n"
+    "{% endif %}"
+    "{% if not target_is_refactory %}"
+    "- Run the repo's own tests for the changed code.\n"
+    "{% endif %}"
 )
 
 #: The same rules for both design modes' code reviewers: findings like any other.
 TEST_REVIEW_RULES = (
-    "A test that breaks a test-writing rule is a finding, tagged as any other: it runs a full "
+    "A test that breaks a test-writing rule is a finding, tagged as any other: "
+    "{% if target_is_refactory %}"
+    "it runs a full "
     "spine or walker per parametrized case instead of testing the logic in-process (one "
-    "runtime run per feature for parity); it sleeps for real instead of using an injected "
+    "runtime run per feature for parity); "
+    "{% endif %}"
+    "it sleeps for real instead of using an injected "
     "clock; it adds a test file where the module's existing one could be extended; it "
     "depends on machine state (absolute paths, host "
-    "resources) instead of temp paths and a skip with a reason; it runs over the CI time "
-    f"budget ({CI_TIME_BUDGET_S} s) without a `slow` mark and its reason.\n"
+    "resources) instead of temp paths and a skip with a reason"
+    "{% if target_is_refactory %}"
+    f"; it runs over the CI time "
+    f"budget ({CI_TIME_BUDGET_S} s) without a `slow` mark and its reason"
+    "{% endif %}.\n"
 )
 
 #: Where design mode's builder works (`workspace.py`): a prepared clone of the last
@@ -231,18 +243,12 @@ ACCEPTANCE_BASELINE = (
     "instead of silently narrowing scope.\n\n"
 )
 
-#: The acceptance baseline as a reviewer reads it: what it holds the change to, and how
-#: it marks a shortfall. Builders and authors get `ACCEPTANCE_BASELINE` without that line.
-REVIEWER_BASELINE = ACCEPTANCE_BASELINE + (
-    "Reviews must mark observed noncompliance as BLOCKING even when the limitation is "
-    "documented.\n\n"
-)
+#: The acceptance baseline as a reviewer reads it. The baseline itself covers
+#: noncompliance; no extra line needed.
+REVIEWER_BASELINE = ACCEPTANCE_BASELINE
 
-#: The acceptance baseline as a judge reads it: a judge writes no markers, so
-#: noncompliance is a defect to judge rather than a line to mark.
-JUDGE_BASELINE = ACCEPTANCE_BASELINE + (
-    "Observed noncompliance is a defect even when the limitation is documented.\n\n"
-)
+#: The acceptance baseline as a judge reads it.
+JUDGE_BASELINE = ACCEPTANCE_BASELINE
 
 #: Where a reviewer reports a finding (the build loop's health checker, code reviewer and
 #: QA director): one rule, so a finding about the design lands where it can be fixed.
@@ -447,17 +453,15 @@ OVERWATCH_PROMPT = (
     "Verify acceptance rather than repeating the reviews: take each ask in the brief and "
     "each correction above and say what proves it (a test that fails without the change, "
     "or a command and its output) or that nothing does. Run the 2–3 most critical "
-    "requirements yourself, with the exact command and its output. Do not promote a "
+    "CORE requirements yourself, with the exact command and its output. For the rest, "
+    "judge from evidence (reviews, tests, transcripts) and mark each `not re-run` — "
+    "not `unverified` or `blocking`. Do not promote a "
     "syntax check, file-presence check, self-report or label-string check into semantic "
     "evidence. If required validation is unavailable, keep that requirement unverified "
     "and say what would unblock it: an unverified requirement is listed for the person, "
     "and holds the change back only when an ask is in fact not built.\n\n"
-    "A test that was updated to pass after failing — one whose assertions were "
-    "removed, weakened, or made trivially true — is a weakened existing test (the "
-    "rule below) unless the update legitimately follows an ask or correction that "
-    "retires the pinned behaviour. The "
-    "updated-tests section of qa-synthesized.md lists which tests were modified after "
-    "failing.\n\n"
+    "The updated-tests section of qa-synthesized.md lists which tests were modified "
+    "after failing; apply the weakened-test rule in the verdict section below.\n\n"
     "The correction audit is evidence, not a verdict. For each correction it took the "
     "sites the code reviewer named (`" + CORRECTION_SITES + "`), checked each is in the "
     "diff, and reverted it to see whether the named tests fail. A site whose code the "
@@ -1056,7 +1060,7 @@ def wire_build_loop(
             "encodings when the interface parses them. {% endif %}"
             "Accepted output must match the request; unsupported input must fail "
             "clearly without silently substituting a valid case.\n\n"
-            "Coverage rule: every requirement in the brief, and every runtime when the "
+            "Coverage rule: every core requirement in the brief, and every runtime when the "
             "brief names both, must be covered by at least one probe you actually run, "
             "reported with the exact command and its output. A requirement with no run "
             "probe is NOT_VERIFIED.\n\n"

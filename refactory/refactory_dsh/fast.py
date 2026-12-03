@@ -39,16 +39,18 @@ SHORT_RESEARCH_PACKAGE_PROMPT = (
     "## Reference package\n{{reference}}\n\n"
     "## What this mode must take as input\n{{requires_input}}\n\n"
     "Focus on:\n"
-    "1. The target's structure: files, entry points, how its tests run.\n"
+    "1. The closest existing modes and the reference's structure.\n"
     "2. The brief's inputs and outputs.\n"
     "3. The success check.\n"
     "4. 3–5 pitfalls a correct design must account for, each with an id "
     "(PIT-001, PIT-002, …), a risk (high/medium/low) and a one-line prescription.\n\n"
-    "Do not spawn subagents or research alternatives. Read only the relevant "
-    "project files, the API and the reference source.\n\n"
+    "Do not spawn subagents or research alternatives. Keep research under "
+    "120 seconds. Read only the relevant project files, the API and the "
+    "reference source.\n\n"
     "Write `research-plan.json` as one JSON array:\n"
     '[{"focus": "<what was investigated>", "slug": "<file-safe-name>", '
     '"finding": "<the answer>", "ids": ["FND-<slug>-1"]}]\n\n'
+    "Each finding in `research/<slug>.md` is a heading `### FND-<slug>-<n> — <the finding>`.\n\n"
     "One to three directions. Then write `pitfalls.md` listing the pitfalls.\n"
 )
 
@@ -64,11 +66,12 @@ SHORT_RESEARCH_ARTIFACT_PROMPT = (
     "3. The success check.\n"
     "4. 3–5 pitfalls a correct design must account for, each with an id "
     "(PIT-001, PIT-002, …), a risk (high/medium/low) and a one-line prescription.\n\n"
-    "Do not spawn subagents or research alternatives. Read only the relevant "
-    "source files.\n\n"
+    "Do not spawn subagents or research alternatives. Keep research under "
+    "120 seconds. Read only the relevant source files.\n\n"
     "Write `research-plan.json` as one JSON array:\n"
     '[{"focus": "<what was investigated>", "slug": "<file-safe-name>", '
     '"finding": "<the answer>", "ids": ["FND-<slug>-1"]}]\n\n'
+    "Each finding in `research/<slug>.md` is a heading `### FND-<slug>-<n> — <the finding>`.\n\n"
     "One to three directions. Then write `pitfalls.md` listing the pitfalls.\n"
 )
 
@@ -80,6 +83,8 @@ SHORT_DESIGN_PACKAGE_PROMPT = (
     "Package name: {{name}}\nBrief: {{brief}}\n\n"
     "## What already exists\n{{survey}}\n\n"
     "## What the research found\n{{research}}\n\n"
+    "## Pitfalls\nRead `pitfalls.md` in the run directory and address each "
+    "high-risk pitfall in the design.\n\n"
     "## What this mode must take as input\n{{requires_input}}\n\n"
     "## API\n{{api}}\n\n"
     "## Reference package\n{{reference}}\n\n"
@@ -87,7 +92,11 @@ SHORT_DESIGN_PACKAGE_PROMPT = (
     "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
     "{{gate_revision_instruction}}\n\n"
     "## 1. The strategy: `strategy.json`\n"
-    + STRATEGY_TASK + STRATEGY_SCHEMA
+    "Decide the approach: consider at least two, say why the one you chose wins, "
+    "say what it will not do, name the existing mode it is closest to, and "
+    "describe the graph you intend to write.\n\n"
+    + STRATEGY_SCHEMA.replace("Write one JSON object and nothing else:",
+                              "Write `strategy.json` as this JSON object, then `design.md`:", 1)
     + "\n## 2. The design: `design.md`\n"
     + DESIGN_TASK
     + DESIGN_LAYOUT
@@ -101,6 +110,8 @@ SHORT_DESIGN_ARTIFACT_PROMPT = (
     "It is built in {{source}}.\n"
     "The check, run from {{check_root}}:\n    {{check}}\n\n"
     "## What the research found\n{{research}}\n\n"
+    "## Pitfalls\nRead `pitfalls.md` in the run directory and address each "
+    "high-risk pitfall in the design.\n\n"
     "## What the design checks found\n{{design_review_feedback}}\n\n"
     "## Strategy gate feedback\n{{gate_strategy_feedback}}\n\n"
     "{{gate_revision_instruction}}\n\n"
@@ -113,7 +124,9 @@ SHORT_DESIGN_ARTIFACT_PROMPT = (
     "Write the design document: every file the change adds or modifies, what "
     "each one does, the interfaces between them, and how the check exercises "
     "them. Be concrete — the next step writes the code from this document and "
-    "the brief.\n\n"
+    "the brief. For claims about existing code, use the subject-at-citation-quote "
+    "form: `name()` at `path:42`: `def name(self):` — this form is mechanically "
+    "checked.\n\n"
     + prompt_contract()
     + "\n## Claims check feedback\n{{claims_check_feedback}}\n\n"
     "Be brief. Return a short message naming the files you wrote."
@@ -144,6 +157,7 @@ QA_PROMPT = (
     '{"status":"pass" or "fail", "checks":[{"name":"...", "command":"... or source inspection", '
     '"status":"pass" or "fail" or "not_run", "evidence":"actual output or specific source finding"}], '
     '"findings":["unresolved defects"], "not_run":["checks outside this focused scope"]}. '
+    "`status` is `fail` only when a core finding or a required check fails. "
     "At least one substantive check is required. A required check not run is a failure. "
     "Structural admission, runtime validation and this review are different evidence. "
     "After writing focused-qa.json, return a short completion message. The runtime "
@@ -283,9 +297,10 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False, package: bo
         graph.connect("gate_check", "emit", condition="reloop")
     if design:
         from refactory_dsh.verification import VERIFIER_PROMPT, VERIFIER_TIMEOUT_S
+        from refactory_dsh.build_loop import VERIFIER_ADVISORY_NOTE
         graph.add(Node(
             "verifier", "agent",
-            prompt_template=VERIFIER_PROMPT,
+            prompt_template=VERIFIER_PROMPT + VERIFIER_ADVISORY_NOTE,
             timeout_s=VERIFIER_TIMEOUT_S,
             reads=("brief.json", "changes.diff"),
             writes=("reviews/verification.md",),
@@ -364,7 +379,7 @@ class CreateFastMode(CreateMode):
             research_reads=("brief.json", "survey.json", API_FILE, REFERENCE_FILE),
             research_writes=("research-plan.json", "pitfalls.md"),
             design_prompt=SHORT_DESIGN_PACKAGE_PROMPT,
-            design_reads=("brief.json", "survey.json", "research-plan.json",
+            design_reads=("brief.json", "survey.json", "research-plan.json", "pitfalls.md",
                           "reviews/design-review-feedback.txt", API_FILE, REFERENCE_FILE),
             check_claims_call=f"refactory_dsh.create_ops:check_package_claims",
             design_review_evaluator=f"refactory_dsh.create_ops:gate_package_design_review",
@@ -397,11 +412,11 @@ class CreateFastMode(CreateMode):
                 "## The design\nRead the approved design from `design.md` in the run directory.\n\n"
                 "Class of work: {{class_of_work}}\nInputs: {{requires_input}}\n"
                 "API: {{api}}\nSelected reference: {{survey}}\nReference source: {{reference}}\n"
-                + REFERENCE_LINE +
+                "Inspect `reference.md` only to resolve a concrete missing dependency; "
+                "don't search other checkouts.\n\n"
                 "Last check: {{validation}}\nRepair findings: {{repair_feedback}}\n"
                 "Implement the smallest complete reusable package that satisfies the brief. "
-                "Use the supplied API and reference source directly. Inspect reference files "
-                "only to resolve a concrete missing dependency or detail; do not search for "
+                "Use the supplied API and reference source directly. Do not search for "
                 "other packages, read framework internals, delivery receipts or prior "
                 "acceptance histories. Preserve Task bindings, feedable inputs and required "
                 "artifact invariants. "
@@ -516,6 +531,7 @@ class EditFastMode(CreateFastMode):
     def declare(cls) -> dict[str, Knob]:
         knobs = super().declare()
         knobs.pop("design_review_attempts", None)
+        knobs.pop("structure_via_operators", None)
         return knobs
 
     def build(self) -> Graph:
@@ -537,11 +553,11 @@ class EditFastMode(CreateFastMode):
                 + self.intent + "\nPackage name: {{name}}\nBrief: {{brief}}\n"
                 "Class of work: {{class_of_work}}\nInputs: {{requires_input}}\n"
                 "API: {{api}}\nSelected reference: {{survey}}\nReference source: {{reference}}\n"
-                + REFERENCE_LINE +
+                "Inspect `reference.md` only to resolve a concrete missing dependency; "
+                "don't search other checkouts.\n\n"
                 "Last check: {{validation}}\nRepair findings: {{repair_feedback}}\n"
                 "Implement the smallest complete reusable package that satisfies the brief. "
-                "Use the supplied API and reference source directly. Inspect reference files "
-                "only to resolve a concrete missing dependency or detail; do not search for "
+                "Use the supplied API and reference source directly. Do not search for "
                 "other packages, read framework internals, delivery receipts or prior "
                 "acceptance histories. Preserve Task bindings, feedable inputs and required "
                 "artifact invariants. "
@@ -583,7 +599,6 @@ class EditFastMode(CreateFastMode):
         graph.add(Node("done", "op", call="refactory_dsh.design_ops:noop",
                        notes="terminal node after the package is installed"))
         emit = graph.nodes["emit"]
-        graph.nodes["emit"] = replace(emit, knobs=emit.knobs + ("structure_via_operators",))
         graph.connect("survey", "emit")
         for source, target in (("prepare", "survey"), ("emit", "materialise"),
                                ("materialise", "gate_emit"), ("report", "install"),
@@ -653,6 +668,7 @@ class DesignFastMode(DesignMode):
                       "gate_strategy_feedback", "gate_revision_instruction",
                       "deliverable_kind", "review_instructions", "verification_methods",
                       "stub_warning", "requirements_and_corrections",
+                      "target_is_refactory", "probe_import_extra",
                       "source_project", "source_files", "repair_feedback", "repairs_used",
                       *repo_change.produces()),
             notes="read the artifact brief, and say where the run works",
@@ -664,7 +680,7 @@ class DesignFastMode(DesignMode):
             research_reads=("brief.json", "source-manifest.json"),
             research_writes=("research-plan.json", "pitfalls.md"),
             design_prompt=SHORT_DESIGN_ARTIFACT_PROMPT,
-            design_reads=("brief.json", "source-manifest.json", "research-plan.json",
+            design_reads=("brief.json", "source-manifest.json", "research-plan.json", "pitfalls.md",
                           "reviews/design-review-feedback.txt"),
             check_claims_call="refactory_dsh.design_claims:check_design_claims",
             design_review_evaluator=f"refactory_dsh.design_ops:gate_design_review",

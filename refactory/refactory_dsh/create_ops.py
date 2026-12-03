@@ -708,7 +708,8 @@ Write one JSON array and nothing else, one object per direction:
 [{"focus": "<the question this direction answers>",
   "slug": "<a file-name-safe name for it>",
   "finding": "<what the answer is, in one paragraph>",
-  "ids": ["FND-<slug>-1", "FND-<slug>-2"]}]
+  "ids": ["FND-<slug>-1", "FND-<slug>-2"],
+  "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}}]
 
 Rules:
 - Between three and five directions for a full design, or one to three for a scoped change. The research scope is a fact set by the prepare step.

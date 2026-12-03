@@ -275,7 +275,7 @@
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-      "reviewed_schema": "85f4738882a652f2214a1790eb826158156eb59b1ef27abf4d91e3f4ae665936"
+      "reviewed_schema": "8d7dc85cf0e115d6665fad825bc3048a9d27ae0736e7997f064d095586cc5337"
     },
     "discovery_math/c2": {
       "doc": "refactory/docs/tasks.md",

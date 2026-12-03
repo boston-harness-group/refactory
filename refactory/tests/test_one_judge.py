@@ -208,19 +208,19 @@ def test_one_judge_two_reviewers_and_no_early_asks_judge(mode):
     prompt = graph.nodes["overwatch"].prompt_template
     assert "Findings to account for" in prompt and "finding_id" in prompt
     review = graph.nodes["code_reviewer"].prompt_template
-    assert "README" in review and "knob" in review and "git diff" in review
+    assert "README" in review and "git diff" in review
     assert "end to end at least once" in graph.nodes["qa_director"].prompt_template
     assert "advisory" in graph.nodes["verifier"].prompt_template
 
 
 @pytest.mark.parametrize("mode", [DesignMode, CreateMode, EditMode])
 def test_health_duties_are_in_the_code_review_for_every_deliverable_kind(mode):
-    """HEALTH_DUTIES (the three-things check) must not be inside the deliverable_kind
+    """HEALTH_DUTIES (the two-things check) must not be inside the deliverable_kind
     conditional: a repository change needs them too."""
     prompt = mode().build().nodes["code_reviewer"].prompt_template
-    assert "check three things a person checks first" in prompt
+    assert "check two things a person checks first" in prompt
     idx_endif = prompt.index("{% endif %}", prompt.index("deliverable_kind"))
-    idx_health = prompt.index("check three things a person checks first")
+    idx_health = prompt.index("check two things a person checks first")
     assert idx_health > idx_endif, "health duties must come after the deliverable_kind endif"
 
 

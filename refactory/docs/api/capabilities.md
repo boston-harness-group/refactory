@@ -13843,7 +13843,6 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "id": "emit",
       "kind": "agent",
       "knobs": [
-        "structure_via_operators",
         "emit__system_prompt"
       ],
       "notes": "write the package in a clone of the last attempt; its diff is the emission",
@@ -14230,18 +14229,6 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "value": 3600,
       "values": []
     },
-    "structure_via_operators": {
-      "default": false,
-      "description": "build the graph skeleton from validated structural operators instead of hand-writing the graph. The builder fills only step contents (prompts, op functions, scorer). OFF by default; ON adds a skeleton step after the design gate",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": false,
-      "values": []
-    },
     "success_author": {
       "default": true,
       "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
@@ -14287,7 +14274,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-    "reviewed_schema": "85f4738882a652f2214a1790eb826158156eb59b1ef27abf4d91e3f4ae665936"
+    "reviewed_schema": "8d7dc85cf0e115d6665fad825bc3048a9d27ae0736e7997f064d095586cc5337"
   }
 }
 ```

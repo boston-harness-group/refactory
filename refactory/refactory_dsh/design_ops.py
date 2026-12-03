@@ -542,6 +542,13 @@ def build_loop_start(ctx: Any, *, brief: str, deliverable_kind: str,
     ctx.write_text("check.txt", "not run: initial authoring pass; no prior feedback\n")
     # feedback-initial.json, so a redo before QA re-fills.
     ctx.write_json("feedback-initial.json", {"validation": "(no check has run yet)", **UNREFUSED})
+    source = str(ctx.facts.get("source") or "")
+    is_refactory = bool(source and Path(source, "refactory", "refactory_dsh", "__init__.py").is_file())
+    probe_import_extra = (
+        " Where the change affects how a mode runs, at least one probe drives "
+        "a real mode graph (design, design_fast or the pack mode it touches) "
+        "through the real op or node, not a toy graph. "
+    ) if is_refactory else ""
     return {
         "validation": "(no check has run yet)",
         "deliverable_kind": deliverable_kind,
@@ -550,9 +557,8 @@ def build_loop_start(ctx: Any, *, brief: str, deliverable_kind: str,
                                 else ARTIFACT_REVIEW_INSTRUCTIONS),
         "verification_methods": verification_methods(deliverable_kind),
         "stub_warning": STUB_WARNING if package else "",
-        # The brief's asks and the person's gate corrections, for the verifier's
-        # hunk-revert method. Initially just the brief; pick_corrections adds the gate
-        # corrections after approval.
+        "target_is_refactory": is_refactory,
+        "probe_import_extra": probe_import_extra,
         "requirements_and_corrections": brief if brief else "(no requirements yet)",
         **UNREFUSED,
     }

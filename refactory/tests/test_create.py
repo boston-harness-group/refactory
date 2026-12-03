@@ -4522,16 +4522,17 @@ def test_fast_builder_prompt_has_skeleton_addendum():
         assert SKELETON_BUILDER_ADDENDUM in emit_prompt, f"{mode_cls.name} missing SKELETON_BUILDER_ADDENDUM"
 
 
-def test_structure_via_operators_knob_exists_on_all_four_modes():
-    """The knob is declared on create, edit, create_fast, edit_fast."""
+def test_structure_via_operators_knob_exists_on_modes_that_wire_it():
+    """The knob is declared on create, edit, create_fast (not edit_fast: no skeleton)."""
     from refactory_dsh.create import CreateMode
     from refactory_dsh.edit import EditMode
     from refactory_dsh.fast import CreateFastMode, EditFastMode
 
-    for mode_cls in (CreateMode, EditMode, CreateFastMode, EditFastMode):
+    for mode_cls in (CreateMode, EditMode, CreateFastMode):
         knobs = mode_cls.declare()
         assert "structure_via_operators" in knobs, f"{mode_cls.name} missing knob"
         assert knobs["structure_via_operators"].default is False
+    assert "structure_via_operators" not in EditFastMode.declare()
 
 
 def test_skeleton_nodes_wired_when_knob_on():
@@ -4561,3 +4562,147 @@ def test_skeleton_nodes_absent_when_knob_off():
         assert "route_skeleton" not in graph.nodes, f"{mode_cls.name} has route_skeleton with OFF"
         assert "plan_skeleton" not in graph.nodes, f"{mode_cls.name} has plan_skeleton with OFF"
         assert "apply_skeleton" not in graph.nodes, f"{mode_cls.name} has apply_skeleton with OFF"
+
+
+# ── prompt-trim behaviour-decision tests ────────────────────────────────────────
+
+
+def test_qa_budget_says_up_to_two():
+    """Item 4: QA budget says 'up to two times beyond smoke'."""
+    from refactory_dsh.create import QA_RUN_RULE
+    assert "up to two times beyond smoke" in QA_RUN_RULE
+    assert "at least twice" not in QA_RUN_RULE
+
+
+def test_overwatch_not_re_run_status():
+    """Item 5: the judge can mark a requirement 'not re-run'."""
+    from refactory_dsh.authoring_evidence import AUDIT_INSTRUCTIONS
+    assert "not_re_run" in AUDIT_INSTRUCTIONS
+
+
+def test_pitfalls_wired_to_short_design():
+    """Item 9: pitfalls.md is wired as a read in short_design for create_fast and design_fast."""
+    from refactory_dsh.fast import CreateFastMode, DesignFastMode
+    for cls in (CreateFastMode, DesignFastMode):
+        g = cls().build()
+        sd = g.nodes.get("short_design")
+        assert sd is not None, f"{cls.name}: no short_design node"
+        assert "pitfalls.md" in sd.reads, f"{cls.name}: pitfalls.md not in short_design reads"
+        assert "pitfalls" in sd.prompt_template.lower(), f"{cls.name}: pitfalls not mentioned"
+
+
+def test_refactory_test_rules_gated_on_target():
+    """Item 10: refactory-specific test rules (spine/walker, CI budget) only appear
+    when target_is_refactory is true."""
+    from refactory_dsh.build_loop import TEST_RULES, TEST_REVIEW_RULES
+    assert "{% if target_is_refactory %}" in TEST_RULES
+    assert "spine or walker" in TEST_RULES
+    assert "{% if not target_is_refactory %}" in TEST_RULES
+    assert "Run the repo" in TEST_RULES
+    assert "{% if target_is_refactory %}" in TEST_REVIEW_RULES
+
+
+def test_target_is_refactory_in_all_prepare_produces():
+    """Item 10: target_is_refactory and probe_import_extra are in every mode's
+    prepare node's produces tuple."""
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.design import DesignMode
+    from refactory_dsh.fast import CreateFastMode, EditFastMode, DesignFastMode
+    for cls in (CreateMode, DesignMode, CreateFastMode, EditFastMode, DesignFastMode):
+        g = cls().build()
+        produces = g.nodes["prepare"].produces
+        assert "target_is_refactory" in produces, f"{cls.name}"
+        assert "probe_import_extra" in produces, f"{cls.name}"
+
+
+def test_edit_fast_no_structure_via_operators():
+    """Item 12: edit_fast does not declare structure_via_operators."""
+    from refactory_dsh.fast import EditFastMode
+    knobs = EditFastMode.declare()
+    assert "structure_via_operators" not in knobs
+    g = EditFastMode().build()
+    assert "structure_via_operators" not in (g.nodes["emit"].knobs or ())
+
+
+def test_knob_advisory_in_harness_rules():
+    """Item 14: HARNESS_RULES mentions tunable decisions and knobs."""
+    from refactory_dsh.create import HARNESS_RULES
+    assert "tunable decision" in HARNESS_RULES or "tunable" in HARNESS_RULES
+    assert "knob" in HARNESS_RULES
+
+
+def test_knob_advisory_function_exists():
+    """Item 14: package_check.knob_advice exists and returns a list."""
+    from refactory_dsh.package_check import knob_advice
+    assert callable(knob_advice)
+
+
+def test_design_optional_sections_include_knobs():
+    """Item 14: design's optional sections include a Knobs row."""
+    from refactory_dsh.design_contract import prompt_contract
+    text = prompt_contract()
+    assert "Knobs" in text
+
+
+def test_knob_advice_flags_hardcoded_tunable(tmp_path):
+    """Item 14 mutation check: knob_advice flags a hard-coded timeout in ops code."""
+    from refactory_dsh.package_check import knob_advice
+
+    pkg = tmp_path / "test_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        "from refactory_dsh.nn import Package, Knob\n"
+        "PACKAGE = Package('test_pkg')\n"
+    )
+    (pkg / "ops.py").write_text(
+        "TIMEOUT = 30\n"
+        "def run(ctx):\n"
+        "    return ctx.knob('depth')\n"
+    )
+    import types
+    ctx = types.SimpleNamespace(
+        facts={"name": "test_pkg"},
+        workdir=str(tmp_path),
+    )
+    import unittest.mock as mock
+    with mock.patch("refactory_dsh.registry.workspace_root", return_value=tmp_path):
+        hits = knob_advice(ctx, tmp_path)
+    assert any("timeout" in h.lower() for h in hits), f"expected timeout flag, got {hits}"
+
+
+def test_target_is_refactory_detection_in_build_loop_start(tmp_path):
+    """Item 10 mutation check: target_is_refactory is true when the source
+    directory contains refactory/refactory_dsh/__init__.py."""
+    import types
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "refactory").mkdir()
+    (source / "refactory" / "refactory_dsh").mkdir()
+    (source / "refactory" / "refactory_dsh" / "__init__.py").write_text("")
+
+    facts_dict = {"source": str(source)}
+
+    ctx = types.SimpleNamespace(
+        facts=facts_dict,
+        workdir=str(tmp_path),
+        write_json=lambda *a, **kw: None,
+        write_text=lambda *a, **kw: None,
+    )
+    from refactory_dsh.design_ops import build_loop_start
+    result = build_loop_start(ctx, brief="test", deliverable_kind="repository_change")
+    assert result["target_is_refactory"] is True
+    assert result["probe_import_extra"] != ""
+
+    # Non-refactory source
+    source2 = tmp_path / "other"
+    source2.mkdir()
+    facts_dict2 = {"source": str(source2)}
+    ctx2 = types.SimpleNamespace(
+        facts=facts_dict2,
+        workdir=str(tmp_path),
+        write_json=lambda *a, **kw: None,
+        write_text=lambda *a, **kw: None,
+    )
+    result2 = build_loop_start(ctx2, brief="test", deliverable_kind="repository_change")
+    assert result2["target_is_refactory"] is False
+    assert result2["probe_import_extra"] == ""

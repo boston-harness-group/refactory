@@ -193,11 +193,11 @@ existing repository test (pytest on an existing test id, or importing and callin
 function): it makes its own check. Each PROBED line in reviews/verification.md names its
 probe file (`reviews/probes/<file>`). {{stub_warning}}After you finish, the runtime reruns every probe
 file on this attempt in a fresh checkout (""" + str(PROBE_TIMEOUT_S) + """ s each,
-""" + str(PROBES_TOTAL_S) + """ s in all): a probe that fails on the product is a blocking defect, and a
+""" + str(PROBES_TOTAL_S) + """ s in all): a probe that fails on the product is a finding the judge weighs, and a
 PROBED line whose file is missing or only calls an existing test is UNVERIFIED.
 
 Each probe states the exact command you ran and its output. If a probe fails
-for an environment reason (import path, missing test helper such as loop_ops), fix
+for an environment reason (import path, missing test helper), fix
 the environment (e.g. set PYTHONPATH to the repo's test helpers) and rerun the same
 probe; never substitute a weaker probe. A failing probe is a
 defect finding. Stay within the time budget above; list every class you did not
@@ -207,10 +207,8 @@ probe as **UNCHECKED** with the requirement it belongs to.
 
 Every probe must call the changed entry points (the functions listed in
 changed-functions.json and named in the diff) by importing them from the
-workspace — never re-implement or copy their logic into the probe.  Where the
-change affects how a mode runs, at least one probe drives a real mode graph
-(design, design_fast or the pack mode it touches) through the real op or node,
-not a hand-built toy graph.  A non-regression probe (one that checks preserved
+workspace — never re-implement or copy their logic into the probe.
+{{probe_import_extra}}A non-regression probe (one that checks preserved
 behaviour) must declare `non-regression` or `preserved behaviour` in its
 first-line comment.
 

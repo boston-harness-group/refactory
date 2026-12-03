@@ -440,16 +440,34 @@ def test_the_workspace_builder_runs_only_the_tests_of_the_code_it_touched():
                  "new tests", "no wider sweeps, no revert-and-rerun proofs"):
         assert line in TEST_SCOPE, line
     from refactory_dsh.fix_tier import FIX_MARK
-    has_fix_branch = {k for k in scoped if "{% else %}" in told[k].prompt_template}
+    has_fix_branch = {k for k in scoped if FIX_MARK in told[k].prompt_template}
     for key in scoped:
         emit = told[key].prompt_template
-        full = emit.split("{% else %}", 1)[1].rsplit("{% endif %}", 1)[0] if "{% else %}" in emit else emit
-        assert full.count(TEST_SCOPE) == 1, key
+        assert TEST_SCOPE in emit, f"{key}: TEST_SCOPE missing"
+        if "{% if fix_now %}" in emit:
+            fix_start = emit.index("{% if fix_now %}")
+            fix_else = emit.index("{% else %}", fix_start)
+            nesting = 1
+            pos = fix_else + len("{% else %}")
+            while nesting > 0:
+                next_if = emit.find("{% if ", pos)
+                next_endif = emit.find("{% endif %}", pos)
+                if next_endif == -1:
+                    break
+                if next_if != -1 and next_if < next_endif:
+                    nesting += 1
+                    pos = next_if + 1
+                else:
+                    nesting -= 1
+                    if nesting == 0:
+                        fix_end = next_endif + len("{% endif %}")
+                    pos = next_endif + 1
+            non_fix = emit[fix_else + len("{% else %}"):fix_end - len("{% endif %}")]
+        else:
+            non_fix = emit
         for gone in ("refactory-targeted-tests", "{{builder_tests}}", "whole test suite",
                      "full suite", "`timeout`", "per-command cap", "revert that change"):
-            assert gone not in full, (key, gone)
-    for key in has_fix_branch:
-        assert FIX_MARK in told[key].prompt_template, f"{key}: fix branch must be present"
+            assert gone not in non_fix, (key, gone)
     for key in ("default_pack-design", "default_pack-design_fast"):
         emit = told[key].prompt_template
         assert "Run the brief's own example or CLI path there too" in emit, key

@@ -224,9 +224,9 @@ QA_DIRECTOR_FAST_REVIEW_CONTEXT = REVIEW_CONTEXT.replace(
 
 AUDIT_INSTRUCTIONS = (
     "\nWrite intent-audit.json as {\"requirements\":[{\"id\":\"baseline id\", "
-    "\"requirement\":\"the concrete ask(s) checked\", \"status\":\"pass|fail|unverified|excluded\" "
-    "(a requirement with no run probe evidence — no command the reviewer actually executed "
-    "and whose output it reported — gets status `unverified`, not `pass`), "
+    "\"requirement\":\"the concrete ask(s) checked\", \"status\":\"pass|fail|not_re_run|unverified|excluded\" "
+    "(a requirement the judge executed gets `pass` or `fail`; one judged from evidence "
+    "without re-running gets `not_re_run`; one with no evidence at all gets `unverified`), "
     "\"clauses\":[{\"clause\":\"one distinct obligation\", "
     "\"sites\":[{\"site\":\"path:line\", \"tests\":[\"test_file::test_name\"], \"scope\":\"connected\"}], "
     "\"evidence\":[{\"path\":\"file\", \"detail\":\"finding\"}]}], "

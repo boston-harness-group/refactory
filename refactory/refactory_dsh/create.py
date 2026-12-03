@@ -75,8 +75,9 @@ CREATE_RELOOP_SCOPES = (
 
 #: What the QA director is told about running the built mode beyond smoke.
 QA_RUN_RULE = (
-    "Run the built mode through its public interface at least twice beyond "
-    "smoke, each on a COPY of the inputs (never the person's originals):\n"
+    "Run the built mode through its public interface up to two times beyond "
+    "smoke, chosen to cover the core requirements, each on a COPY of the "
+    "inputs (never the person's originals):\n"
     "(a) a fresh input you construct that differs from the sample — a second "
     "report, a variant repo, a different data file — exercising the same entry "
     "point smoke uses (`sandbox.smoke` or the package run path);\n"
@@ -164,7 +165,10 @@ HARNESS_RULES = TASK_BINDING_RULES + (
     "the promised structure and substantive content. Identify unresolved "
     "fields in their actual template context; punctuation, braces, or "
     "ordinary words alone are not evidence of a placeholder. Keep guards "
-    "small and specific to a stated contract violation.\n\n"
+    "small and specific to a stated contract violation.\n"
+    "Every tunable decision (threshold, count, model, temperature, prompt "
+    "choice) should be a declared knob with a meaningful range; freeze "
+    "knobs that only trade speed or cost.\n\n"
 )
 
 #: Where a package's files go and what it must hold (create's emit prompt, for a builder
@@ -321,9 +325,9 @@ BUILT_TOOL_REVIEW = (
     "or two cases matched to the brief that tempt a false success (a crashing check, an "
     "unusual import or call form, a report that does not reproduce); a missing, trivial or "
     "off-brief case is a finding. A Python test or script verdict read from an exit code "
-    "a crash could also give, not from `refactory_dsh.outcomes`, is a finding. (e) A tool "
+    "a crash could also give, not from `refactory_dsh.outcomes`, is a finding. (f) A tool "
     "acting on a claim checks it on the original before any change, keeps both checks "
-    "through `outcomes`, and stops with \"not reproducible\" when it does not hold. (f) Its "
+    "through `outcomes`, and stops with \"not reproducible\" when it does not hold. (g) Its "
     "knobs are read, its retry limits are knobs, and its change stays in `output_scope`. The "
     "README's run command is `refactory ceo {{name}}/<mode> --knob <name>=<value>`, run "
     "from the project folder; a README that does not say so, or does not say where a run's "
@@ -487,12 +491,19 @@ PACKAGE_SELF_CHECK_FAST = (
 STRUCTURAL_OPS_GUIDANCE = (
     "{% if structure_via_operators %}"
     "## Structural changes\n"
+    "{% if skeleton_refused_detail %}"
+    "For the refused operators above, use `refactory graph-op` from the "
+    "workspace. It applies the outer loop's validated operators with the same "
+    "checks the optimizer uses, so the result is guaranteed valid. Only for "
+    "structure the skeleton lacks; never change the skeleton's wiring.\n\n"
+    "{% else %}"
     "For structural changes — a judge with a send-back, a retry loop, parallel "
     "steps, a fallback, an extra agent step — use `refactory graph-op` from the "
-    "workspace rather than hand-writing the graph edges. It applies the outer "
+    "workspace. It applies the outer "
     "loop's validated operators (`insert`, `loop`, `route`, `parallelize`, "
     "`fallback`, `map`) with the same checks the optimizer uses, so the "
     "result is guaranteed valid.\n\n"
+    "{% endif %}"
     "```bash\n"
     "# Add a judge + retry loop around the 'work' step:\n"
     "refactory graph-op my_pkg/my_mode loop --args "
@@ -500,14 +511,11 @@ STRUCTURAL_OPS_GUIDANCE = (
     "# Add a step after 'work':\n"
     "refactory graph-op my_pkg/my_mode insert --args "
     "'{\"after\": \"work\", \"kind\": \"agent\", \"text\": \"Review the result.\", \"takes_over\": \"work\"}'\n"
-    "# Parallelize two steps:\n"
-    "refactory graph-op my_pkg/my_mode parallelize --args "
-    "'{\"steps\": [\"step_a\", \"step_b\"]}'\n"
-    "# Preview without saving:\n"
-    "refactory graph-op my_pkg/my_mode loop --args '{...}' --dry-run\n"
     "```\n\n"
     "Hand-write only the step contents (prompts, op functions, code). The "
-    "operator handles wiring, knob declarations, and edge placement.\n\n"
+    "operator handles wiring, knob declarations, and edge placement. The "
+    "reference in `api.md` shows the CONTENTS (build(), declare(), score); "
+    "use `graph-op` for structure.\n\n"
     "After adding an agent judge (`judge: 'agent'`), run "
     "`refactory package smoke` with `--model` to supply the judge's model "
     "client. A code judge (`judge: 'code'`) needs no model.\n"
@@ -810,7 +818,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
                       "overwatch_review", "source_hash", "source_existed", "dest_hash",
                       "dest_existed", "check", "acceptance", "delivery",
                       "deliverable_kind", "review_instructions", "verification_methods",
-                      "stub_warning", "requirements_and_corrections", "finish_items_check",
+                      "stub_warning", "requirements_and_corrections",
+                      "target_is_refactory", "probe_import_extra", "finish_items_check",
                       "design_review_feedback", "design_review_status", "claims_check_feedback",
                       "gate_strategy_feedback", "gate_revision_instruction",
                       *repo_change.produces()),

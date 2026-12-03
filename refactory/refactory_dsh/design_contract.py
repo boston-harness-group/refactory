@@ -631,7 +631,9 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
             "is covered.\n"
             "- `## Decisions made for you` — each decision the brief left open and what "
             "was chosen, one bullet per decision. Shown to the person at the approval "
-            "gate.\n"),
+            "gate.\n"
+            "- `## Knobs` — each open decision mapped to a declared knob with its range "
+            "and whether it is frozen.\n"),
         **(wording or {}),
     }
     return (

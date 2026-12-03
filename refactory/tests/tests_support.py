@@ -732,7 +732,7 @@ class Scripted(str):
 
 
 #: What marks the merged code reviewer's prompt (C62: it runs the artifact too).
-MERGED_REVIEW_MARK = "And check three things a person checks first"
+MERGED_REVIEW_MARK = "And check two things a person checks first"
 
 
 def _plain_run(answers: list) -> int:
