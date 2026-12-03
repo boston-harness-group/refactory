@@ -345,10 +345,13 @@ def test_required_read_from_optional_fork_branch_is_refused():
         f"V15 must NOT refuse writes from a node after the optional head: {after_issues}")
 
 
+@pytest.mark.xfail(strict=True, reason="follow-up: V15 in-branch read of an optional head's file; same as main")
 def test_v15_optional_head_writes_available_in_branch_excluded_at_join():
-    """An optional HEAD's writes flow to in-branch nodes (the head is tried; within
-    the branch its writes are conditionally available).  At the JOIN, the head's
-    writes are excluded (the whole branch may not run)."""
+    """Gap: an optional HEAD's writes reach in-branch nodes in available_inputs
+    (the fixpoint does not subtract them inside the branch), but both runtimes
+    refuse a missing required read when the head is skipped.  The join-point
+    exclusion is correct; the in-branch assertion documents the gap: V15 should
+    refuse in-branch reads too, but currently does not."""
     from refactory_dsh import nn
     from refactory_dsh.nn import validate_state
 
@@ -373,8 +376,8 @@ def test_v15_optional_head_writes_available_in_branch_excluded_at_join():
 
     issues = validate_state({"graph": graph.to_state(), "knobs": {}})
     v15_in_branch = [i for i in issues if i.code == "V15" and i.node == "left2"]
-    assert not v15_in_branch, (
-        f"in-branch reads of optional HEAD's file must pass: {v15_in_branch}")
+    assert v15_in_branch, (
+        "V15 should refuse in-branch reads of optional HEAD's file")
     v15_at_join = [i for i in issues if i.code == "V15" and i.node == "after_join"]
     assert v15_at_join, (
         f"V15 must refuse reads of optional HEAD's file AFTER the join: {issues}")

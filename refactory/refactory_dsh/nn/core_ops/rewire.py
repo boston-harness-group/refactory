@@ -170,6 +170,10 @@ def _expand_rewire(edit: dict, state: dict) -> list[dict]:
     knob_vals = {n: e["value"] for n, e in (build.state.get("knobs") or {}).items()
                  if isinstance(e, dict) and "value" in e}
     node_avail = _available(graph, knobs=knob_vals).get(node.id, set())
+    # The collect step the rewire adds (gather) is not yet in the graph, so it's not
+    # in node_avail; it will be guaranteed after the rewire, so count it as available.
+    if files and not sealed:
+        node_avail = node_avail | {("fact", gather)}
     new_text = _with_sections(_strip_unseen(text, keep), facts, avail_at=node_avail)
     for key in ("reads", "required_reads", "inputs"):
         new_state.pop(key, None)

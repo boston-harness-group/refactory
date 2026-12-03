@@ -204,6 +204,12 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
         try:
             readers = _readers_from(build.graph, succ, build.state)
         except GraphError as exc:
+            # Was the cycle already in the state before the route?  If so, let the
+            # raw GraphError reach _unreadable_loops (edits.py) for E-state.
+            try:
+                _forward_flow(_edits()._graph(state))
+            except GraphError:
+                raise exc from exc
             raise _Refused(
                 f"the route creates a cycle whose gates are ambiguous ({exc}); "
                 "route to an existing step instead, or add the route before the "
