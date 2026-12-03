@@ -184,7 +184,7 @@ The validator: what makes architecture-in-the-state safe.
 | function | `agent_input_issues` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]', *, resolve_calls: 'bool' = True) -> 'list[Issue]'` |
 | function | `answer_label_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `artifact_produced` | `(*paths: 'str', by: 'str') -> 'Invariant'` |
-| function | `available_inputs` | `(graph: 'Graph') -> 'dict[str, set[tuple[str, str]]]'` |
+| function | `available_inputs` | `(graph: 'Graph', knobs: 'Mapping[str, Any] \| None' = None) -> 'dict[str, set[tuple[str, str]]]'` |
 | function | `code_issues` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]') -> 'list[Issue]'` |
 | function | `consumed` | `(node: 'Node', knob_values: 'Mapping[str, Any]', *, resolve_calls: 'bool' = True) -> 'set[tuple[str, str]]'` |
 | function | `declared_knobs` | `(state: 'Mapping[str, Any]') -> 'dict[str, Knob]'` |
@@ -206,7 +206,7 @@ The validator: what makes architecture-in-the-state safe.
 | function | `overwritten_write_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `produced_on_path` | `(graph: 'Graph') -> 'set[str]'` |
 | function | `read_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
-| function | `required_read_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
+| function | `required_read_issues` | `(graph: 'Graph', knobs: 'Mapping[str, Any] \| None' = None) -> 'list[Issue]'` |
 | function | `required_slots` | `(template: 'str') -> 'set[str]'` |
 | function | `role_read_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `rules_text` | `() -> 'str'` |
@@ -571,7 +571,7 @@ Lower a mode state to refactory's IR, so DSH can run it.
 | kind | name | signature |
 |---|---|---|
 | class | `LoweringError` | `` |
-| function | `command_timeout_s` | `(node: 'Any', state: 'dict[str, Any]') -> 'int \| None'` |
+| function | `command_timeout_s` | `(node: 'Any', state: 'dict[str, Any]') -> 'int'` |
 | function | `judge_verdict` | `(graph: 'Graph', node_id: 'str') -> 'dict[str, Any] \| None'` |
 | function | `knob_environment` | `(state: 'dict[str, Any]', *, extra: 'dict[str, str] \| None' = None) -> 'dict[str, str]'` |
 | function | `knob_specs` | `(state: 'dict[str, Any]') -> 'dict[str, Knob]'` |
@@ -586,7 +586,7 @@ Lower a mode state to refactory's IR, so DSH can run it.
 | function | `write_mode_graph` | `(state: 'dict[str, Any]', out_dir: 'Path', *, name: 'str', description: 'str' = '', transform: 'Any' = None) -> 'tuple[Path, Workflow]'` |
 
 - **`LoweringError`** — A state cannot be expressed in the IR, and saying why is more useful than a traceback.
-- **`command_timeout_s`** — The per-node command_timeout_s for ops and fn gates, or None.
+- **`command_timeout_s`** — The per-node command_timeout_s for ops and fn gates.
 - **`judge_verdict`** — The verdict gate that reads an agent's answer, and what settling the answer needs.
 - **`knob_environment`** — The environment a node command runs under: the knobs, and whatever else.
 - **`needs_snippet_spec`** — Whether ``node`` runs a `refactory_dsh.snippet` callable (a code op, a code gate or
@@ -1205,6 +1205,7 @@ Versioned search recipes and immutable, resolved run snapshots.
 | function | `cli_overrides` | `(args: 'Any') -> 'dict[str, Any]'` |
 | function | `defaults` | `() -> 'dict[str, Any]'` |
 | function | `digest` | `(value: 'Any') -> 'str'` |
+| function | `integrity_judge_default` | `(strategy: 'str' = 'default', optimizer: 'str' = 'autoresearch', project: "'Path \| None'" = None) -> 'str'` |
 | function | `list_profiles` | `(project: 'Path') -> 'list[dict[str, Any]]'` |
 | function | `load` | `(project: 'Path', name: 'str', version: 'int \| None' = None) -> 'dict[str, Any]'` |
 | function | `normalize` | `(settings: 'dict[str, Any]', project: 'Path \| None' = None) -> 'dict[str, Any]'` |
@@ -1218,6 +1219,7 @@ Versioned search recipes and immutable, resolved run snapshots.
 - **`add_arguments`** — Every setting as a flag, for the console's ``start`` and ``profile-resolve``: the
 - **`add_cli_arguments`** — The short command line of ``refactory optimize`` and ``python -m
 - **`cli_overrides`** — The settings a command line gave explicitly, to override a profile's.
+- **`integrity_judge_default`** — The integrity judge setting a run gets when nobody names one.
 - **`normalize`** — Validate and complete ``settings``. Strategy, optimizer and parent picker names
 - **`refresh`** — Recheck source/input identity without relying on a still-existing recipe.
 - **`removed_flag_message`** — What a command line that gives a setting only a profile takes is told: the

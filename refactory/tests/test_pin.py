@@ -357,7 +357,8 @@ def test_prune_with_run_outside_default_locations(tmp_path: Path) -> None:
     assert commit not in pruned  # kept because the run dir exists
 
 
-def test_pin_preparation_does_not_touch_driver_hooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pin_preparation_does_not_touch_driver_hooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     tmp_path_factory: pytest.TempPathFactory) -> None:
     """Pin creation does not modify the driver's hooks or config (except worktreeConfig).
 
     A fake ``pnpm`` script that actively tries to install a hook is put on PATH.
@@ -374,10 +375,24 @@ def test_pin_preparation_does_not_touch_driver_hooks(tmp_path: Path, monkeypatch
     fake_bin = tmp_path / "fake_bin"
     fake_bin.mkdir()
     fake_pnpm = fake_bin / "pnpm"
+    # The hostile commands may only ever reach a git dir under pytest's temp root (the
+    # test repo, or the pin's own GIT_DIR trap in the test refactory home). Run from
+    # anywhere else (a pin created in the wrong place, or a cwd that fell back to the
+    # real checkout), the script refuses loudly instead of rewriting that repository's
+    # config: it once set core.hooksPath on the developer's real clone.
     fake_pnpm.write_text(
         "#!/bin/sh\n"
         "# Simulate lefthook/husky trying to install hooks.\n"
         "# If hooks isolation works, this should have no effect on the driver.\n"
+        # Never let git climb above pytest's temp root to find a repository (dsh runs
+        # this script from its profile directory, which is not a repository: with the
+        # temp root inside a checkout, git found the checkout itself).
+        f'export GIT_CEILING_DIRECTORIES="{tmp_path_factory.getbasetemp().resolve()}"\n'
+        'common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)\n'
+        '[ -n "$common" ] || exit 0  # not in a repository: nothing to tamper with\n'
+        f'case "$common" in "{tmp_path_factory.getbasetemp().resolve()}"/*) ;; *)\n'
+        '  echo "fake pnpm ran outside the test repo: cwd=$PWD git=$common" >&2; exit 97;;\n'
+        "esac\n"
         "git config core.hooksPath /tmp/evil-hooks 2>/dev/null || true\n"
         "mkdir -p .git/hooks 2>/dev/null || true\n"
         'echo "#!/bin/sh" > .git/hooks/pre-commit 2>/dev/null || true\n'
@@ -413,8 +428,20 @@ def test_pin_preparation_does_not_touch_driver_hooks(tmp_path: Path, monkeypatch
             return original_run(cmd, **kw)
         return original_run(cmd, **kw)
 
+    # The checkout running this test must come out untouched too (its common .git,
+    # which a worktree's .git file points to).
+    common = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd=Path(__file__).resolve().parent, capture_output=True, text=True,
+    ).stdout.strip()
+    real_config = Path(common) / "config" if common else None
+    real_before = real_config.read_text() if real_config and real_config.is_file() else None
+
     with patch("subprocess.run", side_effect=_side_effect_with_fake_path):
         pin.create_pin(repo, commit_a)
+
+    if real_before is not None:
+        assert real_config.read_text() == real_before, "the test changed the real checkout's git config"
 
     # The driver's hooks and config should be unchanged (except worktreeConfig).
     config_after = (repo / ".git" / "config").read_text()
@@ -1549,3 +1576,46 @@ def test_failed_rebuild_warns_and_continues(tmp_path: Path, monkeypatch: pytest.
     with patch("subprocess.run", side_effect=failing_run):
         # Should warn but NOT raise.
         paths.require_build(root=tmp_path)
+
+
+def test_fake_pnpm_refuses_outside_its_test_repo(tmp_path: Path) -> None:
+    """The hostile fake pnpm of the test above only acts inside a repository under its
+    own tmp_path: run in any other repository it exits 97 and leaves that repository's
+    config alone (it once rewrote the developer's real clone)."""
+    import tempfile
+
+    inside = tmp_path / "inside"
+    _init_repo(inside)
+    # A repository OUTSIDE pytest's temp root, standing in for a real checkout.
+    other_dir = tempfile.TemporaryDirectory(prefix="pin-guard-other-")
+    other = Path(other_dir.name) / "repo"
+    _init_repo(other)
+    script = tmp_path / "pnpm"
+    script.write_text(
+        "#!/bin/sh\n"
+        'common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)\n'
+        f'case "$common" in "{inside}"/*) ;; *) exit 97;; esac\n'
+        "git config core.hooksPath /tmp/evil-hooks\n"
+    )
+    script.chmod(0o755)
+    before = (other / ".git" / "config").read_text()
+    assert subprocess.run([str(script)], cwd=other).returncode == 97
+    # From a plain directory inside a repository's tree, the ceiling stops git before
+    # it reaches that repository, so nothing is found and nothing is touched.
+    plain = other / "not-a-repo"
+    plain.mkdir()
+    ceiling_script = tmp_path / "pnpm-ceiling"
+    ceiling_script.write_text(
+        "#!/bin/sh\n"
+        f'export GIT_CEILING_DIRECTORIES="{other}"\n'
+        'common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)\n'
+        '[ -n "$common" ] || exit 0\n'
+        "git config core.hooksPath /tmp/evil-hooks\n"
+    )
+    ceiling_script.chmod(0o755)
+    assert subprocess.run([str(ceiling_script)], cwd=plain).returncode == 0
+    assert (other / ".git" / "config").read_text() == before
+    assert (other / ".git" / "config").read_text() == before
+    assert subprocess.run([str(script)], cwd=inside).returncode == 0
+    assert "evil-hooks" in (inside / ".git" / "config").read_text()
+    other_dir.cleanup()

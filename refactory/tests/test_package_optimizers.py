@@ -112,6 +112,7 @@ def _run(tmp_path: Path, project: Path, *, val: bool = True, **config: Any) -> L
         "parent_picker": "probe_picker", "seed": 1, "runs_root": tmp_path / "run",
         "allowed_ops": ("set_knob",), "parts_manifest": str(parts), "val_gate": val,
         "selection": "pool" if val else "", "max_evaluations": 50, "holdout": 0.0,
+        "integrity_judge": "off",  # no model in these tests
         **config,
     })
     with _patch_mode(OneKnob):

@@ -1262,8 +1262,8 @@ def smoke_sample(mode: Any, workdir: Path, items: int, *, holdout: float | None 
                     f"data node {node_id}: {len(missing)} of the parts manifest's "
                     f"{len(manifest_train)} train ids are not among its items ({_some(missing)})")
         else:
-            held = {id(item) for item in task_module.partition(every, fraction)[task_module.HOLDOUT]}
-            train = [key for key, item in keyed if id(item) not in held]
+            train_ids = set(task_module.resolve_part_ids(every, task_module.TRAIN, holdout=fraction))
+            train = [key for key, _item in keyed if key in train_ids]
             if not train:
                 raise SampleRefused(f"data node {node_id} has no train item to run "
                                     f"({len(keyed)} items, holdout {fraction})")

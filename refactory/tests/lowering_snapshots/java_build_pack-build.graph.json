@@ -13,6 +13,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.java_build_pack.ops:finish",
       "callable_name": "refactory_packages.java_build_pack.ops:finish",
       "notes": "record the build script this run produced",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "items": {
@@ -48,6 +49,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.java_build_pack.ops:read_item",
       "callable_name": "refactory_packages.java_build_pack.ops:read_item",
       "notes": "publish the current item's entry point for the build prompt",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "write_build": {

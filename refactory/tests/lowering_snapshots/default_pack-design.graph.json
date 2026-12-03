@@ -36,6 +36,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.design_ops:audit_corrections",
       "callable_name": "refactory_dsh.design_ops:audit_corrections",
       "notes": "measure each correction's sites in the diff and their tests, as evidence for both judges",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "await_code_graph": {
@@ -49,6 +50,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.code_graph:await_code_graph",
       "callable_name": "refactory_dsh.code_graph:await_code_graph",
       "notes": "wait a bounded time for the background graph build; say whether the explorer has a graph",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "build_code_graph": {
@@ -59,6 +61,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.code_graph:build_code_graph",
       "callable_name": "refactory_dsh.code_graph:build_code_graph",
       "notes": "start the code knowledge graph build as a detached process; returns the prompt paragraph",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "check": {
@@ -94,6 +97,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.design_claims:check_design_claims",
       "callable_name": "refactory_dsh.design_claims:check_design_claims",
       "notes": "deterministic check: cited paths exist, quoted lines match within a window, named identifiers are present; resolves drift, lists the rest",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "classify_reloop": {
@@ -123,6 +127,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.design_ops:classify_scale",
       "callable_name": "refactory_dsh.design_ops:classify_scale",
       "notes": "classify the change's scale from the research footprint",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "clear_sizing": {
@@ -136,6 +141,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.design_ops:clear_sizing",
       "callable_name": "refactory_dsh.design_ops:clear_sizing",
       "notes": "remove an earlier visit's sizing verdict, so only this visit's is read",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "code_reviewer": {
@@ -189,6 +195,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.delivery:evaluate_delivery_conflicts",
+      "command_timeout_s": 3600,
       "gate_prompt": "on authored-file conflict reloop to the builder; otherwise proceed to done",
       "max_iterations": 8,
       "_type": "GateNode"
@@ -225,6 +232,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.design_ops:noop",
       "callable_name": "refactory_dsh.design_ops:noop",
       "notes": "terminal node after delivery succeeds",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "emit": {
@@ -370,6 +378,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_design_review",
+      "command_timeout_s": 3600,
       "gate_prompt": "reloop to design_doc only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
       "max_iterations": 6,
       "_type": "GateNode"
@@ -398,6 +407,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_judges",
+      "command_timeout_s": 3600,
       "gate_prompt": "decide from the judge's verdict: what it holds the change back for, and any finding it left unaccounted for, goes to the builder as one list, or, at the review limit, on as a draft; unverified requirements and follow-ups go to the pull request",
       "max_iterations": 12,
       "_type": "GateNode"
@@ -414,6 +424,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_pitfalls",
+      "command_timeout_s": 3600,
       "gate_prompt": "reloop once only when there are no parseable pitfalls; otherwise proceed, with what is off listed on the approval card",
       "max_iterations": 8,
       "_type": "GateNode"
@@ -431,6 +442,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.probe_rerun:gate_probes",
+      "command_timeout_s": 3600,
       "gate_prompt": "a probe that failed of its own error (an import of a module it faked, a setup or name error in its own code) goes back to the verifier to repair, once an attempt; past that it is dropped with a note; never to the builder",
       "max_iterations": 12,
       "_type": "GateNode"
@@ -447,6 +459,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_design_research",
+      "command_timeout_s": 3600,
       "gate_prompt": "reloop once only when there is no parseable plan; otherwise proceed, with what is off listed on the approval card",
       "max_iterations": 8,
       "_type": "GateNode"
@@ -515,6 +528,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.design_ops:design_materialise",
       "callable_name": "refactory_dsh.design_ops:design_materialise",
       "notes": "commit the emitted files on the run's branch, or write the artifact directory",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "overwatch": {
@@ -549,6 +563,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:pick_gate_corrections",
+      "command_timeout_s": 3600,
       "gate_prompt": "deterministically extract the person's corrections to the approved design from the ledger, after the approval and on every send-back to the builder; skip the agent when none is new",
       "max_iterations": 2,
       "_type": "GateNode"
@@ -591,6 +606,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.design_ops:prepare_design",
       "callable_name": "refactory_dsh.design_ops:prepare_design",
       "notes": "read the brief and the command that decides whether it is done",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "prepare_check": {
@@ -632,6 +648,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.design_ops:presize_scale",
       "callable_name": "refactory_dsh.design_ops:presize_scale",
       "notes": "the research scope before research, from the sizer's verdict and the same rule as classify_scale; full unless the verdict proves it scoped",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "qa_director": {
@@ -669,6 +686,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:read_overwatch",
+      "command_timeout_s": 3600,
       "gate_prompt": "ask the judge again, once, when its verdict could not be read or leaves a finding unaccounted for; a dependency it says is unavailable stops the run",
       "max_iterations": 4,
       "_type": "GateNode"
@@ -685,6 +703,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.create_ops:record_findings",
       "callable_name": "refactory_dsh.create_ops:record_findings",
       "notes": "write each direction's finding where the reviews will look for it",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "record_graph_context": {
@@ -700,6 +719,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.code_graph:record_graph_context",
       "callable_name": "refactory_dsh.code_graph:record_graph_context",
       "notes": "head the code context with what it was made from (the graph, or the files and why) for the later prompts",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "repair_probes": {
@@ -747,6 +767,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.design_ops:report_judged",
       "callable_name": "refactory_dsh.design_ops:report_judged",
       "notes": "summarise what was designed",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "rerun_probes": {
@@ -761,6 +782,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.probe_rerun:rerun_probes",
       "callable_name": "refactory_dsh.probe_rerun:rerun_probes",
       "notes": "rerun each probe file the verifier wrote on the attempt in a scratch clone (120 s each, 600 s total, shared with the base rerun); the same probes run on the base in parallel for discrimination (wall-clock seconds in probe-results.json); a probe failing for the product is a blocking defect, one failing of its own error goes back to the verifier, a PROBED claim without a probe file of its own is unverified, a requirement no probe tells apart from the base is advisory",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "research_director": {
@@ -802,6 +824,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:route_refine_design",
+      "command_timeout_s": 3600,
       "gate_prompt": "on a refine, skip research and strategy and go straight to design_doc; on a finish whose items are all concrete, answer gate_strategy proceed up front",
       "max_iterations": 2,
       "_type": "GateNode"
@@ -817,6 +840,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:route_strategy",
+      "command_timeout_s": 3600,
       "gate_prompt": "a scoped change is planned straight from the research; a full design weighs perspectives",
       "max_iterations": 8,
       "_type": "GateNode"
@@ -831,6 +855,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:scope_reloop",
+      "command_timeout_s": 3600,
       "gate_prompt": "route to synthesize_strategy (approach) or design_doc (document)",
       "max_iterations": 4,
       "_type": "GateNode"
@@ -872,6 +897,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.design_ops:synthesize_qa",
       "callable_name": "refactory_dsh.design_ops:synthesize_qa",
       "notes": "put this attempt's reviews, its check and its scope in one document, unread; an absent review is not a passed one",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "synthesize_strategy": {
@@ -945,6 +971,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:widen_research",
+      "command_timeout_s": 3600,
       "gate_prompt": "send a lean research back once at full scope when its footprint shows cross-cutting impact; otherwise proceed",
       "max_iterations": 1,
       "on_exhausted": "continue",

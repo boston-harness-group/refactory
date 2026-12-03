@@ -32,6 +32,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.game24.ops:done",
       "callable_name": "refactory_packages.game24.ops:done",
       "notes": "",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "prepare": {
@@ -44,6 +45,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.game24.ops:prepare",
       "callable_name": "refactory_packages.game24.ops:prepare",
       "notes": "",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "solve": {

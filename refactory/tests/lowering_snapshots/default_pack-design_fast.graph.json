@@ -107,6 +107,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.fast_ops:gate_check",
+      "command_timeout_s": 3600,
       "gate_prompt": "route check failures and guardedness blocks; verifier handled in gate_qa",
       "max_iterations": 12,
       "_type": "GateNode"
@@ -123,6 +124,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.fast_ops:gate_emit",
+      "command_timeout_s": 3600,
       "gate_prompt": "send an emission materialise could not apply back to emit, within the repair bound",
       "max_iterations": 4,
       "_type": "GateNode"
@@ -155,6 +157,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.fast_ops:gate_qa",
+      "command_timeout_s": 3600,
       "gate_prompt": "repair only within the shared bound; unresolved findings are failure",
       "max_iterations": 13,
       "_type": "GateNode"
@@ -184,6 +187,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.fast_ops:materialise_artifact",
       "callable_name": "refactory_dsh.fast_ops:materialise_artifact",
       "notes": "commit the emitted files on the run's branch, or write the artifact directory: a copy of source_project, when there is one",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "prepare": {
@@ -204,6 +208,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.fast_ops:prepare_artifact",
       "callable_name": "refactory_dsh.fast_ops:prepare_artifact",
       "notes": "read the artifact brief, and say where the run works",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "report": {
@@ -221,6 +226,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.fast_ops:report_artifact",
       "callable_name": "refactory_dsh.fast_ops:report_artifact",
       "notes": "report only observed checks and the actual repair limit",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "strategy": {

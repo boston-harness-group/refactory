@@ -807,6 +807,8 @@ def verify(project: Path, name: str | None = None) -> dict[str, list[str]]:
     tool *declaration* that cannot be read is, because that is a defect of the
     package rather than of the machine it landed on.
     """
+    import sys
+
     from refactory_dsh import toolchain
     from refactory_dsh.nn import validate_state
 
@@ -828,6 +830,15 @@ def verify(project: Path, name: str | None = None) -> dict[str, list[str]]:
                 problems.append(f"requires {required!r}, which is not installed")
         for mode_class in package.modes:
             identifier = f"{package_name}/{mode_class.name}"
+            mode_module = sys.modules.get(mode_class.__module__)
+            has_pinned = mode_module is not None and hasattr(mode_module, "PINNED")
+            has_adopted = getattr(mode_class, "adopted", False) is True
+            if has_pinned and has_adopted:
+                problems.append(
+                    f"WARN: {identifier}: legacy adopted package with a pinned state: "
+                    "re-adopt under a new name from the original run "
+                    "(`refactory adopt --run <run> --as <new_name>`) to convert it to code"
+                )
             try:
                 mode = mode_class()
             except Exception as exc:
@@ -909,7 +920,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.verb == "verify":
             findings = verify(project, args.target or None)
             print(json.dumps(findings, indent=2, default=str))
-            return 1 if any(findings.values()) else 0
+            has_errors = any(
+                msg for msgs in findings.values() for msg in msgs
+                if not msg.startswith("WARN: ")
+            )
+            return 1 if has_errors else 0
         if args.verb == "tools":
             report = tool_report(project, args.target or None)
             print(json.dumps(report, indent=2, default=str))

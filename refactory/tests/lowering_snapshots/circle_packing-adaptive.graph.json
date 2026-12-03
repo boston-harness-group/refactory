@@ -27,6 +27,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.circle_packing.ops:accept_or_reject",
       "callable_name": "refactory_packages.circle_packing.ops:accept_or_reject",
       "notes": "keep the candidate when it beats its parent",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "budget_check": {
@@ -39,6 +40,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.circle_packing.ops:budget_check",
+      "command_timeout_s": 3600,
       "gate_prompt": "reloop while budget remains",
       "max_iterations": 64,
       "_type": "GateNode"
@@ -59,6 +61,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.circle_packing.ops:evaluate_candidate",
       "callable_name": "refactory_packages.circle_packing.ops:evaluate_candidate",
       "notes": "score the candidate with the task's rule",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "exit": {
@@ -75,6 +78,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.circle_packing.ops:finish",
       "callable_name": "refactory_packages.circle_packing.ops:finish",
       "notes": "publish the number the outer loop maximizes",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "generate": {
@@ -91,6 +95,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.circle_packing.ops:generate",
       "callable_name": "refactory_packages.circle_packing.ops:generate",
       "notes": "draw the next candidate from the resolved generator settings",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "seed_run": {
@@ -109,6 +114,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.circle_packing.ops:seed_run",
       "callable_name": "refactory_packages.circle_packing.ops:seed_run",
       "notes": "seed the population with the task's own baseline heuristic",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "select_parent": {
@@ -123,6 +129,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.circle_packing.ops:select_parent",
       "callable_name": "refactory_packages.circle_packing.ops:select_parent",
       "notes": "choose the individual the next candidate comes from",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "task_input": {
@@ -136,6 +143,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.circle_packing.ops:task_input",
       "callable_name": "refactory_packages.circle_packing.ops:task_input",
       "notes": "write the instance and open the budget",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     }
   },

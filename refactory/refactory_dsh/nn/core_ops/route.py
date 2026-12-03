@@ -201,6 +201,18 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
         else:
             new_facts += _new_facts(nodes)
     for fact in new_facts:
-        build.add(_place(build.state, fact, readers=_readers_from(build.graph, succ, build.state),
-                         guarded=True))
+        try:
+            readers = _readers_from(build.graph, succ, build.state)
+        except GraphError as exc:
+            # Was the cycle already in the state before the route?  If so, let the
+            # raw GraphError reach _unreadable_loops (edits.py) for E-state.
+            try:
+                _forward_flow(_edits()._graph(state))
+            except GraphError:
+                raise exc from exc
+            raise _Refused(
+                f"the route creates a cycle whose gates are ambiguous ({exc}); "
+                "route to an existing step instead, or add the route before the "
+                "edit that closed the cycle") from exc
+        build.add(_place(build.state, fact, readers=readers, guarded=True))
     return build.steps
