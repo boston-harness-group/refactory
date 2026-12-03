@@ -418,7 +418,6 @@ def test_replace_declare_no_decorator_stacking() -> None:
     assert inst.state_dict()["knobs"]["x"]["value"] == 2
 
 
-
 def test_replace_declare_preserves_other_methods() -> None:
     new_declare = (
         "    @classmethod\n"
