@@ -37,6 +37,6 @@ PACKAGE = Package(
     modes=(CreateMode, EditMode, DesignMode, CreateFastMode, EditFastMode, DesignFastMode),
     ops=("refactory_dsh.code_graph", "refactory_dsh.create_ops", "refactory_dsh.design_claims",
          "refactory_dsh.design_ops", "refactory_dsh.fast_ops", "refactory_dsh.package_delivery",
-         "refactory_dsh.plan_step", "refactory_dsh.probe_rerun", "refactory_dsh.skeleton",
+         "refactory_dsh.plan_step", "refactory_dsh.probe_rerun",
          "refactory_dsh.success_author", "refactory_dsh.repo_change", "refactory_dsh.delivery"),
 )

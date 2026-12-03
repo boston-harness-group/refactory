@@ -4492,78 +4492,6 @@ def test_a_walked_run_recorded_before_the_reference_files_is_refused_not_stopped
     assert "design: ValueError: required worker input is missing" in resume(graph)
 
 
-# ── structure_via_operators knob and skeleton guidance ────────────────────
-
-
-def test_edit_builder_prompt_has_guidance_when_knob_on():
-    """With structure_via_operators ON, the builder prompt includes structural ops
-    guidance. With it OFF, the guidance block is absent ({% if %} guards it)."""
-    from refactory_dsh.create import STRUCTURAL_OPS_GUIDANCE, CreateMode
-    from refactory_dsh.edit import EditMode
-    from refactory_dsh.skeleton import SKELETON_BUILDER_ADDENDUM
-
-    for mode_cls in (CreateMode, EditMode):
-        mode = mode_cls()
-        graph = mode.graph()
-        emit_prompt = graph.nodes["emit"].prompt_template
-        assert STRUCTURAL_OPS_GUIDANCE in emit_prompt, f"{mode_cls.name} missing STRUCTURAL_OPS_GUIDANCE"
-        assert SKELETON_BUILDER_ADDENDUM in emit_prompt, f"{mode_cls.name} missing SKELETON_BUILDER_ADDENDUM"
-
-
-def test_fast_builder_prompt_has_skeleton_addendum():
-    """create_fast and edit_fast builder prompts include SKELETON_BUILDER_ADDENDUM."""
-    from refactory_dsh.fast import CreateFastMode, EditFastMode
-    from refactory_dsh.skeleton import SKELETON_BUILDER_ADDENDUM
-
-    for mode_cls in (CreateFastMode, EditFastMode):
-        mode = mode_cls()
-        graph = mode.graph()
-        emit_prompt = graph.nodes["emit"].prompt_template
-        assert SKELETON_BUILDER_ADDENDUM in emit_prompt, f"{mode_cls.name} missing SKELETON_BUILDER_ADDENDUM"
-
-
-def test_structure_via_operators_knob_exists_on_modes_that_wire_it():
-    """The knob is declared on create, edit, create_fast (not edit_fast: no skeleton)."""
-    from refactory_dsh.create import CreateMode
-    from refactory_dsh.edit import EditMode
-    from refactory_dsh.fast import CreateFastMode, EditFastMode
-
-    for mode_cls in (CreateMode, EditMode, CreateFastMode):
-        knobs = mode_cls.declare()
-        assert "structure_via_operators" in knobs, f"{mode_cls.name} missing knob"
-        assert knobs["structure_via_operators"].default is False
-    assert "structure_via_operators" not in EditFastMode.declare()
-
-
-def test_skeleton_nodes_wired_when_knob_on():
-    """When structure_via_operators is ON, skeleton nodes are present and wired."""
-    from refactory_dsh.create import CreateMode
-    from refactory_dsh.fast import CreateFastMode
-
-    for mode_cls in (CreateMode, CreateFastMode):
-        mode = mode_cls()
-        mode._knobs["structure_via_operators"]["value"] = True
-        graph = mode.build()
-        assert "route_skeleton" in graph.nodes, f"{mode_cls.name} missing route_skeleton"
-        assert "plan_skeleton" in graph.nodes, f"{mode_cls.name} missing plan_skeleton"
-        assert "apply_skeleton" in graph.nodes, f"{mode_cls.name} missing apply_skeleton"
-        skeleton_edges = [e for e in graph.edges if "skeleton" in e.source or "skeleton" in e.target]
-        assert len(skeleton_edges) >= 4, f"{mode_cls.name} has too few skeleton edges"
-
-
-def test_skeleton_nodes_absent_when_knob_off():
-    """When structure_via_operators is OFF (default), no skeleton nodes exist."""
-    from refactory_dsh.create import CreateMode
-    from refactory_dsh.fast import CreateFastMode
-
-    for mode_cls in (CreateMode, CreateFastMode):
-        mode = mode_cls()
-        graph = mode.graph()
-        assert "route_skeleton" not in graph.nodes, f"{mode_cls.name} has route_skeleton with OFF"
-        assert "plan_skeleton" not in graph.nodes, f"{mode_cls.name} has plan_skeleton with OFF"
-        assert "apply_skeleton" not in graph.nodes, f"{mode_cls.name} has apply_skeleton with OFF"
-
-
 # ── prompt-trim behaviour-decision tests ────────────────────────────────────────
 
 
@@ -4613,15 +4541,6 @@ def test_target_is_refactory_in_all_prepare_produces():
         produces = g.nodes["prepare"].produces
         assert "target_is_refactory" in produces, f"{cls.name}"
         assert "probe_import_extra" in produces, f"{cls.name}"
-
-
-def test_edit_fast_no_structure_via_operators():
-    """Item 12: edit_fast does not declare structure_via_operators."""
-    from refactory_dsh.fast import EditFastMode
-    knobs = EditFastMode.declare()
-    assert "structure_via_operators" not in knobs
-    g = EditFastMode().build()
-    assert "structure_via_operators" not in (g.nodes["emit"].knobs or ())
 
 
 def test_knob_advisory_in_harness_rules():

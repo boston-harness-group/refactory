@@ -21,7 +21,6 @@
     "refactory_dsh.git_exe",
     "refactory_dsh.git_hooks",
     "refactory_dsh.graph_control",
-    "refactory_dsh.graph_op",
     "refactory_dsh.harness_check",
     "refactory_dsh.history",
     "refactory_dsh.incidents",
@@ -146,7 +145,6 @@
     "refactory_dsh.seal_cgroup",
     "refactory_dsh.seal_reaper",
     "refactory_dsh.seed_cache",
-    "refactory_dsh.skeleton",
     "refactory_dsh.snippet",
     "refactory_dsh.spawn_count",
     "refactory_dsh.steer_probe",
@@ -302,13 +300,6 @@
       "kind": "string-ref",
       "reason": "DELIVER_ENTRY_POINTS names the product callable as a string",
       "until": "the split \u2014 the string becomes a cross-repo entry point identifier"
-    },
-    {
-      "source": "refactory/refactory_dsh/skeleton.py",
-      "target": "refactory_dsh.worktree",
-      "kind": "string-ref",
-      "reason": "advance_base called via subprocess to update both worktree records after skeleton commit",
-      "until": "the split \u2014 skeleton and worktree will be in separate repos"
     },
     {
       "source": "packages/bundle/graph/src/answerer.ts",

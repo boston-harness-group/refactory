@@ -16,11 +16,9 @@ from refactory_dsh import delivery, plan_step, repo_change
 from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE
 from refactory_dsh.create import (BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, HARNESS_RULES, REFERENCE_LINE,
                                   PACKAGE_RULES, PACKAGE_SELF_CHECK_FAST, PACKAGE_VIEW_NOTE,
-                                  STRUCTURAL_OPS_GUIDANCE,
                                   CreateMode, DESIGN_LAYOUT, DESIGN_TASK, STRATEGY_TASK,
                                   create_delivery_nodes)
 from refactory_dsh.create_ops import STRATEGY_SCHEMA
-from refactory_dsh.skeleton import SKELETON_BUILDER_ADDENDUM, SKELETON_PROMPT
 from refactory_dsh.design import TEST_REVIEW_RULES, TEST_RULES, DesignMode
 from refactory_dsh.design_contract import prompt_contract
 from refactory_dsh.edit import EditMode
@@ -424,15 +422,12 @@ class CreateFastMode(CreateMode):
                 + HARNESS_RULES
                 + PACKAGE_RULES
                 + BUILT_TOOL_RULES
-                + STRUCTURAL_OPS_GUIDANCE
-                + SKELETON_BUILDER_ADDENDUM
                 + WORKSPACE_INTRO_FAST
                 + PACKAGE_SELF_CHECK_FAST
                 + WORKSPACE_STOP
             ), reads=("brief.json", "design.md", "survey.json", "repair.txt", "check-record.json",
                       "api.md", "reference.md"),
             writes=(repo_change.EMIT_FILE,), produces=("emit",),
-            knobs=("structure_via_operators",),
             feedback_keys=("repair_feedback",),
             workspace=dict(BUILDER_WORKSPACE),
             timeout_s=BUILDER_TIMEOUT_S,
@@ -459,55 +454,10 @@ class CreateFastMode(CreateMode):
         graph.add(install_gate)
         graph.add(Node("done", "op", call="refactory_dsh.design_ops:noop",
                        notes="terminal node after the package is installed"))
-        # ── skeleton step (behind structure_via_operators knob) ──
-        if self.values().get("structure_via_operators"):
-            from refactory_dsh.skeleton import OPERATOR_PLAN_FILE, SKELETON_STATE_FILE
-            from refactory_dsh import steering
-            SKELETON = "refactory_dsh.skeleton"
-            graph.add(Node(
-                "route_skeleton", "gate",
-                evaluator=f"{SKELETON}:route_skeleton",
-                knobs=("structure_via_operators",),
-                max_iterations=2,
-                notes=(steering.ROUTER_MARK + " route to skeleton builder or straight "
-                       "to emit based on structure_via_operators"),
-            ))
-            graph.add(Node(
-                "plan_skeleton", "agent",
-                prompt_template=SKELETON_PROMPT,
-                reads=("brief.json", "design.md"),
-                writes=(OPERATOR_PLAN_FILE,),
-                produces=("operator_plan",),
-                tool_policy="none",
-                notes="translate the brief into a sequence of structural operators",
-            ))
-            graph.add(Node(
-                "apply_skeleton", "op",
-                call=f"{SKELETON}:build_skeleton",
-                reads=(OPERATOR_PLAN_FILE,),
-                writes=(SKELETON_STATE_FILE,),
-                produces=("skeleton_built", "skeleton_status", "skeleton_applied",
-                          "skeleton_refused", "skeleton_refused_detail",
-                          "skeleton_ops_summary"),
-                notes="apply the operator plan to a minimal seed and produce the skeleton state",
-            ))
-            emit = graph.nodes["emit"]
-            graph.nodes["emit"] = replace(emit,
-                                          knobs=emit.knobs + ("structure_via_operators",),
-                                          reads=emit.reads + (SKELETON_STATE_FILE,))
 
         # ── edges ──
         graph.connect("survey", SHORT_RESEARCH)
-        if self.values().get("structure_via_operators"):
-            graph.connect(APPROVAL, "route_skeleton", condition="proceed")
-            graph.connect("route_skeleton", "emit", condition="proceed")
-            graph.connect("route_skeleton", "plan_skeleton", condition="skeleton")
-            graph.connect("plan_skeleton", "apply_skeleton")
-            graph.connect("apply_skeleton", "emit")
-        else:
-            graph.connect(APPROVAL, "emit", condition="proceed")
-            emit = graph.nodes["emit"]
-            graph.nodes["emit"] = replace(emit, knobs=emit.knobs + ("structure_via_operators",))
+        graph.connect(APPROVAL, "emit", condition="proceed")
         for source, target in (("prepare", "survey"), ("emit", "materialise"),
                                ("materialise", "gate_emit"), ("report", "install"),
                                ("install", "install_gate")):
@@ -531,7 +481,6 @@ class EditFastMode(CreateFastMode):
     def declare(cls) -> dict[str, Knob]:
         knobs = super().declare()
         knobs.pop("design_review_attempts", None)
-        knobs.pop("structure_via_operators", None)
         return knobs
 
     def build(self) -> Graph:
@@ -565,7 +514,6 @@ class EditFastMode(CreateFastMode):
                 + HARNESS_RULES
                 + PACKAGE_RULES
                 + BUILT_TOOL_RULES
-                + SKELETON_BUILDER_ADDENDUM
                 + WORKSPACE_INTRO_FAST
                 + PACKAGE_SELF_CHECK_FAST
                 + WORKSPACE_STOP

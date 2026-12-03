@@ -67,9 +67,6 @@ PHASES: dict[str, str] = {
     ), "design"),
     "gate_strategy": "approval",
     **dict.fromkeys((
-        "route_skeleton", "plan_skeleton", "apply_skeleton",
-    ), SKELETON := "skeleton"),
-    **dict.fromkeys((
         "pick_corrections", "apply_corrections", "emit", "materialise", "prepare_check",
         "gate_emit",
     ), BUILDING := "building"),
@@ -320,14 +317,8 @@ class Narrator:
         if phase == BUILDING:
             self.attempt += 1
             self._checked = SELF_CHECK in nodes
-            from_skeleton = self.phase == SKELETON
             why = " (the reviews sent it back)" if self.phase == REVIEWS else ""
-            lines = self._flush() + [self._change(phase, at, f"now: building, attempt {self.attempt}{why}")]
-            if from_skeleton:
-                ops = _skeleton_ops_summary(self.workdir)
-                if ops:
-                    lines.append(f"{PREFIX}{ops}")
-            return lines
+            return self._flush() + [self._change(phase, at, f"now: building, attempt {self.attempt}{why}")]
         if phase == self.phase:
             if phase == REVIEWS and self._pending is not None:
                 running = self._running_reviews(nodes)
@@ -437,15 +428,6 @@ class Narrator:
             return f"{PREFIX}started · {now}" if not now.startswith("now: ") else f"{PREFIX}started: {now[5:]}"
         took = f" ({elapsed((at - since).total_seconds())})" if at is not None and since is not None else ""
         return f"{PREFIX}{previous} done{took} · {now}"
-
-
-def _skeleton_ops_summary(workdir: Path) -> str:
-    """Read the skeleton_ops_summary fact from the run's facts.json, or ''."""
-    try:
-        facts = json.loads((workdir / "facts.json").read_text())
-        return str(facts.get("skeleton_ops_summary") or "")
-    except (OSError, ValueError):
-        return ""
 
 
 def _load_routers(workdir: Path) -> frozenset[str]:

@@ -2431,9 +2431,6 @@ def _body(ctx: Any, found: worktree.Worktree, *, merge: MergeResult | None = Non
     summary = summary or _shorten(" ".join(str(ctx.facts.get("brief") or "").split()), 600)
     if summary:
         sections.append(f"## Summary\n\n{_public(summary)}")
-    ops_summary = str(ctx.facts.get("skeleton_ops_summary") or "")
-    if ops_summary:
-        sections.append(f"## Skeleton\n\n{_public(ops_summary)}")
     for heading, text in design_contract.pr_sections(design_text):
         sections.append(f"## {heading}\n\n{_public(text)}")
     diff_files = sorted(line for line in worktree.git(

@@ -6248,89 +6248,6 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 }
 ```
 
-## cli:graph-op
-
-Apply a validated structural operator (insert, loop, route, parallelize, fallback, map, etc.) to a package's mode graph. Uses Optimizer.attempt for full validation including frozen knobs, protected nodes, and graph soundness. Writes the new state via adopt-style pinned mode.py and records the operation in .origin.json.
-
-Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
-
-```json
-{
-  "description": "apply a validated structural operator to a package's graph",
-  "doc": "refactory/docs/cli.md",
-  "examples": [
-    {
-      "arguments": {
-        "mode": "my_pkg/my_mode",
-        "op_args": "{\"after\": \"work\", \"kind\": \"agent\", \"text\": \"Check the output.\", \"takes_over\": \"work\"}",
-        "operator": "insert"
-      },
-      "explanation": "Insert a new agent step after 'work' that takes over its outputs; validation ensures the graph stays sound."
-    },
-    {
-      "arguments": {
-        "dry_run": true,
-        "mode": "my_pkg/my_mode",
-        "op_args": "{\"step\": \"work\", \"judge\": \"agent\", \"text\": \"Is the output correct?\"}",
-        "operator": "loop"
-      },
-      "explanation": "Dry-run a loop operator to preview the new state without writing to disk."
-    }
-  ],
-  "interfaces": {
-    "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
-    "cli": "refactory graph-op <pkg>/<mode> <operator> --args '<json>' [--dry-run]",
-    "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
-  },
-  "parameters": {
-    "dry_run": {
-      "default": false,
-      "description": "show the resulting graph without saving",
-      "flags": [
-        "--dry-run"
-      ],
-      "nargs": 0,
-      "positional": false,
-      "required": false,
-      "type": "boolean"
-    },
-    "mode": {
-      "default": null,
-      "description": "the mode to edit, as <package>/<name>",
-      "flags": [],
-      "nargs": null,
-      "position": 0,
-      "positional": true,
-      "required": true,
-      "type": "string"
-    },
-    "op_args": {
-      "default": null,
-      "description": "the operator's fields as a JSON object",
-      "flags": [
-        "--args"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": true,
-      "type": "string"
-    },
-    "operator": {
-      "default": null,
-      "description": "the operator to apply (insert, loop, route, ...)",
-      "flags": [],
-      "nargs": null,
-      "position": 1,
-      "positional": true,
-      "required": true,
-      "type": "string"
-    }
-  },
-  "purpose": "Apply a validated structural operator (insert, loop, route, parallelize, fallback, map, etc.) to a package's mode graph. Uses Optimizer.attempt for full validation including frozen knobs, protected nodes, and graph soundness. Writes the new state via adopt-style pinned mode.py and records the operation in .origin.json.",
-  "reviewed_schema": "8050feafd05079e5b19ef36033f9ae18aab9b430ccc94919aa5fe65062f0f494"
-}
-```
-
 ## cli:list
 
 List installed modes or packages in the terminal; JSON preserves the same catalogue consumed by chat and panel.
@@ -8539,7 +8456,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "kind": "agent",
       "knobs": [
         "builder_timeout_s",
-        "structure_via_operators",
         "emit__system_prompt"
       ],
       "notes": "make the change in a clone of the last attempt; its diff is the emission",
@@ -9406,18 +9322,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "value": 3600,
       "values": []
     },
-    "structure_via_operators": {
-      "default": false,
-      "description": "build the graph skeleton from validated structural operators instead of hand-writing the graph. The builder fills only step contents (prompts, op functions, scorer). OFF by default; ON adds a skeleton step after the design gate",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": false,
-      "values": []
-    },
     "success_author": {
       "default": true,
       "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
@@ -9487,7 +9391,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "839f671facec752fbff0c92d7b0ca231e3146a9b6ee0acd00d462ea5000f5a8d"
+    "reviewed_schema": "afe32d65c6d679c61955db3558e4438c223662ce0a43a20e44975c35f0550b2a"
   }
 }
 ```
@@ -9679,8 +9583,6 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "id": "emit",
       "kind": "agent",
       "knobs": [
-        "structure_via_operators",
-        "structure_via_operators",
         "emit__system_prompt"
       ],
       "notes": "write the package in a clone of the last attempt; its diff is the emission",
@@ -10143,18 +10045,6 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "value": 3600,
       "values": []
     },
-    "structure_via_operators": {
-      "default": false,
-      "description": "build the graph skeleton from validated structural operators instead of hand-writing the graph. The builder fills only step contents (prompts, op functions, scorer). OFF by default; ON adds a skeleton step after the design gate",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": false,
-      "values": []
-    },
     "success_author": {
       "default": true,
       "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
@@ -10200,7 +10090,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-    "reviewed_schema": "74b704ed1dc9a408fc70d08c1b2bf0f60a18e6a1459b0abf5c6fb47df2f2ddd6"
+    "reviewed_schema": "4bfe92b5f84c365e77aa3501361e7cdaaaacebff124b7c13654c5d50c5d2ab3c"
   }
 }
 ```
@@ -12767,7 +12657,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "kind": "agent",
       "knobs": [
         "builder_timeout_s",
-        "structure_via_operators",
         "emit__system_prompt"
       ],
       "notes": "make the change in a clone of the last attempt; its diff is the emission",
@@ -13634,18 +13523,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "value": 3600,
       "values": []
     },
-    "structure_via_operators": {
-      "default": false,
-      "description": "build the graph skeleton from validated structural operators instead of hand-writing the graph. The builder fills only step contents (prompts, op functions, scorer). OFF by default; ON adds a skeleton step after the design gate",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": false,
-      "values": []
-    },
     "success_author": {
       "default": true,
       "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
@@ -13715,7 +13592,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "c2f23fd4630513f035cffcd46ef50f4f73a49b721b4d18b9be31791fc990fd11"
+    "reviewed_schema": "7318042201fc7d1daa95d4b95814428d0c582c5e63826f1b4a239c423c85d146"
   }
 }
 ```

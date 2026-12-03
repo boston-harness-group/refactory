@@ -559,31 +559,6 @@ def copy_uncommitted(target: Path, worktree_path: Path, run: Path) -> list[dict[
     return entries
 
 
-def advance_base(run: Path, new_base: str) -> None:
-    """Move the pinned base (and head) in BOTH records to *new_base*.
-
-    Updates the run's own record (``RECORD``) and the per-slot record
-    (``slot(target) / "run-{id}.json"``), so a redo of ``create`` keeps
-    the new base instead of reverting to the pre-advance commit.
-    """
-    run = Path(run)
-    run_record = _json(run / RECORD)
-    if not run_record:
-        return
-    run_record["base"] = new_base
-    run_record["head"] = new_base
-    _write_json(run / RECORD, run_record)
-    target = run_record.get("target")
-    wt_path = run_record.get("path")
-    if target and wt_path:
-        run_id = Path(wt_path).name.removeprefix("run-")
-        slot_record_path = slot(Path(target)) / f"run-{run_id}.json"
-        slot_data = _json(slot_record_path)
-        if slot_data:
-            slot_data["base"] = new_base
-            _write_json(slot_record_path, slot_data)
-
-
 def uncommitted_record(found: "Worktree") -> list[dict[str, str]]:
     """The uncommitted files that were copied into ``found``'s worktree, or empty."""
     if not hasattr(found, "target"):

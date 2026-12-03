@@ -18,7 +18,7 @@ elapsed/token controls, see [Fast modes and run budgets](budgets-fast-modes.md).
 | `refactory ceo "<what you want>" --mode edit --revise <package>/<mode>` | revise a mode; refuse a measured regression by default and report unavailable comparisons explicitly. |
 | `refactory ceo <package>/<mode>` | run that mode instead of authoring anything. |
 | `refactory trust [<folder>]` | let `ceo` and `list` run the packages of a project found by standing in it (see [Use a mode](#use-a-mode)). |
-| `refactory graph-op <pkg>/<mode> <operator> --args '<json>' [--dry-run]` | apply a validated structural operator to a mode's graph; uses `Optimizer.attempt` for full validation and writes the new state via adopt-style pinned mode. |
+
 
 An edit inherits the source mode's Task and data-node requirements when no new
 `task_ref` or `single_shot` knob is supplied. The final `create.json` describes the
