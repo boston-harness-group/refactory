@@ -16,7 +16,7 @@ import types
 from dataclasses import dataclass
 from typing import Any, Sequence
 
-from refactory_dsh.nn.graph import Node
+from refactory_dsh.nn.graph import Graph, Node
 from refactory_dsh.nn.knob import Knob
 from refactory_dsh.nn.mode import Mode
 from refactory_dsh.nn.validate import validate_state as _validate_state
@@ -29,10 +29,6 @@ from refactory_dsh.render_mode import (
     _ensure_imports,
     _GRAPH_IMPORT,
     _KNOB_IMPORT,
-    render_build,
-    render_declare,
-    replace_build,
-    replace_declare,
 )
 
 
@@ -142,46 +138,177 @@ def _is_graph_connect(stmt: ast.stmt) -> tuple[str, str, str | None] | None:
 
 
 def _find_build_body(source: str, class_name: str) -> tuple[ast.FunctionDef, ast.ClassDef]:
-    """Return the ``build`` method and its class, or raise AnchorError."""
+    """Return the ``build`` method and its class, or raise AnchorError.
+
+    If the class itself does not define ``build()``, walks up the
+    inheritance chain within the same module.
+    """
+    tree = ast.parse(source)
+    cls = _find_class(tree, class_name)
+    if cls is None:
+        raise AnchorError(f"class {class_name!r} not found in source")
+    method = _find_method(cls, "build")
+    if method is not None:
+        return method, cls
+    for base in cls.bases:
+        base_name = base.id if isinstance(base, ast.Name) else None
+        if base_name is None:
+            continue
+        parent = _find_class(tree, base_name)
+        if parent is not None:
+            m = _find_method(parent, "build")
+            if m is not None:
+                return m, cls
+    raise AnchorError(f"{class_name}.build() not found")
+
+
+def _ensure_build_override(source: str, class_name: str) -> str:
+    """If the class has no ``build()`` (inherited cross-module), insert a
+    minimal override: ``def build(self) -> nn.Graph: graph = super().build(); return graph``."""
+    try:
+        _find_build_body(source, class_name)
+        return source
+    except AnchorError:
+        pass
+    tree = ast.parse(source)
+    cls = _find_class(tree, class_name)
+    if cls is None:
+        raise AnchorError(f"class {class_name!r} not found in source")
+    end_line = cls.end_lineno or cls.lineno
+    lines = source.splitlines(keepends=True)
+    indent = "    "
+    override = (
+        f"\n{indent}def build(self) -> nn.Graph:\n"
+        f"{indent}{indent}graph = super().build()\n"
+        f"{indent}{indent}return graph\n"
+    )
+    lines.insert(end_line, override)
+    source = "".join(lines)
+    source = _ensure_imports(source, {"Graph": _GRAPH_IMPORT, "Node": _GRAPH_IMPORT})
+    return source
+
+
+def _ensure_declare_override(source: str, class_name: str) -> str:
+    """If the class itself has no ``declare()`` (inherited from a parent),
+    insert a minimal override: ``knobs = dict(super().declare()); return knobs``.
+
+    Checks the class directly, not parent classes — the override is needed
+    so ``add_knob`` can insert into the child's declare without losing the
+    parent's knobs.
+    """
+    tree = ast.parse(source)
+    cls = _find_class(tree, class_name)
+    if cls is None:
+        raise AnchorError(f"class {class_name!r} not found in source")
+    if _find_method(cls, "declare") is not None:
+        return source
+    end_line = cls.end_lineno or cls.lineno
+    lines = source.splitlines(keepends=True)
+    indent = "    "
+    override = (
+        f"\n{indent}@classmethod\n"
+        f"{indent}def declare(cls) -> dict[str, nn.Knob]:\n"
+        f"{indent}{indent}knobs = dict(super().declare())\n"
+        f"{indent}{indent}return knobs\n"
+    )
+    lines.insert(end_line, override)
+    return "".join(lines)
+
+
+def _build_scopes(source: str, class_name: str) -> list[ast.FunctionDef]:
+    """Return build() and any module-level helper it calls, in search order.
+
+    Walks the inheritance chain within the module when necessary.
+    """
     tree = ast.parse(source)
     cls = _find_class(tree, class_name)
     if cls is None:
         raise AnchorError(f"class {class_name!r} not found in source")
     method = _find_method(cls, "build")
     if method is None:
+        for base in cls.bases:
+            base_name = base.id if isinstance(base, ast.Name) else None
+            if base_name is None:
+                continue
+            parent = _find_class(tree, base_name)
+            if parent is not None:
+                method = _find_method(parent, "build")
+                if method is not None:
+                    break
+    if method is None:
         raise AnchorError(f"{class_name}.build() not found")
-    return method, cls
+    scopes = [method]
+    called: set[str] = set()
+    for node in ast.walk(method):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            called.add(node.func.id)
+    for stmt in tree.body:
+        if isinstance(stmt, ast.FunctionDef) and stmt.name in called:
+            scopes.append(stmt)
+    return scopes
 
 
 def _find_declare_body(source: str, class_name: str) -> tuple[ast.FunctionDef, ast.ClassDef]:
-    """Return the ``declare`` method and its class, or raise AnchorError."""
+    """Return the ``declare`` method and its class, or raise AnchorError.
+
+    Walks the inheritance chain within the module when necessary.
+    """
     tree = ast.parse(source)
     cls = _find_class(tree, class_name)
     if cls is None:
         raise AnchorError(f"class {class_name!r} not found in source")
     method = _find_method(cls, "declare")
-    if method is None:
-        raise AnchorError(f"{class_name}.declare() not found")
-    return method, cls
+    if method is not None:
+        return method, cls
+    for base in cls.bases:
+        base_name = base.id if isinstance(base, ast.Name) else None
+        if base_name is None:
+            continue
+        parent = _find_class(tree, base_name)
+        if parent is not None:
+            m = _find_method(parent, "declare")
+            if m is not None:
+                return m, cls
+    raise AnchorError(f"{class_name}.declare() not found")
 
 
-def _find_node_stmt(source: str, class_name: str, node_id: str) -> tuple[int, int]:
+def _find_node_stmt(source: str, class_name: str, node_id: str,
+                    *, literal_only: bool = False) -> tuple[int, int]:
     """Find the line range (0-indexed, start inclusive, end exclusive) of the
-    ``graph.add(Node(node_id, ...))`` statement in ``build()``."""
-    method, _cls = _find_build_body(source, class_name)
-    for stmt in ast.walk(method):
-        result = _is_graph_add(stmt)
-        if result is not None:
-            _call, found_id = result
-            if found_id == node_id:
-                start = stmt.lineno - 1
-                end = stmt.end_lineno or (start + 1)
-                return start, end
-    known = []
-    for stmt in ast.walk(method):
-        result = _is_graph_add(stmt)
-        if result is not None:
-            known.append(result[1])
+    ``graph.add(Node(node_id, ...))`` statement in ``build()`` or its helpers.
+
+    Falls back to dynamic adds (``graph.add(<call>())``) when no literal match
+    is found, matching by exclusion against the loaded state.  Set
+    *literal_only* to skip the fallback (useful for position-aware insertion
+    where a dynamic add inside a loop would be an incorrect anchor).
+    """
+    known: list[str] = []
+    dynamic_adds: list[ast.stmt] = []
+    for scope in _build_scopes(source, class_name):
+        for stmt in ast.walk(scope):
+            if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)):
+                continue
+            func = stmt.value.func
+            if not (isinstance(func, ast.Attribute) and func.attr == "add"):
+                continue
+            if len(stmt.value.args) != 1:
+                continue
+            inner = stmt.value.args[0]
+            result = _is_graph_add(stmt)
+            if result is not None:
+                _call, found_id = result
+                if found_id == node_id:
+                    start = stmt.lineno - 1
+                    end = stmt.end_lineno or (start + 1)
+                    return start, end
+                known.append(found_id)
+            elif isinstance(inner, ast.Call):
+                dynamic_adds.append(stmt)
+    if not literal_only and len(dynamic_adds) == 1 and node_id not in known:
+        stmt = dynamic_adds[0]
+        start = stmt.lineno - 1
+        end = stmt.end_lineno or (start + 1)
+        return start, end
     raise AnchorError(
         f"node {node_id!r} not found as a string literal in {class_name}.build(); "
         f"known nodes: {known or 'none'}"
@@ -191,16 +318,16 @@ def _find_node_stmt(source: str, class_name: str, node_id: str) -> tuple[int, in
 def _find_connect_stmts(source: str, class_name: str, node_id: str) -> list[tuple[int, int]]:
     """Find all ``graph.connect(...)`` statements that mention ``node_id``
     as source or target. Returns list of (start, end) line ranges."""
-    method, _cls = _find_build_body(source, class_name)
     ranges = []
-    for stmt in ast.walk(method):
-        result = _is_graph_connect(stmt)
-        if result is not None:
-            src, dst, _cond = result
-            if src == node_id or dst == node_id:
-                start = stmt.lineno - 1
-                end = stmt.end_lineno or (start + 1)
-                ranges.append((start, end))
+    for scope in _build_scopes(source, class_name):
+        for stmt in ast.walk(scope):
+            result = _is_graph_connect(stmt)
+            if result is not None:
+                src, dst, _cond = result
+                if src == node_id or dst == node_id:
+                    start = stmt.lineno - 1
+                    end = stmt.end_lineno or (start + 1)
+                    ranges.append((start, end))
     return ranges
 
 
@@ -208,19 +335,59 @@ def _find_specific_connect(
     source: str, class_name: str, src: str, dst: str, condition: str | None,
 ) -> tuple[int, int]:
     """Find the specific ``graph.connect(src, dst, condition=...)`` statement."""
-    method, _cls = _find_build_body(source, class_name)
-    for stmt in ast.walk(method):
-        result = _is_graph_connect(stmt)
-        if result is not None:
-            found_src, found_dst, found_cond = result
-            if found_src == src and found_dst == dst and found_cond == condition:
-                start = stmt.lineno - 1
-                end = stmt.end_lineno or (start + 1)
-                return start, end
+    for scope in _build_scopes(source, class_name):
+        for stmt in ast.walk(scope):
+            result = _is_graph_connect(stmt)
+            if result is not None:
+                found_src, found_dst, found_cond = result
+                if found_src == src and found_dst == dst and found_cond == condition:
+                    start = stmt.lineno - 1
+                    end = stmt.end_lineno or (start + 1)
+                    return start, end
     raise AnchorError(
         f"edge {src!r} -> {dst!r} (condition={condition!r}) not found in "
         f"{class_name}.build()"
     )
+
+
+def _ensure_graph_var(source: str, class_name: str) -> str:
+    """Ensure build() assigns its result to ``graph`` before returning.
+
+    If build() ends with ``return <call>(...)`` instead of ``return graph``,
+    rewrite to ``graph = <call>(...); return graph`` so subsequent patches
+    can insert ``graph.add(...)`` statements.
+    """
+    method, _cls = _find_build_body(source, class_name)
+    for stmt in method.body:
+        if isinstance(stmt, ast.Return) and stmt.value is not None:
+            if isinstance(stmt.value, ast.Name) and stmt.value.id == "graph":
+                return source
+            if isinstance(stmt.value, ast.Call):
+                lines = source.splitlines(keepends=True)
+                ret_line = stmt.lineno - 1
+                ret_end = stmt.end_lineno or stmt.lineno
+                old_text = "".join(lines[ret_line:ret_end])
+                indent = old_text[: len(old_text) - len(old_text.lstrip())]
+                call_text = old_text.strip().removeprefix("return").strip()
+                new_text = f"{indent}graph = {call_text}\n{indent}return graph\n"
+                return _replace_lines(source, ret_line, ret_end, new_text)
+    return source
+
+
+def _graph_var_name(source: str, class_name: str) -> str:
+    """Return the name of the graph variable used in ``build()`` (e.g. ``graph`` or ``g``)."""
+    try:
+        scopes = _build_scopes(source, class_name)
+    except AnchorError:
+        return "graph"
+    for scope in scopes:
+        for stmt in ast.walk(scope):
+            if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+                func = stmt.value.func
+                if isinstance(func, ast.Attribute) and func.attr in ("add", "connect"):
+                    if isinstance(func.value, ast.Name):
+                        return func.value.id
+    return "graph"
 
 
 def _find_return_graph(source: str, class_name: str) -> int:
@@ -396,26 +563,65 @@ def _resolve_helper_to_knob(
     return None
 
 
+def _imperative_disconnect(
+    source: str, class_name: str, src: str, dst: str, condition: str | None,
+) -> str:
+    """Insert an imperative edge-removal statement before ``return graph``."""
+    gv = _graph_var_name(source, class_name)
+    insert_pos = _find_return_graph(source, class_name)
+    if condition is not None:
+        pred = (f"e.source == {src!r} and e.target == {dst!r} "
+                f"and e.condition == {condition!r}")
+    else:
+        pred = (f"e.source == {src!r} and e.target == {dst!r} "
+                f"and e.condition is None")
+    indent = _indent_at(source, insert_pos)
+    line = f"{indent}{gv}.edges = [e for e in {gv}.edges if not ({pred})]\n"
+    return _insert_line(source, insert_pos, line)
+
+
+def _imperative_remove_node(source: str, class_name: str, node_id: str) -> str:
+    """Insert imperative node-removal statements before ``return graph``."""
+    gv = _graph_var_name(source, class_name)
+    insert_pos = _find_return_graph(source, class_name)
+    indent = _indent_at(source, insert_pos)
+    lines = (
+        f"{indent}del {gv}.nodes[{node_id!r}]\n"
+        f"{indent}{gv}.edges = [e for e in {gv}.edges "
+        f"if e.source != {node_id!r} and e.target != {node_id!r}]\n"
+    )
+    return _insert_line(source, insert_pos, lines)
+
+
 def _find_node_kwarg(source: str, class_name: str, node_id: str,
                      field: str) -> tuple[int, int, ast.keyword | None]:
-    """Find a keyword argument in a Node(...) call within build().
+    """Find a keyword argument in a Node(...) call within build() or its helpers.
     Returns (call_start, call_end, keyword_node_or_None)."""
-    method, _cls = _find_build_body(source, class_name)
-    for stmt in ast.walk(method):
-        result = _is_graph_add(stmt)
-        if result is not None:
-            call, found_id = result
-            if found_id == node_id:
-                for kw in call.keywords:
-                    if kw.arg == field:
-                        return stmt.lineno - 1, stmt.end_lineno or stmt.lineno, kw
-                return stmt.lineno - 1, stmt.end_lineno or stmt.lineno, None
+    for scope in _build_scopes(source, class_name):
+        for stmt in ast.walk(scope):
+            result = _is_graph_add(stmt)
+            if result is not None:
+                call, found_id = result
+                if found_id == node_id:
+                    for kw in call.keywords:
+                        if kw.arg == field:
+                            return stmt.lineno - 1, stmt.end_lineno or stmt.lineno, kw
+                    return stmt.lineno - 1, stmt.end_lineno or stmt.lineno, None
     raise AnchorError(
         f"node {node_id!r} not found in {class_name}.build()"
     )
 
 
 # ── source manipulation helpers ──────────────────────────────────────────
+
+
+def _indent_at(source: str, line_no: int) -> str:
+    """Return the leading whitespace of the nearest non-blank line at or before *line_no* (0-indexed)."""
+    lines = source.splitlines()
+    for i in (line_no, line_no - 1, line_no + 1):
+        if 0 <= i < len(lines) and lines[i].strip():
+            return lines[i][: len(lines[i]) - len(lines[i].lstrip())]
+    return "        "
 
 
 def _delete_lines(source: str, ranges: list[tuple[int, int]]) -> str:
@@ -453,20 +659,79 @@ def _replace_lines(source: str, start: int, end: int, text: str) -> str:
 # ── code-patch primitives ────────────────────────────────────────────────
 
 
-def add_node(source: str, class_name: str, node_state: dict[str, Any]) -> str:
-    """Append a ``graph.add(Node(...))`` statement in build(), before ``return graph``."""
+def add_node(source: str, class_name: str, node_state: dict[str, Any],
+             *, before_node: str | None = None, after_node: str | None = None) -> str:
+    """Add a ``graph.add(Node(...))`` statement in build().
+
+    *before_node*: insert before the named node's ``graph.add`` statement.
+    *after_node*: insert after the named node's statement.
+    Default: before ``return graph``.
+    """
     node = Node.from_state(node_state)
+    gv = _graph_var_name(source, class_name)
     source = _ensure_imports(source, {"Graph": _GRAPH_IMPORT, "Node": _GRAPH_IMPORT})
-    insert_pos = _find_return_graph(source, class_name)
-    rendered = _render_node_add(node)
+    source = _ensure_graph_var(source, class_name)
+    if before_node is not None:
+        try:
+            start, _end = _find_node_stmt(source, class_name, before_node,
+                                          literal_only=True)
+            insert_pos = start
+        except AnchorError:
+            insert_pos = _find_return_graph(source, class_name)
+    elif after_node is not None:
+        try:
+            _start, end = _find_node_stmt(source, class_name, after_node,
+                                          literal_only=True)
+            insert_pos = end
+        except AnchorError:
+            insert_pos = _find_return_graph(source, class_name)
+    else:
+        insert_pos = _find_return_graph(source, class_name)
+    indent = _indent_at(source, insert_pos)
+    rendered = _render_node_add(node, graph_var=gv, indent=indent)
     return _insert_line(source, insert_pos, rendered)
 
 
 def remove_node(source: str, class_name: str, node_id: str) -> str:
     """Remove the ``graph.add(Node(node_id, ...))`` and every ``graph.connect``
-    naming it."""
-    node_range = _find_node_stmt(source, class_name, node_id)
+    naming it.  Falls back to imperative removal for dynamic patterns.
+
+    Uses imperative removal if either the node or some of its edges are
+    created dynamically (via loops or helper functions).
+    """
+    try:
+        node_range = _find_node_stmt(source, class_name, node_id,
+                                     literal_only=True)
+    except AnchorError:
+        return _imperative_remove_node(source, class_name, node_id)
     connect_ranges = _find_connect_stmts(source, class_name, node_id)
+    # Check whether each graph edge referencing this node has a matching
+    # literal connect statement.  Edges created dynamically (by helper
+    # functions called from build()) won't have one, so fall back to
+    # imperative removal which works at graph-object level.
+    try:
+        _m, st = load_mode_from_source(source, class_name)
+        g = Graph.from_state(st["graph"])
+        literal_edges = set()
+        for start, _end in connect_ranges:
+            result = None
+            for scope in _build_scopes(source, class_name):
+                for stmt in ast.walk(scope):
+                    res = _is_graph_connect(stmt)
+                    if res and stmt.lineno - 1 == start:
+                        result = res
+                        break
+                if result:
+                    break
+            if result:
+                literal_edges.add(result)
+        for e in g.edges:
+            if e.source == node_id or e.target == node_id:
+                key = (e.source, e.target, e.condition)
+                if key not in literal_edges:
+                    return _imperative_remove_node(source, class_name, node_id)
+    except Exception:
+        pass
     all_ranges = sorted([node_range] + connect_ranges, key=lambda r: r[0])
     return _delete_lines(source, all_ranges)
 
@@ -476,22 +741,40 @@ def connect(source: str, class_name: str, src: str, dst: str,
     """Add a ``graph.connect(src, dst, condition=...)`` statement."""
     from refactory_dsh.nn.graph import Edge
     edge = Edge(src, dst, condition)
-    rendered = _render_connect(edge)
+    gv = _graph_var_name(source, class_name)
+    source = _ensure_graph_var(source, class_name)
     insert_pos = _find_last_connect_or_add(source, class_name)
+    indent = _indent_at(source, insert_pos)
+    rendered = _render_connect(edge, graph_var=gv, indent=indent)
     return _insert_line(source, insert_pos, rendered)
 
 
 def disconnect(source: str, class_name: str, src: str, dst: str,
                condition: str | None = None) -> str:
-    """Remove a specific ``graph.connect(src, dst, condition=...)`` statement."""
-    start, end = _find_specific_connect(source, class_name, src, dst, condition)
-    return _delete_lines(source, [(start, end)])
+    """Remove a specific ``graph.connect(src, dst, condition=...)`` statement.
+
+    Falls back to imperative edge removal when the connect statement uses
+    variables instead of string literals.
+    """
+    try:
+        start, end = _find_specific_connect(source, class_name, src, dst, condition)
+        return _delete_lines(source, [(start, end)])
+    except AnchorError:
+        return _imperative_disconnect(source, class_name, src, dst, condition)
 
 
 def set_node_field(source: str, class_name: str, node_id: str,
                    field: str, value: Any) -> str:
-    """Change or add a keyword argument in the ``Node(node_id, ...)`` call."""
-    _start, _end, existing_kw = _find_node_kwarg(source, class_name, node_id, field)
+    """Change or add a keyword argument in the ``Node(node_id, ...)`` call.
+
+    Falls back to inserting ``graph.nodes[id].field = value`` before return
+    when the node's literal statement cannot be found.
+    """
+    try:
+        _start, _end, existing_kw = _find_node_kwarg(source, class_name, node_id, field)
+    except AnchorError:
+        existing_kw = None
+        _start = _end = None
 
     if existing_kw is not None:
         kw_start_line = existing_kw.lineno - 1
@@ -505,7 +788,8 @@ def set_node_field(source: str, class_name: str, node_id: str,
 
         new_kw = f"{field}={_render_value(value)}"
         return source[:kw_start_abs] + new_kw + source[kw_end_abs:]
-    else:
+
+    if _start is not None:
         method, _cls = _find_build_body(source, class_name)
         for stmt in ast.walk(method):
             result = _is_graph_add(stmt)
@@ -513,7 +797,12 @@ def set_node_field(source: str, class_name: str, node_id: str,
                 call, found_id = result
                 if found_id == node_id:
                     return _insert_kwarg_into_call(source, call, field, value)
-        raise AnchorError(f"node {node_id!r} not found in {class_name}.build()")
+
+    gv = _graph_var_name(source, class_name)
+    insert_pos = _find_return_graph(source, class_name)
+    indent = _indent_at(source, insert_pos)
+    line = f"{indent}{gv}.nodes[{node_id!r}].{field} = {_render_value(value)}\n"
+    return _insert_line(source, insert_pos, line)
 
 
 def _insert_kwarg_into_call(
@@ -545,46 +834,90 @@ def add_knob(source: str, class_name: str, knob_name: str,
 
 
 def remove_knob(source: str, class_name: str, knob_name: str) -> str:
-    """Remove a knob entry from ``declare()``'s return dict."""
-    start, end = _find_knob_entry(source, class_name, knob_name)
-    lines = source.splitlines(keepends=True)
-    to_remove = set(range(start, end))
-    result = [line for i, line in enumerate(lines) if i not in to_remove]
-    return "".join(result)
+    """Remove a knob entry from ``declare()``'s return dict.
+
+    Falls back to inserting ``knobs.pop("name", None)`` before the return
+    when the knob is declared dynamically (e.g. in a loop).
+    """
+    try:
+        start, end = _find_knob_entry(source, class_name, knob_name)
+        lines = source.splitlines(keepends=True)
+        to_remove = set(range(start, end))
+        result = [line for i, line in enumerate(lines) if i not in to_remove]
+        return "".join(result)
+    except AnchorError:
+        pass
+    method, _cls = _find_declare_body(source, class_name)
+    ret_dict = _find_return_dict_node(method)
+    if isinstance(ret_dict, ast.Name):
+        for stmt in ast.walk(method):
+            if isinstance(stmt, ast.Return):
+                insert_pos = stmt.lineno - 1
+                indent = _indent_at(source, insert_pos)
+                line = f"{indent}{ret_dict.id}.pop({knob_name!r}, None)\n"
+                return _insert_line(source, insert_pos, line)
+    raise AnchorError(
+        f"knob {knob_name!r} not removable from {class_name}.declare()"
+    )
 
 
 def set_knob_default(source: str, class_name: str, knob_name: str,
-                     value: Any) -> str:
-    """Change a knob's default value in ``declare()``."""
+                     value: Any, *, package: str = "") -> str:
+    """Change a knob's default value in ``declare()``.
+
+    Falls back to inserting ``knobs[name] = Knob(new_default, ...)`` for
+    modes whose declare() builds knobs dynamically.
+    """
     method, _cls = _find_declare_body(source, class_name)
     tree = ast.parse(source)
     ret_dict = _find_return_dict_node(method)
-    if ret_dict is None:
-        raise AnchorError(f"{class_name}.declare() has no return dict")
-    if not isinstance(ret_dict, ast.Dict):
-        if isinstance(ret_dict, ast.Name):
-            ret_dict = _resolve_local_to_dict(method, ret_dict, tree)
-        if ret_dict is None or not isinstance(ret_dict, ast.Dict):
-            raise AnchorError(
-                f"{class_name}.declare() does not return a dict literal; "
-                "its knobs cannot be anchored statically"
-            )
 
-    for key_node, value_node in zip(ret_dict.keys, ret_dict.values):
-        resolved = None
-        if isinstance(key_node, ast.Constant) and isinstance(key_node.value, str):
-            resolved = key_node.value
-        elif isinstance(key_node, ast.Name):
-            resolved = _resolve_constant(tree, key_node)
-        if resolved != knob_name:
-            continue
-        return _patch_knob_default(source, tree, value_node, knob_name,
-                                   class_name, value)
+    if isinstance(ret_dict, ast.Dict):
+        for key_node, value_node in zip(ret_dict.keys, ret_dict.values):
+            resolved = None
+            if isinstance(key_node, ast.Constant) and isinstance(key_node.value, str):
+                resolved = key_node.value
+            elif isinstance(key_node, ast.Name):
+                resolved = _resolve_constant(tree, key_node)
+            if resolved != knob_name:
+                continue
+            return _patch_knob_default(source, tree, value_node, knob_name,
+                                       class_name, value)
 
-    known = _collect_known_knob_names(ret_dict, tree)
+    if isinstance(ret_dict, ast.Name):
+        resolved_dict = _resolve_local_to_dict(method, ret_dict, tree)
+        if resolved_dict is not None and isinstance(resolved_dict, ast.Dict):
+            for key_node, value_node in zip(resolved_dict.keys, resolved_dict.values):
+                resolved = None
+                if isinstance(key_node, ast.Constant) and isinstance(key_node.value, str):
+                    resolved = key_node.value
+                elif isinstance(key_node, ast.Name):
+                    resolved = _resolve_constant(tree, key_node)
+                if resolved != knob_name:
+                    continue
+                return _patch_knob_default(source, tree, value_node, knob_name,
+                                           class_name, value)
+        for stmt in method.body:
+            if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Subscript)):
+                sub = stmt.targets[0]
+                if (isinstance(sub.value, ast.Name) and sub.value.id == ret_dict.id
+                        and isinstance(sub.slice, ast.Constant)
+                        and sub.slice.value == knob_name):
+                    return _patch_knob_default(source, tree, stmt.value, knob_name,
+                                               class_name, value)
+        try:
+            mode_obj, _st = load_mode_from_source(source, class_name, package=package)
+            knobs = type(mode_obj).declare()
+            if knob_name in knobs:
+                old_knob = knobs[knob_name]
+                new_knob = Knob.from_spec({**old_knob.spec(), "default": value})
+                return add_knob(source, class_name, knob_name, new_knob)
+        except Exception:
+            pass
+
     raise AnchorError(
-        f"knob {knob_name!r} not found in {class_name}.declare(); "
-        f"known knobs: {known or 'none'}"
+        f"knob {knob_name!r} not anchorable in {class_name}.declare()"
     )
 
 
@@ -732,10 +1065,11 @@ def apply_code_op(
     """Apply an edit operation as a code patch, load the result, and validate.
 
     ``set_knob`` patches the source surgically (anchored rewrite).
-    Structural ops (insert, remove, parallelize, ...) expand through the
-    existing ``nn.edits`` planner, apply the resulting primitives on the
-    state dict to obtain the final state, then re-render ``build()`` and
-    ``declare()`` from that state.
+    Structural ops (insert, remove, parallelize, ...) expand into a plan
+    of primitive edits, then each primitive is applied as a minimal AST
+    edit to the source: ``add_node`` inserts a ``graph.add(Node(...))``
+    statement, ``connect`` inserts ``graph.connect(...)``, etc.  The
+    author's code outside the touched statements stays byte-identical.
     """
     from refactory_dsh.nn import edits as nn_edits
 
@@ -778,7 +1112,8 @@ def _apply_set_knob(
     value = op["value"]
 
     try:
-        new_source = set_knob_default(source, class_name, name, value)
+        new_source = set_knob_default(source, class_name, name, value,
+                                      package=package)
     except AnchorError:
         if name.endswith(_AUTO_SYSTEM_PROMPT_SUFFIX):
             mode_obj, _ = load_mode_from_source(source, class_name,
@@ -806,52 +1141,231 @@ def _apply_structural(
     graders: Sequence[str] = (),
     package: str = "",
 ) -> CodeEdit | Refusal:
-    """Apply a structural op by expanding it through ``nn.edits``, then
-    re-rendering ``build()`` and ``declare()`` from the resulting state."""
+    """Apply a structural op as minimal AST edits to the source.
+
+    The expand function produces a plan (list of primitive edits).  Each
+    primitive is applied directly to the source as a targeted AST edit —
+    ``add_node`` inserts a ``graph.add(Node(...))`` statement, ``connect``
+    inserts a ``graph.connect(...)`` statement, etc.  The author's code
+    outside the touched statements stays byte-identical.
+
+    No ``nn_edits.apply``, ``render_build`` or ``render_declare``: the code
+    IS the state.  Context for each primitive comes from reloading the
+    patched source.
+    """
     from refactory_dsh.nn import edits as nn_edits
-    from refactory_dsh.nn.edits import EditError
-    from refactory_dsh.render_mode import _insert_method
 
     try:
         _mode, orig_state = load_mode_from_source(source, class_name, package=package)
     except Exception as exc:
         return Refusal("E-load", f"cannot load source: {exc}")
 
+    op_name = op.get("op")
+    spec = nn_edits._specs().get(op_name)
+    if spec is None:
+        return Refusal("E-op", nn_edits._unknown_message(op_name))
+
+    if not spec.macro:
+        return Refusal("E-op", f"{op_name!r} is a primitive, not a structural op")
+
+    reason = nn_edits.precheck(op, orig_state)
+    if reason:
+        return Refusal("E-precondition", reason)
+
     try:
-        new_state = nn_edits.apply(op, orig_state, protected=protected)
-    except EditError as exc:
-        return Refusal(getattr(exc, "code", "E-precondition"), str(exc))
+        plan = spec.expand(op, dict(orig_state))
+    except Exception as exc:
+        return Refusal("E-precondition", str(exc))
 
-    new_build = render_build(new_state)
-    new_declare = render_declare(new_state)
-
-    tree = ast.parse(source)
-    cls_node = _find_class(tree, class_name)
-    if cls_node is None:
-        return Refusal("E-load", f"class {class_name!r} not found in source")
-
-    has_build = _find_method(cls_node, "build") is not None
-    has_declare = _find_method(cls_node, "declare") is not None
-
+    context_state = dict(orig_state)
     new_source = source
-    if has_build:
-        new_source = replace_build(new_source, class_name, new_build)
-    else:
-        new_source = _ensure_imports(new_source, {"Graph": _GRAPH_IMPORT,
-                                                   "Node": _GRAPH_IMPORT})
-        cls_node_new = _find_class(ast.parse(new_source), class_name)
-        new_source = _insert_method(new_source, cls_node_new, new_build)
+    try:
+        new_source = _ensure_build_override(new_source, class_name)
+    except AnchorError:
+        pass
+    try:
+        new_source = _ensure_declare_override(new_source, class_name)
+    except AnchorError:
+        pass
 
-    if has_declare:
-        new_source = replace_declare(new_source, class_name, new_declare)
-    else:
-        new_source = _ensure_imports(new_source, {"Knob": _KNOB_IMPORT})
-        cls_node_new = _find_class(ast.parse(new_source), class_name)
-        new_source = _insert_method(new_source, cls_node_new, new_declare)
+    for prim in plan:
+        try:
+            new_source = _apply_code_primitive(
+                new_source, class_name, prim, context_state,
+                package=package,
+            )
+        except (AnchorError, ValueError) as exc:
+            return Refusal(
+                getattr(exc, "code", "E-code-anchor"), str(exc),
+            )
+        try:
+            _m, context_state = load_mode_from_source(
+                new_source, class_name, package=package,
+            )
+        except Exception:
+            pass
 
-    return _load_and_check(new_source, class_name, source,
-                           protected=protected, frozen=frozen, graders=graders,
-                           package=package)
+    result = _load_and_check(new_source, class_name, source,
+                             protected=protected, frozen=frozen, graders=graders,
+                             package=package)
+    if isinstance(result, Refusal):
+        return result
+
+    from refactory_dsh.nn.core_ops import CORE_OPS, lost_inputs
+    if op_name in CORE_OPS:
+        lost = lost_inputs(orig_state, result.state)
+        if lost:
+            return Refusal("E-precondition", lost)
+
+    return result
+
+
+def _apply_code_primitive(
+    source: str,
+    class_name: str,
+    prim: dict[str, Any],
+    running_state: dict[str, Any],
+    *,
+    package: str = "",
+) -> str:
+    """Apply one primitive edit to the source as a minimal AST edit."""
+    op = prim.get("op")
+
+    if op == "add_node":
+        return _code_add_node(source, class_name, prim, running_state)
+    if op == "remove_node":
+        node_id = prim["id"]
+        source = remove_node(source, class_name, node_id)
+        graph = Graph.from_state(running_state["graph"])
+        node = graph.nodes.get(node_id)
+        if node is not None:
+            other_nodes = {nid: n for nid, n in graph.nodes.items()
+                          if nid != node_id}
+            other_readers: set[str] = set()
+            for n in other_nodes.values():
+                for _f, k in n.field_bindings:
+                    other_readers.add(k)
+                for k in (n.knobs or ()):
+                    other_readers.add(k)
+            for _field, knob in node.field_bindings:
+                if knob.startswith(f"{node_id}__") and knob not in other_readers:
+                    try:
+                        source = remove_knob(source, class_name, knob)
+                    except AnchorError:
+                        pass
+        return source
+    if op == "add_edge":
+        src = prim["source"]
+        dst = prim["target"]
+        cond = prim.get("condition")
+        return connect(source, class_name, src, dst, cond)
+    if op == "remove_edge":
+        src = prim["source"]
+        dst = prim["target"]
+        cond = prim.get("condition")
+        return disconnect(source, class_name, src, dst, cond)
+    if op == "set_knob":
+        name = prim["name"]
+        if "value" in prim:
+            return set_knob_default(source, class_name, name, prim["value"],
+                                    package=package)
+        return source
+    if op == "add_knob":
+        name = prim["name"]
+        spec = dict(prim.get("spec") or {})
+        knob_obj = Knob.from_spec(spec)
+        return add_knob(source, class_name, name, knob_obj)
+    if op == "remove_knob":
+        name = prim["name"]
+        try:
+            return remove_knob(source, class_name, name)
+        except AnchorError:
+            return source
+    raise ValueError(f"unknown primitive {op!r}")
+
+
+def _code_add_node(
+    source: str,
+    class_name: str,
+    prim: dict[str, Any],
+    running_state: dict[str, Any],
+) -> str:
+    """Apply ``add_node`` as AST edits: add graph.add, handle position edges,
+    add own knobs to declare()."""
+    from refactory_dsh.nn.edits import _own_bindings, _position
+    from refactory_dsh.nn.graph import Edge
+
+    node_state = dict(prim.get("node") or {})
+    if node_state.get("kind") == "agent" and "tool_policy" not in node_state:
+        node_state["tool_policy"] = "none"
+    node = Node.from_state(node_state)
+    kind, value = _position(prim.get("position"))
+    graph = Graph.from_state(running_state["graph"])
+
+    node, own_knobs = _own_bindings(
+        node, graph, running_state,
+        exact=prim.get("_exact") is True,
+        respec=prim.get("_respec") is True,
+    )
+
+    source = _ensure_imports(source, {"Graph": _GRAPH_IMPORT, "Node": _GRAPH_IMPORT})
+    insert_kw: dict[str, str] = {}
+    if kind == "before" and value:
+        insert_kw["before_node"] = value
+    elif kind == "after" and value:
+        insert_kw["after_node"] = value
+    elif kind == "start":
+        first_node = next(iter(graph.nodes), None)
+        if first_node:
+            insert_kw["before_node"] = first_node
+    source = add_node(source, class_name, node.to_state(), **insert_kw)
+
+    if kind == "after":
+        out_edges = graph.out_edges(value)
+        if len(out_edges) == 1:
+            edge = out_edges[0]
+            source = disconnect(source, class_name, edge.source, edge.target, edge.condition)
+            source = connect(source, class_name, value, node.id)
+            source = connect(source, class_name, node.id, edge.target, edge.condition)
+        elif not out_edges:
+            source = connect(source, class_name, value, node.id)
+
+        for data_node in graph.nodes.values():
+            if data_node.kind == "data" and data_node.subgraph_exit == value:
+                source = set_node_field(source, class_name, data_node.id,
+                                        "subgraph_exit", node.id)
+
+    elif kind == "before":
+        incoming = list(graph.in_edges(value))
+        for edge in incoming:
+            source = disconnect(source, class_name, edge.source, edge.target, edge.condition)
+            source = connect(source, class_name, edge.source, node.id, edge.condition)
+        source = connect(source, class_name, node.id, value)
+
+        for data_node in graph.nodes.values():
+            if data_node.kind == "data" and data_node.subgraph_entry == value:
+                source = set_node_field(source, class_name, data_node.id,
+                                        "subgraph_entry", node.id)
+
+    elif kind == "start":
+        old_start = graph.start
+        if old_start:
+            source = connect(source, class_name, node.id, old_start)
+
+    elif kind == "terminal":
+        from refactory_dsh.nn.edits import _data_pass_nodes
+        in_passes = _data_pass_nodes(graph)
+        for terminal in graph.terminals():
+            if terminal not in in_passes:
+                source = connect(source, class_name, terminal, node.id)
+
+    if own_knobs:
+        source = _ensure_imports(source, {"Knob": _KNOB_IMPORT})
+        for knob_name, entry in own_knobs.items():
+            knob_obj = Knob.from_spec(entry.get("spec") or {})
+            source = add_knob(source, class_name, knob_name, knob_obj)
+
+    return source
 
 
 def _promote_auto_knob(

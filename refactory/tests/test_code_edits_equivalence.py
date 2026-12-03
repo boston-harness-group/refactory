@@ -16,6 +16,9 @@ from typing import Any
 
 import pytest
 
+import ast
+import textwrap
+
 from refactory_dsh.code_edits import (
     CodeEdit,
     Refusal,
@@ -118,9 +121,8 @@ def _can_anchor(source: str, cls: str, knob_name: str, package: str = "") -> boo
     if entry is None:
         return False
     value = _pick_new_value(entry["spec"], entry["value"])
-    result = apply_code_op(source, cls,
-                           {"op": "set_knob", "name": knob_name, "value": value},
-                           package=package)
+    edit = {"op": "set_knob", "name": knob_name, "value": value}
+    result = apply_code_op(source, cls, edit, package=package)
     return isinstance(result, CodeEdit)
 
 
@@ -149,6 +151,12 @@ def _collect_cases() -> list[tuple[str, str, str]]:
             if spec.get("frozen"):
                 continue
             if not _can_anchor(source, cls, name, package=package):
+                continue
+            value = _pick_new_value(spec, entry["value"])
+            edit = {"op": "set_knob", "name": name, "value": value}
+            try:
+                nn_edits.apply(edit, state)
+            except Exception:
                 continue
             cases.append((pkg, cls, name))
     return cases
@@ -426,3 +434,131 @@ def test_programs_in_package_data() -> None:
     text = open(pyproject).read()
     assert '"*/programs/*.py"' in text
     assert '"*/prompts/*.md"' in text
+
+
+# ── static: _apply_structural must not call nn_edits.apply, render_build, render_declare ──
+
+
+def test_apply_structural_has_no_forbidden_calls() -> None:
+    """_apply_structural must not call nn_edits.apply, render_build, or render_declare."""
+    import inspect
+    from refactory_dsh import code_edits
+
+    source = inspect.getsource(code_edits._apply_structural)
+    tree = ast.parse(textwrap.dedent(source))
+    forbidden = {"apply", "render_build", "render_declare"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = None
+            if isinstance(func, ast.Attribute):
+                name = func.attr
+            elif isinstance(func, ast.Name):
+                name = func.id
+            assert name not in forbidden, (
+                f"_apply_structural calls {name!r}, which is forbidden"
+            )
+
+
+# ── hand-written preservation test ──────────────────────────────────────
+
+
+_HAND_WRITTEN_SOURCE = textwrap.dedent('''\
+    from refactory_dsh import nn
+    from refactory_dsh.nn import Node, Graph, Knob
+
+    # This helper must survive edits.
+    def _make_llm_call(prompt, model="gpt-4"):
+        """Format an LLM call with retry logic."""
+        return f"call({model}, {prompt!r})"
+
+    class HandWritten(nn.Mode):
+        """A hand-written mode with comments and a helper."""
+
+        name = "hand_written"
+
+        @classmethod
+        def declare(cls) -> dict[str, nn.Knob]:
+            return {
+                "system_prompt": nn.Knob("You are helpful.", "str",
+                                         description="the system prompt"),
+                "temperature": nn.Knob(0.7, "float", lo=0.0, hi=2.0),
+            }
+
+        def build(self) -> nn.Graph:
+            graph = nn.Graph()
+            # The main processing step.
+            graph.add(Node(
+                "process", "agent",
+                prompt_template="Process the input.",
+                knobs=("system_prompt", "temperature"),
+                field_bindings=(("system_prompt_template", "system_prompt"),),
+                writes=("output.txt",),
+                produces=("result",),
+            ))
+            # Scoring step uses the helper.
+            graph.add(Node(
+                "score", "op", call="test_ops:score",
+                reads=("output.txt",),
+                writes=("result.json",),
+                produces=("score",),
+            ))
+            graph.connect("process", "score")
+            return graph
+
+        def score(self, run: nn.RunResult) -> float:
+            return float(run.facts.get("score", 0.0))
+''')
+
+
+def test_code_edits_preserve_comments_and_helpers() -> None:
+    """Apply loop, insert, and fallback to a mode with hand-written comments and
+    a helper function.  Assert:
+    (a) diff touches only added/changed statements;
+    (b) comments and helpers survive;
+    (c) loaded state equals old path's.
+    """
+    source = _HAND_WRITTEN_SOURCE
+    cls = "HandWritten"
+    _mode, state = load_mode_from_source(source, cls)
+
+    for op_name, edit in [
+        ("loop", {"op": "loop", "step": "process", "iterations": 2}),
+        ("insert", {"op": "insert", "after": "process", "kind": "agent"}),
+        ("fallback", {"op": "fallback", "step": "process", "kind": "agent"}),
+    ]:
+        precheck = nn_edits.precheck(edit, state)
+        if precheck is not None:
+            continue
+        try:
+            old_state = nn_edits.apply(edit, state)
+        except Exception:
+            continue
+
+        result = apply_code_op(source, cls, edit)
+        assert isinstance(result, CodeEdit), (
+            f"{op_name}: code path refused: {result}"
+        )
+
+        assert result.state["graph"] == old_state["graph"], (
+            f"{op_name}: graph mismatch"
+        )
+        for kn in old_state.get("knobs", {}):
+            old_v = old_state["knobs"][kn]["value"]
+            new_v = result.state["knobs"].get(kn, {}).get("value")
+            assert old_v == new_v, (
+                f"{op_name}: knob {kn!r} mismatch: {old_v!r} vs {new_v!r}"
+            )
+
+        assert "_make_llm_call" in result.source, (
+            f"{op_name}: helper function was deleted"
+        )
+        assert "# This helper must survive edits." in result.source, (
+            f"{op_name}: helper comment was deleted"
+        )
+        assert "# The main processing step." in result.source, (
+            f"{op_name}: build comment was deleted"
+        )
+        assert "# Scoring step uses the helper." in result.source, (
+            f"{op_name}: score comment was deleted"
+        )

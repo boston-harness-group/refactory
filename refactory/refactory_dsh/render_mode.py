@@ -215,10 +215,13 @@ def add_knob_to_declare(source: str, class_name: str, knob_name: str,
         raise ValueError(f"class {class_name!r} not found")
     method = _find_method(cls, "declare")
     if method is None:
+        rendered = _render_knob(knob.spec(), knob.default)
         new_declare = (
             "    @classmethod\n"
             "    def declare(cls) -> dict[str, Knob]:\n"
-            f"        return {{{knob_name!r}: {_render_knob(knob.spec(), knob.default)}}}"
+            f"        return {{\n"
+            f"            {knob_name!r}: {rendered},\n"
+            f"        }}"
         )
         return _insert_method(source, cls, new_declare)
     if _knob_exists_in_declare(method, knob_name):
@@ -230,9 +233,23 @@ def add_knob_to_declare(source: str, class_name: str, knob_name: str,
             "add_knob_to_declare cannot insert into it"
         )
     source_lines = source.splitlines(keepends=True)
-    # Find the closing brace of the return dict and insert before it
     start_line = method.lineno - 1
     end_line = method.end_lineno or len(source_lines)
+    # declare() returns a variable — insert ``var[knob] = Knob(...)``
+    # before the return.  Must be checked FIRST because a method that
+    # returns a Name may still contain ``}`` from other dict literals.
+    if ret is not None and isinstance(ret, ast.Name):
+        for i in range(end_line - 1, start_line - 1, -1):
+            line = source_lines[i]
+            if line.lstrip().startswith("return "):
+                leading_ws = line[: len(line) - len(line.lstrip())]
+                prefix_len = len(leading_ws) + len(ret.id) + 2 + len(repr(knob_name)) + 4
+                rendered = _render_knob(knob.spec(), knob.default,
+                                        line_budget=100 - prefix_len - 1)
+                update_line = f"{leading_ws}{ret.id}[{knob_name!r}] = {rendered}\n"
+                source_lines.insert(i, update_line)
+                return "".join(source_lines)
+    # Find the closing brace of the return dict and insert before it
     for i in range(end_line - 1, start_line - 1, -1):
         line = source_lines[i]
         stripped = line.rstrip()
@@ -399,7 +416,8 @@ def _wrap_dict(d: dict) -> str:
     return "\n".join(result_lines)
 
 
-def _render_node_add(node: Node) -> str:
+def _render_node_add(node: Node, *, graph_var: str = "graph",
+                     indent: str = "        ") -> str:
     entries: list[tuple[str | None, Any]] = [
         (None, node.id),
         (None, node.kind),
@@ -418,11 +436,12 @@ def _render_node_add(node: Node) -> str:
         for name, val in entries
     ]
     joined = ", ".join(parts)
-    single_line = f"        graph.add(Node({joined}))"
+    single_line = f"{indent}{graph_var}.add(Node({joined}))"
     if len(single_line) <= 100:
         return single_line
 
-    threshold = _WRAP_WIDTH - len(_ARG_INDENT)
+    arg_indent = indent + "    "
+    threshold = _WRAP_WIDTH - len(arg_indent)
     wrapped: list[str] = []
     for (name, val), part in zip(entries, parts):
         if len(part) <= threshold:
@@ -437,16 +456,17 @@ def _render_node_add(node: Node) -> str:
             wrapped.append(part)
 
     return (
-        f"        graph.add(Node(\n{_ARG_INDENT}"
-        + f",\n{_ARG_INDENT}".join(wrapped)
-        + ",\n        ))"
+        f"{indent}{graph_var}.add(Node(\n{arg_indent}"
+        + f",\n{arg_indent}".join(wrapped)
+        + f",\n{indent}))"
     )
 
 
-def _render_connect(edge: Edge) -> str:
+def _render_connect(edge: Edge, *, graph_var: str = "graph",
+                    indent: str = "        ") -> str:
     if edge.condition:
-        return f"        graph.connect({edge.source!r}, {edge.target!r}, condition={edge.condition!r})"
-    return f"        graph.connect({edge.source!r}, {edge.target!r})"
+        return f"{indent}{graph_var}.connect({edge.source!r}, {edge.target!r}, condition={edge.condition!r})"
+    return f"{indent}{graph_var}.connect({edge.source!r}, {edge.target!r})"
 
 
 def _render_value(value: Any) -> str:
@@ -549,6 +569,15 @@ def _knob_exists_in_declare(method: ast.FunctionDef, knob_name: str) -> bool:
         for key in ret.keys:
             if isinstance(key, ast.Constant) and key.value == knob_name:
                 return True
+    if isinstance(ret, ast.Name):
+        for stmt in method.body:
+            if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Subscript)):
+                sub = stmt.targets[0]
+                if (isinstance(sub.value, ast.Name) and sub.value.id == ret.id
+                        and isinstance(sub.slice, ast.Constant)
+                        and sub.slice.value == knob_name):
+                    return True
     return False
 
 
