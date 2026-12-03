@@ -19,10 +19,12 @@ import json
 import logging
 import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from refactory_dsh.graph_op import attempt_op
+from refactory_dsh.invocations import WORKTREE_RECORD
 from refactory_dsh.nn import Graph, Node
 from refactory_dsh.nn.mode import STATE_VERSION
 from refactory_dsh.render_mode import (
@@ -183,18 +185,50 @@ def _render_stub_init(name: str, cls_name: str, mode_name: str) -> str:
     )
 
 
-def _commit_skeleton(repo: Path) -> None:
-    """Stage and commit the skeleton install into the scratch repo."""
-    import subprocess
+_GIT_ENV = {
+    "GIT_AUTHOR_NAME": "Refactory",
+    "GIT_AUTHOR_EMAIL": "refactory@localhost",
+    "GIT_COMMITTER_NAME": "Refactory",
+    "GIT_COMMITTER_EMAIL": "refactory@localhost",
+}
+
+
+def _commit_skeleton_in_worktree(workdir: Path, wt_path: Path) -> None:
+    """Stage and commit the skeleton install on the run's branch.
+
+    After committing, the run's worktree record is updated so both
+    ``base`` and ``head`` point at the new commit.  Every later diff
+    (delivery, reviews, scope advisory) measures only the builder's
+    change, not the skeleton.
+    """
+    env = {**os.environ, **_GIT_ENV}
+    subprocess.run(["git", "-C", str(wt_path), "add", "-A"],
+                   capture_output=True, check=True)
+    subprocess.run(
+        ["git", "-C", str(wt_path),
+         "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+         "-c", "commit.gpgsign=false",
+         "commit", "-q", "--no-verify", "--allow-empty",
+         "-m", "skeleton: install graph wiring"],
+        capture_output=True, check=True, env=env,
+    )
+    new_head = subprocess.run(
+        ["git", "-C", str(wt_path), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    record_path = workdir / WORKTREE_RECORD
+    if record_path.is_file():
+        record = json.loads(record_path.read_text())
+        record["base"] = new_head
+        record["head"] = new_head
+        record_path.write_text(json.dumps(record, indent=2) + "\n")
+
+
+def _commit_skeleton_in_repo(repo: Path) -> None:
+    """Commit the skeleton into a bare scratch repo (no run worktree)."""
+    env = {**os.environ, **_GIT_ENV}
     subprocess.run(["git", "-C", str(repo), "add", "-A"],
                    capture_output=True, check=True)
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Refactory",
-        "GIT_AUTHOR_EMAIL": "refactory@localhost",
-        "GIT_COMMITTER_NAME": "Refactory",
-        "GIT_COMMITTER_EMAIL": "refactory@localhost",
-    }
     subprocess.run(
         ["git", "-C", str(repo),
          "-c", "gc.auto=0", "-c", "maintenance.auto=false",
@@ -270,13 +304,20 @@ def build_skeleton(ctx: Any) -> dict[str, Any]:
     target_mode = revision_of.split("/", 1)[1] if "/" in revision_of else ""
     pkg_name = str(ctx.facts.get("name") or "")
 
-    # Install the skeleton into the scratch repo and commit it, so the
-    # builder's clone of the first attempt starts with the wiring in place.
-    package_dir = workdir / "package-repo"
-    if package_dir.is_dir() and (package_dir / ".git").exists():
-        mode_py = package_dir / "mode.py"
+    # Install the skeleton and commit it on the run's branch, so the
+    # builder's clone of the first attempt starts with the wiring.  The
+    # run's pinned base moves onto the skeleton commit, so every diff
+    # (delivery, reviews, scope advisory) measures only the builder's work.
+    record_path = workdir / WORKTREE_RECORD
+    wt_record = json.loads(record_path.read_text()) if record_path.is_file() else {}
+    wt_path = Path(wt_record["path"]) if wt_record.get("path") else None
+    install_dir = wt_path if wt_path and wt_path.is_dir() else (workdir / "package-repo")
+    if install_dir.is_dir() and (
+        (install_dir / ".git").exists() or (install_dir / ".git").is_file()
+    ):
+        mode_py = install_dir / "mode.py"
         if mode_py.is_file():
-            install_skeleton(workdir, package_dir, target_mode=target_mode)
+            install_skeleton(workdir, install_dir, target_mode=target_mode)
         elif applied:
             mode_name = target_mode or pkg_name.replace("-", "_")
             stub = _render_stub_mode(pkg_name, mode_name, state)
@@ -285,10 +326,13 @@ def build_skeleton(ctx: Any) -> dict[str, Any]:
                 w.capitalize()
                 for w in re.sub(r"[^a-zA-Z0-9]+", " ", mode_name).split()
             ) or "NewMode"
-            init_py = package_dir / "__init__.py"
+            init_py = install_dir / "__init__.py"
             if not init_py.is_file():
                 init_py.write_text(_render_stub_init(pkg_name, cls_name, mode_name))
-        _commit_skeleton(package_dir)
+        if wt_path and wt_path.is_dir():
+            _commit_skeleton_in_worktree(workdir, wt_path)
+        else:
+            _commit_skeleton_in_repo(install_dir)
 
     n_applied = len(applied)
     n_refused = len(refused)
