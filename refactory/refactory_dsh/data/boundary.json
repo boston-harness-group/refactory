@@ -304,6 +304,13 @@
       "until": "the split \u2014 the string becomes a cross-repo entry point identifier"
     },
     {
+      "source": "refactory/refactory_dsh/skeleton.py",
+      "target": "refactory_dsh.worktree",
+      "kind": "string-ref",
+      "reason": "advance_base called via subprocess to update both worktree records after skeleton commit",
+      "until": "the split \u2014 skeleton and worktree will be in separate repos"
+    },
+    {
       "source": "packages/bundle/graph/src/answerer.ts",
       "target": "refactory_dsh.reply",
       "kind": "string-ref",
