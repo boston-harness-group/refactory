@@ -232,7 +232,7 @@ def test_the_judge_sees_what_sent_the_attempt_back(tmp_path):
     first, second = (model.prompts[index] for index in _prompts(model, OVERWATCH_JUDGE_MARK))
     sent_back = "[code_reviewer] tool.py:1: prints the wrong word (why: the brief asks for built)"
     assert sent_back not in first
-    assert f"What sent this attempt back: {result.facts['review_feedback']}" in second
+    assert f"## What sent this attempt back\n{result.facts['review_feedback']}" in second
     assert sent_back in second
 
 
