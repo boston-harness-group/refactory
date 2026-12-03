@@ -60,4 +60,4 @@ copies = "refactory_dsh.run_inputs:rewrite"
 
 [tool.setuptools.package-data]
 refactory_dsh = ["*.mjs", "*.cjs", "patches/*.yml", "data/*.json", "data/examples/**/*"]
-refactory_packages = ["*/skillopt_prompts/*.md", "skillopt/generic_prompts/*.md", "spreadsheetbench/skills/*.md", "spreadsheetbench/*.json", "banking77/*.jsonl", "banking77/*.toml", "banking77/*.md"]
+refactory_packages = ["*/skillopt_prompts/*.md", "skillopt/generic_prompts/*.md", "spreadsheetbench/skills/*.md", "spreadsheetbench/*.json", "banking77/*.jsonl", "banking77/*.toml", "banking77/*.md", "*/programs/*.py", "*/prompts/*.md"]

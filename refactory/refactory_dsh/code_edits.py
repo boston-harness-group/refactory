@@ -29,6 +29,10 @@ from refactory_dsh.render_mode import (
     _ensure_imports,
     _GRAPH_IMPORT,
     _KNOB_IMPORT,
+    render_build,
+    render_declare,
+    replace_build,
+    replace_declare,
 )
 
 
@@ -664,19 +668,35 @@ _LOADER_COUNTER = 0
 
 def load_mode_from_source(
     source: str, class_name: str, *, package: str = "",
+    source_file: str = "",
 ) -> tuple[Mode, dict[str, Any]]:
     """Load a Mode class from source, return ``(instance, state_dict)``.
 
     *package* is the dotted package the source belongs to (e.g.
     ``"refactory_packages.banking77"``), so relative imports resolve.
+    *source_file* is the real path to the source file, so ``Path(__file__)``
+    inside the loaded module resolves sibling files (programs/, prompts/).
+    When omitted the package directory is used if the package is importable.
     """
     global _LOADER_COUNTER
     _LOADER_COUNTER += 1
     module_name = f"_code_edits_loader_{_LOADER_COUNTER}"
     full_name = f"{package}.{module_name}" if package else module_name
 
+    file_path = source_file
+    if not file_path and package:
+        import importlib, os
+        try:
+            pkg_mod = importlib.import_module(package)
+        except ImportError:
+            pkg_mod = None
+        if pkg_mod is not None and hasattr(pkg_mod, "__path__"):
+            pkg_dirs = list(pkg_mod.__path__)
+            if pkg_dirs:
+                file_path = os.path.join(pkg_dirs[0], f"{module_name}.py")
+
     mod = types.ModuleType(full_name)
-    mod.__file__ = f"<code_edits:{module_name}>"
+    mod.__file__ = file_path or f"<code_edits:{module_name}>"
     mod.__package__ = package
     mod.__loader__ = None
     if package:
@@ -699,19 +719,6 @@ def load_mode_from_source(
 
 # ── apply_code_op ────────────────────────────────────────────────────────
 
-#: Operations supported in Phase 1 (non-structural).
-_PHASE1_OPS = frozenset({"set_knob"})
-
-#: Structural ops deferred to Phase 2.
-_STRUCTURAL_OPS = frozenset({
-    "add_node", "remove_node", "connect", "disconnect",
-    "set_node_field", "insert", "insert_after", "insert_before",
-    "remove", "wrap", "unwrap", "parallelize", "serialize",
-    "split", "merge", "route", "map", "branch", "rewire",
-    "fallback", "loop",
-})
-
-
 def apply_code_op(
     source: str,
     class_name: str,
@@ -724,31 +731,25 @@ def apply_code_op(
 ) -> CodeEdit | Refusal:
     """Apply an edit operation as a code patch, load the result, and validate.
 
-    Phase 1 supports ``set_knob`` → ``set_knob_default``.  Structural ops
-    return ``Refusal("E-not-yet", ...)``.
+    ``set_knob`` patches the source surgically (anchored rewrite).
+    Structural ops (insert, remove, parallelize, ...) expand through the
+    existing ``nn.edits`` planner, apply the resulting primitives on the
+    state dict to obtain the final state, then re-render ``build()`` and
+    ``declare()`` from that state.
     """
-    op_name = op.get("op")
+    from refactory_dsh.nn import edits as nn_edits
 
-    if op_name in _STRUCTURAL_OPS or op_name not in _PHASE1_OPS:
-        if op_name is not None and (op_name in _STRUCTURAL_OPS or
-                                     op_name in {"add_knob", "remove_knob",
-                                                 "add_edge", "remove_edge",
-                                                 "set_field"}):
-            return Refusal("E-not-yet",
-                           f"structural op {op_name!r} is not yet supported as a code edit; "
-                           "Phase 2 will add it")
-        from refactory_dsh.nn.edits import unknown
-        msg = unknown(op_name)
-        if msg:
-            return Refusal("E-op", msg)
-        return Refusal("E-not-yet",
-                       f"op {op_name!r} is not yet supported as a code edit")
+    op_name = op.get("op")
+    msg = nn_edits.unknown(op_name)
+    if msg:
+        return Refusal("E-op", msg)
 
     if op_name == "set_knob":
         return _apply_set_knob(source, class_name, op, protected=protected,
                                frozen=frozen, graders=graders, package=package)
 
-    return Refusal("E-not-yet", f"op {op_name!r} is not yet supported as a code edit")
+    return _apply_structural(source, class_name, op, protected=protected,
+                             frozen=frozen, graders=graders, package=package)
 
 
 _AUTO_SYSTEM_PROMPT_SUFFIX = "__system_prompt"
@@ -789,6 +790,64 @@ def _apply_set_knob(
         else:
             return Refusal("E-code-anchor",
                            f"knob {name!r} not found in {class_name}.declare()")
+
+    return _load_and_check(new_source, class_name, source,
+                           protected=protected, frozen=frozen, graders=graders,
+                           package=package)
+
+
+def _apply_structural(
+    source: str,
+    class_name: str,
+    op: dict[str, Any],
+    *,
+    protected: Sequence[str] = (),
+    frozen: Sequence[str] = (),
+    graders: Sequence[str] = (),
+    package: str = "",
+) -> CodeEdit | Refusal:
+    """Apply a structural op by expanding it through ``nn.edits``, then
+    re-rendering ``build()`` and ``declare()`` from the resulting state."""
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.edits import EditError
+    from refactory_dsh.render_mode import _insert_method
+
+    try:
+        _mode, orig_state = load_mode_from_source(source, class_name, package=package)
+    except Exception as exc:
+        return Refusal("E-load", f"cannot load source: {exc}")
+
+    try:
+        new_state = nn_edits.apply(op, orig_state, protected=protected)
+    except EditError as exc:
+        return Refusal(getattr(exc, "code", "E-precondition"), str(exc))
+
+    new_build = render_build(new_state)
+    new_declare = render_declare(new_state)
+
+    tree = ast.parse(source)
+    cls_node = _find_class(tree, class_name)
+    if cls_node is None:
+        return Refusal("E-load", f"class {class_name!r} not found in source")
+
+    has_build = _find_method(cls_node, "build") is not None
+    has_declare = _find_method(cls_node, "declare") is not None
+
+    new_source = source
+    if has_build:
+        new_source = replace_build(new_source, class_name, new_build)
+    else:
+        new_source = _ensure_imports(new_source, {"Graph": _GRAPH_IMPORT,
+                                                   "Node": _GRAPH_IMPORT})
+        cls_node_new = _find_class(ast.parse(new_source), class_name)
+        new_source = _insert_method(new_source, cls_node_new, new_build)
+
+    if has_declare:
+        new_source = replace_declare(new_source, class_name, new_declare)
+    else:
+        new_source = _ensure_imports(new_source, {"Knob": _KNOB_IMPORT})
+        cls_node_new = _find_class(ast.parse(new_source), class_name)
+        new_source = _insert_method(new_source, cls_node_new, new_declare)
 
     return _load_and_check(new_source, class_name, source,
                            protected=protected, frozen=frozen, graders=graders,

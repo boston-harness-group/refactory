@@ -66,7 +66,7 @@
   "knob_specs": {
     "program": {
       "default": "import numpy as np, json\n\ndef main(inp):\n    rng = np.random.default_rng(seed=42)\n    points = rng.random((13, 2))\n    pts = [[float(p[0]), float(p[1])] for p in points]\n    content = json.dumps({\"points\": pts})\n    return {\"facts\": {}, \"files\": {\"construction.json\": content}}\n",
-      "kind": "str",
+      "kind": "code",
       "lo": null,
       "hi": null,
       "enum": [],

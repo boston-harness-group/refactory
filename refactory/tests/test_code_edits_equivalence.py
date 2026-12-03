@@ -85,9 +85,11 @@ _SEALED_SCRIPT_STUB = (
 
 def _pick_new_value(spec: dict[str, Any], current: Any) -> Any:
     kind = spec.get("kind", "str")
-    if kind == "str":
+    if kind in ("str", "code"):
         if isinstance(current, str) and "def main(inp)" in current:
             return _SEALED_SCRIPT_STUB
+        if kind == "code":
+            return 'import json\n\ndef main(inp):\n    return {"facts": {}, "files": {}}\n'
         return "TEST_VALUE_CHANGED"
     if kind == "int":
         lo = spec.get("lo") or 0
@@ -236,22 +238,67 @@ def test_unanchorable_refused(pkg: str, cls: str, knob_name: str) -> None:
     assert result.code == "E-code-anchor", f"expected E-code-anchor, got {result.code}"
 
 
-# ── structural ops refuse with E-not-yet ────────────────────────────────
+# ── structural-op equivalence ───────────────────────────────────────────
+
+def _collect_structural_cases() -> list[tuple[str, str, str, dict]]:
+    """For each mode × core op, sample one edit that applies and validates."""
+    import random
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.core_ops import CORE_OPS, sample as core_sample
+    from refactory_dsh.nn.validate import validate_state
+
+    cases: list[tuple[str, str, str, dict]] = []
+    seed = 42
+    for pkg, cls, src in MODES:
+        source = _mode_source(pkg, src)
+        package = f"refactory_packages.{pkg}"
+        try:
+            _mode, state = load_mode_from_source(source, cls, package=package)
+        except Exception:
+            continue
+        for op_name in CORE_OPS:
+            for attempt in range(5):
+                rng = random.Random(seed + attempt)
+                edit = core_sample(op_name, state, rng)
+                if nn_edits.precheck(edit, state) is not None:
+                    continue
+                try:
+                    result = nn_edits.apply(edit, state)
+                except Exception:
+                    continue
+                if validate_state(result, resolve_calls=False):
+                    continue
+                cases.append((pkg, cls, op_name, edit))
+                break
+            seed += 5
+    return cases
 
 
-@pytest.mark.parametrize("op_name", [
-    "add_node", "remove_node", "insert", "insert_after", "insert_before",
-    "remove", "wrap", "unwrap", "parallelize", "serialize",
-    "split", "merge", "route", "map", "branch", "rewire",
-    "fallback", "loop",
-])
-def test_structural_ops_not_yet(op_name: str) -> None:
-    """Structural ops return Refusal(E-not-yet) in Phase 1."""
-    source = _mode_source("banking77")
-    result = apply_code_op(source, "Route", {"op": op_name},
-                           package="refactory_packages.banking77")
-    assert isinstance(result, Refusal)
-    assert result.code == "E-not-yet"
+_STRUCTURAL = _collect_structural_cases()
+_STRUCTURAL_IDS = [f"{pkg}/{cls}/{op}" for pkg, cls, op, _e in _STRUCTURAL]
+
+
+@pytest.mark.parametrize("pkg,cls,op_name,edit", _STRUCTURAL, ids=_STRUCTURAL_IDS)
+def test_structural_equivalence(pkg: str, cls: str, op_name: str, edit: dict) -> None:
+    """A structural op via code-patch produces the same state as nn.edits.apply."""
+    from refactory_dsh.nn import edits as nn_edits
+
+    source = _mode_source(pkg, _source_file(pkg, cls))
+    package = f"refactory_packages.{pkg}"
+    _mode, orig_state = load_mode_from_source(source, cls, package=package)
+
+    old_state = nn_edits.apply(edit, orig_state)
+    result = apply_code_op(source, cls, edit, package=package)
+    assert isinstance(result, CodeEdit), f"code path refused: {result}"
+    new_state = result.state
+
+    assert old_state["graph"] == new_state["graph"], "graph mismatch"
+    for kn in old_state.get("knobs", {}):
+        old_v = old_state["knobs"][kn]["value"]
+        new_v = new_state["knobs"].get(kn, {}).get("value")
+        assert old_v == new_v, f"knob {kn!r} value mismatch: {old_v!r} vs {new_v!r}"
+    assert old_state.get("ports") == new_state.get("ports"), "ports mismatch"
+    assert old_state.get("memory") == new_state.get("memory"), "memory mismatch"
 
 
 # ── mutation tests ───────────────────────────────────────────────────────
@@ -341,3 +388,41 @@ def test_unknown_op_refused() -> None:
     result = apply_code_op(source, "Route", {"op": "bogus_op"},
                            package="refactory_packages.banking77")
     assert isinstance(result, Refusal)
+
+
+# ── code knob kind and file-backed programs ────────────────────────────
+
+
+def test_discovery_math_programs_are_files() -> None:
+    """The three discovery_math programs live in programs/ and load correctly."""
+    pkg_dir = os.path.join(
+        os.path.dirname(__file__), "..", "refactory_packages", "discovery_math",
+    )
+    for name in ("circle_packing", "heilbronn", "c2"):
+        path = os.path.join(pkg_dir, "programs", f"{name}.py")
+        assert os.path.isfile(path), f"programs/{name}.py not found"
+        code = open(path).read()
+        assert "def main(inp)" in code, f"programs/{name}.py has no main(inp)"
+
+
+def test_discovery_math_code_knob_kind() -> None:
+    """discovery_math modes declare a 'code' knob whose value is the program file."""
+    for pkg, cls in [("discovery_math", "CirclePackingProgram"),
+                     ("discovery_math", "HeilbronnProgram"),
+                     ("discovery_math", "C2Program")]:
+        source = _mode_source(pkg)
+        package = f"refactory_packages.{pkg}"
+        _mode, state = load_mode_from_source(source, cls, package=package)
+        prog = state["knobs"]["program"]
+        assert prog["spec"]["kind"] == "code"
+        assert "def main(inp)" in prog["value"]
+
+
+def test_programs_in_package_data() -> None:
+    """pyproject.toml ships programs/ and prompts/ as package data."""
+    pyproject = os.path.join(
+        os.path.dirname(__file__), "..", "pyproject.toml",
+    )
+    text = open(pyproject).read()
+    assert '"*/programs/*.py"' in text
+    assert '"*/prompts/*.md"' in text

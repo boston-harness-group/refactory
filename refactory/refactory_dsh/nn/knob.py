@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 #: Kinds a knob may declare. ``enum`` holds its accepted values in ``enum``.
-KINDS = ("int", "float", "bool", "str", "enum")
+#: ``code`` is a string whose value must parse as Python.
+KINDS = ("int", "float", "bool", "str", "enum", "code")
 
 _SPEC_FIELDS = frozenset(
     {"default", "kind", "lo", "hi", "enum", "frozen", "description", "values",
@@ -66,15 +67,15 @@ class Knob:
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
             raise KnobError(f"unknown knob kind {self.kind!r}; known: {list(KINDS)}")
-        if self.required and self.kind != "str":
-            raise KnobError("only a 'str' knob may be required")
+        if self.required and self.kind not in ("str", "code"):
+            raise KnobError("only a 'str' or 'code' knob may be required")
         if self.kind == "enum" and not self.enum:
             raise KnobError("an 'enum' knob must declare at least one accepted value")
         if self.kind != "enum" and self.enum:
             raise KnobError(f"'{self.kind}' knob must not declare enum values")
-        if self.values and self.kind != "str":
+        if self.values and self.kind not in ("str", "code"):
             raise KnobError(
-                f"only a 'str' knob may declare values; '{self.kind}' has enum or bounds"
+                f"only a 'str' or 'code' knob may declare values; '{self.kind}' has enum or bounds"
             )
         if any(not isinstance(value, str) for value in self.values):
             raise KnobError("every value of a 'str' knob must be a string")
@@ -104,6 +105,16 @@ class Knob:
         if self.kind == "str":
             if not isinstance(value, str):
                 raise KnobError(f"expected a string, got {value!r}")
+            return value
+
+        if self.kind == "code":
+            if not isinstance(value, str):
+                raise KnobError(f"expected a string, got {value!r}")
+            import ast as _ast
+            try:
+                _ast.parse(value)
+            except SyntaxError as exc:
+                raise KnobError(f"code knob value is not valid Python: {exc}") from exc
             return value
 
         if not _is_number(value):
@@ -145,7 +156,7 @@ class Knob:
         """
         if self.kind == "enum":
             return self.enum
-        if self.kind == "str":
+        if self.kind in ("str", "code"):
             return self.values
         return ()
 
@@ -169,7 +180,7 @@ class Knob:
             low = int(self.lo if self.lo is not None else 0)
             high = int(self.hi if self.hi is not None else low + 10)
             return [value for value in range(low, high + 1) if value != current]
-        if self.kind == "str":
+        if self.kind in ("str", "code"):
             return _mutations(str(current if current is not None else self.default))
         return []
 

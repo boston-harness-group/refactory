@@ -291,7 +291,7 @@
         "panel": "Mode picker; sealed-script candidate for the second autocorrelation inequality."
       },
       "purpose": "sealed-script candidate for C2 (second autocorrelation inequality). The candidate program constructs a sampled nonnegative function and writes construction.json; the scorer computes C2(f) normalised against the best known value (0.96359).",
-      "reviewed_schema": "a384f2d63f24cf7dd09ac528ef37822bc219579c7fcd815f465c6fd6f51aecef"
+      "reviewed_schema": "964a3656d582a4ca36232e2b1dfd008c266b9eb515f05d2bd19a4eb56054cd24"
     },
     "discovery_math/circle_packing": {
       "doc": "refactory/docs/tasks.md",
@@ -307,7 +307,7 @@
         "panel": "Mode picker; sealed-script candidate for circle packing in the unit square."
       },
       "purpose": "sealed-script candidate for circle packing (26 circles in [0,1]^2, maximise sum of radii). The candidate program constructs circles and writes construction.json; the scorer validates geometry (tolerance 1e-9) and normalises against the best known value (2.6359830849).",
-      "reviewed_schema": "e4ae32887f2f21b59a2d5d0c35a820cac44d4a4e1a9927181dfea7977597b1c7"
+      "reviewed_schema": "cd2ece62e916377f8e3a04b97957516092edb8206c9ff0cbb3137329e9fcc8e1"
     },
     "discovery_math/heilbronn": {
       "doc": "refactory/docs/tasks.md",
@@ -323,7 +323,7 @@
         "panel": "Mode picker; sealed-script candidate for the Heilbronn problem (13 points, convex)."
       },
       "purpose": "sealed-script candidate for Heilbronn (13 points in a convex region, maximise min triangle area / hull area). The candidate program places points and writes construction.json; the scorer uses exact rational arithmetic and normalises against the best known value (0.030936889).",
-      "reviewed_schema": "dcbaefc8d184463c2deacf17f303324f531bc6c5ae7909fd3dc63344418562c6"
+      "reviewed_schema": "437e6e1e74de8d883afa433931839fcbcee3919e1bcecf33f323a54b5b9fd7be"
     },
     "fix_pack/make_pass": {
       "doc": "refactory/docs/tutorials/01-write-a-mode.md",

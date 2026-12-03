@@ -2,12 +2,16 @@
 
 The graph is ``data -> construct -> finish``: the data node iterates the
 single-item dataset, the construct step runs the candidate program (a knob),
-and finish publishes the score.
+and finish publishes the score.  Programs live in ``programs/``.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from refactory_dsh import nn
 from refactory_dsh.snippet import RUN
+
+_PROGRAMS = Path(__file__).parent / "programs"
 
 OPS = "refactory_packages.discovery_math.ops"
 _TASKS = "refactory_packages.discovery_math.tasks"
@@ -16,7 +20,7 @@ _TASKS = "refactory_packages.discovery_math.tasks"
 def _build_graph(task_ref: str, starting_program: str) -> tuple[dict[str, nn.Knob], nn.Graph]:
     knobs = {
         "program": nn.Knob(
-            starting_program, "str", required=True,
+            starting_program, "code", required=True,
             description="the candidate Python program (defines main(inp) "
                         "and writes construction.json)",
         ),
@@ -51,15 +55,13 @@ class CirclePackingProgram(nn.Mode):
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
-        from .tasks import CIRCLE_PACKING_PROGRAM
-        knobs, _ = _build_graph(f"{_TASKS}:CirclePackingTask",
-                                CIRCLE_PACKING_PROGRAM)
+        program = (_PROGRAMS / "circle_packing.py").read_text()
+        knobs, _ = _build_graph(f"{_TASKS}:CirclePackingTask", program)
         return knobs
 
     def build(self) -> nn.Graph:
-        from .tasks import CIRCLE_PACKING_PROGRAM
-        _, graph = _build_graph(f"{_TASKS}:CirclePackingTask",
-                                CIRCLE_PACKING_PROGRAM)
+        program = (_PROGRAMS / "circle_packing.py").read_text()
+        _, graph = _build_graph(f"{_TASKS}:CirclePackingTask", program)
         return graph
 
     def score(self, run: nn.RunResult) -> float:
@@ -75,15 +77,13 @@ class HeilbronnProgram(nn.Mode):
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
-        from .tasks import HEILBRONN_PROGRAM
-        knobs, _ = _build_graph(f"{_TASKS}:HeilbronnTask",
-                                HEILBRONN_PROGRAM)
+        program = (_PROGRAMS / "heilbronn.py").read_text()
+        knobs, _ = _build_graph(f"{_TASKS}:HeilbronnTask", program)
         return knobs
 
     def build(self) -> nn.Graph:
-        from .tasks import HEILBRONN_PROGRAM
-        _, graph = _build_graph(f"{_TASKS}:HeilbronnTask",
-                                HEILBRONN_PROGRAM)
+        program = (_PROGRAMS / "heilbronn.py").read_text()
+        _, graph = _build_graph(f"{_TASKS}:HeilbronnTask", program)
         return graph
 
     def score(self, run: nn.RunResult) -> float:
@@ -99,13 +99,13 @@ class C2Program(nn.Mode):
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
-        from .tasks import C2_PROGRAM
-        knobs, _ = _build_graph(f"{_TASKS}:C2Task", C2_PROGRAM)
+        program = (_PROGRAMS / "c2.py").read_text()
+        knobs, _ = _build_graph(f"{_TASKS}:C2Task", program)
         return knobs
 
     def build(self) -> nn.Graph:
-        from .tasks import C2_PROGRAM
-        _, graph = _build_graph(f"{_TASKS}:C2Task", C2_PROGRAM)
+        program = (_PROGRAMS / "c2.py").read_text()
+        _, graph = _build_graph(f"{_TASKS}:C2Task", program)
         return graph
 
     def score(self, run: nn.RunResult) -> float:
