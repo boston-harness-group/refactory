@@ -20,7 +20,6 @@ from typing import Any, Mapping, Sequence
 from refactory_dsh.nn.graph import Graph, Node
 from refactory_dsh.nn.knob import Knob
 from refactory_dsh.nn.mode import Mode
-from refactory_dsh.nn.validate import validate_state as _validate_state
 from refactory_dsh.render_mode import (
     _find_class,
     _find_method,
@@ -1555,10 +1554,6 @@ def _load_and_check(
         mode, state = load_mode_from_source(new_source, class_name, package=package)
     except Exception as exc:
         return Refusal("E-load", f"patched source cannot be loaded: {exc}")
-
-    issues = _validate_state(state, resolve_calls=False)
-    if issues:
-        return Refusal("E-validate", "; ".join(str(e) for e in issues))
 
     from refactory_dsh.nn.edits import protected_violation
     orig_state: dict[str, Any] = {}

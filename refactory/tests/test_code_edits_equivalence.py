@@ -681,10 +681,18 @@ def test_code_edits_preserve_comments_and_helpers() -> None:
 
 def test_nn_edits_apply_is_not_called_during_a_code_path_loop_run(tmp_path, monkeypatch):
     """A whole outer-loop run on a mode with anchorable source must never call
-    nn_edits.apply.  The monkeypatch makes it raise so any call is caught."""
+    nn_edits.apply on the candidate-evolution path.  Request-building functions
+    (composition examples, _completed) may still use it on synthetic states
+    that have no source."""
+    import traceback
     original_apply = nn_edits.apply
 
+    _REQUEST_MODULES = ("optim/request/composition.py", "optim/request/items.py")
+
     def _guarded_apply(edit, state, **kw):
+        stack = "".join(traceback.format_stack())
+        if any(mod in stack for mod in _REQUEST_MODULES):
+            return original_apply(edit, state, **kw)
         op = edit.get("op", "?") if isinstance(edit, dict) else "?"
         raise AssertionError(
             f"nn_edits.apply was called on the code path (op={op})"
