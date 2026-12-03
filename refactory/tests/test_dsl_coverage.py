@@ -449,7 +449,7 @@ def test_an_operation_whose_fields_take_tools_is_one_the_map_says_makes_a_tool_s
         assert op in _created("tools"), op
 
 
-@pytest.mark.parametrize("preset", ["broad", "structure", "conservative"])
+@pytest.mark.parametrize("preset", ["broad", "conservative"])
 def test_the_tools_bullet_names_only_the_operations_this_run_offers(preset):
     offered = {c["op"] for c in nn_edits.catalogue(preset)}
     assert _named_in_tools_line(offered) == offered & set(_created("tools")), preset

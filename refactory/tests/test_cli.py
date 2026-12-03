@@ -1199,3 +1199,57 @@ def test_ceo_refuses_a_broken_git_target_without_traceback(tmp_path, monkeypatch
     captured = capsys.readouterr()
     assert "refactory:" in captured.err
     assert "\nTraceback" not in captured.err
+
+
+def test_version_flag(capsys):
+    code = cli.main(["--version"])
+    assert code == 0
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("refactory ")
+    from importlib import metadata
+    assert out == f"refactory {metadata.version('refactory-dsh')}"
+
+
+def test_versions_agree():
+    """Both pyproject versions and the installed version are consistent with CHANGELOG.
+
+    Release versions (no ``.dev``) must equal the first ``## vX.Y.Z`` heading.
+    Dev versions (``.devN``) must have a release part strictly greater than it.
+    ``## Unreleased`` is skipped when looking for the first versioned heading.
+    """
+    import tomllib
+    from importlib import metadata
+    from packaging.version import Version
+
+    root = Path(__file__).resolve().parents[2]
+    changelog = (root / "CHANGELOG.md").read_text()
+    match = re.search(r"^## v(\d+\.\d+\.\d+)", changelog, re.M)
+    assert match, "no versioned heading in CHANGELOG.md"
+    changelog_version = Version(match.group(1))
+
+    with open(root / "pyproject.toml", "rb") as f:
+        root_version = tomllib.load(f)["project"]["version"]
+    with open(root / "refactory" / "pyproject.toml", "rb") as f:
+        pkg_version = tomllib.load(f)["project"]["version"]
+    installed_version = metadata.version("refactory-dsh")
+
+    assert root_version == pkg_version, (
+        f"root pyproject {root_version} != refactory pyproject {pkg_version}")
+    assert root_version == installed_version, (
+        f"root pyproject {root_version} != installed {installed_version}")
+
+    v = Version(root_version)
+    if v.is_devrelease:
+        release_part = Version(v.base_version)
+        assert release_part > changelog_version, (
+            f"dev version {v} release part {release_part} must be > "
+            f"CHANGELOG heading {changelog_version}")
+    else:
+        assert v == changelog_version, (
+            f"release version {v} != CHANGELOG heading {changelog_version}")
+
+
+def test_pin_without_subcommand_exits_nonzero():
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["pin"])
+    assert exc_info.value.code == 2

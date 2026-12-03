@@ -1155,6 +1155,17 @@ def test_presets_are_closed():
         nn.edits.enabled("nonsense")
 
 
+def test_structure_preset_is_refused():
+    with pytest.raises(nn.edits.EditError, match="never implemented"):
+        nn.edits.enabled("structure")
+
+
+def test_structure_preset_profile_names_broad():
+    from refactory_dsh import profiles
+    with pytest.raises(profiles.ProfileError, match="broad"):
+        profiles.normalize({"edit_preset": "structure"})
+
+
 def test_catalogue_excludes_removed_free_form_ops():
     """F14 guard: replace_node and set_node_field must never reappear in the
     edit catalogue.  Without this test, re-adding their ``_primitive()``

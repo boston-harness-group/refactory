@@ -359,6 +359,8 @@ def _next_free_port(start: int, limit: int = 10) -> int | None:
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Whether this machine can run a mode, and what to do about anything missing."""
+    from importlib import metadata as _meta
+    print(f"refactory {_meta.version('refactory-dsh')}")
     checks: list[tuple[str, bool | None, str]] = []
     interpreter = Path(sys.executable)
     version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
@@ -818,7 +820,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # ── pin management ──
     pin_group = sub.add_parser("pin", help="manage driver pins")
-    pin_sub = pin_group.add_subparsers(dest="pin_action")
+    pin_sub = pin_group.add_subparsers(dest="pin_action", required=True)
     pin_sub.add_parser("list", help="list all pins with commit, creation time and driver checkout")
     pin_sub.add_parser("prune", help="remove pins no run refers to")
 
@@ -859,6 +861,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Dispatch one verb onto the module that owns it."""
     argv = list(sys.argv[1:] if argv is None else argv)
+
+    if argv == ["--version"]:
+        from importlib import metadata
+        print(f"refactory {metadata.version('refactory-dsh')}")
+        return 0
 
     # The run-reading verbs and the package verbs take the console's and the
     # registry's own arguments verbatim -- including flags -- so they are forwarded

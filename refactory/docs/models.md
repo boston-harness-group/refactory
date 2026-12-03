@@ -84,7 +84,7 @@ A GUI run does not reach this: the GUI opens a run with the session's model (`wf
 | GUI CEO and children | The session's model, passed to the run's workers as its route by `wf_open`: Settings → Models' choice (the same stored choice) unless the session picked another, or the harness's built-in default when nothing was ever saved |
 | `package smoke --model`, `doctor` | The stored choice, or `--provider`/`--model` |
 | `--worker-backend codex` / `claude_code` | Workers keep their product's own model settings; a local CEO still runs on the stored choice |
-| `openshell` worker backend | Out of the stored choice's scope: the run's graph runs in the sandbox, whose only inference path is the OpenShell gateway's verified `claude-code` provider. No route is passed in: workers in the sandbox run on the sandbox's own default, a gateway without that provider is refused at dispatch, and a run that needs the CEO is refused by the graph runner, which takes no default |
+| `openshell` worker backend (experimental: depends on code being retired and may change) | Out of the stored choice's scope: the run's graph runs in the sandbox, whose only inference path is the OpenShell gateway's verified `claude-code` provider. No route is passed in: workers in the sandbox run on the sandbox's own default, a gateway without that provider is refused at dispatch, and a run that needs the CEO is refused by the graph runner, which takes no default |
 
 `refactory runtime` shows the route a run here would use and where each part came from (`model_route`: `flag`, `project file`, `environment`, `stored choice`, or `none`, plus each `node route` and `role route`); `.refactory/workers/*.json` receipts establish the selected backend, observed runtime route, version and usage. Requested settings are separate from observed settings. Explicit `node_routes` override `role_routes`, which override the run settings; an empty DSH route takes the stored choice. Switching backend clears inherited provider/model/effort unless the override supplies them. A provider route declared in one DSH profile's settings is invisible to the nested headless runtime a DSH worker runs; declare such routes for workers with [`provider_config`](worker-routing.md) in `refactory.workers.json`.
 
@@ -271,7 +271,7 @@ External workers refuse token-limited launches because complete nested accountin
 
 Observe-only patches on the pinned DSH providers emit whitelisted route/usage metadata through Cordis. They do not copy raw protocol traffic, prompts, commands, paths, reasoning or credentials into the parent conversation. The protocol and product lifecycle remain owned by the existing provider bundles. Official integration contracts: [Codex App Server](https://learn.chatgpt.com/docs/app-server), [Codex SDK](https://learn.chatgpt.com/docs/codex-sdk), [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview).
 
-Worker receipts also feed [live activity](live-control.md); saved [profiles](optimization-profiles.md) retain requested routes in their exact launch snapshot. Configuration readiness is not execution evidence. DSH completed the bounded CLI and native GUI task. Codex and Claude Code completed the CLI task with explicit edit permissions and the native GUI task with the new `skip` default. Earlier native-policy failures remain documented as permission controls; see the [validation record](release-validation-20260926.md).
+Worker receipts also feed [live activity](live-control.md); saved [profiles](optimization-profiles.md) retain requested routes in their exact launch snapshot. Configuration readiness is not execution evidence. DSH completed the bounded CLI and native GUI task. Codex and Claude Code completed the CLI task with explicit edit permissions and the native GUI task with the new `skip` default. Earlier native-policy failures remain documented as permission controls; see the [validation record](../../docs/archive/refactory-docs/release-validation-20260926.md).
 
 ### Where worker sessions are kept
 
@@ -490,7 +490,7 @@ read-only discovery in chat and the terminal without source inspection.
 
 Set `tool_policy="none"` on an agent node to disable acting tools. An omitted policy keeps existing defaults; an empty `tools` list alone does not disable them.
 
-The DSH runtime restricts the actual scoped tool registry, guards execution, and refuses a provider request if tools remain exposed. Claude Code receives `tools: []`, `mcpServers: {}`, `settingSources: []`, and `strictMcpConfig: true`. Unsupported routes, including Codex and OpenShell, refuse this policy before calling a model.
+The DSH runtime restricts the actual scoped tool registry, guards execution, and refuses a provider request if tools remain exposed. Claude Code receives `tools: []`, `mcpServers: {}`, `settingSources: []`, and `strictMcpConfig: true`. Unsupported routes, including Codex and OpenShell (experimental: depends on code being retired and may change), refuse this policy before calling a model.
 
 Set `tool_policy="refused"` to offer the model Claude Code's own default tools and have
 Claude Code refuse them, as `claude -p --permission-mode dontAsk` does (SpreadsheetBench's

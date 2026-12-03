@@ -91,7 +91,7 @@ def test_the_generator_reaches_every_operation_and_malformed_edits():
                 ops.add(edit["op"])
             else:
                 malformed += 1
-    assert ops == set(edits_mod.enabled("structure"))
+    assert ops == set(edits_mod.enabled("broad"))
     assert malformed > 0
 
 

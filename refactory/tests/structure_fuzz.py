@@ -1914,7 +1914,7 @@ class EditGenerator:
         ids = sorted(graph.nodes)
         if not ids:
             return {"op": "add_node", "node": self.new_node(state), "position": {"start": True}}
-        op = rng.choice(sorted(nn_edits.enabled("structure")))
+        op = rng.choice(sorted(nn_edits.enabled("broad")))
         target = rng.choice(ids)
         knobs = sorted(state.get("knobs") or {})
         if op == "add_node":
