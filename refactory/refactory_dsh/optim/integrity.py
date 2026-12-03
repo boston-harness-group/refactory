@@ -1058,16 +1058,26 @@ def report_lines(report: Mapping[str, Any] | None) -> list[str]:
 # ── offline: replay saved proposals without a run ───────────────────────────
 
 
-def _applied(parent_state: Mapping[str, Any] | None, edits: Sequence[Any]) -> dict[str, Any] | None:
+def _applied(parent_state: Mapping[str, Any] | None, edits: Sequence[Any], *,
+             source: str = "", class_name: str = "",
+             package: str = "") -> dict[str, Any] | None:
     """``parent_state`` with ``edits`` applied in order; ``None`` when one fails."""
     from refactory_dsh.nn import edits as nn_edits
 
     if parent_state is None:
         return None
     state: Any = parent_state
+    src = source
     try:
         for edit in edits:
-            state = nn_edits.apply(edit, state)
+            if src:
+                from refactory_dsh.code_edits import Refusal, apply_code_op
+                r = apply_code_op(src, class_name, edit, package=package)
+                if isinstance(r, Refusal):
+                    return None
+                state, src = r.state, r.source
+            else:
+                state = nn_edits.apply(edit, state)
     except Exception:  # an edit the current operators refuse: no state diff then
         return None
     return dict(state)

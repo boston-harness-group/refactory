@@ -171,6 +171,11 @@ class Candidate:
     #: for a single edit, the list's length for a compound proposal (``Proposal.edits``),
     #: 0 for the seed. ``own_edits()`` is that tail.
     step_edits: int = 1
+    #: The candidate's mode.py source text. When set, the state is what
+    #: loading this source gives; edits are applied via ``apply_code_op``.
+    source: str = ""
+    class_name: str = ""
+    package: str = ""
     #: The score the search compares: the evaluator's number minus the run's size
     #: cost. Set by the loop, which is the only place the cost is known.
     score: float | None = None

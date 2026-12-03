@@ -961,6 +961,9 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
             edit_reports=candidate.edit_reports,
             step_edits=candidate.step_edits,
             state=candidate.state,
+            **({"source": candidate.source} if candidate.source else {}),
+            **({"class_name": candidate.class_name} if candidate.class_name else {}),
+            **({"package": candidate.package} if candidate.package else {}),
             **({"repairs": candidate.repairs} if candidate.repairs else {}),
             **({"notes": candidate.notes} if candidate.notes else {}),
         )

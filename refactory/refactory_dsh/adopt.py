@@ -216,6 +216,9 @@ def best(run_root: Path) -> dict[str, Any]:
     else:
         winner_score, winner_id, winner_state, winner_edits, _ = min(
             scored, key=lambda c: (-c[0], c[1]))
+    winner_entry = next(
+        (e for e in entries if e.get("event") == "candidate"
+         and str(e.get("id") or "") == winner_id), {})
     return {
         "run": str(run_root),
         "candidate": winner_id,
@@ -223,6 +226,9 @@ def best(run_root: Path) -> dict[str, Any]:
         **_score_basis(entries, winner_id, winner_score),
         "edits": winner_edits,
         "state": winner_state,
+        **({"source": winner_entry["source"]} if winner_entry.get("source") else {}),
+        **({"class_name": winner_entry["class_name"]} if winner_entry.get("class_name") else {}),
+        **({"package": winner_entry["package"]} if winner_entry.get("package") else {}),
     }
 
 
@@ -307,6 +313,9 @@ def _gate_winner(run_root: Path, entries: list[dict[str, Any]]) -> dict[str, Any
                        + (_number(train) if train is not None else "none (its train run failed)")),
         "edits": list(found.get("edits") or ()),
         "state": found["state"],
+        **({"source": found["source"]} if found.get("source") else {}),
+        **({"class_name": found["class_name"]} if found.get("class_name") else {}),
+        **({"package": found["package"]} if found.get("package") else {}),
     }
 
 
@@ -363,6 +372,9 @@ def _strategy_winner(run_root: Path, entries: list[dict[str, Any]]) -> dict[str,
         **scored,
         "edits": list(found.get("edits") or ()),
         "state": found["state"],
+        **({"source": found["source"]} if found.get("source") else {}),
+        **({"class_name": found["class_name"]} if found.get("class_name") else {}),
+        **({"package": found["package"]} if found.get("package") else {}),
     }
 
 

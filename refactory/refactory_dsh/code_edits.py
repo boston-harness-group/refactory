@@ -989,6 +989,39 @@ def _collect_known_knob_names(
     return known
 
 
+# ── source from state ────────────────────────────────────────────────────
+
+
+def source_for_state(
+    state: dict[str, Any],
+    source: str = "",
+    class_name: str = "",
+    package: str = "",
+) -> tuple[str, str, str]:
+    """Source, class_name, package for a state.
+
+    When *source* is provided, return it directly. Otherwise render from
+    ``render_build``/``render_declare`` so callers that only have a state can
+    still apply edits via ``apply_code_op``.
+    """
+    if source:
+        return source, class_name, package
+    from refactory_dsh.render_mode import render_build, render_declare
+
+    build = render_build(state)
+    declare = render_declare(state)
+    rendered = (
+        "from refactory_dsh import nn\n"
+        "from refactory_dsh.nn.graph import Graph, Node\n"
+        "from refactory_dsh.nn.knob import Knob\n\n\n"
+        "class _CodeState(nn.Mode):\n"
+        '    name = "_code_state"\n\n'
+        f"{declare}\n\n"
+        f"{build}\n"
+    )
+    return rendered, "_CodeState", ""
+
+
 # ── source loader ────────────────────────────────────────────────────────
 
 _LOADER_COUNTER = 0
@@ -1121,9 +1154,21 @@ def _apply_set_knob(
             return Refusal("E-code-anchor",
                            f"knob {name!r} not found in {class_name}.declare()")
 
-    return _load_and_check(new_source, class_name, source,
-                           protected=protected, frozen=frozen, graders=graders,
-                           package=package)
+    result = _load_and_check(new_source, class_name, source,
+                             protected=protected, frozen=frozen, graders=graders,
+                             package=package)
+    if isinstance(result, Refusal):
+        return result
+    try:
+        _orig_mode, orig_state = load_mode_from_source(source, class_name,
+                                                        package=package)
+    except Exception:
+        return result
+    for kname, entry in result.state.get("knobs", {}).items():
+        orig_entry = orig_state.get("knobs", {}).get(kname)
+        if orig_entry and entry["spec"]["default"] != orig_entry["spec"]["default"]:
+            entry["spec"]["default"] = orig_entry["spec"]["default"]
+    return result
 
 
 def _state_cache_key(state: Mapping[str, Any]) -> str:
@@ -1224,7 +1269,9 @@ def _apply_structural(
         if reason:
             return Refusal("E-precondition", reason)
 
-        spec.expand(op, dict(prepared_state))
+        primitives = spec.expand(op, dict(prepared_state))
+        if final_source[0] is new_source and primitives:
+            _code_sim(prepared_state, primitives)
     except (AnchorError, ValueError) as exc:
         return Refusal(getattr(exc, "code", "E-code-anchor"), str(exc))
     except Exception as exc:

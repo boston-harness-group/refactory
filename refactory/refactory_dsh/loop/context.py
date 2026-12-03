@@ -1118,7 +1118,9 @@ class _ContextMixin:
         if parent is None:
             return None
         try:
-            return summary(count(candidate.own_edits(), parent.state))
+            return summary(count(candidate.own_edits(), parent.state,
+                               source=parent.source, class_name=parent.class_name,
+                               package=parent.package))
         except Exception:  # noqa: BLE001 - a count is a report, never a failure
             return None
 

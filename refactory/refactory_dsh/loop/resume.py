@@ -270,6 +270,42 @@ class _ResumeMixin:
         if tools_not_offered:
             self._journal("tools_not_offered", reason=tools_not_offered)
         seed = Candidate.from_state(seed_state)
+        import inspect
+        try:
+            seed_source_path = inspect.getfile(self.mode_class)
+            with open(seed_source_path) as _f:
+                seed_src = _f.read()
+            import ast as _ast
+            from refactory_dsh.code_edits import (
+                _find_class, _find_method, load_mode_from_source,
+            )
+            _tree = _ast.parse(seed_src)
+            cls_name = self.mode_class.__name__
+            pkg = self.mode_class.__module__.rsplit(".", 1)[0]
+            cls_node = _find_class(_tree, cls_name)
+            if cls_node is not None:
+                has_build = _find_method(cls_node, "build") is not None
+                has_declare = _find_method(cls_node, "declare") is not None
+                if has_build and has_declare:
+                    _m, loaded = load_mode_from_source(seed_src, cls_name,
+                                                       package=pkg)
+                    if loaded.get("graph") == seed_state.get("graph"):
+                        from refactory_dsh.code_edits import set_knob_default, AnchorError
+                        anchorable = True
+                        for kname in loaded.get("knobs", {}):
+                            try:
+                                set_knob_default(seed_src, cls_name, kname,
+                                                 loaded["knobs"][kname]["value"],
+                                                 package=pkg)
+                            except AnchorError:
+                                anchorable = False
+                                break
+                        if anchorable:
+                            seed.source = seed_src
+                            seed.class_name = cls_name
+                            seed.package = pkg
+        except Exception:
+            pass
         # Persist the original seed state for tool-policy admission checks.
         # Anchored here and restored on resume, not derived from population[0].
         self._original_seed_state = seed_state
@@ -704,6 +740,9 @@ class _ResumeMixin:
                     # A journal written before compound proposals: one edit each.
                     step_edits=int(record.get("step_edits", 1)),
                 )
+                candidate.source = str(record.get("source") or "")
+                candidate.class_name = str(record.get("class_name") or "")
+                candidate.package = str(record.get("package") or "")
                 candidate.repairs = list(record.get("repairs") or ())
                 candidate.notes = list(record.get("notes") or ())
                 if candidate.id not in by_id:
