@@ -22,8 +22,8 @@ def _load_references() -> list[dict]:
 def test_references_exact():
     """boundary.json's references list contains exactly the expected entries."""
     refs = _load_references()
-    assert len(refs) == 6, (
-        f"expected exactly 6 references, got {len(refs)}:\n"
+    assert len(refs) == 7, (
+        f"expected exactly 7 references, got {len(refs)}:\n"
         + "\n".join(f"  {r['source']} -> {r['target']}" for r in refs)
     )
 
@@ -32,6 +32,7 @@ def test_references_exact():
     #   2. invocations.py DELIVER_ENTRY_POINTS names the product callable (until the split)
     #   3-5. answerer.ts, graph index.ts and spine index.ts mention refactory_dsh.reply
     #   6. registry discovery imports every refactory_packages.* (until the split)
+    #   7. skeleton.py advance_base subprocess call (until the split)
     pairs = {(r["source"], r["target"]) for r in refs}
     expected = {
         ("packages/workflow/workflow-spine/src/index.ts", "refactory_dsh.console"),
@@ -40,6 +41,7 @@ def test_references_exact():
         ("packages/bundle/graph/src/index.ts", "refactory_dsh.reply"),
         ("packages/workflow/workflow-spine/src/index.ts", "refactory_dsh.reply"),
         ("refactory/refactory_dsh/registry.py", "refactory_packages"),
+        ("refactory/refactory_dsh/skeleton.py", "refactory_dsh.worktree"),
     }
     assert pairs == expected, (
         f"reference source/target mismatch.\n"
