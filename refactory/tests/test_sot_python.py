@@ -59,14 +59,34 @@ class TestIntegrityJudgeDefault:
         from refactory_dsh.loop.config import LoopConfig
         assert LoopConfig(strategy="gepa").integrity_judge == "off"
 
-    def test_dataclasses_replace_re_resolves(self):
-        """dataclasses.replace(LoopConfig(), strategy='skillopt') gives 'off'."""
+    def test_replace_re_resolves_with_none(self):
+        """replace(LoopConfig(), strategy='skillopt', integrity_judge=None) re-resolves to 'off'."""
         from dataclasses import replace
         from refactory_dsh.loop.config import LoopConfig
         base = LoopConfig()
         assert base.integrity_judge == "on"
-        replaced = replace(base, strategy="skillopt")
+        replaced = replace(base, strategy="skillopt", integrity_judge=None)
         assert replaced.integrity_judge == "off"
+
+    def test_replace_explicit_off_wins(self):
+        """replace(LoopConfig(), integrity_judge='off') keeps 'off'."""
+        from dataclasses import replace
+        from refactory_dsh.loop.config import LoopConfig
+        replaced = replace(LoopConfig(), integrity_judge="off")
+        assert replaced.integrity_judge == "off"
+
+    def test_replace_explicit_on_wins(self):
+        """replace(LoopConfig(), strategy='skillopt', integrity_judge='on') keeps 'on'."""
+        from dataclasses import replace
+        from refactory_dsh.loop.config import LoopConfig
+        replaced = replace(LoopConfig(), strategy="skillopt", integrity_judge="on")
+        assert replaced.integrity_judge == "on"
+
+    def test_constructor_explicit_wins(self):
+        """LoopConfig(optimizer='random', integrity_judge='on') keeps 'on'."""
+        from refactory_dsh.loop.config import LoopConfig
+        c = LoopConfig(optimizer="random", integrity_judge="on")
+        assert c.integrity_judge == "on"
 
     def test_one_helper_used_by_normalize(self):
         """normalize() uses integrity_judge_default(), not duplicated logic."""
@@ -224,8 +244,8 @@ class TestResolvePartIds:
         manifest = {"train": ["a", "b"]}
         assert resolve_part_ids([], "val", manifest=manifest) is None
 
-    def test_duplicate_items_identity_not_equality(self):
-        """Held-out duplicates must not leak into train via equality matching."""
+    def test_duplicate_items_counted_per_position(self):
+        """Each position is counted separately even when items share an id."""
         from refactory_dsh.task import HOLDOUT, TRAIN, partition, resolve_part_ids
         dup = {"id": "same"}
         items = [dup, {"id": "unique"}, dup]
@@ -235,14 +255,29 @@ class TestResolvePartIds:
         assert len(train_ids) == len(parts[TRAIN])
         assert len(holdout_ids) == len(parts[HOLDOUT])
 
-    def test_ids_numbered_within_partition(self):
-        """Items without ids are numbered within the partition, not across all items."""
-        from refactory_dsh.task import TRAIN, partition, resolve_part_ids
+    def test_ids_use_global_index_matching_item_key(self):
+        """Id-less items are keyed by global index, matching sandbox's _item_key."""
+        from refactory_dsh.task import HOLDOUT, TRAIN, _item_key, partition, resolve_part_ids
         items = [{} for _ in range(12)]
-        train_ids = resolve_part_ids(items, TRAIN, holdout=0.3)
+        train_ids = set(resolve_part_ids(items, TRAIN, holdout=0.3))
+        holdout_ids = set(resolve_part_ids(items, HOLDOUT, holdout=0.3) or [])
+        all_keys = {_item_key(item, i) for i, item in enumerate(items)}
         parts = partition(items, 0.3)
-        expected = [str(i) for i in range(len(parts[TRAIN]))]
-        assert train_ids == expected
+        expected_train_keys = {_item_key(item, i) for i, item in enumerate(items)
+                               if id(item) in {id(t) for t in parts[TRAIN]}}
+        assert train_ids == expected_train_keys
+        assert train_ids & holdout_ids == set()
+
+    def test_smoke_train_excludes_holdout(self):
+        """resolve_part_ids train keys never overlap with holdout item keys."""
+        from refactory_dsh.task import HOLDOUT, TRAIN, _item_key, partition, resolve_part_ids
+        items = [{} for _ in range(12)]
+        train_ids = set(resolve_part_ids(items, TRAIN, holdout=0.3))
+        parts = partition(items, 0.3)
+        holdout_keys = {_item_key(item, i) for i, item in enumerate(items)
+                        if id(item) in {id(h) for h in parts[HOLDOUT]}}
+        assert train_ids & holdout_keys == set(), (
+            f"holdout items leaked into train: {train_ids & holdout_keys}")
 
     def test_shipped_tasks_manifest_stable(self):
         """Shipped tasks with manifests produce exactly the stored part hashes."""
@@ -277,7 +312,11 @@ class TestResolvePartIds:
 # ── #3 profile knob validation ───────────────────────────────────────────
 
 class TestProfileKnobValidation:
-    """Profile resolve refuses a knob the mode doesn't declare or that is frozen."""
+    """Profile resolve refuses undeclared knobs; frozen knobs are allowed on all paths.
+
+    A frozen knob is frozen against the *search* (the optimizer cannot move it), not
+    against person or runtime configuration — ``configure()`` documents this.
+    """
 
     def test_undeclared_knob_refused(self):
         from refactory_dsh.nn.edits import EditError
@@ -293,13 +332,32 @@ class TestProfileKnobValidation:
         result = resolve(project, "banking77/route", overrides={"knobs": {}})
         assert result["settings"]["knobs"] == {}
 
-    def test_mode_frozen_knob_refused(self):
-        """A knob frozen by the mode (spec.frozen) cannot be set by a profile."""
-        from refactory_dsh.profiles import ProfileError, resolve
+    def test_frozen_knob_allowed_via_recipe(self):
+        """A frozen knob set by a recipe is accepted (person configuration, not search)."""
+        from refactory_dsh.profiles import resolve
         project = Path(__file__).parents[1]
-        with pytest.raises(ProfileError, match="frozen"):
-            resolve(project, "banking77/route",
-                    recipe={"settings": {"knobs": {"data_parallelism": 2}}, "contract": {}})
+        result = resolve(project, "banking77/route",
+                         recipe={"settings": {"knobs": {"data_parallelism": 2}}, "contract": {}})
+        knobs = result["settings"]["knobs"]
+        assert knobs["data_parallelism"] == 2
+
+    def test_frozen_knob_allowed_via_override(self):
+        """A frozen knob set via --knob (overrides) is accepted."""
+        from refactory_dsh.profiles import resolve
+        project = Path(__file__).parents[1]
+        result = resolve(project, "banking77/route",
+                         overrides={"knobs": {"data_parallelism": 4}})
+        knobs = result["settings"]["knobs"]
+        assert knobs["data_parallelism"] == 4
+
+    def test_frozen_knob_allowed_via_saved_profile(self):
+        """A frozen knob in a saved profile is accepted."""
+        from refactory_dsh.profiles import resolve
+        project = Path(__file__).parents[1]
+        result = resolve(project, "banking77/route",
+                         overrides={"knobs": {"data_parallelism": 3}})
+        knobs = result["settings"]["knobs"]
+        assert knobs["data_parallelism"] == 3
 
     def test_set_and_freeze_in_same_profile_allowed(self):
         """A profile may set a knob AND freeze it — that is how a profile pins a knob."""

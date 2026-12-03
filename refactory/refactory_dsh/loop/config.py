@@ -639,7 +639,7 @@ class LoopConfig:
     #: by default, ``flag``/``warn`` with every one ``warn``; ``off`` disables it
     #: entirely. ``{"mode": ..., "default": ..., "policy": {category: policy}}`` sets
     #: categories one by one.
-    integrity_judge: str | dict[str, Any] = ""
+    integrity_judge: str | dict[str, Any] | None = None
     #: With ``selection`` ``paired``: the family-wise error rate for the
     #: one-sided paired test (McNemar for binary, sign-flip permutation for
     #: graded), after Holm-Bonferroni correction across the round's candidates.
@@ -661,19 +661,15 @@ class LoopConfig:
     #: ``parent_picker`` is: built-in names plus a package-provided ranker
     #: (``Package.rankers``).
     proposal_ranker: str = "self"
-    _integrity_judge_auto: bool = field(default=False, repr=False, compare=False)
-
     def __post_init__(self) -> None:
         if not isinstance(self.proposal_drafts, int) or not 1 <= self.proposal_drafts <= 5:
             raise ValueError("proposal_drafts must be an integer from 1 to 5")
-        from refactory_dsh.profiles import integrity_judge_default
-        if self.integrity_judge == "" or self._integrity_judge_auto:
+        if self.integrity_judge is None:
+            from refactory_dsh.profiles import integrity_judge_default
             self.integrity_judge = integrity_judge_default(self.strategy, self.optimizer)
-            self._integrity_judge_auto = True
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
-        data.pop("_integrity_judge_auto", None)
         data["runs_root"] = str(self.runs_root)
         return data
 
