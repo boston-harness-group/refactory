@@ -13,11 +13,12 @@ and there is no command that turns either into something runnable. The full stat
 in `journal.jsonl` — re-running it reproduces the score exactly — but reading a
 journal by hand is not an interface.
 
-**What adopting produces.** A package whose mode is the winner's state, pinned. The
-mode subclasses the one that was searched, so its ops, its knobs and its `score()`
-are the same code, and only the state differs. That is what makes the comparison
-meaningful: the baseline and the adoption are the same mode at two points in the
-search, which is exactly what D15's "so the baseline stays measurable" asks for.
+**What adopting produces.** A package whose mode is the winner's state, as code. The
+mode subclasses the one that was searched, so its ops and its `score()` are the same
+code; the graph and knob defaults are what the search found, rendered as readable
+``build()`` and ``declare()`` methods. That is what makes the comparison meaningful:
+the baseline and the adoption are the same mode at two points in the search, which is
+exactly what D15's "so the baseline stays measurable" asks for.
 
 **What it never does.** It does not touch the source package. Ordinary adoption
 reads the run; a legacy pending finished-run selection is first recovered into
@@ -38,7 +39,7 @@ from refactory_dsh.loop.config import _tiebreak_key
 from refactory_dsh.optim import Candidate
 from refactory_dsh.paths import project_for_nodes
 
-#: Where the pinned state and the provenance of an adoption live, beside the mode.
+#: Where the provenance of an adoption lives, beside the mode.
 ADOPTED = ".adopted.json"
 
 #: A package's source file. Small on purpose: everything else is inherited.
@@ -174,6 +175,9 @@ def best(run_root: Path) -> dict[str, Any]:
     gated = _gate_winner(run_root, entries)
     if gated is not None:
         return gated
+    chosen = _strategy_winner(run_root, entries)
+    if chosen is not None:
+        return chosen
     scores = _score_by_id(entries)
     rejected = _rejected_ids(entries)
 
@@ -306,6 +310,62 @@ def _gate_winner(run_root: Path, entries: list[dict[str, Any]]) -> dict[str, Any
     }
 
 
+def _strategy_winner(run_root: Path, entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The winner of a run under a custom strategy, as the run itself named it.
+
+    A strategy may pick its winner by a criterion the train scores do not show
+    (``OuterLoop.best_candidate``: SkillOpt's val-gated best), and the report, the
+    held-out audit and adoption's audit check all name that candidate. Taking the
+    highest train score instead named another one, which adopting then refused
+    because the audit described a different winner. The run's audit (``holdout.json``)
+    names the winner of a finished run; a live one's is the strategy's recorded
+    ``best_candidate_id``. ``None`` when the run used no custom strategy or named no
+    winner whose state it recorded, and the train ranking applies.
+    """
+    try:
+        config = json.loads((run_root / "config.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        config = next((entry.get("config") or {} for entry in entries
+                       if entry.get("event") == "start"), {})
+    if str(config.get("strategy") or "default") == "default":
+        return None
+    state: dict[str, Any] = {}
+    for entry in entries:
+        if entry.get("event") == "strategy_state" and isinstance(entry.get("state"), dict):
+            state = entry["state"]
+    try:
+        audit = json.loads((run_root / "holdout.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        audit = {}
+    winner_id = str((audit.get("winner") if isinstance(audit, dict) else None)
+                    or state.get("best_candidate_id") or "")
+    states = {str(entry.get("id")): entry for entry in entries
+              if entry.get("event") == "candidate" and isinstance(entry.get("state"), dict)}
+    if winner_id not in states or winner_id in _rejected_ids(entries):
+        return None
+    found = states[winner_id]
+    train = _score_by_id(entries).get(winner_id)
+    val = (state.get("val_cache") or {}).get(winner_id)
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        scored: dict[str, Any] = {
+            "score": float(val), "score_basis": "val",
+            "score_note": (f"{_number(val)} on val, the {config.get('strategy')} strategy's "
+                           "own winner; train " + (_number(train) if train is not None else "none")),
+        }
+    elif train is not None:
+        scored = {"score": train, **_score_basis(entries, winner_id, train)}
+    else:
+        scored = {"score": None, "score_note": f"the {config.get('strategy')} strategy's own "
+                                               "winner; the run recorded no score for it"}
+    return {
+        "run": str(run_root),
+        "candidate": winner_id,
+        **scored,
+        "edits": list(found.get("edits") or ()),
+        "state": found["state"],
+    }
+
+
 def _number(value: float) -> str:
     return format(round(float(value), 6), "g")
 
@@ -327,51 +387,109 @@ def _score_basis(entries: list[dict[str, Any]], candidate_id: str, score: float)
 def _mode_source(
     package: str, mode_name: str, state: dict[str, Any], project: Path
 ) -> str:
-    """The adopted package's mode: the searched class, pinned to the winner's state.
+    """The adopted package's mode as readable code: ``declare()`` and ``build()``.
 
-    Inherited rather than regenerated. A regenerated mode would be a *new*
-    implementation that happens to score the same, and then a comparison against the
-    baseline would be measuring two things at once.
+    The class subclasses the searched one (keeping its ops and ``score()``), with a
+    rendered ``declare()`` whose defaults are the winner's knob values and a rendered
+    ``build()`` that reconstructs the winner's graph.  No state literal, no sidecar
+    file: the code IS the source of truth, readable and editable like any other mode.
     """
-    import pprint
+    from refactory_dsh.render_mode import render_build, render_declare
+
+    module, cls_name = _resolve_mode_class(package, mode_name, project)
+    build_src = render_build(state)
+    declare_src = render_declare(state)
 
     return (
-        '"""An adopted mode: the winner of a run, pinned.\n\n'
+        '"""An adopted mode: the winner of a run, as code.\n\n'
         f"Adopted from `{package}/{mode_name}`. The class is the one that was\n"
-        "searched, so its ops, its knobs and its `score()` are the same code; only\n"
-        "the state differs, and the state is what the search found. Written by\n"
-        "`refactory_dsh.adopt`; edit it like any other mode.\n"
+        "searched, so its ops and its `score()` are the same code; the graph and\n"
+        "the knob defaults are what the search found, rendered as `build()` and\n"
+        "`declare()`. Written by `refactory_dsh.adopt`; edit it like any other mode.\n"
         '"""\n\n'
         "from __future__ import annotations\n\n"
-        "from typing import Any\n\n"
-        f"from refactory_packages.{package}.mode import {_class_name(package, mode_name, project)}\n\n"
-        "#: The winning state. A dict literal rather than a sidecar file so the mode\n"
-        "#: is reproducible from the source alone.\n"
-        f"PINNED: dict[str, Any] = {pprint.pformat(state, width=88, sort_dicts=True)}\n\n\n"
-        f"class Adopted({_class_name(package, mode_name, project)}):\n"
+        "from refactory_dsh.nn.graph import Graph, Node\n"
+        "from refactory_dsh.nn.knob import Knob\n\n"
+        f"from {module} import {cls_name}\n\n\n"
+        f"class Adopted({cls_name}):\n"
         '    """The winner of a run, as a mode of its own."""\n\n'
         f"    name = {mode_name!r}\n"
         "    adopted = True\n\n"
-        "    def __init__(self, state: dict[str, Any] | None = None) -> None:\n"
-        "        super().__init__(state=state if state is not None else PINNED)\n"
+        f"{declare_src}\n\n"
+        f"{build_src}\n"
     )
 
 
-def _class_name(package: str, mode_name: str, project: Path) -> str:
-    """The class named by a mode, read from the package rather than guessed.
+def _resolve_mode_class(package: str, mode_name: str, project: Path
+                        ) -> tuple[str, str]:
+    """The module path and class name for a mode, read from the package.
 
-    ``project`` is required rather than defaulted: the searched package may be a
-    workspace package, and the run happened in its own process, so this one has to
-    install that root itself or the import fails for a mode it just searched.
+    Returns ``(module, class_name)`` so the import in the generated source
+    points to the class's own module, not a guessed ``<package>.mode``.
     """
     loaded = registry.load(package, project)
     for mode_class in loaded.modes:
         if mode_class.name == mode_name:
-            return mode_class.__name__
+            return mode_class.__module__, mode_class.__qualname__
     raise AdoptionError(
         f"{package} has no mode {mode_name!r}; known: "
         f"{[m.name for m in loaded.modes]}"
     )
+
+
+def _verify_round_trip(
+    mode_class: type, winner_state: dict[str, Any], destination: Path
+) -> None:
+    """Construct the written mode and compare its state with the winner's.
+
+    Refuses (cleans up *destination*) on any mismatch so a silently-wrong
+    adoption is never committed.  ``render_declare`` bakes the value as the
+    new default, so ``spec.default`` is expected to change; every other field
+    — values, graph, ports, memory, spec kind/lo/hi/enum/frozen — must match.
+    """
+    import shutil
+
+    adopted = mode_class()
+    got = adopted.state_dict()
+    def _trunc(value: Any, limit: int = 80) -> str:
+        s = repr(value)
+        return s if len(s) <= limit else s[:limit] + "..."
+
+    winner_knobs = winner_state.get("knobs") or {}
+    got_knobs = got.get("knobs") or {}
+
+    if set(got_knobs) != set(winner_knobs):
+        extra = sorted(set(got_knobs) - set(winner_knobs))
+        missing = sorted(set(winner_knobs) - set(got_knobs))
+        shutil.rmtree(destination, ignore_errors=True)
+        raise AdoptionError(
+            f"knob set mismatch: extra={extra}, missing={missing}"
+        )
+    for kname in winner_knobs:
+        orig = winner_knobs[kname]
+        actual = got_knobs[kname]
+        if actual["value"] != orig["value"]:
+            shutil.rmtree(destination, ignore_errors=True)
+            raise AdoptionError(
+                f"knob {kname!r}: got {_trunc(actual['value'])}, winner {_trunc(orig['value'])}"
+            )
+        orig_spec = {k: v for k, v in orig["spec"].items() if k != "default"}
+        got_spec = {k: v for k, v in actual["spec"].items() if k != "default"}
+        if got_spec != orig_spec:
+            shutil.rmtree(destination, ignore_errors=True)
+            raise AdoptionError(
+                f"knob {kname!r}: spec (excluding default) differs"
+            )
+
+    if got["graph"] != winner_state["graph"]:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise AdoptionError("graph differs from winner")
+    if got.get("ports") != winner_state.get("ports"):
+        shutil.rmtree(destination, ignore_errors=True)
+        raise AdoptionError("ports differ from winner")
+    if got.get("memory") != winner_state.get("memory"):
+        shutil.rmtree(destination, ignore_errors=True)
+        raise AdoptionError("memory differs from winner")
 
 
 def _check_holdout(run_root: Path, candidate_id: str, *, allow_overfit: bool) -> None:
@@ -502,6 +620,7 @@ def adopt(
 
     registry.install_workspace(project)
     loaded = registry.load(as_name, project)
+    _verify_round_trip(loaded.modes[0], winner["state"], destination)
     result = {
         "package": as_name,
         "mode": f"{as_name}/{loaded.modes[0].name}",

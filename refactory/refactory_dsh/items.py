@@ -1260,7 +1260,8 @@ def command_finish(node: Node, workdir: Path, *, partial: bool = False) -> dict[
     return {"records": records}
 
 
-def command_begin(node: Node, workdir: Path, index: int, *, concurrent: bool = False) -> dict[str, Any]:
+def command_begin(node: Node, workdir: Path, index: int, *, concurrent: bool = False,
+                  task: "Task | None" = None) -> dict[str, Any]:
     """Materialise one item and prepare the workspace for its pass.
 
     *concurrent*: the item is one of several running at once. The node was reset
@@ -1301,7 +1302,8 @@ def command_begin(node: Node, workdir: Path, index: int, *, concurrent: bool = F
     # nodes read this file, the grader reads the whole item (`instance_of`).
     from refactory_dsh.task import node_item
 
-    task = _task_of(node, workdir)
+    if task is None:
+        task = _task_of(node, workdir)
     item_json = json.dumps(node_item(item, task), indent=2, default=str)
     (pass_dir / CURRENT_ITEM).write_text(item_json)
     (workdir / CURRENT_ITEM).write_text(item_json)
@@ -1373,6 +1375,7 @@ def command_end(
     failed_reason: str | None = None,
     failed_kind: str | None = None,
     concurrent: bool = False,
+    task: "Task | None" = None,
 ) -> dict[str, Any]:
     """The Task's verdict on one pass, folded into the run's facts.
 
@@ -1444,7 +1447,8 @@ def command_end(
         _check_all_items_failed(node, workdir, items, index, concurrent=concurrent)
         return result
 
-    task = _task_of(node, workdir)
+    if task is None:
+        task = _task_of(node, workdir)
     if task is None:
         # Merge declared produces even when there is no task.
         _merge_unless_concurrent(workdir, pass_dir, node.produces, concurrent)
