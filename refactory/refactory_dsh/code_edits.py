@@ -262,10 +262,13 @@ def _find_knob_entry(source: str, class_name: str, knob_name: str) -> tuple[int,
     if ret_dict is None:
         raise AnchorError(f"{class_name}.declare() has no return dict")
     if not isinstance(ret_dict, ast.Dict):
-        raise AnchorError(
-            f"{class_name}.declare() does not return a dict literal; "
-            "its knobs cannot be anchored statically"
-        )
+        if isinstance(ret_dict, ast.Name):
+            ret_dict = _resolve_local_to_dict(method, ret_dict, tree)
+        if ret_dict is None or not isinstance(ret_dict, ast.Dict):
+            raise AnchorError(
+                f"{class_name}.declare() does not return a dict literal; "
+                "its knobs cannot be anchored statically"
+            )
     for key, value in zip(ret_dict.keys, ret_dict.values):
         resolved = None
         if isinstance(key, ast.Constant) and isinstance(key.value, str):
@@ -295,6 +298,97 @@ def _find_return_dict_node(method: ast.FunctionDef) -> ast.Dict | ast.DictComp |
     for node in ast.walk(method):
         if isinstance(node, ast.Return) and node.value is not None:
             return node.value
+    return None
+
+
+def _resolve_local_to_dict(
+    method: ast.FunctionDef, name_node: ast.Name, tree: ast.Module,
+) -> ast.Dict | None:
+    """Follow a local variable in *method* back to a dict literal.
+
+    Handles two patterns found in shipped modes:
+    1. ``knobs, _ = _build_graph(...)`` where ``_build_graph`` is a module-level
+       function whose body builds and returns a dict (discovery_math).
+    2. ``knobs = {...}`` — a plain assignment to a dict literal.
+    """
+    target_name = name_node.id
+    for stmt in method.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            tgt = stmt.targets[0]
+            if isinstance(tgt, ast.Name) and tgt.id == target_name:
+                if isinstance(stmt.value, ast.Dict):
+                    return stmt.value
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            tgt = stmt.targets[0]
+            if isinstance(tgt, ast.Tuple):
+                for idx, elt in enumerate(tgt.elts):
+                    if isinstance(elt, ast.Name) and elt.id == target_name:
+                        if isinstance(stmt.value, ast.Call):
+                            func_dict = _follow_call_to_dict(
+                                stmt.value, idx, tree)
+                            if func_dict is not None:
+                                return func_dict
+    return None
+
+
+def _follow_call_to_dict(
+    call: ast.Call, tuple_index: int, tree: ast.Module,
+) -> ast.Dict | None:
+    """Given a call like ``_build_graph(...)``, find the module-level function and
+    return the dict literal at *tuple_index* of its return tuple."""
+    func_name: str | None = None
+    if isinstance(call.func, ast.Name):
+        func_name = call.func.id
+    if func_name is None:
+        return None
+    for stmt in tree.body:
+        if isinstance(stmt, ast.FunctionDef) and stmt.name == func_name:
+            for node in ast.walk(stmt):
+                if isinstance(node, ast.Return) and node.value is not None:
+                    ret = node.value
+                    if isinstance(ret, ast.Tuple) and tuple_index < len(ret.elts):
+                        elt = ret.elts[tuple_index]
+                        if isinstance(elt, ast.Dict):
+                            return elt
+                        if isinstance(elt, ast.Name):
+                            return _resolve_local_to_dict_in_func(stmt, elt)
+    return None
+
+
+def _resolve_local_to_dict_in_func(
+    func: ast.FunctionDef, name_node: ast.Name,
+) -> ast.Dict | None:
+    """Follow a local variable to a dict literal within a function body."""
+    for stmt in func.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            tgt = stmt.targets[0]
+            if isinstance(tgt, ast.Name) and tgt.id == name_node.id:
+                if isinstance(stmt.value, ast.Dict):
+                    return stmt.value
+    return None
+
+
+def _resolve_helper_to_knob(
+    call: ast.Call, tree: ast.Module,
+) -> ast.Call | None:
+    """Given a helper call like ``_target_knob()``, find the ``Knob(...)`` literal
+    it returns in its module-level function body."""
+    func_name: str | None = None
+    if isinstance(call.func, ast.Name):
+        func_name = call.func.id
+    if func_name is None:
+        return None
+    for stmt in tree.body:
+        if isinstance(stmt, ast.FunctionDef) and stmt.name == func_name:
+            for node in ast.walk(stmt):
+                if isinstance(node, ast.Return) and node.value is not None:
+                    ret = node.value
+                    if isinstance(ret, ast.Call):
+                        func = ret.func
+                        is_knob = ((isinstance(func, ast.Name) and func.id == "Knob") or
+                                   (isinstance(func, ast.Attribute) and func.attr == "Knob"))
+                        if is_knob:
+                            return ret
     return None
 
 
@@ -408,38 +502,34 @@ def set_node_field(source: str, class_name: str, node_id: str,
         new_kw = f"{field}={_render_value(value)}"
         return source[:kw_start_abs] + new_kw + source[kw_end_abs:]
     else:
-        # Need to re-render the whole Node(...) call with the new field
         method, _cls = _find_build_body(source, class_name)
         for stmt in ast.walk(method):
             result = _is_graph_add(stmt)
             if result is not None:
                 call, found_id = result
                 if found_id == node_id:
-                    stmt_start = stmt.lineno - 1
-                    stmt_end = stmt.end_lineno or (stmt_start + 1)
-                    state = _node_call_to_state(call, source)
-                    state[field] = value
-                    node = Node.from_state(state)
-                    rendered = _render_node_add(node)
-                    return _replace_lines(source, stmt_start, stmt_end, rendered)
+                    return _insert_kwarg_into_call(source, call, field, value)
         raise AnchorError(f"node {node_id!r} not found in {class_name}.build()")
 
 
-def _node_call_to_state(call: ast.Call, source: str) -> dict[str, Any]:
-    """Extract a state dict from a Node(...) AST call by evaluating it safely."""
-    state: dict[str, Any] = {}
-    if call.args:
-        if len(call.args) >= 1 and isinstance(call.args[0], ast.Constant):
-            state["id"] = call.args[0].value
-        if len(call.args) >= 2 and isinstance(call.args[1], ast.Constant):
-            state["kind"] = call.args[1].value
-    for kw in call.keywords:
-        if kw.arg is not None:
-            try:
-                state[kw.arg] = ast.literal_eval(kw.value)
-            except (ValueError, SyntaxError):
-                pass
-    return state
+def _insert_kwarg_into_call(
+    source: str, call: ast.Call, field: str, value: Any,
+) -> str:
+    """Insert ``field=value`` as a new keyword argument at the end of a call."""
+    end_line = (call.end_lineno or call.lineno) - 1
+    end_col = (call.end_col_offset or 0) - 1  # before closing paren
+    all_lines = source.splitlines(keepends=True)
+    abs_pos = sum(len(all_lines[i]) for i in range(end_line)) + end_col
+    last_arg = call.keywords[-1] if call.keywords else (call.args[-1] if call.args else None)
+    if last_arg is not None:
+        la_end_line = (last_arg.end_lineno or last_arg.lineno) - 1
+        la_end_col = last_arg.end_col_offset or 0
+        insert_abs = sum(len(all_lines[i]) for i in range(la_end_line)) + la_end_col
+        indent = " " * (call.col_offset + 4)
+        snippet = f",\n{indent}{field}={_render_value(value)}"
+        return source[:insert_abs] + snippet + source[insert_abs:]
+    snippet = f"{field}={_render_value(value)}"
+    return source[:abs_pos] + snippet + source[abs_pos:]
 
 
 def add_knob(source: str, class_name: str, knob_name: str,
@@ -468,10 +558,13 @@ def set_knob_default(source: str, class_name: str, knob_name: str,
     if ret_dict is None:
         raise AnchorError(f"{class_name}.declare() has no return dict")
     if not isinstance(ret_dict, ast.Dict):
-        raise AnchorError(
-            f"{class_name}.declare() does not return a dict literal; "
-            "its knobs cannot be anchored statically"
-        )
+        if isinstance(ret_dict, ast.Name):
+            ret_dict = _resolve_local_to_dict(method, ret_dict, tree)
+        if ret_dict is None or not isinstance(ret_dict, ast.Dict):
+            raise AnchorError(
+                f"{class_name}.declare() does not return a dict literal; "
+                "its knobs cannot be anchored statically"
+            )
 
     for key_node, value_node in zip(ret_dict.keys, ret_dict.values):
         resolved = None
@@ -479,38 +572,81 @@ def set_knob_default(source: str, class_name: str, knob_name: str,
             resolved = key_node.value
         elif isinstance(key_node, ast.Name):
             resolved = _resolve_constant(tree, key_node)
-        if resolved == knob_name:
-            if not isinstance(value_node, ast.Call):
-                raise AnchorError(
-                    f"knob {knob_name!r} in {class_name}.declare() is not a Knob(...) call; "
-                    "its default cannot be anchored statically"
-                )
-            func = value_node.func
-            is_knob = ((isinstance(func, ast.Name) and func.id == "Knob") or
-                       (isinstance(func, ast.Attribute) and func.attr == "Knob"))
-            if not is_knob:
-                raise AnchorError(
-                    f"knob {knob_name!r} in {class_name}.declare() is not a Knob(...) "
-                    "literal; its default cannot be anchored statically"
-                )
-            if not value_node.args:
-                raise AnchorError(
-                    f"Knob({knob_name!r}) has no positional default argument"
-                )
-            default_arg = value_node.args[0]
-            da_start_line = default_arg.lineno - 1
-            da_start_col = default_arg.col_offset
-            da_end_line = (default_arg.end_lineno or default_arg.lineno) - 1
-            da_end_col = default_arg.end_col_offset or 0
+        if resolved != knob_name:
+            continue
+        return _patch_knob_default(source, tree, value_node, knob_name,
+                                   class_name, value)
 
-            all_lines = source.splitlines(keepends=True)
-            abs_start = sum(len(all_lines[i]) for i in range(da_start_line)) + da_start_col
-            abs_end = sum(len(all_lines[i]) for i in range(da_end_line)) + da_end_col
+    known = _collect_known_knob_names(ret_dict, tree)
+    raise AnchorError(
+        f"knob {knob_name!r} not found in {class_name}.declare(); "
+        f"known knobs: {known or 'none'}"
+    )
 
-            rendered = _render_value(value)
-            return source[:abs_start] + rendered + source[abs_end:]
 
-    known = []
+def _patch_knob_default(
+    source: str, tree: ast.Module, value_node: ast.expr,
+    knob_name: str, class_name: str, value: Any,
+) -> str:
+    """Patch the default argument of a Knob(...) call found at *value_node*.
+
+    If *value_node* is a helper call (e.g. ``_target_knob()``), follows it to
+    the ``Knob(...)`` literal inside the helper.
+    """
+    knob_call = _locate_knob_call(value_node, tree, knob_name, class_name)
+    if not knob_call.args:
+        raise AnchorError(f"Knob({knob_name!r}) has no positional default argument")
+    default_arg = knob_call.args[0]
+    return _replace_ast_span(source, default_arg, _render_value(value))
+
+
+def _locate_knob_call(
+    value_node: ast.expr, tree: ast.Module,
+    knob_name: str, class_name: str,
+) -> ast.Call:
+    """Return the ``Knob(...)`` AST call for a dict entry's value.
+
+    Handles three patterns:
+    1. Direct ``Knob(...)`` literal.
+    2. ``nn.Knob(...)`` attribute-access literal.
+    3. Helper call like ``_target_knob()`` whose body returns ``Knob(...)``.
+    """
+    if not isinstance(value_node, ast.Call):
+        raise AnchorError(
+            f"knob {knob_name!r} in {class_name}.declare() is not a Knob(...) call; "
+            "its default cannot be anchored statically"
+        )
+    func = value_node.func
+    is_knob = ((isinstance(func, ast.Name) and func.id == "Knob") or
+               (isinstance(func, ast.Attribute) and func.attr == "Knob"))
+    if is_knob:
+        return value_node
+    resolved = _resolve_helper_to_knob(value_node, tree)
+    if resolved is not None:
+        return resolved
+    raise AnchorError(
+        f"knob {knob_name!r} in {class_name}.declare() is not a Knob(...) "
+        "literal; its default cannot be anchored statically"
+    )
+
+
+def _replace_ast_span(source: str, node: ast.AST, replacement: str) -> str:
+    """Replace the source span of *node* with *replacement*."""
+    start_line = node.lineno - 1
+    start_col = node.col_offset
+    end_line = (node.end_lineno or node.lineno) - 1
+    end_col = node.end_col_offset or 0
+    all_lines = source.splitlines(keepends=True)
+    abs_start = sum(len(all_lines[i]) for i in range(start_line)) + start_col
+    abs_end = sum(len(all_lines[i]) for i in range(end_line)) + end_col
+    return source[:abs_start] + replacement + source[abs_end:]
+
+
+def _collect_known_knob_names(
+    ret_dict: ast.Dict, tree: ast.Module,
+) -> list[str]:
+    """Collect resolved knob names from a dict literal's keys."""
+    known: list[str] = []
     for k in ret_dict.keys:
         if isinstance(k, ast.Constant) and isinstance(k.value, str):
             known.append(k.value)
@@ -518,10 +654,7 @@ def set_knob_default(source: str, class_name: str, knob_name: str,
             resolved = _resolve_constant(tree, k)
             if resolved:
                 known.append(resolved)
-    raise AnchorError(
-        f"knob {knob_name!r} not found in {class_name}.declare(); "
-        f"known knobs: {known or 'none'}"
-    )
+    return known
 
 
 # ── source loader ────────────────────────────────────────────────────────
@@ -618,6 +751,9 @@ def apply_code_op(
     return Refusal("E-not-yet", f"op {op_name!r} is not yet supported as a code edit")
 
 
+_AUTO_SYSTEM_PROMPT_SUFFIX = "__system_prompt"
+
+
 def _apply_set_knob(
     source: str,
     class_name: str,
@@ -642,12 +778,43 @@ def _apply_set_knob(
 
     try:
         new_source = set_knob_default(source, class_name, name, value)
-    except AnchorError as exc:
-        return Refusal(exc.code, str(exc))
+    except AnchorError:
+        if name.endswith(_AUTO_SYSTEM_PROMPT_SUFFIX):
+            new_source = _promote_auto_knob(source, class_name, name, value)
+        else:
+            return Refusal("E-code-anchor",
+                           f"knob {name!r} not found in {class_name}.declare()")
 
     return _load_and_check(new_source, class_name, source,
                            protected=protected, frozen=frozen, graders=graders,
                            package=package)
+
+
+def _promote_auto_knob(
+    source: str, class_name: str, name: str, value: Any,
+) -> str:
+    """Promote an auto-system-prompt knob for a cross-module node.
+
+    When a node is created by a function call in ``build()`` (e.g.
+    ``wire_verification``), its auto-system-prompt knob can't be anchored to the
+    node's source. This:
+    1. Adds the knob to ``declare()`` with the new default.
+    2. Patches ``build()`` to bind the knob to the node after the function call
+       creates it, so the validator sees the knob consumed.
+    """
+    node_id = name.removesuffix(_AUTO_SYSTEM_PROMPT_SUFFIX)
+    knob = Knob(value, "str", description=f"system prompt for {node_id}")
+    source = add_knob(source, class_name, name, knob)
+    bind_lines = (
+        f'        graph.nodes["{node_id}"] = __import__("dataclasses").replace(\n'
+        f'            graph.nodes["{node_id}"],\n'
+        f'            knobs=(*graph.nodes["{node_id}"].knobs, "{name}"),\n'
+        f'            field_bindings=(*graph.nodes["{node_id}"].field_bindings,\n'
+        f'                            ("system_prompt_template", "{name}")),\n'
+        f'        )\n'
+    )
+    return_pos = _find_return_graph(source, class_name)
+    return _insert_line(source, return_pos, bind_lines)
 
 
 def _load_and_check(
@@ -667,9 +834,8 @@ def _load_and_check(
         return Refusal("E-load", f"patched source cannot be loaded: {exc}")
 
     issues = _validate_state(state, resolve_calls=False)
-    errors = [i for i in issues if i.severity == "error"]
-    if errors:
-        return Refusal("E-validate", "; ".join(str(e) for e in errors))
+    if issues:
+        return Refusal("E-validate", "; ".join(str(e) for e in issues))
 
     from refactory_dsh.nn.edits import protected_violation
     orig_state: dict[str, Any] = {}

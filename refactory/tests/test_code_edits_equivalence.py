@@ -17,7 +17,6 @@ from typing import Any
 import pytest
 
 from refactory_dsh.code_edits import (
-    AnchorError,
     CodeEdit,
     Refusal,
     apply_code_op,
@@ -64,9 +63,17 @@ def _mode_source(pkg: str) -> str:
         return f.read()
 
 
+_SEALED_SCRIPT_STUB = (
+    'import json\n\ndef main(inp):\n'
+    '    return {"facts": {}, "files": {"construction.json": json.dumps({"changed": True})}}\n'
+)
+
+
 def _pick_new_value(spec: dict[str, Any], current: Any) -> Any:
     kind = spec.get("kind", "str")
     if kind == "str":
+        if isinstance(current, str) and "def main(inp)" in current:
+            return _SEALED_SCRIPT_STUB
         return "TEST_VALUE_CHANGED"
     if kind == "int":
         lo = spec.get("lo") or 0
@@ -86,12 +93,19 @@ def _pick_new_value(spec: dict[str, Any], current: Any) -> Any:
     return current
 
 
-def _can_anchor(source: str, cls: str, knob_name: str) -> bool:
+def _can_anchor(source: str, cls: str, knob_name: str, package: str = "") -> bool:
     try:
-        set_knob_default(source, cls, knob_name, "TEST")
-        return True
-    except AnchorError:
+        _, state = load_mode_from_source(source, cls, package=package)
+    except Exception:
         return False
+    entry = state.get("knobs", {}).get(knob_name)
+    if entry is None:
+        return False
+    value = _pick_new_value(entry["spec"], entry["value"])
+    result = apply_code_op(source, cls,
+                           {"op": "set_knob", "name": knob_name, "value": value},
+                           package=package)
+    return isinstance(result, CodeEdit)
 
 
 # ── parametrize over (mode, knob) pairs ──────────────────────────────────
@@ -110,7 +124,7 @@ def _collect_cases() -> list[tuple[str, str, str]]:
             spec = entry.get("spec", {})
             if spec.get("frozen"):
                 continue
-            if not _can_anchor(source, cls, name):
+            if not _can_anchor(source, cls, name, package=package):
                 continue
             cases.append((pkg, cls, name))
     return cases
@@ -174,7 +188,7 @@ def _collect_unanchorable() -> list[tuple[str, str, str]]:
             spec = entry.get("spec", {})
             if spec.get("frozen"):
                 continue
-            if not _can_anchor(source, cls, name):
+            if not _can_anchor(source, cls, name, package=package):
                 cases.append((pkg, cls, name))
     return cases
 

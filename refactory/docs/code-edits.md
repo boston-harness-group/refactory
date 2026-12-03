@@ -86,96 +86,67 @@ through just to set values (create, edit, design, console, profiles, `--knob`) s
 states. The journal records each candidate's code (or its code edits) plus a fingerprint of the
 seed's code; resume rebuilds from code and refuses on a fingerprint mismatch.
 
+## Value-only callers (switched to `Mode(knobs=…)`)
+
+These callers only set knob **values**, not graph structure. Switched in Phase 2:
+
+| Caller | File | How |
+|---|---|---|
+| `interactive.prepare` | `interactive.py:184` | `Mode(knobs=…)` directly |
+| `run_on_dsh` | `interactive.py:291` | `with_knobs(Mode, overrides)` |
+| `interactive.run` | `interactive.py:432–433` | `Mode(knobs=_parse_knob_overrides(…))` |
+| `console._knob_env` | `console.py:311` | `with_knobs(Mode, overrides)` |
+| `profiles.launch` | `profiles.py:460–464` | `Mode(knobs=settings["knobs"])` |
+
+## Create/edit/design call sites (old path, for the create session)
+
+These callers still use `with_knobs(state_dict, …)` → `nn.edits.configure`, building
+a full state dict. They switch when create/edit/design move to code-based edits:
+
+| Caller | File:line |
+|---|---|
+| `create._apply_config` | `create.py:1216–1219` |
+| `edit._apply_config` | `edit.py:104–107` |
+| `design._prepare` | `design.py:927–933` |
+
+## Switching over (owner, 2026-12-03, final)
+
+Go for the code approach. When the equivalence test passes for every operator on every shipped
+mode and the release-check matches its baselines, the code path is switched on and the state-
+editing path is **deleted** in the same change. The rollback is git: the deletion is one
+revertible merge, and its PR names the last commit with the state path.
+
 ## Phases
 
-1. Primitives + `apply_code_op` + candidates as code in the loop; setting edits as `declare()`
-   edits; the equivalence harness.
-2. Each operator (insert, remove, loop, parallelize, serialize, fallback, split, merge, route,
+1. Primitives + `apply_code_op` + the equivalence harness; settings as `declare()` edits.
+2. The root: `Mode` builds its graph only from `build()`; resume rebuilds from code plus a
+   fingerprint; candidates as code in the loop.
+3. Each operator (insert, remove, loop, parallelize, serialize, fallback, split, merge, route,
    map, branch, rewire) emits code patches; equivalence passes on every shipped mode.
-3. `graph-op` and create's skeleton on `apply_code_op`; the stress harness on code edits;
-   delete `nn/edits.py`'s state engine and the state-mutating parts of `core_ops`.
+4. `graph-op` and create's skeleton on `apply_code_op`; the stress harness on code edits; the
+   release-check matches its baselines; then delete the state path (one revertible merge).
 
-## Phase 1b: the loop on code
+## Phase 1b: each `nn_edits.apply` site → code-based
 
-Each `nn_edits.apply` call site, and how it becomes code-based.
+Every site that calls `nn_edits.apply(edit, state)` switches to `apply_code_op(source,
+class_name, edit)`, producing patched source whose loaded state is the new candidate. The
+candidate holds its `mode.py` source (or a diff against parent); the state is what loading
+that source gives.
 
-### Where the candidate's source lives
+| # | Site | File:line | Role | How it becomes code-based |
+|---|---|---|---|---|
+| 1 | `Optimizer._apply_step` | `optim/base.py:787,795` | Main loop: applies one proposed edit to build a candidate. | Each candidate carries source; `apply_code_op` patches the parent's source. The result is `CodeEdit.source`, whose loaded state replaces the old `nn_edits.apply` result. `default_item_inputs` replay (line 795) patches the same source a second time. |
+| 2 | `edit_count._replay` | `optim/edit_count.py:201` | Replays edits to count how many a candidate has. | Replays `apply_code_op` on successive sources. Each step's output source is the next step's input. Count stays the same; the edit list is still indexed. |
+| 3 | `repair._add_readers` | `optim/repair.py:270` | Inserts `file_text` reader nodes for prompt slots that name files. | Applies `insert_before` on the candidate's source. When structural ops land (Phase 3), this uses `apply_code_op` with `insert_before`. |
+| 4 | `refusals._essential_step` | `optim/refusals.py:387` | Leave-one-out: finds which edit in a bundle is essential. | Replays all-but-one edits on the seed source via `apply_code_op`. Comparison uses `candidate_id` on the loaded state, unchanged. |
+| 5 | `integrity._replay` | `optim/integrity.py:1070` | Replays edits to build a state for the integrity judge's diff. | Same as site 2: sequential `apply_code_op` on source. The returned state is the loaded result. |
+| 6 | `composition._unread_check` | `optim/request/composition.py:595` | Applies a bundle to check whether new steps read their predecessors' outputs. | Sequential `apply_code_op` on the example source. `core_ops.unread_by_bundle` runs on the loaded states, unchanged. |
+| 7 | `items._apply_bundle` | `optim/request/items.py:48` | Applies a bundle to check item-input defaults for new steps. | Same as site 6: sequential `apply_code_op`, then `core_ops.unread_new_steps` on the loaded state. |
 
-`Candidate` (`optim/types.py:158`) gains a `source: str | None` field. Seed candidates get
-the original `mode.py` source (read once at loop start). Each later candidate gets the source
-returned by `apply_code_op`. `Candidate.from_state` takes an optional `source` kwarg.
+**Common pattern:** sites 2, 4, 5, 6, 7 replay a sequence of edits. With code-based
+candidates, each carries its source; replay applies `apply_code_op` in sequence, each step's
+`CodeEdit.source` feeding the next. The loaded state is obtained by
+`load_mode_from_source(result.source, class_name)` when needed for validation or comparison.
 
-### Call sites
-
-1. **`optim/base.py:787,795` (`Optimizer.attempt`)** — the core: applies each edit of a
-   proposal to the parent's state. Becomes: apply each edit via `apply_code_op` to the
-   parent's *source*, threading `source` through the loop of steps. The loaded `state` from
-   `CodeEdit` replaces `nn_edits.apply`'s return. The same checks (`protected_violation`,
-   `E-new-node-tools`, frozen knobs, grader checks) already run inside `_load_and_check`;
-   the ones in `attempt` after `apply` that duplicate them compare the loaded state, unchanged.
-   `edit_reports` from `set_knob` with `patch`: Phase 1b handles `set_knob` via
-   `set_knob_default` only (no patch support), so patch ops would go through `nn_edits.apply`
-   as a fallback until Phase 2 adds patch-to-code.
-
-2. **`optim/edit_count.py:201`** — counts logical changes by applying edits to get intermediate
-   states. Read-only analysis; continues to use `nn_edits.apply` (the state path is the oracle
-   during the transition, and edit-counting cares about state identity, not about source). No
-   change needed.
-
-3. **`optim/refusals.py:387`** — `_dead_edit`: drops one edit at a time to find which is
-   redundant. Read-only analysis on state; no change needed (same reasoning as edit_count).
-
-4. **`optim/integrity.py:1070`** — `_applied`: replays parent + edits to get a state for the
-   integrity judge's diff. Read-only analysis; no change needed.
-
-5. **`optim/repair.py:270`** — `wire_file_slots`: inserts `file_text` ops to wire `{{slot}}`
-   values. The repair produces new edits; in the code path these edits would go through
-   `apply_code_op` on the candidate's current source. The repair itself reads state to decide
-   what to wire, then emits edits — it does not need to change.
-
-6. **`optim/request/items.py:48`** — `_items_example`: applies an example edit bundle to show
-   what the request's examples would do. Read-only, for prompt construction; no change needed.
-
-7. **`optim/request/composition.py:595`** — `_unread_example`: same pattern as items; applies
-   a bundle to find unread steps. Read-only prompt construction; no change needed.
-
-### How the journal stores it
-
-`journal.jsonl` today records `Candidate.state` (or its diff). With code-based candidates,
-each journal entry records:
-
-- `source_diff`: a unified diff against the parent's source (compact, deterministic), or
-  the full source for the seed.
-- `source_hash`: SHA-1 of the full source, so resume can verify integrity.
-- `state` is **derived**: load the source and read `state_dict()`. The journal does not
-  store the state separately (the source is the authority).
-
-### Resume of old journals
-
-Old journals record state-only candidates (no `source_diff`). On resume:
-
-1. If a candidate entry has no `source_diff`, render its `state` to source using
-   `render_build` and `render_declare` (the same path `adopt` uses today).
-2. Load the rendered source to verify it round-trips.
-3. Continue from there with code-based candidates.
-
-This is a one-way migration: old → code. A code-based run cannot resume as state-based.
-
-### What the proposer request shows
-
-No change to what the proposer sees. The request is built from the loaded state (graph, knobs,
-facts), which is what it needs. The proposer returns edits (`set_knob`, structural ops), which
-`apply_code_op` applies to the source. The request does not show source code.
-
-### Performance: loading per candidate
-
-Each `apply_code_op` call loads the patched source (one `exec` of compiled source, one
-`Mode()` construction, one `state_dict()`). Measured on the shipped modes:
-
-- `load_mode_from_source` takes ~1–3 ms per call (dominated by `exec` and `Mode.__init__`).
-- A batch of 4 candidates with 3 attempts each = ~12 calls = ~15–36 ms.
-- Negligible vs. the model calls (~seconds) that dominate a round.
-
-The `exec` is safe: the source is either the original `mode.py` or the original with a
-value literal replaced — no user input reaches `exec`. The temp module is cleaned up
-immediately.
+**Dependency on Phase 3:** sites 3, 6, 7 use structural ops (`insert_before`, `remove`).
+They switch only after Phase 3 lands those ops in `apply_code_op`.

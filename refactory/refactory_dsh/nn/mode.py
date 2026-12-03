@@ -1,18 +1,14 @@
-"""A mode: a Python class whose architecture and parameters are serializable.
+"""A mode: a Python class whose code is the definition of its architecture.
 
 The class plays the role ``nn.Module`` plays: it declares the parameters, builds
-the structure, and scores a run. The state dict plays the role ``state_dict``
-plays, with one deliberate difference — it carries the architecture as well as
-the parameters, because the outer loop searches architecture too. The validator
-in :mod:`refactory_dsh.nn.validate` is what replaces the structural guarantee
-``load_state_dict(strict=True)`` gets for free in PyTorch.
+the structure, and scores a run. The state dict records a snapshot of values and
+structure, but the **code is the authority** (the owner's 2026-12-03 rule):
+``build()`` defines the graph, ``declare()`` defines the knob specs and their
+defaults, and a knob value is set via ``Mode(knobs={…})``.  A graph exists only
+as what loading the code builds; every check runs on it.
 
-Authority after genesis is the state, not the class. ``build()`` is how an author
-constructs the starting architecture; from then on the optimizer edits that
-architecture as data, and an edit is applied to the state dict rather than by
-re-running ``build()``. A knob is therefore consumed by a node at run time, never
-read by ``build()`` to choose structure; the validator refuses a knob no node
-consumes, so the two mechanisms cannot be confused.
+``Mode(state=…)`` and ``load_state_dict`` remain for the state-editing engine
+(``nn.edits``), which is the old path until the deletion.
 
 ``score()`` and ``invariants()`` are methods. They are never part of the state,
 so no proposal can reach them: protecting the score is structural, not defensive.
@@ -32,6 +28,34 @@ from .validate import Invariant
 
 #: Bumped when the state layout changes incompatibly.
 STATE_VERSION = 1
+
+_BOOL_TEXT = {"1": True, "true": True, "yes": True, "on": True,
+              "0": False, "false": False, "no": False, "off": False}
+
+
+def _text_to_kind(knob: Knob, raw: str) -> Any:
+    """CLI string to the type the knob's kind expects; unparseable values pass through for coerce to refuse."""
+    text = raw.strip()
+    try:
+        if knob.kind == "int":
+            return int(text)
+        if knob.kind == "float":
+            return float(text)
+        if knob.kind == "bool":
+            if text.lower() in _BOOL_TEXT:
+                return _BOOL_TEXT[text.lower()]
+            return raw
+        if knob.kind == "enum":
+            for member in knob.enum:
+                if str(member) == text or member == raw:
+                    return member
+            if all(isinstance(m, int) for m in knob.enum):
+                return int(text)
+            if all(isinstance(m, float) for m in knob.enum):
+                return float(text)
+    except ValueError:
+        return raw
+    return raw
 
 _TOP_LEVEL = frozenset({"version", "graph", "knobs", "ports", "memory"})
 _KNOB_ENTRY = frozenset({"value", "spec"})
@@ -174,7 +198,14 @@ class Mode:
     #: empty for a state that needed nothing (a fresh build among them).
     state_upgrades: tuple[str, ...] = ()
 
-    def __init__(self, state: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        state: dict[str, Any] | None = None,
+        *,
+        knobs: dict[str, Any] | None = None,
+    ) -> None:
+        if knobs is not None and state is not None:
+            raise StateError("Mode() takes knobs= or state=, not both")
         if state is None:
             self._knobs = self._declared_entries()
             self._ports = [port.to_state() for port in self.ports()]
@@ -182,7 +213,10 @@ class Mode:
             self._graph_state = self.build().to_state()
             # F14: Auto-declare a system-prompt knob on every agent node.
             self._auto_system_prompt_knobs()
+            if knobs:
+                self._apply_knob_values(knobs)
         else:
+            # Old path: load a full state dict (nn.edits).
             self._knobs: dict[str, dict[str, Any]] = {}
             self._ports: list[dict[str, Any]] = []
             self._memory: list[dict[str, Any]] = []
@@ -345,6 +379,25 @@ class Mode:
             name: {"value": knob.default, "spec": knob.spec()}
             for name, knob in self.declare().items()
         }
+
+    def _apply_knob_values(self, knob_values: dict[str, Any]) -> None:
+        """Set knob values, checking each against the declared spec.
+
+        String values are converted to the knob's kind first (CLI ``--knob``
+        passes ``NAME=VALUE`` where the value is always a string).
+        """
+        for name, value in knob_values.items():
+            if name not in self._knobs:
+                known = ", ".join(sorted(self._knobs)) or "none"
+                raise StateError(f"no knob {name!r}; declared knobs: {known}")
+            knob = Knob.from_spec(self._knobs[name]["spec"])
+            if isinstance(value, str) and knob.kind != "str":
+                value = _text_to_kind(knob, value)
+            try:
+                coerced = knob.coerce(value)
+            except KnobError as exc:
+                raise StateError(f"knob {name!r}: {exc}") from exc
+            self._knobs[name]["value"] = coerced
 
     @property
     def k(self) -> _Values:
@@ -576,12 +629,21 @@ class Mode:
             "memory": copy.deepcopy(self._memory),
         }
 
-    def load_state_dict(self, state: Mapping[str, Any], *, strict: bool = True) -> None:
+    def load_state_dict(
+        self,
+        state: Mapping[str, Any],
+        *,
+        strict: bool = True,
+        code_authority: bool = False,
+    ) -> None:
         """Adopt ``state``. With ``strict``, anything unexpected is an error.
 
         Strictness is the detector for "the optimizer wrote something it should
         not have": an unknown node field, an unknown knob, an unknown entry key
         and an out-of-bounds value all fail here rather than quietly running.
+
+        With ``code_authority``, the graph and knob specs must match what
+        ``build()`` and ``declare()`` produce; only knob values may differ.
         """
         if not isinstance(state, Mapping):
             raise StateError(f"a state dict must be a mapping, got {type(state).__name__}")
@@ -622,6 +684,38 @@ class Mode:
             except KnobError as exc:
                 raise StateError(f"knob {name!r}: {exc}") from exc
             knobs[name] = {"value": value, "spec": knob.spec()}
+
+        if code_authority:
+            ref = type(self)()
+            ref_graph = ref._graph_state
+            if graph.to_state() != ref_graph:
+                raise StateError(
+                    "state graph differs from what the code builds; "
+                    "code is the authority (load_state_dict code_authority=True)"
+                )
+            ref_knobs = ref._knobs
+            ref_names = set(ref_knobs)
+            incoming_names = set(knobs)
+            if ref_names != incoming_names:
+                extra = sorted(incoming_names - ref_names)
+                missing = sorted(ref_names - incoming_names)
+                parts = []
+                if extra:
+                    parts.append(f"extra: {extra}")
+                if missing:
+                    parts.append(f"missing: {missing}")
+                raise StateError(
+                    f"knob set differs from declare(): {'; '.join(parts)}"
+                )
+            for kname in ref_names:
+                ref_spec = {k: v for k, v in ref_knobs[kname]["spec"].items()
+                            if k != "default"}
+                inc_spec = {k: v for k, v in knobs[kname]["spec"].items()
+                            if k != "default"}
+                if ref_spec != inc_spec:
+                    raise StateError(
+                        f"knob {kname!r} spec differs from declare()"
+                    )
 
         self._ports = [Port.from_state(entry).to_state() for entry in state.get("ports") or ()]
         self._memory = [
