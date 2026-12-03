@@ -167,10 +167,7 @@ def _expand_rewire(edit: dict, state: dict) -> list[dict]:
     if files and not sealed:
         keep.add(gather)
         facts.append(gather)
-    knob_vals = {n: e["value"] for n, e in (build.state.get("knobs") or {}).items()
-                 if isinstance(e, dict) and "value" in e}
-    node_avail = _available(graph, knobs=knob_vals).get(node.id, set())
-    new_text = _with_sections(_strip_unseen(text, keep), facts, avail_at=node_avail)
+    new_text = _with_sections(_strip_unseen(text, keep), facts)
     for key in ("reads", "required_reads", "inputs"):
         new_state.pop(key, None)
     if sealed and files:

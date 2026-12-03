@@ -162,9 +162,7 @@ def _place(state: Mapping[str, Any], fact: str, *, readers: Sequence[str],
                 raise edits.EditError(f"'to' {to!r} is neither a step nor a prompt knob a step "
                                       "fills", code="E-wiring")
             readers, knob_to = owners[:1], to
-    knob_values = {n: e["value"] for n, e in (state.get("knobs") or {}).items()
-                   if isinstance(e, dict) and "value" in e}
-    avail = _available(graph, knobs=knob_values)
+    avail = _available(graph)
     for reader in readers:
         node = graph.nodes.get(reader)
         knob: str | None = None

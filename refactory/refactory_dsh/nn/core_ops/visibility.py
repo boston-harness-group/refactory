@@ -231,19 +231,10 @@ def _heading(name: str) -> str:
     return name.replace("_", " ").strip().capitalize() or name
 
 
-def _with_sections(text: str, facts: Sequence[str], *,
-                   avail_at: set[tuple[str, str]] | None = None) -> str:
-    """``text`` with a ``## heading`` and ``{{fact}}`` for each fact it does not fill.
-    When ``avail_at`` is given, facts not guaranteed there are wrapped in ``{% if %}``."""
+def _with_sections(text: str, facts: Sequence[str]) -> str:
+    """``text`` with a ``## heading`` and ``{{fact}}`` for each fact it does not fill."""
     from refactory_dsh.nn.validate import template_names
 
     have = template_names(text)
-    sections: list[str] = []
-    for fact in facts:
-        if fact in have:
-            continue
-        section = f"## {_heading(fact)}\n{{{{{fact}}}}}"
-        if avail_at is not None and ("fact", fact) not in avail_at:
-            section = f"{{% if {fact} %}}{section}{{% endif %}}"
-        sections.append(section)
+    sections = [f"## {_heading(fact)}\n{{{{{fact}}}}}" for fact in facts if fact not in have]
     return "\n\n".join([text.rstrip(), *sections]).strip() if sections else text

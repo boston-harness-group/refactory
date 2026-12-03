@@ -1115,7 +1115,9 @@ def test_route_after_a_bundle_edit_that_closed_a_gateless_cycle_is_refused_by_na
                         {"op": "route", "after": "decide", "judge": "agent"}]}
     _applier, out = _apply("fuzz_fork_join", bundle)
     assert isinstance(out, list) and out, out
-    assert "[edit 2 of 2:" in out[0] and "E-state" in out[0] and "avoids every gate" in out[0], out
+    # E-precondition (not E-state): _expand_route catches the GraphError and raises
+    # _Refused with a targeted message; _guarded_expand maps that to E-precondition.
+    assert "[edit 2 of 2:" in out[0] and "E-precondition" in out[0] and "avoids every gate" in out[0], out
     assert "E-internal" not in out[0]
 
 
