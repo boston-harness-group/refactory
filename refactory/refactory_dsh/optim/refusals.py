@@ -394,6 +394,10 @@ def _dead_edit(steps: Sequence[dict[str, Any]], start: dict[str, Any],
                         if isinstance(r, Refusal):
                             raise nn_edits.EditError(r.message, code=r.code)
                         state, src = r.state, r.source
+                        for kn, kv in (start.get("knobs") or {}).items():
+                            child_knob = (state.get("knobs") or {}).get(kn)
+                            if child_knob and "spec" in kv and "spec" in child_knob:
+                                child_knob["spec"]["default"] = kv["spec"]["default"]
                     else:
                         state = nn_edits.apply(edit, state)
         except Exception:  # noqa: BLE001 - the others need this one: it counts
