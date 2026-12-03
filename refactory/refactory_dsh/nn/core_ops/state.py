@@ -32,10 +32,11 @@ def _consumed(node: Node, state: Mapping[str, Any]) -> set[tuple[str, str]]:
 
 
 
-def _available(graph: Graph) -> dict[str, set[tuple[str, str]]]:
+def _available(graph: Graph,
+               knobs: Mapping[str, Any] | None = None) -> dict[str, set[tuple[str, str]]]:
     from refactory_dsh.nn.validate import available_inputs
 
-    return available_inputs(graph)
+    return available_inputs(graph, knobs=knobs)
 
 
 
