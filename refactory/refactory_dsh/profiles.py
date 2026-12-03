@@ -458,7 +458,9 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
         if opt_cls is not None and not getattr(opt_cls, "uses_model", False):
             settings["integrity_judge"] = "off"
     _package, klass = registry.resolve(project, mode_id)
-    mode = klass(knobs=settings["knobs"])
+    mode = klass()
+    if settings["knobs"]:
+        mode._apply_knob_values(settings["knobs"])
     state = mode.state_dict()
     source = Path(inspect.getfile(klass))
     inputs = {}

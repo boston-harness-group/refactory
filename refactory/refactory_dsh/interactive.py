@@ -61,7 +61,11 @@ def with_knobs(mode_or_state: type | dict[str, Any], overrides: list[str]) -> di
     that the person running the mode may not say what it is.
     """
     if isinstance(mode_or_state, type):
-        return mode_or_state(knobs=_parse_knob_overrides(overrides)).state_dict()
+        mode = mode_or_state()
+        parsed = _parse_knob_overrides(overrides)
+        if parsed:
+            mode._apply_knob_values(parsed)
+        return mode.state_dict()
     from refactory_dsh import nn
     state = dict(mode_or_state)
     for pair in overrides:
@@ -181,7 +185,10 @@ def prepare(
         if "/" not in identifier:
             raise ValueError(f"{identifier!r} is not a <package>/<mode> identifier")
         Mode = registry.resolve(project, identifier)[1]
-        mode = Mode(knobs=_parse_knob_overrides(list(knobs or [])))
+        mode = Mode()
+        overrides = _parse_knob_overrides(list(knobs or []))
+        if overrides:
+            mode._apply_knob_values(overrides)
         state = mode.state_dict()
         # A required knob's default is only a placeholder. A headless run has nobody to
         # give the value later, so one with no value, or an empty or blank one, is refused
@@ -445,7 +452,10 @@ def run(
                                            claude_executable=claude_executable,
                                            role_routes=role_routes, node_routes=node_routes, **timeout_kwargs).context()
         RunMode = registry.resolve(invoking_project, identifier)[1]
-        run_mode = RunMode(knobs=_parse_knob_overrides(list(knobs or [])))
+        run_mode = RunMode()
+        overrides = _parse_knob_overrides(list(knobs or []))
+        if overrides:
+            run_mode._apply_knob_values(overrides)
         state = run_mode.state_dict()
         needed = not headless or calls_models(state)
         if needed:
