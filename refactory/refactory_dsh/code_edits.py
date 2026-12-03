@@ -1110,6 +1110,10 @@ def apply_code_op(
         return _apply_set_knob(source, class_name, op, protected=protected,
                                frozen=frozen, graders=graders, package=package)
 
+    if op_name == "remove_knob":
+        return _apply_remove_knob(source, class_name, op, protected=protected,
+                                  frozen=frozen, graders=graders, package=package)
+
     return _apply_structural(source, class_name, op, protected=protected,
                              frozen=frozen, graders=graders, package=package)
 
@@ -1169,6 +1173,32 @@ def _apply_set_knob(
         if orig_entry and entry["spec"]["default"] != orig_entry["spec"]["default"]:
             entry["spec"]["default"] = orig_entry["spec"]["default"]
     return result
+
+
+def _apply_remove_knob(
+    source: str,
+    class_name: str,
+    op: dict[str, Any],
+    *,
+    protected: Sequence[str] = (),
+    frozen: Sequence[str] = (),
+    graders: Sequence[str] = (),
+    package: str = "",
+) -> CodeEdit | Refusal:
+    """Apply ``remove_knob`` as source-level removal from declare()."""
+    name = op.get("name")
+    if not isinstance(name, str):
+        return Refusal("E-knob", "remove_knob needs a 'name'")
+    if name in set(frozen):
+        return Refusal("E-frozen", f"knob {name!r} is frozen for this run")
+    try:
+        new_source = remove_knob(source, class_name, name)
+    except AnchorError:
+        return Refusal("E-code-anchor",
+                       f"knob {name!r} not removable from {class_name}.declare()")
+    return _load_and_check(new_source, class_name, source,
+                           protected=protected, frozen=frozen, graders=graders,
+                           package=package)
 
 
 def _state_cache_key(state: Mapping[str, Any]) -> str:

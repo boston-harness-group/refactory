@@ -335,6 +335,9 @@ from .types import (  # noqa: F401, E402
 )
 
 
+_CODE_FALLBACK_CODES = frozenset({"E-code-anchor", "E-load", "E-op"})
+
+
 def _apply_via_code(
     edit: dict[str, Any],
     state: dict[str, Any],
@@ -345,7 +348,10 @@ def _apply_via_code(
     """Apply one edit via ``apply_code_op``, returning (state, source, reports).
 
     For ``set_knob`` with ``patch``, resolves the patch to a plain value first.
-    Raises ``nn_edits.EditError`` on refusal so the caller's error handling works.
+    When the code path fails with a code-specific error (anchor, load, or
+    primitive), falls back to ``nn_edits.apply`` and clears source so the
+    rest of the chain uses the state path.
+    Raises ``nn_edits.EditError`` on semantic refusal (frozen, precondition).
     """
     from refactory_dsh.code_edits import CodeEdit, Refusal, apply_code_op
 
@@ -361,6 +367,9 @@ def _apply_via_code(
     else:
         result = apply_code_op(source, class_name, edit, package=package)
     if isinstance(result, Refusal):
+        if result.code in _CODE_FALLBACK_CODES:
+            new_state = nn_edits.apply(edit, state, edit_reports=reports)
+            return new_state, "", reports
         raise nn_edits.EditError(result.message, code=result.code)
     return result.state, result.source, reports
 
@@ -802,7 +811,7 @@ class Optimizer:
                 repairs.append(f"edit {index + 1} (set_knob) sets knob {edit.get('name')!r} to "
                                "the value it already holds, so it was dropped")
                 continue
-            if edit.get("op") == "set_knob" and edit.get("name") in frozen:
+            if edit.get("op") in ("set_knob", "remove_knob") and edit.get("name") in frozen:
                 return [_at(f"E-frozen: knob {edit.get('name')!r} is frozen for this run",
                             index, steps)]
             if edit.get("op") in ("set_knob", "remove_knob") and edit.get("name") in guarded:
