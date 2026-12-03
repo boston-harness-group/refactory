@@ -293,7 +293,8 @@ class _ProposeMixin:
                 continue
             part_ids = task_module.resolve_part_ids(
                 items, part, holdout=self.config.holdout)
-            ids.update(part_ids)
+            if part_ids is not None:
+                ids.update(part_ids)
         return ids, seed_declares_item_scores
 
     def _verify_item_set(

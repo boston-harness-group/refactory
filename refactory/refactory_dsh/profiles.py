@@ -469,8 +469,10 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
     _package, klass = registry.resolve(project, mode_id)
     mode = klass()
     state = mode.state_dict()
+    recipe_knobs = set((recipe or {}).get("settings", {}).get("knobs") or {}) if recipe is not None else set()
     for knob, value in settings["knobs"].items():
-        if ((state.get("knobs", {}).get(knob, {}).get("spec") or {}).get("frozen")):
+        if (knob in recipe_knobs
+                and ((state.get("knobs", {}).get(knob, {}).get("spec") or {}).get("frozen"))):
             raise ProfileError(f"knob {knob!r} is frozen by the mode and cannot be overridden")
         state = edits.configure(state, knob, value)
     mode.load_state_dict(state)
