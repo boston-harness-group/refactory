@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -193,13 +194,45 @@ _GIT_ENV = {
 }
 
 
+def _format_ops_summary(applied: list[dict[str, Any]]) -> str:
+    """One-line-per-op summary of the structure the skeleton added."""
+    if not applied:
+        return ""
+    parts: list[str] = []
+    for edit in applied:
+        op = edit.get("op", "?")
+        if op == "loop":
+            step = edit.get("step", "?")
+            judge = edit.get("judge", "agent")
+            parts.append(f"loop({step}, judge={judge})")
+        elif op == "route":
+            after = edit.get("after", "?")
+            branches = ", ".join(sorted(edit.get("to", {}).keys()))
+            parts.append(f"route({after}, to=[{branches}])")
+        elif op == "insert":
+            after = edit.get("after", "?")
+            kind = edit.get("kind", "?")
+            parts.append(f"insert({after}, kind={kind})")
+        elif op == "fallback":
+            step = edit.get("step", "?")
+            parts.append(f"fallback({step})")
+        elif op == "parallelize":
+            steps = edit.get("steps", [])
+            parts.append(f"parallelize([{', '.join(steps)}])")
+        elif op == "map":
+            after = edit.get("after", "?")
+            parts.append(f"map({after})")
+        else:
+            parts.append(op)
+    return "Structure added by operators: " + ", ".join(parts)
+
+
 def _commit_skeleton_in_worktree(workdir: Path, wt_path: Path) -> None:
     """Stage and commit the skeleton install on the run's branch.
 
-    After committing, the run's worktree record is updated so both
-    ``base`` and ``head`` point at the new commit.  Every later diff
-    (delivery, reviews, scope advisory) measures only the builder's
-    change, not the skeleton.
+    After committing, ``worktree.advance_base`` moves the pinned base
+    (and head) in BOTH records — the run's own and the per-slot one —
+    so a redo of prepare keeps the skeleton commit as the base.
     """
     env = {**os.environ, **_GIT_ENV}
     subprocess.run(["git", "-C", str(wt_path), "add", "-A"],
@@ -216,12 +249,12 @@ def _commit_skeleton_in_worktree(workdir: Path, wt_path: Path) -> None:
         ["git", "-C", str(wt_path), "rev-parse", "HEAD"],
         capture_output=True, text=True, check=True,
     ).stdout.strip()
-    record_path = workdir / WORKTREE_RECORD
-    if record_path.is_file():
-        record = json.loads(record_path.read_text())
-        record["base"] = new_head
-        record["head"] = new_head
-        record_path.write_text(json.dumps(record, indent=2) + "\n")
+    subprocess.run(
+        [sys.executable, "-c",
+         "from refactory_dsh.worktree import advance_base; "
+         f"advance_base({str(workdir)!r}, {new_head!r})"],
+        capture_output=True, check=True,
+    )
 
 
 def _commit_skeleton_in_repo(repo: Path) -> None:
@@ -361,6 +394,7 @@ def build_skeleton(ctx: Any) -> dict[str, Any]:
         "skeleton_applied": n_applied,
         "skeleton_refused": n_refused,
         "skeleton_refused_detail": refused_summary,
+        "skeleton_ops_summary": _format_ops_summary(applied),
     }
 
 
@@ -534,6 +568,9 @@ SKELETON_BUILDER_ADDENDUM = (
     "- The scorer (Mode.score)\n"
     "- The README\n"
     "Do NOT change the graph wiring, edge placement, or structural layout.\n"
+    "{% if skeleton_ops_summary %}"
+    "{{skeleton_ops_summary}}\n"
+    "{% endif %}"
     "{% if skeleton_refused_detail %}"
     "Some operators were refused and need hand-writing:\n"
     "{{skeleton_refused_detail}}\n"

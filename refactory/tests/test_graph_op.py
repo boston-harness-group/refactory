@@ -1965,37 +1965,117 @@ def test_skeleton_new_package_target_mode_from_plan(tmp_path):
         f"stub class should derive from package name, got:\n{source[:300]}"
 
 
+def test_skeleton_redo_of_prepare_keeps_advanced_base(tmp_path):
+    """After build_skeleton advances the base, a redo of worktree.create
+    still uses the skeleton commit as the base (not the pre-skeleton one)."""
+    import subprocess
+    from refactory_dsh import worktree
+    from refactory_dsh.skeleton import SKELETON_STATE_FILE, build_skeleton
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+
+    repo = workdir / "package-repo"
+    _init_scratch_repo(repo, source=None)
+
+    # Use worktree.create (the real function) to set up both records.
+    target = Path(repo).resolve()
+    run_id = "test-redo"
+    wt = worktree.create(target, "HEAD", run_id, workdir)
+    original_base = wt.base
+
+    ops = [
+        {"op": "loop", "step": "work", "judge": "agent",
+         "text": "Check."},
+    ]
+    (workdir / "operator-plan.json").write_text(json.dumps(ops))
+
+    ctx = _FakeCtx(workdir, facts={"name": "new_pkg", "task_ref": ""},
+                   knobs={})
+    result = build_skeleton(ctx)
+    assert result["skeleton_built"]
+
+    # The skeleton commit is different from the original base.
+    from refactory_dsh.invocations import WORKTREE_RECORD
+    record = json.loads((workdir / WORKTREE_RECORD).read_text())
+    skeleton_base = record["base"]
+    assert skeleton_base != original_base, \
+        "skeleton should have advanced the base"
+
+    # Redo of worktree.create: it should use the skeleton commit, not revert.
+    redo_wt = worktree.create(target, "HEAD", run_id, workdir)
+    assert redo_wt.base == skeleton_base, \
+        f"redo should keep skeleton base {skeleton_base[:12]}, " \
+        f"got {redo_wt.base[:12]} (original was {original_base[:12]})"
+
+
+def test_skeleton_ops_summary_in_result(tmp_path):
+    """build_skeleton returns skeleton_ops_summary with applied operator descriptions."""
+    from refactory_dsh.skeleton import build_skeleton
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+
+    repo = workdir / "package-repo"
+    _init_scratch_repo(repo, source=None)
+    _open_run_worktree(repo, workdir)
+
+    ops = [
+        {"op": "loop", "step": "work", "judge": "agent",
+         "text": "Check."},
+    ]
+    (workdir / "operator-plan.json").write_text(json.dumps(ops))
+
+    ctx = _FakeCtx(workdir, facts={"name": "pkg", "task_ref": ""},
+                   knobs={})
+    result = build_skeleton(ctx)
+    assert result["skeleton_built"]
+    summary = result["skeleton_ops_summary"]
+    assert "Structure added by operators:" in summary
+    assert "loop(work, judge=agent)" in summary
+
+
 import test_data_parallel as dp
 
 _needs_spine = dp._needs_spine
 
 
 @_needs_spine
-def test_skeleton_graph_executes_on_spine(tmp_path):
-    """[spine] A skeleton-produced graph (counting_pack with loop) runs on
-    the spine; the gate node added by the loop operator is visited."""
+def test_skeleton_edited_graph_executes_on_spine(tmp_path, monkeypatch):
+    """[spine] counting_pack edited with loop(finish, judge=code) via
+    apply_graph_op runs on the spine; the NEW gate node added by the
+    loop operator is among the completed nodes."""
     import os
-    import shlex
     import subprocess
     import sys
 
-    from refactory_dsh import lowering, items
+    from refactory_dsh import lowering
 
-    workdir = tmp_path / "run"
-    workdir.mkdir()
+    pkg_dir, _ = _copy_counting_pack(tmp_path)
+    mode_py = pkg_dir / "mode.py"
+    monkeypatch.setattr(registry, "workspace_root", lambda project: tmp_path)
+    monkeypatch.setattr(registry, "resolve", _resolve_counting_pack(mode_py))
 
-    packages_dir = Path(__file__).resolve().parent.parent / "refactory_packages"
-    counting = packages_dir / "counting_pack"
-
-    from refactory_packages.counting_pack.mode import RandomWalk
-    graph = RandomWalk().build()
+    result = apply_graph_op("counting_pack/random_walk", "loop", {
+        "step": "finish",
+        "judge": "code",
+        "text": (
+            "def main(inp):\n"
+            "    return {'verdict': 'proceed', 'reason': 'always proceed'}\n"
+        ),
+    }, project=tmp_path)
+    edited_state = result["state"]
+    edited_graph = Graph.from_state(edited_state["graph"])
+    new_nodes = {nid for nid in edited_graph.nodes
+                 if nid not in {"start", "step", "check", "finish"}}
+    assert new_nodes, "loop operator should have added new gate nodes"
 
     run = tmp_path / "spine-run"
     run.mkdir(parents=True)
-    state = {"graph": graph.to_state()}
-    lowering.write_declarations(state, run)
+    state = {"graph": edited_graph.to_state()}
+    lowering.write_declarations({"graph": edited_graph.to_state()}, run)
     graph_path, _ = lowering.write_mode_graph(
-        state, tmp_path / "graphs", name="skeleton_counting")
+        edited_state, tmp_path / "graphs", name="skeleton_edited")
     env = {
         **os.environ,
         "REFACTORY_WORKDIR": str(run),
@@ -2019,7 +2099,20 @@ def test_skeleton_graph_executes_on_spine(tmp_path):
             f"stderr: {done.stderr[-3000:]}\n")
     assert done.returncode == 0, f"spine drain failed: {done.stderr[-500:]}"
 
-    # The gate node "check" must have been visited.
     lines = done.stdout.strip().splitlines()
     status = json.loads(lines[-1]).get("status", "") if lines and lines[-1].startswith("{") else ""
     assert status == "done", f"expected status 'done', got {status!r}"
+
+    # Read the spine's events log to find which nodes completed.
+    events_file = run / ".refactory" / "events.jsonl"
+    assert events_file.is_file(), "spine should write events.jsonl"
+    completed: set[str] = set()
+    for line in events_file.read_text().splitlines():
+        entry = json.loads(line)
+        for nid in entry.get("completed", []):
+            completed.add(nid)
+    for nid in new_nodes:
+        if edited_graph.nodes[nid].kind != "data":
+            assert nid in completed, \
+                f"new node {nid!r} (kind={edited_graph.nodes[nid].kind}) " \
+                f"not among completed nodes: {sorted(completed)}"
