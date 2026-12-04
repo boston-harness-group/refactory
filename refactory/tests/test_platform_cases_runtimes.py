@@ -19,7 +19,7 @@ import pytest
 import test_create_runtimes as runtimes
 from test_create_runtimes import BRIEF, RUNTIMES, World
 from test_platform_cases import BUGGY, FIXED, NAIVE_DETECTOR, _folder, tool_files
-from tests_support import render
+from tests_support import VERIFICATION_ANSWER, render
 
 pytestmark = runtimes.pytestmark
 NAME = "suite_detector"
@@ -49,6 +49,7 @@ SCRIPT = {**runtimes.SCRIPT,
           "synthesize_strategy": [runtimes.strategy_answer(NAME)],
           "design": [DESIGN],
           "success_author": [{"text": "cases written", "files": CASE}],
+          "verifier": [VERIFICATION_ANSWER],
           "emit": [render(FIRST)]}
 
 
@@ -99,7 +100,7 @@ def test_a_crash_counted_as_caught_is_advice_for_the_judges_on_each_runtime(worl
     receipt = json.loads((world.run / "platform-cases.json").read_text())
     statuses = {case["family"]: case["status"] for case in receipt["cases"]}
     assert statuses["crash"] == "finding" and receipt["advisory"] is True, receipt
-    judge = next(call for call in world.calls() if call["node"] == "qa_judge")
+    judge = next(call for call in world.calls() if call["node"] == "overwatch")
     assert "## Advisory cases (never a send-back on their own)" in judge["prompt"] or \
         "- crash: finding" in (world.run / "reviews" / "qa-synthesized.md").read_text()
     # The cases ran outside the run directory, and their folders are gone.
@@ -143,6 +144,7 @@ PLATES = "plate_counter"
 _CASE = json.loads(PLATE_ADVERSARIAL)[0]
 LOCK_SCRIPT = {**runtimes.SCRIPT,
                "synthesize_strategy": [runtimes.strategy_answer(PLATES)],
+               "verifier": [VERIFICATION_ANSWER],
                "emit": [render(plate_files(PLATES, COUNTS_ANY_FILE)),
                         render({adversarial.FILE: json.dumps([{**_CASE, "expect": "no_success",
                                                                "why": "notes are fine"}])}),

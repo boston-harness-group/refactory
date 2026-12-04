@@ -9,6 +9,12 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 - **Top-level authoring verbs.** `refactory design`, `refactory create`, `refactory edit` are real top-level verbs, each equivalent to `refactory ceo --mode design|create|edit` with the same flags. `refactory ceo --mode …` keeps working unchanged as the older form.
 - **`--run <dir>` for every command.** `final-eval` and `replay-verifier` now take `--run <dir>`. The positional on `final-eval` and `--run-dir` on `replay-verifier` keep working as deprecated aliases with a one-line note on stderr.
 - **Console verbs show real help.** `refactory --help` lists every verb with a one-line description, and `refactory <verb> --help` prints that verb's usage from the console's own parser.
+- **Create mode on design's build loop.** Create runs on the same build loop as design: one judge (the overwatch), every core finding tracked by id, and confirm-the-fix rounds that re-review only what was sent back.
+- **Short front end for create_fast and design_fast.** Both fast modes get a short research and short design through the shared front end; the design card at the strategy gate auto-proceeds in headless runs.
+- **Package-check hygiene.** The self-check refuses packages that patch the platform, advises on `item_scores` for Task-bound data nodes, and exposes the `data_parallelism` knob.
+- **Confinement.** A built mode's agents stay in their run folder, and inputs are copied so no op sees the original. A package that needs outbound network declares it in its mode; runs pass `--network` or set `REFACTORY_RUN_NETWORK=1`.
+- **Frozen-knob guard.** A revision that changes a frozen knob's default is refused: frozen knobs control speed or infrastructure, not quality.
+- **Knob advice in hygiene.** The package check advises the builder when an unfrozen speed knob has no effect, detected by AST analysis of the ops.
 
 ### Fixed
 - **Undeclared writes in the run directory are warned** (#436, gap 16). An agent that writes files outside its declared outputs into the run directory now gets a run warning on both runtimes. The warning names the files; it does not fail the step.
@@ -18,9 +24,12 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 
 ### Changed
 - **Walker entry points are internal.** `python -m refactory_dsh.design`, `create` and `edit` are internal; the public way is the `refactory` CLI. No behaviour change.
+- **Package verbs find the project.** `package smoke`, `verify` and `list` work from a project folder without `REFACTORY_PROJECT`; `create` run from the refactory checkout falls back to `~/refactory-projects/<name>`.
+- **Edit bounds guidance.** The edit builder is told not to touch `score()`, `adversarial_samples.json`, `__init__.py` or ops imports unless the brief requires it; a scope advisory lists symbols changed outside the brief's apparent scope.
 
 ### Behaviour changes
 - **`spreadsheetbench_v2.tasks._preview` → `spreadsheetbench_v2.tasks.preview`.** Code that called the private name should use `preview` instead.
+- **Progress-based repair budget.** Repair rounds continue while findings get fixed and stop when stuck (unchanged findings). Exhausted rounds end as a draft with open findings. The `fix_rounds` knob (default 5, 0–10) sets the hard cap; set it to 0 to skip repair entirely.
 
 ### Removed
 - **`--preset structure` is removed.** It was never implemented (it silently meant `broad`). Naming it now fails with a clear message saying to use `--preset broad`.
