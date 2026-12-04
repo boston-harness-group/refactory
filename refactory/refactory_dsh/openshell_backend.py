@@ -4,9 +4,9 @@ Runs graph commands inside kernel-confined OpenShell sandboxes instead of
 local subprocesses.  The sandbox provides Landlock/seccomp confinement and
 gateway-held credentials — inference keys never enter the sandbox.
 
-The composition layer (plan building, CLI argv) is imported from v1's
-``factory.contained.openshell`` through the sys.path adapter.  The SDK
-(gRPC/protobuf) is deferred to call time; plan composition is pure.
+The composition layer (plan building, CLI argv) lives in
+``refactory_dsh.contained.openshell``.  The SDK (gRPC/protobuf) is deferred
+to call time; plan composition is pure.
 
 Prerequisites (verified at dispatch time, not at import):
 
@@ -32,10 +32,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-import refactory_dsh._v1_compat  # noqa: F401
-
-from factory.contained.errors import ContainedError
-from factory.contained.openshell import (
+from refactory_dsh.contained.errors import ContainedError
+from refactory_dsh.contained.openshell import (
     OpenShellPlan,
     PROVIDER_FIX,
     WORKSPACE_ROOT,
@@ -49,13 +47,13 @@ from factory.contained.openshell import (
     exec_argv,
     extract_tarball,
     load_provider_profile,
+    project_hash,
     run_probes,
     sandbox_name,
     start_run,
     validate_sandbox_name,
 )
-from factory.contained.provenance import Probe, content_probe, provenance_probes
-from factory.podman import project_hash
+from refactory_dsh.contained.provenance import Probe, content_probe, provenance_probes
 
 PROVIDER_NAME = "claude-code"
 
@@ -112,7 +110,7 @@ def verify_gateway_provider(gateway: str | None = None) -> None:
     """Check that the gateway has the expected claude-code provider.
 
     Uses the CLI (``openshell provider list`` and ``openshell profile
-    export``) rather than the SDK, following v1's verification path.
+    export``) rather than the SDK.
     Fails with a ``ContainedError`` carrying the fix command when the
     provider is missing or its profile diverges from the shipped
     expectation.
@@ -237,7 +235,7 @@ def compose_plan(
     policy_path: Path | None = None,
     name: str | None = None,
 ) -> OpenShellPlan:
-    """Build an OpenShellPlan from v2's run context.
+    """Build an OpenShellPlan from the run context.
 
     Pure composition — no gateway contact, no SDK import.
     """
@@ -401,7 +399,7 @@ def run_in_openshell(
 
     try:
         verify_gateway_provider(plan.gateway)
-        from factory.contained.openshell import build_default_policy
+        from refactory_dsh.contained.openshell import build_default_policy
         client = connect(plan.gateway)
         policy = build_default_policy()
         session = create_sandbox(client, plan, policy, tarball)
@@ -485,7 +483,7 @@ def run_workspace_session(
     tarball = pack_workspace(workspace, plan.name)
     try:
         verify_gateway_provider(plan.gateway)
-        from factory.contained.openshell import build_default_policy
+        from refactory_dsh.contained.openshell import build_default_policy
         client = connect(plan.gateway)
         session = create_sandbox(client, plan, build_default_policy(), tarball)
     except ContainedError as exc:
@@ -537,7 +535,7 @@ def _poll_run(
     Returns (exit_code, reason).  On timeout or stop the remote process
     is terminated before returning.
     """
-    from factory.contained.openshell import RUN_EXIT
+    from refactory_dsh.contained.openshell import RUN_EXIT
 
     deadline = time.monotonic() + timeout if timeout else None
     while True:

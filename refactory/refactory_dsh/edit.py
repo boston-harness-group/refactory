@@ -1,5 +1,9 @@
 """Revise an existing mode from a brief.
 
+Internal entry point.  The public way to run edit mode is ``refactory ceo``
+or ``refactory edit`` (the CLI).  ``python -m refactory_dsh.edit`` is the
+walker's direct entry point, kept for debugging and the test suite.
+
 The gap: `create` starts from nothing and `loop` searches empirically, so there was
 no way to say "change *this* mode to do *that*" in words. The loop cannot express an
 intent it cannot measure; create cannot start from an existing mode without
