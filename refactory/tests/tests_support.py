@@ -944,7 +944,7 @@ class FakeModel:
             # C62 merged the health checker into the code reviewer: a script written for
             # both (a round of three reviews and the verifier) gives it both answers.
             answer = f"{answer}\n\n{self.answers.pop(0)}"
-        if self.answers and _is_verifier_answer(self.answers[0]):
+        if BESIDE_CHECK in prompt and self.answers and _is_verifier_answer(self.answers[0]):
             self.answers.pop(0)
         # Scripted pitfalls fixtures: agent_delivery's capture_final writes the
         # model's text answer to writes[0] (pitfalls.json), but pitfalls.md

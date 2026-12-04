@@ -1,7 +1,7 @@
 """End-to-end test for ``wire_judged_qa``: a toy graph, the walker runs it.
 
 ``wire_judged_qa`` is wired into a small graph with stubbed ops and agent answers. The
-walker runs it end to end: the probe rerun, the synthesis and the correction audit, then
+walker runs it end to end: the synthesis and the correction audit, then
 the one judge (C62, ``overwatch``), its read gate, and ``gate_judges``, which goes on to
 ``report`` or back to the caller's ``back_to``.
 
@@ -51,10 +51,10 @@ OVERWATCH_PROMPT = "Stub judge."
 def _build_toy_graph() -> Graph:
     """A small graph that exercises ``wire_judged_qa`` end to end::
 
-        start → rerun_probes → synthesize_qa → audit_corrections → overwatch
+        start → synthesize_qa → audit_corrections → overwatch
               → read_overwatch → gate_judges → report → done
                                   ↓ reloop
-                              back_to → rerun_probes
+                              back_to → synthesize_qa
     """
     from refactory_dsh.design import wire_judged_qa
 
@@ -74,7 +74,7 @@ def _build_toy_graph() -> Graph:
     # Wire the QA subgraph: this is what we are testing.
     wire_judged_qa(graph, back_to="back_to", report="report")
 
-    stubs = {"rerun_probes": "call", "synthesize_qa": "call", "audit_corrections": "call",
+    stubs = {"synthesize_qa": "call", "audit_corrections": "call",
              "read_overwatch": "evaluator",
              "gate_judges": "evaluator"}
     for name, field in stubs.items():
@@ -83,8 +83,8 @@ def _build_toy_graph() -> Graph:
                                        reads=())
 
     # Connect caller-owned edges
-    graph.connect("start", "rerun_probes")
-    graph.connect("back_to", "rerun_probes")
+    graph.connect("start", "synthesize_qa")
+    graph.connect("back_to", "synthesize_qa")
     graph.connect("report", "done")
     return graph
 
@@ -125,14 +125,14 @@ def _run(tmp_path: Path, graph: Graph | None = None, **facts: str):
 
 
 def test_wire_judged_qa_end_to_end_proceed(tmp_path: Path):
-    """The walker runs the audit, then the one judge once, its read gate and gate_judges
-    once, to the report."""
+    """The walker runs the synthesis, the audit, then the one judge once, its read gate
+    and gate_judges once, to the report."""
     result, model, log = _run(tmp_path)
     assert result.exit_ok, result.error
     assert result.facts.get("designed") is True
     assert result.gate_verdicts.get("gate_judges") == "proceed"
     assert model.asked(OVERWATCH_PROMPT) == 1
-    assert log == ["rerun_probes", "synthesize_qa", "audit_corrections", "read_overwatch",
+    assert log == ["synthesize_qa", "audit_corrections", "read_overwatch",
                    "gate_judges", "report"]
 
 
