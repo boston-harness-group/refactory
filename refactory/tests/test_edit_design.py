@@ -354,7 +354,7 @@ def test_the_design_graph_is_a_different_shape_from_a_package_one():
         "delivery_gate", "design", "done",
         "emit", "fork_qa", "fork_size",
         "gate_check", "gate_design_review", "gate_judges",
-        "gate_probes", "gate_research", "gate_strategy",
+        "gate_pitfalls", "gate_probes", "gate_research", "gate_strategy",
         "join_qa", "join_size",
         "materialise", "overwatch", "pick_corrections",
         "prepare", "prepare_check", "presize_scale", "qa_director", "read_overwatch",

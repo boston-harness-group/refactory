@@ -3363,11 +3363,11 @@ def _gate_check_combined_sendback(ctx: Any, check_reason: str) -> Any:
     test_ids = repair_budget.finding_ids_from_text(check_reason, source="chk")
     review_ids = [f"rev:{repair_budget.content_id(f)}" for f in review_findings]
     finding_ids = test_ids + review_ids
-    if count >= _combined_sendback_bound(ctx) or not finish.allows_round(ctx, finding_ids):
+    if count >= _combined_sendback_bound(ctx) or not finish.allows_round(ctx):
         stop = BuildLoopStop(
             f"check failures exhausted after {count} combined send-back(s)"
-            + ("" if finish.allows_round(ctx, finding_ids)
-               else f" ({finish.round_spent_reason(ctx, finding_ids)})"))
+            + ("" if finish.allows_round(ctx)
+               else f" ({finish.round_spent_reason(ctx)})"))
         if _draft_for_stop(ctx, stop, check_failing=True) is not None:
             return "draft"
         raise stop
@@ -4108,8 +4108,8 @@ def _send_back(ctx: Any, gate_file: str, fact: str, reason: str, *,
     ctx.write_text(gate_file, reason + "\n")
     ctx.set_fact(fact, reason)
     try:
-        if not finish.allows_round(ctx, finding_ids):
-            raise BuildLoopStop(f"{finish.round_spent_reason(ctx, finding_ids)}: {reason}")
+        if not finish.allows_round(ctx):
+            raise BuildLoopStop(f"{finish.round_spent_reason(ctx)}: {reason}")
         return finish.sent_back(ctx, repair(ctx, [reason], kind="review"), finding_ids)
     except BuildLoopStop as stop:
         if _draft_for_stop(ctx, stop, check_failing=False, restore=False, into=into) is None:

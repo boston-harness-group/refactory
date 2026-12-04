@@ -663,7 +663,7 @@
       "enum": [],
       "values": [],
       "frozen": false,
-      "description": "hard cap on total repair rounds including progress-based extensions; defaults to repair_attempts * 2",
+      "description": "hard cap on total repair rounds including progress-based extensions",
       "required": false
     },
     "source_project": {

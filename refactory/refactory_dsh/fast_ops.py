@@ -182,7 +182,7 @@ def _repair_fast(ctx: Any, findings: list[str], *, kind: str = "check",
 
     used = int(ctx.facts.get("repairs_used", 0))
     limit = int(ctx.knob("repair_attempts", 2))
-    progress_cap = int(ctx.knob("repair_cap", limit * 2))
+    progress_cap = int(ctx.knob("repair_cap", 4))
     feedback = "\n".join(findings)
     ctx.write_text("repair.txt", feedback + "\n")
     ctx.set_fact("repair_feedback", feedback)

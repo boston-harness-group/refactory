@@ -241,14 +241,16 @@ def test_gate_design_review_skips_without_pitfalls_step(tmp_path):
 def test_design_graph_has_pitfalls_nodes():
     graph = DesignMode().build()
     assert "record_pitfalls" in graph.nodes
-    # Wiring: gate_research → record_pitfalls → classify_scale → widen_research →
-    # route_strategy, which goes on to synthesize_strategy for a full design.
+    # Wiring: gate_research → record_pitfalls → gate_pitfalls → classify_scale →
+    # widen_research → route_strategy → synthesize_strategy for a full design.
     # Pitfalls are folded into the research director's output and published by record_pitfalls.
     proceed_edges = graph.out_edges("gate_research", condition="proceed")
     assert len(proceed_edges) == 1
     assert proceed_edges[0].target == "record_pitfalls"
     rp_edges = graph.out_edges("record_pitfalls")
-    assert rp_edges[0].target == "classify_scale"
+    assert rp_edges[0].target == "gate_pitfalls"
+    gp_edges = graph.out_edges("gate_pitfalls", condition="proceed")
+    assert gp_edges[0].target == "classify_scale"
     cs_edges = graph.out_edges("classify_scale")
     assert cs_edges[0].target == "widen_research"
     assert [e.target for e in graph.out_edges("widen_research", condition="proceed")] == [

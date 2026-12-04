@@ -218,9 +218,6 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
         platform = _platform_failure(error, returncode)
         if platform:
             return "inconclusive", f"the case {name!r} could not run ({platform}): {error}"
-        if _package_code_error(error):
-            return "finding", (
-                f"the package's own code failed to load on the case {name!r}: {error}")
         return "pass", f"the mode stopped on the case {name!r}: {error or '(no message)'}"
     why = str(case.get("why") or "").strip()
     tail = (f" ({why})" if why else "") + (

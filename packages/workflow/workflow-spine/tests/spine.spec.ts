@@ -285,7 +285,7 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     s.verdict('widen_research', 'reloop', 'research ran lean but its footprint shows cross-cutting impact')
     expect(ids(s)).toEqual(['research_director'])
     const second = advance(s, 'widen_research', 'proceed')
-    expect(second).toEqual(['research_director', 'record_findings', 'gate_research', 'record_pitfalls', 'classify_scale'])
+    expect(second).toEqual(['research_director', 'record_findings', 'gate_research', 'record_pitfalls', 'gate_pitfalls', 'classify_scale'])
     s.verdict('widen_research', 'proceed')
     expect(ids(s)).toEqual(['route_strategy'])
   })

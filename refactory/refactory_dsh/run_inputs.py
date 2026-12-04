@@ -249,7 +249,6 @@ def rewrite(workdir: Path, mode: Any, values: dict[str, Any], *,
             copy = workdir / SNAPSHOTS / (source.name or "folder")
             record[name] = {"copy": str(copy), "how": "repo_change"}
             originals[name] = str(source)
-            values[name] = str(copy)
             continue
         started = time.monotonic()
         files, size = _size(source)

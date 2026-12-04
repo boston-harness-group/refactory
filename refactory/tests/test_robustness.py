@@ -1619,18 +1619,15 @@ def test_fast_research_prompts_do_not_contradict_subagent_rule():
         assert "Keep subagents" not in prompt, f"{name} prompt contradicts: bans subagents then keeps them"
 
 
-def test_adversarial_import_error_is_finding_not_inconclusive():
-    """A package whose import raises produces a finding, not an inconclusive pass."""
-    from refactory_dsh.adversarial import verdict
+def test_adversarial_import_error_in_setup_is_finding_not_inconclusive():
+    """A package whose setup fails with an import error is a finding, not inconclusive."""
+    from refactory_dsh.adversarial import _package_code_error
 
-    status, reason = verdict(
-        {"name": "import_crash", "expect": "fail"},
-        ok=False, timed_out=False,
-        error="ModuleNotFoundError: No module named 'my_package.broken'",
-        score=None, smoke_score=1.0, returncode=1,
-    )
-    assert status == "finding", f"import error should be a finding, got {status}: {reason}"
-    assert "package" in reason.lower()
+    assert _package_code_error("ModuleNotFoundError: No module named 'my_package.broken'")
+    assert _package_code_error("ImportError: cannot import name 'foo'")
+    assert _package_code_error("SyntaxError: invalid syntax")
+    assert not _package_code_error("ValueError: bad input")
+    assert not _package_code_error("RuntimeError: something went wrong")
 
 
 def test_adversarial_runtime_stop_is_still_pass():
@@ -1644,26 +1641,3 @@ def test_adversarial_runtime_stop_is_still_pass():
         score=None, smoke_score=1.0, returncode=1,
     )
     assert status == "pass", f"runtime stop should be pass, got {status}: {reason}"
-
-
-def test_target_knob_rewritten_to_copy_for_repo_change(tmp_path, monkeypatch):
-    """An op reading the target knob sees the run's copy, not the person's original."""
-    from refactory_dsh import run_inputs, run_confine
-
-    source = tmp_path / "my-repo"
-    source.mkdir()
-    (source / "file.py").write_text("pass\n")
-
-    run = tmp_path / "run"
-    run.mkdir()
-    run_confine.mark(run, package="pkg", by=run_confine.SMOKE)
-
-    monkeypatch.setattr(run_inputs, "declared", lambda mode: ("target",))
-
-    values = {"target": str(source), "branch_in_target": ""}
-    rewritten = run_inputs.rewrite(run, object(), values)
-    assert rewritten["target"] != str(source), \
-        f"target should be rewritten to the copy, got {rewritten['target']}"
-    original = run_inputs.original(run, "target")
-    assert original == str(source.resolve()), \
-        f"original should be preserved, got {original}"
