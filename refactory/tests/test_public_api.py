@@ -74,6 +74,49 @@ def test_example_package_uses_only_public_api(package: str):
     )
 
 
+def test_root_all_lists_exactly_the_re_exports():
+    """``from refactory_dsh import *`` must expose only the declared public names."""
+    import refactory_dsh
+    declared = set(refactory_dsh.__all__)
+    expected = {
+        "nn", "tasks",
+        "Dataset", "Graph", "Invariant", "Knob", "Mode", "Node",
+        "Package", "Task", "TaskInstance", "Verdict", "VerifyResult",
+    }
+    assert declared == expected, (
+        f"refactory_dsh.__all__ differs from expected:\n"
+        f"  extra: {sorted(declared - expected)}\n"
+        f"  missing: {sorted(expected - declared)}"
+    )
+
+
+def test_top_level_task_is_tasks_task():
+    import refactory_dsh
+    from refactory_dsh import tasks
+    assert refactory_dsh.Task is tasks.Task
+
+
+def test_top_level_verdict_is_tasks_verdict():
+    import refactory_dsh
+    from refactory_dsh import tasks
+    assert refactory_dsh.Verdict is tasks.Verdict
+
+
+def test_star_import_does_not_leak_internals():
+    """``from refactory_dsh import *`` must not bring in internal modules."""
+    import types
+    import refactory_dsh
+    # __all__ is what controls ``import *``; verify no internal modules are in it.
+    internal_in_all = {
+        name for name in refactory_dsh.__all__
+        if isinstance(getattr(refactory_dsh, name, None), types.ModuleType)
+        and name not in ("nn", "tasks")
+    }
+    assert internal_in_all == set(), (
+        f"internal modules listed in __all__: {sorted(internal_in_all)}"
+    )
+
+
 def test_internal_packages_list_is_complete():
     """Every package not in EXAMPLE_PACKAGES must be in INTERNAL_PACKAGES."""
     on_disk = {

@@ -36,16 +36,20 @@ modules because they ship with refactory and are updated in lockstep. User
 packages should follow the example packages (Banking77, Game of 24,
 discovery math), which use only the public API.
 
-## Two Tasks, two Verdicts
+## Task and Verdict at the top level
 
-- **`tasks.Task`** is the public task class: a `Dataset` paired with a
-  scorer. It subclasses the internal `task.Task` protocol so every consumer
-  (runtimes, loop, profiles) works without changes.
+`from refactory_dsh import Task` and `from refactory_dsh import Verdict`
+give exactly one of each:
 
-- **`nn.Verdict`** is a gate's verdict label (a `str` subclass carrying a
-  reason). **`tasks.Verdict`** is a scoring result (`score`, `passed`,
-  `prediction`). They serve different purposes and live in different
-  modules; both are public.
+- **`Task`** is `refactory_dsh.tasks.Task` — the task-authoring class (a
+  `Dataset` paired with a scorer). The internal base class `task.Task` is
+  not in any public `__all__`; it stays importable where it is for existing
+  code, but new code should use `tasks.Task`.
+
+- **`Verdict`** is `refactory_dsh.tasks.Verdict` — a scoring result
+  (`score`, `passed`, `prediction`). `nn.Verdict` (a gate's verdict label,
+  a `str` subclass carrying a reason) is a different concept, reachable as
+  `refactory_dsh.nn.Verdict` but not re-exported at the top level.
 
 ## See also
 
