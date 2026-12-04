@@ -1251,11 +1251,13 @@ def _cmd_replay_verifier(args: argparse.Namespace) -> int:
     import subprocess
     import tempfile
 
-    run_dir_str = args.run_flag or args.run_dir_flag
+    run_flag = getattr(args, "run_flag", None)
+    run_dir_flag = getattr(args, "run_dir_flag", None)
+    run_dir_str = run_flag or run_dir_flag
     if not run_dir_str:
         print("refactory: replay-verifier needs --run <dir>", file=sys.stderr)
         return 2
-    if args.run_dir_flag and not args.run_flag:
+    if run_dir_flag and not run_flag:
         print("refactory: --run-dir is deprecated; use --run <dir>",
               file=sys.stderr)
     run_dir = Path(run_dir_str).resolve()
@@ -1398,11 +1400,13 @@ def _cmd_final_eval(args: argparse.Namespace) -> int:
     """Run only the final test evaluation on a stopped or killed run."""
     import subprocess as _subprocess
 
-    run_dir_str = args.run_dir_flag or args.run_dir
+    flag = getattr(args, "run_dir_flag", None)
+    positional = getattr(args, "run_dir", None)
+    run_dir_str = flag or positional
     if not run_dir_str:
         print("refactory: final-eval needs --run <dir>", file=sys.stderr)
         return 2
-    if args.run_dir and not args.run_dir_flag:
+    if positional and not flag:
         print("refactory: the positional run directory is deprecated; use --run <dir>",
               file=sys.stderr)
     run_dir = Path(run_dir_str).resolve()
