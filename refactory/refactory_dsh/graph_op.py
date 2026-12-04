@@ -272,6 +272,11 @@ def attempt(located: Located, edit: dict[str, Any]) -> Outcome:
     return outcome
 
 
+def _plain(value: Any) -> Any:
+    """``value`` as JSON gives it back (tuples as lists), so a record and a state compare."""
+    return json.loads(json.dumps(value, default=str))
+
+
 def _structure(state: dict[str, Any]) -> tuple[set[str], set[tuple[Any, ...]], dict[str, Any]]:
     graph = state.get("graph") or {}
     return (set(graph.get("nodes") or {}),
@@ -283,29 +288,73 @@ def _structure(state: dict[str, Any]) -> tuple[set[str], set[tuple[Any, ...]], d
 def made(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     """What an op made of ``before`` to reach ``after``: the node ids and edges
     ``[source, target, condition]`` it added and removed, the knobs it added (by name: a
-    new step's prompt is the builder's to write afterwards), and each knob it set (one
-    already there given another value) with its value."""
+    new step's prompt is the builder's to write afterwards) and removed, each knob it set
+    (one already there given another value) with its value, and each field it changed on
+    a step that was there before (``fields``: what a rewire changes) with its value."""
     old_nodes, old_edges, old_knobs = _structure(before)
     new_nodes, new_edges, new_knobs = _structure(after)
-    return {"nodes": sorted(new_nodes - old_nodes),
-            "edges": sorted([list(edge) for edge in new_edges - old_edges], key=str),
-            "new_knobs": sorted(set(new_knobs) - set(old_knobs)),
-            "knobs": {name: value for name, value in sorted(new_knobs.items())
-                      if name in old_knobs and old_knobs[name] != value},
-            "removed_nodes": sorted(old_nodes - new_nodes),
-            "removed_knobs": sorted(set(old_knobs) - set(new_knobs)),
-            "removed_edges": sorted([list(edge) for edge in old_edges - new_edges], key=str)}
+    old_steps = (before.get("graph") or {}).get("nodes") or {}
+    new_steps = (after.get("graph") or {}).get("nodes") or {}
+    fields = {node: {name: value for name, value in _plain(new_steps[node]).items()
+                     if _plain(old_steps[node]).get(name) != value}
+              for node in sorted(old_nodes & new_nodes)}
+    return _plain({"nodes": sorted(new_nodes - old_nodes),
+                   "edges": sorted([list(edge) for edge in new_edges - old_edges], key=str),
+                   "new_knobs": sorted(set(new_knobs) - set(old_knobs)),
+                   "knobs": {name: value for name, value in sorted(new_knobs.items())
+                             if name in old_knobs and old_knobs[name] != value},
+                   "fields": {node: changed for node, changed in fields.items() if changed},
+                   "removed_nodes": sorted(old_nodes - new_nodes),
+                   "removed_knobs": sorted(set(old_knobs) - set(new_knobs)),
+                   "removed_edges": sorted([list(edge) for edge in old_edges - new_edges],
+                                           key=str)})
+
+
+#: The parts of `made`, by the shape each must have: ids, edges or values by name.
+_IDS = ("nodes", "new_knobs", "removed_nodes", "removed_knobs")
+_EDGES = ("edges", "removed_edges")
+_BY_NAME = ("knobs", "fields")
+
+
+def well_formed(entry: Any) -> bool:
+    """Whether a record entry has the shape `record` writes: a ``mode`` and a `made` whose
+    parts are lists of ids, lists of ``[source, target, condition]`` edges, and objects."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("mode"), str):
+        return False
+    made_by = entry.get("made")
+    if not isinstance(made_by, dict) or set(made_by) - {*_IDS, *_EDGES, *_BY_NAME}:
+        return False
+    return (all(isinstance(made_by.get(key, []), list)
+                and all(isinstance(item, str) for item in made_by.get(key, [])) for key in _IDS)
+            and all(isinstance(made_by.get(key, []), list)
+                    and all(isinstance(edge, list) and len(edge) == 3
+                            and all(isinstance(end, str) for end in edge[:2])
+                            and (edge[2] is None or isinstance(edge[2], str))
+                            for edge in made_by.get(key, [])) for key in _EDGES)
+            and all(isinstance(made_by.get(key, {}), dict) for key in _BY_NAME)
+            and all(isinstance(changed, dict) for changed in made_by.get("fields", {}).values()))
+
+
+def checkable(made_by: dict[str, Any]) -> bool:
+    """Whether a `made` holds anything to check: an op that changed nothing a record shows
+    cannot be told to be in the delivered code, so it is not carried."""
+    return any(made_by.get(key) for key in (*_IDS, *_EDGES, *_BY_NAME))
 
 
 def holds(made_by: dict[str, Any], state: dict[str, Any]) -> bool:
-    """Whether everything an op made (`made`) is in ``state``: its nodes, edges and knobs
-    there, the values it set held, and what it removed still gone."""
+    """Whether everything an op made (`made`, `well_formed`) is in ``state``: its nodes,
+    edges and knobs there, the values and fields it set held, and what it removed still
+    gone."""
     nodes, edges, knobs = _structure(state)
+    steps = (state.get("graph") or {}).get("nodes") or {}
     return (set(made_by.get("nodes") or ()) <= nodes
             and {tuple(edge) for edge in made_by.get("edges") or ()} <= edges
             and set(made_by.get("new_knobs") or ()) <= set(knobs)
-            and all(name in knobs and knobs[name] == value
+            and all(name in knobs and _plain(knobs[name]) == value
                     for name, value in (made_by.get("knobs") or {}).items())
+            and all(node in steps and all(_plain(steps[node]).get(name) == value
+                                          for name, value in changed.items())
+                    for node, changed in (made_by.get("fields") or {}).items())
             and not set(made_by.get("removed_nodes") or ()) & nodes
             and not set(made_by.get("removed_knobs") or ()) & set(knobs)
             and not {tuple(edge) for edge in made_by.get("removed_edges") or ()} & edges)
@@ -406,6 +455,7 @@ def apply(identifier: str, operator: str, args: dict[str, Any], *, dry_run: bool
         raise GraphOpError(f"--args names op {args['op']!r}, but the operator is {operator!r}")
     edit = {"op": operator, **{key: value for key, value in args.items() if key != "op"}}
     found = locate(identifier, cwd=cwd)
+    _require_own_workspace(found.root)
     _require_trust(found.root)
     # One graph-op at a time on a package, from reading its code to writing it back.
     with _locked(found.root) as free:
@@ -420,6 +470,29 @@ def apply(identifier: str, operator: str, args: dict[str, Any], *, dry_run: bool
             if outcome.ok and not dry_run:
                 _write(outcome)
     return outcome
+
+
+def builder_workspace() -> Path | None:
+    """The workspace clone this process runs in, when it runs in one: a node's agent has
+    its HOME at ``<clone>/.refactory/home`` (`clones._prepare`, `clones.agent_environment`);
+    None anywhere else."""
+    from refactory_dsh.clones import is_workspace_clone
+
+    home = Path(os.environ.get("HOME") or "/").absolute()
+    clone = home.parent.parent
+    if home.name == "home" and home.parent.name == ".refactory" and is_workspace_clone(clone):
+        return clone
+    return None
+
+
+def _require_own_workspace(root: Path) -> None:
+    """Inside a run's workspace, refuse a package outside that workspace's clone: a builder
+    standing in the person's project would otherwise edit the package installed there."""
+    workspace = builder_workspace()
+    if workspace is not None and Path(root).resolve() != workspace.resolve():
+        raise GraphOpError(
+            f"this runs inside the workspace {workspace}, and the package found is at {root}, "
+            "outside it; run it from the workspace, where the package's copy is")
 
 
 def _require_trust(root: Path) -> None:
@@ -492,70 +565,113 @@ def _write(outcome: Outcome) -> None:
         raise
 
 
-def run_records(workdir: Path, delivered: Path,
-                package: str) -> tuple[list[dict[str, Any]], str]:
-    """The ops a run's builder applied (`WORKSPACE_RECORD` in the `BUILDER_NODE`'s clone)
-    that the delivered package at ``delivered`` holds, in the order applied, and a one-line
-    note of those dropped because their mode could not be read there (empty when none).
-
-    An op is kept only while everything it made (`made`) is in its mode as the delivered
-    code builds it (`holds`), so an op whose structure was later removed, or never reached
-    an attempt, is not carried. When several kept ops added the same step, only the last
-    one is (a judge removed by hand and added again is one judge). A mode the delivered
-    code does not have, or that does not load (a renamed mode), drops its ops: the record
-    never stops an install."""
+def read_delivered(delivered: Path, package: str, modes: list[str]) -> dict[str, Any]:
+    """Each named mode's graph and knob values as the package at ``delivered`` builds them,
+    or why it could not be read. Runs in the sandbox (`delivered_states`): it imports the
+    package, which is model-written code, and the driver never does."""
     from refactory_dsh.code_edits import load_mode_from_source
+
+    found: dict[str, Any] = {}
+    with importable(package, Path(delivered)):
+        for mode in modes:
+            try:
+                located = _mode_class(Located(package, mode, Path(delivered), Path(), "", ""))
+                state = load_mode_from_source(
+                    located.source_file.read_text(), located.class_name,
+                    package=located.module_package, source_file=str(located.source_file))[1]
+                found[mode] = {"state": _plain({
+                    "graph": state["graph"],
+                    "knobs": {name: {"value": entry.get("value")}
+                              for name, entry in (state.get("knobs") or {}).items()}})}
+            except BaseException as exc:  # noqa: BLE001 - the package's own exit, said back
+                found[mode] = {"error": f"{type(exc).__name__}: {exc}"}
+    return found
+
+
+def delivered_states(workdir: Path, delivered: Path, package: str,
+                     modes: list[str]) -> tuple[dict[str, Any], dict[str, str]]:
+    """The delivered modes' states, and why each one that could not be read was not, read
+    in the sandbox as `sandbox.describe_package` reads a package: only data comes back."""
+    import uuid
+
+    from refactory_dsh.sandbox import run_sandboxed
+
+    nonce = uuid.uuid4().hex
+    code = ("import json\nfrom pathlib import Path\n"
+            "from refactory_dsh.graph_op import read_delivered\n"
+            f"found = read_delivered(Path({str(delivered)!r}), {package!r}, {list(modes)!r})\n"
+            f"print(json.dumps({{'nonce': {nonce!r}, 'modes': found}}, default=str))\n")
+    result = run_sandboxed(code, workdir=Path(workdir) / "graph-op-check", env=dict(os.environ))
+    found = result.payload.get("modes") if result.payload.get("nonce") == nonce else None
+    if not result.ok or not isinstance(found, dict):
+        why = (result.stderr.strip().splitlines() or [f"exit status {result.returncode}"])[-1]
+        return {}, {mode: f"the check of the delivered code did not finish: {why}"
+                    for mode in modes}
+    states = {mode: value["state"] for mode, value in found.items()
+              if isinstance(value, dict) and isinstance(value.get("state"), dict)}
+    return states, {mode: str((found.get(mode) or {}).get("error") or "not read")
+                    for mode in modes if mode not in states}
+
+
+def run_records(workdir: Path, delivered: Path, package: str,
+                inherited: Any = ()) -> tuple[list[dict[str, Any]], str]:
+    """The ops to record in the installed package's ``graph_ops``: those an earlier create
+    or revision recorded (``inherited``) and those this run's builder applied
+    (`WORKSPACE_RECORD` in the `BUILDER_NODE`'s clone), in that order, each kept only while
+    everything it made (`made`) is in its mode as the delivered code at ``delivered``
+    builds it (`holds`); and a one-line note of those not kept, and why (empty when none).
+
+    Of several kept ops that added the same step only the last is kept (a judge removed by
+    hand and added again is one judge). An op whose record is malformed (`well_formed`) or
+    holds nothing to check (`checkable`), or whose mode the delivered code does not have or
+    cannot load (a renamed mode), is not kept. The delivered code is read in the sandbox
+    (`delivered_states`); the record never stops an install."""
     from refactory_dsh.workspace import ROOT
 
-    entries, unparsed = [], 0
+    entries: list[Any] = list(inherited) if isinstance(inherited, list) else []
     for path in sorted((Path(workdir) / ROOT / BUILDER_NODE).glob(f"*/{WORKSPACE_RECORD}")):
         for line in path.read_text().splitlines():
             try:
                 entry = json.loads(line) if line.strip() else None
             except ValueError:
-                entry = None
-                unparsed += 1
-            if isinstance(entry, dict):
+                entry = line
+            if entry is not None and entry not in entries:
                 entries.append(entry)
     if not entries:
-        return [], (f"{unparsed} graph-op record line(s) not carried: not JSON" if unparsed else "")
+        return [], ""
+    counts = {"malformed": 0, "nothing to check": 0, "not in the delivered code": 0}
+    checked = []
+    for entry in entries:
+        if not well_formed(entry):
+            counts["malformed"] += 1
+        elif not checkable(entry["made"]):
+            counts["nothing to check"] += 1
+        else:
+            checked.append(entry)
 
     def mode_of(entry: dict[str, Any]) -> str:
-        return str(entry.get("mode", "")).split("/", 1)[-1]
+        return entry["mode"].split("/", 1)[-1]
 
-    states: dict[str, dict[str, Any]] = {}
-    unread: dict[str, str] = {}
-    with importable(package, Path(delivered)):
-        for mode in sorted({mode_of(entry) for entry in entries}):
-            try:
-                located = _mode_class(Located(package, mode, Path(delivered), Path(), "", ""))
-                states[mode] = load_mode_from_source(
-                    located.source_file.read_text(), located.class_name,
-                    package=located.module_package, source_file=str(located.source_file))[1]
-            except Exception as exc:  # noqa: BLE001 - said in the note, never raised
-                unread[mode] = f"{type(exc).__name__}: {exc}"
-    kept = [entry for entry in entries
-            if mode_of(entry) in states and holds(entry.get("made") or {}, states[mode_of(entry)])]
+    modes = sorted({mode_of(entry) for entry in checked})
+    states, unread = delivered_states(workdir, delivered, package, modes) if modes else ({}, {})
+    kept = []
+    for entry in checked:
+        if mode_of(entry) in states:
+            if holds(entry["made"], states[mode_of(entry)]):
+                kept.append(entry)
+            else:
+                counts["not in the delivered code"] += 1
     kept = [entry for index, entry in enumerate(kept)
             if not any(mode_of(later) == mode_of(entry)
-                       and set((later.get("made") or {}).get("nodes") or ())
-                       & set((entry.get("made") or {}).get("nodes") or ())
+                       and set(later["made"].get("nodes") or ()) & set(entry["made"].get("nodes") or ())
                        for later in kept[index + 1:])]
-    dropped = sum(mode_of(entry) in unread for entry in entries)
-    notes = [f"{dropped} graph-op record(s) not carried: mode(s) "
-             f"{', '.join(sorted(unread))} not readable in the installed package "
-             f"({'; '.join(unread[mode] for mode in sorted(unread))})"] if dropped else []
-    if unparsed:
-        notes.append(f"{unparsed} graph-op record line(s) not carried: not JSON")
-    return kept, "; ".join(notes)
-
-
-def carried(recorded: Any, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """``graph_ops`` with ``records`` appended: what was recorded before (an earlier
-    create or revision) is kept as it is, and an entry already there is not added again
-    (an install retried)."""
-    kept = list(recorded or [])
-    return kept + [entry for entry in records if entry not in kept]
+    parts = [f"{count} {why}" for why, count in counts.items() if count]
+    unread_count = sum(mode_of(entry) in unread for entry in checked)
+    if unread_count:
+        parts.append(f"{unread_count} whose mode(s) {', '.join(sorted(unread))} could not be "
+                     f"read in the installed package "
+                     f"({'; '.join(unread[mode] for mode in sorted(unread))})")
+    return kept, ("graph-op records not carried: " + ", ".join(parts)) if parts else ""
 
 
 # ── the command ───────────────────────────────────────────────────────────
@@ -577,7 +693,7 @@ def install_command(directory: Path) -> Path:
         "#!/bin/sh\n"
         "# Written by refactory (graph_op.py): one of the outer loop's operators, applied to\n"
         "# a mode of the package in this workspace as a change to its code.\n"
-        f"PYTHONDONTWRITEBYTECODE=1 exec {shlex.quote(sys.executable)} -I -c "
+        f"exec {shlex.quote(sys.executable)} -I -B -c "
         f"{shlex.quote(code)} \"$@\"\n")
     script.chmod(0o755)
     return script

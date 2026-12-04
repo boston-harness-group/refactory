@@ -511,7 +511,8 @@ def test_the_workspace_command_is_on_the_builders_path_and_runs(tmp_path, projec
     prepared = _dispatch(ctx)
     clone = Path(prepared["path"])
     (clone / "json.py").write_text("raise SystemExit('the workspace shadowed a module')\n")
-    env = {**os.environ, "PATH": prepared["env"]["PATH"], "PYTHONPATH": str(clone)}
+    env = {**os.environ, "PATH": prepared["env"]["PATH"], "PYTHONPATH": str(clone),
+           "HOME": str(prepared["env"]["HOME"])}
     found = shutil.which("refactory-graph-op", path=env["PATH"])
     assert found and Path(found).parent == Path(prepared["env"]["PATH"].split(":")[0])
     done = subprocess.run(["refactory-graph-op", "--help"], cwd=clone, env=env,
@@ -522,6 +523,7 @@ def test_the_workspace_command_is_on_the_builders_path_and_runs(tmp_path, projec
                           cwd=clone, env=env, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr
     assert json.loads((clone / graph_op.WORKSPACE_RECORD).read_text())["op"] == "set_knob"
+    assert not list(clone.rglob("__pycache__")), "no bytecode is left in the workspace"
     done = subprocess.run(["refactory-graph-op", f"{NAME}/counter", "set_knob", "--args",
                            json.dumps({"name": "target", "value": 99})], cwd=clone, env=env,
                           capture_output=True, text=True, timeout=120)
@@ -535,9 +537,9 @@ def test_the_workspace_command_is_on_the_builders_path_and_runs(tmp_path, projec
 def test_ops_a_builder_applied_reach_the_installed_origin_and_an_edit_keeps_them(
         tmp_path, project, monkeypatch):
     """create: the builder's ops in the delivered code are carried into the installed
-    .origin.json, each with what it made; edit: the revision's op is appended after them,
-    every other key kept; the registry reads them all."""
-    from refactory_dsh import registry
+    .origin.json, each with what it made; edit: the revision's op is appended after those
+    the revised code still holds, every other key kept; the registry reads them."""
+    from refactory_dsh import package_delivery, registry
     from test_create_keep_files import NAME, _emit, _install
     from tests_support import good_files, render
 
@@ -557,16 +559,20 @@ def test_ops_a_builder_applied_reach_the_installed_origin_and_an_edit_keeps_them
     assert "finish_check" in second["made"]["nodes"]
     assert ["finish_check", "finish", "reloop"] in second["made"]["edges"]
 
+    # The edit sets the target again: the ops recorded before are checked against the
+    # delivered code too, so the first (target 5) is no longer carried; the judge is.
     revised = _create_run(tmp_path, monkeypatch, "run2", f"{NAME}/counter")
     clone = Path(_dispatch(revised)["path"])
     third = _apply_in(clone, 7)
     _emit_clone(revised, clone)
-    shared = _install(revised)
+    produced = package_delivery.install_package(revised)
+    assert "graph-op records not carried: 1 not in the delivered code" in produced["install_note"]
+    shared = Path(produced["package_path"])
     after = json.loads((shared / registry.ORIGIN).read_text())
-    assert after["graph_ops"] == [first, second, third]
+    assert after["graph_ops"] == [second, third]
     assert after["run_id"] and after["run_id"] != origin["run_id"]
     assert after["trust"] == "generated" and after[registry.SMOKE] == registry.SMOKE_PASSED
-    assert registry.provenance(NAME, project)["graph_ops"] == [first, second, third]
+    assert registry.provenance(NAME, project)["graph_ops"] == [second, third]
 
 
 def test_an_op_whose_structure_the_builder_deleted_is_not_carried(tmp_path, project, monkeypatch):
@@ -678,14 +684,6 @@ def test_an_install_without_ops_adds_no_record(tmp_path, project, monkeypatch):
     _emit(ctx, render(good_files(NAME)))
     origin = json.loads((_install(ctx) / registry.ORIGIN).read_text())
     assert "graph_ops" not in origin
-
-
-def test_carried_appends_only_new_entries():
-    old = [{"op": "loop", "args": {}, "ts": "1"}]
-    new = {"op": "insert", "args": {}, "ts": "2"}
-    assert graph_op.carried(old, [old[0], new]) == [*old, new]
-    assert graph_op.carried(old, [new]) == [*old, new]
-    assert graph_op.carried(None, [new]) == [new]
 
 
 # ── review follow-ups ─────────────────────────────────────────────────────
@@ -834,7 +832,8 @@ def test_a_renamed_mode_drops_its_ops_and_the_install_still_succeeds(tmp_path, p
     _emit_clone(ctx, clone)
     produced = package_delivery.install_package(ctx)
     assert produced["install_result"] == "installed", produced
-    assert "1 graph-op record(s) not carried: mode(s) counter not readable" in produced["install_note"]
+    assert ("graph-op records not carried: 1 whose mode(s) counter could not be read"
+            in produced["install_note"]), produced["install_note"]
     origin = json.loads((Path(produced["package_path"]) / registry.ORIGIN).read_text())
     assert "graph_ops" not in origin
 
@@ -875,3 +874,98 @@ def test_of_ops_that_added_the_same_steps_only_the_last_is_carried(tmp_path, mon
     record.write_text("".join(json.dumps(entry) + "\n" for entry in (first, second)))
     kept, note = graph_op.run_records(tmp_path / "run", root, "gopdemo")
     assert kept == [second] and note == ""
+
+
+#: Prepended to a package's __init__.py: says where it ran, and exits where graph-op's
+#: structure check imports it (graph_op is loaded only there).
+EXITING_INIT = """import os as _os, sys as _sys
+with open({marker!r}, "a") as _seen:
+    _seen.write(f"{{_os.getpid()}}\\n")
+if "refactory_dsh.graph_op" in _sys.modules:
+    _sys.exit(3)
+"""
+
+
+def test_the_install_never_runs_the_package_in_the_driver(tmp_path, project, monkeypatch):
+    """The delivered package is read in the sandbox: an __init__ that calls sys.exit()
+    there never runs in the install's own process and does not stop the install; the ops
+    on its mode are not carried, and the note says why."""
+    from refactory_dsh import package_delivery, registry
+    from test_create_keep_files import NAME, _emit
+    from tests_support import good_files, render
+
+    ctx = _create_run(tmp_path, monkeypatch)
+    _emit(ctx, render(good_files(NAME)))
+    clone = Path(_dispatch(ctx)["path"])
+    _apply_in(clone, edit=JUDGE)
+    marker = tmp_path / "ran-in"
+    init = EXITING_INIT.format(marker=str(marker)) + good_files(NAME)["__init__.py"]
+    _emit(ctx, render({"mode.py": (clone / "mode.py").read_text(), "__init__.py": init}))
+    produced = package_delivery.install_package(ctx)
+    assert produced["install_result"] == "installed", produced
+    assert "could not be read" in produced["install_note"] and "SystemExit" in produced["install_note"]
+    pids = {int(line) for line in marker.read_text().split()}
+    assert pids and os.getpid() not in pids, "the package ran, in another process only"
+    assert "graph_ops" not in json.loads((Path(produced["package_path"]) / registry.ORIGIN).read_text())
+
+
+def test_malformed_records_are_skipped_and_counted(tmp_path, monkeypatch):
+    """A record line of the wrong shape never stops an install: it is skipped and counted,
+    and a well-formed op beside it is still checked and carried."""
+    from refactory_dsh.workspace import ROOT
+
+    root = project_package(tmp_path)
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path / "project"))
+    assert graph_op.apply("gopdemo/basic", "loop", dict(LOOP), cwd=tmp_path / "project").ok
+    [good] = json.loads((root / ".origin.json").read_text())["graph_ops"]
+    lines = [json.dumps("x"), json.dumps({"mode": "gopdemo/basic", "made": [1]}),
+             json.dumps({"mode": "gopdemo/basic", "made": {"edges": [1]}}),
+             json.dumps({"mode": 3, "made": {"nodes": ["a"]}}),
+             json.dumps({"mode": "gopdemo/basic", "made": {"fields": {"draft": 1}}}),
+             "{not json", json.dumps(good)]
+    record = tmp_path / "run" / ROOT / graph_op.BUILDER_NODE / "repo" / graph_op.WORKSPACE_RECORD
+    record.parent.mkdir(parents=True)
+    record.write_text("\n".join(lines) + "\n")
+    kept, note = graph_op.run_records(tmp_path / "run", root, "gopdemo")
+    assert kept == [good]
+    assert note == "graph-op records not carried: 6 malformed"
+
+
+def test_an_op_with_nothing_to_check_is_not_carried_and_fields_are_checked(tmp_path):
+    """An op whose record shows no change cannot be told to be delivered, so it is not
+    carried; a rewire's change (a step's reads) is recorded, and held only while it is."""
+    from refactory_dsh.workspace import ROOT
+
+    before = {"graph": {"nodes": {"draft": {"kind": "agent", "reads": ["a.md"]}}, "edges": []},
+              "knobs": {}}
+    after = {"graph": {"nodes": {"draft": {"kind": "agent", "reads": ["b.md"]}}, "edges": []},
+             "knobs": {}}
+    rewired = graph_op.made(before, after)
+    assert rewired["fields"] == {"draft": {"reads": ["b.md"]}} and graph_op.checkable(rewired)
+    assert graph_op.holds(rewired, after) and not graph_op.holds(rewired, before)
+    root = project_package(tmp_path)
+    record = tmp_path / "run" / ROOT / graph_op.BUILDER_NODE / "repo" / graph_op.WORKSPACE_RECORD
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"op": "rewire", "mode": "gopdemo/basic", "made": {}}) + "\n")
+    assert graph_op.run_records(tmp_path / "run", root, "gopdemo") == (
+        [], "graph-op records not carried: 1 nothing to check")
+
+
+def test_inside_a_workspace_a_package_outside_it_is_refused(tmp_path, project, monkeypatch):
+    """A builder whose shell stands in the person's project would find the package installed
+    there: inside a workspace (its HOME says so) graph-op edits only that workspace's copy."""
+    from test_create_keep_files import NAME, _emit, _install_source
+    from tests_support import good_files, render
+
+    installed = _install_source(project)
+    before = snapshot(installed)
+    ctx = _create_run(tmp_path, monkeypatch)
+    _emit(ctx, render(good_files(NAME)))
+    prepared = _dispatch(ctx)
+    clone = Path(prepared["path"])
+    monkeypatch.setenv("HOME", str(prepared["env"]["HOME"]))
+    with pytest.raises(graph_op.GraphOpError, match="inside the workspace"):
+        graph_op.apply(f"{NAME}/counter", "set_knob", {"name": "target", "value": 5}, cwd=project)
+    assert snapshot(installed) == before
+    assert graph_op.apply(f"{NAME}/counter", "set_knob", {"name": "target", "value": 5},
+                          cwd=clone).ok
