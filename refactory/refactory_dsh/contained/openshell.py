@@ -1,13 +1,55 @@
 """OpenShell integration — running the factory inside a policy-governed sandbox.
 
-Moved from the v1 (remote-factory) tree.  See the original module docstring
-in git history (v0.5.0 tag, ``v1/factory/contained/openshell.py``) for the
-full design rationale.
+Everything that knows about OpenShell lives here: the Python SDK (lifecycle, exec, listing) and
+the ``openshell`` CLI (file transfer, interactive attach — the SDK has neither). The module
+**composes** and does not execute.
 
-Key points:
-- The main process is an idle command, not the run.
-- The run is a detached nohup process, not a tmux session (no PTY in a sandbox).
-- Credentials never enter the sandbox — they attach as a gateway-held provider.
+Why this target exists when ``local`` and ``k8s`` already do: those bound accidents and give a
+run a reproducible environment, and say so. This one additionally confines agent-authored code
+at the kernel level — Landlock filesystem allowlists, seccomp on escape vectors, and
+deny-by-default network through a supervisor proxy — which is what running the factory on
+untrusted input (arbitrary issues, stranger's codebases) requires. The two consequences worth
+holding onto:
+
+- **Credentials never enter the sandbox.** They attach as a gateway-held provider; the sandbox
+  sees an opaque placeholder the supervisor resolves only for requests to the provider's
+  endpoints. There is deliberately no env-var fallback — a fallback would make the insecure
+  route the path of least resistance. What this does *not* mean: the key cannot be extracted,
+  but **any descendant of ``claude`` can use it** — OpenShell binary rules match parent
+  processes too, so every command the agent's Bash tool runs inherits claude's egress and the
+  placeholder resolves for it. That residual capability is why the provider profile must drop
+  ``statsig.anthropic.com`` and ``sentry.io`` (see ``PROVIDER_FIX``) and why the allowlist
+  stays small: the endpoints it names are reachable by exactly the untrusted code this target
+  exists to confine.
+- **The SDK is an optional dependency** (``contained-openshell`` extra; grpc/protobuf do not
+  belong in every install), so importing it raises a ``ContainedError`` carrying the fix
+  rather than a bare ``ImportError`` at CLI startup.
+
+Two shapes differ from the podman/k8s modules and deserve explanation up front.
+
+**The main process is an idle command, not the run.** The provenance assertions have to run
+after the workspace is in place and *before* the first agent call — the same ordering both
+other targets enforce by launching the run after ``podman exec``/``oc exec`` probes. So the
+sandbox's canonical main process is ``sleep infinity`` (it must outlive the run so a failed run
+stays inspectable) and the run itself is started afterwards through the SDK's ``exec()``.
+
+**The run is a detached ``nohup`` process, not a tmux session.** The local and k8s targets
+hold their runs in tmux; inside an OpenShell sandbox that is impossible — every tmux window
+needs a pseudo-terminal, and PTY allocation (``/dev/ptmx``) is denied by the Landlock
+filesystem allowlist (OpenShell issue #749, confirmed unfixed on ``main``). The launch
+therefore writes the run's output to a log file under the project's ``.factory/``, records its
+pid, and records its exit code when it ends; attach follows the log, liveness reads the pid.
+What tmux gave those targets for free, the sandbox gives anyway: the run outlives the exec
+channel that started it (verified), and the sandbox outlives the run by design. What is
+genuinely lost is a *live interactive* terminal on the run — for a kernel-confined, unattended
+sandbox that reads-only interface is the honest one. See ``build_run_launch`` for the exact
+properties.
+
+**Dry-run cannot print argv for SDK calls.** The gateway API is gRPC, not a command line, so
+the plan carries the SDK operations as *described* steps alongside the exact argv for the CLI
+parts. ``FACTORY_CONTAINED_DRY_RUN=1`` prints that plan — the same ordered list the real path
+executes — rather than a fabricated transcript. The CLI argv are still composed-only and
+printed verbatim, so the parts that *are* commands keep the stronger guarantee.
 """
 
 from __future__ import annotations
@@ -166,10 +208,8 @@ class Step:
     argv: list[str] | None = None
 
     def render(self) -> str:
-        import shlex as _shlex
-
         if self.argv is not None:
-            return _shlex.join(self.argv)
+            return shlex.join(self.argv)
         return self.description or self.name
 
 
@@ -199,7 +239,46 @@ def plan_steps(plan: OpenShellPlan, tarball: Path, probes: list[Probe]) -> list[
 
 
 def build_default_policy():
-    """The base sandbox policy: the security core of this target."""
+    """The base sandbox policy: the security core of this target.
+
+    Rules, in the order a reader should weigh them:
+
+    - The workspace (``/workspace``, which ``include_workdir`` also covers) is read-write;
+      OpenShell adds its baseline read-only system paths (``/usr``, ``/etc``, ...) on top, so
+      the toolchain works without this policy granting system reads itself. **One path must be
+      granted here anyway**: the runtime image installs the factory under ``/opt/factory``,
+      which is outside every baseline list, so without this entry the very first ``factory``
+      invocation dies with a ``PermissionError`` reading its own venv — Landlock denies the
+      read no matter what the file mode says.
+    - Egress is deny-by-default and the allowlist is deliberately small: read-only package
+      registries for ``uv`` so eval environments can be built inside the sandbox. ``pip`` is
+      deliberately absent — binary matching resolves ``/proc/<pid>/exe``, and pip runs as the
+      Python interpreter, so a ``pip`` path never matches (the docs say it directly: "Scripts
+      run as their interpreter, so list the interpreter"); granting the *interpreter* PyPI
+      access would grant it to every script the agent writes. ``uv`` is a native binary, so
+      it matches. The defaults start slightly loose on purpose: loosening is a compatible
+      change, silently tightening breaks running workflows. Every addition to this allowlist
+      is a code review, the same as any other security-sensitive default.
+    - **Inference egress is deliberately *absent*.** Attaching the ``claude-code`` provider
+      (which ``build_spec`` always does) makes the gateway synthesize its own
+      ``_provider_claude_code`` policy covering the provider profile's endpoints for the
+      provider's declared binaries — restating those endpoints here is not redundancy but a
+      hard create-time failure: the gateway's ambiguity validation rejects two rules for the
+      same endpoint whose metadata differs (``transparent_tcp_eligible``), and the synthesized
+      rule cannot be matched field-for-field from a user policy. The provider profile is the
+      shipped one (``openshell_claude_code.yaml``): api.anthropic.com for the resolved claude
+      binary, and *nothing else* — which matters because binary rules match parent processes,
+      so those endpoints are reachable by every command the agent's Bash tool runs.
+    - Process identity is stated explicitly — ``run_as_user``/``run_as_group`` 1001 — because
+      an omitted identity falls back to the image's OCI ``USER`` (1001 with primary GID 0),
+      and the gateway hard-rejects any workload identity containing GID 0. The runtime image's
+      arbitrary-UID recipe (``chgrp 0`` + ``chmod g=u``, plus ``o=u`` on the container home
+      and ``/workspace`` only) keeps the paths a sandboxed run writes open to this gid, while
+      ``/opt/factory`` — read-only here — needs and gets no world-widening.
+
+    ``--policy`` replaces this policy *entirely* — never merges (no negation semantics to
+    maintain, WYSIWYG, and OpenShell already layers provider rules on top of the base).
+    """
     _, sandbox_pb2 = import_protos()
 
     endpoints = sandbox_pb2.NetworkEndpoint
@@ -353,10 +432,33 @@ def run_probes(session, plan: OpenShellPlan, probes: list[Probe]) -> None:
 
 
 def build_run_launch(workdir: str, run_command: str) -> str:
-    """Compose the shell script that starts the run as a detached, logged process."""
+    """Compose the shell script that starts the run as a detached, logged process.
+
+    This is the openshell target's ``build_tmux_launch``: same job (a run that outlives the
+    exec channel that started it, whose output survives it, and whose exit is observable), no
+    tmux — a sandbox cannot allocate the PTY every tmux window needs (module docstring,
+    OpenShell #749). Property by property:
+
+    - ``rm -f`` of the three run artifacts comes first: a fresh sandbox's workspace can carry
+      them from an earlier run's ``sync`` (the upload packs the workspace copy, which the
+      download wrote the previous run's artifacts into), and a stale ``run.exit`` makes
+      ``attach`` print a phantom ``[factory exited N]`` before the new run has done anything.
+    - ``nohup … &`` detaches, so the exec returns as soon as the run is started, and the run
+      survives the exec session ending (verified against a live sandbox).
+    - ``> run.log 2>&1`` is the scrollback. It lives under the project's ``.factory/``, so
+      ``sync`` downloads it with the workspace — a log the failed run wrote is *stronger*
+      post-mortem state than a tmux pane, because it exists on the host too.
+    - ``echo $! > run.pid`` records the run's pid.
+    - ``echo $? > run.exit`` replaces tmux's ``[factory exited %s]`` stamp, machine-readably.
+      A command that never *returns* (killed, ``exec``'ed away) writes no exit file — only
+      its exit code is unknown, which is also the truth.
+    """
     inner = f"{run_command}; echo $? > {RUN_EXIT}"
     log, pid = shlex.quote(RUN_LOG), shlex.quote(RUN_PID)
     stale = " ".join(shlex.quote(artifact) for artifact in (RUN_LOG, RUN_PID, RUN_EXIT))
+    # The brace group is load-bearing: without it `cd … && nohup … & echo $! > pid` parses as
+    # `(cd … && nohup …) & echo …` — the `&` backgrounds the whole `cd` chain, so the pidfile
+    # lands in the *launcher's* cwd (nowhere, usually) rather than beside the log.
     return (
         f"cd {shlex.quote(workdir)} && mkdir -p .factory && rm -f {stale} && "
         f"{{ nohup sh -c {shlex.quote(inner)} > {log} 2>&1 & echo $! > {pid}; }}"
