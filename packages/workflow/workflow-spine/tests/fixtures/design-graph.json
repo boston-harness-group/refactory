@@ -131,6 +131,12 @@
       "max_iterations": 12,
       "_type": "GateNode"
     },
+    "gate_pitfalls": {
+      "id": "gate_pitfalls",
+      "evaluator_type": "fn",
+      "max_iterations": 2,
+      "_type": "GateNode"
+    },
     "gate_probes": {
       "id": "gate_probes",
       "evaluator_type": "fn",
@@ -411,6 +417,16 @@
       "condition": "proceed"
     },
     {
+      "source": "gate_pitfalls",
+      "target": "classify_scale",
+      "condition": "proceed"
+    },
+    {
+      "source": "gate_pitfalls",
+      "target": "research_director",
+      "condition": "reloop"
+    },
+    {
       "source": "gate_probes",
       "target": "repair_probes",
       "condition": "repair"
@@ -522,7 +538,7 @@
     },
     {
       "source": "record_pitfalls",
-      "target": "classify_scale",
+      "target": "gate_pitfalls",
       "condition": null
     },
     {

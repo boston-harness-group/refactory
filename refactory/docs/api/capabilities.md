@@ -11312,6 +11312,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "kind": "gate",
       "knobs": [
         "repair_attempts",
+        "repair_cap",
         "check_attempt_cap"
       ],
       "notes": "route check failures and guardedness blocks; verifier handled in gate_qa",
@@ -11334,7 +11335,8 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "id": "gate_emit",
       "kind": "gate",
       "knobs": [
-        "repair_attempts"
+        "repair_attempts",
+        "repair_cap"
       ],
       "notes": "send an emission materialise could not apply back to emit, within the repair bound",
       "role": "ceo"
@@ -11346,6 +11348,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "kind": "gate",
       "knobs": [
         "repair_attempts",
+        "repair_cap",
         "check_attempt_cap"
       ],
       "notes": "repair only within the shared bound; unresolved findings are failure",
@@ -11625,7 +11628,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
     },
     "repair_attempts": {
       "default": 2,
-      "description": "base repair limit; extra rounds up to 4 are granted while making progress",
+      "description": "base repair limit; extra rounds up to repair_cap are granted while making progress",
       "frozen": false,
       "kind": "int",
       "range": [
@@ -11633,6 +11636,18 @@ Build a small reusable package with a strategist, a workspace coder and focused 
         10
       ],
       "value": 2,
+      "values": []
+    },
+    "repair_cap": {
+      "default": 4,
+      "description": "hard cap on total repair rounds including progress-based extensions; defaults to repair_attempts * 2",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        0,
+        10
+      ],
+      "value": 4,
       "values": []
     },
     "requires_input": {
@@ -11776,7 +11791,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-    "reviewed_schema": "4bfe92b5f84c365e77aa3501361e7cdaaaacebff124b7c13654c5d50c5d2ab3c"
+    "reviewed_schema": "6e6421d22caf2aa66e2ee3272d1436e06b067a1efe92a194198f54174c4579f6"
   }
 }
 ```
@@ -11905,6 +11920,16 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "target": "report"
     },
     {
+      "condition": "proceed",
+      "source": "gate_pitfalls",
+      "target": "classify_scale"
+    },
+    {
+      "condition": "reloop",
+      "source": "gate_pitfalls",
+      "target": "research_director"
+    },
+    {
       "condition": "repair",
       "source": "gate_probes",
       "target": "repair_probes"
@@ -12017,7 +12042,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": null,
       "source": "record_pitfalls",
-      "target": "classify_scale"
+      "target": "gate_pitfalls"
     },
     {
       "condition": null,
@@ -12110,6 +12135,10 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "id": "gate_judges",
+      "user": false
+    },
+    {
+      "id": "gate_pitfalls",
       "user": false
     },
     {
@@ -12373,6 +12402,15 @@ Build a software artifact from a brief, name and acceptance command, as commits 
         "review_attempts"
       ],
       "notes": "decide from the judge's verdict: what it holds the change back for, and any finding it left unaccounted for, goes to the builder as one list, or, at the review limit, on as a draft; unverified requirements and follow-ups go to the pull request",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:gate_pitfalls",
+      "gate_kind": "fn",
+      "id": "gate_pitfalls",
+      "kind": "gate",
+      "knobs": [],
+      "notes": "send research back once if pitfalls.json holds no parseable pitfalls; then proceed with whatever exists. Validation problems are advisory.",
       "role": "ceo"
     },
     {
@@ -13245,7 +13283,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt \u2014 first or fix-up \u2014 runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch; a `target` that is a plain folder, in no git repository, is snapshotted into the run and only read, and its change comes back as result/changes.patch and the changed files under result/files/, with no pull request), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the \"code_graph\" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.",
-    "reviewed_schema": "b2ee2ad855791346362c203cd1fcdc80be938bebd7a986bbed0f75f6c0fa6fcc"
+    "reviewed_schema": "dbbfda4676f359c7457e053d5dcb594e513c9589fd3f76f6e112945ab11bde29"
   }
 }
 ```
@@ -13452,6 +13490,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "kind": "gate",
       "knobs": [
         "repair_attempts",
+        "repair_cap",
         "check_attempt_cap",
         "fix_rounds"
       ],
@@ -13475,7 +13514,8 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "id": "gate_emit",
       "kind": "gate",
       "knobs": [
-        "repair_attempts"
+        "repair_attempts",
+        "repair_cap"
       ],
       "notes": "send an emission materialise could not apply back to emit, within the repair bound",
       "role": "ceo"
@@ -13487,6 +13527,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "kind": "gate",
       "knobs": [
         "repair_attempts",
+        "repair_cap",
         "check_attempt_cap",
         "fix_rounds"
       ],
@@ -13737,7 +13778,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
     },
     "repair_attempts": {
       "default": 2,
-      "description": "base repair limit; extra rounds up to 4 are granted while making progress",
+      "description": "base repair limit; extra rounds up to repair_cap are granted while making progress",
       "frozen": false,
       "kind": "int",
       "range": [
@@ -13745,6 +13786,18 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
         10
       ],
       "value": 2,
+      "values": []
+    },
+    "repair_cap": {
+      "default": 4,
+      "description": "hard cap on total repair rounds including progress-based extensions; defaults to repair_attempts * 2",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        0,
+        10
+      ],
+      "value": 4,
       "values": []
     },
     "setup": {
@@ -13861,7 +13914,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small artifact with one sequential strategist, coder and QA agent, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none (`worktree=0` writes .factory/artifacts instead; `source_project` copies a directory there). The check runs in that worktree before focused QA. It has no approval gate, so it opens no pull request: the branch is left for you to push. The coder works in a prepared clone of the last attempt, whose diff becomes the attempt.",
-    "reviewed_schema": "ca96963b9219a6f6c7ace50c60a8a941dfdb4e0adbcb0df5cb735d65ea0d44da"
+    "reviewed_schema": "6c3b23c13b53235eda962e3bbd9e4cd0a5e503b7966ca995f4d9d78a3380e9ba"
   }
 }
 ```
@@ -15449,6 +15502,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "kind": "gate",
       "knobs": [
         "repair_attempts",
+        "repair_cap",
         "check_attempt_cap"
       ],
       "notes": "route check failures and guardedness blocks; verifier handled in gate_qa",
@@ -15460,7 +15514,8 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "id": "gate_emit",
       "kind": "gate",
       "knobs": [
-        "repair_attempts"
+        "repair_attempts",
+        "repair_cap"
       ],
       "notes": "send an emission materialise could not apply back to emit, within the repair bound",
       "role": "ceo"
@@ -15472,6 +15527,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "kind": "gate",
       "knobs": [
         "repair_attempts",
+        "repair_cap",
         "check_attempt_cap"
       ],
       "notes": "repair only within the shared bound; unresolved findings are failure",
@@ -15710,7 +15766,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
     },
     "repair_attempts": {
       "default": 2,
-      "description": "base repair limit; extra rounds up to 4 are granted while making progress",
+      "description": "base repair limit; extra rounds up to repair_cap are granted while making progress",
       "frozen": false,
       "kind": "int",
       "range": [
@@ -15718,6 +15774,18 @@ Revise a small mode package with a workspace coder that starts from its files, t
         10
       ],
       "value": 2,
+      "values": []
+    },
+    "repair_cap": {
+      "default": 4,
+      "description": "hard cap on total repair rounds including progress-based extensions; defaults to repair_attempts * 2",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        0,
+        10
+      ],
+      "value": 4,
       "values": []
     },
     "requires_input": {
@@ -15837,7 +15905,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-    "reviewed_schema": "8d7dc85cf0e115d6665fad825bc3048a9d27ae0736e7997f064d095586cc5337"
+    "reviewed_schema": "4efc21a2a2555ffbaff708a7fa11d61dea06a56e08d17f5264fd46ecf93287f3"
   }
 }
 ```

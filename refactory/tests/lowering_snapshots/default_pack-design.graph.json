@@ -412,6 +412,23 @@
       "max_iterations": 12,
       "_type": "GateNode"
     },
+    "gate_pitfalls": {
+      "id": "gate_pitfalls",
+      "reads": [
+        "pitfalls.json"
+      ],
+      "writes": [
+        "pitfalls-review.txt"
+      ],
+      "blocking": true,
+      "evaluator_type": "fn",
+      "evaluator_role": null,
+      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_pitfalls",
+      "command_timeout_s": 3600,
+      "gate_prompt": "send research back once if pitfalls.json holds no parseable pitfalls; then proceed with whatever exists. Validation problems are advisory.",
+      "max_iterations": 2,
+      "_type": "GateNode"
+    },
     "gate_probes": {
       "id": "gate_probes",
       "reads": [
@@ -1072,6 +1089,16 @@
       "condition": "proceed"
     },
     {
+      "source": "gate_pitfalls",
+      "target": "classify_scale",
+      "condition": "proceed"
+    },
+    {
+      "source": "gate_pitfalls",
+      "target": "research_director",
+      "condition": "reloop"
+    },
+    {
       "source": "gate_probes",
       "target": "repair_probes",
       "condition": "repair"
@@ -1183,7 +1210,7 @@
     },
     {
       "source": "record_pitfalls",
-      "target": "classify_scale",
+      "target": "gate_pitfalls",
       "condition": null
     },
     {

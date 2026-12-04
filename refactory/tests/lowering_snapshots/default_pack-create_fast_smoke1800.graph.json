@@ -360,7 +360,7 @@
       "blocking": true,
       "role": "ceo",
       "model": "",
-      "prompt_template": "Research what the builder needs to design this package. Be brief; ~1 page.\n\nPackage name: {{name}}\nBrief: {{brief}}\n\n## What already exists\n{{survey}}\n\n## API\n{{api}}\n\n## Reference package\n{{reference}}\n\n## What this mode must take as input\n{{requires_input}}\n\nFocus on:\n1. The closest existing modes and the reference's structure.\n2. The brief's inputs and outputs.\n3. The success check.\n4. 3\u20135 pitfalls a correct design must account for, each with an id (PIT-001, PIT-002, \u2026), a risk (high/medium/low) and a one-line prescription.\n\nDo not spawn subagents or research alternatives. Keep subagents to a few minutes each; stop when the build has what it needs. Read only the relevant project files, the API and the reference source.\n\nWrite `research-plan.json` as one JSON array:\n[{\"focus\": \"<what was investigated>\", \"slug\": \"<file-safe-name>\", \"finding\": \"<the answer>\", \"ids\": [\"FND-<slug>-1\"]}]\n\nEach finding in `research/<slug>.md` is a heading `### FND-<slug>-<n> \u2014 <the finding>`.\n\nOne to three directions. Then write `pitfalls.md` listing the pitfalls.\n",
+      "prompt_template": "Research what the builder needs to design this package. Be brief; ~1 page.\n\nPackage name: {{name}}\nBrief: {{brief}}\n\n## What already exists\n{{survey}}\n\n## API\n{{api}}\n\n## Reference package\n{{reference}}\n\n## What this mode must take as input\n{{requires_input}}\n\nFocus on:\n1. The closest existing modes and the reference's structure.\n2. The brief's inputs and outputs.\n3. The success check.\n4. 3\u20135 pitfalls a correct design must account for, each with an id (PIT-001, PIT-002, \u2026), a risk (high/medium/low) and a one-line prescription.\n\nDo not spawn subagents. Keep each research question to a few minutes; stop when the build has what it needs. Read only the relevant project files, the API and the reference source.\n\nWrite `research-plan.json` as one JSON array:\n[{\"focus\": \"<what was investigated>\", \"slug\": \"<file-safe-name>\", \"finding\": \"<the answer>\", \"ids\": [\"FND-<slug>-1\"]}]\n\nEach finding in `research/<slug>.md` is a heading `### FND-<slug>-<n> \u2014 <the finding>`.\n\nOne to three directions. Then write `pitfalls.md` listing the pitfalls.\n",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -528,6 +528,7 @@
     "success_author": 1.0,
     "allow_regression": 0.0,
     "repair_attempts": 2.0,
+    "repair_cap": 4.0,
     "check": "",
     "emit__system_prompt": "",
     "focused_qa__system_prompt": "",
@@ -763,7 +764,18 @@
       "enum": [],
       "values": [],
       "frozen": false,
-      "description": "base repair limit; extra rounds up to 4 are granted while making progress",
+      "description": "base repair limit; extra rounds up to repair_cap are granted while making progress",
+      "required": false
+    },
+    "repair_cap": {
+      "default": 4,
+      "kind": "int",
+      "lo": 0,
+      "hi": 10,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "hard cap on total repair rounds including progress-based extensions; defaults to repair_attempts * 2",
       "required": false
     },
     "check": {

@@ -375,6 +375,7 @@
     "success_author": 1.0,
     "allow_regression": 0.0,
     "repair_attempts": 2.0,
+    "repair_cap": 4.0,
     "check": "",
     "emit__system_prompt": "",
     "focused_qa__system_prompt": ""
@@ -597,7 +598,18 @@
       "enum": [],
       "values": [],
       "frozen": false,
-      "description": "base repair limit; extra rounds up to 4 are granted while making progress",
+      "description": "base repair limit; extra rounds up to repair_cap are granted while making progress",
+      "required": false
+    },
+    "repair_cap": {
+      "default": 4,
+      "kind": "int",
+      "lo": 0,
+      "hi": 10,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "hard cap on total repair rounds including progress-based extensions; defaults to repair_attempts * 2",
       "required": false
     },
     "check": {
