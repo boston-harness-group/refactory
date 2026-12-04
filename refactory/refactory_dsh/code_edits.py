@@ -160,7 +160,8 @@ def _find_build_body(source: str, class_name: str) -> tuple[ast.FunctionDef, ast
 
 def _ensure_build_override(source: str, class_name: str) -> str:
     """If the class has no ``build()`` (inherited cross-module), insert a
-    minimal override: ``def build(self) -> nn.Graph: graph = super().build(); return graph``."""
+    minimal override: ``def build(self) -> Graph: graph = super().build(); return graph``
+    (``Graph`` imported, so the annotation resolves whatever the file imports)."""
     tree = ast.parse(source)
     cls = _find_class(tree, class_name)
     if cls is None:
@@ -171,7 +172,7 @@ def _ensure_build_override(source: str, class_name: str) -> str:
     lines = source.splitlines(keepends=True)
     indent = "    "
     override = (
-        f"\n{indent}def build(self) -> nn.Graph:\n"
+        f"\n{indent}def build(self) -> Graph:\n"
         f"{indent}{indent}graph = super().build()\n"
         f"{indent}{indent}return graph\n"
     )
@@ -200,12 +201,12 @@ def _ensure_declare_override(source: str, class_name: str) -> str:
     indent = "    "
     override = (
         f"\n{indent}@classmethod\n"
-        f"{indent}def declare(cls) -> dict[str, nn.Knob]:\n"
+        f"{indent}def declare(cls) -> dict[str, Knob]:\n"
         f"{indent}{indent}knobs = dict(super().declare())\n"
         f"{indent}{indent}return knobs\n"
     )
     lines.insert(end_line, override)
-    return "".join(lines)
+    return _ensure_imports("".join(lines), {"Knob": _KNOB_IMPORT})
 
 
 def _build_scopes(source: str, class_name: str) -> list[ast.FunctionDef]:
@@ -1133,7 +1134,9 @@ def load_mode_from_source(
 
     sys.modules[full_name] = mod
     try:
-        code = compile(source, mod.__file__, "exec")
+        # ``dont_inherit``: compiled as its own file would be, never with this
+        # module's ``from __future__`` flags (lazy annotations would hide a missing name).
+        code = compile(source, mod.__file__, "exec", dont_inherit=True)
         exec(code, mod.__dict__)  # noqa: S102
         cls = getattr(mod, class_name, None)
         if cls is None:
