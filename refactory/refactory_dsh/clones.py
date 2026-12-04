@@ -161,7 +161,7 @@ def _clean(repo: Path) -> None:
 
 
 def prepare(workdir: Path, root: Path, of: str, *, facts: dict[str, Any], command_timeout_s: int,
-            budget: Any = None) -> dict[str, Any]:
+            budget: Any = None, knobs: dict[str, Any] | None = None) -> dict[str, Any]:
     """Bring the node's clone at ``root`` to this dispatch; what `workspace.prepare` needs of it.
 
     The agent also gets ``refactory-targeted-tests`` on its PATH (`targeted_tests.install`),
@@ -176,7 +176,7 @@ def prepare(workdir: Path, root: Path, of: str, *, facts: dict[str, Any], comman
     targeted_tests.install(workdir, root, prepared, facts)
     self_check_command.install(workdir, root, prepared, facts)
     if str(facts.get("acceptance") or "") == package_check.PACKAGE:
-        package_check.install(workdir, root, prepared, facts)
+        package_check.install(workdir, root, prepared, facts, knobs=knobs)
     return prepared
 
 

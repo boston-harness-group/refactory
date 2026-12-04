@@ -98,6 +98,10 @@ SELF_CHECK_PASS = "self-check-pass.json"
 #: The receipts a reused smoke, empty-input run and adversarial cases stand for.
 REUSED_RECEIPTS = ("smoke.json", "empty-input.json", "revision.json", "adversarial.json",
                    "probe.json", "claim-check.json")
+
+#: Where the builder's in-session self-check saves its pass for `_package_self_check` to
+#: reuse (`save_builder_pass`, `_builder_reusable`).
+BUILDER_PASS = Path(".refactory") / "builder-self-check-pass.json"
 #: What the self-check is, in its record.
 SELF_CHECK_SAYS = ("the package check: its structure, then the mode run on the brief's "
                    "samples, with its input empty, on its adversarial cases and with its input "
@@ -116,6 +120,59 @@ STAGE_SAYS = {
                  "its input's code crashing, an unrelated failing test, or its own result "
                  "run again"),
 }
+
+
+class CheckContext:
+    """Lightweight ctx for the builder's in-session full package check.
+
+    Wraps a scratch directory and the context data ``package_check.install`` wrote,
+    providing the interface ``check`` and its callees need: ``workdir``, ``facts``,
+    ``knob``, and the file helpers.  The scratch directory receives the receipts
+    (``smoke.json``, ``adversarial.json``, …) so the run directory is never touched.
+    """
+
+    def __init__(self, workdir: Path, facts: dict[str, Any], knobs: dict[str, Any]):
+        self.workdir = Path(workdir)
+        self.workdir.mkdir(parents=True, exist_ok=True)
+        self.facts: dict[str, Any] = dict(facts)
+        self._knobs: dict[str, Any] = dict(knobs)
+        self.budget = None
+
+    def knob(self, name: str, default: Any = None) -> Any:
+        return self._knobs.get(name, default)
+
+    def read_json(self, name: str, default: Any = None) -> Any:
+        target = self.workdir / name
+        if not target.exists():
+            return default
+        try:
+            return json.loads(target.read_text())
+        except (OSError, json.JSONDecodeError):
+            return default
+
+    def write_json(self, name: str, data: Any) -> Path:
+        target = self.workdir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(data, indent=2, default=str))
+        return target
+
+    def read_text(self, name: str) -> str:
+        return (self.workdir / name).read_text()
+
+    def write_text(self, name: str, text: str) -> Path:
+        target = self.workdir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        return target
+
+    def exists(self, name: str) -> bool:
+        return (self.workdir / name).is_file()
+
+    def path(self, name: str) -> Path:
+        return self.workdir / name
+
+    def set_fact(self, name: str, value: Any) -> None:
+        self.facts[name] = value
 
 
 def build_view(root: Path, name: str, *, project: Path, repo: Path | None = None,
@@ -406,7 +463,8 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     literal = literal_advice(ctx, view)
     self_check = attempt.endswith(SELF_CHECK)
     guard = view.parent / f"{attempt}.guard"
-    reused = None if self_check else _reusable(ctx, guard)
+    reused = (_builder_reusable(ctx) if self_check
+              else _reusable(ctx, guard))
     kept: list[dict[str, Any]] = []
     only: set[str] | None = None
     if reused is not None:
@@ -838,6 +896,46 @@ def _reusable(ctx: Any, guard: Path) -> dict[str, Any] | None:
     return kept
 
 
+def save_builder_pass(clone: Path, tree: str, attempt: str,
+                      receipts: dict[str, Any]) -> None:
+    """Save the builder's in-session self-check pass for ``_package_self_check`` to reuse.
+
+    ``tree`` is ``git rev-parse HEAD^{tree}`` of the clone at the time the check ran.
+    ``receipts`` are the receipt JSON data (``smoke.json``, ``adversarial.json``, …).
+    ``attempt`` is the label ``check`` was called with, so ``_builder_reusable`` can
+    name it in the reuse record.
+    """
+    path = clone / BUILDER_PASS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "tree": tree, "attempt": attempt, "receipts": receipts,
+    }))
+
+
+def _builder_reusable(ctx: Any) -> dict[str, Any] | None:
+    """The builder's in-session self-check pass (`save_builder_pass`): the check on
+    the same tree the builder ran and passed.  Read from the clone; None when the tree
+    changed or no pass was saved."""
+    from refactory_dsh import worktree
+
+    found = worktree.recorded(ctx.workdir)
+    if found is None:
+        return None
+    clone = Path(found.path)
+    kept = _json(clone / BUILDER_PASS)
+    if not kept or not kept.get("receipts"):
+        return None
+    commit = str(ctx.facts.get("commit") or found.head)
+    try:
+        tree = worktree.git(Path(found.path), "rev-parse",
+                            f"{commit}^{{tree}}").strip()
+    except ValueError:
+        return None
+    if kept.get("tree") != tree:
+        return None
+    return kept
+
+
 # ── the review rounds' input windows ─────────────────────────────────────────────────
 
 #: The input-guard windows a package attempt's runs are judged in, by who ran the package
@@ -961,12 +1059,15 @@ def review_window_damage(ctx: Any, attempt: str) -> str:
 # ── the builder's self-check command ─────────────────────────────────────────────────
 
 
-def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str, Any]) -> None:
+def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str, Any],
+            *, knobs: dict[str, Any] | None = None) -> None:
     """Put `COMMAND`, and ``python``/``python3`` that run refactory's interpreter, on the
     PATH of the clone that ``prepared`` describes (`clones.prepare`).
 
     Its inputs are written afresh on every dispatch: the package's name, the person's
-    project, the clone, and what the package is held to, read from the run's brief.
+    project, the clone, what the package is held to, the run's knobs and brief — so the
+    builder's in-session full check (`self_check_command`) runs with the same settings
+    ``prepare_check`` uses.
     """
     from refactory_dsh import create_ops
     from refactory_dsh.paths import project_for_nodes
@@ -983,8 +1084,10 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
         "requires_input": [str(name) for name in brief.get("requires_input") or ()],
         "is_new": not str(facts.get("revision_of") or "").strip(),
         "keep": edit_keeps(SimpleNamespace(workdir=Path(workdir), facts=facts)),
-        # The design's success check as the person's corrections left it (C57).
         "requires_success": create_ops.adopt_success_check(workdir),
+        "revision_of": str(facts.get("revision_of") or ""),
+        "knobs": dict(knobs or {}),
+        "brief": brief,
     }
     (root / CONTEXT).write_text(json.dumps(context))
     from refactory_dsh.targeted_tests import BIN

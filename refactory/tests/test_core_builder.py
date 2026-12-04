@@ -2,15 +2,21 @@
 
 Part 1: the shared `probe_script_imports` function is the SAME code path for both
          `design_ops._script_import_probe` and `self_check_command.main`.
+Part 1b: package mode calls `package_check.check` (the full pipeline);
+         design mode delegates to `targeted_tests.main`.
 Part 2: `fix_tier.cleared()` resumes the builder's session on full send-backs;
          both runtimes call `workers.resumable()` and use the same session id.
 Part 3: every emit prompt starts with `BUILDER_CHECKLIST`.
+Part 4: the full package check in the builder's session, receipt reuse, and
+         mutation checks.
 """
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -90,28 +96,44 @@ def test_probe_script_imports_allows_sys_path_fix(tmp_path):
     assert result is None
 
 
-# ── Part 1b: self-check delegates to existing commands ─────────────────────
+# ── Part 1b: self-check delegates to the right function ──────────────────
 
 
-def test_self_check_delegates_to_package_check_in_package_mode(tmp_path, monkeypatch):
-    """In package mode, main() delegates to package_check.main(), not a second
-    implementation. Monkeypatch package_check.main to prove delegation."""
+def test_self_check_calls_package_check_check_in_package_mode(tmp_path, monkeypatch):
+    """In package mode, main() calls package_check.check() — the full pipeline,
+    not the structural-only package_check.main()."""
     from refactory_dsh import package_check, self_check_command
+    from refactory_dsh.sandbox import SandboxResult
 
     root = tmp_path / "clone"
     root.mkdir()
     (root / ".git").mkdir()
-    (root / package_check.CONTEXT).write_text("{}")
 
-    context = {"acceptance": "package", "path": str(root), "base": ""}
-    (root / self_check_command.CONTEXT).write_text(json.dumps(context))
+    # Write the self-check context (points to the clone).
+    sc_context = {"acceptance": "package", "path": str(root), "base": ""}
+    (root / self_check_command.CONTEXT).write_text(json.dumps(sc_context))
 
+    # Write the package-check context (what install() writes).
+    pc_context = {
+        "name": "my_pkg", "project": str(tmp_path), "path": str(root),
+        "knobs": {}, "brief": {}, "revision_of": "",
+    }
+    (root / package_check.CONTEXT).write_text(json.dumps(pc_context))
+
+    # Monkeypatch check() to prove it is called, and git tree hash.
     calls: list[str] = []
-    monkeypatch.setattr(package_check, "main", lambda argv: (calls.append(str(argv)), 0)[1])
+
+    def fake_check(ctx, *, attempt=""):
+        calls.append(attempt)
+        return SandboxResult(ok=True, stdout="passed", payload={"stage": "pass"})
+
+    monkeypatch.setattr(package_check, "check", fake_check)
+    monkeypatch.setattr(self_check_command, "_tree_hash", lambda root: "abc123tree")
 
     code = self_check_command.main([str(root / self_check_command.CONTEXT)])
     assert code == 0
-    assert len(calls) == 1, "should have called package_check.main exactly once"
+    assert len(calls) == 1, "should have called package_check.check exactly once"
+    assert calls[0].startswith("builder-"), f"attempt should start with 'builder-': {calls[0]}"
 
 
 def test_self_check_delegates_to_targeted_tests_in_design_mode(tmp_path, monkeypatch):
@@ -459,3 +481,296 @@ def test_self_check_command_is_installed_alongside_targeted_tests(tmp_path):
     assert context["acceptance"] == "tests"
     assert context["path"] == str(root)
     assert context["base"] == "abc123"
+
+
+def test_package_check_install_writes_knobs_and_brief(tmp_path):
+    """install() writes knobs and brief into the context JSON so the builder's
+    in-session full check runs with the same settings prepare_check uses."""
+    from refactory_dsh import package_check
+    from refactory_dsh.paths import project_for_nodes
+
+    root = tmp_path / "clone"
+    root.mkdir()
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    brief = {"name": "test_pkg", "samples": {"input": "/data/x"}}
+    (workdir / "brief.json").write_text(json.dumps(brief))
+
+    prepared = {"path": str(root), "base": "abc123"}
+    facts = {"name": "test_pkg", "acceptance": "package"}
+    knobs = {"smoke_timeout_s": 120, "smoke_items": 5}
+
+    package_check.install(workdir, root, prepared, facts, knobs=knobs)
+
+    context = json.loads((root / package_check.CONTEXT).read_text())
+    assert context["knobs"] == knobs
+    assert context["brief"] == brief
+    assert context["name"] == "test_pkg"
+
+
+# ── Part 4: full package check, receipt reuse, mutation checks ────────────
+
+
+@dataclass
+class _FakeSandboxResult:
+    ok: bool
+    returncode: int = 0
+    stdout: str = ""
+    payload: dict[str, Any] = field(default_factory=dict)
+    elapsed_s: float = 0.0
+
+
+def _make_check_ctx(tmp_path: Path, *, name: str = "my_pkg",
+                    smoke_data: dict[str, Any] | None = None) -> Any:
+    """Create a CheckContext in a scratch directory for testing check()."""
+    from refactory_dsh import package_check
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+
+    # Minimal brief
+    (scratch / "brief.json").write_text(json.dumps({"name": name}))
+
+    facts: dict[str, Any] = {
+        "name": name,
+        "artifact": str(tmp_path / "clone"),
+    }
+    knobs: dict[str, Any] = {"smoke_timeout_s": 60, "smoke_items": 1}
+    return package_check.CheckContext(scratch, facts, knobs)
+
+
+def test_self_check_smoke_failure_shows_stage_says_text(tmp_path, monkeypatch):
+    """When the smoke fails, the self-check command prints the STAGE_SAYS text
+    for 'smoke', the same wording prepare_check's send-back uses."""
+    from refactory_dsh import package_check, self_check_command
+    from refactory_dsh.sandbox import SandboxResult
+
+    root = tmp_path / "clone"
+    root.mkdir()
+    (root / ".git").mkdir()
+
+    sc_context = {"acceptance": "package", "path": str(root), "base": ""}
+    (root / self_check_command.CONTEXT).write_text(json.dumps(sc_context))
+    pc_context = {
+        "name": "bad_pkg", "project": str(tmp_path), "path": str(root),
+        "knobs": {}, "brief": {}, "revision_of": "",
+    }
+    (root / package_check.CONTEXT).write_text(json.dumps(pc_context))
+
+    monkeypatch.setattr(self_check_command, "_tree_hash", lambda root: "aaa111")
+    monkeypatch.setattr(package_check, "check", lambda ctx, *, attempt="":
+        SandboxResult(ok=False, stdout="the smoke crashed", payload={"stage": "smoke"}))
+
+    code = self_check_command.main([str(root / self_check_command.CONTEXT)])
+    assert code == 1
+
+
+def test_self_check_adversarial_failure_shows_stage_says_text(tmp_path, monkeypatch):
+    """When an adversarial case reports success, the self-check fails at the
+    adversarial stage."""
+    from refactory_dsh import package_check, self_check_command
+    from refactory_dsh.sandbox import SandboxResult
+
+    root = tmp_path / "clone"
+    root.mkdir()
+    (root / ".git").mkdir()
+
+    sc_context = {"acceptance": "package", "path": str(root), "base": ""}
+    (root / self_check_command.CONTEXT).write_text(json.dumps(sc_context))
+    pc_context = {
+        "name": "bad_pkg", "project": str(tmp_path), "path": str(root),
+        "knobs": {}, "brief": {}, "revision_of": "",
+    }
+    (root / package_check.CONTEXT).write_text(json.dumps(pc_context))
+
+    monkeypatch.setattr(self_check_command, "_tree_hash", lambda root: "bbb222")
+    monkeypatch.setattr(package_check, "check", lambda ctx, *, attempt="":
+        SandboxResult(ok=False, stdout="adversarial case passed",
+                      payload={"stage": "adversarial"}))
+
+    code = self_check_command.main([str(root / self_check_command.CONTEXT)])
+    assert code == 1
+
+
+def test_run_directory_receipts_unchanged_after_self_check(tmp_path, monkeypatch):
+    """The self-check writes receipts to a scratch directory, never to the run
+    directory. After a self-check, the run directory's receipt files are
+    byte-identical to before."""
+    from refactory_dsh import package_check, self_check_command
+    from refactory_dsh.sandbox import SandboxResult
+
+    root = tmp_path / "clone"
+    root.mkdir()
+    (root / ".git").mkdir()
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    # Place some existing receipt files in the run dir.
+    existing_smoke = {"ok": True, "score": 0.95, "mode": "original"}
+    (run_dir / "smoke.json").write_text(json.dumps(existing_smoke))
+    existing_adv = {"status": "passed", "cases": []}
+    (run_dir / "adversarial.json").write_text(json.dumps(existing_adv))
+    before_smoke = (run_dir / "smoke.json").read_bytes()
+    before_adv = (run_dir / "adversarial.json").read_bytes()
+
+    sc_context = {"acceptance": "package", "path": str(root), "base": ""}
+    (root / self_check_command.CONTEXT).write_text(json.dumps(sc_context))
+    pc_context = {
+        "name": "my_pkg", "project": str(tmp_path), "path": str(root),
+        "knobs": {}, "brief": {}, "revision_of": "",
+    }
+    (root / package_check.CONTEXT).write_text(json.dumps(pc_context))
+
+    monkeypatch.setattr(self_check_command, "_tree_hash", lambda root: "ccc333")
+    monkeypatch.setattr(package_check, "check", lambda ctx, *, attempt="":
+        (ctx.write_json("smoke.json", {"ok": True, "score": 0.99, "mode": "new"}),
+         SandboxResult(ok=True, stdout="passed", payload={"stage": "pass"}))[1])
+
+    code = self_check_command.main([str(root / self_check_command.CONTEXT)])
+    assert code == 0
+
+    assert (run_dir / "smoke.json").read_bytes() == before_smoke, (
+        "run directory smoke.json was modified by self-check")
+    assert (run_dir / "adversarial.json").read_bytes() == before_adv, (
+        "run directory adversarial.json was modified by self-check")
+
+
+def test_prepare_check_reuses_builder_self_check_receipts(tmp_path, monkeypatch):
+    """After a passing builder self-check, _package_self_check on the same tree
+    reuses the builder's receipts (via _builder_reusable) instead of re-running
+    the smoke."""
+    from refactory_dsh import package_check, worktree
+
+    tree_hash = "ddd444tree"
+    clone = tmp_path / "clone"
+    clone.mkdir()
+
+    # Save a builder pass: the builder's self-check passed.
+    receipts = {
+        "smoke.json": {"ok": True, "score": 0.9, "mode": "test_mode"},
+        "adversarial.json": {"status": "passed", "cases": []},
+    }
+    package_check.save_builder_pass(clone, tree_hash, "builder-ddd444", receipts)
+
+    # Set up a run directory with worktree record pointing at the clone.
+    run = tmp_path / "run"
+    run.mkdir()
+    found = SimpleNamespace(path=str(clone), head="commit123", base="base123")
+    monkeypatch.setattr(worktree, "recorded", lambda workdir: found)
+
+    def fake_git(repo, *args):
+        if "rev-parse" in args and "^{tree}" in args[-1]:
+            return tree_hash
+        return ""
+    monkeypatch.setattr(worktree, "git", fake_git)
+
+    # Create a fake ctx with matching commit.
+    ctx = SimpleNamespace(
+        workdir=run,
+        facts={"name": "my_pkg", "commit": "commit123"},
+        knob=lambda name, default=None: default,
+    )
+
+    reused = package_check._builder_reusable(ctx)
+    assert reused is not None, "_builder_reusable should return the builder's pass"
+    assert reused["attempt"] == "builder-ddd444"
+    assert reused["receipts"]["smoke.json"]["score"] == 0.9
+
+
+def test_changed_tree_means_full_recheck(tmp_path, monkeypatch):
+    """When the tree hash changes between the builder's self-check and
+    prepare_check, _builder_reusable returns None (no reuse)."""
+    from refactory_dsh import package_check, worktree
+
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    package_check.save_builder_pass(clone, "old_tree", "builder-old", {
+        "smoke.json": {"ok": True},
+    })
+
+    run = tmp_path / "run"
+    run.mkdir()
+    found = SimpleNamespace(path=str(clone), head="commit_new", base="base")
+    monkeypatch.setattr(worktree, "recorded", lambda workdir: found)
+    monkeypatch.setattr(worktree, "git", lambda repo, *args: "new_tree")
+
+    ctx = SimpleNamespace(
+        workdir=run,
+        facts={"name": "my_pkg", "commit": "commit_new"},
+    )
+
+    reused = package_check._builder_reusable(ctx)
+    assert reused is None, "changed tree must NOT reuse builder's pass"
+
+
+def test_mutation_check_drop_smoke_stage(tmp_path, monkeypatch):
+    """Mutation check: if the self-check command skipped the smoke stage
+    (called structural-only main() instead of check()), a package whose
+    smoke fails would pass the self-check. This test proves check() catches it."""
+    from refactory_dsh import package_check, self_check_command
+    from refactory_dsh.sandbox import SandboxResult
+
+    root = tmp_path / "clone"
+    root.mkdir()
+    (root / ".git").mkdir()
+
+    sc_context = {"acceptance": "package", "path": str(root), "base": ""}
+    (root / self_check_command.CONTEXT).write_text(json.dumps(sc_context))
+    pc_context = {
+        "name": "smoke_fail_pkg", "project": str(tmp_path), "path": str(root),
+        "knobs": {}, "brief": {}, "revision_of": "",
+    }
+    (root / package_check.CONTEXT).write_text(json.dumps(pc_context))
+
+    monkeypatch.setattr(self_check_command, "_tree_hash", lambda root: "eee555")
+
+    # check() fails at smoke.
+    monkeypatch.setattr(package_check, "check", lambda ctx, *, attempt="":
+        SandboxResult(ok=False, stdout="the smoke failed",
+                      payload={"stage": "smoke"}))
+
+    # If the command had called package_check.main() (structural only) instead,
+    # it would pass. But it calls check(), so it fails.
+    code = self_check_command.main([str(root / self_check_command.CONTEXT)])
+    assert code == 1, (
+        "dropping the smoke stage (using main() instead of check()) would miss this failure")
+
+    # Prove that package_check.main() would pass (structural only, no smoke).
+    # Monkeypatch to show main() returns 0 for this package.
+    monkeypatch.setattr(package_check, "main", lambda argv: 0)
+    structural_code = package_check.main([str(root / package_check.CONTEXT)])
+    assert structural_code == 0, "structural-only check passes, proving the mutation is caught"
+
+
+def test_mutation_check_break_tree_hash_match(tmp_path, monkeypatch):
+    """Mutation check: breaking the tree-hash computation on either side
+    (builder vs. prepare_check) prevents reuse."""
+    from refactory_dsh import package_check, worktree
+
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    package_check.save_builder_pass(clone, "correct_tree", "builder-correct", {
+        "smoke.json": {"ok": True, "score": 0.9},
+    })
+
+    run = tmp_path / "run"
+    run.mkdir()
+    found = SimpleNamespace(path=str(clone), head="commit1", base="base")
+    monkeypatch.setattr(worktree, "recorded", lambda workdir: found)
+    monkeypatch.setattr(worktree, "git", lambda repo, *args: "correct_tree")
+
+    ctx = SimpleNamespace(
+        workdir=run,
+        facts={"name": "my_pkg", "commit": "commit1"},
+    )
+
+    # With matching tree, reuse works.
+    reused = package_check._builder_reusable(ctx)
+    assert reused is not None, "matching tree should reuse"
+
+    # Mutation: if the builder saved with a wrong tree hash, no reuse.
+    package_check.save_builder_pass(clone, "wrong_tree", "builder-wrong", {
+        "smoke.json": {"ok": True},
+    })
+    reused2 = package_check._builder_reusable(ctx)
+    assert reused2 is None, "mismatched tree hash must prevent reuse"

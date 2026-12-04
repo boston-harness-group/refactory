@@ -2,12 +2,16 @@
 
 A thin wrapper around the commands ``prepare_check`` uses for each stage:
 the script import probe (`probe_script_imports`, shared with
-``design_ops._script_import_probe``), then ``refactory-package-check``
-(package mode) or ``refactory-targeted-tests`` (design mode).
+``design_ops._script_import_probe``), then the full ``package_check.check``
+pipeline (package mode) or ``refactory-targeted-tests`` (design mode).
 
-The builder runs it, fixes what it finds, and repeats until it passes. When
-the builder stops, ``prepare_check`` confirms the result with the same
-underlying functions.
+Package mode runs the SAME ``package_check.check`` function that
+``prepare_check`` runs:  structural, then smoke, empty-input, adversarial
+and claim at once, stopping at the first failing stage.  Receipts go to a
+scratch directory keyed by the clone's tree hash, so the run directory is
+never touched.  On a pass the tree hash and receipts are saved; when
+``prepare_check`` later checks the same tree it reuses them instead of
+re-running the smoke.
 
 Installed beside ``refactory-package-check`` and ``refactory-targeted-tests``
 on the builder's PATH by `clones.prepare`.
@@ -17,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -123,6 +128,17 @@ def _changed_files(root: Path, base: str) -> list[str]:
         return []
 
 
+def _tree_hash(root: Path) -> str:
+    """The tree hash of HEAD in ``root``'s checkout, or empty."""
+    try:
+        return subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD^{tree}"],
+            capture_output=True, text=True, timeout=30, check=True,
+        ).stdout.strip()
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        return ""
+
+
 # ── install and main ────────────────────────────────────────────────────────
 
 
@@ -149,7 +165,7 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
     script.write_text(
         "#!/bin/sh\n"
         "# Written by refactory (self_check_command.py): runs the import probe,\n"
-        "# then delegates to refactory-package-check or refactory-targeted-tests.\n"
+        "# then the full package check or targeted tests.\n"
         f"PYTHONDONTWRITEBYTECODE=1 exec {shlex.quote(sys.executable)} -I -m "
         f"refactory_dsh.self_check_command {shlex.quote(str(root / CONTEXT))} \"$@\"\n")
     script.chmod(0o755)
@@ -159,11 +175,80 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
         env["PATH"] = f"{directory}:{ambient}" if ambient else str(directory)
 
 
+def _run_package_check(root: Path, started: float) -> int:
+    """Run the full package check pipeline on the builder's clone."""
+    from refactory_dsh import package_check
+
+    pc_ctx_file = root / package_check.CONTEXT
+    if not pc_ctx_file.exists():
+        print(f"{COMMAND}: {package_check.COMMAND}'s context ({pc_ctx_file.name}) is missing.")
+        return 2
+
+    pc_context = json.loads(pc_ctx_file.read_text())
+    name = str(pc_context.get("name") or "")
+    if not name:
+        print(f"{COMMAND}: this run names no package, so there is nothing to check.")
+        return 2
+
+    tree = _tree_hash(root)
+    if not tree:
+        print(f"{COMMAND}: cannot read the clone's tree hash.")
+        return 2
+
+    scratch = root / ".refactory" / "self-check" / tree
+    scratch.mkdir(parents=True, exist_ok=True)
+
+    brief = pc_context.get("brief") or {}
+    (scratch / "brief.json").write_text(json.dumps(brief))
+
+    os.environ["REFACTORY_PROJECT"] = str(pc_context["project"])
+
+    facts: dict[str, Any] = {
+        "name": name,
+        "artifact": str(root),
+        "revision_of": pc_context.get("revision_of") or "",
+    }
+    knobs = pc_context.get("knobs") or {}
+    ctx = package_check.CheckContext(scratch, facts, knobs)
+
+    attempt = f"builder-{tree[:12]}"
+    try:
+        result = package_check.check(ctx, attempt=attempt)
+    except Exception as exc:
+        elapsed = round(time.monotonic() - started, 3)
+        print(f"{COMMAND}: FAILED ({elapsed:.1f}s): {type(exc).__name__}: {exc}")
+        return 1
+
+    elapsed = round(time.monotonic() - started, 3)
+    stage = str((result.payload or {}).get("stage") or "")
+
+    if result.ok:
+        receipts: dict[str, Any] = {}
+        for rname in package_check.REUSED_RECEIPTS:
+            if ctx.exists(rname):
+                receipts[rname] = ctx.read_json(rname, None)
+        package_check.save_builder_pass(root, tree, attempt, receipts)
+        print(f"{COMMAND}: PASSED ({elapsed:.1f}s)")
+        return 0
+
+    if stage == "structure":
+        print(f"{COMMAND}: FAILED ({elapsed:.1f}s):")
+        print(result.stdout)
+    else:
+        text = package_check.STAGE_SAYS.get(
+            stage, f"the package check failed at {stage}")
+        print(f"{COMMAND}: FAILED ({elapsed:.1f}s):")
+        print(f"  {text}")
+    print(f"\n{COMMAND}: fix the above and run `{COMMAND}` again.")
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the import probe, then delegate to the mode's existing command.
 
-    Package mode: ``refactory-package-check`` (structural check on the
-    builder's working copy, with real knobs from its own context).
+    Package mode: the full ``package_check.check`` pipeline (structural,
+    smoke, empty-input, adversarial, claim) on a view built from the
+    builder's clone, with the run's real settings.
 
     Design mode: ``refactory-targeted-tests`` (test selection, run with
     proper output showing test names and assertions, exit 2 when
@@ -192,15 +277,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{COMMAND}: fix the above and run `{COMMAND}` again.")
         return 1
 
-    # Stage 2: delegate to the existing command for this mode.
-    from refactory_dsh import package_check, targeted_tests
-
+    # Stage 2: delegate to the existing check for this mode.
     if acceptance == "package":
-        ctx_file = root / package_check.CONTEXT
-        sub_command = package_check.COMMAND
-    else:
-        ctx_file = root / targeted_tests.CONTEXT
-        sub_command = targeted_tests.COMMAND
+        return _run_package_check(root, started)
+
+    from refactory_dsh import targeted_tests
+
+    ctx_file = root / targeted_tests.CONTEXT
+    sub_command = targeted_tests.COMMAND
 
     if not ctx_file.exists():
         print(f"{COMMAND}: {sub_command}'s context ({ctx_file.name}) is missing.")
@@ -209,10 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{COMMAND}: running {acceptance} self-check "
           f"(import probe passed; delegating to {sub_command})...", flush=True)
 
-    if acceptance == "package":
-        code = package_check.main([str(ctx_file)])
-    else:
-        code = targeted_tests.main([str(ctx_file)])
+    code = targeted_tests.main([str(ctx_file)])
 
     elapsed = round(time.monotonic() - started, 3)
     if code == 0:
