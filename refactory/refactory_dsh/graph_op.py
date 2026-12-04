@@ -1,0 +1,419 @@
+"""``refactory graph-op``: one structural operator, applied to a package's mode as code.
+
+A builder (create's, edit's and their fast variants') or a person adds structure to a mode
+-- a judge with a send-back, a routing judge, a step, parallel steps, a fallback, a step per
+list element -- with the outer loop's own operators instead of writing the wiring itself:
+
+    refactory graph-op <package>/<mode> <operator> --args '<json>' [--dry-run]
+
+The mode's code is the input and the output. Its class is loaded from its source file, a
+candidate is made from that code, and the one operator goes through `Optimizer.attempt`
+with the mode's own `invariants()`, `edit_protected()`, `grader_nodes()` and frozen knobs:
+the guard set, and so the refusals, the outer loop gives. On success the patched source
+(`code_edits.apply_code_op`'s minimal patch of ``build()``/``declare()``) replaces the mode's
+file atomically, the op is recorded (`record`), and the diff is printed. On a refusal the
+reasons are printed, the command exits non-zero, and nothing is written.
+
+Where the package is: found from the working directory (`locate`), never from a run's
+``REFACTORY_PROJECT``, so a builder in its workspace edits its own copy and never the
+package installed in the person's project.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import contextlib
+import difflib
+import inspect
+import json
+import os
+import sys
+import tempfile
+import textwrap
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+from refactory_dsh import registry
+
+#: The command, as builders and people type it.
+COMMAND = "refactory graph-op"
+
+#: The key of ``.origin.json`` the applied ops are appended to (`record`).
+ORIGIN_KEY = "graph_ops"
+
+#: Where an op applied in a run's workspace is recorded (`record`): under the workspace's
+#: own ``.refactory/``, which a workspace's diff leaves out, so the record never becomes a
+#: file of the package's attempt.
+WORKSPACE_RECORD = Path(".refactory") / "graph-ops.jsonl"
+
+
+class GraphOpError(ValueError):
+    """The command could not be set up (an unknown mode, unreadable --args): exit 2."""
+
+
+@dataclass(frozen=True)
+class Located:
+    """A mode of a package found on disk: where its class is written, and how it loads."""
+
+    package: str
+    mode: str
+    root: Path
+    source_file: Path
+    class_name: str
+    module_package: str
+
+
+@dataclass
+class Outcome:
+    """What one graph-op did: ``refused`` reasons, or the patched source and its record."""
+
+    located: Located
+    edit: dict[str, Any]
+    before: str
+    after: str = ""
+    candidate: str = ""
+    notes: list[str] = field(default_factory=list)
+    refused: list[str] = field(default_factory=list)
+    recorded_in: Path | None = None
+
+    @property
+    def ok(self) -> bool:
+        return not self.refused
+
+    def diff(self) -> str:
+        name = self.located.source_file.name
+        return "".join(difflib.unified_diff(
+            self.before.splitlines(keepends=True), self.after.splitlines(keepends=True),
+            fromfile=f"a/{name}", tofile=f"b/{name}"))
+
+
+# ── finding the package ───────────────────────────────────────────────────
+
+
+def _declares_package(init: Path, name: str) -> bool:
+    """Whether ``init`` (a package's ``__init__.py``) makes ``Package(name=<name>)``, read
+    without running it."""
+    try:
+        tree = ast.parse(init.read_text())
+    except (OSError, SyntaxError, ValueError):
+        return False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        if called != "Package":
+            continue
+        named = [keyword.value for keyword in node.keywords if keyword.arg == "name"]
+        for value in (*node.args[:1], *named):
+            if isinstance(value, ast.Constant) and value.value == name:
+                return True
+    return False
+
+
+def find_package(package: str, start: Path) -> Path | None:
+    """The directory of ``package``, found from ``start`` upwards.
+
+    At each directory: the directory itself when its ``__init__.py`` makes
+    ``Package(name=<package>)`` (a run's workspace, whose root is the package's root, or a
+    person standing in the package), else its ``.factory/packages/<package>`` (a person
+    standing in the project). The search stops at the first git repository root, so a
+    builder's workspace is never left for the project around it.
+    """
+    here = Path(start).absolute()
+    for directory in (here, *here.parents):
+        if _declares_package(directory / "__init__.py", package):
+            return directory
+        installed = registry.workspace_root(directory) / package
+        if (installed / "__init__.py").is_file():
+            return installed
+        if (directory / ".git").exists():
+            return None
+    return None
+
+
+@contextlib.contextmanager
+def importable(package: str, root: Path) -> Iterator[None]:
+    """``refactory_packages.<package>`` imports from ``root`` for the duration of a block,
+    ahead of any other copy, and every module of it imported before is put back after.
+    No bytecode is written into the package while it is read: a refused op leaves the
+    package's folder exactly as it was."""
+    import importlib
+
+    import refactory_packages
+
+    prefix = f"{registry.ROOT_PACKAGE}.{package}"
+    saved = {name: module for name, module in sys.modules.items()
+             if name == prefix or name.startswith(prefix + ".")}
+    for name in saved:
+        del sys.modules[name]
+    with tempfile.TemporaryDirectory(prefix="graph-op-") as scratch:
+        (Path(scratch) / package).symlink_to(Path(root).resolve(), target_is_directory=True)
+        refactory_packages.__path__.insert(0, scratch)
+        importlib.invalidate_caches()
+        bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        try:
+            yield
+        finally:
+            sys.dont_write_bytecode = bytecode
+            refactory_packages.__path__.remove(scratch)
+            for name in [name for name in sys.modules
+                         if name == prefix or name.startswith(prefix + ".")]:
+                del sys.modules[name]
+            sys.modules.update(saved)
+            importlib.invalidate_caches()
+
+
+def locate(identifier: str, *, cwd: Path | None = None) -> Located:
+    """``<package>/<mode>``'s class and its source file, from the working directory
+    (`find_package`). Call inside `importable` for the package's root."""
+    try:
+        package, mode = registry.split(identifier)
+    except ValueError as exc:
+        raise GraphOpError(str(exc)) from exc
+    root = find_package(package, Path(cwd or Path.cwd()))
+    if root is None:
+        raise GraphOpError(
+            f"no package named {package!r} here: run {COMMAND} from the package's folder "
+            f"(a run's workspace is one), or from the project that has "
+            f".factory/packages/{package}")
+    return Located(package, mode, root, Path(), "", "")
+
+
+def _mode_class(located: Located) -> Located:
+    """``located`` with its mode class found, by importing the package from its root."""
+    import importlib
+
+    try:
+        module = importlib.import_module(f"{registry.ROOT_PACKAGE}.{located.package}")
+    except Exception as exc:  # noqa: BLE001 - the package's own import error, said as it is
+        raise GraphOpError(f"package {located.package!r} at {located.root} does not import: "
+                           f"{type(exc).__name__}: {exc}") from exc
+    manifest = getattr(module, "PACKAGE", None)
+    if manifest is None:
+        raise GraphOpError(f"{located.root / '__init__.py'} defines no PACKAGE")
+    try:
+        cls = manifest.mode(located.mode)
+    except ValueError as exc:
+        raise GraphOpError(str(exc)) from exc
+    source_file = Path(os.path.realpath(inspect.getsourcefile(cls) or ""))
+    root = located.root.resolve()
+    if root not in source_file.parents:
+        raise GraphOpError(
+            f"mode {located.package}/{located.mode} is class {cls.__name__} from {source_file}, "
+            f"outside the package at {root}; its code can only be changed where it is written")
+    module_name = cls.__module__
+    return Located(located.package, located.mode, located.root, source_file, cls.__name__,
+                   module_name.rsplit(".", 1)[0] if "." in module_name else "")
+
+
+# ── applying one operator ─────────────────────────────────────────────────
+
+
+def attempt(located: Located, edit: dict[str, Any]) -> Outcome:
+    """Apply ``edit`` to the mode's code through `Optimizer.attempt`, writing nothing.
+
+    The candidate is the mode's code and what loading it builds; the guard set is the mode's
+    own (its invariants, edit-protected and grader nodes, and its frozen knobs). Call inside
+    `importable` for the package's root, so its relative imports and every ``call`` resolve.
+    """
+    from refactory_dsh.code_edits import load_mode_from_source
+    from refactory_dsh.optim import Candidate, Proposal
+    from refactory_dsh.optim.base import Optimizer
+
+    source = located.source_file.read_text()
+    outcome = Outcome(located=located, edit=edit, before=source)
+    try:
+        mode, state = load_mode_from_source(
+            source, located.class_name, package=located.module_package,
+            source_file=str(located.source_file))
+    except Exception as exc:  # noqa: BLE001 - the mode's code does not load as it is
+        outcome.refused = [f"E-load: {located.source_file} does not load as it is: "
+                           f"{type(exc).__name__}: {exc}"]
+        return outcome
+    parent = Candidate.from_state(state)
+    parent.source = source
+    parent.source_file = str(located.source_file)
+    parent.class_name = located.class_name
+    parent.package = located.module_package
+    frozen = [name for name, entry in (state.get("knobs") or {}).items()
+              if (entry.get("spec") or {}).get("frozen")]
+    result = Optimizer().attempt(
+        Proposal(edit=edit), parent, tuple(mode.invariants()), True, frozen, (parent.id,),
+        seed_state=state, protected=tuple(mode.edit_protected()),
+        graders=tuple(mode.grader_nodes()), record=False)
+    if isinstance(result, list):
+        outcome.refused = [str(reason) for reason in result] or ["E-internal: refused, no reason given"]
+        return outcome
+    outcome.after = result.source
+    outcome.candidate = result.id
+    outcome.notes = [str(note) for note in (*result.repairs, *result.notes)]
+    return outcome
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Replace ``path`` with ``text`` in one rename, keeping its permissions."""
+    path = Path(path)
+    mode = path.stat().st_mode & 0o7777 if path.exists() else 0o644
+    handle, temp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(handle, "w") as stream:
+            stream.write(text)
+        os.chmod(temp, mode)
+        os.replace(temp, path)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
+
+
+def record_path(root: Path) -> Path:
+    """Where an op on the package at ``root`` is recorded: its ``.origin.json``, or in a
+    run's workspace (a package root that is a git repository's root), the workspace's
+    `WORKSPACE_RECORD`."""
+    root = Path(root)
+    return root / WORKSPACE_RECORD if (root / ".git").exists() else root / registry.ORIGIN
+
+
+def record(outcome: Outcome, at: str) -> Path:
+    """Record the applied op (operator, args, resulting candidate id, time) beside the
+    package and return where. ``.origin.json`` keeps every key it had, ``graph_ops`` gains
+    one entry; a workspace's record gains one JSON line."""
+    entry = {"operator": outcome.edit.get("op"),
+             "args": {key: value for key, value in outcome.edit.items() if key != "op"},
+             "mode": f"{outcome.located.package}/{outcome.located.mode}",
+             "candidate": outcome.candidate, "at": at}
+    path = record_path(outcome.located.root)
+    if path.name == registry.ORIGIN:
+        origin: dict[str, Any] = {}
+        if path.exists():
+            loaded = json.loads(path.read_text())
+            if not isinstance(loaded, dict):
+                raise GraphOpError(f"{path} does not hold a JSON object")
+            origin = loaded
+        origin[ORIGIN_KEY] = [*(origin.get(ORIGIN_KEY) or []), entry]
+        _atomic_write(path, json.dumps(origin, indent=2, default=str))
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        previous = path.read_text() if path.exists() else ""
+        _atomic_write(path, previous + json.dumps(entry, default=str) + "\n")
+    return path
+
+
+def apply(identifier: str, operator: str, args: dict[str, Any], *, dry_run: bool = False,
+          cwd: Path | None = None) -> Outcome:
+    """Apply ``operator`` with ``args`` to ``<package>/<mode>`` found from ``cwd``.
+
+    Refused (``Outcome.refused``) with nothing written, applied and written (the mode's
+    file replaced, the op recorded), or with ``dry_run`` applied and nothing written.
+    Raises `GraphOpError` when there is nothing to apply it to.
+    """
+    if "op" in args and args["op"] != operator:
+        raise GraphOpError(f"--args names op {args['op']!r}, but the operator is {operator!r}")
+    edit = {"op": operator, **{key: value for key, value in args.items() if key != "op"}}
+    found = locate(identifier, cwd=cwd)
+    with importable(found.package, found.root):
+        located = _mode_class(found)
+        outcome = attempt(located, edit)
+    if outcome.ok and not dry_run:
+        at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        # The record first: a record that cannot be written leaves the code as it was.
+        origin = record_path(located.root)
+        saved = origin.read_bytes() if origin.exists() else None
+        outcome.recorded_in = record(outcome, at)
+        try:
+            _atomic_write(located.source_file, outcome.after)
+        except BaseException:
+            if saved is None:
+                origin.unlink(missing_ok=True)
+            else:
+                origin.write_bytes(saved)
+            raise
+    return outcome
+
+
+# ── the command ───────────────────────────────────────────────────────────
+
+
+def operators_help() -> str:
+    """Each operator the catalogue has, with its fields: read from the catalogue, so the
+    help never describes an operator the code does not have."""
+    from refactory_dsh.nn import edits as nn_edits
+
+    lines = []
+    for entry in nn_edits.catalogue():
+        fields = ", ".join(entry["fields"])
+        lines.append(f"  {entry['op']} ({fields})")
+        lines.append(textwrap.fill(entry["description"], width=88, initial_indent="      ",
+                                   subsequent_indent="      "))
+    return "\n".join(lines)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=COMMAND,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "Add structure to a mode with one of the outer loop's operators: a judge with a\n"
+            "send-back (loop), a routing judge (route), a step (insert), parallel steps\n"
+            "(parallelize), a fallback (fallback), a step per list element (map), and the\n"
+            "rest below. The operator changes the mode's code (its build() and declare()),\n"
+            "with the same checks the outer loop makes. When it is refused, the reasons are\n"
+            "printed and nothing changes. Run it from the package's folder (a run's\n"
+            "workspace is one) or from the project folder."),
+        epilog=(
+            "operators (fields for --args):\n" + operators_help() + "\n\n"
+            "example:\n"
+            f"  {COMMAND} my_pkg/my_mode loop --args "
+            "'{\"step\": \"draft\", \"judge\": \"agent\", \"text\": \"Is the draft complete?\"}'"),
+    )
+    parser.add_argument("mode", help="the mode to change, as <package>/<mode>")
+    parser.add_argument("operator", help="the operator to apply (listed below)")
+    parser.add_argument("--args", default="{}", dest="op_args", metavar="JSON",
+                        help="the operator's fields, as one JSON object")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="print the change it would make, and change nothing")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Apply one operator; 0 when applied (or a dry run passed), 1 when refused, 2 when
+    there was nothing to apply it to."""
+    args = build_parser().parse_args(argv)
+    try:
+        op_args = json.loads(args.op_args)
+    except json.JSONDecodeError as exc:
+        print(f"{COMMAND}: --args is not JSON: {exc}", file=sys.stderr)
+        return 2
+    if not isinstance(op_args, dict):
+        print(f"{COMMAND}: --args must be one JSON object, got {type(op_args).__name__}",
+              file=sys.stderr)
+        return 2
+    try:
+        outcome = apply(args.mode, args.operator, op_args, dry_run=args.dry_run)
+    except GraphOpError as exc:
+        print(f"{COMMAND}: {exc}", file=sys.stderr)
+        return 2
+    if not outcome.ok:
+        print(f"{COMMAND}: {args.operator} on {args.mode} was refused; nothing was changed:",
+              file=sys.stderr)
+        for reason in outcome.refused:
+            print(f"- {reason}", file=sys.stderr)
+        return 1
+    file = outcome.located.source_file
+    if args.dry_run:
+        print(f"{COMMAND}: {args.operator} on {args.mode} passes every check (candidate "
+              f"{outcome.candidate}); dry run, so {file} is unchanged. The change:")
+    else:
+        print(f"{COMMAND}: applied {args.operator} to {args.mode} (candidate "
+              f"{outcome.candidate}); wrote {file}, recorded in {outcome.recorded_in}.")
+    for note in outcome.notes:
+        print(f"note: {note}")
+    print(outcome.diff(), end="")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - the command's entry point
+    raise SystemExit(main())
