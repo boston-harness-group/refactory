@@ -1286,7 +1286,11 @@ class Executor:
             clear_spent(self.ctx.workdir, node.id)
         if node.kind != "gate":  # a gate is recorded with its verdict
             self.record.complete(node)
-        emit(self.ctx.workdir, "node_completed", node_id=node.id, state="completed", summary=render(node.notes, self.ctx))
+        verdict_field = {}
+        if node.kind == "gate" and result[1] is not None:
+            verdict_field["verdict"] = str(result[1]).strip()
+        emit(self.ctx.workdir, "node_completed", node_id=node.id, state="completed", summary=render(node.notes, self.ctx),
+             **verdict_field)
         if self.ctx.budget is not None:
             self.ctx.budget.checkpoint()
         return result
