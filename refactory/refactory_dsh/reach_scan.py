@@ -60,10 +60,40 @@ class ReachedOutside(ValueError):
             f" (and {len(self.findings) - SHOWN} more)" if len(self.findings) > SHOWN else "")
         super().__init__(
             "the mode's agent reached outside its run folder"
-            + (f" {self.run}" if self.run else "") + f": {shown}. A created mode's agents "
-            "work only in their run folder: give an agent what it needs as a declared read or "
-            "in its prompt, never by searching for it; keep its files in the run, and its "
-            "temporary files in $TMPDIR, which is inside the run")
+            + (f" {self.run}" if self.run else "") + f": {shown}. "
+            + _remediation(self.findings))
+
+
+_SUBPROCESS_RE = re.compile(
+    r"(?:python3?\s+-c|subprocess\.run|subprocess\.call|subprocess\.check_call"
+    r"|subprocess\.check_output|subprocess\.Popen|os\.system)",
+)
+
+
+def _remediation(found: list[str]) -> str:
+    """Specific guidance for the builder, keyed to what the findings actually say."""
+    has_subprocess = any(_SUBPROCESS_RE.search(f) for f in found)
+    has_tmp = any("shared temporary folder" in f for f in found)
+    parts = []
+    if has_subprocess:
+        parts.append(
+            "A subprocess (python3 -c, subprocess.run, os.system) must run with "
+            "cwd inside the run folder: use subprocess.run(..., cwd=str(ctx.workdir)) "
+            "or cwd=str(Path(workdir) / 'scratch'). Never pass a path outside the run "
+            "as an argument; copy the input into the run first (INPUTS declares what to "
+            "copy) and operate on the copy")
+    if has_tmp:
+        parts.append(
+            "Temporary files go in $TMPDIR (os.environ['TMPDIR']), which is inside "
+            "the run, never a hard-coded /tmp path")
+    if not parts:
+        parts.append(
+            "A created mode's agents work only in their run folder: give an agent what "
+            "it needs as a declared read or in its prompt, never by searching for it; "
+            "keep its files in the run, and its temporary files in $TMPDIR, which is "
+            "inside the run. Subprocesses (python3 -c, subprocess.run) must run with "
+            "cwd inside the run folder")
+    return ". ".join(parts)
 
 
 def _inside(path: Path, root: Path) -> bool:

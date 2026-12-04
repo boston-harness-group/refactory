@@ -736,6 +736,38 @@ def test_a_reach_goes_back_to_the_builder_as_a_fix_up(tmp_path, monkeypatch):
     assert recorded[0]["status"] == "code_failure"
 
 
+def test_python3_c_outside_run_names_command_and_path_in_sendback(tmp_path, monkeypatch):
+    """RF-gap #1: a fixture package runs python3 -c against an outside path; the
+    send-back must name the exact command and path, and say how to fix it."""
+    from refactory_dsh import authoring_evidence
+
+    recorded = []
+    monkeypatch.setattr(authoring_evidence, "record", lambda ctx, entry: recorded.append(entry))
+    ctx = nn.RunContext(tmp_path / "create-run", facts={"name": "pkg"})
+    run = _run_folder(ctx.workdir / "smoke" / "abc")
+    _log(run, {"tool": "bash",
+               "arguments": {"command": "python3 -c 'import json; print(json.dumps({\"ok\": True}))' > /tmp/result.txt"},
+               "cwd": str(run)})
+    with pytest.raises(reach_scan.ReachedOutside) as reached:
+        create_ops._check_reach(ctx, "smoke.json", run, identifier="pkg/m")
+    detail = str(reached.value)
+    assert "python3 -c" in detail
+    assert "/tmp/result.txt" in detail
+    assert "subprocess" in detail.lower() and "cwd" in detail.lower()
+    action, repair_detail = create_ops.smoke_failure(ctx, reached.value)
+    assert action == "repair"
+    assert "cwd" in repair_detail.lower()
+
+
+def test_builder_prompt_includes_subprocess_cwd_rule():
+    """The emit prompt tells the builder to run subprocesses with cwd inside the run."""
+    from refactory_dsh.create import BUILT_TOOL_RULES
+
+    assert "subprocess.run" in BUILT_TOOL_RULES
+    assert "cwd" in BUILT_TOOL_RULES
+    assert "ctx.workdir" in BUILT_TOOL_RULES
+
+
 # ── the writing probe, through the package check ──────────────────────────────
 
 _RUNNER_INIT = '''\
