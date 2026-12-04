@@ -1,5 +1,9 @@
 """design-v2: a brief in, a checked software artifact out.
 
+Internal entry point.  The public way to run design mode is ``refactory ceo``
+or ``refactory design`` (the CLI).  ``python -m refactory_dsh.design`` is the
+walker's direct entry point, kept for debugging and the test suite.
+
 The third of the three meta-modes. create emits a package of modes; optimize searches
 one; design emits software. The shape is the same as create's -- design, emit, check,
 regenerate with the reasons -- and only the artifact and its gate differ, which is

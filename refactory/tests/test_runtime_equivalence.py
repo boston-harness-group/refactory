@@ -395,9 +395,8 @@ def _grouped(visits: list[tuple[str, str]], graph: Any) -> list[str]:
 
 
 def _walker_visits(run: Path, graph: Any) -> list[tuple[str, str]]:
-    """The walker's visits from its events. It keeps no per-visit verdict, so a gate's is
-    read from the route it took: the edge to the node it started next, or to the fork
-    whose branches (nested ones' included) that node starts."""
+    """The walker's visits from its events. A gate's verdict is read from the event's
+    ``verdict`` field when present, falling back to the route it took for older events."""
     members = _fork_members(graph)
     gates = {node.id for node in graph.nodes.values() if node.kind == "gate"}
     events = [json.loads(line) for line in (run / ".refactory/events.jsonl").read_text().splitlines()
@@ -408,8 +407,6 @@ def _walker_visits(run: Path, graph: Any) -> list[tuple[str, str]]:
     for index, event in enumerate(started):
         node = event["node_id"]
         if event.get("retry") and (node, "failed") in visits:
-            # A failed op's one retry is the same visit, as the spine's runner retries
-            # inside one command: the failed attempt is not a visit of its own.
             del visits[len(visits) - 1 - visits[::-1].index((node, "failed"))]
         end = next((item for item in ends if item["node_id"] == node), None)
         if end is None:
@@ -419,10 +416,13 @@ def _walker_visits(run: Path, graph: Any) -> list[tuple[str, str]]:
         if end["kind"] == "node_failed":
             visits.append((node, "failed"))
         elif node in gates:
-            following = started[index + 1]["node_id"] if index + 1 < len(started) else ""
-            verdicts = [edge.condition for edge in graph.out_edges(node)
-                        if edge.target == following or following in members.get(edge.target, ())]
-            visits.append((node, verdicts[0] if len(verdicts) == 1 else f"? -> {following}"))
+            if end.get("verdict"):
+                visits.append((node, end["verdict"]))
+            else:
+                following = started[index + 1]["node_id"] if index + 1 < len(started) else ""
+                verdicts = [edge.condition for edge in graph.out_edges(node)
+                            if edge.target == following or following in members.get(edge.target, ())]
+                visits.append((node, verdicts[0] if len(verdicts) == 1 else f"? -> {following}"))
         else:
             visits.append((node, "completed"))
     return visits
@@ -637,27 +637,13 @@ class Gap:
         return f"{self.name} ({self.tracker}): {self.title}"
 
 
-def _route_strategy_label(aspect: str, key: str, side: str, value: str | None) -> str | None:
-    if value is None or aspect != "visits":
-        return value
-    return value.replace("route_strategy: ? -> synthesize_strategy",
-                         "route_strategy: proceed")
-
-
 GAPS: dict[str, Gap] = {}
-
-GAPS["route-strategy-merged"] = Gap(
-    name="route-strategy-merged",
-    tracker="fe-cuts",
-    title="Both route_strategy conditions target synthesize_strategy; the spine records '? -> target'",
-    rewrite=_route_strategy_label,
-)
 
 #: The gaps open in each scenario. A gap that closes makes its xfail pass, which fails:
 #: take it out of here then.
 SCENARIO_GAPS: dict[str, list[str]] = {
-    "card": ["route-strategy-merged"],
-    "resumed": ["route-strategy-merged"],
+    "card": [],
+    "resumed": [],
     "complex": [],
 }
 

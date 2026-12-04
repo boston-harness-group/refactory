@@ -12,12 +12,14 @@ elapsed/token controls, see [Fast modes and run budgets](budgets-fast-modes.md).
 
 | command | what it does |
 |---|---|
-| `refactory ceo "<what you want>" --mode create --task <module:Class>` | build a harness for a class of work: the Task lists the items and judges each pass, and the produced package binds a `data` node to it. Research, a strategy you approve, a build, structural admission, registration and canonical smoke, then three parallel reviews and an audit; runtime depends on model latency and the number of review/repair cycles. |
-| `refactory ceo "<what you want>" --mode create --single` | the special case: a harness that runs once, for one input, with no Task binding. |
-| `refactory ceo "<what you want>" --mode design --check "<command>"` | design a checked artifact instead of a package; this is the default mode. |
-| `refactory ceo "<what you want>" --mode edit --revise <package>/<mode>` | revise a mode; refuse a measured regression by default and report unavailable comparisons explicitly. |
+| `refactory design "<what you want>" --check "<command>"` | design a checked artifact instead of a package; this is the default mode. |
+| `refactory create "<what you want>" --task <module:Class>` | build a harness for a class of work: the Task lists the items and judges each pass, and the produced package binds a `data` node to it. Research, a strategy you approve, a build, structural admission, registration and canonical smoke, then three parallel reviews and an audit; runtime depends on model latency and the number of review/repair cycles. |
+| `refactory create "<what you want>" --single` | the special case: a harness that runs once, for one input, with no Task binding. |
+| `refactory edit "<what you want>" --revise <package>/<mode>` | revise a mode; refuse a measured regression by default and report unavailable comparisons explicitly. |
 | `refactory ceo <package>/<mode>` | run that mode instead of authoring anything. |
 | `refactory trust [<folder>]` | let `ceo` and `list` run the packages of a project found by standing in it (see [Use a mode](#use-a-mode)). |
+
+`refactory ceo --mode design|create|edit` is the older form and continues to work unchanged.
 
 An edit inherits the source mode's Task and data-node requirements when no new
 `task_ref` or `single_shot` knob is supplied. The final `create.json` describes the
@@ -329,7 +331,7 @@ Set these in a profile (`refactory profile-save --name NAME --spec '{"settings":
 | `refactory steer --run <id> --keep <candidate>` | follow that candidate up: it stays a parent even once a newer batch outscores it. Add `--lineage` for its descendants too. |
 | `refactory steer --run <id> --reject <candidate>` | stop searching around that candidate: it leaves the leaderboard, so it cannot be proposed from, reported best or adopted. Add `--lineage` for the whole branch. |
 | `refactory steer --run <id> --adopt [--as <package>]` | write the run's current winner as a package now, without ending the search. |
-| `refactory final-eval <run-dir> [--test-passes N] [--force]` | score a stopped, aborted or killed run on test from its journal: only the final evaluation runs (seed, best and final, `--test-passes` times each, with 95% intervals and a paired comparison with the seed). It refuses when the run's recorded code commit differs from the current checkout, or none was recorded, unless `--force`. |
+| `refactory final-eval --run <run-dir> [--test-passes N] [--force]` | score a stopped, aborted or killed run on test from its journal: only the final evaluation runs (seed, best and final, `--test-passes` times each, with 95% intervals and a paired comparison with the seed). It refuses when the run's recorded code commit differs from the current checkout, or none was recorded, unless `--force`. The positional `<run-dir>` is a deprecated alias for `--run`. |
 | `refactory stop --run <id>` | request interruption of its recorded owned process; the receipt distinguishes requested cancellation from confirmed termination. |
 
 **A search says what it is doing while it does it.** `refactory optimize` prints the meaningful events as they happen — each candidate's score, the best so far, what the optimizer kept and refused with the running rule tally, each epoch's best, and the held-out audit — while the final JSON stays on stdout for a caller to parse. `--verbose` adds every event and each candidate's own run output, and `refactory status --run <id>` shows the same records, which is what the Web panel reads.
@@ -505,4 +507,4 @@ Exit code 0 when no check FAILs, 1 otherwise. WARN does not fail the run.
 
 | Command | Description |
 |---|---|
-| `refactory replay-verifier --run-dir <path> [--commit <hash>] [--provider <p> --model <m>] [--effort <e>]` | Replay the verifier on an existing run directory and a commit. Reads `brief.json` from the run directory and invokes the verifier's model session. When `--commit` is given, a temporary worktree of that commit is checked out, used, and removed. The model route resolves as for `refactory ceo`: the flags, then the environment, the project file and the stored choice; half a route is refused. |
+| `refactory replay-verifier --run <path> [--commit <hash>] [--provider <p> --model <m>] [--effort <e>]` | Replay the verifier on an existing run directory and a commit. Reads `brief.json` from the run directory and invokes the verifier's model session. When `--commit` is given, a temporary worktree of that commit is checked out, used, and removed. The model route resolves as for `refactory ceo`: the flags, then the environment, the project file and the stored choice; half a route is refused. `--run-dir` is a deprecated alias for `--run`. |

@@ -1032,7 +1032,7 @@ def test_an_openshell_download_that_is_not_the_workspace_is_never_synced(tmp_pat
     """The backend's lifecycle, faked at its seams (no SDK or gateway here): a download that
     holds the workspace's copy comes back; one that does not (an empty or other layout) is
     reported as none, never handed to the sync as a folder with every file deleted."""
-    import factory.contained.openshell as reference
+    import refactory_dsh.contained.openshell as reference
     run, place = _workspace_with(tmp_path)
     for name in ("verify_gateway_provider", "extract_tarball", "start_run", "_terminate_remote"):
         monkeypatch.setattr(openshell_backend, name, lambda *args, **kwargs: None)

@@ -230,7 +230,7 @@ class TestProvenanceChecks:
 class TestVerifyGatewayProvider:
     def test_missing_provider_raises_with_fix(self, monkeypatch):
         from refactory_dsh import openshell_backend
-        from factory.contained.errors import ContainedError
+        from refactory_dsh.contained.errors import ContainedError
 
         def fake_run(argv, **kwargs):
             return MagicMock(returncode=0, stdout='[]', stderr='')
@@ -241,7 +241,7 @@ class TestVerifyGatewayProvider:
 
     def test_matching_provider_passes(self, monkeypatch):
         from refactory_dsh import openshell_backend
-        from factory.contained.openshell import load_provider_profile
+        from refactory_dsh.contained.openshell import load_provider_profile
 
         expected = load_provider_profile()
 
@@ -265,7 +265,7 @@ class TestVerifyGatewayProvider:
 
     def test_divergent_profile_raises(self, monkeypatch):
         from refactory_dsh import openshell_backend
-        from factory.contained.errors import ContainedError
+        from refactory_dsh.contained.errors import ContainedError
 
         call_count = {"n": 0}
         def fake_run(argv, **kwargs):
@@ -288,7 +288,7 @@ class TestVerifyGatewayProvider:
 
     def test_cli_failure_raises(self, monkeypatch):
         from refactory_dsh import openshell_backend
-        from factory.contained.errors import ContainedError
+        from refactory_dsh.contained.errors import ContainedError
 
         def fake_run(argv, **kwargs):
             return MagicMock(returncode=1, stdout='', stderr='connection refused')
@@ -300,7 +300,7 @@ class TestVerifyGatewayProvider:
 
 class TestTerminateRemote:
     def test_sends_kill_via_exec(self):
-        from factory.contained.openshell import OpenShellPlan
+        from refactory_dsh.contained.openshell import OpenShellPlan
         session = MagicMock()
         plan = OpenShellPlan(
             name="test", image="img", project_dir="/workspace/test",
@@ -315,21 +315,21 @@ class TestTerminateRemote:
             assert "kill" in " ".join(argv)
 
     def test_swallows_errors(self):
-        from factory.contained.openshell import OpenShellPlan
+        from refactory_dsh.contained.openshell import OpenShellPlan
         session = MagicMock()
         plan = OpenShellPlan(
             name="test", image="img", project_dir="/workspace/test",
             env={}, labels={}, provider="claude-code", policy_path=None,
             run_command="cmd", factory_command="cmd",
         )
-        from factory.contained.errors import ContainedError
+        from refactory_dsh.contained.errors import ContainedError
         with patch("refactory_dsh.openshell_backend.exec_argv", side_effect=ContainedError("fail")):
             _terminate_remote(session, plan)
 
 
 class TestDownloadArtifacts:
     def test_downloads_required_paths(self, tmp_path: Path):
-        from factory.contained.openshell import OpenShellPlan
+        from refactory_dsh.contained.openshell import OpenShellPlan
         plan = OpenShellPlan(
             name="test", image="img", project_dir="/workspace/test",
             env={}, labels={}, provider="claude-code", policy_path=None,
@@ -347,7 +347,7 @@ class TestDownloadArtifacts:
         assert len(call_log) == len(REQUIRED_DOWNLOADS)
 
     def test_reports_failed_downloads(self, tmp_path: Path):
-        from factory.contained.openshell import OpenShellPlan
+        from refactory_dsh.contained.openshell import OpenShellPlan
         plan = OpenShellPlan(
             name="test", image="img", project_dir="/workspace/test",
             env={}, labels={}, provider="claude-code", policy_path=None,
