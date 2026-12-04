@@ -1255,6 +1255,15 @@ def test_design_fast_refuses_to_follow_up_a_pull_request(tmp_path):
     assert not result.exit_ok and "design_fast delivers nothing" in str(result.error)
 
 
+def test_design_fast_without_verdict_stops_at_gate(tmp_path):
+    """An interactive run (no upfront gate_strategy verdict) stops at the approval gate."""
+    model = FakeModel([FAST_RESEARCH, FAST_DESIGN])
+    result = DesignFastMode().run(
+        tmp_path / "run", model=model,
+        task={"name": NAME, "brief": "a tool", "check": "python tool.py"})
+    assert result.gate_stop == "gate_strategy"
+
+
 def test_the_direct_entry_point_passes_the_worktree_flags_to_design_fast(monkeypatch, tmp_path, capsys):
     from refactory_dsh import design
 

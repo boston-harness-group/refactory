@@ -64,8 +64,9 @@ def test_design_catches_known_defect_and_repairs_within_bound(tmp_path, monkeypa
     assert report["canonical_smoke"] == "not run"
     assert (tmp_path / "run/repair.txt").read_text().startswith("requested runtime check failed")
     assert len(client.prompts) == 6, "research + design + repairs repeat coder then fork(qa+verifier)"
-    assert (tmp_path / "run/design.md").exists()
-    assert "design" in client.prompts[2].lower() or "design" in client.prompts[3].lower()
+    design_md = (tmp_path / "run/design.md").read_text()
+    assert "answer.py" in design_md and "assertion" in design_md, \
+        f"design.md should carry the design's file and change, got: {design_md!r}"
 
 
 def test_design_fast_validation_fact_reports_check_result(tmp_path, monkeypatch):
@@ -501,3 +502,36 @@ def test_focused_check_declares_package_advice_write():
     for cls in (CreateFastMode, EditFastMode):
         node = cls().build().nodes["focused_check"]
         assert ADVICE in node.writes, f"{cls.__name__} focused_check is missing {ADVICE}"
+
+
+def test_repair_cap_knob_controls_progress_extension():
+    """The repair_cap knob sets the hard cap on progress-based repair extensions."""
+    for cls in (CreateFastMode, DesignFastMode, EditFastMode):
+        state = cls().state_dict()
+        assert "repair_cap" in state["knobs"], f"{cls.__name__} missing repair_cap knob"
+        assert state["knobs"]["repair_cap"]["value"] == 4
+
+
+def test_progress_extension_does_not_double_count_rounds(tmp_path):
+    """In the progress extension path, record_round should be called once, not twice."""
+    from refactory_dsh import repair_budget
+    from refactory_dsh.fast_ops import _repair_fast
+    from refactory_dsh.nn.executor import RunContext
+
+    run = tmp_path / "run"
+    ctx = RunContext(run, facts={"name": "n", "brief": "b"})
+    ctx.knobs = {"repair_attempts": 1, "repair_cap": 3, "fix_rounds": 5}
+    ctx._declared = ("fast-report.json", "repair.txt", "repairs_used",
+                     "check_repairs_used", "review_repairs_used",
+                     "repair_feedback", repair_budget.OPEN_FINDINGS_FACT,
+                     repair_budget.ROUNDS_USED_FACT, "finish_rounds",
+                     "convergence_extras_used", "convergence_granted",
+                     "check_failures_history", "check_blocker_history")
+    ctx.set_fact("repairs_used", 1)
+    ctx.set_fact(repair_budget.OPEN_FINDINGS_FACT, ["old-finding"])
+    repair_budget.record_round(ctx, ["old-finding"])
+
+    _repair_fast(ctx, ["new-finding-A"], kind="review")
+
+    rounds = repair_budget.rounds_used(ctx.facts)
+    assert rounds == 2, f"expected 2 rounds, got {rounds} (double-counted?)"

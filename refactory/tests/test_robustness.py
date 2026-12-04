@@ -1419,6 +1419,67 @@ def test_progress_check_is_load_bearing(tmp_path, monkeypatch, mutation, expect_
             fast_repair(ctx, ["FAILED tests/test_b.py::test_b\n= 1 failed ="], kind="check")
 
 
+# ── Content-based finding ids ──
+
+
+def test_content_ids_new_findings_are_progress(tmp_path):
+    """Different findings → different content ids → has_progress returns True."""
+    from refactory_dsh import repair_budget
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    ctx = _Ctx(run_dir, facts={"check": "python -m pytest -q tests/"},
+               knobs={"repair_attempts": 1})
+
+    r1 = fast_repair(ctx, ["FAILED tests/test_a.py::test_a\n= 1 failed ="], kind="check")
+    assert str(r1) == "reloop"
+    r2 = fast_repair(ctx, ["FAILED tests/test_b.py::test_b\n= 1 failed ="], kind="check")
+    assert str(r2) == "reloop"
+
+
+def test_content_ids_same_findings_reordered_is_no_progress(tmp_path):
+    """Same findings in different order → same content ids → no progress."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    ctx = _Ctx(run_dir, facts={"check": "python -m pytest -q tests/"},
+               knobs={"repair_attempts": 1})
+
+    fast_repair(ctx, ["FAILED tests/test_a.py::test_a\nFAILED tests/test_b.py::test_b\n= 2 failed ="],
+                kind="check")
+    with pytest.raises(ValueError, match="no progress"):
+        fast_repair(ctx, ["FAILED tests/test_b.py::test_b\nFAILED tests/test_a.py::test_a\n= 2 failed ="],
+                    kind="check")
+
+
+def test_content_ids_fixed_test_plus_new_test_is_progress(tmp_path):
+    """One test fixed and a new one failing → progress."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    ctx = _Ctx(run_dir, facts={"check": "python -m pytest -q tests/"},
+               knobs={"repair_attempts": 1})
+
+    fast_repair(ctx, ["FAILED tests/test_a.py::test_a\nFAILED tests/test_b.py::test_b\n= 2 failed ="],
+                kind="check")
+    r2 = fast_repair(ctx, ["FAILED tests/test_b.py::test_b\nFAILED tests/test_c.py::test_c\n= 2 failed ="],
+                     kind="check")
+    assert str(r2) == "reloop"
+
+
+def test_content_ids_review_findings_are_content_based(tmp_path):
+    """Review findings use content hashes, not position-based ids."""
+    from refactory_dsh import repair_budget
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    ctx = _Ctx(run_dir, facts={"check": "python -m pytest -q tests/"},
+               knobs={"repair_attempts": 1})
+
+    fast_repair(ctx, ["review finding A", "review finding B"], kind="review")
+    # Same findings reordered → no progress, proving content-based ids
+    with pytest.raises(ValueError, match="no progress"):
+        fast_repair(ctx, ["review finding B", "review finding A"], kind="review")
+
+
 # ── Correction 1: robustness_notes with "credentials" must not stop the run ──
 
 
@@ -1546,3 +1607,63 @@ def test_design_fast_base_double_crash_continues_with_note(tmp_path, monkeypatch
     assert "base comparison unavailable" in check_txt or "without excusals" in check_txt, (
         f"check.txt should carry the base_unavailable note: {check_txt}"
     )
+
+
+def test_fast_research_prompts_do_not_contradict_subagent_rule():
+    """The short research prompts must not say both 'do not spawn subagents'
+    and 'keep subagents to a few minutes'."""
+    from refactory_dsh.fast import SHORT_RESEARCH_PACKAGE_PROMPT, SHORT_RESEARCH_ARTIFACT_PROMPT
+    for name, prompt in [("package", SHORT_RESEARCH_PACKAGE_PROMPT),
+                         ("artifact", SHORT_RESEARCH_ARTIFACT_PROMPT)]:
+        assert "Do not spawn subagents" in prompt, f"{name} prompt should ban subagents"
+        assert "Keep subagents" not in prompt, f"{name} prompt contradicts: bans subagents then keeps them"
+
+
+def test_adversarial_import_error_is_finding_not_inconclusive():
+    """A package whose import raises produces a finding, not an inconclusive pass."""
+    from refactory_dsh.adversarial import verdict
+
+    status, reason = verdict(
+        {"name": "import_crash", "expect": "fail"},
+        ok=False, timed_out=False,
+        error="ModuleNotFoundError: No module named 'my_package.broken'",
+        score=None, smoke_score=1.0, returncode=1,
+    )
+    assert status == "finding", f"import error should be a finding, got {status}: {reason}"
+    assert "package" in reason.lower()
+
+
+def test_adversarial_runtime_stop_is_still_pass():
+    """A mode that stops at runtime (not an import error) is still a pass."""
+    from refactory_dsh.adversarial import verdict
+
+    status, reason = verdict(
+        {"name": "runtime_stop", "expect": "fail"},
+        ok=False, timed_out=False,
+        error="ValueError: bad input",
+        score=None, smoke_score=1.0, returncode=1,
+    )
+    assert status == "pass", f"runtime stop should be pass, got {status}: {reason}"
+
+
+def test_target_knob_rewritten_to_copy_for_repo_change(tmp_path, monkeypatch):
+    """An op reading the target knob sees the run's copy, not the person's original."""
+    from refactory_dsh import run_inputs, run_confine
+
+    source = tmp_path / "my-repo"
+    source.mkdir()
+    (source / "file.py").write_text("pass\n")
+
+    run = tmp_path / "run"
+    run.mkdir()
+    run_confine.mark(run, package="pkg", by=run_confine.SMOKE)
+
+    monkeypatch.setattr(run_inputs, "declared", lambda mode: ("target",))
+
+    values = {"target": str(source), "branch_in_target": ""}
+    rewritten = run_inputs.rewrite(run, object(), values)
+    assert rewritten["target"] != str(source), \
+        f"target should be rewritten to the copy, got {rewritten['target']}"
+    original = run_inputs.original(run, "target")
+    assert original == str(source.resolve()), \
+        f"original should be preserved, got {original}"

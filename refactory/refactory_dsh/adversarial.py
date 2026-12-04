@@ -171,6 +171,14 @@ _PLATFORM = (("unavailable", ("needs a model client", "model completion failed",
              ("cancelled", ("cancelled", "canceled")))
 
 
+_PACKAGE_CODE_ERRORS = ("ModuleNotFoundError", "ImportError", "SyntaxError")
+
+
+def _package_code_error(error: str) -> bool:
+    """Whether a failed case's error looks like the package's own code failed to load."""
+    return any(marker in error for marker in _PACKAGE_CODE_ERRORS)
+
+
 def _platform_failure(error: str, returncode: int | None) -> str:
     """The kind of platform failure a failed case's run was, or '' for the mode's own."""
     if returncode is not None and (returncode < 0 or returncode in (126, 127)):
@@ -210,6 +218,9 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
         platform = _platform_failure(error, returncode)
         if platform:
             return "inconclusive", f"the case {name!r} could not run ({platform}): {error}"
+        if _package_code_error(error):
+            return "finding", (
+                f"the package's own code failed to load on the case {name!r}: {error}")
         return "pass", f"the mode stopped on the case {name!r}: {error or '(no message)'}"
     why = str(case.get("why") or "").strip()
     tail = (f" ({why})" if why else "") + (

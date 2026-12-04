@@ -3135,7 +3135,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
         "is not a score to refuse a revision on" if agent_nodes and not _has_model else ""),
         revised_knobs=result.payload.get("knobs"),
         smoke_knobs=smoke_knobs, source_overrides=source_overrides, guard=guard,
-        package_dir=_checked_package(ctx, name, view))
+        package_dir=_checked_package(ctx, name, view),
+        model_calling=bool(agent_nodes))
     return {"smoke_score": score, "smoke_ok": True,
             **({"smoke_model": "used"} if agent_nodes else {}), **revised}
 
@@ -3703,11 +3704,18 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
         result, case = outcome["result"], plan["case"]
         if outcome.get("setup_failed"):
             reason = str(result.stdout or "case could not be set up")
-            entry.update(status="inconclusive", reason=reason, exit_ok=False,
-                         score=None, error=reason, timed_out=False, returncode=1)
-            entry["ran"] = True
-            target_guard.warn(f"an adversarial case was inconclusive for {entry['mode']}: "
-                              f"{reason}")
+            if adversarial._package_code_error(reason):
+                entry.update(status="finding", reason=reason, exit_ok=False,
+                             score=None, error=reason, timed_out=False, returncode=1)
+                entry["ran"] = True
+                if not finding:
+                    finding = reason
+            else:
+                entry.update(status="inconclusive", reason=reason, exit_ok=False,
+                             score=None, error=reason, timed_out=False, returncode=1)
+                entry["ran"] = True
+                target_guard.warn(f"an adversarial case was inconclusive for {entry['mode']}: "
+                                  f"{reason}")
             continue
         ok, error, score = case_outcome(result, Path(entry["workdir"]))
         status, reason = adversarial.verdict(
@@ -3795,6 +3803,7 @@ def _revision(
     source_overrides: dict[str, dict[str, str]] | None = None,
     guard: Path | None = None,
     package_dir: Path | None = None,
+    model_calling: bool = False,
 ) -> dict[str, Any]:
     """Score the mode a revision came from, and refuse a revision that scores lower.
 
@@ -3806,6 +3815,11 @@ def _revision(
     and a source mode with no ``score()`` has no number to compare against. Both cases
     are recorded with the reason, because "not compared" and "compared and fine" must
     not read alike.
+
+    When ``model_calling`` is True (either the new mode or the source calls a model),
+    the comparison is advisory: both scores are recorded but a regression does not
+    refuse the edit. Only deterministic modes (no model in either side) produce a hard
+    refusal.
 
     The provenance is written next to the revision rather than kept in the run: what a
     package came from, at which state, and what it scored are facts about the package
@@ -3840,8 +3854,11 @@ def _revision(
     if not reason and getattr(mode_class, "unscored_reason", ""):
         reason = f"{revision} is unscored, so there is no score to compare against"
     has_model = getattr(ctx, "model", None) is not None
-    if not reason and not has_model and [n for n in source.build().nodes.values() if n.kind == "agent"]:
+    source_has_agents = bool([n for n in source.build().nodes.values() if n.kind == "agent"])
+    if not reason and not has_model and source_has_agents:
         reason = f"{revision} calls a model, and one sample of it is not a score"
+    if source_has_agents:
+        model_calling = True
     samples = _smoke_samples(ctx)
     missing_samples = sorted(set(samples) - set(state["knobs"]))
     if not reason and missing_samples:
@@ -3921,6 +3938,7 @@ def _revision(
         "after_score": after,
         "regressed": regressed,
         "allow_regression": allowed,
+        "model_calling_advisory": model_calling and bool(regressed),
         "changed_defaults": changed,
         "brief": ctx.facts.get("brief", ""),
         "note": reason,
@@ -3940,10 +3958,18 @@ def _revision(
             current[registry.SMOKE] = registry.SMOKE_PASSED
         path.write_text(json.dumps(current, indent=2, default=str))
     if regressed and not allowed:
-        raise ValueError(
-            f"the revision scores {after} where {revision} scores {before}, so it is not "
-            "an improvement; pass `--knob allow_regression=1` if that is intended"
-        )
+        if model_calling:
+            print(
+                f"refactory: advisory: the revision scores {after} where {revision} "
+                f"scores {before}; one sample of a model-calling mode is not a score "
+                f"to refuse on, so the edit stands",
+                file=sys.stderr,
+            )
+        else:
+            raise ValueError(
+                f"the revision scores {after} where {revision} scores {before}, so it is not "
+                "an improvement; pass `--knob allow_regression=1` if that is intended"
+            )
     return {
         "before_score": before,
         "after_score": after,
@@ -3951,6 +3977,7 @@ def _revision(
         "revision_note": (
             reason or f"compared with {revision}: {before} → {after}"
             + (f" (not like for like: {', '.join(changed)})" if changed else "")
+            + (" (advisory: model-calling mode)" if model_calling and regressed else "")
         ),
     }
 

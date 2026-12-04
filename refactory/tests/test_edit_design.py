@@ -1115,6 +1115,67 @@ def test_a_revision_comparison_runs_when_a_model_is_available(tmp_path, monkeypa
     assert produced["regressed"] is False
 
 
+def test_model_calling_regression_is_advisory_not_refused(tmp_path, monkeypatch):
+    """A model-calling mode's one-sample regression is advisory: both scores are
+    recorded, but the edit is not refused."""
+    import refactory_dsh.create_ops as create_ops
+
+    pkg = "edited_advisory"
+    pkg_dir = registry.workspace_root(project_for_nodes()) / pkg
+    shutil.rmtree(pkg_dir, ignore_errors=True)
+    try:
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        workdir = tmp_path / "smoke-run"
+        workdir.mkdir(parents=True, exist_ok=True)
+        ctx = nn.RunContext(workdir)
+        ctx.task = {"name": pkg, "brief": "count", "mode": "circle_packing/adaptive",
+                    "revision_of_state": None}
+        ctx._declared = ("smoke.json", "revision.json")
+        ctx.knobs = {"smoke_timeout_s": 60, "allow_regression": 0,
+                     "sample_knobs": "[]", "attempts": 1}
+        ctx.facts = {"name": pkg, "revision_of": "circle_packing/adaptive",
+                     "package_path": str(pkg_dir)}
+        ctx.model = type("FM", (), {"route": lambda self: {"provider": "t", "model": "t"}})()
+
+        def _fake_smoke(identifier, wdir, **kw):
+            if identifier == "circle_packing/adaptive":
+                return sandbox.SandboxResult(ok=True, payload={"exit_ok": True, "score": 5.0})
+            return sandbox.SandboxResult(ok=True, payload={"exit_ok": True, "score": 1.0})
+
+        def _fake_describe(name, **kw):
+            return sandbox.SandboxResult(ok=True, payload={"ids": [f"{name}/counter"], "describe": {}})
+
+        monkeypatch.setattr(sandbox, "smoke", _fake_smoke)
+        monkeypatch.setattr(sandbox, "describe_package", _fake_describe)
+
+        # Monkeypatch _agent_nodes to report agent nodes for the new mode,
+        # making it a model-calling mode whose one sample is not a score.
+        monkeypatch.setattr(create_ops, "_agent_nodes", lambda *a, **kw: ["emit"])
+
+        result = create_ops.smoke(ctx)
+        assert result["smoke_score"] == 1.0
+        assert result["before_score"] == 5.0
+        assert result["after_score"] == 1.0
+        assert result["regressed"] is True
+        assert "advisory" in result.get("revision_note", "")
+        recorded = json.loads((workdir / "revision.json").read_text())
+        assert recorded["model_calling_advisory"] is True
+    finally:
+        shutil.rmtree(pkg_dir, ignore_errors=True)
+
+
+def test_deterministic_regression_is_still_refused(tmp_path, monkeypatch):
+    """A deterministic mode's regression is a hard refusal (not advisory)."""
+    from refactory_dsh.run import run_node
+
+    workdir = _smoke_run(tmp_path, monkeypatch, scores={
+        "circle_packing/adaptive": 0.4,
+        "counting_pack/fixed_step": 0.9,
+    })
+    with pytest.raises(ValueError, match="scores 0.4 where counting_pack/fixed_step scores 0.9"):
+        run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+
+
 def test_the_sandboxed_smoke_reports_the_knob_values_it_ran_with(tmp_path):
     """What the comparison above reads: the defaults, with the sample knobs over them."""
     from refactory_dsh import sandbox

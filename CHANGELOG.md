@@ -11,9 +11,7 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 - **Console verbs show real help.** `refactory --help` lists every verb with a one-line description, and `refactory <verb> --help` prints that verb's usage from the console's own parser.
 - **Create mode on design's build loop.** Create runs on the same build loop as design: one judge (the overwatch), every core finding tracked by id, and confirm-the-fix rounds that re-review only what was sent back.
 - **Short front end for create_fast and design_fast.** Both fast modes get a short research and short design through the shared front end; the design card at the strategy gate auto-proceeds in headless runs.
-- **Package-check hygiene.** The self-check refuses packages that patch the platform, advises on `item_scores` for Task-bound data nodes, and exposes the `data_parallelism` knob.
-- **Confinement.** A built mode's agents stay in their run folder, and inputs are copied so no op sees the original. A package that needs outbound network declares it in its mode; runs pass `--network` or set `REFACTORY_RUN_NETWORK=1`.
-- **Frozen-knob guard.** A revision that changes a frozen knob's default is refused: frozen knobs control speed or infrastructure, not quality.
+- **Frozen-knob guard.** A revision that changes a frozen knob's default is refused: frozen knobs control speed or infrastructure, not quality. Turn it off with `allow_regression`.
 - **Knob advice in hygiene.** The package check advises the builder when an unfrozen speed knob has no effect, detected by AST analysis of the ops.
 
 ### Fixed
@@ -22,6 +20,11 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 - **Prompt-trim review fixes.** `not_re_run` status handled correctly in evidence audit; template `{% else %}` replaces unsupported `{% if not … %}`; footprint definitions restored in sizer prompt; `knob_advice` moved to hygiene with AST-based unfrozen-speed-knob detection; duplicate `{{review_feedback}}` in judge context removed; reviewer/judge baselines restored with noncompliance lines; health-duties check #3 restored unconditionally; `RESEARCH_SCHEMA` no longer carries a placeholder footprint.
 - **Narration: `start_success_author` classified as building phase.** The success-author op no longer creates a spurious attempt-2 transition in narration, keeping the first builder round as attempt 1.
 
+### Behaviour changes
+- **Adversarial cases: package-code errors are findings.** An adversarial case whose package fails to load (ImportError, SyntaxError, ModuleNotFoundError) is now a finding, not inconclusive. Only platform failures (no model, budget exhausted, killed process) remain inconclusive. Affects create mode's self-check; packages that loaded before are unaffected.
+- **Model-calling revision comparison is advisory.** A revision of a mode that calls a model no longer refuses the edit on a one-sample score drop; both scores are recorded and the drop is reported as advice. Deterministic modes keep the hard refusal. Turn off with `allow_regression=1`.
+- **`repair_cap` knob for fast modes.** The hard cap on progress-based repair extensions is now configurable via `repair_cap` (default 4, range 0–10). Previously hard-coded to 4. Affects create_fast, design_fast and edit_fast modes; set it to 0 to disable progress extensions.
+
 ### Changed
 - **Walker entry points are internal.** `python -m refactory_dsh.design`, `create` and `edit` are internal; the public way is the `refactory` CLI. No behaviour change.
 - **Package verbs find the project.** `package smoke`, `verify` and `list` work from a project folder without `REFACTORY_PROJECT`; `create` run from the refactory checkout falls back to `~/refactory-projects/<name>`.
@@ -29,7 +32,8 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 
 ### Behaviour changes
 - **`spreadsheetbench_v2.tasks._preview` → `spreadsheetbench_v2.tasks.preview`.** Code that called the private name should use `preview` instead.
-- **Progress-based repair budget.** Repair rounds continue while findings get fixed and stop when stuck (unchanged findings). Exhausted rounds end as a draft with open findings. The `fix_rounds` knob (default 5, 0–10) sets the hard cap; set it to 0 to skip repair entirely.
+- **Progress-based repair budget.** Repair rounds continue while findings get fixed and stop when stuck (unchanged findings). Exhausted rounds end as a draft with open findings. The `fix_rounds` knob (default 5, range 0–10) sets the hard cap; set it to 0 to skip repair entirely. Affects design and create modes; fast modes use `repair_attempts` instead.
+- **QA run rule: "up to two times" (was "at least twice").** QA now runs the built mode up to two times beyond smoke, not at least twice. Affects create mode's QA director; runs that relied on more than two QA iterations will now see at most two.
 
 ### Removed
 - **`--preset structure` is removed.** It was never implemented (it silently meant `broad`). Naming it now fails with a clear message saying to use `--preset broad`.

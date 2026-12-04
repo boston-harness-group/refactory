@@ -672,6 +672,15 @@ class DesignMode(build_loop.LoopLimits, Mode):
             notes="publish the pitfalls fact from the research director\u2019s pitfalls.md",
         ))
         graph.add(Node(
+            "gate_pitfalls", "gate", evaluator=f"{OPS}:gate_pitfalls",
+            reads=("pitfalls.json",),
+            writes=("pitfalls-review.txt",),
+            produces=("pitfalls_review", "pitfalls_attempts_used", "pitfalls_advisory"),
+            max_iterations=2,
+            notes="send research back once if pitfalls.json holds no parseable pitfalls; "
+                  "then proceed with whatever exists. Validation problems are advisory.",
+        ))
+        graph.add(Node(
             "classify_scale", "op", call=f"{OPS}:classify_scale",
             reads=("research-plan.json",),
             produces=("research_scope", "research_scope_reason"),
@@ -727,7 +736,9 @@ class DesignMode(build_loop.LoopLimits, Mode):
         # gate_design_review → gate_strategy (proceed), gate_strategy → classify_reloop
         # → scope_reloop, scope_reloop → research (research).
         graph.connect("gate_research", "record_pitfalls", condition="proceed")
-        graph.connect("record_pitfalls", "classify_scale")
+        graph.connect("record_pitfalls", "gate_pitfalls")
+        graph.connect("gate_pitfalls", "classify_scale", condition="proceed")
+        graph.connect("gate_pitfalls", RESEARCH, condition="reloop")
         graph.connect("classify_scale", "widen_research")
         graph.connect("widen_research", RESEARCH, condition="reloop")
         graph.connect("widen_research", "route_strategy", condition="proceed")

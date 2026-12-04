@@ -127,12 +127,22 @@ def validate_route(route: dict[str, Any]) -> dict[str, Any]:
     return route
 
 
+_NODE_ALIASES: dict[str, str] = {"design_doc": "design"}
+
+
 def resolve_route(base: dict[str, Any], *, role: str = 'worker', node: str = '',
                   role_routes: dict[str, Any] | None = None,
                   node_routes: dict[str, Any] | None = None) -> dict[str, Any]:
     """Explicit node overrides role overrides run; runtime supplies empty fields."""
     route = dict(base)
-    for override in ((role_routes or {}).get(role, {}), (node_routes or {}).get(node, {})):
+    node_map = node_routes or {}
+    node_override = node_map.get(node, {})
+    if not node_override and node:
+        for old_name, new_name in _NODE_ALIASES.items():
+            if node == new_name and old_name in node_map:
+                node_override = node_map[old_name]
+                break
+    for override in ((role_routes or {}).get(role, {}), node_override):
         if not isinstance(override, dict):
             raise ValueError('role/node worker route overrides must be objects')
         # A backend switch must not inherit a different product's route.

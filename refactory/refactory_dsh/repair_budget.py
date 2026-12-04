@@ -21,6 +21,8 @@ Facts
 
 from __future__ import annotations
 
+import hashlib
+import re
 from typing import Any
 
 #: The fact recording the open finding ids after each repair round.
@@ -88,6 +90,37 @@ def allows_repair(ctx: Any, current_findings: list[str], *,
         return False, (f"no progress: the same {len(current)} finding(s) remain open "
                        f"after {used} round(s)")
     return True, ""
+
+
+_PYTEST_NODE = re.compile(r"[\w./-]+\.py::[\w\[\]./:-]+")
+
+
+def content_id(text: str) -> str:
+    """A short, stable id derived from a finding's text content.
+
+    Normalises whitespace so position and formatting changes don't
+    alter the id.  Used where no real finding_id exists (check-failure
+    round findings, review prose).
+    """
+    normalised = " ".join(text.split()).strip()
+    return hashlib.sha256(normalised.encode()).hexdigest()[:12]
+
+
+def finding_ids_from_text(text: str, *, source: str) -> list[str]:
+    """Extract stable finding ids from a check or review failure message.
+
+    For check failures, pytest node ids (``path.py::test_name``) are used
+    directly.  For anything else, a content hash gives a stable id.
+    *source* is a short prefix (``chk``, ``rev``) so check and judge
+    rounds never accidentally collide.
+    """
+    test_ids = sorted(set(_PYTEST_NODE.findall(text)))
+    if test_ids:
+        return [f"{source}:{tid}" for tid in test_ids]
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return [f"{source}:{content_id(text)}"]
+    return [f"{source}:{content_id(line)}" for line in lines]
 
 
 def narrate_round(round_number: int, fixed: int, open_count: int) -> None:

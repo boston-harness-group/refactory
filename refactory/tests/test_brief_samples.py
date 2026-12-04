@@ -434,3 +434,29 @@ def test_adopt_design_inputs_is_a_noop_without_a_strategy(tmp_path):
     assert "requires_input" not in brief
     assert "samples" not in brief
     assert result == {"requires_input": ""}
+
+
+def test_adopt_design_inputs_does_not_auto_answer_gate(tmp_path):
+    """The op must not write a gate_strategy verdict to the ledger.
+
+    The approval gate is handled by the upfront verdicts mechanism
+    (--approve / verdicts={}), not by this op.  An interactive run should
+    wait at the gate for the person; a headless run supplies the verdict
+    via --approve.  If the op writes a verdict, interactive users never
+    get asked.
+    """
+    from refactory_dsh import fast_ops
+    from refactory_dsh.steering import Ledger
+    from refactory_dsh.front_end import APPROVAL
+
+    run = tmp_path / "run"
+    ctx = _Ctx(run, {"name": "n", "brief": BRIEF})
+    graph = {"nodes": {APPROVAL: {"evaluator_type": "user",
+                                   "reads": ["design.md", "brief.json"]}}}
+    graphs_dir = run / "graphs"
+    graphs_dir.mkdir(parents=True)
+    (graphs_dir / "fast.graph.json").write_text(json.dumps(graph))
+    fast_ops.adopt_design_inputs(ctx)
+    ledger = Ledger(run)
+    assert ledger.verdicts().get(APPROVAL) is None, \
+        "adopt_design_inputs should not write a gate verdict"

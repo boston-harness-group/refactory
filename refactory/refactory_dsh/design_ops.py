@@ -3359,7 +3359,10 @@ def _gate_check_combined_sendback(ctx: Any, check_reason: str) -> Any:
     ctx.set_fact("validation", detail)
     count = int(ctx.facts.get("combined_sendback_count") or 0) + 1
     ctx.set_fact("combined_sendback_count", count)
-    finding_ids = [f"C{i}" for i, _ in enumerate(review_findings, 1)]
+    from refactory_dsh import repair_budget
+    test_ids = repair_budget.finding_ids_from_text(check_reason, source="chk")
+    review_ids = [f"rev:{repair_budget.content_id(f)}" for f in review_findings]
+    finding_ids = test_ids + review_ids
     if count >= _combined_sendback_bound(ctx) or not finish.allows_round(ctx, finding_ids):
         stop = BuildLoopStop(
             f"check failures exhausted after {count} combined send-back(s)"
@@ -4656,8 +4659,10 @@ def gate_judges(ctx: Any) -> Any:
         ctx.set_fact("overwatch_review", "(the judge's items are in the list above)")
         # Set delta-round facts so reviewers get their prior findings by ID.
         _set_delta_facts_full(ctx, blocking)
-        fids = [str(item.get("finding_id") or item.get("where") or f"B{i}")
-                for i, item in enumerate(blocking, 1)]
+        from refactory_dsh import repair_budget as _rb
+        fids = [str(item.get("finding_id") or item.get("where")
+                    or f"jdg:{_rb.content_id(str(item))}")
+                for item in blocking]
         routed = _send_back(ctx, "reviews/qa-gate.txt", "qa_gate", reason,
                             finding_ids=fids)
         if str(routed) != "reloop":

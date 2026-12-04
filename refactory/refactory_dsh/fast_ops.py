@@ -46,24 +46,15 @@ def adopt_design_inputs(ctx: Any) -> dict[str, Any]:
     ``review_design`` does, so the smoke and the empty-input check see the brief's
     sample target.
 
-    Also auto-answers ``gate_strategy`` with ``proceed`` so that headless runs do
-    not hang: the fast modes had no user gate before the short front end, and the
-    design card is printed by the gate even when it is auto-answered.
+    The approval gate (``gate_strategy``) is handled by the upfront verdicts
+    mechanism: ``--approve gate_strategy=proceed`` (spine) or
+    ``verdicts={"gate_strategy": "proceed"}`` (walker).  This op does not answer
+    the gate itself — a headless run supplies the verdict, and an interactive run
+    waits for the person.
     """
     raw = ctx.read_text("strategy.json") if ctx.exists("strategy.json") else ""
     if raw.strip():
         create_ops._adopt_strategy_inputs(ctx, raw)
-    from refactory_dsh.steering import Ledger
-    from refactory_dsh.front_end import APPROVAL
-
-    ledger = Ledger(ctx.workdir)
-    gate_reads = ledger.gate_reads(APPROVAL)
-    if gate_reads is not None:
-        ledger.verdict(
-            APPROVAL, "proceed",
-            review=ledger.review(APPROVAL, gate_reads),
-            reason="fast mode auto-proceeds: the design card is shown at the gate",
-        )
     return {"requires_input": str(ctx.facts.get("requires_input") or "")}
 
 
@@ -191,7 +182,7 @@ def _repair_fast(ctx: Any, findings: list[str], *, kind: str = "check",
 
     used = int(ctx.facts.get("repairs_used", 0))
     limit = int(ctx.knob("repair_attempts", 2))
-    progress_cap = repair_budget.FAST_CAP_DEFAULT
+    progress_cap = int(ctx.knob("repair_cap", limit * 2))
     feedback = "\n".join(findings)
     ctx.write_text("repair.txt", feedback + "\n")
     ctx.set_fact("repair_feedback", feedback)
@@ -203,13 +194,11 @@ def _repair_fast(ctx: Any, findings: list[str], *, kind: str = "check",
         kind_used = int(ctx.facts.get("review_repairs_used", 0))
         ctx.set_fact("review_repairs_used", kind_used + 1)
 
+    from refactory_dsh import repair_budget as _rb
     if kind == "check":
-        import re
-        test_ids = sorted(set(re.findall(
-            r"[\w./-]+\.py::[\w\[\]./:-]+", feedback)))
-        finding_ids = test_ids if test_ids else [f"F{i}" for i in range(1, len(findings) + 1)]
+        finding_ids = _rb.finding_ids_from_text(feedback, source="chk")
     else:
-        finding_ids = [f"F{i}" for i in range(1, len(findings) + 1)]
+        finding_ids = [f"rev:{_rb.content_id(f)}" for f in findings]
 
     if used >= limit:
         # R6: rolling convergence for check failures — independent mechanism
@@ -282,7 +271,7 @@ def _repair_fast(ctx: Any, findings: list[str], *, kind: str = "check",
         ctx.write_json("fast-report.json", _report(ctx, "repairing", findings))
         repair_budget.record_round(ctx, finding_ids)
         repair_budget.narrate_round(used + 1, 0, len(findings))
-        return finish.sent_back(ctx, Verdict("reloop", feedback), finding_ids)
+        return finish.sent_back(ctx, Verdict("reloop", feedback))
 
     if not finish.allows_round(ctx):
         ctx.write_json("fast-report.json", _report(ctx, "unresolved", findings))

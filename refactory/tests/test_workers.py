@@ -22,6 +22,16 @@ def test_route_precedence_is_per_node_and_does_not_mutate_parent():
     assert DshModelClient(**client.context()).context() == client.context()
 
 
+def test_design_doc_alias_resolves_to_design():
+    """node_routes keyed 'design_doc' still apply to the 'design' node."""
+    from refactory_dsh.workers import resolve_route
+    base = {'worker_backend': 'dsh', 'provider': 'p', 'model': 'base', 'effort': '', 'permission_mode': 'skip'}
+    route = resolve_route(base, node='design', node_routes={'design_doc': {'model': 'strong'}})
+    assert route['model'] == 'strong'
+    explicit = resolve_route(base, node='design', node_routes={'design': {'model': 'explicit'}, 'design_doc': {'model': 'old'}})
+    assert explicit['model'] == 'explicit', "explicit 'design' beats the alias"
+
+
 @pytest.mark.parametrize('route', [{'worker_backend': 'codex', 'provider': 'openai'},
                                    {'worker_backend': 'codex', 'effort': 'high'},
                                    {'worker_backend': 'codex', 'permission_mode': 'invalid'},

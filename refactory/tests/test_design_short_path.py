@@ -39,7 +39,9 @@ def test_the_design_graph_routes_on_the_scale():
     assert ("record_graph_context", "clear_sizing", None) in edges
     assert ("route_refine_design", "design", "light") in edges
     assert ("gate_research", "record_pitfalls", "proceed") in edges
-    assert ("record_pitfalls", "classify_scale", None) in edges
+    assert ("record_pitfalls", "gate_pitfalls", None) in edges
+    assert ("gate_pitfalls", "classify_scale", "proceed") in edges
+    assert ("gate_pitfalls", "research_director", "reloop") in edges
     assert ("classify_scale", "widen_research", None) in edges
     assert ("widen_research", "route_strategy", "proceed") in edges
     assert ("route_strategy", "synthesize_strategy", "proceed") in edges
@@ -64,6 +66,9 @@ def test_the_spine_gets_the_same_routes():
     assert ("build_code_graph", "await_code_graph", None) in lowered
     assert ("record_graph_context", "clear_sizing", None) in lowered
     assert ("route_refine_design", "design", "light") in lowered
+    assert ("record_pitfalls", "gate_pitfalls", None) in lowered
+    assert ("gate_pitfalls", "classify_scale", "proceed") in lowered
+    assert ("gate_pitfalls", "research_director", "reloop") in lowered
     assert ("route_strategy", "synthesize_strategy", "scoped") in lowered
     assert ("check_design_claims", "gate_design_review", None) in lowered
     assert "design_review" not in workflow.nodes and "route_design_review" not in workflow.nodes
@@ -105,6 +110,28 @@ def test_the_gate_reads_no_review():
     assert first == "reloop" and "## Changes" in first.reason
     assert gate_design_review(ctx) == "proceed"
     assert ctx.facts["design_review_status"].startswith("Design review: FAIL, 1 unresolved")
+
+
+def test_gate_pitfalls_catches_false_absence_claim(tmp_path):
+    """A pitfall whose glob matches an existing file is reported as advisory."""
+    from refactory_dsh.design_ops import gate_pitfalls
+    from refactory_dsh.nn.executor import RunContext
+
+    source = tmp_path / "repo"
+    source.mkdir()
+    (source / "tests").mkdir()
+    (source / "tests" / "test_app.py").write_text("pass\n")
+    pitfalls = json.dumps([{
+        "id": "PIT-001", "risk": "high", "category": "pinning_tests",
+        "evidence": "absent: tests/test_*.py",
+        "prescription": "add tests",
+    }])
+    run = tmp_path / "run"
+    ctx = RunContext(run, facts={"source": str(source)})
+    (run / "pitfalls.json").write_text(pitfalls)
+    result = gate_pitfalls(ctx)
+    assert result == "proceed"
+    assert "false absence claim" in ctx.facts.get("pitfalls_advisory", "")
 
 
 def _design_run(tmp_path, brief, answers):

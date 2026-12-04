@@ -243,12 +243,13 @@ def rewrite(workdir: Path, mode: Any, values: dict[str, Any], *,
             continue
         if name == TARGET and "branch_in_target" in values:
             # repo_change's own target: its snapshot or clone is the run's copy (C31, C40).
-            # The knob keeps the original value; _open_worktree creates the clone/snapshot
-            # itself, and confined runs cannot read the originals store.
+            # _open_worktree creates the clone/snapshot itself; rewrite the knob to the
+            # copy path so ops that read target see the copy, not the original.
             from refactory_dsh.target_snapshot import SNAPSHOTS
             copy = workdir / SNAPSHOTS / (source.name or "folder")
             record[name] = {"copy": str(copy), "how": "repo_change"}
             originals[name] = str(source)
+            values[name] = str(copy)
             continue
         started = time.monotonic()
         files, size = _size(source)

@@ -42,8 +42,8 @@ SHORT_RESEARCH_PACKAGE_PROMPT = (
     "3. The success check.\n"
     "4. 3–5 pitfalls a correct design must account for, each with an id "
     "(PIT-001, PIT-002, …), a risk (high/medium/low) and a one-line prescription.\n\n"
-    "Do not spawn subagents or research alternatives. Keep subagents to a few minutes "
-    "each; stop when the build has what it needs. Read only the relevant project files, "
+    "Do not spawn subagents. Keep each research question to a few minutes; "
+    "stop when the build has what it needs. Read only the relevant project files, "
     "the API and the reference source.\n\n"
     "Write `research-plan.json` as one JSON array:\n"
     '[{"focus": "<what was investigated>", "slug": "<file-safe-name>", '
@@ -64,8 +64,8 @@ SHORT_RESEARCH_ARTIFACT_PROMPT = (
     "3. The success check.\n"
     "4. 3–5 pitfalls a correct design must account for, each with an id "
     "(PIT-001, PIT-002, …), a risk (high/medium/low) and a one-line prescription.\n\n"
-    "Do not spawn subagents or research alternatives. Keep subagents to a few minutes "
-    "each; stop when the build has what it needs. Read only the relevant source files.\n\n"
+    "Do not spawn subagents. Keep each research question to a few minutes; "
+    "stop when the build has what it needs. Read only the relevant source files.\n\n"
     "Write `research-plan.json` as one JSON array:\n"
     '[{"focus": "<what was investigated>", "slug": "<file-safe-name>", '
     '"finding": "<the answer>", "ids": ["FND-<slug>-1"]}]\n\n'
@@ -266,7 +266,7 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False, package: bo
     graph.add(Node(
         "gate_qa", "gate", evaluator=f"{OPS}:gate_qa",
         resource_role="final_validation",
-        knobs=("repair_attempts", "check_attempt_cap") + (("fix_rounds",) if design else ()),
+        knobs=("repair_attempts", "repair_cap", "check_attempt_cap") + (("fix_rounds",) if design else ()),
         reads=gate_qa_reads,
         writes=gate_qa_writes,
         produces=gate_qa_produces + ("check_failures_history", "check_blocker_history",
@@ -287,7 +287,7 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False, package: bo
             produces=("repair_feedback", "repairs_used", "check_repairs_used",
                       "convergence_extras_used", "convergence_granted", "finish_rounds",
                       OPEN_FINDINGS_FACT, ROUNDS_USED_FACT),
-            knobs=("repair_attempts", "check_attempt_cap") + (("fix_rounds",) if design else ()),
+            knobs=("repair_attempts", "repair_cap", "check_attempt_cap") + (("fix_rounds",) if design else ()),
             max_iterations=12,
             notes="route check failures and guardedness blocks; verifier handled in gate_qa",
         ))
@@ -349,7 +349,8 @@ class CreateFastMode(CreateMode):
                      "builder_timeout_s", *plan_step.KNOBS):
             knobs.pop(name, None)
         knobs.update({
-            "repair_attempts": Knob(2, "int", lo=0, hi=10, description="base repair limit; extra rounds up to 4 are granted while making progress"),
+            "repair_attempts": Knob(2, "int", lo=0, hi=10, description="base repair limit; extra rounds up to repair_cap are granted while making progress"),
+            "repair_cap": Knob(4, "int", lo=0, hi=10, description="hard cap on total repair rounds including progress-based extensions; defaults to repair_attempts * 2"),
             "check": Knob("", "str", description="explicit focused check command in the emitted package; empty means not requested"),
             "check_timeout_s": Knob(60, "int", lo=1, hi=600, description="inactivity limit for the explicit focused check (seconds of no output); the shared backstop is the absolute wall cap"),
             "check_attempt_cap": Knob(8, "int", lo=0, description="hard cap on total check attempts including convergence grants; 0 or a value at or below repair_attempts disables the extension"),
@@ -439,7 +440,7 @@ class CreateFastMode(CreateMode):
         ))
         graph.add(Node(
             "gate_emit", "gate", evaluator=f"{OPS}:gate_emit", resource_role="work",
-            knobs=("repair_attempts",), writes=("fast-report.json", "repair.txt"),
+            knobs=("repair_attempts", "repair_cap"), writes=("fast-report.json", "repair.txt"),
             produces=("repair_feedback", "repairs_used", "empty_emission_fingerprint"), max_iterations=4,
             notes="send an emission materialise could not apply back to emit, within the repair bound",
         ))
@@ -531,7 +532,7 @@ class EditFastMode(CreateFastMode):
         ))
         graph.add(Node(
             "gate_emit", "gate", evaluator=f"{OPS}:gate_emit", resource_role="work",
-            knobs=("repair_attempts",), writes=("fast-report.json", "repair.txt"),
+            knobs=("repair_attempts", "repair_cap"), writes=("fast-report.json", "repair.txt"),
             produces=("repair_feedback", "repairs_used", "empty_emission_fingerprint"), max_iterations=4,
             notes="send an emission materialise could not apply back to emit, within the repair bound",
         ))
@@ -589,7 +590,9 @@ class DesignFastMode(DesignMode):
         for name in delivery.knobs():
             knobs.pop(name)
         knobs["repair_attempts"] = Knob(2, "int", lo=0, hi=10, description=(
-            "base repair limit; extra rounds up to 4 are granted while making progress"))
+            "base repair limit; extra rounds up to repair_cap are granted while making progress"))
+        knobs["repair_cap"] = Knob(4, "int", lo=0, hi=10, description=(
+            "hard cap on total repair rounds including progress-based extensions; defaults to repair_attempts * 2"))
         knobs["check_attempt_cap"] = Knob(8, "int", lo=0, description=(
             "hard cap on total check attempts including convergence grants; "
             "0 or a value at or below repair_attempts disables the extension"))
@@ -691,7 +694,7 @@ class DesignFastMode(DesignMode):
         ))
         graph.add(Node(
             "gate_emit", "gate", evaluator=f"{OPS}:gate_emit", resource_role="work",
-            knobs=("repair_attempts",), writes=("fast-report.json", "repair.txt"),
+            knobs=("repair_attempts", "repair_cap"), writes=("fast-report.json", "repair.txt"),
             produces=("repair_feedback", "repairs_used", "empty_emission_fingerprint"), max_iterations=4,
             notes="send an emission materialise could not apply back to emit, within the repair bound",
         ))
