@@ -216,7 +216,10 @@ goes to the workspace's `.refactory/graph-ops.jsonl`, which the attempt's diff l
 out. Each entry says what the op made: the steps and edges it added or removed, the
 settings it added, and the values it set. At install the delivered mode is loaded from the
 delivered code, and an op is carried only while everything it made is there; one whose
-structure the builder later removed, or which never reached an attempt, is not. The
+structure the builder later removed, or which never reached an attempt, is not; nor is
+one whose step or mode was renamed afterwards (the install says how many it dropped and
+why, and never fails over the record). Of several ops that added the same steps, only the
+last is carried. The
 install appends those ops to `graph_ops` in the installed package's `.origin.json`, after
 any an earlier create or edit recorded (those are kept as they are).
 A package folder that is the root of your own git repository is not a workspace: its
