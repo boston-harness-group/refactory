@@ -1070,6 +1070,31 @@ def test_a_revision_that_changes_a_frozen_knobs_default_is_refused(tmp_path, mon
         run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
 
 
+def test_frozen_knob_sendback_names_the_knob_and_values(tmp_path, monkeypatch):
+    """The send-back must name each changed frozen knob with its old → new value and
+    state the rule so the builder knows exactly what to keep."""
+    from refactory_dsh import lowering, sandbox
+    from refactory_dsh.sandbox import SandboxResult
+
+    source = registry.resolve(project_for_nodes(), "circle_packing/adaptive")[1]().state_dict()["knobs"]
+    revised = {name: entry["value"] for name, entry in source.items()}
+    assert source["seed"]["spec"]["frozen"] is True
+    revised["seed"] = 42
+
+    def stub(identifier, workdir_, *, project=None, model=False, knobs=None, **kwargs):
+        if Path(workdir_).name == "smoke-source":
+            return SandboxResult(ok=True, payload={"score": 0.9, "iterations": 2})
+        return SandboxResult(ok=True, payload={"score": 0.9, "iterations": 2, "knobs": revised})
+
+    workdir = _smoke_run(tmp_path, monkeypatch, revision="circle_packing/adaptive", scores={})
+    monkeypatch.setattr(sandbox, "smoke", stub)
+    with pytest.raises(ValueError, match=r"seed \(7 → 42\)") as exc_info:
+        run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+    msg = str(exc_info.value)
+    assert "keep the source" in msg
+    assert "declare()" in msg
+
+
 def test_a_revision_comparison_runs_when_a_model_is_available(tmp_path, monkeypatch):
     """When a model client is on the context, the comparison runs even for modes with
     agent nodes — a Task-bound mode's score over multiple items is meaningful."""
@@ -1390,3 +1415,33 @@ def test_large_reference_text_is_in_the_run_directory_not_the_prompts(tmp_path):
                         ("design", (API_FILE, REFERENCE_FILE)),
                         ("emit", (API_FILE, REFERENCE_FILE))):
         assert set(files) <= set(graph.nodes[node].reads), node
+
+
+def test_edit_guidance_mentions_frozen_knobs_and_minimal_diffs():
+    """The edit builder prompt must tell the builder to keep frozen knobs and use
+    minimal diffs, so it does not regenerate whole files."""
+    from refactory_dsh.create import PACKAGE_RULES
+
+    # The revision_of block contains the guidance; check the raw template.
+    assert "Frozen knobs" in PACKAGE_RULES
+    assert "minimal diffs" in PACKAGE_RULES
+    assert "never regenerate" in PACKAGE_RULES
+
+
+def test_frozen_knob_changes_reports_old_and_new_values():
+    """_frozen_knob_changes must return descriptive strings with the old → new values
+    so the builder knows exactly what it changed and what to restore."""
+    from refactory_dsh.create_ops import _frozen_knob_changes
+
+    state = {"knobs": {
+        "seed": {"value": 7, "spec": {"frozen": True}},
+        "budget": {"value": 3, "spec": {"frozen": False}},
+        "data_parallelism": {"value": 8, "spec": {"frozen": True}},
+    }}
+    revised = {"seed": 42, "budget": 10, "data_parallelism": 4}
+    result = _frozen_knob_changes(state, revised)
+    assert len(result) == 2
+    assert any("seed" in r and "7" in r and "42" in r for r in result)
+    assert any("data_parallelism" in r and "8" in r and "4" in r for r in result)
+    # budget is not frozen, so it should not appear
+    assert not any("budget" in r for r in result)

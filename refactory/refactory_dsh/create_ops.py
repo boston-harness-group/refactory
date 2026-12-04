@@ -3776,7 +3776,7 @@ def _changed_defaults(state: dict[str, Any], revised_knobs: Any,
 
 
 def _frozen_knob_changes(state: dict[str, Any], revised_knobs: Any) -> list[str]:
-    """Frozen knobs whose defaults the revision changed.
+    """Frozen knobs whose defaults the revision changed, each as ``name old → new``.
 
     A frozen knob controls speed or infrastructure, never the mode's quality; a search
     must not move it, and an edit must not change its default unless the person asked.
@@ -3790,8 +3790,13 @@ def _frozen_knob_changes(state: dict[str, Any], revised_knobs: Any) -> list[str]
     frozen = {name for name, entry in knobs.items()
               if isinstance(entry, dict)
               and (entry.get("spec") or {}).get("frozen")}
+
+    def shown(value: Any) -> str:
+        return value if isinstance(value, str) else json.dumps(value, default=str)
+
     return sorted(
-        name for name in frozen & set(revised_knobs) & set(source)
+        f"{name} ({shown(source[name])} → {shown(revised_knobs[name])})"
+        for name in frozen & set(revised_knobs) & set(source)
         if source[name] != revised_knobs[name]
     )
 
@@ -3922,9 +3927,10 @@ def _revision(
     frozen_changed = _frozen_knob_changes(state, revised_knobs)
     if frozen_changed and not allowed:
         raise ValueError(
-            f"the revision changed frozen knob(s) {', '.join(frozen_changed)}; a frozen "
-            "knob controls speed or infrastructure, not quality, and its default must "
-            "not change unless the person's request explicitly asks for it"
+            f"the revision changed frozen knob(s) {', '.join(frozen_changed)}. "
+            "A frozen knob controls speed or infrastructure, not quality. "
+            "Do not add, remove or change frozen knobs; keep the source's "
+            "knob block in declare() exactly as it is"
         )
     regressed = None if allowed else bool(before is not None and after is not None and after < before)
     # Said beside the comparison, not acted on: whether to re-score on equal settings is
