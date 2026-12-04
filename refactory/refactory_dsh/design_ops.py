@@ -2534,6 +2534,12 @@ def _script_import_probe(ctx: Any) -> str | None:
         script_dir = Path(rel).parent
         if script_dir == Path("."):
             continue
+        # Test files are run by pytest (which adds the repo root to sys.path),
+        # not as standalone scripts — skip them.
+        basename = Path(rel).name
+        if (basename.startswith("test_") or basename.endswith("_test.py")
+                or "tests" in script_dir.parts or "test" in script_dir.parts):
+            continue
         script_file = root / rel
         if not script_file.is_file():
             continue

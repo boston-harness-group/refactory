@@ -90,6 +90,36 @@ def test_broken_import_is_caught(tmp_path, monkeypatch):
     assert "sys.path" in result
 
 
+def test_test_files_are_skipped(tmp_path, monkeypatch):
+    """Test files in tests/ are run by pytest (which manages sys.path), not as
+    standalone scripts — the probe must not flag them."""
+    repo, base = _make_repo(tmp_path)
+
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_pin.py").write_text(
+        "import mylib\n"
+        "def test_it():\n"
+        "    assert mylib.VALUE == 42\n"
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "add test")
+    head = _git(repo, "rev-parse", "HEAD")
+
+    run = tmp_path / "run"
+    run.mkdir()
+    wt = _FakeWorktree(path=str(repo), branch="test", base=base, head=head,
+                       target=str(repo), run=str(run))
+
+    from refactory_dsh import worktree
+    monkeypatch.setattr(worktree, "recorded", lambda _run: wt)
+    ctx = _Ctx(run, wt)
+
+    from refactory_dsh.design_ops import _script_import_probe
+
+    result = _script_import_probe(ctx)
+    assert result is None
+
+
 def test_correct_script_passes(tmp_path, monkeypatch):
     """A check script that explicitly adds the repo root to sys.path passes."""
     repo, base = _make_repo(tmp_path)
