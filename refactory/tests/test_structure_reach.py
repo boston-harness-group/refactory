@@ -606,7 +606,9 @@ def _sb_attempt(edits: list[dict], **settings):
     optimizer.sealed_tools = (True, "")
     for name, value in settings.items():
         setattr(optimizer, name, value)
-    seed = Candidate.from_state(mode.state_dict())
+    from conftest import seed_candidate
+
+    seed = seed_candidate(mode)
     return optimizer.attempt(Proposal(edits=edits), seed, mode.invariants(), True, (),
                              protected=mode.edit_protected(), record=False)
 
@@ -663,7 +665,7 @@ def test_to_an_agent_whose_prompt_is_no_knob_reslots_it_in_every_shape(seed, edi
     loop and a data pass, 'to' naming an agent whose prompt is a template gives it the new
     step's section; its id, place and outputs stay."""
     applier = sf.Applier(sf.seeds()[seed])
-    parent = Candidate.from_state(applier.seed_state)
+    parent = applier._with_source(Candidate.from_state(applier.seed_state))
     before = Graph.from_state(applier.seed_state["graph"]).nodes[target]
     assert core_ops._task_knob(before) is None  # noqa: SLF001
     out = applier.attempt(parent, {**edit, "to": target}, {parent.id})

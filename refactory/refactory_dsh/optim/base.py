@@ -853,10 +853,6 @@ class Optimizer:
                             knob_values=parent.run_inputs or None,
                             source_file=parent.source_file)
                         reports = first_reports + reports
-                    for kn, kv in (before_step.get("knobs") or {}).items():
-                        child_knob = (state.get("knobs") or {}).get(kn)
-                        if child_knob and "spec" in kv and "spec" in child_knob:
-                            child_knob["spec"]["default"] = kv["spec"]["default"]
                 else:
                     state = nn_edits.apply(edit, state, edit_reports=reports)
                     defaulted = (core_ops.default_item_inputs(edit, before_step, state)

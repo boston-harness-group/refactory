@@ -110,6 +110,10 @@ def replay_attempt(
     invariants: tuple[Any, ...],
     frozen: Sequence[str] = (),
     seen: Sequence[str] = (),
+    source: str = "",
+    source_file: str = "",
+    class_name: str = "",
+    package: str = "",
 ) -> dict[str, Any]:
     """Replay one edit through the real attempt path, return the result."""
     proposal = Proposal(edit=edit)
@@ -121,6 +125,11 @@ def replay_attempt(
 
     optimizer = Optimizer()
     parent = Candidate.from_state(parent_state)
+    if source:
+        parent.source = source
+        parent.source_file = source_file
+        parent.class_name = class_name
+        parent.package = package
     outcome = optimizer.attempt(
         proposal, parent, invariants, True, frozen, sorted(seen),
         seed_state=seed_state, protected=protected, graders=graders,
@@ -255,6 +264,14 @@ def harvest_run(
               file=sys.stderr)
         return None
 
+    import inspect
+    _source_file = inspect.getfile(mode_cls)
+    with open(_source_file) as _sf:
+        _source = _sf.read()
+    _class_name = mode_cls.__name__
+    _mod_name = mode_cls.__module__
+    _package = _mod_name.rsplit(".", 1)[0] if "." in _mod_name else ""
+
     seed_state, candidates, parent_by_epoch = _parse_journal(journal_path)
     if seed_state is None:
         print(f"  SKIP {run_dir}: no original_seed in journal",
@@ -331,6 +348,8 @@ def harvest_run(
             result = replay_attempt(
                 edit, parent_state, seed_state, protected, graders, invariants,
                 frozen=frozen, seen=sorted(all_seen - {parent_id}),
+                source=_source, source_file=_source_file,
+                class_name=_class_name, package=_package,
             )
         except Exception as exc:
             skipped.append(f"rejection {idx}: replay error: {type(exc).__name__}: {exc}")

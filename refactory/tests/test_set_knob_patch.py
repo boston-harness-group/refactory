@@ -390,7 +390,9 @@ def test_patch_on_run_frozen_knob_refused():
     """A knob frozen for the run (``--frozen``) refuses a patch as it refuses a value."""
     from refactory_dsh.optim.base import Optimizer
 
-    parent = Candidate.from_state(_state("hello"))
+    from conftest import candidate_with_source
+
+    parent = candidate_with_source(_state("hello"))
     for edit in (_patch([{"kind": "append", "content": "more"}]),
                  {"op": "set_knob", "name": "prompt", "value": "hello more"}):
         result = Optimizer().attempt(
@@ -447,8 +449,10 @@ def test_text_patch_is_gone_and_says_where_it_went():
     assert "'patch'" in edits.unknown("text_patch")
     # Any other unknown op keeps the plain message.
     assert edits.unknown("nonsense") == f"E-op: unknown edit 'nonsense'; known: {edits.names()}"
+    from conftest import candidate_with_source
+
     from refactory_dsh.optim.base import Optimizer
-    parent = Candidate.from_state(_state("hello"))
+    parent = candidate_with_source(_state("hello"))
     result = Optimizer().attempt(Proposal(edit=old, parent=parent.id), parent, (), False)
     assert isinstance(result, list) and "folded into set_knob" in result[0]
 

@@ -853,11 +853,23 @@ TAKE_DECIDE_AFTER = {**{k: v for k, v in TAKE_DECIDE.items() if k != "before"},
 def _s4_taken(edit: dict[str, Any] = TAKE_DECIDE) -> dict[str, Any]:
     """S4 with decide's fallback, then decide taken over by an attempt: decide and its
     fallback are one writer group, renamed together, so x reads whichever answered."""
+    from conftest import seed_candidate
+
+    from refactory_dsh.code_edits import CodeEdit, apply_code_op
     from refactory_dsh.optim import Candidate, Optimizer, Proposal
 
-    seed = Candidate.from_state(_s4())
-    mode = _mode("livemath/skill_graph", seed.state)
-    out = Optimizer().attempt(Proposal(edit=edit), seed, mode.invariants(), True, (),
+    mode_cls = registry.resolve(Path("."), "livemath/skill_graph")[1]
+    mode = mode_cls()
+    seed = seed_candidate(mode)
+    r = apply_code_op(seed.source, seed.class_name, S4_FALLBACK, package=seed.package)
+    assert isinstance(r, CodeEdit), r
+    seed_with_fb = Candidate.from_state(r.state)
+    seed_with_fb.source = r.source
+    seed_with_fb.source_file = seed.source_file
+    seed_with_fb.class_name = seed.class_name
+    seed_with_fb.package = seed.package
+    mode.load_state_dict(r.state)
+    out = Optimizer().attempt(Proposal(edit=edit), seed_with_fb, mode.invariants(), True, (),
                               protected=mode.edit_protected())
     assert not isinstance(out, list), out
     nodes = out.state["graph"]["nodes"]
@@ -915,11 +927,23 @@ ROUTE_AFTER = {"op": "route", "after": "decide", "judge": "agent", "text": "Good
 
 
 def _s4_routed() -> dict[str, Any]:
+    from conftest import seed_candidate
+
+    from refactory_dsh.code_edits import CodeEdit, apply_code_op
     from refactory_dsh.optim import Candidate, Optimizer, Proposal
 
-    seed = Candidate.from_state(_s4())
-    mode = _mode("livemath/skill_graph", seed.state)
-    out = Optimizer().attempt(Proposal(edit=ROUTE_AFTER), seed, mode.invariants(), True, (),
+    mode_cls = registry.resolve(Path("."), "livemath/skill_graph")[1]
+    mode = mode_cls()
+    seed = seed_candidate(mode)
+    r = apply_code_op(seed.source, seed.class_name, S4_FALLBACK, package=seed.package)
+    assert isinstance(r, CodeEdit), r
+    seed_with_fb = Candidate.from_state(r.state)
+    seed_with_fb.source = r.source
+    seed_with_fb.source_file = seed.source_file
+    seed_with_fb.class_name = seed.class_name
+    seed_with_fb.package = seed.package
+    mode.load_state_dict(r.state)
+    out = Optimizer().attempt(Proposal(edit=ROUTE_AFTER), seed_with_fb, mode.invariants(), True, (),
                               protected=mode.edit_protected())
     assert not isinstance(out, list), out
     graph = Graph.from_state(out.state["graph"])

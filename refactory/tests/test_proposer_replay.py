@@ -98,14 +98,22 @@ def test_refusal_replay(fixtures: dict, fixture_name: str, entry_idx: int) -> No
     edit = entry["edit"]
     expected = entry["expected"]
 
+    import inspect
+
     mode_cls = _resolve_mode(mode_id, PROJECT)
     assert mode_cls is not None, f"mode {mode_id!r} not available"
 
     protected, graders, invariants = _mode_protection(mode_cls, seed_state)
 
+    src_path = inspect.getfile(mode_cls)
+    with open(src_path) as sf:
+        src = sf.read()
     actual = replay_attempt(
         edit, parent_state, seed_state, protected, graders, invariants,
         frozen=frozen,
+        source=src, source_file=src_path,
+        class_name=mode_cls.__name__,
+        package=mode_cls.__module__.rsplit(".", 1)[0] if "." in mode_cls.__module__ else "",
     )
 
     if REGEN:
@@ -193,15 +201,23 @@ def _find_refused_by_code(
 
 
 def _replay_one(fixture: dict, entry: dict) -> dict[str, Any]:
+    import inspect
+
     mode_cls = _resolve_mode(fixture["mode"], PROJECT)
     assert mode_cls is not None
     states = fixture["states"]
     seed_state = states[fixture["seed_state_digest"]]
     parent_state = states[entry["parent_state_ref"]]
     protected, graders, invariants = _mode_protection(mode_cls, seed_state)
+    src_path = inspect.getfile(mode_cls)
+    with open(src_path) as sf:
+        src = sf.read()
     return replay_attempt(
         entry["edit"], parent_state, seed_state, protected, graders, invariants,
         frozen=fixture.get("frozen", []),
+        source=src, source_file=src_path,
+        class_name=mode_cls.__name__,
+        package=mode_cls.__module__.rsplit(".", 1)[0] if "." in mode_cls.__module__ else "",
     )
 
 

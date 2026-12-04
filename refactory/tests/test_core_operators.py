@@ -43,7 +43,7 @@ needs_code = pytest.mark.skipif(not CODE, reason="no code-node sandbox on this m
 
 def _apply(seed: str, edit: Any, state: dict | None = None) -> tuple[sf.Applier, Candidate | list[str]]:
     applier = sf.Applier(sf.seeds()[seed])
-    parent = Candidate.from_state(state or applier.seed_state)
+    parent = applier._with_source(Candidate.from_state(state or applier.seed_state))
     return applier, applier.attempt(parent, edit, {parent.id})
 
 

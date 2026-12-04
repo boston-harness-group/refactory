@@ -30,9 +30,11 @@ LOOK = {"op": "insert", "before": "solve", "id": "look", "kind": "agent", "text"
 
 
 def _attempt(mode, edits: list[dict], parent: Candidate | None = None):
+    from conftest import seed_candidate
+
     optimizer = Optimizer()
     optimizer.sealed_tools = (True, "")
-    parent = parent or Candidate.from_state(mode.state_dict())
+    parent = parent or seed_candidate(mode)
     return optimizer.attempt(Proposal(edits=edits), parent, mode.invariants(), True, (),
                              protected=mode.edit_protected(), record=False)
 
@@ -247,7 +249,11 @@ def test_map_runs_take_their_neighbour_s_timeout():
                          "text": "Plan.", "to": "solve"}])
     parent = out
     parent.state["graph"]["nodes"]["plan"]["timeout_s"] = 321
-    parent = Candidate.from_state(parent.state)
+    new_parent = Candidate.from_state(parent.state)
+    new_parent.source = parent.source
+    new_parent.source_file = parent.source_file
+    new_parent.class_name = parent.class_name
+    new_parent.package = parent.package
     nodes = _nodes(_attempt(sb, [{"op": "map", "after": "plan", "over": "solver_prompt",
                                   "text": "Do one.", "to": "solve"}], parent=parent))
     runs = [n for k, n in nodes.items() if k.startswith("plan_map_") and k[-1].isdigit()]

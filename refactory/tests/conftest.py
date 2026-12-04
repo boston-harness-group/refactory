@@ -184,8 +184,12 @@ def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
 
     @functools.wraps(orig_attempt)
     def _guarded_attempt(self: Any, proposal: Any, parent: Any, *args: Any, **kwargs: Any) -> Any:
-        has_source = bool(getattr(parent, "source", None))
-        token = _code_attempt.set(has_source)
+        if not getattr(parent, "source", None):
+            raise AssertionError(
+                f"parent candidate has no source; every outer-loop candidate must carry "
+                f"source (parent.id={getattr(parent, 'id', '?')})"
+            )
+        token = _code_attempt.set(True)
         try:
             return orig_attempt(self, proposal, parent, *args, **kwargs)
         finally:
@@ -956,4 +960,18 @@ def seed_candidate(mode: Any, mode_class: type | None = None) -> Any:
     candidate.class_name = cls.__name__
     mod_name = cls.__module__
     candidate.package = mod_name.rsplit(".", 1)[0] if "." in mod_name else ""
+    return candidate
+
+
+def candidate_with_source(state: dict[str, Any]) -> Any:
+    """Create a Candidate with rendered source from an inline state dict."""
+    from refactory_dsh.code_edits import source_for_state
+    from refactory_dsh.optim import Candidate
+
+    source, class_name, package = source_for_state(state)
+    candidate = Candidate.from_state(state)
+    candidate.source = source
+    candidate.source_file = ""
+    candidate.class_name = class_name
+    candidate.package = package
     return candidate

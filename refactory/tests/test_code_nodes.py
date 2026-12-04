@@ -335,7 +335,7 @@ def test_e_secret_refuses_code_that_carries_a_grader_secret():
     state = _accepted([DIGEST])
     applier = _applier()
     applier.optimizer.grader_secrets = frozenset({secret})
-    parent = Candidate.from_state(state)
+    parent = applier._with_source(Candidate.from_state(state))
     again = applier.attempt(parent, {"op": "set_knob", "name": "digest__code",
                                      "value": f"def main(inp):\n    return {{'x': {secret!r}}}\n"},
                             {parent.id})
@@ -660,7 +660,7 @@ def test_the_switch_compares_code_nodes_by_content_not_id():
     assert isinstance(refused, list) and refused[0].startswith("E-code-nodes"), refused
     seeded = _applier()
     seeded.seed_state = _accepted([DIGEST])  # an author's seed with a code node
-    parent = Candidate.from_state(seeded.seed_state)
+    parent = seeded._with_source(Candidate.from_state(seeded.seed_state))
     seeded.optimizer.allow_code_nodes = False
     rewrite = seeded.attempt(parent, {"op": "set_knob", "name": "digest__code",
                                       "value": "def main(inp):\n    return {'facts': {}}\n"},
