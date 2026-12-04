@@ -1876,3 +1876,138 @@ def test_inconclusive_adversarial_cases_appear_in_judge_prompt(tmp_path):
     assert "no model available" in synthesis, "case reason must appear in judge prompt"
     assert "check.txt" not in synthesis or "bad_input" in synthesis, \
         "adversarial detail must be inline, not only in a file reference"
+
+
+# ── adversarial crash-vs-success: per-case IDs and actionable send-backs ────────────
+
+
+def test_adversarial_exit0_on_crash_produces_sendback_naming_case():
+    """A fixture mode that exits 0 on an import crash produces a send-back naming
+    the case and the required behaviour (use outcomes.crashed)."""
+    from refactory_dsh.adversarial import Finding, verdict
+
+    case = {"name": "crashes_on_import", "expect": "fail",
+            "why": "a check that errors must not be reported as success"}
+    status, reason = verdict(case, ok=True, timed_out=False, error="", score=None,
+                             smoke_score=1.0)
+    assert status == "finding"
+    assert "'crashes_on_import'" in reason
+    assert "outcomes" in reason
+    assert "crashed" in reason
+
+    receipt = {"reason": reason, "cases": [{"status": "finding", "reason": reason,
+                                             "name": "crashes_on_import"}]}
+    finding = Finding(receipt)
+    text = str(finding)
+    assert "crashes_on_import" in text
+    assert "outcomes" in text
+
+
+def test_adversarial_success_score_on_crash_produces_actionable_sendback():
+    """A mode that scores > 0 on a crash case gets a send-back mentioning outcomes."""
+    from refactory_dsh.adversarial import verdict
+
+    case = {"name": "crash_check", "expect": "no_success",
+            "why": "a crashing check is not a detected defect"}
+    status, reason = verdict(case, ok=True, timed_out=False, error="", score=1.0,
+                             smoke_score=1.0)
+    assert status == "finding"
+    assert "'crash_check'" in reason
+    assert "outcomes" in reason
+    assert "crashed" in reason
+
+
+def test_adversarial_finding_includes_all_failing_cases():
+    """When both adversarial cases fail, the Finding's text includes both reasons."""
+    from refactory_dsh.adversarial import Finding
+
+    receipt = {"reason": "first reason", "cases": [
+        {"status": "finding", "reason": "case A failed", "name": "case_a"},
+        {"status": "finding", "reason": "case B failed", "name": "case_b"},
+    ]}
+    finding = Finding(receipt)
+    text = str(finding)
+    assert "case A failed" in text
+    assert "case B failed" in text
+
+
+def test_adversarial_finding_ids_are_per_case():
+    """Finding.finding_ids() returns one ID per failing case, keyed by name."""
+    from refactory_dsh.adversarial import Finding
+
+    receipt = {"reason": "first", "cases": [
+        {"status": "finding", "reason": "r1", "name": "crashes_on_import"},
+        {"status": "finding", "reason": "r2", "name": "crash_check"},
+        {"status": "pass", "reason": "ok", "name": "good_case"},
+    ]}
+    ids = Finding(receipt).finding_ids()
+    assert ids == ["adv:crashes_on_import", "adv:crash_check"]
+
+
+def test_finding_ids_from_text_extracts_adversarial_case_names():
+    """finding_ids_from_text picks up adversarial case names from verdict text."""
+    from refactory_dsh.repair_budget import finding_ids_from_text
+
+    text = ("adversarial case check:\n"
+            "the mode finished (exit 0) on the case 'crashes_on_import', declared to fail\n"
+            "the mode reported success (score 1.0) on the case 'crash_check', declared not to succeed")
+    ids = finding_ids_from_text(text, source="chk")
+    assert ids == ["chk:adv:crash_check", "chk:adv:crashes_on_import"]
+
+
+def test_adversarial_fixing_one_of_two_cases_is_progress():
+    """When both cases fail, then one is fixed, finding_ids change → progress."""
+    from refactory_dsh.repair_budget import finding_ids_from_text, has_progress
+
+    round1 = ("adversarial case check:\n"
+              "the mode finished (exit 0) on the case 'crashes_on_import', declared to fail\n"
+              "the mode reported success (score 1.0) on the case 'crash_check', declared not to succeed")
+    round2 = ("adversarial case check: "
+              "the mode reported success (score 1.0) on the case 'crash_check', declared not to succeed")
+    ids1 = set(finding_ids_from_text(round1, source="chk"))
+    ids2 = set(finding_ids_from_text(round2, source="chk"))
+    assert len(ids1) == 2
+    assert len(ids2) == 1
+    assert has_progress(ids1, ids2), "one case fixed = progress"
+
+
+def test_adversarial_same_cases_failing_is_stuck():
+    """When the same cases fail again after repair, no progress."""
+    from refactory_dsh.repair_budget import finding_ids_from_text, has_progress
+
+    text = ("adversarial case check:\n"
+            "the mode finished (exit 0) on the case 'crashes_on_import', declared to fail\n"
+            "the mode reported success (score 1.0) on the case 'crash_check', declared not to succeed")
+    ids = set(finding_ids_from_text(text, source="chk"))
+    assert not has_progress(ids, ids), "same cases = stuck"
+
+
+def test_adversarial_fast_repair_one_case_fixed_gets_extra_round(tmp_path):
+    """A create_fast run where round 1 has two adversarial failures and round 2 fixes
+    one: round 2 is granted (progress), not stopped."""
+    round1_text = ("adversarial case check:\n"
+                   "the mode finished (exit 0) on the case 'crashes_on_import', declared to fail\n"
+                   "the mode reported success (score 1.0) on the case 'crash_check', declared not to succeed")
+    round2_text = ("adversarial case check: "
+                   "the mode reported success (score 1.0) on the case 'crash_check', declared not to succeed")
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    ctx = _Ctx(run_dir, facts={"check": "refactory-package-check"},
+               knobs={"repair_attempts": 1, "repair_cap": 4})
+
+    r1 = fast_repair(ctx, [round1_text], kind="check")
+    assert str(r1) == "reloop"
+
+    r2 = fast_repair(ctx, [round2_text], kind="check")
+    assert str(r2) == "reloop", "fixing one case = progress, should get extra round"
+
+
+def test_builder_guidance_mentions_crash_semantics():
+    """BUILT_TOOL_RULES tells builders that a crash must never be reported as success."""
+    from refactory_dsh.create import BUILT_TOOL_RULES
+
+    assert "crashed" in BUILT_TOOL_RULES
+    assert "MUST raise an error" in BUILT_TOOL_RULES or "MUST" in BUILT_TOOL_RULES
+    assert "outcomes" in BUILT_TOOL_RULES
+    assert "t.crashed" in BUILT_TOOL_RULES or "s.crashed" in BUILT_TOOL_RULES

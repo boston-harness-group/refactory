@@ -68,7 +68,24 @@ class Finding(ValueError):
 
     def __init__(self, receipt: dict[str, Any]):
         self.receipt = receipt
-        super().__init__(f"adversarial case check: {receipt.get('reason')}")
+        reasons = _all_finding_reasons(receipt)
+        super().__init__("adversarial case check:\n" + "\n".join(reasons)
+                         if len(reasons) > 1
+                         else f"adversarial case check: {receipt.get('reason')}")
+
+    def finding_ids(self) -> list[str]:
+        """Per-case finding IDs: ``adv:<case_name>`` for each failing case, so fixing
+        one of two cases shows progress in the repair budget."""
+        return [f"adv:{str(case.get('name') or f'case_{i}')}"
+                for i, case in enumerate(self.receipt.get("cases") or [], 1)
+                if case.get("status") == "finding"]
+
+
+def _all_finding_reasons(receipt: dict[str, Any]) -> list[str]:
+    """Every failing case's reason, one per case, for the builder to see all at once."""
+    return [str(case.get("reason") or "")
+            for case in (receipt.get("cases") or [])
+            if case.get("status") == "finding" and case.get("reason")]
 
 
 def load(root: Path) -> list[dict[str, Any]] | None:
@@ -220,9 +237,9 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             return "inconclusive", f"the case {name!r} could not run ({platform}): {error}"
         return "pass", f"the mode stopped on the case {name!r}: {error or '(no message)'}"
     why = str(case.get("why") or "").strip()
-    tail = (f" ({why})" if why else "") + (
-        ". Check the brief's success condition directly and report a failure when it does "
-        "not hold; a crash or error is never a success")
+    fix = ("; use `outcomes.run_tests(...).crashed` or `outcomes.run_script(...).crashed` "
+           "to detect a crash, and raise an error (non-zero exit) when it is True")
+    tail = (f" ({why})" if why else "") + fix
     if case.get("expect") == "no_success":
         # A run that reports no score cannot say it did not succeed either.
         scored = smoke_score is not None and smoke_score > 0 and score is not None

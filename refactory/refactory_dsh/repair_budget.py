@@ -125,6 +125,9 @@ def allows_repair(ctx: Any, current_findings: list[str], *,
 
 _PYTEST_NODE = re.compile(r"[\w./-]+\.py::[\w\[\]./:-]+")
 
+#: An adversarial case name in a verdict: ``the case 'name'``.
+_ADV_CASE = re.compile(r"the case '([^']+)'")
+
 _DURATION = re.compile(r"\b\d+(\.\d+)?\s*[sm]s?\b")
 _HEX_ID = re.compile(r"\b0x[0-9a-fA-F]+\b")
 _TEMP_PATH = re.compile(r"(/tmp|/var/tmp|/private/tmp)[/\w._-]*")
@@ -164,15 +167,18 @@ def content_id(text: str) -> str:
 def finding_ids_from_text(text: str, *, source: str) -> list[str]:
     """Extract stable finding ids from a check or review failure message.
 
-    For check failures, pytest node ids (``path.py::test_name``) are used
-    directly.  When there are none, each distinct normalized non-boilerplate
-    line (durations, hex ids, temp paths and line numbers stripped) gives a
-    stable id — one per problem, so rounds with different problems get
-    different id sets.
+    For adversarial case findings, the case name (``the case 'name'``) is
+    used directly — one id per case — so fixing one of two cases shows
+    progress.  For check failures, pytest node ids
+    (``path.py::test_name``) are used.  When there are neither, each
+    distinct normalized non-boilerplate line gives a stable id.
 
     *source* is a short prefix (``chk``, ``rev``) so check and judge
     rounds never accidentally collide.
     """
+    adv_cases = sorted(set(_ADV_CASE.findall(text)))
+    if adv_cases and "adversarial case check" in text:
+        return [f"{source}:adv:{name}" for name in adv_cases]
     test_ids = sorted(set(_PYTEST_NODE.findall(text)))
     if test_ids:
         return [f"{source}:{tid}" for tid in test_ids]

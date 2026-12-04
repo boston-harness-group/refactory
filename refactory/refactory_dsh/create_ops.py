@@ -3699,7 +3699,7 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
                                            ran["outcomes"])
     brief = ctx.read_json("brief.json", {}) or {}
     task_bound = bool(brief.get("task_refs") or brief.get("task_ref"))
-    finding = ""
+    has_finding = False
     for plan, entry, outcome in zip(planned, results, outcomes):
         result, case = outcome["result"], plan["case"]
         if outcome.get("setup_failed"):
@@ -3708,8 +3708,7 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
                 entry.update(status="finding", reason=reason, exit_ok=False,
                              score=None, error=reason, timed_out=False, returncode=1)
                 entry["ran"] = True
-                if not finding:
-                    finding = reason
+                has_finding = True
             else:
                 entry.update(status="inconclusive", reason=reason, exit_ok=False,
                              score=None, error=reason, timed_out=False, returncode=1)
@@ -3725,8 +3724,8 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
         entry.update(status=status, reason=reason, exit_ok=ok, score=score, error=error,
                      timed_out=result.timed_out, returncode=result.returncode)
         entry["ran"] = True
-        if status == "finding" and not finding:
-            finding = reason
+        if status == "finding":
+            has_finding = True
         if status == "inconclusive":
             target_guard.warn(f"an adversarial case was inconclusive for {entry['mode']}: "
                               f"{reason}")
@@ -3734,7 +3733,7 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
     if budget is not None:
         budget.checkpoint()
     receipt["cases"] = results = [*kept, *results]
-    if finding:
+    if has_finding:
         # A case that found a defect is locked for the rest of the run: the builder fixes
         # the tool, never the case (C58; m6's builder rewrote one four times).
         found = [plan for plan, entry in zip(planned, results[len(kept):])
@@ -3742,7 +3741,8 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
         if found:
             adversarial.lock(ctx.workdir, [plan["case"] for plan in found],
                              Path(found[0]["root"]))
-        receipt.update(status="finding", reason=finding)
+        all_reasons = [str(r.get("reason") or "") for r in results if r.get("status") == "finding"]
+        receipt.update(status="finding", reason=all_reasons[0] if all_reasons else "")
         ctx.write_json(adversarial.RECEIPT, receipt)
         raise adversarial.Finding(receipt)
     receipt["status"] = ("pass" if all(r["status"] == "pass" for r in results)
