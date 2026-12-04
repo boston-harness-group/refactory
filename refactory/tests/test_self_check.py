@@ -1263,32 +1263,47 @@ def test_the_full_check_still_runs_and_binds_after_a_self_check_cut_at_the_limit
     nothing, and the whole check beside the reviews runs for real and still finds the
     failure and sends the attempt back. Nothing a fix-up's partial run found is kept for
     the whole check to reuse, so it stays binding. The first self-check's whole check and
-    the chunks are `_Chunks`' answers; the whole check beside the reviews is real."""
+    the chunks are `_Chunks`' answers; the whole check beside the reviews is real.
+
+    Both test files are slow so that EVERY chunk times out: the self-check
+    records no passes, and ``_mergeable_passes`` does not deselect them from the
+    full check.  Without this, a chunked "pass" from ``_Chunks`` that does not
+    match what real pytest would report gets deselected from the real full
+    check, hiding the failure.
+
+    Each send-back must produce a DIFFERENT finding set so the progress tracker
+    (`repair_budget.has_progress`) sees progress and allows the next round."""
     _Chunks(monkeypatch, emissions=[{"tests/test_z_pin.py::test_z"}, set(), set()],
-            slow={"tests/test_z_pin.py"})
+            slow={"tests/test_z_pin.py", "tests/test_a_slow.py"})
     repo = _target(tmp_path / "repo", {
         "tool.py": "VERSION = 1\n",
         "tests/test_a_slow.py": "import tool\n\n\ndef test_a():\n    assert tool\n",
         "tests/test_z_pin.py": "import tool\n\n\ndef test_z():\n    assert tool.VERSION == 1\n",
     })
-    # The fix-up changes tool.py again and leaves the pinned test broken.
-    still_broken = render({"tool.py": "VERSION = 3\n"})
-    fixed = render({"tests/test_z_pin.py": "import tool\n\n\ndef test_z():\n    assert tool.VERSION == 3\n"})
+    # Emission 2 fixes test_z (progress: old finding gone) but breaks test_a.
+    still_broken = render({
+        "tool.py": "VERSION = 3\n",
+        "tests/test_z_pin.py": "import tool\n\n\ndef test_z():\n    assert tool.VERSION == 3\n",
+        "tests/test_a_slow.py": "import tool\n\n\ndef test_a():\n    assert tool.NAME\n",
+    })
+    # Emission 3 fixes test_a by adding NAME.
+    fixed = render({"tool.py": "VERSION = 3\nNAME = 'tool'\n"})
     model = FakeModel(_answers(BREAKS, still_broken, fixed))
     run = tmp_path / "run"
     result = _design(run, model, repo, _mode(self_check_timeout_s=10, check_timeout_s=60, fix_rounds=10))
     assert result.exit_ok, result.error
     records = _records(run)
-    # The first attempt now runs in chunks (like a fix-up): the slow file gets cut.
-    # The self-check is inconclusive, so it proceeds to fork_qa where the full check
-    # finds the failure and sends back.
+    # Every attempt's chunks time out (both files are slow): the self-check is
+    # inconclusive, so it proceeds to fork_qa where the full check finds the failure
+    # and sends back.
     assert records[0]["outcome"] == "inconclusive"
     # The full check beside the reviews found the failure and sent back; the run
     # needed three attempts to succeed.  The self-check records are all
     # inconclusive (the slow file is always cut), but the run exits ok because
-    # the third emission fixes the pinned test.  Three emissions prove the full
+    # the third emission fixes everything.  Three emissions prove the full
     # path: inconclusive self-check → fork_qa full check finds failure → send-back
-    # → builder retries → eventual success.
+    # → builder retries → eventual success.  Each round's finding set differs
+    # (round 1: test_z, round 2: test_a) so repair_budget sees progress.
     assert len(records) == 3, f"expected 3 self-check records, got {len(records)}: {[r['outcome'] for r in records]}"
     for i, rec in enumerate(records):
         assert rec["outcome"] == "inconclusive", (
