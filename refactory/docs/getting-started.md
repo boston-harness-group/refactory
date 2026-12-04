@@ -1,5 +1,9 @@
 # Get started
 
+> **Quick version:** the [README quickstart](../../README.md#quickstart) walks through
+> install, a first design run, the outer loop, and creating a harness — four copy-paste
+> commands. This page is the extended reference.
+
 Start with a small offline search, then connect a model for authoring and interactive work. Run commands from the repository root.
 
 ## 1. Install
@@ -129,6 +133,36 @@ Review the proposed design when asked. The check compares the script's counts wi
 Once the reviews pass, the run opens a pull request, which needs `gh` logged in (`gh auth login`). Without a login the files stay on the run's branch, which the run names (a new project's `main` stays empty), and `delivery.json` in the run directory lists the commands that publish them. Authoring can take substantial time because the current default modes include research and review stages.
 
 To author a reusable mode, follow [Create and Edit](tutorials/03-author-with-a-model.md). Choose a [Task](datasets.md) for repeated items, or `--single` explicitly for a one-off harness.
+
+### Task utilities
+
+Before optimizing on your own data, generate a task card and check it:
+
+```bash
+uv run refactory task from data/questions.jsonl --out my_task.toml
+uv run refactory task check my_task.toml
+```
+
+`task from` infers fields and writes a TOML card; `task check` validates the scorer, splits, IDs and leak resistance. See the [README's "Optimize your own task"](../../README.md#optimize-your-own-task) section for a worked example.
+
+### Create mode
+
+Create builds a reusable package of modes from a description:
+
+```bash
+uv run refactory ceo "A harness that solves Game of 24 puzzles" \
+  --mode create_fast --name game24_pack \
+  --task refactory_packages.game24.tasks:Game24Task
+```
+
+Edit revises an existing package in place:
+
+```bash
+uv run refactory ceo "Also report the average time per puzzle" \
+  --mode edit_fast --revise game24_pack/solve --name game24_pack
+```
+
+Both require a project folder; create writes a new one, edit works in an existing one. See the [authoring tutorial](tutorials/03-author-with-a-model.md).
 
 ## 5. Stay involved
 

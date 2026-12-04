@@ -655,12 +655,12 @@ They are discovered and validated like any other mode, and they are also entry
 points because a creation is a thing you run once from a shell as often as from a
 loop.
 
-`create` and `edit` are remote-factory's **create-v2**, and `design` is its
+`create` and `edit` are the **create-v2** authoring modes, and `design` is
 **design-v2**: a research director chooses what has to be learned and has a
 subagent answer each question, a strategy director chooses the perspectives and
 records which asks each one covers, `synthesize_strategy` compiles them into one
 intent-faithful plan, and design-v2 adds `design_doc` — the design document the
-code is written from. As in remote-factory's design mode, research, strategy and
+code is written from. Research, strategy and
 design go straight to the person's gate: **no reviewer** sits between `design_doc` and
 `gate_strategy`, at either scale. Two deterministic steps run there. The
 `check_design_claims` op verifies each claim in the subject-at-citation-quote format:

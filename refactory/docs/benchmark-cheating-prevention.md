@@ -1,6 +1,6 @@
 # Benchmark Cheating Prevention
 
-When building scored benchmark modes for the refactory-dsh outer loop, the agent
+When building scored benchmark modes for the refactory outer loop, the agent
 under evaluation has full tool access to its workspace. If gold answers are
 reachable from the workspace, the agent will find and copy them instead of
 solving the problem. This guide covers the known leak vectors and how to close
