@@ -318,11 +318,16 @@ def _dispatch(ctx) -> dict:
 TARGET = {"op": "set_knob", "name": "target"}
 
 
-def _apply_in(clone: Path, value: int) -> dict:
-    """The builder sets the counter's target with graph-op in its workspace; the record line."""
+#: A judge after the counter's last step: the structure the record tests follow.
+JUDGE = {"op": "loop", "step": "finish", "judge": "agent", "text": "Is the best right?"}
+
+
+def _apply_in(clone: Path, value: int | None = None, edit: dict | None = None) -> dict:
+    """The builder applies ``edit`` (by default, sets the counter's target to ``value``) with
+    graph-op in its workspace; the record line."""
     from test_create_keep_files import NAME
 
-    edit = {**TARGET, "value": value}
+    edit = dict(edit) if edit is not None else {**TARGET, "value": value}
     outcome = graph_op.apply(f"{NAME}/counter", edit.pop("op"), edit, cwd=clone / "docs"
                              if (clone / "docs").is_dir() else clone)
     assert outcome.ok, outcome.refused
@@ -530,8 +535,8 @@ def test_the_workspace_command_is_on_the_builders_path_and_runs(tmp_path, projec
 def test_ops_a_builder_applied_reach_the_installed_origin_and_an_edit_keeps_them(
         tmp_path, project, monkeypatch):
     """create: the builder's ops in the delivered code are carried into the installed
-    .origin.json; edit: the revision's op is appended after them, every other key kept;
-    the registry reads them all."""
+    .origin.json, each with what it made; edit: the revision's op is appended after them,
+    every other key kept; the registry reads them all."""
     from refactory_dsh import registry
     from test_create_keep_files import NAME, _emit, _install
     from tests_support import good_files, render
@@ -541,15 +546,16 @@ def test_ops_a_builder_applied_reach_the_installed_origin_and_an_edit_keeps_them
     clone = Path(_dispatch(created)["path"])
     first = _apply_in(clone, 5)
     _emit_clone(created, clone)
-    # A send-back: the next dispatch finds its change taken by the attempt (settled), and
-    # the builder adds another op, which the delivered attempt holds too.
-    assert _dispatch(created)["synced"] == "verified"
-    second = _apply_in(clone, 6)
+    _dispatch(created)  # a send-back: the next dispatch, on the attempt just made
+    second = _apply_in(clone, edit=JUDGE)
     _emit_clone(created, clone)
     shared = _install(created)
     origin = json.loads((shared / registry.ORIGIN).read_text())
     assert origin["graph_ops"] == [first, second]
     assert set(first) >= {"op", "args", "ts"} and first["args"] == {"name": "target", "value": 5}
+    assert first["made"]["knobs"] == {"target": 5}
+    assert "finish_check" in second["made"]["nodes"]
+    assert ["finish_check", "finish", "reloop"] in second["made"]["edges"]
 
     revised = _create_run(tmp_path, monkeypatch, "run2", f"{NAME}/counter")
     clone = Path(_dispatch(revised)["path"])
@@ -561,6 +567,68 @@ def test_ops_a_builder_applied_reach_the_installed_origin_and_an_edit_keeps_them
     assert after["run_id"] and after["run_id"] != origin["run_id"]
     assert after["trust"] == "generated" and after[registry.SMOKE] == registry.SMOKE_PASSED
     assert registry.provenance(NAME, project)["graph_ops"] == [first, second, third]
+
+
+def test_an_op_whose_structure_the_builder_deleted_is_not_carried(tmp_path, project, monkeypatch):
+    """The builder added a judge with graph-op, then took it out of mode.py again: the
+    delivered code has no judge, so the op is not carried; the op after it is."""
+    from refactory_dsh import registry
+    from test_create_keep_files import NAME, _emit, _install
+    from tests_support import good_files, render
+
+    ctx = _create_run(tmp_path, monkeypatch)
+    _emit(ctx, render(good_files(NAME)))
+    clone = Path(_dispatch(ctx)["path"])
+    _apply_in(clone, edit=JUDGE)
+    (clone / "mode.py").write_text(good_files(NAME)["mode.py"])
+    kept = _apply_in(clone, 5)
+    _emit_clone(ctx, clone)
+    origin = json.loads((_install(ctx) / registry.ORIGIN).read_text())
+    assert origin["graph_ops"] == [kept]
+
+
+def test_an_op_from_a_reset_workspace_is_carried_when_its_structure_was_delivered(
+        tmp_path, project, monkeypatch):
+    """The judge reached an attempt; a later attempt was made from elsewhere, so the runtime
+    reset the builder's clone. The delivered code still holds the judge: the op is carried."""
+    from refactory_dsh import registry
+    from test_create_keep_files import NAME, _emit, _install
+    from tests_support import good_files, render
+
+    ctx = _create_run(tmp_path, monkeypatch)
+    _emit(ctx, render(good_files(NAME)))
+    clone = Path(_dispatch(ctx)["path"])
+    judged = _apply_in(clone, edit=JUDGE)
+    _emit_clone(ctx, clone)
+    _emit(ctx, render({"README.md": good_files(NAME)["README.md"] + "\nMore.\n"}))
+    assert _dispatch(ctx)["synced"] == "reset"
+    origin = json.loads((_install(ctx) / registry.ORIGIN).read_text())
+    assert origin["graph_ops"] == [judged]
+
+
+@pytest.mark.parametrize("delivered", [True, False], ids=["mode-delivered", "mode-not-delivered"])
+def test_an_op_in_a_partly_refused_change_is_carried_iff_delivered(tmp_path, project,
+                                                                   monkeypatch, delivered):
+    """The builder's workspace holds a file no attempt can carry (a binary one) beside the
+    judge graph-op added: the op is carried exactly when the delivered mode holds the judge."""
+    from refactory_dsh import registry
+    from refactory_dsh.workspace import derive_emission
+    from test_create_keep_files import NAME, _emit, _install
+    from tests_support import good_files, render
+
+    ctx = _create_run(tmp_path, monkeypatch)
+    _emit(ctx, render(good_files(NAME)))
+    prepared = _dispatch(ctx)
+    clone = Path(prepared["path"])
+    judged = _apply_in(clone, edit=JUDGE)
+    (clone / "plot.bin").write_bytes(bytes(range(256)))
+    assert derive_emission(clone, prepared["base"])[1], "the workspace's change is partly refused"
+    if delivered:
+        _emit_clone(ctx, clone)
+    else:
+        _emit(ctx, render({"README.md": good_files(NAME)["README.md"] + "\nMore.\n"}))
+    origin = json.loads((_install(ctx) / registry.ORIGIN).read_text())
+    assert origin.get("graph_ops", []) == ([judged] if delivered else [])
 
 
 def test_ops_of_a_change_no_attempt_took_are_not_carried(tmp_path, project, monkeypatch):
@@ -722,3 +790,27 @@ def test_a_second_judge_on_a_step_is_noted_not_refused(tmp_path, monkeypatch, ca
     [note] = [line for line in out.splitlines() if "beside the gate" in line]
     assert note.startswith("note: loop added gate step 'draft_check2' beside the gate step(s) "
                            "'draft_check' already there")
+
+
+def test_a_package_busy_past_the_wait_is_refused_and_nothing_changes(tmp_path, monkeypatch,
+                                                                       capsys):
+    """Another graph-op holds the package longer than graph-op waits: it refuses (E-busy),
+    exits 1 and changes nothing."""
+    import fcntl
+
+    root = project_package(tmp_path)
+    before = snapshot(root)
+    monkeypatch.setattr(graph_op, "LOCK_WAIT_S", 0.3)
+    holder = os.open(str(root), os.O_RDONLY)
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    try:
+        code, out, err = run(["gopdemo/basic", "loop", "--args", json.dumps(LOOP)],
+                             tmp_path / "project", monkeypatch, capsys)
+    finally:
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        os.close(holder)
+    assert code == 1 and "E-busy" in err and "nothing was changed" in err, err
+    assert snapshot(root) == before
+    code, _, err = run(["gopdemo/basic", "loop", "--args", json.dumps(LOOP)],
+                       tmp_path / "project", monkeypatch, capsys)
+    assert code == 0, err

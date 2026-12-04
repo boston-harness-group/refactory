@@ -51,9 +51,9 @@ WORKSPACE_COMMAND = "refactory-graph-op"
 #: adding here.
 BUILDER_NODE = "emit"
 
-#: Beside a workspace's clone (outside it, so a fresh clone keeps it): the ops whose
-#: change an attempt took, moved there from the clone's `WORKSPACE_RECORD` (`settle`).
-SETTLED_RECORD = "graph-ops.jsonl"
+#: How long a graph-op waits for another one on the same package to finish (`_locked`)
+#: before it refuses (``E-busy``).
+LOCK_WAIT_S = 60.0
 
 #: The key of ``.origin.json`` the applied ops are appended to (`record`).
 ORIGIN_KEY = "graph_ops"
@@ -92,6 +92,9 @@ class Outcome:
     notes: list[str] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
     recorded_in: Path | None = None
+    #: What the op made (`made`): the nodes and edges it added and removed, and the knobs
+    #: it set, with their values; an install keeps the op only while they hold.
+    made: dict[str, Any] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -265,7 +268,45 @@ def attempt(located: Located, edit: dict[str, Any]) -> Outcome:
     outcome.candidate = result.id
     outcome.notes = [str(note) for note in (*result.repairs, *result.notes)]
     outcome.notes += beside_same_kind(state, result.state, str(edit.get("op")))
+    outcome.made = made(state, result.state)
     return outcome
+
+
+def _structure(state: dict[str, Any]) -> tuple[set[str], set[tuple[Any, ...]], dict[str, Any]]:
+    graph = state.get("graph") or {}
+    return (set(graph.get("nodes") or {}),
+            {(edge["source"], edge["target"], edge.get("condition"))
+             for edge in graph.get("edges") or ()},
+            {name: entry.get("value") for name, entry in (state.get("knobs") or {}).items()})
+
+
+def made(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """What an op made of ``before`` to reach ``after``: the node ids and edges
+    ``[source, target, condition]`` it added and removed, the knobs it added (by name: a
+    new step's prompt is the builder's to write afterwards), and each knob it set (one
+    already there given another value) with its value."""
+    old_nodes, old_edges, old_knobs = _structure(before)
+    new_nodes, new_edges, new_knobs = _structure(after)
+    return {"nodes": sorted(new_nodes - old_nodes),
+            "edges": sorted([list(edge) for edge in new_edges - old_edges], key=str),
+            "new_knobs": sorted(set(new_knobs) - set(old_knobs)),
+            "knobs": {name: value for name, value in sorted(new_knobs.items())
+                      if name in old_knobs and old_knobs[name] != value},
+            "removed_nodes": sorted(old_nodes - new_nodes),
+            "removed_edges": sorted([list(edge) for edge in old_edges - new_edges], key=str)}
+
+
+def holds(made_by: dict[str, Any], state: dict[str, Any]) -> bool:
+    """Whether everything an op made (`made`) is in ``state``: its nodes, edges and knobs
+    there, the values it set held, and what it removed still gone."""
+    nodes, edges, knobs = _structure(state)
+    return (set(made_by.get("nodes") or ()) <= nodes
+            and {tuple(edge) for edge in made_by.get("edges") or ()} <= edges
+            and set(made_by.get("new_knobs") or ()) <= set(knobs)
+            and all(name in knobs and knobs[name] == value
+                    for name, value in (made_by.get("knobs") or {}).items())
+            and not set(made_by.get("removed_nodes") or ()) & nodes
+            and not {tuple(edge) for edge in made_by.get("removed_edges") or ()} & edges)
 
 
 #: The kinds of step a second one of beside the first is worth a note (`beside_same_kind`):
@@ -333,7 +374,7 @@ def record(outcome: Outcome, at: str) -> Path:
     entry = {"op": outcome.edit.get("op"),
              "args": {key: value for key, value in outcome.edit.items() if key != "op"},
              "ts": at, "mode": f"{outcome.located.package}/{outcome.located.mode}",
-             "candidate": outcome.candidate}
+             "candidate": outcome.candidate, "made": outcome.made}
     path = record_path(outcome.located.root)
     if path.name == registry.ORIGIN:
         origin: dict[str, Any] = {}
@@ -365,11 +406,17 @@ def apply(identifier: str, operator: str, args: dict[str, Any], *, dry_run: bool
     found = locate(identifier, cwd=cwd)
     _require_trust(found.root)
     # One graph-op at a time on a package, from reading its code to writing it back.
-    with _locked(found.root), importable(found.package, found.root):
-        located = _mode_class(found)
-        outcome = attempt(located, edit)
-        if outcome.ok and not dry_run:
-            _write(outcome)
+    with _locked(found.root) as free:
+        if not free:
+            return Outcome(located=found, edit=edit, before="", refused=[
+                f"E-busy: another graph-op has been changing package {found.package!r} for "
+                f"over {LOCK_WAIT_S:.0f} seconds; nothing was changed, so run it again once "
+                "that one is done"])
+        with importable(found.package, found.root):
+            located = _mode_class(found)
+            outcome = attempt(located, edit)
+            if outcome.ok and not dry_run:
+                _write(outcome)
     return outcome
 
 
@@ -392,18 +439,31 @@ def _require_trust(root: Path) -> None:
 
 
 @contextlib.contextmanager
-def _locked(root: Path) -> Iterator[None]:
+def _locked(root: Path) -> Iterator[bool]:
     """An exclusive lock on the package's folder (on the folder itself, so no file is
     added to the package), held until the block ends: a second graph-op on the package
-    waits, then reads the code the first one wrote."""
+    waits, then reads the code the first one wrote. Yields False, holding nothing, when
+    the lock is not free within `LOCK_WAIT_S`."""
     import fcntl
+    import time
 
     handle = os.open(str(root), os.O_RDONLY)
+    held = False
     try:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
+        deadline = time.monotonic() + LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.1)
+        yield held
     finally:
-        fcntl.flock(handle, fcntl.LOCK_UN)
+        if held:
+            fcntl.flock(handle, fcntl.LOCK_UN)
         os.close(handle)
 
 
@@ -430,45 +490,29 @@ def _write(outcome: Outcome) -> None:
         raise
 
 
-def _entries(path: Path) -> list[dict[str, Any]]:
-    if not path.is_file():
+def run_records(workdir: Path, delivered: Path, package: str) -> list[dict[str, Any]]:
+    """The ops a run's builder applied (`WORKSPACE_RECORD` in the `BUILDER_NODE`'s clone)
+    that the delivered package at ``delivered`` holds, in the order applied: each kept only
+    while everything it made (`made`) is in its mode as the delivered code builds it, so an
+    op whose structure was later removed, or never reached an attempt, is not carried.
+    None when it applied none."""
+    from refactory_dsh.code_edits import load_mode_from_source
+    from refactory_dsh.workspace import ROOT
+
+    entries = [json.loads(line)
+               for path in sorted((Path(workdir) / ROOT / BUILDER_NODE).glob(f"*/{WORKSPACE_RECORD}"))
+               for line in path.read_text().splitlines() if line.strip()]
+    if not entries:
         return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-
-
-def settle(root: Path, repo: Path, synced: str) -> None:
-    """Keep a workspace's record to the ops in an attempt, as `clones._prepare` brings the
-    clone at ``root``/``repo`` to the next dispatch (``synced`` says how). ``verified``:
-    the last attempt took exactly the clone's change, so its ops move to `SETTLED_RECORD`
-    beside the clone. ``reset``: the clone's change since the last attempt is dropped, and
-    its ops with it. ``kept`` (nothing materialised since) keeps them pending; ``cloned``
-    is a fresh clone, with no record."""
-    pending = Path(repo) / WORKSPACE_RECORD
-    if synced == "verified" and pending.is_file():
-        settled = Path(root) / SETTLED_RECORD
-        _atomic_write(settled, (settled.read_text() if settled.is_file() else "")
-                      + pending.read_text())
-    if synced in ("verified", "reset"):
-        pending.unlink(missing_ok=True)
-
-
-def run_records(workdir: Path, commit: str) -> list[dict[str, Any]]:
-    """The ops a run's builder applied whose change is in ``commit``, the attempt being
-    delivered, in the order applied: those an attempt took (`settle`), then those still
-    pending in the builder's clone when the clone holds exactly ``commit``'s change (the
-    delivered attempt was made from it). None when it applied none."""
-    from refactory_dsh.workspace import ROOT, derive_emission
-
-    root = Path(workdir) / ROOT / BUILDER_NODE
-    entries = _entries(root / SETTLED_RECORD)
-    repo = root / "repo"
-    pending = _entries(repo / WORKSPACE_RECORD)
-    if pending and commit:
-        state = json.loads((root / "state.json").read_text()) if (root / "state.json").is_file() else {}
-        emission, refused, _ = derive_emission(repo, commit, skip=dict(state.get("prepared") or {}))
-        if not emission and not refused:
-            entries += pending
-    return entries
+    states: dict[str, dict[str, Any]] = {}
+    with importable(package, Path(delivered)):
+        for mode in sorted({str(entry.get("mode", "")).split("/", 1)[-1] for entry in entries}):
+            located = _mode_class(Located(package, mode, Path(delivered), Path(), "", ""))
+            states[mode] = load_mode_from_source(
+                located.source_file.read_text(), located.class_name,
+                package=located.module_package, source_file=str(located.source_file))[1]
+    return [entry for entry in entries
+            if holds(entry.get("made") or {}, states[str(entry.get("mode", "")).split("/", 1)[-1]])]
 
 
 def carried(recorded: Any, records: list[dict[str, Any]]) -> list[dict[str, Any]]:

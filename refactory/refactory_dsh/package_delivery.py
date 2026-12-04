@@ -187,7 +187,7 @@ def _project(ctx: Any) -> Path:
     return project_for_writes(workdir=ctx.workdir)
 
 
-def _origin(ctx: Any, shared: Path, commit: str = "") -> dict[str, Any]:
+def _origin(ctx: Any, shared: Path, delivered: Path) -> dict[str, Any]:
     """The installed package's ``.origin.json``: what the package there had (an edit
     replacing it keeps its history), the run that installed it, its smoke passed, an
     edit's comparison as ``revision.json`` recorded it (`create_ops._revision`), and the
@@ -206,12 +206,12 @@ def _origin(ctx: Any, shared: Path, commit: str = "") -> dict[str, Any]:
     recorded = ctx.read_json("revision.json", None) if revision_of else None
     if isinstance(recorded, dict) and recorded.get("revision_of"):
         origin.update({key: value for key, value in recorded.items() if key != "note"})
-    # The ops the builder applied with `refactory-graph-op` whose change is in ``commit``,
-    # the reviewed commit installed, after those an earlier create or revision recorded
+    # The ops the builder applied with `refactory-graph-op` that the package installed (at
+    # ``delivered``) still holds, after those an earlier create or revision recorded
     # (`graph_op.run_records`); none applied, nothing is added.
     from refactory_dsh import graph_op
 
-    applied = graph_op.run_records(Path(ctx.workdir), commit)
+    applied = graph_op.run_records(Path(ctx.workdir), Path(delivered), shared.name)
     if applied:
         origin[graph_op.ORIGIN_KEY] = graph_op.carried(origin.get(graph_op.ORIGIN_KEY), applied)
     origin["run_id"] = _invocation_run_id(ctx.workdir)
@@ -275,7 +275,7 @@ def install_package(ctx: Any) -> dict[str, Any]:
     try:
         package.mkdir(parents=True)
         _archive(Path(found.path), commit, package)
-        (package / registry.ORIGIN).write_text(json.dumps(_origin(ctx, shared, commit), indent=2,
+        (package / registry.ORIGIN).write_text(json.dumps(_origin(ctx, shared, package), indent=2,
                                                           default=str))
         swap_in(package, shared)
     finally:
