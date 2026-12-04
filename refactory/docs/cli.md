@@ -212,7 +212,10 @@ The package is found from the working directory: the folder whose `__init__.py` 
 `Package(name="<package>")`, or `.factory/packages/<package>` of the project you stand
 in. The search stops at the first git repository root, so in a create or edit run's
 workspace (a clone whose root is the package's root) it edits that copy, never the
-package installed in your project. There the command is on the builder's PATH as
+package installed in your project. The runtime also names the workspace's clone to the
+builder (`GRAPH_OP_BUILDER_CLONE`, on every backend), and graph-op refuses a package
+outside it, or refuses outright inside a workspace without that name
+(`E-workspace`). There the command is on the builder's PATH as
 `refactory-graph-op` (the same command, on refactory's own interpreter), and the record
 goes to the workspace's `.refactory/graph-ops.jsonl`, which the attempt's diff leaves
 out. Each entry says what the op made: the steps and edges it added or removed, the
@@ -225,7 +228,7 @@ in the install's own process). Ops recorded by an earlier create or edit are che
 same way, and a record of the wrong shape, or one that shows no change, is not carried. Of several ops that added the same steps, only the
 last is carried. The
 install appends those ops to `graph_ops` in the installed package's `.origin.json`, after
-any an earlier create or edit recorded (those are kept as they are).
+any an earlier create or edit recorded that the delivered code still holds.
 A package folder that is the root of your own git repository is not a workspace: its
 ops go to its `.origin.json`. Create, edit and their
 fast variants tell their builder to use the command when the `structure_via_operators`
