@@ -275,7 +275,8 @@
     "refactory_dsh.data.examples.repro_test.ops",
     "refactory_dsh.platform_cases",
     "refactory_dsh.success_author",
-    "refactory_dsh.success_check"
+    "refactory_dsh.success_check",
+    "refactory_dsh.graph_op"
   ],
   "allowed_leaks": {
     "refactory_dsh.steering": [
