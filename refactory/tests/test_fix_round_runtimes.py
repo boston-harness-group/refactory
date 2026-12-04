@@ -223,13 +223,14 @@ def _pull(world: World) -> dict[str, Any]:
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
 def test_fix_round_budget_delivers_draft_with_open_items(worlds, runtime):
-    """A design run where the QA judge always says redo stops after one fix
-    round (fix_rounds=1, the default) and delivers a draft PR with Open items."""
+    """A design run where the QA judge always says redo with the same findings
+    stops after one repair round (no progress) and delivers a draft PR with
+    Open items."""
     world = worlds[runtime]
     facts = _facts(world, runtime)
     dd = facts.get("draft_delivery")
     assert dd is not None, f"expected draft_delivery fact; facts keys: {sorted(facts)}"
-    assert finish.FIX_ROUND_SPENT in dd["reason"], dd["reason"]
+    assert "no progress" in dd["reason"], dd["reason"]
     assert facts["finish_rounds"] >= 1
 
     nodes = world.nodes()

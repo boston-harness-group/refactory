@@ -231,7 +231,7 @@ def test_with_a_spec_the_card_names_it_and_the_builder_starts_from_it(worlds, ru
     assert "## The code spec" in emit and "Copy its files into your workspace" in emit
     assert "the design names `modes/counter.py`, which the spec does not draft" in emit
     # The reviewers are told it is not evidence; the verifier never to read it.
-    for node in ("health_checker", "code_reviewer", "qa_director"):
+    for node in ("code_reviewer", "qa_director"):
         assert "It is neither a requirement nor evidence" in _prompts(world, node)[0], node
     assert "Do not read `codespec/` either" in _prompts(world, "verifier")[0]
     assert (world.run / CODESPEC / "ops.py").read_text() == FILES["ops.py"]

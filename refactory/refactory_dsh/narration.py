@@ -67,7 +67,8 @@ PHASES: dict[str, str] = {
     ), "design"),
     "gate_strategy": "approval",
     **dict.fromkeys((
-        "pick_corrections", "apply_corrections", "emit", "materialise", "prepare_check",
+        "pick_corrections", "apply_corrections", "start_success_author",
+        "emit", "materialise", "prepare_check",
         "gate_emit",
     ), BUILDING := "building"),
     **dict.fromkeys((
