@@ -2163,7 +2163,8 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
             if beside_reviews:
                 return Verdict("reloop", detail)
             return repair(ctx, [detail])
-        ctx.set_fact("validation", "(the check passed)")
+        validation_text = detail if package else "(the check passed)"
+        ctx.set_fact("validation", validation_text)
         _checked = worktree.recorded(ctx.workdir)
         if _checked is not None and not merged and not package:
             # Only a run of the whole suite may stand for delivery's merged-result check:
@@ -2172,7 +2173,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
             from refactory_dsh import delivery
             delivery.record_full_check(ctx, Path(_checked.path), command)
         ctx.write_json("check-record.json", {
-            "status": "pass", "validation": "(the check passed)",
+            "status": "pass", "validation": validation_text,
             "attempt": int(ctx.facts.get("attempts_used", 0)),
             "check_mode": "full",
             "targeted_command": targeted_command,
@@ -3362,8 +3363,7 @@ def _gate_check_combined_sendback(ctx: Any, check_reason: str) -> Any:
     from refactory_dsh import repair_budget
     test_ids = repair_budget.finding_ids_from_text(check_reason, source="chk")
     review_ids = [f"rev:{repair_budget.content_id(f)}" for f in review_findings]
-    output_id = f"chk:output:{repair_budget.content_id(check_reason)}"
-    finding_ids = test_ids + review_ids + [output_id]
+    finding_ids = test_ids + review_ids
     if count >= _combined_sendback_bound(ctx) or not finish.allows_round(ctx, finding_ids):
         stop = BuildLoopStop(
             f"check failures exhausted after {count} combined send-back(s)"

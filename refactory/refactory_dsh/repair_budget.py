@@ -1,11 +1,12 @@
 """Progress-based repair budget: continue repairing while making progress, stop when stuck.
 
 A repair round is granted while the run makes PROGRESS since the last round:
-at least one finding id was fixed, or the set of open blocking findings changed
-or shrank.  A hard safety cap (a knob) bounds the total rounds.
+at least one id that was open in the previous round is no longer open.  New
+findings alone are not progress (that is churn).  A hard safety cap (a knob)
+bounds the total rounds.
 
-STUCK means: a round made no progress at all, or the same finding id came back
-"not fixed" twice (the two-strike rule in `delta_review`).
+STUCK means: no previously-open finding was closed, or the same finding id came
+back "not fixed" twice (the two-strike rule in `delta_review`).
 
 When a run stops without passing it ends as a DRAFT: the package and work are
 kept, with a summary of what passes and what is still open.
@@ -59,33 +60,12 @@ def _prior_findings(facts: dict[str, Any]) -> set[str]:
 def has_progress(prior: set[str], current: set[str]) -> bool:
     """Whether the current set of open findings shows progress over the prior set.
 
-    Progress is checked per source (the prefix before the first `:`).  A run is
-    stuck only when EVERY populated source is stuck; progress on any one source
-    — a check finding fixed while a review finding stays — allows the round.
-
-    Within one source, progress means the set changed: a finding was fixed
-    (removed), or a new one replaced an old one, or the set shrank.
+    Progress means at least one id that was open in the previous round is no
+    longer open.  New findings alone are not progress — that is churn.
     """
     if not prior:
         return True
-    return _any_source_progressed(prior, current)
-
-
-def _source_of(fid: str) -> str:
-    """The source prefix of a finding id (e.g. ``chk`` from ``chk:test.py::test_x``)."""
-    prefix, _, _ = fid.partition(":")
-    return prefix if _ else ""
-
-
-def _any_source_progressed(prior: set[str], current: set[str]) -> bool:
-    """Per-source progress: True when at least one source changed its finding set."""
-    sources = {_source_of(f) for f in prior | current}
-    for src in sources:
-        prior_src = {f for f in prior if _source_of(f) == src}
-        current_src = {f for f in current if _source_of(f) == src}
-        if prior_src != current_src:
-            return True
-    return False
+    return bool(prior - current)
 
 
 def record_round(ctx: Any, finding_ids: list[str]) -> None:
@@ -114,6 +94,20 @@ def allows_repair(ctx: Any, current_findings: list[str], *,
 
 _PYTEST_NODE = re.compile(r"[\w./-]+\.py::[\w\[\]./:-]+")
 
+_DURATION = re.compile(r"\b\d+(\.\d+)?\s*[sm]s?\b")
+_HEX_ID = re.compile(r"\b0x[0-9a-fA-F]+\b")
+_TEMP_PATH = re.compile(r"(/tmp|/var/tmp|/private/tmp)[/\w._-]*")
+_LINE_NUMBER = re.compile(r"(?<=:)\d+(?=:|\b)")
+
+
+def _normalize_failure_line(line: str) -> str:
+    """Strip volatile parts from a failure line so repeated failures match."""
+    line = _DURATION.sub("", line)
+    line = _HEX_ID.sub("", line)
+    line = _TEMP_PATH.sub("", line)
+    line = _LINE_NUMBER.sub("", line)
+    return " ".join(line.split()).strip()
+
 
 def content_id(text: str) -> str:
     """A short, stable id derived from a finding's text content.
@@ -130,7 +124,9 @@ def finding_ids_from_text(text: str, *, source: str) -> list[str]:
     """Extract stable finding ids from a check or review failure message.
 
     For check failures, pytest node ids (``path.py::test_name``) are used
-    directly.  For anything else, a content hash gives a stable id.
+    directly.  When there are none, the normalized first failure line
+    (durations, hex ids, temp paths and line numbers stripped) gives a
+    stable id.
     *source* is a short prefix (``chk``, ``rev``) so check and judge
     rounds never accidentally collide.
     """
@@ -140,7 +136,8 @@ def finding_ids_from_text(text: str, *, source: str) -> list[str]:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines:
         return [f"{source}:{content_id(text)}"]
-    return [f"{source}:{content_id(line)}" for line in lines]
+    normalized = _normalize_failure_line(lines[0])
+    return [f"{source}:{content_id(normalized)}"]
 
 
 def narrate_round(round_number: int, fixed: int, open_count: int) -> None:

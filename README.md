@@ -69,7 +69,7 @@ cd <the artifact path from the summary>
 python wordcount.py sample.txt
 ```
 
-`design_fast` keeps its work on the run's branch. The full `design` mode opens a pull request when the target has a GitHub remote and you have run `gh auth login`; without them, the work stays on the run's branch and `delivery.json` lists the commands that publish it.
+`design_fast` keeps its work on the run's branch. An interactive run (a tty) pauses at the design card for approval; a headless or no-tty run proceeds on its own. The full `design` mode opens a pull request when the target has a GitHub remote and you have run `gh auth login`; without them, the work stays on the run's branch and `delivery.json` lists the commands that publish it.
 
 **2. Watch the outer loop work** (seconds, no model key needed): a small search over the settings of a shipped circle-packing harness.
 

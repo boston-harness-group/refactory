@@ -517,7 +517,7 @@ def run(
                 raise ValueError(f"--approve takes GATE=VALUE, not {pair!r}")
             # After prepare(), so the intent seed and the verdicts are both in the ledger.
             steering.Ledger(workdir).verdict(gate.strip(), value.strip(), approval=True)
-        if headless and identifier.endswith("_fast") and not any(
+        if not interactive and identifier.endswith("_fast") and not any(
                 str(pair).partition("=")[0].strip() == "gate_strategy" for pair in approve or []):
             steering.Ledger(workdir).verdict("gate_strategy", "proceed", approval=True)
         if identifier == "default_pack/design" and not resume:

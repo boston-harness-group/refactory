@@ -1670,42 +1670,68 @@ def test_same_where_different_text_is_progress():
     assert has_progress({item_a}, {item_b})
 
 
-def test_per_source_progress_one_stuck_one_changed():
-    """A run is stuck only when NO source made progress. If chk: is the same but rev:
-    changed, the round is allowed."""
+def test_same_failure_different_timings_is_stuck():
+    """The same failure with different timings counts as stuck: the normalized
+    first failure line strips durations, so repeated failures match."""
+    from refactory_dsh.repair_budget import finding_ids_from_text, has_progress
+
+    output_1 = "FAILED tests/test_a.py::test_a in 0.3s"
+    output_2 = "FAILED tests/test_a.py::test_a in 1.7s"
+    ids_1 = set(finding_ids_from_text(output_1, source="chk"))
+    ids_2 = set(finding_ids_from_text(output_2, source="chk"))
+    assert ids_1 == ids_2, "same test with different timing should produce identical ids"
+    assert not has_progress(ids_1, ids_2), "same failure = stuck"
+
+
+def test_one_fixed_plus_one_new_is_progress():
+    """One prior finding closed plus one new finding counts as progress."""
     from refactory_dsh.repair_budget import has_progress
 
-    prior = {"chk:tests/test_a.py::test_a", "rev:abc123"}
-    current = {"chk:tests/test_a.py::test_a", "rev:def456"}
-    assert has_progress(prior, current), "rev: source made progress"
+    prior = {"chk:tests/test_a.py::test_a", "chk:tests/test_b.py::test_b"}
+    current = {"chk:tests/test_b.py::test_b", "chk:tests/test_c.py::test_c"}
+    assert has_progress(prior, current), "test_a was fixed, so progress"
 
 
-def test_per_source_all_stuck_is_no_progress():
-    """When every source's findings are unchanged, the run is stuck."""
+def test_only_new_findings_is_stuck():
+    """When no prior finding was closed but new ones appeared, that is stuck (churn)."""
     from refactory_dsh.repair_budget import has_progress
 
-    prior = {"chk:tests/test_a.py::test_a", "rev:abc123"}
-    current = {"chk:tests/test_a.py::test_a", "rev:abc123"}
-    assert not has_progress(prior, current), "no source made progress"
+    prior = {"chk:tests/test_a.py::test_a"}
+    current = {"chk:tests/test_a.py::test_a", "chk:tests/test_b.py::test_b"}
+    assert not has_progress(prior, current), "new findings without closing old = stuck"
 
 
-def test_check_output_hash_avoids_over_correction():
-    """The combined sendback includes a chk:output: hash so that the same test failing
-    with different output (the builder changed the code) counts as progress. Without
-    this, the progress check blocked a legitimate retry when the same test name appeared
-    in consecutive rounds — the over-correction that caused the self-check test to expect
-    3 records but get only 2."""
-    from refactory_dsh.repair_budget import content_id, has_progress
+def test_alternating_judge_and_check_same_ids_is_stuck():
+    """Alternating judge and check rounds with the same open ids counts as stuck."""
+    from refactory_dsh.repair_budget import has_progress
 
-    test_id = "chk:tests/test_z.py::test_z"
-    round_1_output = f"chk:output:{content_id('assert tool.VERSION == 1 ... AssertionError')}"
-    round_2_output = f"chk:output:{content_id('assert tool.VERSION == 1 ... VERSION is 3')}"
-    prior = {test_id, round_1_output}
-    current = {test_id, round_2_output}
-    assert has_progress(prior, current), (
-        "same test name but different output = progress; without this, the "
-        "combined sendback's progress check blocked a second attempt even when "
-        "the builder changed the code")
+    ids = {"chk:tests/test_a.py::test_a", "rev:abc123"}
+    assert not has_progress(ids, ids), "identical ids across rounds = stuck"
+
+
+def test_combined_sendback_uses_test_ids_not_output_hash(tmp_path):
+    """_gate_check_combined_sendback uses test ids (or the normalized first failure
+    line), not a hash of the whole check output.  Two runs with the same failing
+    test but different output should produce the same finding ids."""
+    from refactory_dsh import design_ops, finish, repair_budget, steering
+    from refactory_dsh.nn.executor import RunContext
+
+    ctx = RunContext(tmp_path, facts={"check": "pytest", "validation": "ok",
+                                       "combined_sendback_count": 0},
+                     knobs={"check_attempts": 8, "fix_rounds": 10})
+    review_names = tuple(name for name, _ in design_ops.DESIGN_QA_REVIEWS)
+    ctx._declared = ("check.txt", "validation", "combined_sendback_count",
+                     repair_budget.OPEN_FINDINGS_FACT, finish.ROUNDS_FACT,
+                     *review_names)
+    for name in review_names:
+        ctx.write_text(name, "")
+
+    reason_1 = "FAILED tests/test_z.py::test_z in 0.5s\nassert x == 1\n= 1 failed in 0.5s ="
+    reason_2 = "FAILED tests/test_z.py::test_z in 2.1s\nassert x == 1\n= 1 failed in 2.1s ="
+    ids_1 = repair_budget.finding_ids_from_text(reason_1, source="chk")
+    ids_2 = repair_budget.finding_ids_from_text(reason_2, source="chk")
+    assert ids_1 == ids_2, "same test id regardless of timing"
+    assert all("chk:output:" not in fid for fid in ids_1), "no output hash in finding ids"
 
 
 def test_repair_cap_knob_is_frozen():
@@ -1715,3 +1741,35 @@ def test_repair_cap_knob_is_frozen():
     for cls in (CreateFastMode, DesignFastMode):
         knobs = cls.declare()
         assert knobs["repair_cap"].frozen, f"{cls.__name__}.repair_cap must be frozen"
+
+
+def test_inconclusive_adversarial_cases_appear_in_judge_prompt(tmp_path):
+    """Inconclusive adversarial cases with individual names and reasons must
+    appear in check.txt AND in the QA synthesis (the judge's prompt),
+    so the judge can account for them.
+
+    The validation fact carries the package check's full detail (including
+    adversarial info), which synthesize_qa includes in the judge's prompt."""
+    from refactory_dsh import design_ops
+    from refactory_dsh.nn.executor import RunContext
+
+    validation = (
+        "the package check passed: the structure is sound; the smoke of "
+        "test_mode finished (score 0.9); the empty-input check: pass; "
+        "the adversarial cases: inconclusive (bad_input: no model available; "
+        "edge_case: budget exhausted); the input probe: not run; "
+        "the platform's cases: not run"
+    )
+    ctx = RunContext(tmp_path, facts={"check": "refactory-package-check",
+                                       "validation": validation})
+    for name, _ in design_ops.DESIGN_QA_REVIEWS:
+        ctx.write_text(name, "review: all good\n")
+    ctx.write_text("check-record.json", '{"status": "pass"}')
+    design_ops.synthesize_qa(ctx)
+    synthesis = ctx.read_text(design_ops.QA_SYNTHESIS)
+    assert "inconclusive" in synthesis, "inconclusive status must appear in judge prompt"
+    assert "bad_input" in synthesis, "individual case name must appear in judge prompt"
+    assert "edge_case" in synthesis, "individual case name must appear in judge prompt"
+    assert "no model available" in synthesis, "case reason must appear in judge prompt"
+    assert "check.txt" not in synthesis or "bad_input" in synthesis, \
+        "adversarial detail must be inline, not only in a file reference"

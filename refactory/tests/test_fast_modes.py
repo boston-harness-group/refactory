@@ -591,3 +591,81 @@ def test_fast_mode_without_ledger_verdict_stops_at_gate(tmp_path, monkeypatch):
                                   task={"name": "wait_test", "brief": "assert two",
                                         "check": f"{sys.executable} answer.py"})
     assert result.gate_stop, "an interactive run should stop at gate_strategy"
+
+
+# ── no-tty headless signal through the CLI layer ──
+
+
+def _patch_interactive_run_infra(monkeypatch, tmp_path):
+    """Patch away DSH infrastructure so interactive.run reaches the ledger write
+    without launching a real DSH process."""
+    import io
+    import types
+    from unittest.mock import MagicMock
+
+    from refactory_dsh import interactive, steering
+
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    monkeypatch.setattr(interactive, "require_build", lambda **kw: None)
+    monkeypatch.setattr("refactory_dsh.steer_probe.find_steer_module", lambda: True)
+    monkeypatch.setattr("refactory_dsh.dsh_profile.require", lambda **kw: None)
+
+    class _FakeRoute:
+        def __init__(self, *a, **kw): pass
+        def context(self):
+            return {"provider": "fake", "model": "fake", "worker_backend": "dsh",
+                    "permission_mode": "default"}
+
+    monkeypatch.setattr("refactory_dsh.model.DshModelClient", _FakeRoute)
+    monkeypatch.setattr(interactive, "require_route", lambda ctx, **kw: ctx)
+    monkeypatch.setattr(interactive, "ceo_route", lambda ctx, **kw: ("fake", "fake"))
+    monkeypatch.setattr(interactive, "calls_models", lambda s: False)
+
+    workdir = tmp_path / "run"
+    workdir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(interactive, "prepare",
+                        lambda *a, **kw: ("test-graph", [str(workdir / "g")]))
+    monkeypatch.setattr(interactive, "command",
+                        lambda *a, **kw: ["true"])
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def _fake_ownership(wd):
+        yield 0
+
+    monkeypatch.setattr("refactory_dsh.interactive.ownership", _fake_ownership)
+    result = types.SimpleNamespace(returncode=0)
+    monkeypatch.setattr("refactory_dsh.interactive.run_owned",
+                        lambda *a, **kw: result)
+    monkeypatch.setattr("refactory_dsh.workers.run_graph_command",
+                        lambda *a, **kw: result)
+    monkeypatch.setattr("refactory_dsh.workers.environment", lambda ctx: {})
+    return workdir
+
+
+def test_no_tty_fast_mode_auto_proceeds_through_cli(tmp_path, monkeypatch):
+    """With no tty (stdin not a terminal) and no --headless flag, a fast mode
+    auto-proceeds at gate_strategy through interactive.run."""
+    from refactory_dsh import interactive, steering
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    workdir = _patch_interactive_run_infra(monkeypatch, tmp_path)
+    interactive.run("default_pack/design_fast", workdir=workdir, headless=False,
+                    knobs=["check=true"])
+    ledger = steering.Ledger(workdir)
+    assert ledger.verdicts().get("gate_strategy") == "proceed", \
+        "no-tty fast mode should auto-proceed at gate_strategy"
+
+
+def test_tty_fast_mode_does_not_auto_proceed_through_cli(tmp_path, monkeypatch):
+    """With a tty and no --headless flag, a fast mode does NOT auto-proceed."""
+    from refactory_dsh import interactive, steering
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    workdir = _patch_interactive_run_infra(monkeypatch, tmp_path)
+    interactive.run("default_pack/design_fast", workdir=workdir, headless=False,
+                    knobs=["check=true"])
+    ledger = steering.Ledger(workdir)
+    assert "gate_strategy" not in ledger.verdicts(), \
+        "tty fast mode should NOT auto-proceed"
