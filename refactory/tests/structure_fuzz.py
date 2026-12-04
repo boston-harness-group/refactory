@@ -193,6 +193,8 @@ class Applier:
     def __init__(self, seed: Seed) -> None:
         import inspect
 
+        from refactory_dsh.code_edits import source_for_state
+
         self.seed = seed
         mode = seed.mode()
         self.seed_state = mode.state_dict()
@@ -201,17 +203,10 @@ class Applier:
         self.graders = tuple(mode.grader_nodes())
         self.optimizer = Optimizer()
         self.optimizer.step_routes = StepRoutes(ROUTE_BASE, node_routes=ROUTE_MAPS)
-        # The harness's walker answers every gate (`_verdicts`), so edits may add gates a
-        # person or an agent answers here; the outer loop's candidates run headless and
-        # refuse them (``E-gate-kind``, `optim.checks`), which its own tests check.
         self.optimizer.answered_gates = True
-        src_path = inspect.getfile(seed.mode_class)
-        with open(src_path) as f:
-            self._source = f.read()
-        self._source_file = src_path
-        self._class_name = seed.mode_class.__name__
-        mod_name = seed.mode_class.__module__
-        self._package = mod_name.rsplit(".", 1)[0] if "." in mod_name else ""
+        self._source, self._class_name, self._package = source_for_state(
+            self.seed_state)
+        self._source_file = ""
 
     def attempt(self, parent: Candidate, edit: Any, seen: set[str]) -> Candidate | list[str]:
         """`Run.attempt`'s checks, then `Optimizer.attempt` with this mode's protection.
@@ -229,10 +224,14 @@ class Applier:
         )
 
     def _with_source(self, candidate: Candidate) -> Candidate:
-        candidate.source = self._source
-        candidate.source_file = self._source_file
-        candidate.class_name = self._class_name
-        candidate.package = self._package
+        from refactory_dsh.code_edits import source_for_state
+        candidate.source, candidate.class_name, candidate.package = \
+            source_for_state(candidate.state)
+        candidate.source_file = ""
+        for entry in (candidate.state.get("knobs") or {}).values():
+            spec = entry.get("spec")
+            if spec is not None and "default" in spec:
+                spec["default"] = entry.get("value", spec["default"])
         return candidate
 
     def replay(self, edits: list[Any]) -> tuple[list[Candidate], list[str] | None]:

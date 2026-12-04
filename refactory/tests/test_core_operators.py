@@ -554,7 +554,7 @@ def test_route_chooses_among_labelled_steps_that_rejoin():
 def test_route_to_three_branches_inside_a_data_pass_runs_alike_on_both_runtimes(parallelism):
     applier = sf.Applier(sf.seeds()["fuzz_data_pass"])
     applier.seed_state = _parallel(applier.seed_state, parallelism)
-    parent = Candidate.from_state(applier.seed_state)
+    parent = applier._with_source(Candidate.from_state(applier.seed_state))
     refused = applier.attempt(parent, ROUTE, {parent.id})
     assert isinstance(refused, list) and refused[0].startswith("E-unread"), refused
     out = Candidate.from_state(nn_edits.apply(ROUTE, applier.seed_state))
@@ -765,7 +765,7 @@ def _breaks(monkeypatch, target: str, replacement: Any, seed: str, edit: dict | 
 
     def run() -> tuple[sf.Applier, Candidate | list[str]]:
         applier = sf.Applier(sf.seeds()[seed])
-        current = Candidate.from_state(applier.seed_state)
+        current = applier._with_source(Candidate.from_state(applier.seed_state))
         for step in edits:
             outcome = applier.attempt(current, step, {current.id})
             if isinstance(outcome, list):
@@ -889,7 +889,7 @@ def test_every_operator_example_that_names_this_graphs_steps_applies_as_written(
         if "<" in json.dumps(ids) or "<" in json.dumps(list((example.get("to") or {}).values())):
             continue
         named += 1
-        parent = Candidate.from_state(applier.seed_state)
+        parent = applier._with_source(Candidate.from_state(applier.seed_state))
         out = applier.attempt(parent, example, {parent.id})
         assert isinstance(out, Candidate), (seed, example, out)
     assert named >= (6 if seed == "fuzz_draft_review" else 1)

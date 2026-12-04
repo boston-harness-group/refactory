@@ -33,10 +33,10 @@
       "expected": {
         "accepted": false,
         "codes": [
-          "V12"
+          "E-protected"
         ],
         "reasons": [
-          "V12 [data]: its Task lays item file 'item/input.xlsx' (input) into each pass, and the data node does not declare it in its writes"
+          "E-protected: node 'data' is protected, and the edit changes its declaration (writes)"
         ]
       },
       "parent_state_ref": "95222085d095899e",
@@ -106,10 +106,10 @@
       "expected": {
         "accepted": false,
         "codes": [
-          "V12"
+          "E-protected"
         ],
         "reasons": [
-          "V12 [data]: its Task lays item file 'item/input.xlsx' (input) into each pass, and the data node does not declare it in its writes"
+          "E-protected: node 'data' is protected, and the edit changes its declaration (writes)"
         ]
       },
       "parent_state_ref": "242a584c8d323312",
@@ -138,10 +138,10 @@
       "expected": {
         "accepted": false,
         "codes": [
-          "V12"
+          "E-protected"
         ],
         "reasons": [
-          "V12 [data]: its Task lays item file 'item/input.xlsx' (input) into each pass, and the data node does not declare it in its writes"
+          "E-protected: node 'data' is protected, and the edit changes its declaration (writes)"
         ]
       },
       "parent_state_ref": "242a584c8d323312",
@@ -170,10 +170,10 @@
       "expected": {
         "accepted": false,
         "codes": [
-          "V12"
+          "E-protected"
         ],
         "reasons": [
-          "V12 [data]: its Task lays item file 'item/input.xlsx' (input) into each pass, and the data node does not declare it in its writes"
+          "E-protected: node 'data' is protected, and the edit changes its declaration (writes)"
         ]
       },
       "parent_state_ref": "242a584c8d323312",
@@ -213,9 +213,13 @@
         ]
       },
       "expected": {
-        "accepted": true,
-        "candidate_digest": "9594363f76b2e1fc",
-        "candidate_id": "68ea983c14ee"
+        "accepted": false,
+        "codes": [
+          "E-precondition"
+        ],
+        "reasons": [
+          "E-precondition: no step 'explore'; existing steps: data, finalize, frame, gold_check, has_case, next_turn, prepare, run_turn, solve, turn_gate [edit 1 of 2: rewire]"
+        ]
       },
       "parent_state_ref": "b9ddb2daef31f9b9",
       "provenance": [
@@ -242,10 +246,10 @@
       "expected": {
         "accepted": false,
         "codes": [
-          "V12"
+          "E-protected"
         ],
         "reasons": [
-          "V12 [data]: its Task lays item file 'item/input.xlsx' (input) into each pass, and the data node does not declare it in its writes"
+          "E-protected: node 'data' is protected, and the edit changes its declaration (writes)"
         ]
       },
       "parent_state_ref": "95222085d095899e",
@@ -284,10 +288,10 @@
       "expected": {
         "accepted": false,
         "codes": [
-          "V12"
+          "E-protected"
         ],
         "reasons": [
-          "V12 [data]: its Task lays item file 'item/input.xlsx' (input) into each pass, and the data node does not declare it in its writes"
+          "E-protected: node 'data' is protected, and the edit changes its declaration (writes)"
         ]
       },
       "parent_state_ref": "95222085d095899e",

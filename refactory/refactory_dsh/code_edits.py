@@ -1032,6 +1032,17 @@ def source_for_state(
     return rendered, "_CodeState", ""
 
 
+def configured_knob_values(state: dict[str, Any]) -> dict[str, Any]:
+    """Knob values that differ from their spec.default."""
+    out: dict[str, Any] = {}
+    for name, entry in (state.get("knobs") or {}).items():
+        val = entry.get("value")
+        default = (entry.get("spec") or {}).get("default")
+        if val != default:
+            out[name] = val
+    return out
+
+
 # ── source loader ────────────────────────────────────────────────────────
 
 _LOADER_COUNTER = 0
@@ -1364,6 +1375,13 @@ def _apply_structural(
         if final_source[0] is new_source and primitives:
             _code_sim(prepared_state, primitives)
     except (AnchorError, ValueError) as exc:
+        from refactory_dsh.nn.graph import GraphError
+        if isinstance(exc, GraphError):
+            try:
+                err = nn_edits._unreadable_loops(prepared_state, exc)
+            except GraphError:
+                return Refusal("E-precondition", str(exc))
+            return Refusal(err.code, str(err))
         return Refusal(getattr(exc, "code", "E-code-anchor"), str(exc))
     except Exception as exc:
         return Refusal("E-precondition", str(exc))

@@ -132,16 +132,17 @@ def _checkout_guard_leaves_this_checkout_alone(monkeypatch: pytest.MonkeyPatch) 
 def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """A sourced candidate never falls back to the state path.
 
-    When ``parent.source`` is set, ``nn_edits.apply``, ``apply_many`` and
-    ``Mode.load_state_dict`` (with a graph) raise inside ``Optimizer.attempt``.
-    ``load_mode_from_source`` is exempt (it is the code path's own loader).
-    Core-operator tests that build unsourced candidates keep the state path.
+    Guards ``Optimizer.attempt`` to require ``parent.source`` on every call
+    and ``Mode.load_state_dict`` to reject direct graph loads during
+    code-path evolution (``load_mode_from_source`` is exempt — it is the
+    code path's own loader).  Core operations that call ``nn_edits.apply``
+    or ``apply_many`` internally are legitimate on both paths and are NOT
+    guarded.
     """
     import contextvars
     import functools
 
     from refactory_dsh import code_edits
-    from refactory_dsh.nn import edits as nn_edits
     from refactory_dsh.nn.mode import Mode
     from refactory_dsh.optim.base import Optimizer
 
@@ -150,23 +151,9 @@ def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     _loading: contextvars.ContextVar[bool] = contextvars.ContextVar(
         "_loading", default=False)
 
-    orig_apply = nn_edits.apply
-    orig_apply_many = nn_edits.apply_many
     orig_load_state_dict = Mode.load_state_dict
     orig_load_mode = code_edits.load_mode_from_source
     orig_attempt = Optimizer.attempt
-
-    @functools.wraps(orig_apply)
-    def _guarded_apply(*args: Any, **kwargs: Any) -> Any:
-        if _code_attempt.get(False):
-            raise AssertionError("nn_edits.apply called on code-path candidate-evolution")
-        return orig_apply(*args, **kwargs)
-
-    @functools.wraps(orig_apply_many)
-    def _guarded_apply_many(*args: Any, **kwargs: Any) -> Any:
-        if _code_attempt.get(False):
-            raise AssertionError("nn_edits.apply_many called on code-path candidate-evolution")
-        return orig_apply_many(*args, **kwargs)
 
     @functools.wraps(orig_load_state_dict)
     def _guarded_load_state_dict(self: Any, state: Any, *args: Any, **kwargs: Any) -> Any:
@@ -195,8 +182,6 @@ def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
         finally:
             _code_attempt.reset(token)
 
-    monkeypatch.setattr(nn_edits, "apply", _guarded_apply)
-    monkeypatch.setattr(nn_edits, "apply_many", _guarded_apply_many)
     monkeypatch.setattr(Mode, "load_state_dict", _guarded_load_state_dict)
     monkeypatch.setattr(code_edits, "load_mode_from_source", _loading_wrapper)
     monkeypatch.setattr(Optimizer, "attempt", _guarded_attempt)
@@ -974,4 +959,8 @@ def candidate_with_source(state: dict[str, Any]) -> Any:
     candidate.source_file = ""
     candidate.class_name = class_name
     candidate.package = package
+    for entry in (candidate.state.get("knobs") or {}).values():
+        spec = entry.get("spec")
+        if spec is not None and "default" in spec:
+            spec["default"] = entry.get("value", spec["default"])
     return candidate

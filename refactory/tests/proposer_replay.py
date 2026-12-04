@@ -130,6 +130,8 @@ def replay_attempt(
         parent.source_file = source_file
         parent.class_name = class_name
         parent.package = package
+        from refactory_dsh.code_edits import configured_knob_values
+        parent.run_inputs = configured_knob_values(parent_state)
     outcome = optimizer.attempt(
         proposal, parent, invariants, True, frozen, sorted(seen),
         seed_state=seed_state, protected=protected, graders=graders,

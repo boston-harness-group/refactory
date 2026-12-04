@@ -513,8 +513,11 @@ def _example_state(node_states: Sequence[dict[str, Any]], edges: Sequence[dict[s
         logging.getLogger(__name__).warning("the request's graph does not read back, so the "
                                             "operator examples use placeholders: %s", exc)
         return None
+    kinds = {bool: "bool", int: "int", float: "float", str: "str"}
     return {"graph": graph.to_state(),
-            "knobs": {k: {"value": v, "spec": {"kind": "str"}}
+            "knobs": {k: {"value": v,
+                          "spec": {"default": v,
+                                   "kind": kinds.get(type(v), "str")}}
                       for k, v in (knob_values or {}).items()}}
 
 

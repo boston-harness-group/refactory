@@ -38,7 +38,7 @@
           "E-precondition"
         ],
         "reasons": [
-          "E-precondition: no step 'solve_check_judge'; existing steps: data, finish, format_prompt, solve, solve_done [edit 2 of 4: remove]"
+          "E-precondition: no step 'solve_check'; existing steps: data, finish, format_prompt, solve [edit 1 of 4: remove]"
         ]
       },
       "parent_state_ref": "30340af5c8629a1c",
@@ -80,9 +80,13 @@
         ]
       },
       "expected": {
-        "accepted": true,
-        "candidate_digest": "471339c20da24af5",
-        "candidate_id": "78674e8cb08f"
+        "accepted": false,
+        "codes": [
+          "E-code-anchor"
+        ],
+        "reasons": [
+          "E-code-anchor: knob 'solve_check_judge__task' not found in Solver.declare() [edit 1 of 2: set_knob]"
+        ]
       },
       "parent_state_ref": "ab2763aceac3d202",
       "provenance": [
@@ -200,7 +204,7 @@
           "E-precondition"
         ],
         "reasons": [
-          "E-precondition: no step 'solve_check_judge'; existing steps: data, finish, format_prompt, solve, solve_done [edit 2 of 4: remove]"
+          "E-precondition: no step 'solve_check'; existing steps: data, finish, format_prompt, solve [edit 1 of 4: remove]"
         ]
       },
       "parent_state_ref": "c79dc42fdf64aa12",
@@ -283,10 +287,10 @@
       "expected": {
         "accepted": false,
         "codes": [
-          "E-knob"
+          "E-code-anchor"
         ],
         "reasons": [
-          "E-knob: knob 'solve_check_judge__task': template slot(s) ['skill_section'] required by node 'solve_check_judge''s prompt_template are missing from the new value [edit 2 of 2: set_knob]"
+          "E-code-anchor: knob 'solve_check_judge__task' not found in Solver.declare() [edit 2 of 2: set_knob]"
         ]
       },
       "parent_state_ref": "453f234e859577e3",
@@ -344,7 +348,7 @@
           "E-precondition"
         ],
         "reasons": [
-          "E-precondition: no step 'solve_check_judge'; existing steps: data, finish, format_prompt, solve, solve_done [edit 2 of 4: remove]"
+          "E-precondition: no step 'solve_check'; existing steps: data, finish, format_prompt, solve [edit 1 of 4: remove]"
         ]
       },
       "parent_state_ref": "453f234e859577e3",
@@ -512,10 +516,10 @@
       "expected": {
         "accepted": false,
         "codes": [
-          "E-knob"
+          "E-code-anchor"
         ],
         "reasons": [
-          "E-knob: no knob 'solve_copy1__task'; declared knobs: data_parallelism, max_completion_tokens, skill, solve__system_prompt, solve_copy1__system_prompt [edit 2 of 4: set_knob]"
+          "E-code-anchor: knob 'solve_copy1__task' not found in Solver.declare() [edit 2 of 4: set_knob]"
         ]
       },
       "parent_state_ref": "57a52e2372564dc0",
@@ -558,9 +562,13 @@
         ]
       },
       "expected": {
-        "accepted": true,
-        "candidate_digest": "e9d56ef0fa7cf34c",
-        "candidate_id": "20b961225a35"
+        "accepted": false,
+        "codes": [
+          "E-noop"
+        ],
+        "reasons": [
+          "E-noop: set_knob has no effect on the result: the edits after it undo or overwrite it; drop it [edit 1 of 2: set_knob]"
+        ]
       },
       "parent_state_ref": "8934a8b802e0b788",
       "provenance": [
@@ -591,9 +599,13 @@
         ]
       },
       "expected": {
-        "accepted": true,
-        "candidate_digest": "5c5b4cb65df6fd89",
-        "candidate_id": "00ffbaa90ed7"
+        "accepted": false,
+        "codes": [
+          "E-frozen"
+        ],
+        "reasons": [
+          "E-frozen: knob 'solve__system_prompt' must retain its value and declaration"
+        ]
       },
       "parent_state_ref": "7e1b7392d442997a",
       "provenance": [
