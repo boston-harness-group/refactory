@@ -1,11 +1,11 @@
 """The full check runs beside the reviews, not before them.
 
 Every attempt — first or fix-up — runs only the tests the change touches in
-`prepare_check` (the self-check path). The full check runs beside the three reviews,
-the verifier and the early asks judge in fork_qa. `gate_check` composes one send-back
-from check failures and early-asks findings without spending an attempt; a failing check
-skips the QA judge and overwatch by graph topology. Each test drives the real graph on
-the walker, or each node in its own process as the spine runs it.
+`prepare_check` (the self-check path). The full check runs beside the reviews
+in fork_qa. `gate_check` composes one send-back from check failures and early-asks
+findings without spending an attempt; a failing check skips the QA judge and overwatch
+by graph topology. Each test drives the real graph on the walker, or each node in its
+own process as the spine runs it.
 """
 
 from __future__ import annotations

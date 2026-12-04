@@ -936,18 +936,6 @@ def gate_qa(ctx: Any) -> str:
     if rq_findings:
         advisory = [evidence.advisory_repo_questions(rq_findings)]
         findings = non_rq_findings
-    # ── verifier advisory handling (design_fast only) ──
-    from refactory_dsh.verification import parse_verification_findings
-    verifier_raw = parse_verification_findings(ctx) if ctx.exists("reviews/verification.md") else []
-    verifier_filtered = [f for f in verifier_raw
-                         if f != "reviews/verification.md is empty or missing"]
-    verifier_text = "\n".join(verifier_filtered) if verifier_filtered else ""
-
-    # Case 1: QA blocking + verifier findings → combine into one repair round
-    if findings and verifier_text:
-        # Only design_fast has a verifier, and its builder works in a workspace.
-        findings.append("[verifier] " + verifier_text + "\n\n" + create_ops.VERIFIER_RESPONSE_WORKSPACE)
-
     if findings:
         # Classify only refactory's own text; check stderr/stdout is target text
         # and must not be word-scanned (correction 1: gate_qa classifies target text).
@@ -959,7 +947,6 @@ def gate_qa(ctx: Any) -> str:
                 f for f in findings
                 if not f.startswith("requested runtime check failed")
                 and not f.startswith("[repo-questions]")
-                and not f.startswith("[verifier]")
                 and f != robustness_notes
                 and f != input_changed_finding
                 and f not in correction_problems
@@ -968,31 +955,25 @@ def gate_qa(ctx: Any) -> str:
             refactory_findings = [f for f in non_rq_findings
                                   if f != robustness_notes and f not in correction_problems
                                   and f != input_changed_finding
-                                  and not f.startswith("[verifier]")]
+]
         if refactory_findings:
             refactory_detail = "\n".join(refactory_findings)
             evidence.stop_unrepairable(evidence.failure_kind(refactory_detail), refactory_detail)
-        _write_finding_sources_fast(ctx, qa, verifier_filtered)
+        _write_finding_sources_fast(ctx, qa)
         if non_core:
             findings.append(create_ops.non_core_ride_along(non_core))
         # ── delta round: set findings with IDs for the next focused_qa ──
         _set_delta_facts(ctx, findings, check_failed=check_failed)
         return _repair(ctx, findings, kind='check' if check_failed else 'review')
 
-    # Case 2: Only verifier findings, QA passed. The verifier never gets a builder
-    # round of its own; the pull request lists what it found.
-    verifier_rebuttals = _parse_verifier_rebuttals(ctx) if verifier_filtered else []
-    create_ops.record_verification_unresolved(ctx, verifier_filtered, verifier_rebuttals)
-
-    # Case 3: No core defect — proceed, with any non-core findings as follow-ups
+    # No core defect — proceed, with any non-core findings as follow-ups
     _clear_delta_facts(ctx)
     create_ops.record_follow_ups(ctx, "focused_qa", non_core)
     not_measured = evidence.correction_audit_advisories(ctx)
     if not_measured:
         advisory.append(evidence.advisory_correction_audit(not_measured))
     ctx.set_fact("qa_passed", True)
-    _write_finding_sources_fast(ctx, qa, verifier_filtered,
-                                rebuttals=verifier_rebuttals, proceeding=True)
+    _write_finding_sources_fast(ctx, qa, proceeding=True)
     ctx.write_json("fast-report.json", _report(
         ctx, "qa_passed", advisory + [FOLLOW_UP + finding for finding in non_core]))
     return "proceed"
@@ -1040,19 +1021,7 @@ def _clear_delta_facts(ctx: Any) -> None:
     ctx.set_fact("delta_findings_text", "")
 
 
-def _finding_description(finding: str) -> str:
-    """Strip the optional file:line: prefix from a verifier finding for matching."""
-    m = re.match(r'\S+:\d+:\s*', finding)
-    return finding[m.end():] if m else finding
-
-
-def _parse_verifier_rebuttals(ctx: Any) -> list[str]:
-    """The builder's rebuttals of the verifier's findings (`create_ops.verifier_rebuttals`)."""
-    return create_ops.verifier_rebuttals(ctx)
-
-
-def _write_finding_sources_fast(ctx: Any, qa: Any, verifier_findings: list[str],
-                                rebuttals: list[str] | None = None,
+def _write_finding_sources_fast(ctx: Any, qa: Any,
                                 proceeding: bool = False) -> None:
     """Write reviews/finding-sources.json on every gate_qa visit (fast mode)."""
     existing: list[dict[str, Any]] = []
@@ -1063,9 +1032,7 @@ def _write_finding_sources_fast(ctx: Any, qa: Any, verifier_findings: list[str],
             existing = []
 
     round_num = max((e.get("last_round", 0) for e in existing), default=0) + 1
-    rebuttals = rebuttals or []
 
-    # Current QA findings from focused-qa.json
     current: dict[tuple[str, str], str] = {}
     if isinstance(qa, dict):
         for check_entry in (qa.get("checks") or []):
@@ -1076,9 +1043,6 @@ def _write_finding_sources_fast(ctx: Any, qa: Any, verifier_findings: list[str],
             if str(finding_text).strip():
                 current[("focused_qa", str(finding_text))] = "focused-qa.json"
 
-    for finding in verifier_findings:
-        current[("verifier", finding)] = "reviews/verification.md"
-
     entries: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for entry in existing:
@@ -1087,10 +1051,7 @@ def _write_finding_sources_fast(ctx: Any, qa: Any, verifier_findings: list[str],
         entry = dict(entry)
         if key in current:
             entry["last_round"] = round_num
-            if entry["source"] == "verifier" and any(_finding_description(entry["finding"]).lower() in r.lower() for r in rebuttals):
-                entry["fate"] = "rebutted"
-            else:
-                entry["fate"] = "unresolved"
+            entry["fate"] = "unresolved"
         else:
             entry["fate"] = "fixed"
         entries.append(entry)
@@ -1098,13 +1059,10 @@ def _write_finding_sources_fast(ctx: Any, qa: Any, verifier_findings: list[str],
     for key, review_path in current.items():
         if key not in seen:
             source, finding = key
-            fate = "unresolved"
-            if source == "verifier" and any(_finding_description(finding).lower() in r.lower() for r in rebuttals):
-                fate = "rebutted"
             entries.append({
                 "source": source, "review_path": review_path,
                 "finding": finding, "first_round": round_num,
-                "last_round": round_num, "fate": fate,
+                "last_round": round_num, "fate": "unresolved",
             })
 
     ctx.write_text("reviews/finding-sources.json",

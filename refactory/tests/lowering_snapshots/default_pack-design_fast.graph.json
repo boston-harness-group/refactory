@@ -40,14 +40,13 @@
         "source-manifest.json"
       ],
       "writes": [
-        "emit.txt",
-        "verifier-response.md"
+        "emit.txt"
       ],
       "blocking": true,
       "resource_role": "work",
       "role": "builder",
       "model": "",
-      "prompt_template": "Current stage: make the change in your workspace.\nBuild artifact {{name}}. Brief: {{brief}}\n## The design\nRead the approved design from `design.md` in the run directory.\n\nRequired check: {{check}}\nRepair feedback: {{repair_feedback}}\nImplement the smallest complete change. Read the relevant project files to make the change. Do not read framework internals, worker receipts, graph configuration or prior acceptance histories. Do not launch an optimizer.\n## Your workspace\nYour workspace is a prepared clone of the last attempt, with its dependencies installed and its setup and generate commands run; its path is in the execution block above. Make the change there. `git diff HEAD` there shows what you changed since the last attempt; the run's base commit is {{base}}.\nChange existing files with targeted edits (`edit`), not by rewriting the whole file.\nMake the edits in this session yourself; do not delegate to or launch subagents.\nRun only the tests of the code you touched (its modules' test files) and your new tests: no wider sweeps, no revert-and-rerun proofs. Later checks run those.\nRun the brief's own example or CLI path there too.\nA command that prints nothing for 10 minutes is stopped.\nWhen you are done, stop: the workspace's diff is your answer. The runtime turns it into the next attempt, which the check and the reviews then judge. Return a short completion message.\n\n## Writing tests\n{% if target_is_refactory %}- Test logic in-process, with one full spine or walker run per feature for runtime parity, not one per case.\n{% endif %}- No real sleeps in tests: use an injected clock.\n- Extend the module's existing test file, and retire tests the change supersedes.\n- No dependence on machine state: use temp paths, and skip with a reason when a resource is unavailable.\n{% if target_is_refactory %}- A test over the CI time budget (90 s) needs an explicit `slow` mark and a reason.\n{% else %}- Run the repo's own tests for the changed code.\n{% endif %}The runtime runs the requested check and one focused QA review next. Preserve all requested behavior. Do not invoke downstream graph operations yourself. When the repair feedback names verifier findings, answer each in your final message: the finding, then fixed, or rebutted: <reason> <file:line>. The final message is saved as verifier-response.md.\n",
+      "prompt_template": "Current stage: make the change in your workspace.\nBuild artifact {{name}}. Brief: {{brief}}\n## The design\nRead the approved design from `design.md` in the run directory.\n\nRequired check: {{check}}\nRepair feedback: {{repair_feedback}}\nImplement the smallest complete change. Read the relevant project files to make the change. Do not read framework internals, worker receipts, graph configuration or prior acceptance histories. Do not launch an optimizer.\n## Your workspace\nYour workspace is a prepared clone of the last attempt, with its dependencies installed and its setup and generate commands run; its path is in the execution block above. Make the change there. `git diff HEAD` there shows what you changed since the last attempt; the run's base commit is {{base}}.\nChange existing files with targeted edits (`edit`), not by rewriting the whole file.\nMake the edits in this session yourself; do not delegate to or launch subagents.\nRun only the tests of the code you touched (its modules' test files) and your new tests: no wider sweeps, no revert-and-rerun proofs. Later checks run those.\nRun the brief's own example or CLI path there too.\nA command that prints nothing for 10 minutes is stopped.\nWhen you are done, stop: the workspace's diff is your answer. The runtime turns it into the next attempt, which the check and the reviews then judge. Return a short completion message.\n\n## Writing tests\n{% if target_is_refactory %}- Test logic in-process, with one full spine or walker run per feature for runtime parity, not one per case.\n{% endif %}- No real sleeps in tests: use an injected clock.\n- Extend the module's existing test file, and retire tests the change supersedes.\n- No dependence on machine state: use temp paths, and skip with a reason when a resource is unavailable.\n{% if target_is_refactory %}- A test over the CI time budget (90 s) needs an explicit `slow` mark and a reason.\n{% else %}- Run the repo's own tests for the changed code.\n{% endif %}The runtime runs the requested check and one focused QA review next. Preserve all requested behavior. Do not invoke downstream graph operations yourself.\n",
       "tools": [],
       "timeout": 14400,
       "max_iterations": 1,
@@ -106,20 +105,6 @@
       "post_checks": [],
       "_type": "AgentNode"
     },
-    "fork_qa": {
-      "id": "fork_qa",
-      "reads": [],
-      "writes": [],
-      "blocking": true,
-      "targets": [
-        "focused_qa",
-        "verifier"
-      ],
-      "optional_targets": [
-        "verifier"
-      ],
-      "_type": "ForkNode"
-    },
     "gate_check": {
       "id": "gate_check",
       "reads": [
@@ -137,7 +122,7 @@
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.fast_ops:gate_check",
       "command_timeout_s": 3600,
-      "gate_prompt": "route check failures and guardedness blocks; verifier handled in gate_qa",
+      "gate_prompt": "route check failures and guardedness blocks",
       "max_iterations": 12,
       "_type": "GateNode"
     },
@@ -186,9 +171,7 @@
         "focused-check.json",
         "focused-qa.json",
         "focused-source.json",
-        "intent-audit.json",
-        "reviews/verification.md",
-        "verifier-response.md"
+        "intent-audit.json"
       ],
       "writes": [
         "correction-audit.json",
@@ -223,16 +206,6 @@
       "gate_prompt": "{{design_card}}\n\nApprove the design before the artifact is written? Answer proceed to build; reloop to revise. For big repository changes, full create/design researches more deeply.",
       "max_iterations": 4,
       "_type": "GateNode"
-    },
-    "join_qa": {
-      "id": "join_qa",
-      "reads": [],
-      "writes": [],
-      "blocking": true,
-      "sources": [
-        "focused_qa"
-      ],
-      "_type": "JoinNode"
     },
     "materialise": {
       "id": "materialise",
@@ -334,26 +307,6 @@
       "max_iterations": 1,
       "post_checks": [],
       "_type": "AgentNode"
-    },
-    "verifier": {
-      "id": "verifier",
-      "reads": [
-        "brief.json",
-        "changes.diff"
-      ],
-      "writes": [
-        "reviews/verification.md"
-      ],
-      "blocking": true,
-      "resource_role": "final_validation",
-      "role": "code_reviewer",
-      "model": "",
-      "prompt_template": "Artifact directory (absolute): {{artifact}}\nRead and run the delivered files at this exact path; do not infer it from your working directory. {{change}}\n\nBrief: {{brief}}\n\n{{verification_methods}}\nFor each finding, report it as:\nBLOCKING: <file:line>: <description with a runnable counterexample or a cited file:line chain>\nWrite the blocking marker only at the start of a finding line, in its plain form: BLOCKING: <path>: <description>. Never wrap it in backticks, a code span, or quotation marks while explaining a check or describing the parser. When discussing the marker itself, call it \"the blocking marker\". Write every real finding as a plain line outside any fenced code block, because fenced blocks are not read as findings. When you show the format as an example rather than report a finding, put the example inside a fenced code block.\n\ndesign.md is in the run directory. Do NOT read it, or strategy.json, or any review files, or the session transcripts under .refactory/workers/. You verify the change against the brief and the repository only.\n\nEnd with a line that is exactly VERDICT: PASS when there are no blocking findings, or VERDICT: FAIL when there are any.\n## Your findings are advisory\nYour report and your probes are evidence for the judge. A failing probe does not send the change back on its own: the judge decides, and re-runs what it sets aside.\n",
-      "tools": [],
-      "timeout": 600,
-      "max_iterations": 1,
-      "post_checks": [],
-      "_type": "AgentNode"
     }
   },
   "edges": [
@@ -378,8 +331,8 @@
       "condition": null
     },
     {
-      "source": "fork_qa",
-      "target": "join_qa",
+      "source": "focused_qa",
+      "target": "gate_qa",
       "condition": null
     },
     {
@@ -389,7 +342,7 @@
     },
     {
       "source": "gate_check",
-      "target": "fork_qa",
+      "target": "focused_qa",
       "condition": "proceed"
     },
     {
@@ -433,11 +386,6 @@
       "condition": "reloop"
     },
     {
-      "source": "join_qa",
-      "target": "gate_qa",
-      "condition": null
-    },
-    {
       "source": "materialise",
       "target": "gate_emit",
       "condition": null
@@ -455,11 +403,6 @@
     {
       "source": "short_research",
       "target": "short_design",
-      "condition": null
-    },
-    {
-      "source": "verifier",
-      "target": "join_qa",
       "condition": null
     }
   ],
@@ -486,8 +429,7 @@
     "emit__system_prompt": "",
     "focused_qa__system_prompt": "",
     "short_design__system_prompt": "",
-    "short_research__system_prompt": "",
-    "verifier__system_prompt": ""
+    "short_research__system_prompt": ""
   },
   "knob_specs": {
     "check_timeout_s": {
@@ -719,17 +661,6 @@
       "values": [],
       "frozen": false,
       "description": "system prompt for short_research",
-      "required": false
-    },
-    "verifier__system_prompt": {
-      "default": "",
-      "kind": "str",
-      "lo": null,
-      "hi": null,
-      "enum": [],
-      "values": [],
-      "frozen": false,
-      "description": "system prompt for verifier",
       "required": false
     }
   }

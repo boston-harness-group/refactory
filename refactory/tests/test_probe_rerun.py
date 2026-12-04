@@ -101,19 +101,6 @@ OWN_PROBE = ("# R1: double at the last element; expected 2*x\nimport inspect\nfr
              "assert double(3) == 6\nassert '# attempt' in inspect.getsource(double)\n")
 
 
-def test_a_probed_claim_without_a_probe_file_is_unverified(tmp_path, monkeypatch):
-    """The replay's shape: "PROBED via test_x" and no file → UNVERIFIED → a follow-up for
-    the person naming the requirement (C52), never another QA round."""
-    ctx = _run(tmp_path, monkeypatch, REPORT.format("via tests/test_calc.py::test_double"), {})
-    results = probe_rerun.read_results(ctx)
-    assert [item["id"] for item in results["unverified"]] == ["R1"]
-    assert "names no probe file" in results["unverified"][0]["why"]
-    assert design_ops.gate_judges(ctx) == "proceed"
-    assert any(item.startswith("not verified (advisory): R1")
-               for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["judge"].values())
-    assert "UNVERIFIED R1" in ctx.read_text(probe_rerun.RESULTS_MD)
-
-
 def test_a_probe_runs_in_the_sandbox_with_its_own_environment(tmp_path, monkeypatch):
     """A probe is model-authored code, so it runs the way base_check runs reverted code.
 
@@ -324,20 +311,6 @@ def test_a_timed_out_probe_is_a_blocking_defect():
     assert "timed out after 120 s" in item["what"] and judges.blocks(item)
 
 
-def test_a_failing_probe_file_is_a_blocking_defect(tmp_path, monkeypatch):
-    """The judge proceeded; the probe fails on the attempt; the gate sends it back."""
-    probe = "# R1: double(3) at the end; expected 7\nfrom calc import double\nassert double(3) == 7\n"
-    ctx = _run(tmp_path, monkeypatch, REPORT.format("reviews/probes/R1-1.py"), {"R1-1.py": probe})
-    [item] = probe_rerun.defects(probe_rerun.read_results(ctx))
-    assert (item["kind"], item["severity"], item["breaks"]) == ("defect", "high", "ask")
-    assert judges.blocks(item)
-    verdict = design_ops.gate_judges(ctx)
-    assert verdict == "reloop"
-    assert "reviews/probes/R1-1.py" in verdict.reason and "exits 1" in verdict.reason
-    assert "| R1-1.py | R1 | 1 | FAIL |" in ctx.read_text(probe_rerun.RESULTS_MD)
-    assert "probe-results.md" in design_ops.synthesize_qa(ctx)["qa"]
-
-
 def test_a_passing_probe_file_verifies_its_requirement(tmp_path, monkeypatch):
     ctx = _run(tmp_path, monkeypatch, REPORT.format("reviews/probes/R1-1.py"),
                {"R1-1.py": OWN_PROBE})
@@ -396,20 +369,6 @@ def test_the_verifier_is_told_to_save_each_probe_as_a_file():
         assert text in DESIGN_VERIFIER_PROMPT, text
 
 
-def test_the_rerun_runs_before_the_synthesis_on_both_runtimes():
-    graph = DesignMode().graph()
-    node = graph.nodes["rerun_probes"]
-    assert node.kind == "op" and node.call == "refactory_dsh.probe_rerun:rerun_probes"
-    edges = {(edge.source, edge.target, edge.condition) for edge in graph.edges}
-    assert ("gate_check", "rerun_probes", "proceed") in edges
-    # Through the probe gate (C50): a broken probe goes back to the verifier, once.
-    assert ("rerun_probes", "gate_probes", None) in edges
-    assert ("gate_probes", "synthesize_qa", "proceed") in edges
-    assert ("gate_probes", "repair_probes", "repair") in edges
-    assert ("repair_probes", "rerun_probes", None) in edges
-    assert ("gate_check", "synthesize_qa", "proceed") not in edges
-
-
 def test_replay_verifier_reruns_the_probes_and_prints_the_table(tmp_path, monkeypatch, capsys):
     import refactory_dsh.model as model_mod
     from refactory_dsh import cli
@@ -457,15 +416,6 @@ def test_a_probe_importing_the_projects_own_package_runs_and_passes(tmp_path, mo
     # never a re-run, so the gate proceeds.
     assert entry.get("discriminating") is False
     assert design_ops.gate_judges(ctx) == "proceed"
-
-
-def test_a_probe_of_the_package_that_asserts_false_is_a_defect(tmp_path, monkeypatch):
-    probe = "# R1: triple(2); expected 7\nfrom mypkg import triple\nassert triple(2) == 7\n"
-    ctx = _run(tmp_path, monkeypatch, PACKAGE_REPORT, {"R1-1.py": probe})
-    [entry] = probe_rerun.read_results(ctx)["probes"]
-    assert entry["status"] == "fail" and "AssertionError" in entry["tail"]
-    assert len(probe_rerun.defects(probe_rerun.read_results(ctx))) == 1
-    assert design_ops.gate_judges(ctx) == "reloop"
 
 
 def test_the_projects_package_not_importable_is_could_not_run_not_a_defect(tmp_path, monkeypatch):
@@ -586,36 +536,6 @@ def test_a_requirement_verified_by_one_discriminating_probe_has_no_finding(tmp_p
     assert "Not verified against the base" not in ctx.read_text(probe_rerun.RESULTS_MD)
     assert design_ops.gate_judges(ctx) == "proceed"
     assert "probes pass on the base too" not in ctx.read_text("reviews/qa-gate.txt")
-
-
-def test_a_non_discriminating_requirement_goes_to_the_judge_and_the_follow_ups_once(tmp_path,
-                                                                                    monkeypatch):
-    """No re-run: the first gate_judges proceeds, with the finding in the synthesis the judge
-    reads and in the follow-ups; the coverage rule's re-run is never started for it."""
-    ctx = _run(tmp_path, monkeypatch, _report(("R1", "R1-1.py")), {"R1-1.py": COPYING_PROBE})
-    assert "unverified: probes pass on the base too: R1" in design_ops.synthesize_qa(ctx)["qa"]
-    ctx.write_text(judges.OVERWATCH_VERDICT, '{"verdict": "pass", "must_fix": [], "follow_ups": [], "corrections": []}')
-    assert design_ops.gate_judges(ctx) == "proceed"
-    [line] = [item for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["judge"].values()
-              if "base too" in item]
-    assert line.startswith("unverified: probes pass on the base too: R1 (R1-1.py pass with")
-    assert "follow-up: unverified: probes pass on the base too: R1" in ctx.read_text("reviews/qa-gate.txt")
-
-
-def test_a_requirement_with_only_non_regression_probes_is_reported_as_such(tmp_path, monkeypatch):
-    """A probe may declare preserved behaviour, which passes on the base by design; a
-    requirement with nothing else is not silently verified."""
-    ctx = _run(tmp_path, monkeypatch, _report(("R1", "R1-1.py")), {"R1-1.py": PRESERVED_PROBE})
-    [entry] = probe_rerun.read_results(ctx)["probes"]
-    assert (entry["status"], entry["discriminating"]) == ("pass", "non_regression")
-    finding = _findings(ctx)["R1"]
-    assert finding["kind"] == "non_regression_only"
-    assert finding["finding"].startswith("verified by non-regression probes only: R1")
-    assert "verified by non-regression probes only: R1" in design_ops.synthesize_qa(ctx)["qa"]
-    ctx.write_text(judges.OVERWATCH_VERDICT, '{"verdict": "pass", "must_fix": [], "follow_ups": [], "corrections": []}')
-    assert design_ops.gate_judges(ctx) == "proceed"
-    assert any(item.startswith("verified by non-regression probes only: R1")
-               for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["judge"].values())
 
 
 def test_a_probe_the_base_cannot_run_is_base_unavailable_not_discriminating(tmp_path, monkeypatch):
@@ -802,64 +722,6 @@ def test_the_verifier_is_told_never_to_reimplement_the_changed_functions():
     assert "by importing them from the\nworkspace" in DESIGN_VERIFIER_PROMPT
 
 
-def test_the_rerun_and_discrimination_run_on_the_spine(tmp_path, monkeypatch):
-    """The spine runs the op as its lowered command, `python -m refactory_dsh.run
-    refactory_dsh.probe_rerun:rerun_probes`, in a real run directory with the lowered
-    declarations: once with the probes' own base clone, once in the base check's worktree."""
-    import os
-    import sys
-
-    from refactory_dsh import lowering
-    from refactory_dsh.run import NODE_ENV, WORKDIR_ENV
-
-    target = tmp_path / "target"
-    base, head = _repo(target)
-    run_wt = worktree.slot(target) / "run-spine"
-    run_wt.parent.mkdir(parents=True, exist_ok=True)
-    _git(target, "worktree", "add", "-q", "--detach", str(run_wt), head)
-    run = tmp_path / "run"
-    (run / worktree.RECORD).parent.mkdir(parents=True)
-    (run / worktree.RECORD).write_text(json.dumps({
-        "path": str(run_wt), "branch": "b", "base": base, "head": head,
-        "target": str(target), "run": str(run)}))
-    probes = run / ROOT / "verifier" / "repo" / probe_rerun.PROBES
-    probes.mkdir(parents=True)
-    (probes / "R1-1.py").write_text(CALLING_PROBE)
-    (probes / "R1-2.py").write_text(COPYING_PROBE)
-    (probes / "R2-1.py").write_text(COPYING_PROBE.replace("# R1", "# R2"))
-    (run / "reviews").mkdir()
-    (run / "reviews/verification.md").write_text(
-        _report(("R1", "R1-1.py"), ("R1", "R1-2.py"), ("R2", "R2-1.py")))
-    (run / "facts.json").write_text("{}")
-    state = DesignMode().state_dict()
-    lowering.write_declarations(state, run)
-    command = lowering.to_workflow(state).nodes["rerun_probes"].command
-    assert command == "python -m refactory_dsh.run refactory_dsh.probe_rerun:rerun_probes"
-    env = {**os.environ, WORKDIR_ENV: str(run),
-           NODE_ENV: json.dumps({"id": "rerun_probes", "type": "FnNode"})}
-
-    def spine() -> dict:
-        proc = subprocess.run([sys.executable, *command.split()[1:]], cwd=run, env=env,
-                              capture_output=True, text=True, timeout=300)
-        assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
-        return json.loads((run / probe_rerun.RESULTS_JSON).read_text())
-
-    for checkout in ("the probes' base clone", "the base check's worktree"):
-        if checkout == "the base check's worktree":
-            base_wt = worktree.slot(target) / "base-spine"
-            _git(target, "worktree", "add", "-q", "--detach", str(base_wt), base)
-            (base_wt / "lib").mkdir()
-            (base_wt / "lib" / "built.js").write_text("built by setup\n")
-        results = spine()
-        assert results["base_run"]["checkout"] == checkout
-        by_file = {entry["file"]: entry["discriminating"] for entry in results["probes"]}
-        assert by_file == {"R1-1.py": True, "R1-2.py": False, "R2-1.py": False}
-        assert [(item["id"], item["kind"]) for item in results["base_revert"]] == [
-            ("R2", "not_discriminating")]
-        assert results["unverified"] == []
-    assert (base_wt / "lib" / "built.js").exists() and not (base_wt / "reviews").exists()
-
-
 def _failing(file: str, requirement: str, header: str, tail: str) -> dict:
     return {"file": file, "requirement": requirement, "status": "fail", "exit_code": 1,
             "existing_tests": [], "header": header, "tail": tail}
@@ -903,98 +765,6 @@ def _dismissal(failing: dict, **fields: str) -> dict:
             "probe": f"reviews/probes/{failing['file']}", **fields}
 
 
-def _conflict_line(ctx: nn.RunContext) -> str:
-    [line] = [line for line in ctx.read_text("reviews/qa-gate.txt").splitlines()
-              if "brief conflict" in line]
-    return line
-
-
-def test_the_recorded_rounds_probe_dismissed_as_a_brief_conflict_goes_to_the_person(tmp_path):
-    ctx = _qa_round(tmp_path, REPLAY_PROBE, _dismissal(REPLAY_PROBE, conflicts_with=REPLAY_ASK))
-    assert design_ops.gate_judges(ctx) == "proceed"
-    line = _conflict_line(ctx)
-    assert line.startswith("follow-up: brief conflict for the person to settle: "
-                           "reviews/probes/r1-1.py (the verifier's probe for r1 exits 1")
-    assert f'conflicts with the ask "{REPLAY_ASK}"' in line
-    assert "meeting it breaks the other ask" in line
-
-
-def test_any_two_conflicting_asks_go_to_the_person_the_same_way(tmp_path):
-    ctx = _qa_round(tmp_path, CLI_PROBE, _dismissal(CLI_PROBE, probe="r2-1.py",
-                                                    conflicts_with=CLI_ASK))
-    assert design_ops.gate_judges(ctx) == "proceed"
-    line = _conflict_line(ctx)
-    assert "reviews/probes/r2-1.py" in line and f'conflicts with the ask "{CLI_ASK}"' in line
-
-
-def test_a_confirmed_probe_without_a_dismissal_sends_the_change_back(tmp_path):
-    """C62: a probe blocks only when confirmed on the run's own copies."""
-    for probe in (REPLAY_PROBE, CLI_PROBE, DEFECT_PROBE):
-        confirmed = {**probe, design_ops.PROBE_CONFIRMED: True}
-        verdict = design_ops.gate_judges(_qa_round(tmp_path / probe["file"], confirmed))
-        assert verdict == "reloop" and f"reviews/probes/{probe['file']}" in verdict.reason
-
-
-@pytest.mark.parametrize("probe", ["REPLAY_PROBE", "CLI_PROBE"])
-def test_a_probe_the_judge_sets_aside_blocks_only_when_confirmed(tmp_path, probe):
-    """C62: a confirmed probe dismissed without a rerun blocks; an unconfirmed one is
-    advisory and goes to the follow-ups."""
-    failing = globals()[probe]
-    dismissal = _dismissal(failing)
-
-    def round_for(folder, confirmed):
-        found = {**failing, design_ops.PROBE_CONFIRMED: True} if confirmed else failing
-        return _qa_round(tmp_path / folder, found, dismissal)
-
-    ctx = round_for("unconfirmed", False)
-    assert design_ops.gate_judges(ctx) == "proceed"
-    [line] = [line for line in ctx.read_text("reviews/qa-gate.txt").splitlines()
-              if "verifier probe (advisory)" in line]
-    assert f"reviews/probes/{failing['file']}" in line
-    verdict = design_ops.gate_judges(round_for("confirmed", True))
-    assert verdict == "reloop" and f"reviews/probes/{failing['file']}" in verdict.reason
-
-
-def test_d2_a_probe_failing_on_its_own_fixture_does_not_send_the_build_back(tmp_path):
-    """D2 of m6_1130_1422: probes that failed with PermissionError on read-only fixture
-    directories went back to the builder as defects, and the run ended a draft, although
-    the overwatch showed the run's own copies are writable and the smoke passed. The QA
-    judge counted them, the overwatch set them aside: unconfirmed on the run's copies, they
-    are follow-ups."""
-    probe = {**DEFECT_PROBE, "what": "the verifier's probe exits 1: PermissionError: "
-                                     "[Errno 13] Permission denied: 'fixture/out.csv'"}
-    dismissal = _dismissal(probe, why="the run's copies are writable; the smoke passed "
-                                      "on them; the probe's fixture is read-only")
-    ctx = _qa_round(tmp_path, probe, dismissal)
-    assert design_ops.gate_judges(ctx) == "proceed"
-    follow_ups = json.loads(ctx.read_text("reviews/follow-ups.json"))["judge"].values()
-    assert any("verifier probe (advisory)" in line and "smoke passed" in line
-               for line in follow_ups)
-    assert not ctx.facts.get("review_attempts_used")
-
-
-def test_a_probe_the_judge_sets_aside_for_its_own_reason_is_a_follow_up(tmp_path):
-    ctx = _qa_round(tmp_path, DEFECT_PROBE, _dismissal(DEFECT_PROBE))
-    assert design_ops.gate_judges(ctx) == "proceed"
-    [line] = [line for line in ctx.read_text("reviews/qa-gate.txt").splitlines()
-              if "verifier probe (advisory)" in line]
-    assert "reviews/probes/r3-1.py" in line and "set aside by the judge" in line
-
-
-def test_a_confirmed_probe_with_no_dismissal_sends_the_change_back(tmp_path):
-    """C62: a confirmed probe not dismissed by the judge blocks."""
-    confirmed = {**DEFECT_PROBE, design_ops.PROBE_CONFIRMED: True}
-    verdict = design_ops.gate_judges(_qa_round(tmp_path, confirmed))
-    assert verdict == "reloop" and "reviews/probes/r3-1.py" in verdict.reason
-
-
-def test_an_unconfirmed_probe_beside_a_confirmed_one_is_advisory(tmp_path):
-    """C62: the confirmed probe blocks; the unconfirmed one is advisory."""
-    confirmed = {**DEFECT_PROBE, design_ops.PROBE_CONFIRMED: True}
-    ctx = _qa_round(tmp_path, confirmed, _dismissal(CLI_PROBE))
-    verdict = design_ops.gate_judges(ctx)
-    assert verdict == "reloop" and "reviews/probes/r3-1.py" in verdict.reason
-
 
 ANOTHER_MUST_FIX = [{"source": "reviews/code-review.md", "where": "app.py:3", "what": "crashes",
                      "kind": "defect", "severity": "high", "breaks": "ask"}]
@@ -1006,44 +776,6 @@ def test_a_redo_for_another_item_leaves_the_conflicting_probe_out_of_its_feedbac
     verdict = design_ops.gate_judges(ctx)
     assert verdict == "reloop" and "crashes" in verdict.reason
     assert "reviews/probes/r2-1.py" not in verdict.reason
-
-
-def test_at_the_review_limit_the_draft_still_lists_the_brief_conflict(tmp_path, monkeypatch):
-    """The judge dismisses one probe as a brief conflict and redoes for another item, at
-    the review limit: the change goes on as a draft, and the conflict is in its follow-ups."""
-    from refactory_dsh import create_ops
-    from refactory_dsh.run import BuildLoopStop
-
-    def at_the_limit(ctx, problems, *, kind):
-        raise BuildLoopStop("review reloop limit reached after 1 review cycle(s)")
-
-    def draft(ctx, stop, *, check_failing=None, restore=True, into="draft_delivery"):
-        fact = {"reason": str(stop)}
-        ctx.set_fact(into, fact)
-        return fact
-
-    monkeypatch.setattr(create_ops, "repair", at_the_limit)
-    monkeypatch.setattr(design_ops, "_draft_for_stop", draft)
-    ctx = _qa_round(tmp_path, CLI_PROBE, _dismissal(CLI_PROBE, conflicts_with=CLI_ASK),
-                    must_fix=ANOTHER_MUST_FIX)
-    assert design_ops.gate_judges(ctx) == "proceed"
-    assert ctx.read_text("reviews/qa-gate.txt").startswith("draft: review reloop limit")
-    [line] = [item for item in json.loads(ctx.read_text("reviews/follow-ups.json"))["judge"].values()
-              if "brief conflict" in item]
-    assert "reviews/probes/r2-1.py" in line and f'conflicts with the ask "{CLI_ASK}"' in line
-
-
-def test_the_judge_is_told_how_to_dismiss_a_failing_probe_once():
-    from refactory_dsh import build_loop
-    from refactory_dsh.design import OVERWATCH_PROMPT
-
-    prompt = OVERWATCH_PROMPT
-    assert prompt.count(build_loop.PROBE_CONFLICT_RULE) == 1
-    assert prompt.count('"probe": "", "conflicts_with": ""') == 1
-    flat = " ".join(prompt.split())
-    assert "its fixture, its permissions or its environment differ" in flat
-    assert "A review's form is never a finding" in flat
-    assert "a PROBED line that names no probe file, or a step reported without its transcript" in flat
 
 
 def _gate_on(runtime: str, ctx: nn.RunContext) -> str:
@@ -1068,19 +800,6 @@ def _gate_on(runtime: str, ctx: nn.RunContext) -> str:
                           capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr[-2000:]
     return [line for line in proc.stdout.splitlines() if line.strip()][-1]
-
-
-@pytest.mark.parametrize("runtime", ["walker", "spine"])
-def test_brief_conflict_dismissal_routes_the_same_on_both_runtimes(tmp_path, runtime):
-    honoured = _qa_round(tmp_path / "a", CLI_PROBE, _dismissal(CLI_PROBE, conflicts_with=CLI_ASK))
-    assert _gate_on(runtime, honoured) == "proceed"
-    assert "brief conflict for the person to settle" in honoured.read_text("reviews/qa-gate.txt")
-    confirmed = {**DEFECT_PROBE, design_ops.PROBE_CONFIRMED: True}
-    defect = _qa_round(tmp_path / "b", confirmed)
-    assert _gate_on(runtime, defect) == "reloop"
-    unconfirmed = _qa_round(tmp_path / "c", DEFECT_PROBE, _dismissal(DEFECT_PROBE))
-    assert _gate_on(runtime, unconfirmed) == "proceed"
-    assert "verifier probe (advisory)" in unconfirmed.read_text("reviews/qa-gate.txt")
 
 
 # ── a whole design run: the finding reaches the pull request with no extra agent call ──
@@ -1295,31 +1014,6 @@ def test_no_broken_probe_proceeds_without_asking(tmp_path):
     assert probe_rerun.gate_probes(ctx) == "proceed" and ctx.facts["probe_repair_ask"] == ""
 
 
-@pytest.mark.parametrize("runtime", ["walker", "spine"])
-def test_the_probe_gate_routes_the_same_on_both_runtimes(tmp_path, runtime):
-    import os
-    import sys
-
-    ctx = _broken_round(tmp_path)
-    if runtime == "walker":
-        verdict = probe_rerun.gate_probes(ctx)
-    else:
-        from refactory_dsh import lowering
-        from refactory_dsh.run import NODE_ENV, WORKDIR_ENV
-
-        state = DesignMode().state_dict()
-        lowering.write_declarations(state, Path(ctx.workdir))
-        command = lowering.to_workflow(state).nodes["gate_probes"].evaluator_command
-        ctx.write_text("facts.json", json.dumps({"commit": "c1"}))
-        env = {**os.environ, WORKDIR_ENV: str(ctx.workdir),
-               NODE_ENV: json.dumps({"id": "gate_probes", "type": "GateNode"})}
-        proc = subprocess.run([sys.executable, *command.split()[1:]], cwd=ctx.workdir, env=env,
-                              capture_output=True, text=True, timeout=120)
-        assert proc.returncode == 0, proc.stderr[-2000:]
-        verdict = [line for line in proc.stdout.splitlines() if line.strip()][-1]
-    assert verdict == "repair"
-
-
 def test_the_rerun_takes_the_repaired_probes_only_for_this_attempt(tmp_path, monkeypatch):
     """After a repair on this commit, the repair's files replace the verifier's; a repair
     left from another attempt is ignored."""
@@ -1353,16 +1047,6 @@ def test_a_package_runs_its_probes_on_refactorys_interpreter(tmp_path, monkeypat
     ctx.facts["acceptance"] = "package"
     probe_rerun.rerun_probes(ctx)
     assert seen[0] is None and seen[-1] == sys.executable
-
-
-def test_the_verifier_is_told_not_to_stub_refactory_modules_and_the_repair_too():
-    from refactory_dsh.verification import DESIGN_VERIFIER_PROMPT, STUB_WARNING
-
-    assert "{{stub_warning}}" in DESIGN_VERIFIER_PROMPT
-    assert "Never stub refactory modules in a probe" in STUB_WARNING
-    assert "never stub or replace `refactory_dsh`" in probe_rerun.PROBE_REPAIR_PROMPT
-    graph = DesignMode().graph()
-    assert graph.nodes["repair_probes"].prompt_template == probe_rerun.PROBE_REPAIR_PROMPT
 
 
 def test_a_real_failure_beside_a_probes_own_mistake_is_still_a_defect(tmp_path):

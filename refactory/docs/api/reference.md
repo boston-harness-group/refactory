@@ -1062,7 +1062,7 @@ The build loop: from the builder's emission to delivery, shared by the modes tha
 - **`narrow_reviews`** — In a narrow round (C51, `fix_tier`), each reviewer re-reviews only the items it
 - **`prepare_check_iterations`** — prepare_check's iteration limit: one more than the most reloops its knobs allow.
 - **`wire_build_loop`** — Add the build loop to *graph*: its nodes, its edges and its review wiring.
-- **`wire_judged_qa`** — Add the QA-judging subgraph to *graph*: the probe rerun, the synthesis, the
+- **`wire_judged_qa`** — Add the QA-judging subgraph to *graph*: the synthesis, the correction audit,
 
 
 <a id="refactory_dsh-change_view"></a>

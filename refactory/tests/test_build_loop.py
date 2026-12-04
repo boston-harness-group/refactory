@@ -15,8 +15,8 @@ from refactory_dsh.nn import Graph, Node
 #: The nodes of the build loop, emit through done, as design mode has them.
 LOOP_NODES = {
     "emit", "materialise", "prepare_check", "check", "gate_check",
-    "verifier", "fork_qa", "code_reviewer", "qa_director",
-    "join_qa", "rerun_probes", "gate_probes", "repair_probes",
+    "fork_qa", "code_reviewer", "qa_director",
+    "join_qa",
     "synthesize_qa", "audit_corrections",
     "overwatch", "read_overwatch", "gate_judges",
     "report", "pick_corrections",

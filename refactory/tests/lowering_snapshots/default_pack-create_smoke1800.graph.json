@@ -219,12 +219,9 @@
       "targets": [
         "code_reviewer",
         "qa_director",
-        "verifier",
         "check"
       ],
-      "optional_targets": [
-        "verifier"
-      ],
+      "optional_targets": [],
       "_type": "ForkNode"
     },
     "gate_check": {
@@ -233,8 +230,7 @@
         "check-prep.json",
         "check-verdict.json",
         "reviews/code-review.md",
-        "reviews/qa.md",
-        "reviews/verification.md"
+        "reviews/qa.md"
       ],
       "writes": [
         "adversarial-locks.json",
@@ -318,24 +314,6 @@
       "max_iterations": 12,
       "_type": "GateNode"
     },
-    "gate_probes": {
-      "id": "gate_probes",
-      "reads": [
-        "reviews/probe-results.json"
-      ],
-      "writes": [
-        "reviews/probe-results.json",
-        "reviews/probe-results.md"
-      ],
-      "blocking": true,
-      "evaluator_type": "fn",
-      "evaluator_role": null,
-      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.probe_rerun:gate_probes",
-      "command_timeout_s": 3600,
-      "gate_prompt": "a probe that failed of its own error (an import of a module it faked, a setup or name error in its own code) goes back to the verifier to repair, once an attempt; past that it is dropped with a note; never to the builder",
-      "max_iterations": 12,
-      "_type": "GateNode"
-    },
     "gate_research": {
       "id": "gate_research",
       "reads": [
@@ -408,8 +386,7 @@
       "sources": [
         "check",
         "code_reviewer",
-        "qa_director",
-        "verifier"
+        "qa_director"
       ],
       "_type": "JoinNode"
     },
@@ -448,7 +425,7 @@
       "resource_role": "final_validation",
       "role": "ceo",
       "model": "",
-      "prompt_template": "Artifact name: {{name}}\nArtifact directory (absolute): {{artifact}}\nThe check it must pass: {{check}}\n\n## The correction audit\n{{correction_audit}}\n\n## What sent this attempt back\n{{review_feedback}}\n\n{% if delta_overwatch %}## Delta overwatch \u2014 re-judge only what changed since your last verdict\n## Your prior verdict\n{{delta_overwatch_prior}}\n\n## What to read\nIn the run directory: `reviews/qa-synthesized.md` holds this attempt's reviews, the check's result, the diff stat, and the findings you must account for, each with its id. `changes.diff` holds the change. Read the `## Findings to account for` section of qa-synthesized.md and the correction audit.\n\nYou are the judge, in a delta round. The builder repaired the findings your prior verdict sent back. Focus on what changed:\n- For each **correction you already found met** in your prior verdict, carry it forward as met unless the correction audit now shows it regressed.\n- For each **correction you found not met**, check whether the repair addressed it.\n- For each **ask you already verified** (ran a command or cited evidence), carry it forward unless the repair broke it.\n- For **new or changed findings** in this round's reviews, judge each on its substance against the code.\n- You may raise new findings **only on lines the repair changed**.\n\n{% else %}Brief: {{brief}}\nRead and run the delivered files at this exact path; do not infer it from your working directory. {{change}}\n\n## Corrections the person gave when approving the design\n{{gate_corrections}}\n\n## What to read\nIn the run directory: `reviews/qa-synthesized.md` holds, in full, this attempt's code review and the QA director's live runs, the design-blind verifier's report and its probes as the runtime reran them, the check's result, the diff stat, the design's Changes, and the findings you must account for, each with its id. `design.md` holds the approved design, `brief.json` the brief, `changes.diff` the change, and, when it is there, `correction-audit.json` the audit above, per clause and site.\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope.\n\nObserved noncompliance is a defect even when the limitation is documented.\n\nYou are the judge. The reviewers report; you decide whether this change goes on or back to the builder, and you verify acceptance. Nobody judges after you, so judge each finding on its substance and against the code, never by its wording or its markers: a line that quotes a finding's format, an example or a review rule is not a finding. The check has already passed on this attempt and stays binding; do not run it again.\n\nVerify acceptance rather than repeating the reviews: take each ask in the brief and each correction above and say what proves it (a test that fails without the change, or a command and its output) or that nothing does. Run the 2\u20133 most critical CORE requirements yourself, with the exact command and its output. For the rest, judge from evidence (reviews, tests, transcripts) and mark each `not_re_run` \u2014 not `unverified` or `blocking`. Do not promote a syntax check, file-presence check, self-report or label-string check into semantic evidence. If required validation is unavailable, keep that requirement unverified and say what would unblock it: an unverified requirement is listed for the person, and holds the change back only when an ask is in fact not built.\n\nThe updated-tests section of qa-synthesized.md lists which tests were modified after failing; apply the weakened-test rule in the verdict section below.\n\nThe correction audit is evidence, not a verdict. For each correction it took the sites the code reviewer named (`reviews/correction-sites.json`), checked each is in the diff, and reverted it to see whether the named tests fail. A site whose code the change deletes is removed. A site the change leaves as the base has it is unchanged, and the audit counts it as not met for you to decide: a correction that dropped a planned change is met by it, and a correction the change never applied is not. A site no named test catches, or that is not where the code reviewer says, is a question for you, not a defect by itself: decide from the code and the tests whether the correction is met. Decide every correction yourself, with evidence. A correction you find not met (`\"met\": false`) sends the change back whatever your verdict.\n\nThe design-blind verifier is advisory: its report and its probes are evidence and findings for you. A failing probe holds the change back only when you keep it, under the rule below. {% endif %}Account for every finding listed under `## Findings to account for` in qa-synthesized.md, by its id: keep it in a must_fix item (`finding_id`), or set it aside in a `dismissed` entry (`finding_id`) under the rule below. A finding you do not account for is sent back to the builder as must_fix. You may not dismiss a reviewer's core finding, or demote it to a follow-up or a lower severity, on reading alone: re-run a check that shows it is not real -- the reviewer's own command, a probe, a test -- and record it in that finding's `dismissed` entry: its `finding_id`, `rerun` with the command and what it showed, and `demoted_to` when you keep it lower. A listed finding that only quotes a format, an example or a reviewer's tally is not a finding: mark its entry `not_a_finding`. A dismissal or demotion without a re-run does not stand: the gate sends the finding back to the builder as must_fix. A failing probe blocks; dismiss one only when meeting it breaks another brief ask, naming its file in `probe` and that ask in `conflicts_with`: the person settles the conflict. Check the conflict is real: if both asks can be met, the unmet one is unbuilt. A real conflict's unmet side is not an unbuilt ask and alone never makes `redo`. A probe that fails for a reason of its own, not the change's (its fixture, its permissions or its environment differ from how the run itself runs the artifact), is dismissed too: its file in `probe`, `conflicts_with` empty, and in `why` the evidence that the run's own copies behave otherwise. A review's form is never a finding: a PROBED line that names no probe file, or a step reported without its transcript, is a follow-up, not must_fix. But if the ask it was for has no real verification \u2014 a probe that checks nothing, or a test that supplies the behaviour itself \u2014 the ask is unbuilt (`kind` `ask`), not the probe's form.\n\nSend the change back (`redo`, with a must_fix item) only for: an ask in the brief or a correction the person gave that was not built (`kind` `ask`); the check failing, including a failed health check, where the artifact does not run as a user runs it (`kind` `check`); or a critical or high defect in product code (`kind` `defect`: wrong behaviour, data loss, a crash or a security problem, or a regression, with the test or path:line that shows it).\nA weakened existing test \u2014 an assertion removed, relaxed, or made trivially true, an expected value changed to match new behaviour, or a test marked skip/xfail \u2014 is reported with `kind` `test` and `breaks` set to what it breaks (e.g. `correction`). The gate does NOT block on it: an expected value updated to match a behaviour the brief asked for is the required edit, and no detector tells the two apart, so a person judges it.\nA form the brief pins for a test (e.g. \"through the real executor\") is part of its ask: a test not in that form leaves the ask unbuilt (`kind` `ask`). An ask whose only evidence is a test that cannot fail is not shown built either: when a review reverted the ask's code and its test still passed, or when the test supplies the behaviour itself (a stub, or a helper doing what the product code should), report it with `kind` `ask`, not `test`. Otherwise a merely missing test, a missing edge-case test, or a tautological new test is a follow-up with `kind` `test` and `breaks` `none`.\nThese are always follow-ups, never must_fix: docs wording, style, dead code, minor refactors, and any low or medium finding. Put them in `follow_ups`. If you list one in must_fix anyway, label it with its `kind` (`test`, `docs` or `style`, or a `defect` of `medium` or `low` severity): the gate moves it to the follow-ups and the pull request lists it.\nGive each must_fix item its `kind` (`ask`, `check`, `defect`, `test`, `docs` or `style`), its `severity` (`critical`, `high`, `medium` or `low`) and what it `breaks` (`ask`, `correction`, `health` or `none`). Answer `redo` only when at least one item holds the change back by this rule.\n\nTwo reviewers reporting the same defect is one must_fix item.\nWrite `overwatch-verdict.json` in the run directory holding one JSON object and nothing else that is JSON:\n{\"verdict\": \"pass\" | \"redo\", \"must_fix\": [{\"finding_id\": \"<its id under Findings to account for, or empty>\", \"source\": \"<the review it came from>\", \"where\": \"<path:line>\", \"what\": \"<the defect>\", \"why\": \"<the ask, correction or behaviour it breaks>\", \"kind\": \"ask\" | \"check\" | \"defect\" | \"test\" | \"docs\" | \"style\", \"severity\": \"critical\" | \"high\" | \"medium\" | \"low\", \"breaks\": \"ask\" | \"correction\" | \"health\" | \"none\"}], \"follow_ups\": [\"<a real finding that does not hold the change back>\"], \"fixed_follow_ups\": [\"<id of a prior follow-up the fix resolved>\"], \"dismissed\": [{\"finding_id\": \"<its id under Findings to account for>\", \"source\": \"<the review>\", \"finding\": \"<what it said, quoted as written>\", \"why\": \"<why it does not hold, or is not a finding>\", \"rerun\": \"<the command you re-ran and what it showed>\", \"demoted_to\": \"\", \"not_a_finding\": false, \"probe\": \"\", \"conflicts_with\": \"\"}], \"corrections\": [{\"id\": \"<its requirement id in authoring-evidence.json, such as ledger-5>\", \"met\": true | false, \"evidence\": \"<test id or path:line>\"}]}\nList every correction and constraint the person gave in `corrections`. `redo` names at least one must_fix item that holds the change back, or a correction that is not met. If a tool or credential needed to judge an ask is unavailable, answer `redo` with one must_fix item whose `what` starts with `UNAVAILABLE:` and names the dependency and the exact action that unblocks it: the run then stops for a person instead of sending the builder a defect it cannot fix.\n{% if finish_items_check %}{{finish_items_check}}{% endif %}{{overwatch_reread}}{% if fix_round %}\n## A fix round\nThis attempt fixes only the items below, sent back last round; the rest of the change was judged then. Confirm each item from the fix diff {% if fix_base %}(`git diff {{fix_base}}..HEAD` at the artifact path){% else %}(the last commit at the artifact path){% endif %}, the re-reviews and the check: an item not fixed is must_fix, and so is anything the fix diff breaks. Do not judge the rest of the change again; list the person's corrections as before, met unless the fix diff touches what builds them.\n{% if fix_items %}{{fix_items}}\n{% endif %}{% endif %}{% if prior_follow_ups %}\n## Prior follow-ups\nThese follow-ups were listed on the PR after the last round. If the fix resolved any, list their ids in `fixed_follow_ups`; leave the rest alone.\n{{prior_follow_ups}}\n{% endif %}\n## Authoritative validation and intent baseline\n{{runtime_evidence}}\nLarge requirement inputs (design, strategy, plan) are referenced by path and sha256 above rather than inlined. Read those files from the run directory and read authoring-evidence.json for the full validation receipt.\n{{qa_gate}}\n{{overwatch_review}}\nThe runtime has already run the check on this revision. Read its receipt and actual output files; do not run it again. Use targeted spot checks only for a concrete uncovered requirement. A numeric score, source inspection and requirement coverage are different evidence. Missing required evidence is failed or unverified, never pending-but-passed. Do not modify the implementation. Everything you decide goes in your JSON verdict file.\n\nWrite intent-audit.json as {\"requirements\":[{\"id\":\"baseline id\", \"requirement\":\"the concrete ask(s) checked\", \"status\":\"pass|fail|not_re_run|unverified|excluded\" (a requirement the judge executed gets `pass` or `fail`; one judged from evidence without re-running gets `not_re_run`; one with no evidence at all gets `unverified`), \"clauses\":[{\"clause\":\"one distinct obligation\", \"sites\":[{\"site\":\"path:line\", \"tests\":[\"test_file::test_name\"], \"scope\":\"connected\"}], \"evidence\":[{\"path\":\"file\", \"detail\":\"finding\"}]}], \"evidence\":[{\"path\":\"actual file path\", \"detail\":\"command/output or precise finding\"}], \"reason\":\"explanation\", \"user_change\":\"ledger id or brief, only for an explicit user exclusion\", \"user_quote\":\"exact text of that explicit exclusion\"}]}. For every constraint or correction row, list each distinct clause \u2014 every separate obligation in the text \u2014 in the \"clauses\" array, each with its own evidence from the diff. Each clause must include a `sites` array: `\"sites\": [{\"site\": \"path:line\", \"tests\": [\"test_file::test_name\"], \"scope\": \"connected\"}]`. Each site names the exact file:line in the diff that builds this clause, the test(s) that reach it, and the evidence scope (local, connected, assembled, artifact). A multi-clause correction must have sites on each clause, not a single site on the row. Cite call sites alongside definition sites: a new helper's definition site needs a sibling call-site entry in an existing file. For each clause whose `sites` is empty, provide a `kind` field: \"prohibition\" (a \"do not\u2026\" clause \u2014 requires a `pattern` field naming the forbidden text), \"doc\" (requires a `path` field naming a changed documentation file \u2014 .md, .rst, .txt or under docs/), \"design\" (requires a non-empty `heading` field naming a design.md heading that exists in the current file), or \"test\" (cite the code site plus the test \u2014 the code site, not the test file, is the site). A site inside a test file is not a code site. The `sites` value must be a JSON array (even if empty); omitting it or setting it to a non-array value is a structural failure.\nScope means:\n- local: a unit test exists that tests the stated outcome in isolation\n- connected: a test exists that calls a real entry point crossing a module boundary, mocking only external I/O\n- assembled: a smoke test or startup check verifies end-to-end behavior\n- artifact: the artifact exists and has correct content\nThis repository's rules:\n- a test that patches the project's own modules on the tested path is local, not connected;\n- assembled means driving a mode's run() with no project-module patch on the path;\n- artifact means reading the delivered output.\nOmitting a clause that is in the text, or listing a clause with no evidence, is a structural failure. Cover EVERY baseline id in authoring-evidence.json, decomposing compound asks into separate rows with the same id when needed. Map every ask, accepted criterion, design obligation and current ledger instruction to actual current evidence. Evidence paths are relative to the run directory or absolute delivered file paths. Cite existing individual files, never directories, line-number suffixes or intent-audit.json itself. Write every probe fixture you create into the run directory, under a path namespaced to your own node (for example `scratch/<node id>/<name>`), never /tmp or any other outside location and never a peer's shared name: concurrent reviewers stage probes beside each other, so a flat shared name can be clobbered by a peer. The audit accepts only files inside the run directory or the delivered artifact, so a fixture kept elsewhere cannot be cited and its verification is lost. A pass needs a supporting file and specific evidence; an exclusion needs the actual explicit user change id, exact user_quote and reason. Report omissions as fail/unverified with precise reasons, even if other reviewers passed.\nIf authoring-evidence.json contains a non-empty \"process_notes\" list, write a \"process_notes\" key in intent-audit.json as [{\"id\":\"ledger-N\", \"text\":\"the directive\", \"followed\":true|false, \"detail\":\"where in the run artifacts this was or was not followed\"}]. Cite run artifacts other than intent-audit.json. Process notes are not baseline requirements and never block the gate; this section is informational so a person reviewing the run can see whether each directive was honoured.\n",
+      "prompt_template": "Artifact name: {{name}}\nArtifact directory (absolute): {{artifact}}\nThe check it must pass: {{check}}\n\n## The correction audit\n{{correction_audit}}\n\n## What sent this attempt back\n{{review_feedback}}\n\n{% if delta_overwatch %}## Delta overwatch \u2014 re-judge only what changed since your last verdict\n## Your prior verdict\n{{delta_overwatch_prior}}\n\n## What to read\nIn the run directory: `reviews/qa-synthesized.md` holds this attempt's reviews, the check's result, the diff stat, and the findings you must account for, each with its id. `changes.diff` holds the change. Read the `## Findings to account for` section of qa-synthesized.md and the correction audit.\n\nYou are the judge, in a delta round. The builder repaired the findings your prior verdict sent back. Focus on what changed:\n- For each **correction you already found met** in your prior verdict, carry it forward as met unless the correction audit now shows it regressed.\n- For each **correction you found not met**, check whether the repair addressed it.\n- For each **ask you already verified** (ran a command or cited evidence), carry it forward unless the repair broke it.\n- For **new or changed findings** in this round's reviews, judge each on its substance against the code.\n- You may raise new findings **only on lines the repair changed**.\n\n{% else %}Brief: {{brief}}\nRead and run the delivered files at this exact path; do not infer it from your working directory. {{change}}\n\n## Corrections the person gave when approving the design\n{{gate_corrections}}\n\n## What to read\nIn the run directory: `reviews/qa-synthesized.md` holds, in full, this attempt's code review and the QA director's live runs, the check's result, the diff stat, the design's Changes, and the findings you must account for, each with its id. `design.md` holds the approved design, `brief.json` the brief, `changes.diff` the change, and, when it is there, `correction-audit.json` the audit above, per clause and site.\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope.\n\nObserved noncompliance is a defect even when the limitation is documented.\n\nYou are the judge. The reviewers report; you decide whether this change goes on or back to the builder, and you verify acceptance. Nobody judges after you, so judge each finding on its substance and against the code, never by its wording or its markers: a line that quotes a finding's format, an example or a review rule is not a finding. The check has already passed on this attempt and stays binding; do not run it again.\n\nVerify acceptance rather than repeating the reviews: take each ask in the brief and each correction above and say what proves it (a test that fails without the change, or a command and its output) or that nothing does. Run the 2\u20133 most critical CORE requirements yourself, with the exact command and its output. For the rest, judge from evidence (reviews, tests, transcripts) and mark each `not_re_run` \u2014 not `unverified` or `blocking`. Do not promote a syntax check, file-presence check, self-report or label-string check into semantic evidence. If required validation is unavailable, keep that requirement unverified and say what would unblock it: an unverified requirement is listed for the person, and holds the change back only when an ask is in fact not built.\n\nThe updated-tests section of qa-synthesized.md lists which tests were modified after failing; apply the weakened-test rule in the verdict section below.\n\nThe correction audit is evidence, not a verdict. For each correction it took the sites the code reviewer named (`reviews/correction-sites.json`), checked each is in the diff, and reverted it to see whether the named tests fail. A site whose code the change deletes is removed. A site the change leaves as the base has it is unchanged, and the audit counts it as not met for you to decide: a correction that dropped a planned change is met by it, and a correction the change never applied is not. A site no named test catches, or that is not where the code reviewer says, is a question for you, not a defect by itself: decide from the code and the tests whether the correction is met. Decide every correction yourself, with evidence. A correction you find not met (`\"met\": false`) sends the change back whatever your verdict.\n\n{% endif %}Account for every finding listed under `## Findings to account for` in qa-synthesized.md, by its id: keep it in a must_fix item (`finding_id`), or set it aside in a `dismissed` entry (`finding_id`) under the rule below. A finding you do not account for is sent back to the builder as must_fix. You may not dismiss a reviewer's core finding, or demote it to a follow-up or a lower severity, on reading alone: re-run a check that shows it is not real -- the reviewer's own command, a probe, a test -- and record it in that finding's `dismissed` entry: its `finding_id`, `rerun` with the command and what it showed, and `demoted_to` when you keep it lower. A listed finding that only quotes a format, an example or a reviewer's tally is not a finding: mark its entry `not_a_finding`. A dismissal or demotion without a re-run does not stand: the gate sends the finding back to the builder as must_fix.\n\nSend the change back (`redo`, with a must_fix item) only for: an ask in the brief or a correction the person gave that was not built (`kind` `ask`); the check failing, including a failed health check, where the artifact does not run as a user runs it (`kind` `check`); or a critical or high defect in product code (`kind` `defect`: wrong behaviour, data loss, a crash or a security problem, or a regression, with the test or path:line that shows it).\nA weakened existing test \u2014 an assertion removed, relaxed, or made trivially true, an expected value changed to match new behaviour, or a test marked skip/xfail \u2014 is reported with `kind` `test` and `breaks` set to what it breaks (e.g. `correction`). The gate does NOT block on it: an expected value updated to match a behaviour the brief asked for is the required edit, and no detector tells the two apart, so a person judges it.\nA form the brief pins for a test (e.g. \"through the real executor\") is part of its ask: a test not in that form leaves the ask unbuilt (`kind` `ask`). An ask whose only evidence is a test that cannot fail is not shown built either: when a review reverted the ask's code and its test still passed, or when the test supplies the behaviour itself (a stub, or a helper doing what the product code should), report it with `kind` `ask`, not `test`. Otherwise a merely missing test, a missing edge-case test, or a tautological new test is a follow-up with `kind` `test` and `breaks` `none`.\nThese are always follow-ups, never must_fix: docs wording, style, dead code, minor refactors, and any low or medium finding. Put them in `follow_ups`. If you list one in must_fix anyway, label it with its `kind` (`test`, `docs` or `style`, or a `defect` of `medium` or `low` severity): the gate moves it to the follow-ups and the pull request lists it.\nGive each must_fix item its `kind` (`ask`, `check`, `defect`, `test`, `docs` or `style`), its `severity` (`critical`, `high`, `medium` or `low`) and what it `breaks` (`ask`, `correction`, `health` or `none`). Answer `redo` only when at least one item holds the change back by this rule.\n\nTwo reviewers reporting the same defect is one must_fix item.\nWrite `overwatch-verdict.json` in the run directory holding one JSON object and nothing else that is JSON:\n{\"verdict\": \"pass\" | \"redo\", \"must_fix\": [{\"finding_id\": \"<its id under Findings to account for, or empty>\", \"source\": \"<the review it came from>\", \"where\": \"<path:line>\", \"what\": \"<the defect>\", \"why\": \"<the ask, correction or behaviour it breaks>\", \"kind\": \"ask\" | \"check\" | \"defect\" | \"test\" | \"docs\" | \"style\", \"severity\": \"critical\" | \"high\" | \"medium\" | \"low\", \"breaks\": \"ask\" | \"correction\" | \"health\" | \"none\"}], \"follow_ups\": [\"<a real finding that does not hold the change back>\"], \"fixed_follow_ups\": [\"<id of a prior follow-up the fix resolved>\"], \"dismissed\": [{\"finding_id\": \"<its id under Findings to account for>\", \"source\": \"<the review>\", \"finding\": \"<what it said, quoted as written>\", \"why\": \"<why it does not hold, or is not a finding>\", \"rerun\": \"<the command you re-ran and what it showed>\", \"demoted_to\": \"\", \"not_a_finding\": false, \"probe\": \"\", \"conflicts_with\": \"\"}], \"corrections\": [{\"id\": \"<its requirement id in authoring-evidence.json, such as ledger-5>\", \"met\": true | false, \"evidence\": \"<test id or path:line>\"}]}\nList every correction and constraint the person gave in `corrections`. `redo` names at least one must_fix item that holds the change back, or a correction that is not met. If a tool or credential needed to judge an ask is unavailable, answer `redo` with one must_fix item whose `what` starts with `UNAVAILABLE:` and names the dependency and the exact action that unblocks it: the run then stops for a person instead of sending the builder a defect it cannot fix.\n{% if finish_items_check %}{{finish_items_check}}{% endif %}{{overwatch_reread}}{% if fix_round %}\n## A fix round\nThis attempt fixes only the items below, sent back last round; the rest of the change was judged then. Confirm each item from the fix diff {% if fix_base %}(`git diff {{fix_base}}..HEAD` at the artifact path){% else %}(the last commit at the artifact path){% endif %}, the re-reviews and the check: an item not fixed is must_fix, and so is anything the fix diff breaks. Do not judge the rest of the change again; list the person's corrections as before, met unless the fix diff touches what builds them.\n{% if fix_items %}{{fix_items}}\n{% endif %}{% endif %}{% if prior_follow_ups %}\n## Prior follow-ups\nThese follow-ups were listed on the PR after the last round. If the fix resolved any, list their ids in `fixed_follow_ups`; leave the rest alone.\n{{prior_follow_ups}}\n{% endif %}\n## Authoritative validation and intent baseline\n{{runtime_evidence}}\nLarge requirement inputs (design, strategy, plan) are referenced by path and sha256 above rather than inlined. Read those files from the run directory and read authoring-evidence.json for the full validation receipt.\n{{qa_gate}}\n{{overwatch_review}}\nThe runtime has already run the check on this revision. Read its receipt and actual output files; do not run it again. Use targeted spot checks only for a concrete uncovered requirement. A numeric score, source inspection and requirement coverage are different evidence. Missing required evidence is failed or unverified, never pending-but-passed. Do not modify the implementation. Everything you decide goes in your JSON verdict file.\n\nWrite intent-audit.json as {\"requirements\":[{\"id\":\"baseline id\", \"requirement\":\"the concrete ask(s) checked\", \"status\":\"pass|fail|not_re_run|unverified|excluded\" (a requirement the judge executed gets `pass` or `fail`; one judged from evidence without re-running gets `not_re_run`; one with no evidence at all gets `unverified`), \"clauses\":[{\"clause\":\"one distinct obligation\", \"sites\":[{\"site\":\"path:line\", \"tests\":[\"test_file::test_name\"], \"scope\":\"connected\"}], \"evidence\":[{\"path\":\"file\", \"detail\":\"finding\"}]}], \"evidence\":[{\"path\":\"actual file path\", \"detail\":\"command/output or precise finding\"}], \"reason\":\"explanation\", \"user_change\":\"ledger id or brief, only for an explicit user exclusion\", \"user_quote\":\"exact text of that explicit exclusion\"}]}. For every constraint or correction row, list each distinct clause \u2014 every separate obligation in the text \u2014 in the \"clauses\" array, each with its own evidence from the diff. Each clause must include a `sites` array: `\"sites\": [{\"site\": \"path:line\", \"tests\": [\"test_file::test_name\"], \"scope\": \"connected\"}]`. Each site names the exact file:line in the diff that builds this clause, the test(s) that reach it, and the evidence scope (local, connected, assembled, artifact). A multi-clause correction must have sites on each clause, not a single site on the row. Cite call sites alongside definition sites: a new helper's definition site needs a sibling call-site entry in an existing file. For each clause whose `sites` is empty, provide a `kind` field: \"prohibition\" (a \"do not\u2026\" clause \u2014 requires a `pattern` field naming the forbidden text), \"doc\" (requires a `path` field naming a changed documentation file \u2014 .md, .rst, .txt or under docs/), \"design\" (requires a non-empty `heading` field naming a design.md heading that exists in the current file), or \"test\" (cite the code site plus the test \u2014 the code site, not the test file, is the site). A site inside a test file is not a code site. The `sites` value must be a JSON array (even if empty); omitting it or setting it to a non-array value is a structural failure.\nScope means:\n- local: a unit test exists that tests the stated outcome in isolation\n- connected: a test exists that calls a real entry point crossing a module boundary, mocking only external I/O\n- assembled: a smoke test or startup check verifies end-to-end behavior\n- artifact: the artifact exists and has correct content\nThis repository's rules:\n- a test that patches the project's own modules on the tested path is local, not connected;\n- assembled means driving a mode's run() with no project-module patch on the path;\n- artifact means reading the delivered output.\nOmitting a clause that is in the text, or listing a clause with no evidence, is a structural failure. Cover EVERY baseline id in authoring-evidence.json, decomposing compound asks into separate rows with the same id when needed. Map every ask, accepted criterion, design obligation and current ledger instruction to actual current evidence. Evidence paths are relative to the run directory or absolute delivered file paths. Cite existing individual files, never directories, line-number suffixes or intent-audit.json itself. Write every probe fixture you create into the run directory, under a path namespaced to your own node (for example `scratch/<node id>/<name>`), never /tmp or any other outside location and never a peer's shared name: concurrent reviewers stage probes beside each other, so a flat shared name can be clobbered by a peer. The audit accepts only files inside the run directory or the delivered artifact, so a fixture kept elsewhere cannot be cited and its verification is lost. A pass needs a supporting file and specific evidence; an exclusion needs the actual explicit user change id, exact user_quote and reason. Report omissions as fail/unverified with precise reasons, even if other reviewers passed.\nIf authoring-evidence.json contains a non-empty \"process_notes\" list, write a \"process_notes\" key in intent-audit.json as [{\"id\":\"ledger-N\", \"text\":\"the directive\", \"followed\":true|false, \"detail\":\"where in the run artifacts this was or was not followed\"}]. Cite run artifacts other than intent-audit.json. Process notes are not baseline requirements and never block the gate; this section is informational so a person reviewing the run can see whether each directive was honoured.\n",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -616,37 +593,6 @@
       "command_timeout_s": 3600,
       "_type": "FnNode"
     },
-    "repair_probes": {
-      "id": "repair_probes",
-      "reads": [
-        "reviews/probe-results.md"
-      ],
-      "writes": [
-        "reviews/probe-repair.md"
-      ],
-      "blocking": true,
-      "resource_role": "final_validation",
-      "role": "code_reviewer",
-      "model": "",
-      "prompt_template": "You are the verifier. The runtime reran your probes on this attempt, and these crashed because of errors in their own code:\n\n{{probe_repair_ask}}\n\nRepair only these probe files. Copy each from the run-directory path given into `reviews/probes/` in your workspace under the same name, and fix it there: import the real code (never stub or replace `refactory_dsh` or any module in `sys.modules`), and check its requirement with an assertion. Change no other file. Run each repaired probe once. Reply with one line per probe: its file and what you fixed.\n",
-      "tools": [],
-      "timeout": 1200,
-      "max_iterations": 1,
-      "post_checks": [],
-      "retry": {
-        "on": [
-          "timeout"
-        ],
-        "times": 1,
-        "timeout_factor": 2
-      },
-      "workspace": {
-        "kind": "clone",
-        "of": "attempt",
-        "collect": "files"
-      },
-      "_type": "AgentNode"
-    },
     "repair_strategy": {
       "id": "repair_strategy",
       "reads": [],
@@ -678,21 +624,6 @@
       "command": "python -m refactory_dsh.run refactory_dsh.package_delivery:report_created",
       "callable_name": "refactory_dsh.package_delivery:report_created",
       "notes": "summarise what was designed",
-      "command_timeout_s": 3600,
-      "_type": "FnNode"
-    },
-    "rerun_probes": {
-      "id": "rerun_probes",
-      "reads": [],
-      "writes": [
-        "reviews/probe-results.json",
-        "reviews/probe-results.md"
-      ],
-      "blocking": true,
-      "resource_role": "final_validation",
-      "command": "python -m refactory_dsh.run refactory_dsh.probe_rerun:rerun_probes",
-      "callable_name": "refactory_dsh.probe_rerun:rerun_probes",
-      "notes": "rerun each probe file the verifier wrote on the attempt in a scratch clone (120 s each, 600 s total, shared with the base rerun); the same probes run on the base in parallel for discrimination (wall-clock seconds in probe-results.json); a probe failing for the product is a blocking defect, one failing of its own error goes back to the verifier, a PROBED claim without a probe file of its own is unverified, a requirement no probe tells apart from the base is advisory",
       "command_timeout_s": 3600,
       "_type": "FnNode"
     },
@@ -857,8 +788,7 @@
         "check-record.json",
         "design.md",
         "reviews/code-review.md",
-        "reviews/qa.md",
-        "reviews/verification.md"
+        "reviews/qa.md"
       ],
       "writes": [
         "reviews/findings.json",
@@ -894,39 +824,6 @@
       "timeout": null,
       "max_iterations": 1,
       "post_checks": [],
-      "_type": "AgentNode"
-    },
-    "verifier": {
-      "id": "verifier",
-      "reads": [
-        "brief.json",
-        "changed-functions.json",
-        "changes.diff"
-      ],
-      "writes": [
-        "reviews/verification.md"
-      ],
-      "blocking": true,
-      "resource_role": "final_validation",
-      "role": "code_reviewer",
-      "model": "",
-      "prompt_template": "{% if fix_round %}A fix round: nothing for you to do. Write `reviews/verification.md` holding the line `A fix round: the verifier did not run.` and stop.\n{% else %}Artifact directory (absolute): {{artifact}}\nRead and run the delivered files at this exact path; do not infer it from your working directory. {{change}}\n\nBrief: {{brief}}\n\nChanged functions:\n{{changed_functions}}\n\n\n## Hunk-revert verification\n\nYou have a workspace clone of the attempt.  Use it as a scratch copy for the revert\nchecks below.  Never modify the builder's workspace or the committed tree \u2014 only\nthis clone.\n\n### Requirements and corrections\n\nThe requirements from brief.json and the person's gate corrections are listed below.\nFor each, identify the implementing hunk(s) from the diff and check them.\n\n{{requirements_and_corrections}}\n\n### Method \u2014 for each behaviour-changing requirement or correction above\n\n1. From the diff (changes.diff), identify the hunk(s) that implement it.\n2. In the workspace clone, revert the hunk with `git apply --reverse` on a\n   patch containing only the overlapping hunks, or manually undo the lines.\n3. Run the specific test(s) you judge should catch the revert \u2014 not the whole\n   suite.  Record the command and its output.\n4. Restore the file: `git checkout HEAD -- <file>`.\n5. Report:\n   - The hunk (file:line range).\n   - The test command you ran.\n   - Its output (truncated to the relevant part).\n   - **CAUGHT** when the test failed after the revert (good).\n   - **NOT CAUGHT** when the test still passed after the revert (bad \u2014 report it as a finding).\n\nRequirements that are docs-only or test-only (no behaviour change) are reported as\n**NOT APPLICABLE** \u2014 they need no revert check.\n\n### Time budget\nYour time budget is 1200 s (~20 min), with one\nretry at 2\u00d7 (2400 s) for a total of\n3600 s.  If you run out of time before\nchecking every requirement, report the unchecked ones as **UNCHECKED** (advisory) \u2014\nthey do not block. On a runtime the brief names, though, the judge treats an UNCHECKED\nrequirement as not shown built: still write it as UNCHECKED (not a blocking line), name\nthe runtime, and check those requirements first.\n\n### Edge-case sweep\nAfter the hunk-revert checks, sweep the edge cases. For each requirement in the brief,\nprobe every class below that applies, and say which classes do not apply and why:\n\n- Failure points: inject each failure at every distinct point in the diff where it\n  can occur (e.g. setup, each step/op inside the changed path, verify, the end/close\n  of a pass), not only the first point that works.\n- Position: the first, a middle, and the LAST element of a sequence or loop; make\n  the LAST element fail at each of the failure points above.\n- All / none / exactly-one: e.g. every item fails, no item fails, exactly one fails.\n- Timeouts and hangs: each place a deadline applies; check the deadline actually\n  stops the work and that the timed-out work is not retried.\n- Interaction with control flow: a gate, pause, halt, stop or resume occurring\n  inside the changed path.\n- Concurrency: two branches or items at once, where the change runs in forks or\n  threads.\n\nA probe is new code you write and run. Running the builder's existing tests does\nnot count as a probe (you may run them in addition). PROBED means executed, with its\ncommand and output shown; a check made only by reading code is reported as \"READ, not\nprobed\".\n\nSave every probe as its own file under `reviews/probes/` in your workspace, named\n`<requirement-id>-<n>.py` (a Python script, or a test file with `test_` functions, run\nwith pytest) or `<requirement-id>-<n>.sh`, run from the repository root. Its first line\nis a comment stating the requirement, the failure point and the expected outcome. First\ndelete any `reviews/probes/` an earlier attempt left. A probe file must not just call an\nexisting repository test (pytest on an existing test id, or importing and calling a test\nfunction): it makes its own check. Each PROBED line in reviews/verification.md names its\nprobe file (`reviews/probes/<file>`). {{stub_warning}}After you finish, the runtime reruns every probe\nfile on this attempt in a fresh checkout (120 s each,\n600 s in all): a probe that fails on the product is a finding the judge weighs, and a\nPROBED line whose file is missing or only calls an existing test is UNVERIFIED.\n\nEach probe states the exact command you ran and its output. If a probe fails\nfor an environment reason (import path, missing test helper), fix\nthe environment (e.g. set PYTHONPATH to the repo's test helpers) and rerun the same\nprobe; never substitute a weaker probe. A failing probe is a\ndefect finding. Stay within the time budget above; list every class you did not\nprobe as **UNCHECKED** with the requirement it belongs to.\n\n### Probe import rule\n\nEvery probe must call the changed entry points (the functions listed in\nchanged-functions.json and named in the diff) by importing them from the\nworkspace \u2014 never re-implement or copy their logic into the probe.\n{{probe_import_extra}}A non-regression probe (one that checks preserved\nbehaviour) must declare `non-regression` or `preserved behaviour` in its\nfirst-line comment.\n\n### Output format in reviews/verification.md\n\nFor each requirement, write a section:\n\n#### Requirement: <short id or summary>\n- Hunk: <file:line-range>\n- Test: <command>\n- Output: <relevant excerpt>\n- Result: CAUGHT | NOT CAUGHT | NOT APPLICABLE | UNCHECKED\n\nThen the edge-case sweep: per requirement, each class as PROBED (probe file\n`reviews/probes/<file>`, command, output, result), \"READ, not probed\", NOT APPLICABLE (why) or UNCHECKED. Then the existing verification methods below.\n\n### Judging\n- A hunk implementing a requirement or correction that no test catches when reverted:\n  BLOCKING: <path:line>: <requirement> is not caught by any test when its hunk is\n  reverted (tested with <test command>)\n  Report it as a finding of kind `check` with severity `high`. The QA judge weighs it:\n  kept as a must-fix of kind `check`, it sends the build back; nothing sends it back\n  without the judge.\n- A probe that fails is a normal defect finding:\n  BLOCKING: <path:line>: <description>\n{{verification_methods}}\nFor each finding, report it as:\nBLOCKING: <file:line>: <description with a runnable counterexample or a cited file:line chain>\nWrite the blocking marker only at the start of a finding line, in its plain form: BLOCKING: <path>: <description>. Never wrap it in backticks, a code span, or quotation marks while explaining a check or describing the parser. When discussing the marker itself, call it \"the blocking marker\". Write every real finding as a plain line outside any fenced code block, because fenced blocks are not read as findings. When you show the format as an example rather than report a finding, put the example inside a fenced code block.\n\ndesign.md is in the run directory. Do NOT read it, or strategy.json, or any review files, or the session transcripts under .refactory/workers/. You verify the change against the brief and the repository only.\n\nEnd with a line that is exactly VERDICT: PASS when there are no blocking findings, or VERDICT: FAIL when there are any.\n\n## The check runs beside this review\nThe check `{{check}}` runs at the same time, on the same commit, and is judged on its own. Do not run the whole check yourself.\n\n## Your findings are advisory\nYour report and your probes are evidence for the judge. A failing probe does not send the change back on its own: the judge decides, and re-runs what it sets aside.\n{% endif %}{% if codespec == 'yes' %}\nDo not read `codespec/` either: it is the planner's draft, and you verify against the brief and the repository only.\n{% endif %}",
-      "tools": [],
-      "timeout": 1200,
-      "max_iterations": 1,
-      "post_checks": [],
-      "retry": {
-        "on": [
-          "timeout"
-        ],
-        "times": 1,
-        "timeout_factor": 2
-      },
-      "workspace": {
-        "kind": "clone",
-        "of": "attempt",
-        "collect": "files"
-      },
       "_type": "AgentNode"
     }
   },
@@ -983,7 +880,7 @@
     },
     {
       "source": "gate_check",
-      "target": "rerun_probes",
+      "target": "synthesize_qa",
       "condition": "proceed"
     },
     {
@@ -1004,16 +901,6 @@
     {
       "source": "gate_judges",
       "target": "report",
-      "condition": "proceed"
-    },
-    {
-      "source": "gate_probes",
-      "target": "repair_probes",
-      "condition": "repair"
-    },
-    {
-      "source": "gate_probes",
-      "target": "synthesize_qa",
       "condition": "proceed"
     },
     {
@@ -1117,11 +1004,6 @@
       "condition": null
     },
     {
-      "source": "repair_probes",
-      "target": "rerun_probes",
-      "condition": null
-    },
-    {
       "source": "repair_strategy",
       "target": "review",
       "condition": null
@@ -1129,11 +1011,6 @@
     {
       "source": "report",
       "target": "install",
-      "condition": null
-    },
-    {
-      "source": "rerun_probes",
-      "target": "gate_probes",
       "condition": null
     },
     {
@@ -1274,11 +1151,9 @@
     "overwatch__system_prompt": "",
     "plan__system_prompt": "",
     "qa_director__system_prompt": "",
-    "repair_probes__system_prompt": "",
     "repair_strategy__system_prompt": "",
     "research_director__system_prompt": "",
-    "synthesize_strategy__system_prompt": "",
-    "verifier__system_prompt": ""
+    "synthesize_strategy__system_prompt": ""
   },
   "knob_specs": {
     "check_attempts": {
@@ -1713,17 +1588,6 @@
       "description": "system prompt for qa_director",
       "required": false
     },
-    "repair_probes__system_prompt": {
-      "default": "",
-      "kind": "str",
-      "lo": null,
-      "hi": null,
-      "enum": [],
-      "values": [],
-      "frozen": false,
-      "description": "system prompt for repair_probes",
-      "required": false
-    },
     "repair_strategy__system_prompt": {
       "default": "",
       "kind": "str",
@@ -1755,17 +1619,6 @@
       "values": [],
       "frozen": false,
       "description": "system prompt for synthesize_strategy",
-      "required": false
-    },
-    "verifier__system_prompt": {
-      "default": "",
-      "kind": "str",
-      "lo": null,
-      "hi": null,
-      "enum": [],
-      "values": [],
-      "frozen": false,
-      "description": "system prompt for verifier",
       "required": false
     }
   }

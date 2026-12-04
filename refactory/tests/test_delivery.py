@@ -129,7 +129,7 @@ def test_pr_body_has_summary_and_verification_and_no_original_request(tmp_path):
     assert "First paragraph of the design." in body
     assert "## Verification" in body
     assert "python tool.py" in body
-    assert "the code review, independent verification and QA" in body
+    assert "the code review and QA" in body
     assert "`tests/test_env.py::test_needs_profile`" in body
     assert "## Changes\n\n- tool.py\n" in body
     # The short description (2026-10-26): the brief is not repeated under its own heading.

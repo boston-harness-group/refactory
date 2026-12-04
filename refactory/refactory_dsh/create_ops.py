@@ -4399,12 +4399,6 @@ def prior_follow_ups_text(ctx: Any, gate: str) -> str:
     return "\n".join(f"- {fid}: {text}" for fid, text in items.items())
 
 
-def _finding_description(finding: str) -> str:
-    """Strip the optional file:line: prefix from a verifier finding for matching."""
-    m = re.match(r'\S+:\d+:\s*', finding)
-    return finding[m.end():] if m else finding
-
-
 def classify_finding_sources(entries: list[dict[str, Any]], round_num: int,
                              proceeding: bool) -> list[dict[str, Any]]:
     """Give each finding record its class, and its fate when the gate let the build through.
@@ -4417,62 +4411,3 @@ def classify_finding_sources(entries: list[dict[str, Any]], round_num: int,
                 and entry["fate"] == "unresolved"):
             entry["fate"] = "follow-up"
     return entries
-
-
-#: Where a builder answers the verifier's findings: its own output file, since a builder
-#: that works in a workspace no longer writes emit.txt (`workspace.collect` derives it).
-VERIFIER_RESPONSE_FILE = "verifier-response.md"
-
-#: The same, for a builder that works in a workspace (design_fast's), whose emit.txt is
-#: derived from its diff: its answers are its final message, saved as their own file.
-VERIFIER_RESPONSE_WORKSPACE = ("For each verifier finding, answer in your final message, which is saved as "
-                               f"{VERIFIER_RESPONSE_FILE}: the finding, then fixed, or "
-                               "rebutted: <reason> <file:line>")
-
-
-def verifier_rebuttals(ctx: Any) -> list[str]:
-    """The builder's answers to the verifier: its ``fixed`` and ``rebutted:`` lines.
-
-    Read from `VERIFIER_RESPONSE_FILE`, the builder's final message: the lines of its
-    ``## Verifier findings`` section when it has one, else every line. From that section
-    of emit.txt for a builder that still writes its emission itself.
-    """
-    if ctx.exists(VERIFIER_RESPONSE_FILE):
-        lines = ctx.read_text(VERIFIER_RESPONSE_FILE).splitlines()
-        sectioned = any(line.strip().startswith("## Verifier findings") for line in lines)
-    elif ctx.exists("emit.txt"):
-        lines = ctx.read_text("emit.txt").splitlines()
-        sectioned = True
-    else:
-        return []
-    in_section = not sectioned
-    rebuttals: list[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if sectioned and stripped.startswith("## Verifier findings"):
-            in_section = True
-            continue
-        if in_section:
-            if sectioned and (stripped.startswith("## ") or stripped.startswith("===FILE:")):
-                break
-            if "rebutted:" in stripped.lower() or "fixed" in stripped.lower():
-                rebuttals.append(stripped)
-    return rebuttals
-
-
-def record_verification_unresolved(ctx: Any, findings: list[str], rebuttals: list[str]) -> None:
-    """Write this round's verifier findings, each with the builder's rebuttal if any.
-
-    Overwatch reads the file and the pull request lists it. A round with no finding
-    empties it, so an earlier round's findings are never reported as current.
-    """
-    lines = []
-    for finding in findings:
-        desc = _finding_description(finding)
-        reb = next((r for r in rebuttals if desc.lower() in r.lower()), None)
-        lines.append(finding + (f" — {reb}" if reb else ""))
-    if lines or ctx.exists("reviews/verification-unresolved.md"):
-        ctx.write_text("reviews/verification-unresolved.md",
-                       "\n".join(lines) + ("\n" if lines else ""))
-
-

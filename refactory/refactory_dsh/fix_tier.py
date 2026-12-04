@@ -12,7 +12,7 @@ binding -- the full check, which always runs -- and narrows the rest:
 - **The self-check** is the one the change since the last self-check selects; for a package
   only its structure, because the full package check runs beside the reviews right after.
 - **The reviewers** re-review only the items they raised, against the fix diff
-  (``git diff {{fix_base}}..HEAD``); the others, the verifier and the early asks judge get a
+  (``git diff {{fix_base}}..HEAD``); the early asks judge gets a
   one-line prompt and stop. **The judges** confirm those items, and anything new the fix
   diff breaks.
 
@@ -261,7 +261,7 @@ def reviewer_template(name: str, full: str, writes: str, fix_extra: str = "") ->
 
 
 def idle_template(full: str, writes: str, line: str, who: str = "") -> str:
-    """A step that has nothing to do in a narrow round (the verifier, the early asks
+    """A step that has nothing to do in a narrow round (the early asks
     judge): it writes ``line`` to ``writes`` and stops. ``who`` is the line that says which
     step it is, kept so its prompt is still recognisably that step's."""
     return ("{% if fix_round %}" + (who + "\n" if who else "") + "A fix round: nothing for "

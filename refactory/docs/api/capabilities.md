@@ -9726,7 +9726,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": "proceed",
       "source": "gate_check",
-      "target": "rerun_probes"
+      "target": "synthesize_qa"
     },
     {
       "condition": "proceed",
@@ -9747,16 +9747,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "condition": "proceed",
       "source": "gate_judges",
       "target": "report"
-    },
-    {
-      "condition": "repair",
-      "source": "gate_probes",
-      "target": "repair_probes"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_probes",
-      "target": "synthesize_qa"
     },
     {
       "condition": "reloop",
@@ -9860,11 +9850,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "condition": null,
-      "source": "repair_probes",
-      "target": "rerun_probes"
-    },
-    {
-      "condition": null,
       "source": "repair_strategy",
       "target": "review"
     },
@@ -9872,11 +9857,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "condition": null,
       "source": "report",
       "target": "install"
-    },
-    {
-      "condition": null,
-      "source": "rerun_probes",
-      "target": "gate_probes"
     },
     {
       "condition": null,
@@ -9985,10 +9965,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "id": "gate_judges",
-      "user": false
-    },
-    {
-      "id": "gate_probes",
       "user": false
     },
     {
@@ -10152,7 +10128,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "fork_qa",
       "kind": "fork",
       "knobs": [],
-      "notes": "start the code review, the QA director's live runs, the advisory verifier and the binding check (C62)",
+      "notes": "start the code review, the QA director's live runs and the binding check",
       "role": "ceo"
     },
     {
@@ -10202,15 +10178,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.probe_rerun:gate_probes",
-      "gate_kind": "fn",
-      "id": "gate_probes",
-      "kind": "gate",
-      "knobs": [],
-      "notes": "a probe that failed of its own error (an import of a module it faked, a setup or name error in its own code) goes back to the verifier to repair, once an attempt; past that it is dropped with a note; never to the builder",
-      "role": "ceo"
-    },
-    {
       "call": "refactory_dsh.design_ops:gate_design_research",
       "gate_kind": "fn",
       "id": "gate_research",
@@ -10250,7 +10217,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "join_qa",
       "kind": "join",
       "knobs": [],
-      "notes": "wait for the check, the two reviews and the verifier",
+      "notes": "wait for the check and the two reviews",
       "role": "ceo"
     },
     {
@@ -10366,16 +10333,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "call": "",
-      "id": "repair_probes",
-      "kind": "agent",
-      "knobs": [
-        "repair_probes__system_prompt"
-      ],
-      "notes": "the verifier repairs its broken probes, in a clone of the attempt",
-      "role": "code_reviewer"
-    },
-    {
-      "call": "",
       "id": "repair_strategy",
       "kind": "agent",
       "knobs": [
@@ -10390,14 +10347,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "kind": "op",
       "knobs": [],
       "notes": "summarise what was designed",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.probe_rerun:rerun_probes",
-      "id": "rerun_probes",
-      "kind": "op",
-      "knobs": [],
-      "notes": "rerun each probe file the verifier wrote on the attempt in a scratch clone (120 s each, 600 s total, shared with the base rerun); the same probes run on the base in parallel for discrimination (wall-clock seconds in probe-results.json); a probe failing for the product is a blocking defect, one failing of its own error goes back to the verifier, a PROBED claim without a probe file of its own is unverified, a requirement no probe tells apart from the base is advisory",
       "role": "ceo"
     },
     {
@@ -10512,16 +10461,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       ],
       "notes": "spawn perspectives if needed, then compile them into one strategy",
       "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "verifier",
-      "kind": "agent",
-      "knobs": [
-        "verifier__system_prompt"
-      ],
-      "notes": "design-blind verification: apply the evidence log's methods to the brief, diff and repo; for each behaviour-changing requirement, revert the implementing hunk in the workspace clone, run the specific test, and report caught/not caught",
-      "role": "code_reviewer"
     }
   ],
   "parameters": {
@@ -10864,18 +10803,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "value": 3,
       "values": []
     },
-    "repair_probes__system_prompt": {
-      "default": "",
-      "description": "system prompt for repair_probes",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
     "repair_strategy__system_prompt": {
       "default": "",
       "description": "system prompt for repair_strategy",
@@ -11043,18 +10970,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       ],
       "value": "",
       "values": []
-    },
-    "verifier__system_prompt": {
-      "default": "",
-      "description": "system prompt for verifier",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
     }
   },
   "ports": [],
@@ -11077,7 +10992,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "afe32d65c6d679c61955db3558e4438c223662ce0a43a20e44975c35f0550b2a"
+    "reviewed_schema": "e3e21ec9823a91a37317f70df3f3a129479375965a37c032dae0741d49df9771"
   }
 }
 ```
@@ -11315,7 +11230,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
         "repair_cap",
         "check_attempt_cap"
       ],
-      "notes": "route check failures and guardedness blocks; verifier handled in gate_qa",
+      "notes": "route check failures and guardedness blocks",
       "role": "ceo"
     },
     {
@@ -11791,7 +11706,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-    "reviewed_schema": "be8648e9f6e359a5821cb111cc635ce05ee0fc4371ededeadcf9b4cbc05b943a"
+    "reviewed_schema": "1e6704bb54ef9d7bba02743a98c41d1f5d7e23b9ad29b1dad717ae8afaf79176"
   }
 }
 ```
@@ -11897,7 +11812,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": "proceed",
       "source": "gate_check",
-      "target": "rerun_probes"
+      "target": "synthesize_qa"
     },
     {
       "condition": "reloop",
@@ -11928,16 +11843,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "condition": "reloop",
       "source": "gate_pitfalls",
       "target": "research_director"
-    },
-    {
-      "condition": "repair",
-      "source": "gate_probes",
-      "target": "repair_probes"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_probes",
-      "target": "synthesize_qa"
     },
     {
       "condition": "proceed",
@@ -12046,18 +11951,8 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "condition": null,
-      "source": "repair_probes",
-      "target": "rerun_probes"
-    },
-    {
-      "condition": null,
       "source": "report",
       "target": "deliver"
-    },
-    {
-      "condition": null,
-      "source": "rerun_probes",
-      "target": "gate_probes"
     },
     {
       "condition": null,
@@ -12139,10 +12034,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "id": "gate_pitfalls",
-      "user": false
-    },
-    {
-      "id": "gate_probes",
       "user": false
     },
     {
@@ -12356,7 +12247,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "fork_qa",
       "kind": "fork",
       "knobs": [],
-      "notes": "start the code review, the QA director's live runs, the advisory verifier and the binding check (C62)",
+      "notes": "start the code review, the QA director's live runs and the binding check",
       "role": "ceo"
     },
     {
@@ -12414,15 +12305,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.probe_rerun:gate_probes",
-      "gate_kind": "fn",
-      "id": "gate_probes",
-      "kind": "gate",
-      "knobs": [],
-      "notes": "a probe that failed of its own error (an import of a module it faked, a setup or name error in its own code) goes back to the verifier to repair, once an attempt; past that it is dropped with a note; never to the builder",
-      "role": "ceo"
-    },
-    {
       "call": "refactory_dsh.design_ops:gate_design_research",
       "gate_kind": "fn",
       "id": "gate_research",
@@ -12453,7 +12335,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "join_qa",
       "kind": "join",
       "knobs": [],
-      "notes": "wait for the check, the two reviews and the verifier",
+      "notes": "wait for the check and the two reviews",
       "role": "ceo"
     },
     {
@@ -12588,29 +12470,11 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "role": "ceo"
     },
     {
-      "call": "",
-      "id": "repair_probes",
-      "kind": "agent",
-      "knobs": [
-        "repair_probes__system_prompt"
-      ],
-      "notes": "the verifier repairs its broken probes, in a clone of the attempt",
-      "role": "code_reviewer"
-    },
-    {
       "call": "refactory_dsh.design_ops:report_judged",
       "id": "report",
       "kind": "op",
       "knobs": [],
       "notes": "summarise what was designed",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.probe_rerun:rerun_probes",
-      "id": "rerun_probes",
-      "kind": "op",
-      "knobs": [],
-      "notes": "rerun each probe file the verifier wrote on the attempt in a scratch clone (120 s each, 600 s total, shared with the base rerun); the same probes run on the base in parallel for discrimination (wall-clock seconds in probe-results.json); a probe failing for the product is a blocking defect, one failing of its own error goes back to the verifier, a PROBED claim without a probe file of its own is unverified, a requirement no probe tells apart from the base is advisory",
       "role": "ceo"
     },
     {
@@ -12677,16 +12541,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       ],
       "notes": "spawn perspectives if needed, then compile them into one strategy",
       "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "verifier",
-      "kind": "agent",
-      "knobs": [
-        "verifier__system_prompt"
-      ],
-      "notes": "design-blind verification: apply the evidence log's methods to the brief, diff and repo; for each behaviour-changing requirement, revert the implementing hunk in the workspace clone, run the specific test, and report caught/not caught",
-      "role": "code_reviewer"
     },
     {
       "call": "refactory_dsh.design_ops:widen_research",
@@ -13059,18 +12913,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "value": 3,
       "values": []
     },
-    "repair_probes__system_prompt": {
-      "default": "",
-      "description": "system prompt for repair_probes",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
     "repo_owner": {
       "default": "",
       "description": "the GitHub account or organisation a new project's repository is created under (default: the account gh is logged in to)",
@@ -13207,18 +13049,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "value": "",
       "values": []
     },
-    "verifier__system_prompt": {
-      "default": "",
-      "description": "system prompt for verifier",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
     "worktree": {
       "default": true,
       "description": "work in a worktree of the target on the run's own branch; off writes the artifact under .factory/artifacts instead",
@@ -13283,7 +13113,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt \u2014 first or fix-up \u2014 runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch; a `target` that is a plain folder, in no git repository, is snapshotted into the run and only read, and its change comes back as result/changes.patch and the changed files under result/files/, with no pull request), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the \"code_graph\" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.",
-    "reviewed_schema": "dbbfda4676f359c7457e053d5dcb594e513c9589fd3f76f6e112945ab11bde29"
+    "reviewed_schema": "a1358db0e5e467e9b531257ebf2f4d16f5511620143396cd64aba9ca2e8475ed"
   }
 }
 ```
@@ -13318,8 +13148,8 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
     },
     {
       "condition": null,
-      "source": "fork_qa",
-      "target": "join_qa"
+      "source": "focused_qa",
+      "target": "gate_qa"
     },
     {
       "condition": "reloop",
@@ -13329,7 +13159,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
     {
       "condition": "proceed",
       "source": "gate_check",
-      "target": "fork_qa"
+      "target": "focused_qa"
     },
     {
       "condition": "proceed",
@@ -13373,11 +13203,6 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
     },
     {
       "condition": null,
-      "source": "join_qa",
-      "target": "gate_qa"
-    },
-    {
-      "condition": null,
       "source": "materialise",
       "target": "gate_emit"
     },
@@ -13395,11 +13220,6 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "condition": null,
       "source": "short_research",
       "target": "short_design"
-    },
-    {
-      "condition": null,
-      "source": "verifier",
-      "target": "join_qa"
     }
   ],
   "gates": [
@@ -13476,14 +13296,6 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "role": "code_reviewer"
     },
     {
-      "call": "",
-      "id": "fork_qa",
-      "kind": "fork",
-      "knobs": [],
-      "notes": "focused QA and verifier in parallel",
-      "role": "ceo"
-    },
-    {
       "call": "refactory_dsh.fast_ops:gate_check",
       "gate_kind": "fn",
       "id": "gate_check",
@@ -13494,7 +13306,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
         "check_attempt_cap",
         "fix_rounds"
       ],
-      "notes": "route check failures and guardedness blocks; verifier handled in gate_qa",
+      "notes": "route check failures and guardedness blocks",
       "role": "ceo"
     },
     {
@@ -13541,14 +13353,6 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "kind": "gate",
       "knobs": [],
       "notes": "{{design_card}}\n\nApprove the design before the artifact is written? Answer proceed to build; reloop to revise. For big repository changes, full create/design researches more deeply.",
-      "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "join_qa",
-      "kind": "join",
-      "knobs": [],
-      "notes": "wait for focused QA (verifier is optional)",
       "role": "ceo"
     },
     {
@@ -13607,16 +13411,6 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       ],
       "notes": "one focused research step: target structure, pitfalls and success check; no subagents, no perspectives",
       "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "verifier",
-      "kind": "agent",
-      "knobs": [
-        "verifier__system_prompt"
-      ],
-      "notes": "design-blind verification: apply the evidence log's methods to the brief, diff and repo",
-      "role": "code_reviewer"
     }
   ],
   "parameters": {
@@ -13860,18 +13654,6 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "value": "",
       "values": []
     },
-    "verifier__system_prompt": {
-      "default": "",
-      "description": "system prompt for verifier",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
     "worktree": {
       "default": true,
       "description": "work in a worktree of the target on the run's own branch; off writes the artifact under .factory/artifacts instead",
@@ -13914,7 +13696,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small artifact with one sequential strategist, coder and QA agent, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none (`worktree=0` writes .factory/artifacts instead; `source_project` copies a directory there). The check runs in that worktree before focused QA. It has no approval gate, so it opens no pull request: the branch is left for you to push. The coder works in a prepared clone of the last attempt, whose diff becomes the attempt.",
-    "reviewed_schema": "f250a5a135e9176a64fbefd4121a15bf515358b1e5745e5f73a12578568f59c5"
+    "reviewed_schema": "5cfbc1df85847cbf76147b1fc908aea924ccf7621a9b55c28afacd91310ae3ae"
   }
 }
 ```
@@ -13980,7 +13762,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": "proceed",
       "source": "gate_check",
-      "target": "rerun_probes"
+      "target": "synthesize_qa"
     },
     {
       "condition": "proceed",
@@ -14001,16 +13783,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "condition": "proceed",
       "source": "gate_judges",
       "target": "report"
-    },
-    {
-      "condition": "repair",
-      "source": "gate_probes",
-      "target": "repair_probes"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_probes",
-      "target": "synthesize_qa"
     },
     {
       "condition": "reloop",
@@ -14114,11 +13886,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "condition": null,
-      "source": "repair_probes",
-      "target": "rerun_probes"
-    },
-    {
-      "condition": null,
       "source": "repair_strategy",
       "target": "review"
     },
@@ -14126,11 +13893,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "condition": null,
       "source": "report",
       "target": "install"
-    },
-    {
-      "condition": null,
-      "source": "rerun_probes",
-      "target": "gate_probes"
     },
     {
       "condition": null,
@@ -14239,10 +14001,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "id": "gate_judges",
-      "user": false
-    },
-    {
-      "id": "gate_probes",
       "user": false
     },
     {
@@ -14406,7 +14164,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "fork_qa",
       "kind": "fork",
       "knobs": [],
-      "notes": "start the code review, the QA director's live runs, the advisory verifier and the binding check (C62)",
+      "notes": "start the code review, the QA director's live runs and the binding check",
       "role": "ceo"
     },
     {
@@ -14456,15 +14214,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.probe_rerun:gate_probes",
-      "gate_kind": "fn",
-      "id": "gate_probes",
-      "kind": "gate",
-      "knobs": [],
-      "notes": "a probe that failed of its own error (an import of a module it faked, a setup or name error in its own code) goes back to the verifier to repair, once an attempt; past that it is dropped with a note; never to the builder",
-      "role": "ceo"
-    },
-    {
       "call": "refactory_dsh.design_ops:gate_design_research",
       "gate_kind": "fn",
       "id": "gate_research",
@@ -14504,7 +14253,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "join_qa",
       "kind": "join",
       "knobs": [],
-      "notes": "wait for the check, the two reviews and the verifier",
+      "notes": "wait for the check and the two reviews",
       "role": "ceo"
     },
     {
@@ -14620,16 +14369,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "call": "",
-      "id": "repair_probes",
-      "kind": "agent",
-      "knobs": [
-        "repair_probes__system_prompt"
-      ],
-      "notes": "the verifier repairs its broken probes, in a clone of the attempt",
-      "role": "code_reviewer"
-    },
-    {
-      "call": "",
       "id": "repair_strategy",
       "kind": "agent",
       "knobs": [
@@ -14644,14 +14383,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "kind": "op",
       "knobs": [],
       "notes": "summarise what was designed",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.probe_rerun:rerun_probes",
-      "id": "rerun_probes",
-      "kind": "op",
-      "knobs": [],
-      "notes": "rerun each probe file the verifier wrote on the attempt in a scratch clone (120 s each, 600 s total, shared with the base rerun); the same probes run on the base in parallel for discrimination (wall-clock seconds in probe-results.json); a probe failing for the product is a blocking defect, one failing of its own error goes back to the verifier, a PROBED claim without a probe file of its own is unverified, a requirement no probe tells apart from the base is advisory",
       "role": "ceo"
     },
     {
@@ -14766,16 +14497,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       ],
       "notes": "spawn perspectives if needed, then compile them into one strategy",
       "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "verifier",
-      "kind": "agent",
-      "knobs": [
-        "verifier__system_prompt"
-      ],
-      "notes": "design-blind verification: apply the evidence log's methods to the brief, diff and repo; for each behaviour-changing requirement, revert the implementing hunk in the workspace clone, run the specific test, and report caught/not caught",
-      "role": "code_reviewer"
     }
   ],
   "parameters": {
@@ -15118,18 +14839,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "value": 3,
       "values": []
     },
-    "repair_probes__system_prompt": {
-      "default": "",
-      "description": "system prompt for repair_probes",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
     "repair_strategy__system_prompt": {
       "default": "",
       "description": "system prompt for repair_strategy",
@@ -15297,18 +15006,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       ],
       "value": "",
       "values": []
-    },
-    "verifier__system_prompt": {
-      "default": "",
-      "description": "system prompt for verifier",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
     }
   },
   "ports": [],
@@ -15331,7 +15028,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "7318042201fc7d1daa95d4b95814428d0c582c5e63826f1b4a239c423c85d146"
+    "reviewed_schema": "91f17290bad93bf50901a996865684c73957f5b42b604782fa6fd465d7607228"
   }
 }
 ```
@@ -15505,7 +15202,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
         "repair_cap",
         "check_attempt_cap"
       ],
-      "notes": "route check failures and guardedness blocks; verifier handled in gate_qa",
+      "notes": "route check failures and guardedness blocks",
       "role": "ceo"
     },
     {
@@ -15905,7 +15602,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-    "reviewed_schema": "72b0e7b960942b8d92753535c1968b77b15f2bbab21d0a2d3ddd744ec6f21caf"
+    "reviewed_schema": "bc676435938a93909f4b6718c2bbababd71ecd3b065c23fb263e499ba991e09f"
   }
 }
 ```

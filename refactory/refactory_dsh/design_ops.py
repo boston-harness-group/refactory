@@ -310,10 +310,10 @@ def late_correction_notice(run_root: Path) -> dict[str, Any] | None:
 
 
 def _update_requirements_and_corrections(ctx: Any, corrections: str) -> None:
-    """Update the ``requirements_and_corrections`` fact for the verifier's hunk-revert method.
+    """Update the ``requirements_and_corrections`` fact.
 
-    Combines the brief with the person's gate corrections so the verifier receives
-    what was asked for without reading design.md.
+    Combines the brief with the person's gate corrections so downstream nodes
+    receive what was asked for without reading design.md.
     """
     brief = str(ctx.facts.get("brief") or "")
     parts: list[str] = []
@@ -3389,31 +3389,24 @@ def _combined_sendback_bound(ctx: Any) -> int:
 
 
 def _collect_review_findings(ctx: Any) -> list[str]:
-    """Read the three review files and the verifier report, extract findings.
+    """Read the two review files, extract findings.
 
     Uses ``create_ops.blocking_findings`` — the same parser the gates and the audit
     already use.  A review file that is missing, empty or unreadable is named in the
     returned list rather than silently dropped, so the builder is told that a review it
-    should have had carries no finding.  Only the three reviews every attempt has are
-    held to that: the verifier's report is optional, and its absence means the verifier
-    branch did not run.
+    should have had carries no finding.
     """
     from refactory_dsh.create_ops import blocking_findings
 
     review_files = [
         "reviews/code-review.md",
         "reviews/qa.md",
-        "reviews/verification.md",
     ]
-    #: The two reviews every attempt has (C62). The verifier's report is optional: its
-    #: branch may not have run, and a report that is not there is not a missing review.
-    mandatory = {"reviews/code-review.md", "reviews/qa.md"}
     all_findings: list[str] = []
     notes: list[str] = []
     for path in review_files:
         if not ctx.exists(path):
-            if path in mandatory:
-                notes.append(f"{path}: not found")
+            notes.append(f"{path}: not found")
             continue
         try:
             text = ctx.read_text(path)
@@ -3421,7 +3414,6 @@ def _collect_review_findings(ctx: Any) -> list[str]:
             notes.append(f"{path}: could not read")
             continue
         if not text.strip():
-            # An existing file that is empty is named whoever wrote it.
             notes.append(f"{path}: empty")
             continue
         try:
@@ -3430,7 +3422,6 @@ def _collect_review_findings(ctx: Any) -> list[str]:
             notes.append(f"{path}: could not parse")
             continue
         all_findings.extend(findings)
-    # Name unparseable reviews alongside actual findings so the builder knows.
     all_findings.extend(notes)
     return all_findings
 
@@ -3444,7 +3435,7 @@ def _gate_check_combined_sendback(ctx: Any, check_reason: str) -> Any:
     delivers a draft marked check-failing instead of looping further.
 
     The message the builder receives names every failing test (from the check) and
-    every finding from the reviews and verifier (extracted by
+    every finding from the reviews (extracted by
     ``create_ops.blocking_findings``).
     """
     from refactory_dsh.run import BuildLoopStop
@@ -3931,13 +3922,6 @@ DESIGN_QA_REVIEWS = (
     ("reviews/qa.md", "QA director"),
 )
 
-#: The design-blind verifier's report: an optional branch of the fork, so a verifier
-#: that times out has none, and the QA judge reads the round without it.
-VERIFICATION = "reviews/verification.md"
-#: What the runtime leaves when the optional verifier gives nothing: the worker
-#: (`worker_node.main`) and the walker's fork (`nn.fork._record_missing`) write the error.
-VERIFIER_MISSING = "reviews/verifier-missing.txt"
-
 QA_SYNTHESIS = "reviews/qa-synthesized.md"
 
 
@@ -4012,12 +3996,11 @@ def _set_aside_judging(ctx: Any) -> None:
 
 
 def synthesize_qa(ctx: Any) -> dict[str, Any]:
-    """Op: put this attempt's reviews, its check and its scope in one document for the QA judge.
+    """Op: put this attempt's reviews, its check and its scope in one document for the judge.
 
     Each review goes in whole and unread: nothing here looks for findings, markers or
-    verdicts, so how a reviewer words its report decides nothing. The verifier's report
-    goes in when there is one. A review that left nothing is said to be missing, because
-    an absent review is not a passed one.
+    verdicts, so how a reviewer words its report decides nothing. A review that left
+    nothing is said to be missing, because an absent review is not a passed one.
 
     It also starts the round's judging: the last round's verdicts, evidence map and audit
     are set aside (`_set_aside_judging`), and the judges' reread counts start again.
@@ -4036,22 +4019,6 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
             missing.append(name)
             sections.append(f"## {name} (the {who})\n\nNO REPORT: the {who} left nothing "
                             "for this attempt. An absent review is not a passed one.")
-    verification = ctx.read_text(VERIFICATION).strip() if ctx.exists(VERIFICATION) else ""
-    verifier_missing = ""
-    if verification:
-        sections.append(f"## {VERIFICATION} (the design-blind verifier)\n\n{verification}")
-    elif ctx.exists(VERIFIER_MISSING):
-        # The verifier is optional, so a missing one does not stop the round, but the judges
-        # weigh the change knowing its checks did not run, and why (a timeout is retried
-        # once first: `design.TIMEOUT_RETRY`).
-        why = ctx.read_text(VERIFIER_MISSING).strip()
-        verifier_missing = ("timed out twice" if "timed out twice" in why
-                            else "timed out" if "timed out" in why else "failed")
-        sections.append(
-            f"## {VERIFICATION} (the design-blind verifier)\n\nVERIFIER MISSING "
-            f"({verifier_missing}): the design-blind verifier left no report for this "
-            "attempt, so none of its checks ran. Weigh the change without them; an absent "
-            f"verification is not a passed one.\n\nWhy: {why[:800]}")
     record = ctx.read_json("check-record.json", {}) if ctx.exists("check-record.json") else {}
     status = record.get("status") if isinstance(record, dict) else None
     check = (f"## The check\n\n`{ctx.facts.get('check') or ''}` "
@@ -4061,28 +4028,12 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
     changes = _design_section(ctx, "Changes")
     body = (
         "# QA synthesis\n\n"
-        f"{len(DESIGN_QA_REVIEWS) - len(missing)} of {len(DESIGN_QA_REVIEWS)} reviews reported"
-        + (", and the design-blind verifier" if verification else
-           f"; the design-blind verifier is missing ({verifier_missing})" if verifier_missing
-           else "") + ".\n\n"
+        f"{len(DESIGN_QA_REVIEWS) - len(missing)} of {len(DESIGN_QA_REVIEWS)} reviews reported.\n\n"
         + "\n\n".join(sections) + "\n\n"
         + check.rstrip() + "\n\n"
         + "## The diff stat\n\n```\n" + _diff_stat(ctx) + "\n```\n\n"
         + "## The design's Changes\n\n" + (changes or "(design.md has no Changes section)") + "\n"
     )
-    # The verifier's probe files, rerun by `probe_rerun.rerun_probes` before this step.
-    # Only when there is something to show: a verifier that gave nothing has no probes.
-    from refactory_dsh.probe_rerun import RESULTS_MD, read_results
-    found = read_results(ctx)
-    probe_text = (ctx.read_text(RESULTS_MD).strip()
-                  if (found.get("probes") or found.get("unverified")) and ctx.exists(RESULTS_MD)
-                  else "")
-    if probe_text:
-        body += (f"\n\n## {RESULTS_MD} (the verifier's probe files, rerun by the runtime)\n\n"
-                 "A failing probe is a defect the gate sends back unless the judge names "
-                 "it a brief conflict; a PROBED claim with no probe file of its own is "
-                 "UNVERIFIED; a requirement whose probes all pass on the base too is "
-                 "listed for the person (advisory).\n\n" + probe_text + "\n")
     body += _not_built_section(ctx)
     body += _updated_tests_section(ctx)
     # The platform's and the success author's cases, run beside the reviews: advice for
@@ -4423,13 +4374,12 @@ def _quoting(ctx: Any, note: str, name: str) -> str:
 def _unverified_follow_ups(ctx: Any) -> list[str]:
     """The requirements nothing verified, as follow-ups for the pull request (C52).
 
-    A requirement the overwatch's evidence map marks ``unverified``, and a verifier PROBED
-    claim with no probe file of its own (`probe_rerun`), are listed for the person. They
-    never send the change back and never start another review round: an ask that is in
-    fact not built is a judge's must-fix item (``kind`` ``ask``), and that blocks.
+    A requirement the overwatch's evidence map marks ``unverified`` is listed for
+    the person. They never send the change back and never start another review round:
+    an ask that is in fact not built is a judge's must-fix item (``kind`` ``ask``),
+    and that blocks.
     """
     from refactory_dsh import authoring_evidence as evidence
-    from refactory_dsh import probe_rerun
 
     audit: Any = {}
     if ctx.exists(evidence.AUDIT):
@@ -4440,8 +4390,6 @@ def _unverified_follow_ups(ctx: Any) -> list[str]:
     requirements = audit.get("requirements", []) if isinstance(audit, dict) else []
     unverified = [req for req in requirements
                   if isinstance(req, dict) and req.get("status") == "unverified"]
-    unverified += [item for item in probe_rerun.read_results(ctx).get("unverified", [])
-                   if isinstance(item, dict)]
     return list(dict.fromkeys(
         f"not verified (advisory): {req.get('id', '?')} — "
         f"{req.get('requirement', req.get('text', '?'))}" for req in unverified))
@@ -4471,17 +4419,6 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
         found += [{"id": f"{letter}{number}", "source": source, "text": text}
                   for number, text in enumerate(dict.fromkeys(core), 1)]
     return found
-
-
-def verifier_findings(ctx: Any) -> list[dict[str, str]]:
-    """The verifier's findings with ids (``V1``, ``V2``...): advisory, never blocking alone."""
-    from refactory_dsh.create_ops import blocking_findings, split_core
-
-    if not ctx.exists(VERIFICATION):
-        return []
-    core, _ = split_core(blocking_findings(ctx.read_text(VERIFICATION)))
-    return [{"id": f"V{n}", "source": "verifier", "text": text}
-            for n, text in enumerate(dict.fromkeys(core), 1)]
 
 
 def _findings_section(findings: list[dict[str, str]]) -> str:
@@ -4582,48 +4519,6 @@ def _final_judgment(ctx: Any, name: str, verdicts: tuple[str, ...], *, who: str,
 #: How `gate_judges` names the judge in what it sends the builder and lists unresolved.
 _JUDGE = "judge"
 
-#: The field a probe's entry in ``probe-results.json`` carries when the runtime reran it
-#: against the run's own copies of the input and it failed there too (`probe_rerun`, C50,
-#: builder L).
-PROBE_CONFIRMED = "confirmed_on_run_copies"
-
-
-def _probe_items(failing: list[dict[str, str]], judgment: Any,
-                 confirmed: set[str]) -> tuple[list[dict[str, str]], list[str]]:
-    """``(blocking, notes)``: what the verifier's failing probes do (C62: the verifier is
-    advisory).
-
-    A failing probe never sends the change back by itself: the judge keeps it in must_fix,
-    or it is a follow-up for the pull request. The exception is one the runtime confirmed
-    on the run's own copies (`PROBE_CONFIRMED`): the judge cannot set that aside without
-    the check it re-ran that shows it is not real (`judges.DISMISSED_KEYS` ``rerun``), or a
-    brief conflict the person settles. A probe the judge already keeps is not listed twice.
-    """
-    from refactory_dsh import judges
-
-    kept_where = {Path(item.get("where", "")).name for item in (judgment.must_fix if judgment else ())}
-    dismissals = {Path(item["probe"]).name: item for item in (judgment.dismissed if judgment else ())
-                  if item.get("probe")}
-    blocking: list[dict[str, str]] = []
-    notes: list[str] = []
-    for item in failing:
-        name = Path(item["where"]).name
-        if name in kept_where:
-            continue
-        why = dismissals.get(name, {})
-        if why.get("conflicts_with"):
-            notes.append(f"brief conflict for the person to settle: {item['where']} "
-                         f"({item['what']}) conflicts with the ask \"{why['conflicts_with']}\""
-                         + (f" — {why['why']}" if why.get("why") else ""))
-        elif name in confirmed and not str(why.get("rerun") or "").strip():
-            blocking.append({**item, "why": (item.get("why") or "") + " (confirmed on the run's "
-                             "own copies; the judge did not re-run it)"})
-        else:
-            notes.append(f"verifier probe (advisory): {item['where']} ({item['what']})"
-                         + (f" — set aside by the judge: {why.get('why')}" if why else ""))
-    return blocking, notes
-
-
 def _kept_findings(findings: list[dict[str, str]]) -> list[dict[str, str]]:
     """The round's findings the judge left unaccounted for after its reread: they go back
     to the builder as must-fix items (`_unaccounted`)."""
@@ -4712,9 +4607,7 @@ def gate_judges(ctx: Any) -> Any:
     Then the verdict. What holds the change back: a ``redo`` naming an item that blocks
     (`judges.blocks`) or a correction it could not judge; a correction it finds not met,
     whatever its verdict; a round finding it left unaccounted for after its reread
-    (`_unaccounted`); and a verifier probe the runtime confirmed on the run's own copies
-    that the judge set aside without a re-run (`_probe_items`; any other failing probe is
-    advisory). All of it goes to the builder as one list, spending one review attempt
+    (`_unaccounted`). All of it goes to the builder as one list, spending one review attempt
     (`_send_back`), as a fix round when every item is exact (`_fix_round`); at the review
     limit, or the overall attempts limit, the change goes to the report as a draft listing
     it unresolved. Otherwise the change goes to the report, with the judge's follow-ups, its
@@ -4723,7 +4616,7 @@ def gate_judges(ctx: Any) -> Any:
     sending the builder back cannot repair a judge's file.
     """
     from refactory_dsh import authoring_evidence as evidence
-    from refactory_dsh import judges, probe_rerun
+    from refactory_dsh import judges
     from refactory_dsh.create_ops import prior_follow_ups_text, record_follow_ups
 
     # ── structural, before the verdict is read ──
@@ -4747,15 +4640,8 @@ def gate_judges(ctx: Any) -> Any:
     stop = judges.unavailable(ow) if ow is not None else ""
     if stop:
         evidence.stop_unrepairable("unavailable", stop)
-    probe_results = probe_rerun.read_results(ctx)
-    confirmed = {Path(str(entry.get("file") or "")).name
-                 for entry in probe_results.get("probes", []) or []
-                 if isinstance(entry, dict) and entry.get(PROBE_CONFIRMED)}
-    probe_blocking, probe_notes = _probe_items(probe_rerun.defects(probe_results), ow, confirmed)
-    not_on_base = probe_rerun.base_revert_findings(probe_results)
-
     blocking = [*(ow.blocking if ow is not None and ow.verdict == "redo" else []),
-                *_kept_findings(_unaccounted(ctx, ow)), *probe_blocking]
+                *_kept_findings(_unaccounted(ctx, ow))]
     unmet = list(ow.unmet) if ow is not None else []
     unjudged = list(ow.unjudged) if ow is not None and ow.verdict == "redo" else []
     lines = [*structural, *(judges.must_fix_line(item) for item in blocking),
@@ -4768,16 +4654,14 @@ def gate_judges(ctx: Any) -> Any:
     required = [item["id"] for item in (ctx.read_json(evidence.EVIDENCE, {}) or {}).get("requirements", [])
                 if isinstance(item, dict) and item.get("kind") in ("correction", "constraint")]
     judged = {item["id"] for item in (ow.corrections if ow is not None else ())}
-    follow = [*(ow.follow_ups if ow is not None else ()), *probe_notes,
+    follow = [*(ow.follow_ups if ow is not None else ()),
               *(f"{judges.must_fix_line(item)}{_held_suffix(ow)}"
                 for item in (ow.must_fix if ow is not None else ()) if item not in blocking),
               *(f"correction {judges.correction_line(item)} (the judge could not judge it)"
                 for item in (ow.unjudged if ow is not None and ow.verdict != "redo" else ())),
               *(f"correction {key}: the judge did not judge it"
                 for key in required if ow is not None and key not in judged),
-              *([unread] if unread else []), *not_on_base, *_unverified_follow_ups(ctx),
-              *(f"verifier finding (advisory): {f['id']} — {f['text']}"
-                for f in verifier_findings(ctx))]
+              *([unread] if unread else []), *_unverified_follow_ups(ctx)]
 
     if lines:
         body = ["The judge sent the change back. Fix each of these:", *(f"- {line}" for line in lines)]

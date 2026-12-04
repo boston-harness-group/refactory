@@ -247,7 +247,7 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False, package: bo
     gate_qa_reads = (
         ("focused-qa.json", "focused-check.json", "focused-source.json",
          "authoring-evidence.json", "intent-audit.json")
-        + (("changed-functions.json", "reviews/verification.md", "emit.txt", "verifier-response.md")
+        + (("changed-functions.json", "emit.txt")
            if design else ())
     )
     from refactory_dsh.delta_review import FACTS as _DELTA_FACTS
@@ -289,38 +289,10 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False, package: bo
                       OPEN_FINDINGS_FACT, ROUNDS_USED_FACT),
             knobs=("repair_attempts", "repair_cap", "check_attempt_cap") + (("fix_rounds",) if design else ()),
             max_iterations=12,
-            notes="route check failures and guardedness blocks; verifier handled in gate_qa",
+            notes="route check failures and guardedness blocks",
         ))
         graph.connect("focused_check", "gate_check")
         graph.connect("gate_check", "emit", condition="reloop")
-    if design:
-        from refactory_dsh.verification import VERIFIER_PROMPT, VERIFIER_TIMEOUT_S
-        from refactory_dsh.build_loop import VERIFIER_ADVISORY_NOTE
-        graph.add(Node(
-            "verifier", "agent",
-            prompt_template=VERIFIER_PROMPT + VERIFIER_ADVISORY_NOTE,
-            timeout_s=VERIFIER_TIMEOUT_S,
-            reads=("brief.json", "changes.diff"),
-            writes=("reviews/verification.md",),
-            produces=("verification",),
-            role="code_reviewer",
-            resource_role="final_validation",
-            notes="design-blind verification: apply the evidence log's methods "
-                  "to the brief, diff and repo",
-        ))
-        graph.add(Node("fork_qa", "fork",
-                       targets=("focused_qa", "verifier"),
-                       optional_targets=("verifier",),
-                       notes="focused QA and verifier in parallel"))
-        graph.add(Node("join_qa", "join",
-                       sources=("focused_qa",),
-                       notes="wait for focused QA (verifier is optional)"))
-        graph.connect("gate_check", "fork_qa", condition="proceed")
-        graph.connect("fork_qa", "join_qa")
-        graph.connect("verifier", "join_qa")
-        graph.connect("join_qa", "gate_qa")
-        graph.connect("gate_qa", "emit", condition="reloop")
-    elif package:
         graph.connect("gate_check", "focused_qa", condition="proceed")
         graph.connect("focused_qa", "gate_qa")
         graph.connect("gate_qa", "emit", condition="reloop")
@@ -655,7 +627,6 @@ class DesignFastMode(DesignMode):
         )
 
         from refactory_dsh.build_loop import BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_BRIEFING_FAST
-        from refactory_dsh.create_ops import VERIFIER_RESPONSE_FILE
         graph.add(Node(
             "emit", "agent", role="builder", resource_role="work",
             prompt_template=(
@@ -670,12 +641,9 @@ class DesignFastMode(DesignMode):
                 + WORKSPACE_BRIEFING_FAST
                 + "\n## Writing tests\n" + TEST_RULES
                 + "The runtime runs the requested check and one focused QA review next. Preserve all "
-                "requested behavior. Do not invoke downstream graph operations yourself. When the "
-                "repair feedback names verifier findings, answer each in your final message: the "
-                "finding, then fixed, or rebutted: <reason> <file:line>. The final message is saved "
-                f"as {VERIFIER_RESPONSE_FILE}.\n"
+                "requested behavior. Do not invoke downstream graph operations yourself.\n"
             ), reads=("brief.json", "design.md", "source-manifest.json", "repair.txt", "check-record.json"),
-            writes=(repo_change.EMIT_FILE, VERIFIER_RESPONSE_FILE), produces=("emit",),
+            writes=(repo_change.EMIT_FILE,), produces=("emit",),
             feedback_keys=("repair_feedback",),
             workspace=dict(BUILDER_WORKSPACE),
             timeout_s=BUILDER_TIMEOUT_S,
