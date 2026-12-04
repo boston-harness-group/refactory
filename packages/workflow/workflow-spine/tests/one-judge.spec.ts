@@ -2,8 +2,8 @@
  * The review round with one judge (C62), on the spine, as Python lowers design and create.
  *
  * The review fork runs the code reviewer (which also runs the artifact), the QA director,
- * the advisory verifier and the binding check. After the probe rerun, the synthesis and
- * the correction audit, the one judge (`overwatch`) decides; its read gate asks it alone
+ * and the binding check. After the synthesis and the correction audit, the one judge
+ * (`overwatch`) decides; its read gate asks it alone
  * again (`reread`), and `gate_judges` sends the builder back once (`reloop`) or goes on to
  * the report.
  */
@@ -57,9 +57,9 @@ describe.each(modes)('$name: one judge', ({ graph }) => {
 
   it('wires the review fork, the judge, its read gate and the gate', () => {
     const fork = graph.nodes.fork_qa
-    expect(fork?.targets).toEqual(['code_reviewer', 'qa_director', 'verifier', 'check'])
-    expect(fork?.optional_targets).toEqual(['verifier'])
-    expect(graph.nodes.join_qa?.sources).toEqual(['check', 'code_reviewer', 'qa_director', 'verifier'])
+    expect(fork?.targets).toEqual(['code_reviewer', 'qa_director', 'check'])
+    expect(fork?.optional_targets).toEqual([])
+    expect(graph.nodes.join_qa?.sources).toEqual(['check', 'code_reviewer', 'qa_director'])
     const out = (id: string) => graph.edges.filter(edge => edge.source === id)
       .map(edge => [edge.condition ?? null, edge.target])
     expect(out('audit_corrections')).toEqual([[null, 'overwatch']])
