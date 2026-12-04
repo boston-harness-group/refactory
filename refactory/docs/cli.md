@@ -189,7 +189,9 @@ installed copy.
 | `refactory graph-op <package>/<mode> <operator> --args '<json>'` | apply one operator (`loop`, `route`, `insert`, `parallelize`, `fallback`, `map`, ...) to the mode as a change to its code, print the diff, and record it. |
 | `refactory graph-op <package>/<mode> <operator> --args '<json>' --dry-run` | print the change it would make, and change nothing. |
 
-The command imports the package and runs its code (its `__init__.py` and the mode's
+Of the outer loop's checks on a proposal it leaves out three: the integrity judge (a
+model call), the smoke run on train items, and the run's operator preset (any operator
+in the catalogue may be named). The command imports the package and runs its code (its `__init__.py` and the mode's
 module) to load the mode, so a package in a project's `.factory/packages` is refused
 until you trust that project (`refactory trust <folder>`), as `refactory list` asks.
 The mode's class is loaded from its source file, and the operator goes through the same
@@ -218,7 +220,9 @@ settings it added, and the values it set. At install the delivered mode is loade
 delivered code, and an op is carried only while everything it made is there; one whose
 structure the builder later removed, or which never reached an attempt, is not; nor is
 one whose step or mode was renamed afterwards (the install says how many it dropped and
-why, and never fails over the record). Of several ops that added the same steps, only the
+why, and never fails over the record; the delivered code is read in the sandbox, never
+in the install's own process). Ops recorded by an earlier create or edit are checked the
+same way, and a record of the wrong shape, or one that shows no change, is not carried. Of several ops that added the same steps, only the
 last is carried. The
 install appends those ops to `graph_ops` in the installed package's `.origin.json`, after
 any an earlier create or edit recorded (those are kept as they are).
