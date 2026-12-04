@@ -198,13 +198,11 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     readFileSync(join(__dirname, 'fixtures', 'design-graph.json'), 'utf8'),
   ) as WorkflowGraph
 
-  it('fork_qa in the regenerated fixture has optional_targets: ["verifier"]', () => {
+  it('fork_qa in the regenerated fixture has the code reviewer, qa director and check', () => {
     const s = new Spine(graph)
     const forkView = s.view('fork_qa')
-    // C62: the code reviewer (which runs the artifact too), the QA director, the advisory
-    // verifier and the binding check; no health checker, no early asks judge.
-    expect(forkView.optional_targets).toEqual(['verifier'])
-    expect(forkView.targets).toEqual(['code_reviewer', 'qa_director', 'verifier', 'check'])
+    expect(forkView.optional_targets).toEqual([])
+    expect(forkView.targets).toEqual(['code_reviewer', 'qa_director', 'check'])
   })
 
   /** A node's out edges in the fixture, as [target, condition] pairs, sorted. */
