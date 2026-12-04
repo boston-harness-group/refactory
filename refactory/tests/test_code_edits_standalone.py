@@ -80,3 +80,21 @@ def test_the_load_check_refuses_a_name_the_file_never_imports(tmp_path, monkeypa
     else:
         raise AssertionError("a file that never imports `nn` loaded")
     assert _imports_on_its_own(tmp_path, broken).returncode != 0
+
+
+def test_a_changed_file_is_never_served_from_the_cache(tmp_path, monkeypatch):
+    """Parses and compiled code are kept per source TEXT: the same file path with new
+    text loads the new text (an edit between two primitives is seen by the second)."""
+    _package(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    path = str(tmp_path / "standalone_pkg" / "base.py")
+    first = BASE
+    second = BASE.replace('"Draft it."', '"Draft it again."')
+    _, a = load_mode_from_source(first, "Base", package="standalone_pkg", source_file=path)
+    _, b = load_mode_from_source(second, "Base", package="standalone_pkg", source_file=path)
+    assert a["knobs"]["draft_task"]["value"] == "Draft it."
+    assert b["knobs"]["draft_task"]["value"] == "Draft it again."
+    out = apply_code_op(second, "Base", {"op": "set_knob", "name": "draft_task",
+                                         "value": "Third."}, package="standalone_pkg")
+    assert not isinstance(out, Refusal), out
+    assert out.state["knobs"]["draft_task"]["value"] == "Third."
