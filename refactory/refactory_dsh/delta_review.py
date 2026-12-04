@@ -8,11 +8,19 @@ differently).  New findings are allowed **only on lines the repair changed**.
 A finding ``not fixed`` twice becomes unresolved: it is carried to the judge or gate
 with full context, with no third loop.
 
+The module also provides **delta overwatch** support (`DELTA_OVERWATCH`): on round 2 and
+later the overwatch reads only the new or changed findings, the fix diff since the last
+round, and the prior verdict's corrections and accounting, skipping asks and corrections
+already proven.  It must still account for every open finding id.
+
 The module provides:
 - `DeltaFindings`: the per-reviewer finding state across rounds.
 - `delta_facts`: the facts a delta round sets for each reviewer.
 - `delta_reviewer_prompt`: the conditional prompt for a focused_qa delta round.
 - `is_unresolved`: whether a finding hit the two-strike limit.
+- `format_prior_overwatch`: format the prior overwatch verdict as a delta summary.
+- `delta_overwatch_facts`: the facts a send-back sets for the delta overwatch.
+- `cleared_overwatch`: clear delta-overwatch facts for a full round.
 """
 
 from __future__ import annotations
@@ -172,3 +180,69 @@ def delta_reviewer_prompt_full(name: str, full_prompt: str, writes: str) -> str:
         "{% if delta_findings_text %}" + delta
         + "{% else %}" + RISKIEST_FIRST + full_prompt + "{% endif %}"
     )
+
+
+# ── delta overwatch ──────────────────────────────────────────────────────────
+
+#: The fact carrying the prior overwatch verdict's summary for a delta round.
+DELTA_OVERWATCH = "delta_overwatch"
+
+#: The fact carrying the prior verdict's corrections, formatted for the delta prompt.
+DELTA_OVERWATCH_PRIOR = "delta_overwatch_prior"
+
+#: The facts a gate that sets up delta-overwatch rounds must produce.
+OVERWATCH_FACTS = (DELTA_OVERWATCH, DELTA_OVERWATCH_PRIOR)
+
+
+def format_prior_overwatch(judgment: Any) -> str:
+    """Format the prior overwatch verdict as a delta summary for round 2+.
+
+    Lists each correction the judge decided (met / not met / not judged) and each
+    must-fix item, so the delta overwatch can carry forward what was settled and
+    focus on what changed.
+    """
+    from refactory_dsh import judges
+
+    lines: list[str] = []
+    if judgment is None:
+        return "(no prior overwatch verdict)"
+
+    lines.append(f"Prior verdict: {judgment.verdict}")
+
+    if judgment.corrections:
+        lines.append("\n## Prior corrections accounting")
+        for item in judgment.corrections:
+            lines.append(f"- {judges.correction_line(item)}")
+
+    if judgment.must_fix:
+        lines.append("\n## Prior must-fix items")
+        for item in judgment.must_fix:
+            lines.append(f"- {judges.must_fix_line(item)}")
+
+    if judgment.dismissed:
+        lines.append("\n## Prior dismissed findings")
+        for item in judgment.dismissed:
+            fid = item.get("finding_id", "")
+            why = item.get("why", "")
+            rerun = item.get("rerun", "")
+            line = f"- {fid}: {item.get('finding', '')}"
+            if why:
+                line += f" — {why}"
+            if rerun:
+                line += f" (re-ran: {rerun})"
+            lines.append(line)
+
+    return "\n".join(lines)
+
+
+def delta_overwatch_facts(prior_text: str) -> dict[str, str]:
+    """The facts a send-back sets for the delta overwatch on round 2+."""
+    return {
+        DELTA_OVERWATCH: "yes",
+        DELTA_OVERWATCH_PRIOR: prior_text,
+    }
+
+
+def cleared_overwatch() -> dict[str, str]:
+    """Clear delta-overwatch facts for a full (round 1) or proceed round."""
+    return {DELTA_OVERWATCH: "", DELTA_OVERWATCH_PRIOR: ""}

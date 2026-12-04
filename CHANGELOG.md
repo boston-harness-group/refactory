@@ -11,6 +11,7 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 - **Console verbs show real help.** `refactory --help` lists every verb with a one-line description, and `refactory <verb> --help` prints that verb's usage from the console's own parser.
 - **Create mode on design's build loop.** Create runs on the same build loop as design: one judge (the overwatch), every core finding tracked by id, and confirm-the-fix rounds that re-review only what was sent back.
 - **Short front end for create_fast and design_fast.** Both fast modes get a short research and short design through the shared front end; the design card at the strategy gate auto-proceeds in headless runs.
+- **Delta overwatch (option B).** On round 2 and later, the overwatch runs as a delta: it reads only the new or changed findings, the fix diff since the last round, and the prior verdict's corrections and accounting, skipping asks and corrections already proven. Must still account for every open finding id. The delta prompt is less than half the size of the full prompt. Affects design and create full modes (fast modes do not run overwatch).
 - **Frozen-knob guard.** A revision that changes a frozen knob's default is refused: frozen knobs control speed or infrastructure, not quality. Turn it off with `allow_regression`.
 - **Knob advice in hygiene.** The package check advises the builder when an unfrozen speed knob has no effect, detected by AST analysis of the ops.
 

@@ -434,15 +434,28 @@ UPDATED_TESTS_NOTE = (
 #: The single judge (C62): what holds the change back, decided from the reviews and the
 #: check by the one judge, which keeps the overwatch's duties (the person's corrections,
 #: acceptance, the evidence map). Node ``overwatch``, verdict ``overwatch-verdict.json``.
-OVERWATCH_PROMPT = (
-    "Artifact name: {{name}}\nBrief: {{brief}}\n"
+#:
+#: On round 2 and later (``delta_overwatch`` set), the overwatch runs as a delta: it reads
+#: only the new or changed findings, the fix diff since the last round, and the prior
+#: verdict's corrections and accounting.  It skips re-verifying corrections already met and
+#: asks already proven.  It must still account for every open finding id.
+
+#: The preamble shared by both the full and delta overwatch prompts: artifact identity,
+#: the correction audit, and what sent this attempt back.
+_OVERWATCH_PREAMBLE = (
+    "Artifact name: {{name}}\n"
     "Artifact directory (absolute): {{artifact}}\n"
-    "Read and run the delivered files at this exact path; do not infer it "
-    "from your working directory. {{change}}\n\n"
     "The check it must pass: {{check}}\n\n"
-    "## Corrections the person gave when approving the design\n{{gate_corrections}}\n\n"
     "## The correction audit\n{{correction_audit}}\n\n"
     "## What sent this attempt back\n{{review_feedback}}\n\n"
+)
+
+#: The context section of a full (round 1) overwatch prompt.
+_OVERWATCH_FULL_HEAD = (
+    "Brief: {{brief}}\n"
+    "Read and run the delivered files at this exact path; do not infer it "
+    "from your working directory. {{change}}\n\n"
+    "## Corrections the person gave when approving the design\n{{gate_corrections}}\n\n"
     "## What to read\n"
     "In the run directory: `reviews/qa-synthesized.md` holds, in full, this attempt's "
     "code review and the QA director's live runs, the design-blind verifier's report and "
@@ -481,7 +494,34 @@ OVERWATCH_PROMPT = (
     "you find not met (`\"met\": false`) sends the change back whatever your verdict.\n\n"
     "The design-blind verifier is advisory: its report and its probes are evidence and "
     "findings for you. A failing probe holds the change back only when you keep it, under "
-    "the rule below. " + ACCOUNT_RULE + " " + DISMISS_RULE + " " + PROBE_CONFLICT_RULE + "\n\n"
+    "the rule below. "
+)
+
+#: The context section of a delta (round 2+) overwatch prompt.
+_OVERWATCH_DELTA_HEAD = (
+    "## Delta overwatch — re-judge only what changed since your last verdict\n"
+    "## Your prior verdict\n{{delta_overwatch_prior}}\n\n"
+    "## What to read\n"
+    "In the run directory: `reviews/qa-synthesized.md` holds this attempt's reviews, "
+    "the check's result, the diff stat, and the findings you must account for, each "
+    "with its id. `changes.diff` holds the change. Read the `## Findings to account "
+    "for` section of qa-synthesized.md and the correction audit.\n\n"
+    "You are the judge, in a delta round. The builder repaired the findings your prior "
+    "verdict sent back. Focus on what changed:\n"
+    "- For each **correction you already found met** in your prior verdict, carry it "
+    "forward as met unless the correction audit now shows it regressed.\n"
+    "- For each **correction you found not met**, check whether the repair addressed it.\n"
+    "- For each **ask you already verified** (ran a command or cited evidence), carry it "
+    "forward unless the repair broke it.\n"
+    "- For **new or changed findings** in this round's reviews, judge each on its "
+    "substance against the code.\n"
+    "- You may raise new findings **only on lines the repair changed**.\n\n"
+)
+
+#: The tail shared by both the full and delta overwatch prompts: the rules, the verdict
+#: format, and the reread/finish conditionals.
+_OVERWATCH_TAIL = (
+    ACCOUNT_RULE + " " + DISMISS_RULE + " " + PROBE_CONFLICT_RULE + "\n\n"
     + JUDGE_RULE
     + "Two reviewers reporting the same defect is one must_fix item.\n"
     "Write `" + judges.OVERWATCH_VERDICT + "` in the run directory holding one JSON "
@@ -497,6 +537,13 @@ OVERWATCH_PROMPT = (
     "met. " + JUDGE_UNAVAILABLE + "\n"
     "{% if finish_items_check %}{{finish_items_check}}{% endif %}"
     "{{overwatch_reread}}"
+)
+
+OVERWATCH_PROMPT = (
+    _OVERWATCH_PREAMBLE
+    + "{% if delta_overwatch %}" + _OVERWATCH_DELTA_HEAD
+    + "{% else %}" + _OVERWATCH_FULL_HEAD + "{% endif %}"
+    + _OVERWATCH_TAIL
 )
 
 
@@ -708,7 +755,7 @@ def wire_judged_qa(
         # It starts each round's judging: the last round's verdict is set aside and the
         # judge's rereads start again.
         produces=("qa", "qa_missing", "overwatch_rereads", "overwatch_reread",
-                  "correction_audit"),
+                  "correction_audit", *delta_review.OVERWATCH_FACTS),
         notes="put this attempt's reviews, its check and its scope in one document, "
               "unread; an absent review is not a passed one",
     ))
@@ -761,7 +808,8 @@ def wire_judged_qa(
         produces=("qa_gate", "overwatch_review", "draft_delivery", "qa_unresolved",
                   "overwatch_unresolved", "finish_rounds",
                   OPEN_FINDINGS_FACT, ROUNDS_USED_FACT,
-                  *fix_tier.FACTS, *delta_review.FACTS),
+                  *fix_tier.FACTS, *delta_review.FACTS,
+                  *delta_review.OVERWATCH_FACTS),
         knobs=("fix_rounds",),
         max_iterations=6,
         notes="decide from the judge's verdict: what it holds the change back for, and "

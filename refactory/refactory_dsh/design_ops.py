@@ -3973,6 +3973,25 @@ JUDGING_FILES = ("qa-judge.json", "overwatch-verdict.json", "intent-audit.json",
 JUDGING_HISTORY = Path(".refactory") / "judging"
 
 
+def _capture_prior_overwatch(ctx: Any) -> None:
+    """Read the prior overwatch verdict before it is set aside, for a possible delta round.
+
+    The summary is stored in the ``delta_overwatch_prior`` fact so that `gate_judges` can
+    set up a delta overwatch on round 2+ without reading the file again (it was moved).
+    """
+    from refactory_dsh import delta_review, judges
+
+    if not ctx.path(judges.OVERWATCH_VERDICT).is_file():
+        ctx.set_fact(delta_review.DELTA_OVERWATCH_PRIOR, "")
+        return
+    try:
+        judgment = judges.read(ctx, judges.OVERWATCH_VERDICT, judges.OVERWATCH_VERDICTS)
+        ctx.set_fact(delta_review.DELTA_OVERWATCH_PRIOR,
+                     delta_review.format_prior_overwatch(judgment))
+    except judges.Unreadable:
+        ctx.set_fact(delta_review.DELTA_OVERWATCH_PRIOR, "")
+
+
 def _set_aside_judging(ctx: Any) -> None:
     """Move the last round's judging files out of the run directory, keeping them.
 
@@ -4002,7 +4021,10 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
 
     It also starts the round's judging: the last round's verdicts, evidence map and audit
     are set aside (`_set_aside_judging`), and the judges' reread counts start again.
+    Before setting aside, the prior overwatch verdict is captured for a possible delta
+    round (`delta_review.format_prior_overwatch`).
     """
+    _capture_prior_overwatch(ctx)
     _set_aside_judging(ctx)
     sections: list[str] = []
     missing: list[str] = []
@@ -4629,7 +4651,8 @@ def _held_suffix(judgment: Any) -> str:
 def _set_delta_facts_full(ctx: Any, blocking: list[dict[str, str]]) -> None:
     """Set delta-round facts for the next review cycle in full modes.
 
-    Uses the C62 finding IDs (R1, Q1, ...) from the round's findings."""
+    Uses the C62 finding IDs (R1, Q1, ...) from the round's findings.
+    Also sets delta-overwatch facts so the overwatch runs as a delta on round 2+."""
     from refactory_dsh import delta_review
 
     findings = _round_findings(ctx)
@@ -4642,6 +4665,12 @@ def _set_delta_facts_full(ctx: Any, blocking: list[dict[str, str]]) -> None:
     facts = delta_review.delta_facts(findings, prior_counts=prior_counts)
     _set_facts(ctx, facts)
     ctx.set_fact("delta_findings_text", delta_review.format_prior_findings(findings))
+    # Delta overwatch: carry the prior verdict forward so the overwatch can run as a delta.
+    prior_text = str(ctx.facts.get(delta_review.DELTA_OVERWATCH_PRIOR) or "")
+    if prior_text:
+        _set_facts(ctx, delta_review.delta_overwatch_facts(prior_text))
+    else:
+        _set_facts(ctx, delta_review.cleared_overwatch())
 
 
 def _clear_delta_facts_full(ctx: Any) -> None:
@@ -4650,6 +4679,7 @@ def _clear_delta_facts_full(ctx: Any) -> None:
 
     _set_facts(ctx, delta_review.cleared())
     ctx.set_fact("delta_findings_text", "")
+    _set_facts(ctx, delta_review.cleared_overwatch())
 
 
 def _set_facts(ctx: Any, facts: dict[str, Any]) -> None:
