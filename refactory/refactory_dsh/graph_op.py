@@ -46,8 +46,14 @@ COMMAND = "refactory graph-op"
 WORKSPACE_COMMAND = "refactory-graph-op"
 
 #: The build loop's builder node, whose workspace's ops an install carries into the
-#: package's ``.origin.json`` (`run_records`).
+#: package's ``.origin.json`` (`run_records`). Only this node's workspace counts as the
+#: builder's (create-mode owner, 2026-12-04): a builder node with another id would need
+#: adding here.
 BUILDER_NODE = "emit"
+
+#: Beside a workspace's clone (outside it, so a fresh clone keeps it): the ops whose
+#: change an attempt took, moved there from the clone's `WORKSPACE_RECORD` (`settle`).
+SETTLED_RECORD = "graph-ops.jsonl"
 
 #: The key of ``.origin.json`` the applied ops are appended to (`record`).
 ORIGIN_KEY = "graph_ops"
@@ -247,10 +253,9 @@ def attempt(located: Located, edit: dict[str, Any]) -> Outcome:
     parent.source_file = str(located.source_file)
     parent.class_name = located.class_name
     parent.package = located.module_package
-    frozen = [name for name, entry in (state.get("knobs") or {}).items()
-              if (entry.get("spec") or {}).get("frozen")]
+    # Frozen knobs need no list here: `Optimizer.attempt` holds every knob its spec freezes.
     result = Optimizer().attempt(
-        Proposal(edit=edit), parent, tuple(mode.invariants()), True, frozen, (parent.id,),
+        Proposal(edit=edit), parent, tuple(mode.invariants()), True, (), (parent.id,),
         seed_state=state, protected=tuple(mode.edit_protected()),
         graders=tuple(mode.grader_nodes()), record=False)
     if isinstance(result, list):
@@ -259,7 +264,40 @@ def attempt(located: Located, edit: dict[str, Any]) -> Outcome:
     outcome.after = result.source
     outcome.candidate = result.id
     outcome.notes = [str(note) for note in (*result.repairs, *result.notes)]
+    outcome.notes += beside_same_kind(state, result.state, str(edit.get("op")))
     return outcome
+
+
+#: The kinds of step a second one of beside the first is worth a note (`beside_same_kind`):
+#: the structure a judge, a fork or a data pass adds. Agent and op steps beside each other
+#: are the ordinary case.
+STRUCTURE_KINDS = ("gate", "fork", "join", "data")
+
+
+def beside_same_kind(before: dict[str, Any], after: dict[str, Any], operator: str) -> list[str]:
+    """One note for each structural step (`STRUCTURE_KINDS`) ``operator`` added within two
+    steps of one of the same kind that was already there (a second ``loop`` on a step
+    stacks a second judge's gate beside the first, both sending it back): said, never
+    refused."""
+    old = (before.get("graph") or {}).get("nodes") or {}
+    new = (after.get("graph") or {}).get("nodes") or {}
+    near: dict[str, set[str]] = {}
+    for edge in (after.get("graph") or {}).get("edges") or ():
+        near.setdefault(edge["source"], set()).add(edge["target"])
+        near.setdefault(edge["target"], set()).add(edge["source"])
+    notes = []
+    for added in sorted(set(new) - set(old)):
+        kind = new[added].get("kind")
+        if kind not in STRUCTURE_KINDS:
+            continue
+        reach = set(near.get(added, ())) | {far for step in near.get(added, ())
+                                             for far in near.get(step, ())}
+        beside = sorted(name for name in reach if name in old and old[name].get("kind") == kind)
+        if beside:
+            notes.append(f"{operator} added {kind} step {added!r} beside the {kind} "
+                         f"step(s) {', '.join(repr(name) for name in beside)} already there; "
+                         "check that both are meant")
+    return notes
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -278,11 +316,13 @@ def _atomic_write(path: Path, text: str) -> None:
 
 
 def record_path(root: Path) -> Path:
-    """Where an op on the package at ``root`` is recorded: its ``.origin.json``, or in a
-    run's workspace (a package root that is a git repository's root), the workspace's
-    `WORKSPACE_RECORD`."""
+    """Where an op on the package at ``root`` is recorded: in a run's workspace (a node's
+    clone, `clones.is_workspace_clone`), the workspace's `WORKSPACE_RECORD`; anywhere else
+    (a project's package, a person's own package repository), its ``.origin.json``."""
+    from refactory_dsh.clones import is_workspace_clone
+
     root = Path(root)
-    return root / WORKSPACE_RECORD if (root / ".git").exists() else root / registry.ORIGIN
+    return root / WORKSPACE_RECORD if is_workspace_clone(root) else root / registry.ORIGIN
 
 
 def record(outcome: Outcome, at: str) -> Path:
@@ -323,36 +363,111 @@ def apply(identifier: str, operator: str, args: dict[str, Any], *, dry_run: bool
         raise GraphOpError(f"--args names op {args['op']!r}, but the operator is {operator!r}")
     edit = {"op": operator, **{key: value for key, value in args.items() if key != "op"}}
     found = locate(identifier, cwd=cwd)
-    with importable(found.package, found.root):
+    _require_trust(found.root)
+    # One graph-op at a time on a package, from reading its code to writing it back.
+    with _locked(found.root), importable(found.package, found.root):
         located = _mode_class(found)
         outcome = attempt(located, edit)
-    if outcome.ok and not dry_run:
-        at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        # The record first: a record that cannot be written leaves the code as it was.
-        origin = record_path(located.root)
-        saved = origin.read_bytes() if origin.exists() else None
-        outcome.recorded_in = record(outcome, at)
-        try:
-            _atomic_write(located.source_file, outcome.after)
-        except BaseException:
-            if saved is None:
-                origin.unlink(missing_ok=True)
-            else:
-                origin.write_bytes(saved)
-            raise
+        if outcome.ok and not dry_run:
+            _write(outcome)
     return outcome
 
 
-def run_records(workdir: Path) -> list[dict[str, Any]]:
-    """The ops a run's builder applied in its workspace (`WORKSPACE_RECORD` in the
-    `BUILDER_NODE`'s clone), in the order applied; none when it applied none."""
-    from refactory_dsh.workspace import ROOT
+def _require_trust(root: Path) -> None:
+    """Refuse a package found in a project's ``.factory/packages`` unless the person trusts
+    that project (`trust.is_trusted`), as `refactory list` and `ceo` do: graph-op imports
+    and runs the package's code. A run's workspace, or a package folder outside any
+    project's ``.factory/packages``, is the caller's own."""
+    from refactory_dsh import trust
 
-    entries: list[dict[str, Any]] = []
-    for path in sorted((Path(workdir) / ROOT / BUILDER_NODE).glob(f"*/{WORKSPACE_RECORD}")):
-        for line in path.read_text().splitlines():
-            if line.strip():
-                entries.append(json.loads(line))
+    root = Path(root).absolute()
+    packages = registry.workspace_root(root.parent.parent.parent)
+    if root.parent != packages:
+        return
+    project = packages.parent.parent
+    if not trust.is_trusted(project):
+        raise GraphOpError(
+            f"the project {project} is not trusted, so its package code does not run here; "
+            f"`refactory trust {project}` trusts it")
+
+
+@contextlib.contextmanager
+def _locked(root: Path) -> Iterator[None]:
+    """An exclusive lock on the package's folder (on the folder itself, so no file is
+    added to the package), held until the block ends: a second graph-op on the package
+    waits, then reads the code the first one wrote."""
+    import fcntl
+
+    handle = os.open(str(root), os.O_RDONLY)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        os.close(handle)
+
+
+def _write(outcome: Outcome) -> None:
+    """Record the op and write the patched code; refused (and nothing written) when the
+    mode's file changed since it was read."""
+    located = outcome.located
+    if located.source_file.read_text() != outcome.before:
+        outcome.refused = [f"E-changed: {located.source_file} changed after graph-op read it "
+                           "(another edit of it); nothing was written, so run it again"]
+        return
+    at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    # The record first: a record that cannot be written leaves the code as it was.
+    origin = record_path(located.root)
+    saved = origin.read_bytes() if origin.exists() else None
+    outcome.recorded_in = record(outcome, at)
+    try:
+        _atomic_write(located.source_file, outcome.after)
+    except BaseException:
+        if saved is None:
+            origin.unlink(missing_ok=True)
+        else:
+            origin.write_bytes(saved)
+        raise
+
+
+def _entries(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def settle(root: Path, repo: Path, synced: str) -> None:
+    """Keep a workspace's record to the ops in an attempt, as `clones._prepare` brings the
+    clone at ``root``/``repo`` to the next dispatch (``synced`` says how). ``verified``:
+    the last attempt took exactly the clone's change, so its ops move to `SETTLED_RECORD`
+    beside the clone. ``reset``: the clone's change since the last attempt is dropped, and
+    its ops with it. ``kept`` (nothing materialised since) keeps them pending; ``cloned``
+    is a fresh clone, with no record."""
+    pending = Path(repo) / WORKSPACE_RECORD
+    if synced == "verified" and pending.is_file():
+        settled = Path(root) / SETTLED_RECORD
+        _atomic_write(settled, (settled.read_text() if settled.is_file() else "")
+                      + pending.read_text())
+    if synced in ("verified", "reset"):
+        pending.unlink(missing_ok=True)
+
+
+def run_records(workdir: Path, commit: str) -> list[dict[str, Any]]:
+    """The ops a run's builder applied whose change is in ``commit``, the attempt being
+    delivered, in the order applied: those an attempt took (`settle`), then those still
+    pending in the builder's clone when the clone holds exactly ``commit``'s change (the
+    delivered attempt was made from it). None when it applied none."""
+    from refactory_dsh.workspace import ROOT, derive_emission
+
+    root = Path(workdir) / ROOT / BUILDER_NODE
+    entries = _entries(root / SETTLED_RECORD)
+    repo = root / "repo"
+    pending = _entries(repo / WORKSPACE_RECORD)
+    if pending and commit:
+        state = json.loads((root / "state.json").read_text()) if (root / "state.json").is_file() else {}
+        emission, refused, _ = derive_emission(repo, commit, skip=dict(state.get("prepared") or {}))
+        if not emission and not refused:
+            entries += pending
     return entries
 
 

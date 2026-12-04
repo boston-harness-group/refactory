@@ -234,6 +234,10 @@ def _prepare(workdir: Path, root: Path, of: str, *, facts: dict[str, Any], comma
     if synced == "reset":
         # What setup made in the working tree went with the reset: it runs again.
         state.update(ready=False, prepared={})
+    # The ops `refactory-graph-op` recorded in the clone follow its change (`graph_op.settle`).
+    from refactory_dsh.graph_op import settle
+
+    settle(root, repo, synced)
     state["base"] = want
     base, conflicts = want, ()
     if of == "attempt":
@@ -288,6 +292,14 @@ def _prepare(workdir: Path, root: Path, of: str, *, facts: dict[str, Any], comma
             "synced": synced, "conflicts": list(conflicts), "prepared": prepared,
             "problems": list(problems), "skip": dict(state["prepared"]),
             "generate_owned": dict(state["generate_owned"])}
+
+
+def is_workspace_clone(path: Path) -> bool:
+    """Whether ``path`` is a node's clone as `_prepare` makes one: ``<root>/repo``, a git
+    repository, with the clone's ``state.json`` (the run's target) beside it."""
+    path = Path(path)
+    return (path.name == "repo" and (path / ".git").exists()
+            and bool(_json(path.parent / "state.json").get("target")))
 
 
 def _holds(repo: Path, rev: str, prepared: dict[str, str]) -> bool:
