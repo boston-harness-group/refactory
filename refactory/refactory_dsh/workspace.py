@@ -450,8 +450,7 @@ def prepare(workdir: Path, node: str, declaration: Any, *, knobs: dict[str, Any]
         knobs = dict(knobs or {})
         command_s = int(float(knobs.get("check_timeout_s") or DEFAULT_COMMAND_S))
         prepared = preparer(workdir, root, declared["of"], facts=dict(facts or {}),
-                            command_timeout_s=command_s, budget=budget,
-                            knobs=dict(knobs or {}))
+                            command_timeout_s=command_s, budget=budget)
         workspace = Workspace(
             node=node, kind="clone", of=declared["of"], collect=declared["collect"], root=root,
             path=Path(prepared["path"]), base=str(prepared["base"]), env=dict(prepared.get("env") or {}),

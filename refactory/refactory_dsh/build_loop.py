@@ -188,12 +188,15 @@ BUILDER_WORKSPACE = {"kind": "clone", "of": "attempt", "collect": "diff"}
 
 #: The must-do checklist every builder sees first, before the detailed rules. It names the
 #: critical rules that repeated failures show builders miss when they are buried in a long
-#: prompt. The self-check command (`refactory-self-check`) shares its code path with
-#: `prepare_check`, so a passing in-session check passes there too.
+#: prompt. The self-check command (`refactory-self-check`) runs the static check and import
+#: probe; the run then runs the full check (smoke, adversarial, claim) with the real ctx
+#: and model route (`_package_self_check`), and a failure comes back as a fix-up.
 BUILDER_CHECKLIST = (
     "## Must-do checklist (read first)\n"
     "1. Before you stop, run `refactory-self-check` and fix what it reports. "
-    "Repeat until it passes. It runs the same checks the build runs after you.\n"
+    "Repeat until it passes. It checks the structure and your imports. "
+    "The run then runs your package on the samples and its adversarial cases "
+    "right after you finish; a failure comes back to you in this same session.\n"
     "2. Use `$TMPDIR` for temporary files, never `/tmp`. Stay inside the run folder.\n"
     "3. A crash, an import error, or a non-reproducing input is a failure — "
     "raise an error or report it as failing; never report success.\n\n"
