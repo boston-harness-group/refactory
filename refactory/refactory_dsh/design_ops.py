@@ -4108,8 +4108,8 @@ def _send_back(ctx: Any, gate_file: str, fact: str, reason: str, *,
     ctx.write_text(gate_file, reason + "\n")
     ctx.set_fact(fact, reason)
     try:
-        if not finish.allows_round(ctx):
-            raise BuildLoopStop(f"{finish.round_spent_reason(ctx)}: {reason}")
+        if not finish.allows_round(ctx, finding_ids):
+            raise BuildLoopStop(f"{finish.round_spent_reason(ctx, finding_ids)}: {reason}")
         return finish.sent_back(ctx, repair(ctx, [reason], kind="review"), finding_ids)
     except BuildLoopStop as stop:
         if _draft_for_stop(ctx, stop, check_failing=False, restore=False, into=into) is None:
