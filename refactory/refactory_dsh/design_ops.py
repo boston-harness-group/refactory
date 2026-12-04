@@ -3218,7 +3218,7 @@ def gate_check(ctx: Any) -> Any:
     `gate_judges` judges what they left in the person's input."""
     routed = _gate_check(ctx)
     if str(routed) != "proceed":
-        _set_facts(ctx, fix_tier.cleared())
+        _set_facts(ctx, fix_tier.cleared(resume=True))
     if str(routed) == "proceed" and _package(ctx):
         from refactory_dsh import package_check
 
@@ -4632,7 +4632,7 @@ def _fix_round(ctx: Any, items: list[dict[str, str]], *, others: list[str]) -> t
     narrow, why = fix_tier.classify(items, root, others=others,
                                     after_narrow=ctx.facts.get("fix_round") == "review")
     _set_facts(ctx, fix_tier.facts_for(items, base=str(ctx.facts.get("commit") or ""))
-               if narrow else fix_tier.cleared())
+               if narrow else fix_tier.cleared(resume=True))
     return narrow, why
 
 

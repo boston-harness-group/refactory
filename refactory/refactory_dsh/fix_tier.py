@@ -161,15 +161,16 @@ def self_check_facts(lines: list[str]) -> dict[str, str]:
     return {"fix_now": text, "resume_session_of": BUILDER}
 
 
-def cleared() -> dict[str, str]:
-    """The facts of a full round: nothing narrowed, but the builder's session is resumed.
+def cleared(*, resume: bool = False) -> dict[str, str]:
+    """The facts of a full round: nothing narrowed.
 
-    A send-back resumes the builder's last session instead of starting a fresh
-    one (C51 extended): the builder sees its prior context and what it already
-    tried, so it does not repeat the same mistake.
+    With ``resume=True`` (a send-back), the builder's session is resumed so it
+    sees its prior context and does not repeat the same mistake. Without it
+    (a proceed at the end of a successful run), everything is cleared.
     """
     facts = {name: "" for name in FACTS}
-    facts["resume_session_of"] = BUILDER
+    if resume:
+        facts["resume_session_of"] = BUILDER
     return facts
 
 

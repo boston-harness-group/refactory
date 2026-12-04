@@ -4410,6 +4410,7 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     prompts = _front_prompts(tmp_path, EditMode if edit else CreateMode,
                              "sympy_pack/exact" if edit else "")
+    from refactory_dsh.build_loop import BUILDER_CHECKLIST
     from refactory_dsh.create import BUILT_TOOL_RULES
 
     # The design prompt carries design's layout contract, which the build loop's steps read
@@ -4417,7 +4418,7 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
     # rules for an honest built tool (C33), about 1.7k of its size.
     bounds = {"research_director": 6000,
               "synthesize_strategy": 12000, "design": 4200,
-              "emit": 7000 + len(BUILT_TOOL_RULES)}
+              "emit": 7000 + len(BUILT_TOOL_RULES) + len(BUILDER_CHECKLIST)}
     for node, prompt in prompts.items():
         assert len(prompt) < bounds[node], (node, len(prompt))
         assert "def check_identity" not in prompt, node

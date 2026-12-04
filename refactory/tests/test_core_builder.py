@@ -134,17 +134,24 @@ def test_sealed_case_detail_preserves_non_content_lines():
 # ── Part 2: session resume on full send-backs ───────────────────────────────
 
 
-def test_cleared_resumes_the_builders_session():
-    """fix_tier.cleared() sets resume_session_of to the builder's node, so a full
-    send-back resumes the session instead of starting fresh."""
-    facts = fix_tier.cleared()
+def test_cleared_resumes_the_builders_session_on_send_back():
+    """fix_tier.cleared(resume=True) sets resume_session_of to the builder's node,
+    so a full send-back resumes the session instead of starting fresh."""
+    facts = fix_tier.cleared(resume=True)
     assert facts["resume_session_of"] == fix_tier.BUILDER
     assert fix_tier.BUILDER == "emit"
 
 
-def test_cleared_clears_all_other_fix_facts():
-    """Everything except resume_session_of is empty in a full round's facts."""
+def test_cleared_without_resume_clears_everything():
+    """fix_tier.cleared() without resume clears all facts including resume_session_of."""
     facts = fix_tier.cleared()
+    assert not any(facts.values()), "cleared() should produce all-empty facts"
+    assert facts["resume_session_of"] == ""
+
+
+def test_cleared_with_resume_clears_all_other_fix_facts():
+    """Everything except resume_session_of is empty in a send-back's facts."""
+    facts = fix_tier.cleared(resume=True)
     for name, value in facts.items():
         if name == "resume_session_of":
             assert value == fix_tier.BUILDER
@@ -191,8 +198,8 @@ def test_resumable_uses_the_same_session_on_both_runtimes(tmp_path, monkeypatch)
     (store / "sessions" / "--ws-emit--" / session_id / "session.v4.jsonl").write_text("{}\n")
     monkeypatch.delenv(workers.SESSIONS_ENV, raising=False)
 
-    # Simulate facts from a full send-back (cleared()).
-    facts = fix_tier.cleared()
+    # Simulate facts from a full send-back (cleared(resume=True)).
+    facts = fix_tier.cleared(resume=True)
     assert facts["resume_session_of"] == "emit"
 
     client = DshModelClient(provider="p", model="m").for_node("emit")
