@@ -122,8 +122,8 @@ hides the edit that caused the problem.
 ## 5. The edit algebra
 
 `refactory_dsh/nn/edits.py`. *Being replaced: each operation is moving to a code edit
-(`refactory_dsh/code_edits.py`, [Edits produce code](code-edits.md)). New work must use the
-code path.* The operations:
+([Edits produce code](code-edits.md)); the code-edit module lands with that work. New work must
+follow the code-edit design and must not add state-dict edits.* The operations:
 
 - **15 operations**: `add_node`, `remove_node`,
   `add_edge`, `remove_edge`, `set_knob`, `add_knob`, `remove_knob`,
