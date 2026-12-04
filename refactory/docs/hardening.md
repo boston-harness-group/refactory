@@ -1264,7 +1264,7 @@ tests.
 
 - **The check stays binding.** `gate_check` routes before either judge runs. A failing
   check sends the build back to emit, and no judge can pass it.
-- **What holds a change back** is remote-factory design-v2's rule, the same for both
+- **What holds a change back** is design-v2's rule, the same for both
   judges: an ask in the brief or a correction the person gave that was not built, the
   check failing, or a critical or high defect in product code (wrong behaviour, data
   loss, a crash, a security problem). Each must-fix item carries its `kind` (`ask`,
@@ -1672,7 +1672,7 @@ node's key is recorded under none and no records are cleared.
 ## 20. Sacred Rules 8 and 9
 
 Sacred Rules 8 (do not do another agent's job) and 9 (do not skip QA verification) from
-remote-factory's CEO instructions were not in the spine's CEO instructions. Both rules
+the original CEO instructions (historically from remote-factory) were not in the spine's CEO instructions. Both rules
 are now in the spine's `systemPrompt.section` at `index.ts`, which both GUI and CLI CEOs
 read. Rule 8: the CEO is an orchestrator that delegates all technical work to graph agents
 and never takes over their work. Rule 9: every change that produces a PR must pass through
@@ -3503,7 +3503,7 @@ minutes, against a target of about 35–40 (and under 10–15 for a small change
 
 ### The rule
 
-Design mode's design phase now runs like remote-factory's: research, strategy and
+Design mode's design phase now runs the same pattern: research, strategy and
 design go straight to the person's gate, and that gate is the design check.
 
 - **No design reviewer.** The `design_review` agent node and the `route_design_review`
