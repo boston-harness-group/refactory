@@ -95,12 +95,12 @@ def test_smoke_model_limits_items_through_walker(capsys: pytest.CaptureFixture) 
 
     assert result["exit_ok"]
     assert "smoke_sample" in result
-    assert "2 items" in result["smoke_sample"]
+    assert "3 items" in result["smoke_sample"]
 
     captured = capsys.readouterr()
-    assert "item 1/2" in captured.err
-    assert "item 2/2" in captured.err
-    assert "item 3/" not in captured.err
+    assert "item 1/3" in captured.err
+    assert "item 3/3" in captured.err
+    assert "item 4/" not in captured.err
 
 
 
