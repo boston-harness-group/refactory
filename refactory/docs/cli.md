@@ -189,14 +189,22 @@ installed copy.
 | `refactory graph-op <package>/<mode> <operator> --args '<json>'` | apply one operator (`loop`, `route`, `insert`, `parallelize`, `fallback`, `map`, ...) to the mode as a change to its code, print the diff, and record it. |
 | `refactory graph-op <package>/<mode> <operator> --args '<json>' --dry-run` | print the change it would make, and change nothing. |
 
+The command imports the package and runs its code (its `__init__.py` and the mode's
+module) to load the mode, so a package in a project's `.factory/packages` is refused
+until you trust that project (`refactory trust <folder>`), as `refactory list` asks.
 The mode's class is loaded from its source file, and the operator goes through the same
 checks the outer loop gives a proposal (`Optimizer.attempt`): the mode's own invariants,
 protected and grading steps, and frozen knobs. On success the mode's file is rewritten
-in one step (only the statements of `build()` and `declare()` the operator touches
-change), and the op (operator, args, the resulting candidate id, the time) is appended
-to `graph_ops` in the package's `.origin.json`. A refusal prints each reason and exits 1;
-nothing is written. `refactory graph-op --help` lists every operator with its fields,
-read from the catalogue.
+in one step. The patch changes the statements of `build()` and `declare()` the operator
+touches, and may also add imports, add a `build()` or `declare()` override to a class
+that inherits one, and rewrite a list of edges the operator rewires; every other line
+stays as it was. The op (`op`, `args`, `ts`, the mode and the resulting candidate id) is
+appended to `graph_ops` in the package's `.origin.json`. A refusal prints each reason and
+exits 1; nothing is written. Two graph-ops on one package run one after the other (a lock
+on the package's folder), and one whose mode file changed while it worked refuses
+(`E-changed`). A structural step added beside one of the same kind (a second judge on a
+step) is said in a `note:` line, not refused. `refactory graph-op --help` lists every
+operator with its fields, read from the catalogue.
 
 The package is found from the working directory: the folder whose `__init__.py` makes
 `Package(name="<package>")`, or `.factory/packages/<package>` of the project you stand
@@ -205,8 +213,11 @@ workspace (a clone whose root is the package's root) it edits that copy, never t
 package installed in your project. There the command is on the builder's PATH as
 `refactory-graph-op` (the same command, on refactory's own interpreter), and the record
 goes to the workspace's `.refactory/graph-ops.jsonl`, which the attempt's diff leaves
-out; the install appends those entries to `graph_ops` in the installed package's
-`.origin.json`, after any an earlier create or edit recorded. Create, edit and their
+out. An op whose change no attempt took (the workspace is reset at the next dispatch) is
+dropped from it, and the install appends the ops in the delivered code to `graph_ops` in
+the installed package's `.origin.json`, after any an earlier create or edit recorded.
+A package folder that is the root of your own git repository is not a workspace: its
+ops go to its `.origin.json`. Create, edit and their
 fast variants tell their builder to use the command when the `structure_via_operators`
 knob is on (off by default; off, the builder's prompt is as it was).
 
