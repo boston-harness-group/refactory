@@ -689,6 +689,18 @@ def _item_key(item: dict[str, Any], index: int) -> str:
     return str(item.get("id") or index)
 
 
+def _partition_held(items: Sequence[dict[str, Any]], holdout: float) -> set[int]:
+    """Indices of items held out from training."""
+    fraction = min(max(float(holdout), 0.0), 1.0)
+    order = sorted(
+        range(len(items)), key=lambda index: (_item_key(items[index], index), index)
+    )
+    if len(order) < 2 or fraction <= 0.0:
+        return set()
+    count = min(len(order) - 1, max(1, int(round(len(order) * fraction))))
+    return set(order[-count:])
+
+
 def partition(
     items: Sequence[dict[str, Any]], holdout: float
 ) -> dict[str, list[dict[str, Any]]]:
@@ -700,14 +712,7 @@ def partition(
     two items cannot be split at all, and the holdout part is then empty rather than
     an error: one instance is a fact about the Task, not a reason to fail a run.
     """
-    fraction = min(max(float(holdout), 0.0), 1.0)
-    order = sorted(
-        range(len(items)), key=lambda index: (_item_key(items[index], index), index)
-    )
-    if len(order) < 2 or fraction <= 0.0:
-        return {TRAIN: list(items), HOLDOUT: []}
-    count = min(len(order) - 1, max(1, int(round(len(order) * fraction))))
-    held = set(order[-count:])
+    held = _partition_held(items, holdout)
     return {
         TRAIN: [item for index, item in enumerate(items) if index not in held],
         HOLDOUT: [item for index, item in enumerate(items) if index in held],
@@ -913,3 +918,29 @@ def select_subset(
         selected = list(selected)
         _random.Random(seed).shuffle(selected)
     return selected
+
+
+def resolve_part_ids(
+    items: Sequence[dict[str, Any]],
+    part: str,
+    *,
+    manifest: Mapping[str, Any] | None = None,
+    holdout: float = DEFAULT_HOLDOUT,
+) -> list[str] | None:
+    """The item ids for ``part``, using the manifest when given, else the holdout
+    fraction.  Every caller that needs "which items belong to this part" goes
+    through here so the precedence is defined once.
+
+    Returns ``None`` when the part is not available (missing from manifest,
+    or val/test without a manifest).
+
+    Precedence: manifest > holdout-based partition.
+    """
+    if manifest is not None:
+        return manifest_part_ids(manifest, part)
+    if part in (VAL, TEST):
+        return None
+    held = _partition_held(items, holdout)
+    if part == TRAIN:
+        return [_item_key(item, i) for i, item in enumerate(items) if i not in held]
+    return [_item_key(item, i) for i, item in enumerate(items) if i in held]

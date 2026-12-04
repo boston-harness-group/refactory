@@ -182,7 +182,7 @@ installed copy.
 
 ## Use a mode
 
-`refactory ceo <package>/<mode>` runs a mode you already have on DSH with your terminal attached, so a gate reaches you. Run it from the project the package is installed in, or any folder inside it: refactory looks for `.factory/packages` in the working directory and each folder above it, as git looks for `.git`, and resolves the mode there, once you trust that project. A project's packages are code, so a project found this way runs nothing until it is trusted: `refactory trust [<folder>]` records it (in refactory's own folder, `~/.refactory/trusted-projects.json`, keyed by its real path, never in the project, and makes `<folder>/.factory/packages` for a new one), and refactory's own create records the project it installs a package into. An untrusted project gets one line saying how to trust it; its packages are not imported, not even by `refactory list`, and its `refactory.workers.json`, read while you stand in it, may not set `worker_backend`, `permission_mode`, `setting_sources`, `claude_executable`, the OpenShell settings or `provider_config`. A project's package never replaces a built-in one of the same name: that is refused by name. `REFACTORY_PROJECT` names the project instead, counts as trust and wins when it is set; with neither, the mode is looked up in this checkout. `refactory list` lists the same project's packages. Only `ceo` and `list` look for the project you stand in: the outer loop's default project, design's model route and the workers file a run reads stay this checkout or `REFACTORY_PROJECT`, as before. It is the same `ceo` verb that authors a mode; a positional that names one is what says to run it. Only a whole `<package>/<mode>` identifier (lower-case letters, digits and underscores, each side starting with a letter, around one slash) counts. Anything else is a brief for the default design mode, including a brief that mentions a path, such as `"add a version flag to refactory/refactory_dsh/cli.py"`.
+`refactory ceo <package>/<mode>` runs a mode you already have on DSH with your terminal attached, so a gate reaches you. Run it from the project the package is installed in, or any folder inside it: refactory looks for `.factory/packages` in the working directory and each folder above it, as git looks for `.git`, and resolves the mode there, once you trust that project. A project's packages are code, so a project found this way runs nothing until it is trusted: `refactory trust [<folder>]` records it (in refactory's own folder, `~/.refactory/trusted-projects.json`, keyed by its real path, never in the project, and makes `<folder>/.factory/packages` for a new one), and refactory's own create records the project it installs a package into. An untrusted project gets one line saying how to trust it; its packages are not imported, not even by `refactory list`, and its `refactory.workers.json`, read while you stand in it, may not set `worker_backend`, `permission_mode`, `setting_sources`, `claude_executable`, the OpenShell settings (experimental: depends on code being retired and may change) or `provider_config`. A project's package never replaces a built-in one of the same name: that is refused by name. `REFACTORY_PROJECT` names the project instead, counts as trust and wins when it is set; with neither, the mode is looked up in this checkout. `refactory list` lists the same project's packages. Only `ceo` and `list` look for the project you stand in: the outer loop's default project, design's model route and the workers file a run reads stay this checkout or `REFACTORY_PROJECT`, as before. It is the same `ceo` verb that authors a mode; a positional that names one is what says to run it. Only a whole `<package>/<mode>` identifier (lower-case letters, digits and underscores, each side starting with a letter, around one slash) counts. Anything else is a brief for the default design mode, including a brief that mentions a path, such as `"add a version flag to refactory/refactory_dsh/cli.py"`.
 
 **A run is a live session.** Step transitions and the CEO's messages print as they happen during each turn, not only between turns; a gate a person owns is shown at the terminal with its prompt and accepted verdicts, and a line you type between turns reaches the CEO — which can amend a node's prompt and re-run it. `--headless` builds the older one-shot argv instead, for a script or CI, and then the run prints a line per phase change and its ending (below); when it stops at a user gate it prints the exact steer and resume commands.
 
@@ -234,10 +234,10 @@ The run command is the package README's own, from the project folder. A halted r
 |---|---|---|
 | `--epochs <n>` | rounds of propose → validate → evaluate → select | 2 |
 | `--batch-size <n>` | candidates proposed per epoch | 4 |
-| `--optimizer <name>` | how candidates are proposed: `random`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, `autoresearch` | `autoresearch` |
-| `--strategy <name>` | which outer loop drives the search: `default`, `best_of_n`, `reflective`, `reflective_sampler`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize` | the harness's own (`default`) |
+| `--optimizer <name>` | how candidates are proposed: `random`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, `pareto`, `autoresearch`, or one a package contributes | `autoresearch` |
+| `--strategy <name>` | which outer loop drives the search: `default`, `best_of_n`, `reflective`, `reflective_sampler`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize`, `skillopt`, `gepa`, or one a package contributes | the harness's own (`default`) |
 | `--evaluator walker\|dsh` | which runtime scores a candidate: fast in-process (with op retry and per-op timeout enabled), or the one that ships | `walker` |
-| `--preset <name>` | which edits are allowed: `broad`, `structure`, `conservative`, `knob_only` | `broad` |
+| `--preset <name>` | which edits are allowed: `broad`, `conservative`, `knob_only` | `broad` |
 | `--profile <name>` / `--profile-version <n>` | load an immutable saved configuration; explicit overrides remain visible in the snapshot | none / latest |
 | `--seed <n>` | seed the search RNG, and the seed every evaluation passes its Task (LiveMath shuffles each item's choices by item and seed, as SkillOpt does). The same seed shuffles the order of every data node's items within their part (which items are train or holdout, and `limit`, are unchanged), so items run and are recorded in a seeded order; model outputs can still vary | 0 |
 | `--max-evaluations <n>` | a hard ceiling on evaluated candidates | 64 |
@@ -440,6 +440,33 @@ in the intent ledger. A note given with `proceed`, in the same call or a later o
 before resuming, becomes a gate correction written into `design.md` before the build.
 An up-front `--verdict gate_strategy=proceed` is persisted as a run-scoped ledger
 entry and survives a resume.
+
+## Task from
+
+`refactory task from <source>` generates a TOML task card from a data source, infers field roles and kind, and runs `task check`.
+
+```
+refactory task from <source> [--id F] [--inputs F,...] [--answer F] [--kind K] [--scorer S]
+                             [--val 0.2 --test 0.2 --seed 0] [--stratify F|none] [--limit N]
+                             [--out my_task.toml] [--force]
+```
+
+Sources: a `.jsonl` or `.csv` path, or `hf:<dataset>[:<config>]:<split>` (requires `pip install datasets`).
+
+| option | what it does |
+|---|---|
+| `--id F` | field name for item IDs (default: inferred from `id`/`qid`/`uid`) |
+| `--inputs F,...` | comma-separated input fields (default: every field except id and answer) |
+| `--answer F` | gold-answer field (default: inferred from `answer`/`label`/`target`/`output`) |
+| `--kind K` | task kind: `classification`, `exact-answer`, `numeric`, `score-only` (default: inferred) |
+| `--scorer S` | scorer name or `module:fn` (default: per kind) |
+| `--val`, `--test`, `--seed` | split fractions and seed (defaults: 0.2, 0.2, 0) |
+| `--stratify F\|none` | stratify field, or `none` to disable |
+| `--limit N` | use only the first *N* rows |
+| `--out FILE` | output card path (default: `<source-stem>.toml`) |
+| `--force` | overwrite an existing output file |
+
+Every inferred choice is printed with its reason. Exit code 0 when `task check` passes, 1 otherwise. The card stays on disk either way.
 
 ## Task check
 

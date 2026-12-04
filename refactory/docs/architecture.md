@@ -129,8 +129,8 @@ hides the edit that caused the problem.
   `reorder`, `loop`.
 - The first seven are primitives; the rest are **macros** — literal compositions of
   primitives, so a macro cannot express anything a sequence of primitives could not.
-- **4 presets** declare which operations a run may use: `broad` (15),
-  `structure` (15), `conservative` (4), `knob_only` (3).
+- **3 presets** declare which operations a run may use: `broad` (15),
+  `conservative` (4), `knob_only` (3).
 - **`set_knob` is the one edit that moves a knob**, in exactly one of two forms:
   `value` replaces the whole value; `patch` is an ordered list of text edits,
   each `{"kind": <action>, "target": ..., "content": ...}` with the action

@@ -359,6 +359,8 @@ def _next_free_port(start: int, limit: int = 10) -> int | None:
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Whether this machine can run a mode, and what to do about anything missing."""
+    from importlib import metadata as _meta
+    print(f"refactory {_meta.version('refactory-dsh')}")
     checks: list[tuple[str, bool | None, str]] = []
     interpreter = Path(sys.executable)
     version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
@@ -809,9 +811,16 @@ def build_parser() -> argparse.ArgumentParser:
                             help="cases directory for file-based tasks")
     task_check.add_argument("--project", default=None, help="project root")
 
+    task_from = task_sub.add_parser(
+        "from",
+        help="generate a TOML task card from a data source (JSONL, CSV or HF dataset)",
+    )
+    from refactory_dsh.task_from import add_arguments as _add_task_from_args
+    _add_task_from_args(task_from)
+
     # ── pin management ──
     pin_group = sub.add_parser("pin", help="manage driver pins")
-    pin_sub = pin_group.add_subparsers(dest="pin_action")
+    pin_sub = pin_group.add_subparsers(dest="pin_action", required=True)
     pin_sub.add_parser("list", help="list all pins with commit, creation time and driver checkout")
     pin_sub.add_parser("prune", help="remove pins no run refers to")
 
@@ -852,6 +861,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Dispatch one verb onto the module that owns it."""
     argv = list(sys.argv[1:] if argv is None else argv)
+
+    if argv == ["--version"]:
+        from importlib import metadata
+        print(f"refactory {metadata.version('refactory-dsh')}")
+        return 0
 
     # The run-reading verbs and the package verbs take the console's and the
     # registry's own arguments verbatim -- including flags -- so they are forwarded
@@ -955,7 +969,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _cmd_task(args: argparse.Namespace) -> int:
-    """Task utilities: check."""
+    """Task utilities: check, from."""
     if args.task_action == "check":
         from refactory_dsh.task_check import cli_main
 
@@ -971,7 +985,10 @@ def _cmd_task(args: argparse.Namespace) -> int:
         if args.project:
             check_argv += ["--project", args.project]
         return cli_main(check_argv)
-    print("usage: refactory task {check}", file=sys.stderr)
+    if args.task_action == "from":
+        from refactory_dsh.task_from import run_from_args
+        return run_from_args(args)
+    print("usage: refactory task {check,from}", file=sys.stderr)
     return 2
 
 

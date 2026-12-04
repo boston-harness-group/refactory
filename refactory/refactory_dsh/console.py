@@ -691,23 +691,19 @@ def _counters(events: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _best(run_root: Path, events: list[dict[str, Any]]) -> float | None:
-    """The current eligible winner, independent of the caller's progress cursor."""
+    """The current eligible winner, via ``adopt.best`` (respects rejections and
+    the validation gate), falling back to ``report.json`` only for finished runs
+    whose journal has already been cleaned up."""
     from refactory_dsh.adopt import best
-    from refactory_dsh.history import JOURNAL
 
-    if (run_root / JOURNAL).exists():
-        try:
-            return float(best(run_root)["score"])
-        except AdoptionError:
-            return None
+    try:
+        return float(best(run_root)["score"])
+    except (AdoptionError, OSError):
+        pass
     report = _read_json(run_root / "report.json")
     if report.get("exit_ok") is True:
         return report.get("best_score")
-    scores = [
-        event["score"] for event in events
-        if event.get("exit_ok") is True and isinstance(event.get("score"), (int, float))
-    ]
-    return max(scores) if scores else None
+    return None
 
 
 def _console(run_root: Path) -> dict[str, Any]:

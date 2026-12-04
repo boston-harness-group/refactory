@@ -105,6 +105,9 @@ Load with `tasks.load_card("path/to/task.toml")`.
 
 - `tasks.exact_match` — score 1 when reply matches the `answer` field
 - `tasks.answer_match` — extracts the final answer, strips prefixes/formatting, compares case-insensitively; numeric equivalence ("4.0" = "4")
+- `tasks.numeric_close` — score 1 when `|reply − answer| ≤ max(abs_tol, rel_tol · |answer|)`; defaults `abs_tol = 1e-6`, `rel_tol = 1e-4`. Set tolerances in `[scorer_options]` in the card
+
+A card can also reference a custom scorer as `"module:fn"` (e.g. `scorer = "my_scorer:score"`). The function must accept `(item, output)` and return a `Verdict` or a bare float.
 
 ## Split
 
@@ -164,9 +167,35 @@ the thresholds) keep the plain seeded shuffle.
 **Disabling:** set `stratify = false` (TOML) or `"stratify": False`
 (Python) to force the plain shuffle even when the answer field qualifies.
 
+## Generating a card from data
+
+`refactory task from <source>` reads a data file, infers the field roles and
+task kind, writes a TOML card, and runs `task check` on it.
+
+```bash
+refactory task from data.jsonl                          # infer everything
+refactory task from data.csv --out my_task.toml         # CSV, named output
+refactory task from hf:glue:sst2:validation --limit 100  # HF dataset
+refactory task from data.jsonl --kind numeric --scorer numeric_close
+```
+
+Sources: `.jsonl`, `.csv`, or `hf:<dataset>[:<config>]:<split>` (requires the
+`datasets` package). The HF path writes the rows to `data/<name>.jsonl` next to
+the card.
+
+Inference (deterministic, printed with reasons):
+- **id:** `id`/`qid`/`uid` if present, else auto-assigned
+- **answer:** `answer`/`label`/`target`/`output` if present
+- **inputs:** every field except id and answer
+- **kind:** no answer → `score-only`; categorical answer → `classification`;
+  numeric answer → `numeric`; otherwise `exact-answer`
+
+See [Task kinds](task-kinds.md) for what each kind implies (scorer, split,
+checks).
+
 ## Checking a task
 
-`refactory task check <task-ref>` runs five cheap (no model calls) checks before
+`refactory task check <task-ref>` runs six cheap (no model calls) checks before
 optimization. See [CLI — Task check](cli.md#task-check) for the full option
 table. The checks cover reference-output scoring, scorer determinism, answer
 leaks, ID uniqueness and split integrity, and label balance. Exit code 0 means

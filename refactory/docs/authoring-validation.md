@@ -602,6 +602,6 @@ Implementation: [graphs](../refactory_dsh/create.py),
 [delivery](../refactory_dsh/agent_delivery.py),
 [controls](../tests/test_authoring_evidence.py).
 
-The [2026-09-27 acceptance record](authoring-validation-acceptance-20260927.md)
+The [2026-09-27 acceptance record](../../docs/archive/refactory-docs/authoring-validation-acceptance-20260927.md)
 separates successful terminal/chat runs, the panel's negative control, incomplete
 full-chat attempts, measured usage and deterministic coverage.

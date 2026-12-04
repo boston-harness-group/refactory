@@ -65,7 +65,7 @@ LOOP_OPTIONS: tuple[tuple[str, str, str], ...] = (
     ("--optimizer", "how the next candidates are proposed (table below)", "autoresearch"),
     ("--strategy", "which outer loop drives the search (table below)", "the harness's own"),
     ("--evaluator", "which runtime scores a candidate: `walker` (fast) or `dsh` (ships)", "walker"),
-    ("--preset", "which edits the optimizer may use: `broad`, `structure`, `conservative`, `knob_only`", "broad"),
+    ("--preset", "which edits the optimizer may use: `broad`, `conservative`, `knob_only`", "broad"),
     ("--seed", "the search RNG seed; model responses can still vary", "0"),
     ("--max-evaluations", "a hard ceiling on evaluated candidates, whatever the epochs say", "64"),
     ("--profile", "a saved profile: every other setting (parents per round, attempts, holdout, "
@@ -925,7 +925,7 @@ TEMPLATE = """<!DOCTYPE html>
       <p>Attach an exact run directory to stream durable graph/worker activity, see pending questions and
       use boundary controls. Reading a saved run does not execute it; recovery requires explicit resume.
       See <a href="interfaces.md">Terminal and GUI</a> for controls and
-      <a href="release-validation-20260926.md">release validation</a> for the remaining fast-mode acceptance
+      <a href="../../docs/archive/refactory-docs/release-validation-20260926.md">release validation</a> for the remaining fast-mode acceptance
       gap. New workers default to <a href="models.md#model-provider-versus-coding-agent">full native permission
       bypass</a>; saved policies are retained.</p>
 
