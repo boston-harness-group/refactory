@@ -11,6 +11,7 @@ Each primitive returns new source; the rest of the file stays byte-identical.
 from __future__ import annotations
 
 import ast
+import functools
 import contextlib
 import contextvars
 import json as _json
@@ -31,6 +32,7 @@ from refactory_dsh.render_mode import (
     _ensure_imports,
     _GRAPH_IMPORT,
     _KNOB_IMPORT,
+    parse_source,
 )
 
 
@@ -145,7 +147,7 @@ def _find_build_body(source: str, class_name: str) -> tuple[ast.FunctionDef, ast
     If the class itself does not define ``build()``, walks up the
     inheritance chain within the same module.
     """
-    tree = ast.parse(source)
+    tree = parse_source(source)
     cls = _find_class(tree, class_name)
     if cls is None:
         raise AnchorError(f"class {class_name!r} not found in source")
@@ -162,7 +164,7 @@ def _ensure_build_override(source: str, class_name: str) -> str:
     """If the class has no ``build()`` (inherited cross-module), insert a
     minimal override: ``def build(self) -> Graph: graph = super().build(); return graph``
     (``Graph`` imported, so the annotation resolves whatever the file imports)."""
-    tree = ast.parse(source)
+    tree = parse_source(source)
     cls = _find_class(tree, class_name)
     if cls is None:
         raise AnchorError(f"class {class_name!r} not found in source")
@@ -190,7 +192,7 @@ def _ensure_declare_override(source: str, class_name: str) -> str:
     so ``add_knob`` can insert into the child's declare without losing the
     parent's knobs.
     """
-    tree = ast.parse(source)
+    tree = parse_source(source)
     cls = _find_class(tree, class_name)
     if cls is None:
         raise AnchorError(f"class {class_name!r} not found in source")
@@ -222,7 +224,7 @@ def _find_declare_body(source: str, class_name: str) -> tuple[ast.FunctionDef, a
 
     Walks the inheritance chain within the module when necessary.
     """
-    tree = ast.parse(source)
+    tree = parse_source(source)
     cls = _find_class(tree, class_name)
     if cls is None:
         raise AnchorError(f"class {class_name!r} not found in source")
@@ -398,7 +400,7 @@ def _resolve_constant(tree: ast.Module, name_node: ast.Name) -> str | None:
 
 def _find_knob_entry(source: str, class_name: str, knob_name: str) -> tuple[int, int]:
     """Find the line range of a knob entry in declare()'s return dict."""
-    tree = ast.parse(source)
+    tree = parse_source(source)
     method, _cls = _find_declare_body(source, class_name)
     ret_dict = _find_return_dict_node(method)
     if ret_dict is None:
@@ -852,7 +854,7 @@ def _remove_dict_entry(source: str, class_name: str, knob_name: str) -> str | No
     """``source`` with the literal entry ``knob_name: ...`` cut from declare()'s dict by
     its exact span (its comma with it), whatever the layout; ``None`` when the knob is
     not one literal entry there."""
-    tree = ast.parse(source)
+    tree = parse_source(source)
     try:
         method, _cls = _find_declare_body(source, class_name)
     except AnchorError:
@@ -949,7 +951,7 @@ def set_knob_default(source: str, class_name: str, knob_name: str,
     modes whose declare() builds knobs dynamically.
     """
     method, _cls = _find_declare_body(source, class_name)
-    tree = ast.parse(source)
+    tree = parse_source(source)
     ret_dict = _find_return_dict_node(method)
 
     if isinstance(ret_dict, ast.Dict):
@@ -1092,6 +1094,14 @@ source_file_ctx: contextvars.ContextVar[str] = contextvars.ContextVar(
     "source_file_ctx", default="")
 
 
+@functools.lru_cache(maxsize=256)
+def _compiled(source: str, filename: str) -> types.CodeType:
+    """``source`` compiled as its own file would be: never with this module's
+    ``from __future__`` flags (lazy annotations would hide a missing name). Kept per
+    (text, file name), as the same code is loaded again while an edit is planned."""
+    return compile(source, filename, "exec", dont_inherit=True)
+
+
 def load_mode_from_source(
     source: str, class_name: str, *, package: str = "",
     source_file: str = "",
@@ -1136,7 +1146,8 @@ def load_mode_from_source(
     try:
         # ``dont_inherit``: compiled as its own file would be, never with this
         # module's ``from __future__`` flags (lazy annotations would hide a missing name).
-        code = compile(source, mod.__file__, "exec", dont_inherit=True)
+        # Compiled under a stable name (the module's own name is new on every load).
+        code = _compiled(source, file_path or f"<code edit: {package or class_name}>")
         exec(code, mod.__dict__)  # noqa: S102
         cls = getattr(mod, class_name, None)
         if cls is None:

@@ -18,6 +18,7 @@ Designed to be SHARED: the outer loop's ``adopt`` and the create stack's
 from __future__ import annotations
 
 import ast
+import functools
 from collections import deque
 from dataclasses import MISSING, fields
 from typing import Any
@@ -52,6 +53,16 @@ _GRAPH_IMPORT = "from refactory_dsh.nn.graph import Graph, Node\n"
 _KNOB_IMPORT = "from refactory_dsh.nn.knob import Knob\n"
 
 
+
+@functools.lru_cache(maxsize=512)
+def parse_source(source: str) -> ast.Module:
+    """``ast.parse(source)``, kept per source text: a code edit reads the same text many
+    times (each primitive finds its anchors again). The tree is shared, so callers only
+    read it, never change it (tests/test_render_mode.py checks no code here does)."""
+    return ast.parse(source)
+
+
+@functools.lru_cache(maxsize=1024)
 def _has_bare_name(source: str, name: str) -> bool:
     """True when *name* is importable as a bare name in *source*.
 
@@ -60,7 +71,7 @@ def _has_bare_name(source: str, name: str) -> bool:
     ``Graph``/``Node``/``Knob`` — but those come through ``nn.Graph``, not
     bare ``Graph``, so this returns False and the import is added.
     """
-    tree = ast.parse(source)
+    tree = parse_source(source)
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
@@ -85,7 +96,7 @@ def _ensure_imports(source: str, needed: dict[str, str]) -> str:
             seen.add(import_line)
     if not missing_lines:
         return source
-    tree = ast.parse(source)
+    tree = parse_source(source)
     last_import_line = 0
     for node in ast.iter_child_nodes(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -209,7 +220,7 @@ def add_knob_to_declare(source: str, class_name: str, knob_name: str,
     If ``declare()`` does not exist, it is created.  If the knob already
     exists, the source is returned unchanged.
     """
-    tree = ast.parse(source)
+    tree = parse_source(source)
     cls = _find_class(tree, class_name)
     if cls is None:
         raise ValueError(f"class {class_name!r} not found")
@@ -305,7 +316,7 @@ def drop_knob_stmts(source: str, class_name: str, knob_name: str) -> str:
     statements of a ``declare()`` that returns a variable, so a knob removed and then
     added again (or added and then removed) ends as one statement, never an assignment
     that a later ``pop`` silently undoes."""
-    tree = ast.parse(source)
+    tree = parse_source(source)
     cls = _find_class(tree, class_name)
     method = _find_method(cls, "declare") if cls is not None else None
     if method is None:
@@ -362,7 +373,7 @@ def remove_knob_around_return(source: str, class_name: str, knob_name: str) -> s
     knob that is not one literal entry of it (made by a comprehension, a call, a ``**``
     merge): ``{k: v for k, v in (expr).items() if k != name}``. ``None`` when declare()
     returns a variable (the caller pops from it instead)."""
-    tree = ast.parse(source)
+    tree = parse_source(source)
     cls = _find_class(tree, class_name)
     method = _find_method(cls, "declare") if cls is not None else None
     ret = _find_return_dict(method) if method is not None else None
@@ -691,7 +702,7 @@ def _find_return_dict(method: ast.FunctionDef) -> ast.expr | None:
 
 def _replace_method(source: str, class_name: str, method_name: str,
                     new_source: str) -> str:
-    tree = ast.parse(source)
+    tree = parse_source(source)
     cls = _find_class(tree, class_name)
     if cls is None:
         raise ValueError(f"class {class_name!r} not found")
