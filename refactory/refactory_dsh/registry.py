@@ -629,8 +629,8 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
         "iterations": result.iterations,
         **({"smoke_sample": f"{len(sample.get('items', []))} items (limit {sample['item_limit']})"}
            if sample else {}),
-        "item_ids": sampled_ids,
-        "item_scores": item_scores if item_scores else None,
+        **({"item_ids": sampled_ids} if sample and sampled_ids else {}),
+        **({"item_scores": item_scores} if sample and item_scores else {}),
         **({"note": "no smoke receipt on this package; using default split"}
            if no_receipt and model else {}),
     }
