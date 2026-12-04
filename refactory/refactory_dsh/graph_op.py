@@ -293,6 +293,7 @@ def made(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             "knobs": {name: value for name, value in sorted(new_knobs.items())
                       if name in old_knobs and old_knobs[name] != value},
             "removed_nodes": sorted(old_nodes - new_nodes),
+            "removed_knobs": sorted(set(old_knobs) - set(new_knobs)),
             "removed_edges": sorted([list(edge) for edge in old_edges - new_edges], key=str)}
 
 
@@ -306,6 +307,7 @@ def holds(made_by: dict[str, Any], state: dict[str, Any]) -> bool:
             and all(name in knobs and knobs[name] == value
                     for name, value in (made_by.get("knobs") or {}).items())
             and not set(made_by.get("removed_nodes") or ()) & nodes
+            and not set(made_by.get("removed_knobs") or ()) & set(knobs)
             and not {tuple(edge) for edge in made_by.get("removed_edges") or ()} & edges)
 
 
@@ -490,29 +492,62 @@ def _write(outcome: Outcome) -> None:
         raise
 
 
-def run_records(workdir: Path, delivered: Path, package: str) -> list[dict[str, Any]]:
+def run_records(workdir: Path, delivered: Path,
+                package: str) -> tuple[list[dict[str, Any]], str]:
     """The ops a run's builder applied (`WORKSPACE_RECORD` in the `BUILDER_NODE`'s clone)
-    that the delivered package at ``delivered`` holds, in the order applied: each kept only
-    while everything it made (`made`) is in its mode as the delivered code builds it, so an
-    op whose structure was later removed, or never reached an attempt, is not carried.
-    None when it applied none."""
+    that the delivered package at ``delivered`` holds, in the order applied, and a one-line
+    note of those dropped because their mode could not be read there (empty when none).
+
+    An op is kept only while everything it made (`made`) is in its mode as the delivered
+    code builds it (`holds`), so an op whose structure was later removed, or never reached
+    an attempt, is not carried. When several kept ops added the same step, only the last
+    one is (a judge removed by hand and added again is one judge). A mode the delivered
+    code does not have, or that does not load (a renamed mode), drops its ops: the record
+    never stops an install."""
     from refactory_dsh.code_edits import load_mode_from_source
     from refactory_dsh.workspace import ROOT
 
-    entries = [json.loads(line)
-               for path in sorted((Path(workdir) / ROOT / BUILDER_NODE).glob(f"*/{WORKSPACE_RECORD}"))
-               for line in path.read_text().splitlines() if line.strip()]
+    entries, unparsed = [], 0
+    for path in sorted((Path(workdir) / ROOT / BUILDER_NODE).glob(f"*/{WORKSPACE_RECORD}")):
+        for line in path.read_text().splitlines():
+            try:
+                entry = json.loads(line) if line.strip() else None
+            except ValueError:
+                entry = None
+                unparsed += 1
+            if isinstance(entry, dict):
+                entries.append(entry)
     if not entries:
-        return []
+        return [], (f"{unparsed} graph-op record line(s) not carried: not JSON" if unparsed else "")
+
+    def mode_of(entry: dict[str, Any]) -> str:
+        return str(entry.get("mode", "")).split("/", 1)[-1]
+
     states: dict[str, dict[str, Any]] = {}
+    unread: dict[str, str] = {}
     with importable(package, Path(delivered)):
-        for mode in sorted({str(entry.get("mode", "")).split("/", 1)[-1] for entry in entries}):
-            located = _mode_class(Located(package, mode, Path(delivered), Path(), "", ""))
-            states[mode] = load_mode_from_source(
-                located.source_file.read_text(), located.class_name,
-                package=located.module_package, source_file=str(located.source_file))[1]
-    return [entry for entry in entries
-            if holds(entry.get("made") or {}, states[str(entry.get("mode", "")).split("/", 1)[-1]])]
+        for mode in sorted({mode_of(entry) for entry in entries}):
+            try:
+                located = _mode_class(Located(package, mode, Path(delivered), Path(), "", ""))
+                states[mode] = load_mode_from_source(
+                    located.source_file.read_text(), located.class_name,
+                    package=located.module_package, source_file=str(located.source_file))[1]
+            except Exception as exc:  # noqa: BLE001 - said in the note, never raised
+                unread[mode] = f"{type(exc).__name__}: {exc}"
+    kept = [entry for entry in entries
+            if mode_of(entry) in states and holds(entry.get("made") or {}, states[mode_of(entry)])]
+    kept = [entry for index, entry in enumerate(kept)
+            if not any(mode_of(later) == mode_of(entry)
+                       and set((later.get("made") or {}).get("nodes") or ())
+                       & set((entry.get("made") or {}).get("nodes") or ())
+                       for later in kept[index + 1:])]
+    dropped = sum(mode_of(entry) in unread for entry in entries)
+    notes = [f"{dropped} graph-op record(s) not carried: mode(s) "
+             f"{', '.join(sorted(unread))} not readable in the installed package "
+             f"({'; '.join(unread[mode] for mode in sorted(unread))})"] if dropped else []
+    if unparsed:
+        notes.append(f"{unparsed} graph-op record line(s) not carried: not JSON")
+    return kept, "; ".join(notes)
 
 
 def carried(recorded: Any, records: list[dict[str, Any]]) -> list[dict[str, Any]]:

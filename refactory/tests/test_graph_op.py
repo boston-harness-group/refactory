@@ -814,3 +814,64 @@ def test_a_package_busy_past_the_wait_is_refused_and_nothing_changes(tmp_path, m
     code, _, err = run(["gopdemo/basic", "loop", "--args", json.dumps(LOOP)],
                        tmp_path / "project", monkeypatch, capsys)
     assert code == 0, err
+
+
+def test_a_renamed_mode_drops_its_ops_and_the_install_still_succeeds(tmp_path, project,
+                                                                     monkeypatch):
+    """The builder renamed the mode after an op on it: the delivered package has no mode by
+    the recorded name, so its ops are not carried, the install succeeds, and its note says
+    how many were dropped and why."""
+    from refactory_dsh import package_delivery, registry
+    from test_create_keep_files import NAME, _emit
+    from tests_support import good_files, render
+
+    ctx = _create_run(tmp_path, monkeypatch)
+    _emit(ctx, render(good_files(NAME)))
+    clone = Path(_dispatch(ctx)["path"])
+    _apply_in(clone, edit=JUDGE)
+    mode = (clone / "mode.py").read_text()
+    (clone / "mode.py").write_text(mode.replace('name = "counter"', 'name = "tally"'))
+    _emit_clone(ctx, clone)
+    produced = package_delivery.install_package(ctx)
+    assert produced["install_result"] == "installed", produced
+    assert "1 graph-op record(s) not carried: mode(s) counter not readable" in produced["install_note"]
+    origin = json.loads((Path(produced["package_path"]) / registry.ORIGIN).read_text())
+    assert "graph_ops" not in origin
+
+
+def test_a_remove_only_op_holds_only_while_what_it_removed_stays_gone(tmp_path, monkeypatch):
+    """remove_knob adds nothing; it is in the delivered code only while the knob is gone."""
+    root = project_package(tmp_path)
+    mode = (root / "mode.py").read_text()
+    (root / "mode.py").write_text(mode.replace(
+        '"budget": Knob(3', '"spare": Knob("x", "str", description="unused"),\n'
+        '            "budget": Knob(3'))
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path / "project"))
+    before = built(root)
+    outcome = graph_op.apply("gopdemo/basic", "remove_knob", {"name": "spare"},
+                             cwd=tmp_path / "project")
+    assert outcome.ok, outcome.refused
+    assert outcome.made["removed_knobs"] == ["spare"]
+    assert graph_op.holds(outcome.made, built(root))
+    assert not graph_op.holds(outcome.made, before)
+
+
+def test_of_ops_that_added_the_same_steps_only_the_last_is_carried(tmp_path, monkeypatch):
+    """A judge added, taken out by hand, then added again: both records name the same new
+    steps, and the delivered code has one judge, so one op (the last) is carried."""
+    from refactory_dsh.workspace import ROOT
+
+    root = project_package(tmp_path)
+    original = (root / "mode.py").read_text()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path / "project"))
+    project = tmp_path / "project"
+    assert graph_op.apply("gopdemo/basic", "loop", dict(LOOP), cwd=project).ok
+    (root / "mode.py").write_text(original)
+    assert graph_op.apply("gopdemo/basic", "loop", dict(LOOP), cwd=project).ok
+    first, second = json.loads((root / ".origin.json").read_text())["graph_ops"]
+    assert set(first["made"]["nodes"]) == set(second["made"]["nodes"])
+    record = tmp_path / "run" / ROOT / graph_op.BUILDER_NODE / "repo" / graph_op.WORKSPACE_RECORD
+    record.parent.mkdir(parents=True)
+    record.write_text("".join(json.dumps(entry) + "\n" for entry in (first, second)))
+    kept, note = graph_op.run_records(tmp_path / "run", root, "gopdemo")
+    assert kept == [second] and note == ""
