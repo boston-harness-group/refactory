@@ -993,11 +993,8 @@ class Executor:
 
         Classified ops (smoke, check, deliver) use the shared timeout formula
         from ``lowering.command_timeout_s()``.  Unclassified ops and fn gates
-        receive a 3600-second default, as both shipped spine configurations set
-        (``packages/bundle/refactory/presets/ceo.patch.yml`` and
-        ``packages/bundle/graph/cordis.patch.yml`` each pin
-        ``commandTimeoutMs: 3600000``; the ``600_000`` in the spine's schema is only
-        its fallback when nothing configures one).  All deadlines are clamped to
+        receive ``DEFAULT_COMMAND_TIMEOUT_S`` (3600 s), the same value both shipped
+        profiles pin as ``commandTimeoutMs``.  All deadlines are clamped to
         the remaining run wall budget (``budget.remaining_s()``) with a 1-second
         floor when ``enable_recovery`` is ``True``.
 
@@ -1015,10 +1012,7 @@ class Executor:
             from refactory_dsh.lowering import command_timeout_s as _cmd_timeout_s
 
             state = {"knobs": {n: {"value": v} for n, v in self.ctx.knobs.items()}}
-            raw = _cmd_timeout_s(node, state)
-            if raw is None:
-                # Unclassified ops get the spine's 3600 s default (dm-173).
-                raw = 3600.0
+            raw = float(_cmd_timeout_s(node, state))
             if self.enable_recovery:
                 remaining = self.ctx.budget.remaining_s() if self.ctx.budget is not None else None
                 if remaining is not None:
@@ -1033,10 +1027,12 @@ class Executor:
         ``timeoutMs`` and clamps it to the remaining budget.  The walker applies
         the same deadline to each item's setup and verify phases (not the
         branch).  The deadline is derived from the budget's remaining time
-        with a 3600 s default, matching the spine's ``commandTimeoutMs``
-        default.  It does not depend on ``enable_recovery``.
+        with ``DEFAULT_COMMAND_TIMEOUT_S``, matching the spine's
+        ``commandTimeoutMs`` as overridden by both shipped profiles.
+        It does not depend on ``enable_recovery``.
         """
-        raw = 3600.0
+        from refactory_dsh.lowering import DEFAULT_COMMAND_TIMEOUT_S
+        raw = float(DEFAULT_COMMAND_TIMEOUT_S)
         remaining = self.ctx.budget.remaining_s() if self.ctx.budget is not None else None
         if remaining is not None:
             raw = min(raw, remaining)
@@ -1290,7 +1286,11 @@ class Executor:
             clear_spent(self.ctx.workdir, node.id)
         if node.kind != "gate":  # a gate is recorded with its verdict
             self.record.complete(node)
-        emit(self.ctx.workdir, "node_completed", node_id=node.id, state="completed", summary=render(node.notes, self.ctx))
+        verdict_field = {}
+        if node.kind == "gate" and result[1] is not None:
+            verdict_field["verdict"] = str(result[1]).strip()
+        emit(self.ctx.workdir, "node_completed", node_id=node.id, state="completed", summary=render(node.notes, self.ctx),
+             **verdict_field)
         if self.ctx.budget is not None:
             self.ctx.budget.checkpoint()
         return result

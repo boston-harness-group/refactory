@@ -142,7 +142,7 @@ importers:
   packages/bundle/graph:
     dependencies:
       '@deepseek-ai/dsh-workflow-spine':
-        specifier: 0.2.0-rc.2
+        specifier: workspace:*
         version: link:../../workflow/workflow-spine
       commander:
         specifier: ^15.0.0
@@ -191,16 +191,16 @@ importers:
   packages/bundle/refactory-web:
     dependencies:
       '@deepseek-ai/dsh-client-ui-brand-refactory':
-        specifier: 0.2.0-rc.2
+        specifier: workspace:*
         version: link:../../client/ui-brand-refactory
       '@deepseek-ai/dsh-client-ui-refactory':
-        specifier: 0.2.0-rc.2
+        specifier: workspace:*
         version: link:../../client/ui-refactory
       '@deepseek-ai/dsh-refactory-console':
-        specifier: 0.2.0-rc.2
+        specifier: workspace:*
         version: link:../../refactory/refactory-console
       '@deepseek-ai/dsh-workflow-spine':
-        specifier: 0.2.0-rc.2
+        specifier: workspace:*
         version: link:../../workflow/workflow-spine
     devDependencies:
       '@deepseek-ai/cordis':
@@ -307,7 +307,7 @@ importers:
         specifier: 0.2.0-rc.2
         version: 0.2.0-rc.2(@deepseek-ai/cordis@4.0.4)
       '@deepseek-ai/dsh-refactory-console':
-        specifier: 0.2.0-rc.2
+        specifier: workspace:*
         version: link:../../refactory/refactory-console
       '@deepseek-ai/dsh-session':
         specifier: 0.2.0-rc.2
@@ -328,7 +328,7 @@ importers:
   packages/refactory/refactory-console:
     dependencies:
       '@deepseek-ai/dsh-tool-refactory':
-        specifier: 0.2.0-rc.2
+        specifier: workspace:*
         version: link:../tool-refactory
       '@deepseek-ai/schemastery':
         specifier: 3.18.4
@@ -6211,12 +6211,15 @@ packages:
 
   yuku-ast@0.8.7:
     resolution: {integrity: sha512-h6+4bDfyootiMB9vckk5uKo5r5j0GHrkr17FQTDNfEsFT3DWlN9uu1HJwQwc64pgmLCI945fWM3lbTIqxjT3GQ==}
+    deprecated: 'Yuku is now one package with one core. Use "yuku" instead: https://yuku.fyi/javascript/. Existing installs keep working but get no more fixes.'
 
   yuku-codegen@0.8.7:
     resolution: {integrity: sha512-adwDZSh8oVDzhE6Du9PwVWxcOxeV0e2EVhUuMKWfhSY4wkrDq9eqixlxFF3l/XGUV1E7UFzhpz9393MUumkyNw==}
+    deprecated: 'Yuku is now one package with one core. Use "yuku" instead: https://yuku.fyi/javascript/. Existing installs keep working but get no more fixes.'
 
   yuku-parser@0.8.7:
     resolution: {integrity: sha512-vRD9nwt4L3aYpxNqeSC4WqLv58xrXef0Ong1Mc45CTXTIpvLafx7JO05sczmQZwdLEZvywrLOGdNC5+Rp5N1BQ==}
+    deprecated: 'Yuku is now one package with one core. Use "yuku" instead: https://yuku.fyi/javascript/. Existing installs keep working but get no more fixes.'
 
   zod-to-json-schema@3.25.2:
     resolution: {integrity: sha512-O/PgfnpT1xKSDeQYSCfRI5Gy3hPf91mKVDuYLUHZJMiDFptvP41MSnWofm8dnCm0256ZNfZIM7DSzuSMAFnjHA==}

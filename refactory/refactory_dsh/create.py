@@ -1,5 +1,9 @@
 """create-mode: a mode whose output is a whole package.
 
+Internal entry point.  The public way to run create mode is ``refactory ceo``
+or ``refactory create`` (the CLI).  ``python -m refactory_dsh.create`` is the
+walker's direct entry point, kept for debugging and the test suite.
+
 Creating a mode is the same shape as building any artifact: research, an approved
 strategy and design, then design mode's build loop (`build_loop.wire_build_loop`), the
 same nodes and ops design runs, with a package's acceptance check:

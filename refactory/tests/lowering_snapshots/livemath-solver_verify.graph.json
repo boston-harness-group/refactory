@@ -32,6 +32,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.livemath.ops:finish",
       "callable_name": "refactory_packages.livemath.ops:finish",
       "notes": "",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "format_prompt": {
@@ -44,6 +45,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.livemath.ops:format_prompt",
       "callable_name": "refactory_packages.livemath.ops:format_prompt",
       "notes": "",
+      "command_timeout_s": 3600,
       "knob_outputs": {
         "user_prompt": [],
         "solver_prompt": [],
@@ -71,6 +73,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.livemath.block_ops:verify_prompt",
       "callable_name": "refactory_packages.livemath.block_ops:verify_prompt",
       "notes": "",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "solve_draft": {

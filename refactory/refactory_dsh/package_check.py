@@ -727,8 +727,7 @@ def _pool(ctx: Any, jobs: dict[str, Any], ran: list[str], outcomes: dict[str, An
 
 
 #: The model route fields a smoke's model calls depend on (`DshModelClient.context`).
-_ROUTE_FIELDS = ("provider", "model", "worker_backend", "effort", "permission_mode",
-                 "role_routes", "node_routes", "provider_config")
+from refactory_dsh.worker_config import FIELDS as _ROUTE_FIELDS
 
 
 def _model_route(ctx: Any) -> dict[str, Any]:

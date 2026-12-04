@@ -5367,16 +5367,20 @@ Documentation: [refactory/docs/worker-routing.md](../../../refactory/docs/worker
       }
     },
     "fields": [
-      "worker_backend",
-      "provider",
-      "model",
+      "bash_output_chars",
+      "bash_timeout_ms",
+      "claude_executable",
       "effort",
-      "permission_mode",
+      "max_completion_tokens",
+      "max_thinking_tokens",
+      "max_turns",
+      "model",
       "openshell_gateway",
       "openshell_image",
-      "max_completion_tokens",
+      "permission_mode",
+      "provider",
       "setting_sources",
-      "claude_executable",
+      "worker_backend",
       "role_routes",
       "node_routes",
       "provider_config"
@@ -5432,7 +5436,7 @@ Documentation: [refactory/docs/worker-routing.md](../../../refactory/docs/worker
     }
   },
   "purpose": "Inspect effective project worker routing and provenance. Configure refactory.workers.json, CLI or panel; this read-only action never changes workers or the CEO model.",
-  "reviewed_schema": "74369255142b8e91d6b48bb2019deca715f081002b6f40975055aa667f06d0e7"
+  "reviewed_schema": "a1bb9679c2ec344660c96344388a3f919fca22beea74498046bd0d093a5afec8"
 }
 ```
 
@@ -6037,6 +6041,1104 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 }
 ```
 
+## cli:create
+
+Build a new package of modes. Equivalent to refactory ceo --mode create.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "describe what you want: the CEO builds a new package of modes",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {
+        "task_ref": "my_tasks:ClassifyTask",
+        "what": "a classifier"
+      },
+      "explanation": "Create a new package \u2014 equivalent to refactory ceo --mode create."
+    }
+  ],
+  "interfaces": {
+    "chat": "Equivalent to ceo --mode create; use the ceo operation.",
+    "cli": "refactory create \"<what you want>\" --task <module:Class>",
+    "panel": "Equivalent to ceo --mode create; use the ceo operation."
+  },
+  "parameters": {
+    "attempts": {
+      "default": null,
+      "description": "an alias: --knob check_attempts=N for design, create and edit, repair_attempts=N for their _fast variants",
+      "flags": [
+        "--attempts"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "base": {
+      "default": "",
+      "description": "design and design_fast: the commit, branch or tag to start from",
+      "flags": [
+        "--base"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "check": {
+      "default": "",
+      "description": "required for design; optional focused check for create_fast/edit_fast",
+      "flags": [
+        "--check"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "claude_executable": {
+      "default": "",
+      "description": "claude_code workers only: the Claude Code executable they run, an absolute path (default: the one bundled with the Agent SDK)",
+      "flags": [
+        "--claude-executable"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "effort": {
+      "default": "",
+      "description": "the workers' reasoning effort",
+      "flags": [
+        "--effort"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "finish": {
+      "default": false,
+      "description": "design only, with --refine: finish the pull request's Open items in one fix round and update them in its description; the approval gate is skipped when every item worked on is concrete",
+      "flags": [
+        "--finish"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "generate": {
+      "default": "",
+      "description": "design and design_fast: a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
+      "flags": [
+        "--generate"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "headless": {
+      "default": false,
+      "description": "run without a conversation: one task, one report, then exit, for scripts and CI; without it a spine run is live and a line you type between turns reaches the CEO. The walker always runs this way",
+      "flags": [
+        "--headless"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "intent": {
+      "default": "",
+      "description": "run a mode: what this run is for, in your words; authored runs take the brief itself as the intent",
+      "flags": [
+        "--intent"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "items": {
+      "default": "",
+      "description": "with --finish: the Open items to work on (default: every open item that is not a judgment_call)",
+      "flags": [
+        "--items"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "knob": {
+      "default": [],
+      "description": "set one of the mode's knobs for this run, e.g. allow_regression=1 (repeatable)",
+      "flags": [
+        "--knob"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
+    "max_elapsed_s": {
+      "default": null,
+      "description": "shared elapsed seconds, including nested work and validation",
+      "flags": [
+        "--max-elapsed-s"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "number"
+    },
+    "max_tokens": {
+      "default": null,
+      "description": "shared tokens; requires provider usage telemetry",
+      "flags": [
+        "--max-tokens"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "model": {
+      "default": "",
+      "description": "model id for this run, e.g. deepseek-v4-pro (default: the stored choice; see `refactory model set`)",
+      "flags": [
+        "--model"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "model_timeout_s": {
+      "default": null,
+      "description": "seconds one model completion may take before it is called hung (default: 1800); sets the per-completion limit for every agent step",
+      "flags": [
+        "--model-timeout"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "name": {
+      "default": "",
+      "description": "the package or artifact name (default: from what you said)",
+      "flags": [
+        "--name"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "network": {
+      "default": false,
+      "description": "allow outbound network for the built tool's confined agents; equivalent to REFACTORY_RUN_NETWORK=1",
+      "flags": [
+        "--network"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "no_graph": {
+      "default": false,
+      "description": "design only: skip the code knowledge graph build (also REFACTORY_CODE_GRAPH=0, or \"code_graph\": {\"enabled\": false} in refactory.workers.json)",
+      "flags": [
+        "--no-graph"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "no_pr": {
+      "default": false,
+      "description": "design only: keep the work on the run's local branch instead of opening a pull request once the reviews pass",
+      "flags": [
+        "--no-pr"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "no_worktree": {
+      "default": false,
+      "description": "design and design_fast: write the artifact under .factory/artifacts instead of a worktree",
+      "flags": [
+        "--no-worktree"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "node_routes": {
+      "default": null,
+      "description": "per-node worker routes, as a JSON object",
+      "flags": [
+        "--node-routes"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "object"
+    },
+    "omit_steering": {
+      "default": false,
+      "description": "omit the steering ledger from agent prompts (benchmark runs); gate routing, correction audits and overwatch enforcement still apply",
+      "flags": [
+        "--omit-steering"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "permission_mode": {
+      "default": "",
+      "description": "worker permissions: skip (new-run default), default (native policy), or a backend-specific mode",
+      "flags": [
+        "--permission-mode"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "provider": {
+      "default": "",
+      "description": "provider route for this run's model (default: the stored choice; see `refactory model set`)",
+      "flags": [
+        "--provider"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "refine": {
+      "default": "",
+      "description": "design only: follow up an open pull request (its URL or owner/repo#number); the run starts from its branch and updates it",
+      "flags": [
+        "--refine"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "repair_attempts": {
+      "default": null,
+      "description": "an alias: --knob repair_attempts=N, the _fast modes' repair limit (0..3)",
+      "flags": [
+        "--repair-attempts"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "review_comments": {
+      "default": false,
+      "description": "design only, with --refine: add the pull request's reviews and comments to the run's steering",
+      "flags": [
+        "--review-comments"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "revise": {
+      "default": "",
+      "description": "edit only: the mode to revise",
+      "flags": [
+        "--revise"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "role_routes": {
+      "default": null,
+      "description": "per-role worker routes, as a JSON object",
+      "flags": [
+        "--role-routes"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "object"
+    },
+    "setting_sources": {
+      "default": "",
+      "description": "claude_code workers only: the Claude Code settings they load, none or a comma list of user, project and local",
+      "flags": [
+        "--setting-sources"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "setup": {
+      "default": "",
+      "description": "design and design_fast: a command run in the worktree before each check, such as a build",
+      "flags": [
+        "--setup"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "single_shot": {
+      "default": false,
+      "description": "create only: build a harness for one run of one thing, with no Task binding; one of --task or --single is required",
+      "flags": [
+        "--single"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "source": {
+      "default": "",
+      "description": "run a mode: read the items from here instead of the source the mode declares, so a harness built for a class of work is pointed at items it has not seen",
+      "flags": [
+        "--source"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "source_format": {
+      "default": "",
+      "description": "run a mode: how to read --source (default: a directory of one item per subdirectory)",
+      "enum": [
+        "",
+        "directory",
+        "jsonl",
+        "csv"
+      ],
+      "flags": [
+        "--source-format"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "source_project": {
+      "default": "",
+      "description": "design_fast only: copy this directory into the artifact directory and apply the change there, instead of working in a worktree",
+      "flags": [
+        "--source-project"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "target": {
+      "default": "",
+      "description": "design and design_fast: the git repository to change; the run works in a worktree of it on its own branch (default: a new project in ~/refactory-projects)",
+      "flags": [
+        "--target"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "task_ref": {
+      "default": "",
+      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, or a registered name); the harness then runs its subgraph once per item the Task lists",
+      "flags": [
+        "--task"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "timeout": {
+      "default": 0,
+      "description": "seconds the spine's run may take, waiting at a gate included; 0 waits for you. The walker never waits at a gate: bound it with --max-elapsed-s",
+      "flags": [
+        "--timeout"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "unverified_ok": {
+      "default": false,
+      "description": "exit 0 when the run finished but its verifier did not pass the result (verified: false); by default such a run exits 5, 'done, unverified'",
+      "flags": [
+        "--unverified-ok"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "validation_reserve_s": {
+      "default": null,
+      "description": "elapsed seconds retained for required final validation",
+      "flags": [
+        "--validation-reserve-s"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "number"
+    },
+    "validation_reserve_tokens": {
+      "default": null,
+      "description": "tokens retained for required final validation",
+      "flags": [
+        "--validation-reserve-tokens"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "verdict": {
+      "default": [],
+      "description": "answer a gate up front, e.g. gate_strategy=proceed, for a run with nobody sitting at it (repeatable; --verdict is an alias of --approve)",
+      "flags": [
+        "--approve",
+        "--verdict"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
+    "warn_tokens": {
+      "default": null,
+      "description": "per-step token warning threshold; emits a run_warning once per step (does not stop the run)",
+      "flags": [
+        "--warn-tokens"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "what": {
+      "default": null,
+      "description": "what you want, or <package>/<mode> to run",
+      "flags": [],
+      "nargs": null,
+      "position": 0,
+      "positional": true,
+      "required": true,
+      "type": "string"
+    },
+    "workdir": {
+      "default": "",
+      "description": "the run directory",
+      "flags": [
+        "--workdir"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "worker_backend": {
+      "default": "",
+      "description": "the backend every agent node runs on: dsh (default), codex or claude_code",
+      "flags": [
+        "--worker-backend"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    }
+  },
+  "purpose": "Build a new package of modes. Equivalent to refactory ceo --mode create.",
+  "reviewed_schema": "2a21c65f5ba6dbe455ff77793ace7c6e27dc1e56101ffbd133ccce5fb26502e0"
+}
+```
+
+## cli:design
+
+Design a checked artifact. This is the default authoring mode. Equivalent to refactory ceo --mode design.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "describe what you want: the CEO designs a checked artifact (default mode)",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {
+        "check": "pytest -q",
+        "what": "add a healthcheck endpoint"
+      },
+      "explanation": "Design a checked artifact \u2014 equivalent to refactory ceo --mode design."
+    }
+  ],
+  "interfaces": {
+    "chat": "Equivalent to ceo --mode design; use the ceo operation.",
+    "cli": "refactory design \"<what you want>\" --check \"<command>\"",
+    "panel": "Equivalent to ceo --mode design; use the ceo operation."
+  },
+  "parameters": {
+    "attempts": {
+      "default": null,
+      "description": "an alias: --knob check_attempts=N for design, create and edit, repair_attempts=N for their _fast variants",
+      "flags": [
+        "--attempts"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "base": {
+      "default": "",
+      "description": "design and design_fast: the commit, branch or tag to start from",
+      "flags": [
+        "--base"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "check": {
+      "default": "",
+      "description": "required for design; optional focused check for create_fast/edit_fast",
+      "flags": [
+        "--check"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "claude_executable": {
+      "default": "",
+      "description": "claude_code workers only: the Claude Code executable they run, an absolute path (default: the one bundled with the Agent SDK)",
+      "flags": [
+        "--claude-executable"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "effort": {
+      "default": "",
+      "description": "the workers' reasoning effort",
+      "flags": [
+        "--effort"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "finish": {
+      "default": false,
+      "description": "design only, with --refine: finish the pull request's Open items in one fix round and update them in its description; the approval gate is skipped when every item worked on is concrete",
+      "flags": [
+        "--finish"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "generate": {
+      "default": "",
+      "description": "design and design_fast: a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
+      "flags": [
+        "--generate"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "headless": {
+      "default": false,
+      "description": "run without a conversation: one task, one report, then exit, for scripts and CI; without it a spine run is live and a line you type between turns reaches the CEO. The walker always runs this way",
+      "flags": [
+        "--headless"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "intent": {
+      "default": "",
+      "description": "run a mode: what this run is for, in your words; authored runs take the brief itself as the intent",
+      "flags": [
+        "--intent"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "items": {
+      "default": "",
+      "description": "with --finish: the Open items to work on (default: every open item that is not a judgment_call)",
+      "flags": [
+        "--items"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "knob": {
+      "default": [],
+      "description": "set one of the mode's knobs for this run, e.g. allow_regression=1 (repeatable)",
+      "flags": [
+        "--knob"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
+    "max_elapsed_s": {
+      "default": null,
+      "description": "shared elapsed seconds, including nested work and validation",
+      "flags": [
+        "--max-elapsed-s"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "number"
+    },
+    "max_tokens": {
+      "default": null,
+      "description": "shared tokens; requires provider usage telemetry",
+      "flags": [
+        "--max-tokens"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "model": {
+      "default": "",
+      "description": "model id for this run, e.g. deepseek-v4-pro (default: the stored choice; see `refactory model set`)",
+      "flags": [
+        "--model"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "model_timeout_s": {
+      "default": null,
+      "description": "seconds one model completion may take before it is called hung (default: 1800); sets the per-completion limit for every agent step",
+      "flags": [
+        "--model-timeout"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "name": {
+      "default": "",
+      "description": "the package or artifact name (default: from what you said)",
+      "flags": [
+        "--name"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "network": {
+      "default": false,
+      "description": "allow outbound network for the built tool's confined agents; equivalent to REFACTORY_RUN_NETWORK=1",
+      "flags": [
+        "--network"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "no_graph": {
+      "default": false,
+      "description": "design only: skip the code knowledge graph build (also REFACTORY_CODE_GRAPH=0, or \"code_graph\": {\"enabled\": false} in refactory.workers.json)",
+      "flags": [
+        "--no-graph"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "no_pr": {
+      "default": false,
+      "description": "design only: keep the work on the run's local branch instead of opening a pull request once the reviews pass",
+      "flags": [
+        "--no-pr"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "no_worktree": {
+      "default": false,
+      "description": "design and design_fast: write the artifact under .factory/artifacts instead of a worktree",
+      "flags": [
+        "--no-worktree"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "node_routes": {
+      "default": null,
+      "description": "per-node worker routes, as a JSON object",
+      "flags": [
+        "--node-routes"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "object"
+    },
+    "omit_steering": {
+      "default": false,
+      "description": "omit the steering ledger from agent prompts (benchmark runs); gate routing, correction audits and overwatch enforcement still apply",
+      "flags": [
+        "--omit-steering"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "permission_mode": {
+      "default": "",
+      "description": "worker permissions: skip (new-run default), default (native policy), or a backend-specific mode",
+      "flags": [
+        "--permission-mode"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "provider": {
+      "default": "",
+      "description": "provider route for this run's model (default: the stored choice; see `refactory model set`)",
+      "flags": [
+        "--provider"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "refine": {
+      "default": "",
+      "description": "design only: follow up an open pull request (its URL or owner/repo#number); the run starts from its branch and updates it",
+      "flags": [
+        "--refine"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "repair_attempts": {
+      "default": null,
+      "description": "an alias: --knob repair_attempts=N, the _fast modes' repair limit (0..3)",
+      "flags": [
+        "--repair-attempts"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "review_comments": {
+      "default": false,
+      "description": "design only, with --refine: add the pull request's reviews and comments to the run's steering",
+      "flags": [
+        "--review-comments"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "revise": {
+      "default": "",
+      "description": "edit only: the mode to revise",
+      "flags": [
+        "--revise"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "role_routes": {
+      "default": null,
+      "description": "per-role worker routes, as a JSON object",
+      "flags": [
+        "--role-routes"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "object"
+    },
+    "setting_sources": {
+      "default": "",
+      "description": "claude_code workers only: the Claude Code settings they load, none or a comma list of user, project and local",
+      "flags": [
+        "--setting-sources"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "setup": {
+      "default": "",
+      "description": "design and design_fast: a command run in the worktree before each check, such as a build",
+      "flags": [
+        "--setup"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "single_shot": {
+      "default": false,
+      "description": "create only: build a harness for one run of one thing, with no Task binding; one of --task or --single is required",
+      "flags": [
+        "--single"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "source": {
+      "default": "",
+      "description": "run a mode: read the items from here instead of the source the mode declares, so a harness built for a class of work is pointed at items it has not seen",
+      "flags": [
+        "--source"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "source_format": {
+      "default": "",
+      "description": "run a mode: how to read --source (default: a directory of one item per subdirectory)",
+      "enum": [
+        "",
+        "directory",
+        "jsonl",
+        "csv"
+      ],
+      "flags": [
+        "--source-format"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "source_project": {
+      "default": "",
+      "description": "design_fast only: copy this directory into the artifact directory and apply the change there, instead of working in a worktree",
+      "flags": [
+        "--source-project"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "target": {
+      "default": "",
+      "description": "design and design_fast: the git repository to change; the run works in a worktree of it on its own branch (default: a new project in ~/refactory-projects)",
+      "flags": [
+        "--target"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "task_ref": {
+      "default": "",
+      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, or a registered name); the harness then runs its subgraph once per item the Task lists",
+      "flags": [
+        "--task"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "timeout": {
+      "default": 0,
+      "description": "seconds the spine's run may take, waiting at a gate included; 0 waits for you. The walker never waits at a gate: bound it with --max-elapsed-s",
+      "flags": [
+        "--timeout"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "unverified_ok": {
+      "default": false,
+      "description": "exit 0 when the run finished but its verifier did not pass the result (verified: false); by default such a run exits 5, 'done, unverified'",
+      "flags": [
+        "--unverified-ok"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "validation_reserve_s": {
+      "default": null,
+      "description": "elapsed seconds retained for required final validation",
+      "flags": [
+        "--validation-reserve-s"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "number"
+    },
+    "validation_reserve_tokens": {
+      "default": null,
+      "description": "tokens retained for required final validation",
+      "flags": [
+        "--validation-reserve-tokens"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "verdict": {
+      "default": [],
+      "description": "answer a gate up front, e.g. gate_strategy=proceed, for a run with nobody sitting at it (repeatable; --verdict is an alias of --approve)",
+      "flags": [
+        "--approve",
+        "--verdict"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
+    "warn_tokens": {
+      "default": null,
+      "description": "per-step token warning threshold; emits a run_warning once per step (does not stop the run)",
+      "flags": [
+        "--warn-tokens"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "what": {
+      "default": null,
+      "description": "what you want, or <package>/<mode> to run",
+      "flags": [],
+      "nargs": null,
+      "position": 0,
+      "positional": true,
+      "required": true,
+      "type": "string"
+    },
+    "workdir": {
+      "default": "",
+      "description": "the run directory",
+      "flags": [
+        "--workdir"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "worker_backend": {
+      "default": "",
+      "description": "the backend every agent node runs on: dsh (default), codex or claude_code",
+      "flags": [
+        "--worker-backend"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    }
+  },
+  "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory ceo --mode design.",
+  "reviewed_schema": "eda430ac11528b2ac0159e806d49d8b34afdbe3dc2414eda4459289b2227cabb"
+}
+```
+
 ## cli:doctor
 
 Inspect prerequisites, the run model and the chosen provider's configured credential (never the headless profile's default) without a model call; with --run, also report a run's driver pin state. Configured does not mean authenticated.
@@ -6104,6 +7206,555 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 }
 ```
 
+## cli:edit
+
+Revise an existing mode. Equivalent to refactory ceo --mode edit.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "describe what you want: the CEO revises an existing mode",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {
+        "revise": "my_pack/my_mode",
+        "what": "improve accuracy"
+      },
+      "explanation": "Edit an existing mode \u2014 equivalent to refactory ceo --mode edit."
+    }
+  ],
+  "interfaces": {
+    "chat": "Equivalent to ceo --mode edit; use the ceo operation.",
+    "cli": "refactory edit \"<what you want>\" --revise <package>/<mode>",
+    "panel": "Equivalent to ceo --mode edit; use the ceo operation."
+  },
+  "parameters": {
+    "attempts": {
+      "default": null,
+      "description": "an alias: --knob check_attempts=N for design, create and edit, repair_attempts=N for their _fast variants",
+      "flags": [
+        "--attempts"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "base": {
+      "default": "",
+      "description": "design and design_fast: the commit, branch or tag to start from",
+      "flags": [
+        "--base"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "check": {
+      "default": "",
+      "description": "required for design; optional focused check for create_fast/edit_fast",
+      "flags": [
+        "--check"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "claude_executable": {
+      "default": "",
+      "description": "claude_code workers only: the Claude Code executable they run, an absolute path (default: the one bundled with the Agent SDK)",
+      "flags": [
+        "--claude-executable"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "effort": {
+      "default": "",
+      "description": "the workers' reasoning effort",
+      "flags": [
+        "--effort"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "finish": {
+      "default": false,
+      "description": "design only, with --refine: finish the pull request's Open items in one fix round and update them in its description; the approval gate is skipped when every item worked on is concrete",
+      "flags": [
+        "--finish"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "generate": {
+      "default": "",
+      "description": "design and design_fast: a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
+      "flags": [
+        "--generate"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "headless": {
+      "default": false,
+      "description": "run without a conversation: one task, one report, then exit, for scripts and CI; without it a spine run is live and a line you type between turns reaches the CEO. The walker always runs this way",
+      "flags": [
+        "--headless"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "intent": {
+      "default": "",
+      "description": "run a mode: what this run is for, in your words; authored runs take the brief itself as the intent",
+      "flags": [
+        "--intent"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "items": {
+      "default": "",
+      "description": "with --finish: the Open items to work on (default: every open item that is not a judgment_call)",
+      "flags": [
+        "--items"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "knob": {
+      "default": [],
+      "description": "set one of the mode's knobs for this run, e.g. allow_regression=1 (repeatable)",
+      "flags": [
+        "--knob"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
+    "max_elapsed_s": {
+      "default": null,
+      "description": "shared elapsed seconds, including nested work and validation",
+      "flags": [
+        "--max-elapsed-s"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "number"
+    },
+    "max_tokens": {
+      "default": null,
+      "description": "shared tokens; requires provider usage telemetry",
+      "flags": [
+        "--max-tokens"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "model": {
+      "default": "",
+      "description": "model id for this run, e.g. deepseek-v4-pro (default: the stored choice; see `refactory model set`)",
+      "flags": [
+        "--model"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "model_timeout_s": {
+      "default": null,
+      "description": "seconds one model completion may take before it is called hung (default: 1800); sets the per-completion limit for every agent step",
+      "flags": [
+        "--model-timeout"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "name": {
+      "default": "",
+      "description": "the package or artifact name (default: from what you said)",
+      "flags": [
+        "--name"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "network": {
+      "default": false,
+      "description": "allow outbound network for the built tool's confined agents; equivalent to REFACTORY_RUN_NETWORK=1",
+      "flags": [
+        "--network"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "no_graph": {
+      "default": false,
+      "description": "design only: skip the code knowledge graph build (also REFACTORY_CODE_GRAPH=0, or \"code_graph\": {\"enabled\": false} in refactory.workers.json)",
+      "flags": [
+        "--no-graph"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "no_pr": {
+      "default": false,
+      "description": "design only: keep the work on the run's local branch instead of opening a pull request once the reviews pass",
+      "flags": [
+        "--no-pr"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "no_worktree": {
+      "default": false,
+      "description": "design and design_fast: write the artifact under .factory/artifacts instead of a worktree",
+      "flags": [
+        "--no-worktree"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "node_routes": {
+      "default": null,
+      "description": "per-node worker routes, as a JSON object",
+      "flags": [
+        "--node-routes"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "object"
+    },
+    "omit_steering": {
+      "default": false,
+      "description": "omit the steering ledger from agent prompts (benchmark runs); gate routing, correction audits and overwatch enforcement still apply",
+      "flags": [
+        "--omit-steering"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "permission_mode": {
+      "default": "",
+      "description": "worker permissions: skip (new-run default), default (native policy), or a backend-specific mode",
+      "flags": [
+        "--permission-mode"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "provider": {
+      "default": "",
+      "description": "provider route for this run's model (default: the stored choice; see `refactory model set`)",
+      "flags": [
+        "--provider"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "refine": {
+      "default": "",
+      "description": "design only: follow up an open pull request (its URL or owner/repo#number); the run starts from its branch and updates it",
+      "flags": [
+        "--refine"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "repair_attempts": {
+      "default": null,
+      "description": "an alias: --knob repair_attempts=N, the _fast modes' repair limit (0..3)",
+      "flags": [
+        "--repair-attempts"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "review_comments": {
+      "default": false,
+      "description": "design only, with --refine: add the pull request's reviews and comments to the run's steering",
+      "flags": [
+        "--review-comments"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "revise": {
+      "default": "",
+      "description": "edit only: the mode to revise",
+      "flags": [
+        "--revise"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "role_routes": {
+      "default": null,
+      "description": "per-role worker routes, as a JSON object",
+      "flags": [
+        "--role-routes"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "object"
+    },
+    "setting_sources": {
+      "default": "",
+      "description": "claude_code workers only: the Claude Code settings they load, none or a comma list of user, project and local",
+      "flags": [
+        "--setting-sources"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "setup": {
+      "default": "",
+      "description": "design and design_fast: a command run in the worktree before each check, such as a build",
+      "flags": [
+        "--setup"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "single_shot": {
+      "default": false,
+      "description": "create only: build a harness for one run of one thing, with no Task binding; one of --task or --single is required",
+      "flags": [
+        "--single"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "source": {
+      "default": "",
+      "description": "run a mode: read the items from here instead of the source the mode declares, so a harness built for a class of work is pointed at items it has not seen",
+      "flags": [
+        "--source"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "source_format": {
+      "default": "",
+      "description": "run a mode: how to read --source (default: a directory of one item per subdirectory)",
+      "enum": [
+        "",
+        "directory",
+        "jsonl",
+        "csv"
+      ],
+      "flags": [
+        "--source-format"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "source_project": {
+      "default": "",
+      "description": "design_fast only: copy this directory into the artifact directory and apply the change there, instead of working in a worktree",
+      "flags": [
+        "--source-project"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "target": {
+      "default": "",
+      "description": "design and design_fast: the git repository to change; the run works in a worktree of it on its own branch (default: a new project in ~/refactory-projects)",
+      "flags": [
+        "--target"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "task_ref": {
+      "default": "",
+      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, or a registered name); the harness then runs its subgraph once per item the Task lists",
+      "flags": [
+        "--task"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "timeout": {
+      "default": 0,
+      "description": "seconds the spine's run may take, waiting at a gate included; 0 waits for you. The walker never waits at a gate: bound it with --max-elapsed-s",
+      "flags": [
+        "--timeout"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "unverified_ok": {
+      "default": false,
+      "description": "exit 0 when the run finished but its verifier did not pass the result (verified: false); by default such a run exits 5, 'done, unverified'",
+      "flags": [
+        "--unverified-ok"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "validation_reserve_s": {
+      "default": null,
+      "description": "elapsed seconds retained for required final validation",
+      "flags": [
+        "--validation-reserve-s"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "number"
+    },
+    "validation_reserve_tokens": {
+      "default": null,
+      "description": "tokens retained for required final validation",
+      "flags": [
+        "--validation-reserve-tokens"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "verdict": {
+      "default": [],
+      "description": "answer a gate up front, e.g. gate_strategy=proceed, for a run with nobody sitting at it (repeatable; --verdict is an alias of --approve)",
+      "flags": [
+        "--approve",
+        "--verdict"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
+    "warn_tokens": {
+      "default": null,
+      "description": "per-step token warning threshold; emits a run_warning once per step (does not stop the run)",
+      "flags": [
+        "--warn-tokens"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "what": {
+      "default": null,
+      "description": "what you want, or <package>/<mode> to run",
+      "flags": [],
+      "nargs": null,
+      "position": 0,
+      "positional": true,
+      "required": true,
+      "type": "string"
+    },
+    "workdir": {
+      "default": "",
+      "description": "the run directory",
+      "flags": [
+        "--workdir"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "worker_backend": {
+      "default": "",
+      "description": "the backend every agent node runs on: dsh (default), codex or claude_code",
+      "flags": [
+        "--worker-backend"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    }
+  },
+  "purpose": "Revise an existing mode. Equivalent to refactory ceo --mode edit.",
+  "reviewed_schema": "d5747c01776a0f183e47e52ab659bd8a8e23d1388d77231cbdce0ea397402705"
+}
+```
+
 ## cli:final-eval
 
 Run only the final test evaluation on an existing run directory. Use on a stopped or killed run that has no test scores. Refuses when the run's code implementation differs from the current checkout, unless --force.
@@ -6117,13 +7768,13 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
   "examples": [
     {
       "arguments": {
-        "run_dir": "/path/to/stopped-run"
+        "run_dir_flag": "/path/to/stopped-run"
       },
       "explanation": "Score a stopped or killed run that has no test scores."
     },
     {
       "arguments": {
-        "run_dir": "/path/to/stopped-run",
+        "run_dir_flag": "/path/to/stopped-run",
         "test_passes": 3
       },
       "explanation": "Score with 3 test passes for confidence intervals."
@@ -6131,7 +7782,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
   ],
   "interfaces": {
     "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
-    "cli": "refactory final-eval RUN_DIR [--test-passes N] [--force]",
+    "cli": "refactory final-eval --run DIR [--test-passes N] [--force]",
     "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
   },
   "parameters": {
@@ -6148,12 +7799,23 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "run_dir": {
       "default": null,
-      "description": "path to the existing run directory",
+      "description": "(deprecated: use --run) path to the existing run directory",
       "flags": [],
-      "nargs": null,
+      "nargs": "?",
       "position": 0,
       "positional": true,
-      "required": true,
+      "required": false,
+      "type": "string"
+    },
+    "run_dir_flag": {
+      "default": null,
+      "description": "path to the existing run directory",
+      "flags": [
+        "--run"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
       "type": "string"
     },
     "test_passes": {
@@ -6169,7 +7831,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Run only the final test evaluation on an existing run directory. Use on a stopped or killed run that has no test scores. Refuses when the run's code implementation differs from the current checkout, unless --force.",
-  "reviewed_schema": "fc694b4a866178c78f433cf39f94ce241e6bc2ded26f0ca0292a5172b3453a55"
+  "reviewed_schema": "4e0f7aa6d22e9ec8d0cad9f702e4003a3fec7b49b103ce335e20ea899db46e15"
 }
 ```
 
@@ -6459,7 +8121,7 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     },
     "edit_preset": {
       "default": null,
-      "description": "which edits are allowed: broad, structure, conservative or knob_only (default: broad)",
+      "description": "which edits are allowed: broad, conservative or knob_only (default: broad)",
       "flags": [
         "--preset"
       ],
@@ -6706,7 +8368,7 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     }
   },
   "purpose": "Search a scored mode through the terminal with profile/project defaults and explicit overrides; resume retains the saved run identity. The command line takes a short list of flags: mode, profile and profile_version, project, runs_root, resume, verbose, seed, epochs, batch_size, max_evaluations, optimizer, preset, evaluator, strategy, strategy_option, knob, intent, seed_results, max_items_in_flight, provider, model and effort. max_items_in_flight is a run-wide ceiling: candidates' items share one queue, and an adaptive gate lowers concurrency below the ceiling when the backend reports rate-limit or overloaded errors or items run much slower than the same items did earlier in the run, then recovers; set it to the most the backend can hold. Every other setting is set only in a saved profile (profile-save, then profile); its flag is refused, naming the profile key. Profile settings: omit_steering leaves graph controls and correction audits active while excluding the ledger from candidate model prompts. The validation gate (on whenever the parts manifest has val items, with no switch; without val items the run selects on train scores and warns) selects on val, the last epoch's proposals are scored, and with a test part the final candidate's val check and the seed, best and final candidates' test scores are run and reported. With it, selection says how val selects: checkpoint (the default for the default loop with a single-parent optimizer: each round's change is applied unless its graph is broken -- refused, vetoed, failing its smoke check or its train run -- and only the applied candidate is scored on val, once; train rollouts use one seed for the run; the winner is the best checkpoint on val), single (SkillOpt's line: per-epoch train seeds, every candidate scored on val, the incumbent changes only on a strictly higher val score and is the only parent and the winner) pool (the default otherwise: parents come from the pool_size, 8 by default, best candidates on val, ties at the edge kept) or paired (opt-in: the incumbent is re-scored on val each round, and a candidate is kept only if an exact one-sided paired test on the same round's items -- McNemar for pass/fail items, a sign-flip permutation test otherwise -- beats it at paired_alpha, 0.10 by default, after a Holm correction across the round's candidates). With it, early_stop_patience (0, off, by default) stops after that many epochs without a better best val score, and early_stop_at_full_val once the best val score is 1.0. The train_minibatch option (0, the whole train part, by default; it needs the validation gate) scores each epoch's candidates on that many train items sampled with the per-epoch seed, and the optimizer's evidence is that minibatch; val and test are not sampled. The allow_code_nodes option (on by default) lets an edit add a code node, an op or gate whose Python the optimizer writes, run sandboxed; off, or where the sandbox is unavailable, a new code node is refused (E-code-nodes). The new_step_tools option (on by default) lets a step an edit adds have tools, run sealed (only the files it reads, no network, no grader files); off, as an ablation, no tool step is offered and every new agent step with tools is refused (E-new-node-tools). Under single and pool the candidate the optimizer edits is re-scored on each epoch's train sample with that epoch's seed, unless it was scored this epoch, so its evidence is fresh; its id and scores stay. Every default-loop proposal is first run on two of its parent's train items (the smoke check): one that fails there with an error is refused (E-smoke) and goes to the repair call. One proposal may bundle up to 4 changes, applied in order as one candidate and judged once; a structural edit, the edits that connect it and the tuning of the steps that read its output count as one change, and no proposal carries more than 12 edits. The strategy_option option (KEY=VALUE, repeatable) adds to a profile's strategy_options, as knob adds to its knobs; a strategy option the strategy does not read, an unknown setting or a value of the wrong type is refused. The parent_picker option (empty by default) pairs a parent picker (archive, evolutionary, islands, hill_climb, map_elites) with the optimizer: the picker chooses the candidate each step edits and the optimizer writes the edits against it; under the validation gate a population picker selects by val score under the pool selection. The portfolio option (off by default; prompt+pipeline, with the autoresearch optimizer) asks the model proposer each round for one prompt/knob-level and one pipeline-level candidate and evaluates both; the report counts the evaluations beyond batch_size. The run_ledger, lessons and step_review options (on by default) show the model proposer every candidate of the run with what its edits did (its kind only a label) and train fixed/broken counts, the memory note a per-epoch memory pass writes (one optimizer-model call comparing the previous and current candidate on 20 train items, or the unchanged incumbent and the round's rejected change on the items it moved, SkillOpt's meta skill, shown to every analyst, merge and proposal call and kept across a resume), and a review of each step the last round added (one optimizer-model call per step); structure_guidance (off by default) adds what makes a new step pay off. The integrity_judge option (off by default) has one optimizer-model call per proposal ask whether its benefit depends on how the data, grader or environment happen to be built: on (or veto) refuses an exploit or suspect verdict about what the change adds before evaluation (E-integrity) in every category by default (never an inherited finding, a judge error or a salvaged reply), flag (or warn) only shows the verdicts; an object with mode, default and a per-category policy (off, warn, veto) sets categories one by one; a run's per-category setting comes first, then a Task's integrity_allowances (off), then the run's default, which overrides a Task's integrity_policy. The analysts option (off by default) runs SkillOpt's per-round analysis before each model proposal: failure and success analysts read the edited candidate's train items in full in batches of analyst_group_size (8), one optimizer-model call per batch, and merges of analyst_merge_batch_size (8) lists rank their findings into one list that replaces the readers' summaries; analyst_max_batches (0, no limit) caps the analyst calls per round, failure batches first. The proposal_drafts option (1 by default, 1\u20135) asks the model proposer to write K genuinely different drafts per call, critique each, rank them and return the best in proposals; a single model call with no extra evaluation; drafts and ranking are recorded in optimizer_trace.jsonl and not shown to later rounds.",
-  "reviewed_schema": "f7e5dfca707cff0706466032e2e63ab9da923d5b3a1ba215a611340149b88837"
+  "reviewed_schema": "13e91090d89a7fa428dbb1c775e905fa7b4caa13919d0a861aa2173c5110d931"
 }
 ```
 
@@ -6803,12 +8465,12 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "nargs": "A...",
       "position": 0,
       "positional": true,
-      "required": false,
+      "required": true,
       "type": "string"
     }
   },
   "purpose": "Manage driver pins: list active pins and their runs, or prune those no run refers to. A pin is a prepared worktree of the commit a run was launched with, shared across runs at the same commit.",
-  "reviewed_schema": "d47740d328a9f172e8f92555f1da70c29bcfe21fe4c8124ee2066559dfaeca14"
+  "reviewed_schema": "a95b31fa5b665dd2340cd02cd23631c3c7107377d99e03d62e8719974de00c26"
 }
 ```
 
@@ -6875,14 +8537,14 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
   "examples": [
     {
       "arguments": {
-        "run_dir": "/path/to/existing-run"
+        "run_flag": "/path/to/existing-run"
       },
       "explanation": "Replay the verifier on a completed run whose worktree is still present."
     },
     {
       "arguments": {
         "commit": "abc123",
-        "run_dir": "/path/to/existing-run"
+        "run_flag": "/path/to/existing-run"
       },
       "explanation": "Replay the verifier when the original worktree is gone; a temporary worktree of that commit is checked out and removed after the run."
     },
@@ -6890,14 +8552,14 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "arguments": {
         "model": "deepseek-v4-pro",
         "provider": "deepseek-official",
-        "run_dir": "/path/to/existing-run"
+        "run_flag": "/path/to/existing-run"
       },
       "explanation": "Replay the verifier on a chosen model; the route resolves as for `refactory ceo`, so a home with no stored choice needs --provider and --model."
     }
   ],
   "interfaces": {
     "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
-    "cli": "refactory replay-verifier --run-dir DIR [--commit HASH] [--provider P --model M] [--effort E]",
+    "cli": "refactory replay-verifier --run DIR [--commit HASH] [--provider P --model M] [--effort E]",
     "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
   },
   "parameters": {
@@ -6945,26 +8607,37 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "required": false,
       "type": "string"
     },
-    "run_dir": {
+    "run_dir_flag": {
       "default": null,
-      "description": "path to the existing run directory",
+      "description": "(deprecated: use --run) path to the existing run directory",
       "flags": [
         "--run-dir"
       ],
       "nargs": null,
       "positional": false,
-      "required": true,
+      "required": false,
+      "type": "string"
+    },
+    "run_flag": {
+      "default": null,
+      "description": "path to the existing run directory",
+      "flags": [
+        "--run"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
       "type": "string"
     }
   },
   "purpose": "Replay the verifier on an existing run directory and a commit; when the original worktree is gone, check out a temporary worktree of the given commit and remove it after the run.",
-  "reviewed_schema": "8a960b0ec94e5a1f7583894729b991bba2858816ddfc8fb16217f850dc0be09c"
+  "reviewed_schema": "490073a8bf7bd514fa540d3c9fb464d200f1fb71b866658b0438e33d0ea9fbe8"
 }
 ```
 
 ## cli:task
 
-Offline sanity checks for a Task: reference-output scoring, scorer determinism, answer leaks, ID uniqueness and split integrity, and label balance. No model calls. Exit 0 when no check FAILs.
+Task utilities: offline sanity checks (task check) and card generation from data sources (task from). No model calls. Exit 0 when no check FAILs.
 
 Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
@@ -6984,11 +8657,23 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
         "task_action": "check"
       },
       "explanation": "Check only 10 items and get machine-readable JSON output: refactory task check my_tasks:QA --json --items 10"
+    },
+    {
+      "arguments": {
+        "task_action": "from"
+      },
+      "explanation": "Generate a TOML task card from a JSONL file, inferring fields and kind: refactory task from data.jsonl --out my_task.toml"
+    },
+    {
+      "arguments": {
+        "task_action": "from"
+      },
+      "explanation": "Generate a card from a Hugging Face dataset, limiting to 100 rows: refactory task from hf:squad:validation --limit 100"
     }
   ],
   "interfaces": {
     "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
-    "cli": "refactory task check <task-ref> [--json] [--items N] [--part P] [--cases DIR]",
+    "cli": "refactory task check <task-ref> [--json] [--items N] [--part P] [--cases DIR] | refactory task from <source> [--id F] [--inputs F,...] [--answer F] [--kind K] [--scorer S] [--out FILE]",
     "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
   },
   "parameters": {
@@ -6996,7 +8681,8 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "default": null,
       "description": "",
       "enum": [
-        "check"
+        "check",
+        "from"
       ],
       "flags": [],
       "nargs": "A...",
@@ -7006,8 +8692,8 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "type": "string"
     }
   },
-  "purpose": "Offline sanity checks for a Task: reference-output scoring, scorer determinism, answer leaks, ID uniqueness and split integrity, and label balance. No model calls. Exit 0 when no check FAILs.",
-  "reviewed_schema": "411971ffdeb0b7096b3496833c450d782d519fce649f5e7cc0c785e2a00a20a8"
+  "purpose": "Task utilities: offline sanity checks (task check) and card generation from data sources (task from). No model calls. Exit 0 when no check FAILs.",
+  "reviewed_schema": "6ab5c0e141b123eeea16c3905c2593f308b9dc1f13dce2825e2305e9f98827ea"
 }
 ```
 

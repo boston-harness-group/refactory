@@ -38,7 +38,26 @@ from refactory_dsh.task import (
     TaskInstance,
     ToolEnvironment,
     VerifyResult,
+    register_task,
 )
+
+__all__ = [
+    "Dataset",
+    "ScorerOutput",
+    "Task",
+    "TaskError",
+    "TaskInstance",
+    "ToolEnvironment",
+    "Verdict",
+    "VerifyResult",
+    "answer_match",
+    "exact_match",
+    "load_card",
+    "numeric_close",
+    "read_csv",
+    "read_jsonl",
+    "register_task",
+]
 
 
 # ── Dataset ──────────────────────────────────────────────────────────────
@@ -157,11 +176,56 @@ def _normalize_answer(text: str) -> str:
     return " ".join(final.split()).lower()
 
 
+_NUMERIC_CLEAN = re.compile(r"[,\s_]")
+_UNICODE_MINUS = "\u2212"
+_BOXED = re.compile(r"\\boxed\{([^}]*)\}")
+
+
+def _clean_numeric(s: str) -> str:
+    """Normalise a string toward something ``float()`` accepts."""
+    s = s.strip()
+    m = _BOXED.search(s)
+    if m:
+        s = m.group(1).strip()
+    s = s.replace(_UNICODE_MINUS, "-")
+    s = _NUMERIC_CLEAN.sub("", s)
+    return s
+
+
 def _as_number(s: str) -> float | None:
     try:
-        return float(s)
+        return float(_clean_numeric(s))
     except (ValueError, OverflowError):
         return None
+
+
+def numeric_close(
+    item: dict[str, Any],
+    output: ScorerOutput,
+    *,
+    abs_tol: float = 1e-6,
+    rel_tol: float = 1e-4,
+) -> Verdict:
+    """Score 1 when ``|reply − answer| ≤ max(abs_tol, rel_tol · |answer|)``."""
+    expected_raw = str(item.get("answer", "")).strip()
+    actual_raw = _normalize_answer(output.reply)
+    try:
+        expected = float(_clean_numeric(expected_raw))
+    except (ValueError, OverflowError):
+        return Verdict(score=0.0, passed=False, prediction=actual_raw)
+    actual_cleaned = _clean_numeric(actual_raw)
+    try:
+        actual = float(actual_cleaned)
+    except (ValueError, OverflowError):
+        return Verdict(score=0.0, passed=False, prediction=actual_raw)
+    if expected != expected or actual != actual:  # NaN
+        return Verdict(score=0.0, passed=False, prediction=actual_raw)
+    if expected == float("inf") or expected == float("-inf"):
+        ok = actual == expected
+        return Verdict(score=1.0 if ok else 0.0, passed=ok, prediction=actual_raw)
+    tol = max(abs_tol, rel_tol * abs(expected))
+    ok = abs(actual - expected) <= tol
+    return Verdict(score=1.0 if ok else 0.0, passed=ok, prediction=actual_raw)
 
 
 def answer_match(item: dict[str, Any], output: ScorerOutput) -> Verdict:
@@ -595,23 +659,98 @@ class Task(_BaseTask):
 _SCORERS: dict[str, Callable] = {
     "exact_match": exact_match,
     "answer_match": answer_match,
+    "numeric_close": numeric_close,
 }
+
+
+def _resolve_scorer(
+    name: str,
+    scorer_options: dict[str, Any] | None = None,
+    *,
+    card_dir: Path | None = None,
+) -> Callable:
+    """Resolve a scorer by built-in name or ``module:fn`` reference."""
+    builtin = _SCORERS.get(name)
+    if builtin is not None:
+        if scorer_options:
+            if name != "numeric_close":
+                import warnings
+                warnings.warn(
+                    f"[scorer_options] is ignored for scorer {name!r} "
+                    f"(only numeric_close uses it)",
+                    stacklevel=2,
+                )
+            else:
+                import functools
+                return functools.partial(builtin, **scorer_options)
+        return builtin
+    if ":" in name:
+        mod_name, fn_name = name.rsplit(":", 1)
+        import importlib
+        import importlib.util
+        import sys
+        mod = None
+        if card_dir is not None:
+            local_file = Path(card_dir) / f"{mod_name}.py"
+            if local_file.is_file():
+                unique_name = f"_card_scorer_{id(card_dir)}_{mod_name}"
+                spec = importlib.util.spec_from_file_location(unique_name, local_file)
+                if spec and spec.loader:
+                    cd = str(card_dir)
+                    appended = cd not in sys.path
+                    if appended:
+                        sys.path.append(cd)
+                    try:
+                        mod = importlib.util.module_from_spec(spec)
+                        sys.modules[unique_name] = mod
+                        spec.loader.exec_module(mod)
+                    except Exception as exc:
+                        sys.modules.pop(unique_name, None)
+                        raise TaskError(f"scorer {name!r}: error loading {local_file}: {exc}") from exc
+        if mod is None:
+            try:
+                mod = importlib.import_module(mod_name)
+            except ImportError as exc:
+                raise TaskError(f"scorer {name!r}: cannot import {mod_name!r}: {exc}") from exc
+        fn = getattr(mod, fn_name, None)
+        if fn is None:
+            raise TaskError(f"scorer {name!r}: {mod_name!r} has no attribute {fn_name!r}")
+        if not callable(fn):
+            raise TaskError(f"scorer {name!r}: {mod_name}.{fn_name} is not callable")
+        return fn
+    raise TaskError(
+        f"scorer {name!r}: unknown; built-in scorers: "
+        f"{', '.join(_SCORERS)}; for a custom scorer use 'module:fn'"
+    )
 
 
 class _CardDataset(Dataset):
     """A Dataset built from a TOML card."""
 
+    choices_field: str | None = None
+
     def __init__(self, rows: list[dict[str, Any]], *, inputs: tuple[str, ...],
-                 answer: str, id_field: str = "id"):
+                 answer: str, id_field: str = "id", kind: str = ""):
         self.rows = rows
         self.inputs = inputs
         self.answer = answer
+        self.kind = kind
         if id_field != "id":
-            # The card names the id field, so it wins over the row-number id that
-            # `read_jsonl`/`read_csv` assign to every row that has no `id` of its own.
             for row in self.rows:
                 if id_field in row:
                     row["id"] = str(row[id_field])
+        if answer and answer != "answer":
+            has_answer_col = any("answer" in row for row in self.rows)
+            if has_answer_col:
+                raise TaskError(
+                    f"card declares answer = {answer!r} but rows also have an "
+                    f"'answer' column; rename or remove one to avoid ambiguity"
+                )
+            for row in self.rows:
+                if answer in row:
+                    row["answer"] = row[answer]
+        if kind == "classification":
+            self.choices_field = answer or "answer"
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -634,7 +773,13 @@ def load_card(path: str | Path) -> Task:
     source = card.get("source", "")
     id_field = card.get("id", "id")
     inputs = tuple(card.get("inputs", []))
-    answer = card.get("answer", "answer")
+    kind = card.get("kind", "")
+    if "answer" in card:
+        answer = card["answer"]
+    elif kind == "score-only":
+        answer = ""
+    else:
+        answer = "answer"
     scorer_name = card.get("scorer", "exact_match")
     split_spec = card.get("split")
 
@@ -652,15 +797,10 @@ def load_card(path: str | Path) -> Task:
             f"card source {source!r}: unsupported format {suffix!r}"
         )
 
-    scorer = _SCORERS.get(scorer_name)
-    if scorer is None:
-        raise TaskError(
-            f"card scorer {scorer_name!r}: unknown; known: "
-            f"{', '.join(_SCORERS)}"
-        )
+    scorer_options = card.get("scorer_options")
+    scorer = _resolve_scorer(scorer_name, scorer_options, card_dir=path.parent.resolve())
 
-    ds = _CardDataset(rows, inputs=inputs, answer=answer, id_field=id_field)
-    # Dynamic class so graded_files is a class attribute.
+    ds = _CardDataset(rows, inputs=inputs, answer=answer, id_field=id_field, kind=kind)
     card_cls = type("CardTask", (Task,), {"graded_files": ("answer.txt",)})
     task = card_cls(ds, scorer=scorer)
 

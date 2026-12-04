@@ -27,7 +27,7 @@ def _preview(meta: dict[str, Any]) -> str:
     rel = str(meta.get("input_rel") or "")
     if not roots or not rel:
         return ""
-    return tasks._preview(os.path.join(roots[0], rel))  # noqa: SLF001
+    return tasks.preview(os.path.join(roots[0], rel))
 
 
 def agent_rollout_result(record: dict[str, Any], knobs: dict[str, Any]) -> dict[str, Any]:

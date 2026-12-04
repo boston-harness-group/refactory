@@ -87,36 +87,23 @@ function run(command, args, options = {}) {
 }
 
 /**
- * The `ceoDeny` names a shipped composition declares, read from the composition
- * itself rather than restated here: a hand-copied list drifts the moment the
- * composition gains an entry, which is how `str_replace_editor` went unchecked.
- *
- * Reading it is only honest if a failed read is loud. An absent or empty block
- * would make "no denied tool is present" true by vacuity, so the extraction throws
- * instead, and the run reports it as a failure. Only the block's own items are
- * read, so a later bare list item is not taken for one.
- * @param file - the composition that declares the spine row.
- * @returns the names its `ceoDeny:` block lists.
+ * Extract `DEFAULT_CEO_DENY` from the spine source — the single source of truth
+ * for the deny list.  Both shipped profiles omit `ceoDeny` and rely on this
+ * code default, so a stale composition can no longer silently widen the CEO's
+ * tool surface.
  */
-function ceoDenyOf(file) {
-  const lines = readFileSync(file, 'utf8').split('\n')
-  const at = lines.findIndex(line => line.trim() === 'ceoDeny:')
-  if (at < 0) throw new Error(`${file} declares no \`ceoDeny:\` block to check against`)
-  const names = []
-  for (const line of lines.slice(at + 1)) {
-    const item = /^\s+-\s+(\S+)$/u.exec(line)
-    if (item === null) break
-    names.push(item[1])
-  }
-  if (names.length === 0) throw new Error(`the \`ceoDeny:\` block in ${file} lists no tools`)
+function codeDefaultCeoDeny() {
+  const src = readFileSync(join(REPO, 'packages', 'workflow', 'workflow-spine', 'src', 'index.ts'), 'utf8')
+  const match = src.match(/const DEFAULT_CEO_DENY = \[\s*([\s\S]*?)\s*\]/u)
+  if (!match) throw new Error('cannot find DEFAULT_CEO_DENY in spine index.ts')
+  const names = [...match[1].matchAll(/'([^']+)'/gu)].map(m => m[1])
+  if (names.length === 0) throw new Error('DEFAULT_CEO_DENY in spine index.ts is empty')
   return names
 }
 
-/** The GUI preset's `ceoDeny`. */
-const DENIED = ceoDenyOf(join(BUNDLE, 'presets', 'ceo.patch.yml'))
-
-/** The CLI graph layer's `ceoDeny`. */
-const GRAPH_DENIED = ceoDenyOf(join(REPO, 'packages', 'bundle', 'graph', 'cordis.patch.yml'))
+/** Both profiles use the code default. */
+const DENIED = codeDefaultCeoDeny()
+const GRAPH_DENIED = DENIED
 
 /**
  * The `toolFilter` allow-list the delegation rows declare, read from both shipped

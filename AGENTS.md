@@ -4,6 +4,12 @@
 Guidance for coding agents (Codex, Claude Code and other AGENTS.md-aware tools)
 working in this repository.
 
+- **A harness's code is its only source of truth.** `mode.py` (`declare()`, `build()`) and the
+  package's files define it; the graph is what `build()` produces, compiled output that is read,
+  validated and run, never edited. Every change (outer-loop edits, setting changes, create/edit
+  operators) is a code change. Never edit a state dict or a graph — not a copy, not to plan, not
+  as a fallback. If the code path cannot do something, refuse with a reason or fix the root.
+  ([Edits produce code](refactory/docs/code-edits.md).)
 - Read [refactory/docs/contributing.md](refactory/docs/contributing.md) first: the
   commands, the invariants, where each kind of change goes, and the review checklist.
 - Run only the tests your change touches while you iterate (`pnpm test:changed`), and the

@@ -277,9 +277,9 @@ def test_fix_pack_check_gate_gets_check_envelope():
     assert lowered.command_timeout_s > timeout
 
 
-def test_non_check_gate_keeps_default_timeout():
+def test_non_check_gate_gets_default_timeout():
     workflow = lowering.to_workflow(_state(), name=MODE)
-    assert workflow.nodes["budget_check"].command_timeout_s is None
+    assert workflow.nodes["budget_check"].command_timeout_s == lowering.DEFAULT_COMMAND_TIMEOUT_S
 
 
 def test_check_timeout_s_out_of_range_is_refused():
@@ -322,14 +322,14 @@ def test_real_modes_get_check_envelope(mode_cls, check_node_id):
     )
 
     lowered_mat = workflow.nodes["materialise"]
-    assert lowered_mat.command_timeout_s is None, (
-        f"{mode_cls}'s materialise should not get the check envelope, "
-        f"but got command_timeout_s={lowered_mat.command_timeout_s}"
+    assert lowered_mat.command_timeout_s == lowering.DEFAULT_COMMAND_TIMEOUT_S, (
+        f"{mode_cls}'s materialise should get the default timeout, "
+        f"not the check envelope (got {lowered_mat.command_timeout_s})"
     )
 
 
 def test_op_without_check_produces_keeps_default_timeout():
-    """An op whose produces do not include CHECK_PRODUCES keeps command_timeout_s=None."""
+    """An op without CHECK_PRODUCES gets the default timeout, not the check envelope."""
     graph = Graph()
     graph.add(Node("work", "op", call="refactory_dsh.fast_ops:focused_check",
                     produces=("focused_check", "output_path"),
@@ -342,8 +342,8 @@ def test_op_without_check_produces_keeps_default_timeout():
         "memory": [],
     }
     wf = lowering.to_workflow(state, name="fast_no_artifact")
-    assert wf.nodes["work"].command_timeout_s is None, (
-        "an op without CHECK_PRODUCES should not get the check envelope"
+    assert wf.nodes["work"].command_timeout_s == lowering.DEFAULT_COMMAND_TIMEOUT_S, (
+        "an op without CHECK_PRODUCES should get the default timeout, not the check envelope"
     )
 
 

@@ -1150,6 +1150,8 @@ def git_repo(root):
     git(root, "init", "-q", "-b", "main")
     git(root, "config", "user.email", "test@example.com")
     git(root, "config", "user.name", "test")
+    git(root, "config", "maintenance.auto", "false")
+    git(root, "config", "gc.auto", "0")
     (root / "app.py").write_text("print('app')\n")
     git(root, "add", "app.py")
     git(root, "commit", "-q", "-m", "base")

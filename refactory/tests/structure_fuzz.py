@@ -62,6 +62,7 @@ import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any, Iterator
 
 from refactory_dsh import lowering, nn
@@ -73,8 +74,8 @@ from refactory_dsh.nn.operators import FILE_TEXT_CALL
 from refactory_dsh.optim import Candidate, Optimizer, Proposal
 from refactory_dsh.workspace import CLAUDE_CODE_TOOLS, SEALED_TOOLS
 from refactory_dsh.optim.base import (
-    MAX_EDITS_PER_PROPOSAL, _dead_edit, _grader_side_knobs, candidate_id, _node_spec,
-    proposal_refusal, reason_code,
+    MAX_EDITS_PER_PROPOSAL, _dead_edit, _grader_side_knobs, candidate_id,
+    _node_spec, proposal_refusal, reason_code,
 )
 
 import structure_fuzz_graphs as fg
@@ -1913,7 +1914,7 @@ class EditGenerator:
         ids = sorted(graph.nodes)
         if not ids:
             return {"op": "add_node", "node": self.new_node(state), "position": {"start": True}}
-        op = rng.choice(sorted(nn_edits.enabled("structure")))
+        op = rng.choice(sorted(nn_edits.enabled("broad")))
         target = rng.choice(ids)
         knobs = sorted(state.get("knobs") or {})
         if op == "add_node":
@@ -2391,6 +2392,31 @@ def _patch_missed(edit: Any, reports: list[dict[str, Any]]) -> bool:
                for o in (reports[0] or {}).get("outcomes") or ())
 
 
+def _fuzz_compound_blame(index: int, edit: dict[str, Any], edits: list[Any],
+                         parent_state: Mapping[str, Any]) -> int:
+    """Independent attribution for compound edits (does not call product code).
+    When a compound edit at *index* fails because an earlier remove deleted the
+    step or knob it references, return that remove's index."""
+    if index == 0 or len(edits) <= 1:
+        return index
+    target = edit.get("step") or edit.get("target") or edit.get("after")
+    knob = edit.get("name") if edit.get("op") in ("set_knob", "remove_knob") else None
+    parent_nodes = (parent_state.get("graph") or {}).get("nodes") or {}
+    for i in range(index):
+        prior = edits[i]
+        if not isinstance(prior, dict) or prior.get("op") != "remove":
+            continue
+        removed = prior.get("step", "")
+        if removed not in parent_nodes:
+            continue
+        if target == removed:
+            return i
+        if knob is not None and (knob.startswith(removed + "__")
+                                 or knob.startswith(removed.replace("-", "_") + "__")):
+            return i
+    return index
+
+
 def _first_failing(applier: Applier, parent: Candidate, edits: list[Any]
                    ) -> tuple[int | None, dict[str, Any], list[Any]]:
     """The index of the edit that fails on its own, the state the edits reach when none
@@ -2401,6 +2427,7 @@ def _first_failing(applier: Applier, parent: Candidate, edits: list[Any]
     a knob holds is dropped) and then precheck, apply, a patch target that is not there,
     and in a bundle an edit that changes nothing. Protected nodes are judged on the state
     the edits reach, not edit by edit, and before an edit the later ones undo is."""
+    from refactory_dsh.nn.core_ops.placement import dead_knob_reason
     from refactory_dsh.optim import repair
 
     state = parent.state
@@ -2420,12 +2447,12 @@ def _first_failing(applier: Applier, parent: Candidate, edits: list[Any]
         if edit.get("op") in ("set_knob", "remove_knob") and edit.get("name") in guarded:
             return index, state, fixed
         if nn_edits.precheck(edit, state):
-            return index, state, fixed
+            return _fuzz_compound_blame(index, edit, edits, parent.state), state, fixed
         reports: list[dict[str, Any]] = []
         try:
             after = nn_edits.apply(edit, state, edit_reports=reports)
         except nn_edits.EditError:
-            return index, state, fixed
+            return _fuzz_compound_blame(index, edit, edits, parent.state), state, fixed
         if _patch_missed(edit, reports):
             return index, state, fixed
         if len(edits) > 1 and candidate_id(after) == candidate_id(state):
@@ -2436,6 +2463,12 @@ def _first_failing(applier: Applier, parent: Candidate, edits: list[Any]
         # Judged on the state the edits reach, before any edit is called dead (as the
         # attempt path orders them): a refusal of the combined state, naming no edit.
         return None, state, fixed
+    for index, edit in enumerate(fixed):
+        name = edit.get("name") if edit.get("op") == "set_knob" else None
+        if isinstance(name, str) and (state.get("knobs") or {}).get(name) \
+                != (parent.state.get("knobs") or {}).get(name):
+            if dead_knob_reason(name, state, parent.state) is not None:
+                return _fuzz_compound_blame(index, edit, edits, parent.state), state, fixed
     dead = (_dead_edit(fixed, parent.state, state)
             if candidate_id(state) != parent.id else None)
     return dead, state, fixed

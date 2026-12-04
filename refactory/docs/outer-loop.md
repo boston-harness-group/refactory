@@ -131,7 +131,7 @@ needed to rerun it or cite it:
 | field | what it records |
 |---|---|
 | `git.commit`, `git.dirty` | the checkout's HEAD and whether it had uncommitted changes |
-| `refactory_version` | the installed refactory (refactory-dsh) version |
+| `refactory_version` | the installed refactory version |
 | `profile_schema_version` | the resolved profile's schema version |
 | `worker_backend` | the agent workers' backend (`dsh` or `claude_code`) |
 | `method_packages` | the versions of packages that contributed the strategy, optimizer or picker |
@@ -894,7 +894,7 @@ items are shown, picked or analysed does not change.
   the run's records. This is the same mechanism SkillOpt's calls use; the run's own
   client keeps its tools, and a token-limited run's budget guard stays in place. Only
   the `dsh` and `claude_code` backends can run a call without tools, so a run whose
-  optimizer role is routed elsewhere (`codex`, `openshell`) is refused at launch,
+  optimizer role is routed elsewhere (`codex`, `openshell` — experimental: depends on code being retired and may change) is refused at launch,
   before anything runs. The message says how to route the role, for example
   `role_routes`: `{"optimizer": {"worker_backend": "claude_code"}}`. It never runs
   the optimizer with tools.
@@ -2968,7 +2968,7 @@ reaches no step: it is left out of `to` hints, a `to` naming it is refused `E-wi
 setting it is refused `E-unread`, naming the step it reached before
 (`core_ops.dead_text_knobs`).
 
-**Turning it off.** The operators are in the `broad` and `structure` presets; the
+**Turning it off.** The operators are in the `broad` preset; the
 `conservative` and `knob_only` presets are unchanged, and a run that allows only some
 operations (`allowed_ops`) sees only those. The raw primitives and the written-out macros
 stay as they were.

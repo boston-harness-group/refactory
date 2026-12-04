@@ -52,6 +52,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.verification:gate_verification_generic",
+      "command_timeout_s": 3600,
       "gate_prompt": "verification gate: always proceeds; a verifier that did not pass the change makes the report say verified: false",
       "max_iterations": 2,
       "_type": "GateNode"
@@ -69,6 +70,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.repo_change:materialise",
       "callable_name": "refactory_dsh.repo_change:materialise",
       "notes": "commit the emitted files on the run's branch, or write the artifact directory",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "prepare": {
@@ -82,6 +84,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.fix_pack.ops:prepare",
       "callable_name": "refactory_packages.fix_pack.ops:prepare",
       "notes": "read the check, and give the run its worktree",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "report": {
@@ -94,6 +97,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.fix_pack.ops:report",
       "callable_name": "refactory_packages.fix_pack.ops:report",
       "notes": "say which branch holds the fix",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "verification_inputs": {
@@ -106,6 +110,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.verification:write_verification_inputs",
       "callable_name": "refactory_dsh.verification:write_verification_inputs",
       "notes": "write the run's brief and every input in full, for the verifier (C57)",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "verifier": {

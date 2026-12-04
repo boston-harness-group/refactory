@@ -4,6 +4,8 @@ import type { RefactoryConsoleRemote, RefactoryProfile } from '@deepseek-ai/dsh-
 import type { RefactoryKnobSetting, RefactorySettings, RefactorySettingName } from './store.ts'
 import { searchBudget } from './store.ts'
 import { FieldLabel } from './FieldHelp.tsx'
+import { WORKER_BACKENDS, WORKER_PERMISSIONS } from './generated-workers.ts'
+import type { WorkerBackend } from './generated-workers.ts'
 import css from './RefactoryBody.module.css'
 
 const controlHelp: Record<string, string> = {
@@ -123,7 +125,7 @@ export function ProfileControls({ api, mode, settings, knobs, knobDefaults = [],
     </div>)}
     <FieldLabel htmlFor="refactory-preset" help={controlHelp['preset']!}>Permitted edit preset</FieldLabel>
     <select className={css.control} id="refactory-preset" value={String(additional.edit_preset ?? 'broad')} onChange={event => { change('edit_preset', event.target.value) }}>
-      {['broad', 'conservative', 'knob_only', 'structure'].map(value => <option key={value}>{value}</option>)}
+      {['broad', 'conservative', 'knob_only'].map(value => <option key={value}>{value}</option>)}
     </select>
     {(['frozen', 'allowed_ops'] as const).map(key => <div className={css.field} key={key}>
       <FieldLabel htmlFor={`refactory-profile-${key}`} help={controlHelp[key]!}>{key === 'frozen' ? 'Frozen knobs (comma separated)' : 'Allowed operations (comma separated; empty uses preset)'}</FieldLabel>
@@ -189,15 +191,15 @@ export function CandidateComparison({ api, run, signal }: { readonly api: Profil
 /** Capability-aware routing and resources shared by search and Run once. */
 export function RuntimeControls({ configuration, onChange }: { readonly configuration: string; readonly onChange: (value: string) => void }): ReactNode {
   const value = JSON.parse(configuration) as Record<string, unknown>
-  const backend = String(value.worker_backend || '')
+  const backend = String(value.worker_backend || '') as WorkerBackend | ''
   const [routeError, setRouteError] = useState('')
   const change = (key: string, next: unknown): void => { const updated = { ...value, [key]: next }; if (next === '') delete updated[key]; onChange(JSON.stringify(updated)) }
-  const permissions = backend === 'codex' ? ['skip', 'default', 'never', 'approve-for-me', 'dangerously-bypass-approvals-and-sandbox'] : backend === 'claude_code' ? ['skip', 'default', 'dontAsk', 'acceptEdits', 'auto', 'plan', 'bypassPermissions'] : ['skip', 'default']
+  const permissions = backend !== '' && backend in WORKER_PERMISSIONS ? [...WORKER_PERMISSIONS[backend as keyof typeof WORKER_PERMISSIONS]] : ['skip', 'default']
   return <details className={css.disclosure} data-refactory-runtime-controls>
     <summary className={css.heading}>Worker routing and shared resources</summary>
     <FieldLabel htmlFor="refactory-worker-backend" help={controlHelp['backend']!}>Coding worker backend</FieldLabel>
     <select className={css.control} id="refactory-worker-backend" value={backend} onChange={event => { if (event.target.value === '') { const updated = { ...value }; for (const key of ['worker_backend', 'provider', 'model', 'effort', 'permission_mode']) delete updated[key]; onChange(JSON.stringify(updated)); return }; onChange(JSON.stringify({ ...value, worker_backend: event.target.value, provider: '', model: '', effort: '', permission_mode: value.permission_mode === 'default' ? 'default' : 'skip', max_tokens: null, validation_reserve_tokens: 0 })) }}>
-      <option value="">Use project defaults</option><option value="dsh">DSH</option><option value="codex">Codex (opt in)</option><option value="claude_code">Claude Code (opt in)</option>
+      <option value="">Use project defaults</option>{WORKER_BACKENDS.map(b => <option key={b} value={b}>{b === 'dsh' ? 'DSH' : b === 'codex' ? 'Codex (opt in)' : b === 'claude_code' ? 'Claude Code (opt in)' : b === 'openshell' ? 'OpenShell (opt in)' : b}</option>)}
     </select>
     {(['provider', 'model', 'effort'] as const).map(key => <div className={css.field} key={key}>
       <FieldLabel htmlFor={`refactory-profile-${key}`} help={controlHelp[key]!}>{key}</FieldLabel>

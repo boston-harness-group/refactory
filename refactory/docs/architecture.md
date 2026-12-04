@@ -40,14 +40,14 @@ scored*. Each is a base class with a registry, so a new one is a new class and n
 a new branch. The evaluator was a string compared against a literal inside
 `Loop._evaluate` until issue #34.
 
-**One deliberate divergence.** In PyTorch a state dict is parameters only; the
-class is the architecture. Here the state dict carries **architecture as well as
-parameters** — `{version, graph, knobs, ports, memory}` — because the outer loop
-searches structure too. The consequence is stated once and matters everywhere:
+**The code is the architecture, as in PyTorch.** The class's code (`declare()` and `build()`) is
+the architecture, and setting values are the parameters. The outer loop searches structure by
+editing that code; the graph is what `build()` produces, and nothing edits it:
 
-> After genesis, the **state** is the authority, not the class.
-> `Mode.build()` runs once, to produce the starting state; from then on the
-> optimizer edits the state as data and never re-runs `build()`.
+> The **code** is the authority. Every edit is a code edit, and the harness is reloaded from it.
+
+(Until 2026-12-03 the state dict carried the architecture and the optimizer edited it as data;
+that design is being replaced: see [Edits produce code](code-edits.md).)
 
 A knob is therefore consumed by a node at run time and is never read by `build()`
 to choose structure. The validator refuses a knob that no node consumes (`V7`), so
@@ -121,7 +121,9 @@ hides the edit that caused the problem.
 
 ## 5. The edit algebra
 
-`refactory_dsh/nn/edits.py`. Edits are typed data, applied to a state:
+`refactory_dsh/nn/edits.py`. *Being replaced: each operation is moving to a code edit
+([Edits produce code](code-edits.md)); the code-edit module lands with that work. New work must
+follow the code-edit design and must not add state-dict edits.* The operations:
 
 - **15 operations**: `add_node`, `remove_node`,
   `add_edge`, `remove_edge`, `set_knob`, `add_knob`, `remove_knob`,
@@ -129,8 +131,8 @@ hides the edit that caused the problem.
   `reorder`, `loop`.
 - The first seven are primitives; the rest are **macros** — literal compositions of
   primitives, so a macro cannot express anything a sequence of primitives could not.
-- **4 presets** declare which operations a run may use: `broad` (15),
-  `structure` (15), `conservative` (4), `knob_only` (3).
+- **3 presets** declare which operations a run may use: `broad` (15),
+  `conservative` (4), `knob_only` (3).
 - **`set_knob` is the one edit that moves a knob**, in exactly one of two forms:
   `value` replaces the whole value; `patch` is an ordered list of text edits,
   each `{"kind": <action>, "target": ..., "content": ...}` with the action
@@ -179,7 +181,7 @@ on purpose:
 
 - **`Optimizer`** — proposes. `propose()` returns `Proposal`s; the harness
   validates and evaluates them. It cannot run anything, so it cannot waste budget.
-  Seven ship: `random`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, and `autoresearch` (which asks a model).
+  Eight ship: `random`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, `pareto`, and `autoresearch` (which asks a model).
   The five that choose parents are also **parent pickers**: `parent_picker: map_elites`
   with `--optimizer autoresearch` pairs a picker (where to search) with a proposer (what
   to write) as one optimizer (`optim.compose.PickedParent`). Each step the picker
@@ -354,8 +356,10 @@ read the journal. That is a known gap; see §11.
 
 ## 9. The two runtimes, and the tower
 
-- The **walker** (`refactory_dsh/nn/executor.py`) is a debug runtime: it executes a
-  graph in-process.
+- The **walker** (`refactory_dsh/nn/executor/walker.py`) is an internal runtime: it
+  executes a graph in-process.  The direct entry points (`python -m
+  refactory_dsh.design`, `python -m refactory_dsh.create`, `python -m
+  refactory_dsh.edit`) are internal; the public way is the `refactory` CLI.
 - **DSH** is the runtime that ships. `refactory_dsh/lowering.py` lowers a mode
   state to the IR `refactory_dsh/ir.py` owns and writes `<mode>.graph.json` for the
   science bundle, which mounts `workflow-spine` and runs each node. The reference
@@ -653,12 +657,12 @@ They are discovered and validated like any other mode, and they are also entry
 points because a creation is a thing you run once from a shell as often as from a
 loop.
 
-`create` and `edit` are remote-factory's **create-v2**, and `design` is its
+`create` and `edit` are the **create-v2** authoring modes, and `design` is
 **design-v2**: a research director chooses what has to be learned and has a
 subagent answer each question, a strategy director chooses the perspectives and
 records which asks each one covers, `synthesize_strategy` compiles them into one
 intent-faithful plan, and design-v2 adds `design_doc` — the design document the
-code is written from. As in remote-factory's design mode, research, strategy and
+code is written from. Research, strategy and
 design go straight to the person's gate: **no reviewer** sits between `design_doc` and
 `gate_strategy`, at either scale. Two deterministic steps run there. The
 `check_design_claims` op verifies each claim in the subject-at-citation-quote format:

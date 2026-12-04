@@ -41,6 +41,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.spreadsheetbench.ops:finalize",
       "callable_name": "refactory_packages.spreadsheetbench.ops:finalize",
       "notes": "the item's outcome before grading",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "frame": {
@@ -53,6 +54,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.spreadsheetbench.ops:frame",
       "callable_name": "refactory_packages.spreadsheetbench.ops:frame",
       "notes": "flatten the conversation into the History: prompt",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "gold_check": {
@@ -63,6 +65,7 @@
       "command": "python -m refactory_dsh.run refactory_dsh.feedback:train_feedback",
       "callable_name": "refactory_dsh.feedback:train_feedback",
       "notes": "train rollouts only: is the clean run's output right",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "has_case": {
@@ -73,6 +76,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.spreadsheetbench.ops:has_case",
+      "command_timeout_s": 3600,
       "gate_prompt": "an item with no test case skips the loop",
       "max_iterations": 1,
       "on_exhausted": "continue",
@@ -92,6 +96,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.spreadsheetbench.ops:next_turn",
       "callable_name": "refactory_packages.spreadsheetbench.ops:next_turn",
       "notes": "a clean run ends the item unless train feedback says it is wrong",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "prepare": {
@@ -111,6 +116,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.spreadsheetbench.ops:prepare",
       "callable_name": "refactory_packages.spreadsheetbench.ops:prepare",
       "notes": "record the item's start and build SkillOpt's first message",
+      "command_timeout_s": 3600,
       "knob_outputs": {
         "history.json": [],
         "turn.json": [],
@@ -153,6 +159,7 @@
       "command": "python -m refactory_dsh.run refactory_packages.spreadsheetbench.ops:run_turn",
       "callable_name": "refactory_packages.spreadsheetbench.ops:run_turn",
       "notes": "run the reply's code; an error is the next user message",
+      "command_timeout_s": 3600,
       "_type": "FnNode"
     },
     "solve": {
@@ -193,6 +200,7 @@
       "evaluator_type": "fn",
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.spreadsheetbench.ops:turn_gate",
+      "command_timeout_s": 3600,
       "gate_prompt": "another turn while turns and budget remain",
       "max_iterations": 29,
       "on_exhausted": "continue",

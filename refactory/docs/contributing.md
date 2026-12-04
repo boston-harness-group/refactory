@@ -113,10 +113,16 @@ job; the structure-edit harness's long tier runs nightly (`nightly.yml`).
 These are the rules the system is built on. Breaking one is not a style problem;
 each exists because its absence caused a specific failure.
 
-### The state is the authority after genesis
+### The code is the authority
 
-`build()` runs **once**, to produce the starting state. Every later architecture
-comes from the state dict, because that is what the optimizer edits.
+A harness's **code** (`mode.py`: `declare()` and `build()`, plus the package's files) is its
+only definition. The graph is what `build()` produces: compiled output that is read, validated
+and run, never edited. Every change, by a person, create, edit or the outer loop, is a change to
+that code, and the harness is reloaded from it. Never edit a state dict or a graph, not even a
+copy, and never fall back to doing so: a case the code path cannot handle is refused with a
+reason. A run's input values (`--knob`) are passed at load (`Mode(knobs=…)`), not written into
+code. See [Edits produce code](code-edits.md). (The owner's rule, 2026-12-03; it replaces "the
+state is the authority after genesis".)
 
 - Never read a knob's value in `build()`. A knob is consumed by a node at run time.
 - Never make `build()` depend on I/O, the clock, or randomness — it must be pure,

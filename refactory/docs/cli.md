@@ -12,13 +12,14 @@ elapsed/token controls, see [Fast modes and run budgets](budgets-fast-modes.md).
 
 | command | what it does |
 |---|---|
-| `refactory ceo "<what you want>" --mode create --task <module:Class>` | build a harness for a class of work: the Task lists the items and judges each pass, and the produced package binds a `data` node to it. Research, a strategy you approve, a build, structural admission, registration and canonical smoke, then three parallel reviews and an audit; runtime depends on model latency and the number of review/repair cycles. |
-| `refactory ceo "<what you want>" --mode create --single` | the special case: a harness that runs once, for one input, with no Task binding. |
-| `refactory ceo "<what you want>" --mode design --check "<command>"` | design a checked artifact instead of a package; this is the default mode. |
-| `refactory ceo "<what you want>" --mode edit --revise <package>/<mode>` | revise a mode; refuse a measured regression by default and report unavailable comparisons explicitly. |
+| `refactory design "<what you want>" --check "<command>"` | design a checked artifact instead of a package; this is the default mode. |
+| `refactory create "<what you want>" --task <module:Class>` | build a harness for a class of work: the Task lists the items and judges each pass, and the produced package binds a `data` node to it. Research, a strategy you approve, a build, structural admission, registration and canonical smoke, then three parallel reviews and an audit; runtime depends on model latency and the number of review/repair cycles. |
+| `refactory create "<what you want>" --single` | the special case: a harness that runs once, for one input, with no Task binding. |
+| `refactory edit "<what you want>" --revise <package>/<mode>` | revise a mode; refuse a measured regression by default and report unavailable comparisons explicitly. |
 | `refactory ceo <package>/<mode>` | run that mode instead of authoring anything. |
 | `refactory trust [<folder>]` | let `ceo` and `list` run the packages of a project found by standing in it (see [Use a mode](#use-a-mode)). |
 
+`refactory ceo --mode design|create|edit` is the older form and continues to work unchanged.
 
 An edit inherits the source mode's Task and data-node requirements when no new
 `task_ref` or `single_shot` knob is supplied. The final `create.json` describes the
@@ -132,20 +133,15 @@ request's reviews as usual; `--no-pr` is refused.
   or re-checked; every other line stays as it was. It opens no new pull request; if the
   branch cannot be pushed, it says so and keeps the work local, as any delivery does.
 
-Fast Create and Design share a short front end: one focused research step, one
-merged strategy-and-design step (writing `strategy.json` and `design.md`), then
-an approval gate before the build. Fast Edit has no front end and starts with
-the coder directly. Fast Design works where Design works, but has no delivery
-gate, so it opens no pull request and takes none of `--no-pr`, `--refine`,
-`--review-comments`, `--finish` or `--items`: its work stays on the run's
-branch, which its report names. Canonical smoke precedes QA; repairable failures
-share the repair bound. `allow_regression=true` skips original execution and
-comparison, retaining revised-mode validation and provenance; false remains the
-default. The CLI passes `--check` through the same declared `check` knob exposed
-in the native form; use `--knob check_timeout_s=45` to bound that command
-separately. These small graphs omit full research and reviewer fan-out;
-[acceptance status](budgets-fast-modes.md#acceptance-status) remains separate
-from selecting and launching them.
+Fast Create and Design use one strategist, coder and QA agent sequentially. Fast
+Design works where Design works, but has no approval gate, so it opens no pull
+request and takes none of `--no-pr`, `--refine`, `--review-comments`, `--finish` or `--items`: its work
+stays on the run's branch, which its report names. Fast
+Edit starts with the coder and retains source-contract checks. Canonical smoke precedes QA; repairable failures share the repair bound. `allow_regression=true` skips original execution and comparison, retaining revised-mode validation and provenance; false remains the default.
+The CLI passes `--check` through the same declared `check` knob exposed in the
+native form; use `--knob check_timeout_s=45` to bound that command separately.
+These small graphs omit research and reviewer fan-out; [acceptance status](budgets-fast-modes.md#acceptance-status)
+remains separate from selecting and launching them.
 
 The full create and design QA gate uses current `BLOCKING: <finding>` statements from
 all three review reports. `BLOCKING: none` and scoped empty verdicts such as
@@ -188,7 +184,7 @@ installed copy.
 
 ## Use a mode
 
-`refactory ceo <package>/<mode>` runs a mode you already have on DSH with your terminal attached, so a gate reaches you. Run it from the project the package is installed in, or any folder inside it: refactory looks for `.factory/packages` in the working directory and each folder above it, as git looks for `.git`, and resolves the mode there, once you trust that project. A project's packages are code, so a project found this way runs nothing until it is trusted: `refactory trust [<folder>]` records it (in refactory's own folder, `~/.refactory/trusted-projects.json`, keyed by its real path, never in the project, and makes `<folder>/.factory/packages` for a new one), and refactory's own create records the project it installs a package into. An untrusted project gets one line saying how to trust it; its packages are not imported, not even by `refactory list`, and its `refactory.workers.json`, read while you stand in it, may not set `worker_backend`, `permission_mode`, `setting_sources`, `claude_executable`, the OpenShell settings or `provider_config`. A project's package never replaces a built-in one of the same name: that is refused by name. `REFACTORY_PROJECT` names the project instead, counts as trust and wins when it is set; with neither, the mode is looked up in this checkout. `refactory list` lists the same project's packages. Only `ceo` and `list` look for the project you stand in: the outer loop's default project, design's model route and the workers file a run reads stay this checkout or `REFACTORY_PROJECT`, as before. It is the same `ceo` verb that authors a mode; a positional that names one is what says to run it. Only a whole `<package>/<mode>` identifier (lower-case letters, digits and underscores, each side starting with a letter, around one slash) counts. Anything else is a brief for the default design mode, including a brief that mentions a path, such as `"add a version flag to refactory/refactory_dsh/cli.py"`.
+`refactory ceo <package>/<mode>` runs a mode you already have on DSH with your terminal attached, so a gate reaches you. Run it from the project the package is installed in, or any folder inside it: refactory looks for `.factory/packages` in the working directory and each folder above it, as git looks for `.git`, and resolves the mode there, once you trust that project. A project's packages are code, so a project found this way runs nothing until it is trusted: `refactory trust [<folder>]` records it (in refactory's own folder, `~/.refactory/trusted-projects.json`, keyed by its real path, never in the project, and makes `<folder>/.factory/packages` for a new one), and refactory's own create records the project it installs a package into. An untrusted project gets one line saying how to trust it; its packages are not imported, not even by `refactory list`, and its `refactory.workers.json`, read while you stand in it, may not set `worker_backend`, `permission_mode`, `setting_sources`, `claude_executable`, the OpenShell settings (experimental: depends on code being retired and may change) or `provider_config`. A project's package never replaces a built-in one of the same name: that is refused by name. `REFACTORY_PROJECT` names the project instead, counts as trust and wins when it is set; with neither, the mode is looked up in this checkout. `refactory list` lists the same project's packages. Only `ceo` and `list` look for the project you stand in: the outer loop's default project, design's model route and the workers file a run reads stay this checkout or `REFACTORY_PROJECT`, as before. It is the same `ceo` verb that authors a mode; a positional that names one is what says to run it. Only a whole `<package>/<mode>` identifier (lower-case letters, digits and underscores, each side starting with a letter, around one slash) counts. Anything else is a brief for the default design mode, including a brief that mentions a path, such as `"add a version flag to refactory/refactory_dsh/cli.py"`.
 
 **A run is a live session.** Step transitions and the CEO's messages print as they happen during each turn, not only between turns; a gate a person owns is shown at the terminal with its prompt and accepted verdicts, and a line you type between turns reaches the CEO — which can amend a node's prompt and re-run it. `--headless` builds the older one-shot argv instead, for a script or CI, and then the run prints a line per phase change and its ending (below); when it stops at a user gate it prints the exact steer and resume commands.
 
@@ -240,10 +236,10 @@ The run command is the package README's own, from the project folder. A halted r
 |---|---|---|
 | `--epochs <n>` | rounds of propose → validate → evaluate → select | 2 |
 | `--batch-size <n>` | candidates proposed per epoch | 4 |
-| `--optimizer <name>` | how candidates are proposed: `random`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, `autoresearch` | `autoresearch` |
-| `--strategy <name>` | which outer loop drives the search: `default`, `best_of_n`, `reflective`, `reflective_sampler`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize` | the harness's own (`default`) |
+| `--optimizer <name>` | how candidates are proposed: `random`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, `pareto`, `autoresearch`, or one a package contributes | `autoresearch` |
+| `--strategy <name>` | which outer loop drives the search: `default`, `best_of_n`, `reflective`, `reflective_sampler`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize`, `skillopt`, `gepa`, or one a package contributes | the harness's own (`default`) |
 | `--evaluator walker\|dsh` | which runtime scores a candidate: fast in-process (with op retry and per-op timeout enabled), or the one that ships | `walker` |
-| `--preset <name>` | which edits are allowed: `broad`, `structure`, `conservative`, `knob_only` | `broad` |
+| `--preset <name>` | which edits are allowed: `broad`, `conservative`, `knob_only` | `broad` |
 | `--profile <name>` / `--profile-version <n>` | load an immutable saved configuration; explicit overrides remain visible in the snapshot | none / latest |
 | `--seed <n>` | seed the search RNG, and the seed every evaluation passes its Task (LiveMath shuffles each item's choices by item and seed, as SkillOpt does). The same seed shuffles the order of every data node's items within their part (which items are train or holdout, and `limit`, are unchanged), so items run and are recorded in a seeded order; model outputs can still vary | 0 |
 | `--max-evaluations <n>` | a hard ceiling on evaluated candidates | 64 |
@@ -335,7 +331,7 @@ Set these in a profile (`refactory profile-save --name NAME --spec '{"settings":
 | `refactory steer --run <id> --keep <candidate>` | follow that candidate up: it stays a parent even once a newer batch outscores it. Add `--lineage` for its descendants too. |
 | `refactory steer --run <id> --reject <candidate>` | stop searching around that candidate: it leaves the leaderboard, so it cannot be proposed from, reported best or adopted. Add `--lineage` for the whole branch. |
 | `refactory steer --run <id> --adopt [--as <package>]` | write the run's current winner as a package now, without ending the search. |
-| `refactory final-eval <run-dir> [--test-passes N] [--force]` | score a stopped, aborted or killed run on test from its journal: only the final evaluation runs (seed, best and final, `--test-passes` times each, with 95% intervals and a paired comparison with the seed). It refuses when the run's recorded code commit differs from the current checkout, or none was recorded, unless `--force`. |
+| `refactory final-eval --run <run-dir> [--test-passes N] [--force]` | score a stopped, aborted or killed run on test from its journal: only the final evaluation runs (seed, best and final, `--test-passes` times each, with 95% intervals and a paired comparison with the seed). It refuses when the run's recorded code commit differs from the current checkout, or none was recorded, unless `--force`. The positional `<run-dir>` is a deprecated alias for `--run`. |
 | `refactory stop --run <id>` | request interruption of its recorded owned process; the receipt distinguishes requested cancellation from confirmed termination. |
 
 **A search says what it is doing while it does it.** `refactory optimize` prints the meaningful events as they happen — each candidate's score, the best so far, what the optimizer kept and refused with the running rule tally, each epoch's best, and the held-out audit — while the final JSON stays on stdout for a caller to parse. `--verbose` adds every event and each candidate's own run output, and `refactory status --run <id>` shows the same records, which is what the Web panel reads.
@@ -447,6 +443,33 @@ before resuming, becomes a gate correction written into `design.md` before the b
 An up-front `--verdict gate_strategy=proceed` is persisted as a run-scoped ledger
 entry and survives a resume.
 
+## Task from
+
+`refactory task from <source>` generates a TOML task card from a data source, infers field roles and kind, and runs `task check`.
+
+```
+refactory task from <source> [--id F] [--inputs F,...] [--answer F] [--kind K] [--scorer S]
+                             [--val 0.2 --test 0.2 --seed 0] [--stratify F|none] [--limit N]
+                             [--out my_task.toml] [--force]
+```
+
+Sources: a `.jsonl` or `.csv` path, or `hf:<dataset>[:<config>]:<split>` (requires `pip install datasets`).
+
+| option | what it does |
+|---|---|
+| `--id F` | field name for item IDs (default: inferred from `id`/`qid`/`uid`) |
+| `--inputs F,...` | comma-separated input fields (default: every field except id and answer) |
+| `--answer F` | gold-answer field (default: inferred from `answer`/`label`/`target`/`output`) |
+| `--kind K` | task kind: `classification`, `exact-answer`, `numeric`, `score-only` (default: inferred) |
+| `--scorer S` | scorer name or `module:fn` (default: per kind) |
+| `--val`, `--test`, `--seed` | split fractions and seed (defaults: 0.2, 0.2, 0) |
+| `--stratify F\|none` | stratify field, or `none` to disable |
+| `--limit N` | use only the first *N* rows |
+| `--out FILE` | output card path (default: `<source-stem>.toml`) |
+| `--force` | overwrite an existing output file |
+
+Every inferred choice is printed with its reason. Exit code 0 when `task check` passes, 1 otherwise. The card stays on disk either way.
+
 ## Task check
 
 `refactory task check <task-ref>` runs cheap (no model calls) checks that tell
@@ -484,4 +507,4 @@ Exit code 0 when no check FAILs, 1 otherwise. WARN does not fail the run.
 
 | Command | Description |
 |---|---|
-| `refactory replay-verifier --run-dir <path> [--commit <hash>] [--provider <p> --model <m>] [--effort <e>]` | Replay the verifier on an existing run directory and a commit. Reads `brief.json` from the run directory and invokes the verifier's model session. When `--commit` is given, a temporary worktree of that commit is checked out, used, and removed. The model route resolves as for `refactory ceo`: the flags, then the environment, the project file and the stored choice; half a route is refused. |
+| `refactory replay-verifier --run <path> [--commit <hash>] [--provider <p> --model <m>] [--effort <e>]` | Replay the verifier on an existing run directory and a commit. Reads `brief.json` from the run directory and invokes the verifier's model session. When `--commit` is given, a temporary worktree of that commit is checked out, used, and removed. The model route resolves as for `refactory ceo`: the flags, then the environment, the project file and the stored choice; half a route is refused. `--run-dir` is a deprecated alias for `--run`. |

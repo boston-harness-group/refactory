@@ -342,6 +342,30 @@ def _secret_refusals(candidate_state: dict[str, Any], secrets: Any) -> list[str]
     return reasons
 
 
+def _compound_cause(index: int, edit: dict[str, Any], steps: Sequence[Any],
+                    parent_state: Mapping[str, Any]) -> int:
+    """When a compound edit at *index* fails because an earlier ``remove`` deleted the
+    step or knob it references, return that ``remove``'s index."""
+    if index == 0 or len(steps) <= 1:
+        return index
+    target = edit.get("step") or edit.get("target") or edit.get("after")
+    knob = edit.get("name") if edit.get("op") in ("set_knob", "remove_knob") else None
+    parent_nodes = (parent_state.get("graph") or {}).get("nodes") or {}
+    for i in range(index):
+        prior = steps[i]
+        if not isinstance(prior, dict) or prior.get("op") != "remove":
+            continue
+        removed = prior.get("step", "")
+        if removed not in parent_nodes:
+            continue
+        if target == removed:
+            return i
+        if knob is not None and (knob.startswith(removed + "__")
+                                 or knob.startswith(removed.replace("-", "_") + "__")):
+            return i
+    return index
+
+
 def _at(reason: str, index: int, steps: Sequence[Any]) -> str:
     """``reason``, naming which edit of a compound proposal it is about.
 

@@ -1,7 +1,10 @@
 {
   "core": [
     "refactory_dsh",
-    "refactory_dsh._v1_compat",
+    "refactory_dsh.contained",
+    "refactory_dsh.contained.errors",
+    "refactory_dsh.contained.openshell",
+    "refactory_dsh.contained.provenance",
     "refactory_dsh.activity",
     "refactory_dsh.adaptive_gate",
     "refactory_dsh.adopt",
@@ -219,10 +222,12 @@
     "refactory_dsh.success_check",
     "refactory_dsh.target_snapshot",
     "refactory_dsh.task_check",
+    "refactory_dsh.task_from",
     "refactory_dsh.tools.check_recipes",
     "refactory_dsh.tools.export_design_graph",
     "refactory_dsh.tools.gen_api_reference",
     "refactory_dsh.tools.gen_discovery",
+    "refactory_dsh.tools.gen_spine_types",
     "refactory_dsh.tools.gen_tutorial",
     "refactory_dsh.tools.task_fixtures",
     "refactory_dsh.tools.recipes",
@@ -323,6 +328,13 @@
       "until": "the split"
     },
     {
+      "source": "packages/workflow/workflow-spine/src/generated-ir-fields.ts",
+      "target": "refactory_dsh.tools.gen_spine_types",
+      "kind": "string-ref",
+      "reason": "auto-generated header names the generator tool — documentation only",
+      "until": "the split"
+    },
+    {
       "source": "refactory/refactory_dsh/registry.py",
       "target": "refactory_packages",
       "kind": "discovery",
@@ -419,6 +431,11 @@
       "path": "refactory_dsh/data/documentation.json",
       "classification": "product",
       "reason": "documentation data used by discovery and gen_discovery"
+    },
+    {
+      "path": "refactory_dsh/contained/openshell_claude_code.yaml",
+      "classification": "core",
+      "reason": "shipped claude-code provider profile for the OpenShell target"
     },
     {
       "path": "refactory_dsh/data/boundary.json",

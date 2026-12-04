@@ -377,9 +377,49 @@ class _GatingMixin:
         outcome["applied"] = applied
         if unknown:
             outcome["unknown"] = unknown
+        if applied and self.config.val_gate and self._custom_strategy is None:
+            self._recompute_gate(outcome)
         self._journal("control", **outcome, kept=list(self.kept), rejected=list(self.rejected))
         self._write_state()
         return outcome
+
+    def _recompute_gate(self, outcome: dict[str, Any]) -> None:
+        """Recompute best from the shared eligible set.  Current changes only when
+        the current candidate was rejected (fall to best) or when a keep restores
+        the candidate a reject displaced from current."""
+        gate = self._gate()
+        if self.selection_mode() == "pool":
+            judged = set(self._gate_accepted) | set(self._gate_rejected)
+        else:
+            judged = set(self._gate_accepted)
+        order = {c.id: i for i, c in enumerate(self.population)}
+        records = getattr(self, "_train_item_records", {})
+        eligible = [c for c in self.population
+                    if c.id in judged and c.id not in self.rejected
+                    and c.id in gate.cache]
+        old_current = gate.current_id
+        if eligible:
+            best = min(eligible, key=lambda c: _candidate_rank_key(
+                c, order[c.id], records.get(c.id), val_score=gate.cache[c.id]))
+            gate.best_id, gate.best_score = best.id, gate.cache[best.id]
+            eligible_ids = {c.id for c in eligible}
+            if old_current not in eligible_ids:
+                self._displaced_current_id = old_current
+                gate.current_id, gate.current_score = best.id, gate.cache[best.id]
+            else:
+                displaced = getattr(self, "_displaced_current_id", None)
+                if displaced is not None and displaced in eligible_ids:
+                    gate.current_id = displaced
+                    gate.current_score = gate.cache[displaced]
+                    self._displaced_current_id = None
+        else:
+            gate.best_id = gate.current_id = None
+            gate.best_score = gate.current_score = 0.0
+            self._displaced_current_id = None
+        outcome["gate_best"] = gate.best_id
+        outcome["gate_current"] = gate.current_id
+        self._store_gate_state()
+        self._save_strategy_state()
 
     def _lineage_ids(self, target: str) -> list[str]:
         """The candidate and every descendant of it, in population order.
@@ -514,6 +554,7 @@ class _GatingMixin:
             self._gate_accepted = list(saved.get("accepted") or [])
             self._gate_rejected = list(saved.get("rejected") or [])
             self._gate_rounds = [list(r) for r in saved.get("rounds") or []]
+            self._displaced_current_id = saved.get("displaced_current_id")
             self._val_gate = gate
         return self._val_gate
 
@@ -762,12 +803,14 @@ class _GatingMixin:
 
     def _store_gate_state(self) -> None:
         """Put the gate's state and decisions in the strategy state (not journaled)."""
+        displaced = getattr(self, "_displaced_current_id", None)
         self._strategy_state["val_gate"] = {
             **self._gate().state_dict(),
             "accepted": list(self._gate_accepted), "rejected": list(self._gate_rejected),
             "rounds": [list(r) for r in self._gate_rounds],
             # Which rule ranked the winner, so adopt names the one the report names.
             "selection": self.selection_mode(), "pool_size": int(self.config.pool_size),
+            **({"displaced_current_id": displaced} if displaced is not None else {}),
         }
 
     # ── val_gate: SkillOpt's early stop and post-training evaluation ────────

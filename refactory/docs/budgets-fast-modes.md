@@ -31,7 +31,7 @@ the subsequent checks. All usage remained measured. The earlier capped failures
 and a native Create import failure are retained alongside the corrected success.
 These results establish the sampled artifact contracts, not token efficiency or
 arbitrary project quality. See the
-[recorded outcomes](release-validation-20260926.md#fast-mode-outcomes).
+[recorded outcomes](../../docs/archive/refactory-docs/release-validation-20260926.md#fast-mode-outcomes).
 
 Those Design runs worked on a copied project. Fast Design's move into a worktree
 was accepted separately, in CLI runs on 2026-10-16: a new project; a change to

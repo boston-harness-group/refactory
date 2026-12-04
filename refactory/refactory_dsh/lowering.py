@@ -385,9 +385,7 @@ def to_workflow(state: dict[str, Any], *, name: str = "", description: str = "")
                 gate["gate_prompt"] = node.notes
             if node.gate_kind == "fn":
                 gate["evaluator_command"] = f"{RUNNER} {node.evaluator}"
-                _gate_timeout = command_timeout_s(node, state)
-                if _gate_timeout is not None:
-                    gate["command_timeout_s"] = _gate_timeout
+                gate["command_timeout_s"] = command_timeout_s(node, state)
             nodes[node_id] = GateNode(**common, **gate)
         elif node.kind == "fork":
             # The branches are reached through `targets`, not edges: one out-edge
@@ -647,13 +645,24 @@ def _smoke_envelope_s(state: dict[str, Any], runs: int) -> int:
                COMMAND_BACKSTOP_S + NODE_DISPATCH_OVERHEAD_S)
 
 
-def command_timeout_s(node: Any, state: dict[str, Any]) -> int | None:
-    """The per-node command_timeout_s for ops and fn gates, or None.
+DEFAULT_COMMAND_TIMEOUT_S: int = 3600
+"""The default command_timeout_s for unclassified ops and fn gates.
+
+Both shipped profiles set ``commandTimeoutMs: 3600000``, matching this value;
+the spine schema's own fallback (``600_000``) is only its value when nothing
+configures one.  By always emitting this on every op and fn gate, neither
+runtime relies on its own fallback.
+"""
+
+
+def command_timeout_s(node: Any, state: dict[str, Any]) -> int:
+    """The per-node command_timeout_s for ops and fn gates.
 
     Extracted from the inline classification in ``to_workflow()`` so both lowering
     and the walker executor share one formula.  A check or delivery covers each of the
     commands it runs in sequence up to the backstop (`_envelope_for_phases`); a smoke
     node covers its sandboxed runs' wall clock and the backstop (`_smoke_envelope_s`).
+    Unclassified nodes receive ``DEFAULT_COMMAND_TIMEOUT_S``.
     """
     if node.kind == "op":
         if _is_smoke_node(node):
@@ -664,12 +673,10 @@ def command_timeout_s(node: Any, state: dict[str, Any]) -> int | None:
             return _delivery_envelope_s(state)
     elif node.kind == "gate" and getattr(node, "gate_kind", "fn") == "fn":
         if _is_smoke_node(node):
-            # The new mode's smoke, the empty-input run (`empty_input`) and the
-            # revision source's smoke.
             return _smoke_envelope_s(state, 3)
         if _is_check_node(node):
             return _check_envelope_s(state)
-    return None
+    return DEFAULT_COMMAND_TIMEOUT_S
 
 
 def _ir_knobs(knobs: dict[str, Any]) -> dict[str, str | float]:
