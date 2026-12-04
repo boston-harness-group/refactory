@@ -1701,37 +1701,140 @@ def test_only_new_findings_is_stuck():
     assert not has_progress(prior, current), "new findings without closing old = stuck"
 
 
-def test_alternating_judge_and_check_same_ids_is_stuck():
-    """Alternating judge and check rounds with the same open ids counts as stuck."""
-    from refactory_dsh.repair_budget import has_progress
+def test_alternating_judge_and_check_same_ids_is_stuck(tmp_path):
+    """A judge round in between two check rounds must not cross-close check ids:
+    the same check findings coming back after a judge round is stuck."""
+    from refactory_dsh import finish, repair_budget
+    from refactory_dsh.nn.executor import RunContext
 
-    ids = {"chk:tests/test_a.py::test_a", "rev:abc123"}
-    assert not has_progress(ids, ids), "identical ids across rounds = stuck"
+    ctx = RunContext(tmp_path, facts={}, knobs={"fix_rounds": 10})
+    ctx._declared = (repair_budget.OPEN_FINDINGS_FACT, repair_budget.ROUNDS_USED_FACT,
+                     finish.ROUNDS_FACT)
+
+    chk_ids_1 = ["chk:tests/test_a.py::test_a", "chk:tests/test_b.py::test_b"]
+    chk_ids_2 = ["chk:tests/test_a.py::test_a"]
+    jdg_ids = ["jdg:abc123"]
+
+    # Round 1: check fails with two tests
+    finish.sent_back(ctx, "reloop", chk_ids_1)
+    # Round 2: check fixes one test (progress)
+    assert finish.allows_round(ctx, chk_ids_2), "one test fixed = progress"
+    finish.sent_back(ctx, "reloop", chk_ids_2)
+
+    # Round 3: judge fails with different source
+    finish.sent_back(ctx, "reloop", jdg_ids)
+
+    # Round 4: same check ids as round 2 — stuck against check's own history,
+    # the intervening judge round must not cross-close the check ids
+    assert not finish.allows_round(ctx, chk_ids_2), \
+        "same check ids returning after a judge round = stuck"
 
 
 def test_combined_sendback_uses_test_ids_not_output_hash(tmp_path):
-    """_gate_check_combined_sendback uses test ids (or the normalized first failure
-    line), not a hash of the whole check output.  Two runs with the same failing
-    test but different output should produce the same finding ids."""
-    from refactory_dsh import design_ops, finish, repair_budget, steering
+    """_gate_check_combined_sendback drives finding_ids_from_text, which extracts
+    pytest node ids.  Two runs with the same failing test but different durations
+    must produce the same finding ids.  With no pytest ids, each distinct problem
+    line produces its own id."""
+    from refactory_dsh import finish, repair_budget
     from refactory_dsh.nn.executor import RunContext
 
-    ctx = RunContext(tmp_path, facts={"check": "pytest", "validation": "ok",
-                                       "combined_sendback_count": 0},
-                     knobs={"check_attempts": 8, "fix_rounds": 10})
-    review_names = tuple(name for name, _ in design_ops.DESIGN_QA_REVIEWS)
-    ctx._declared = ("check.txt", "validation", "combined_sendback_count",
-                     repair_budget.OPEN_FINDINGS_FACT, finish.ROUNDS_FACT,
-                     *review_names)
-    for name in review_names:
-        ctx.write_text(name, "")
+    ctx = RunContext(tmp_path, facts={}, knobs={"fix_rounds": 10})
+    ctx._declared = (repair_budget.OPEN_FINDINGS_FACT, repair_budget.ROUNDS_USED_FACT,
+                     finish.ROUNDS_FACT)
 
     reason_1 = "FAILED tests/test_z.py::test_z in 0.5s\nassert x == 1\n= 1 failed in 0.5s ="
     reason_2 = "FAILED tests/test_z.py::test_z in 2.1s\nassert x == 1\n= 1 failed in 2.1s ="
     ids_1 = repair_budget.finding_ids_from_text(reason_1, source="chk")
     ids_2 = repair_budget.finding_ids_from_text(reason_2, source="chk")
     assert ids_1 == ids_2, "same test id regardless of timing"
-    assert all("chk:output:" not in fid for fid in ids_1), "no output hash in finding ids"
+
+    # Package-check style: header is boilerplate, each "- problem" is a distinct id
+    pkg_round1 = ("the package check found these problems in the package, before running it:\n"
+                  "- missing __init__.py\n"
+                  "- no entry point defined")
+    pkg_round2 = ("the package check found these problems in the package, before running it:\n"
+                  "- syntax error in main.py\n"
+                  "- invalid import path")
+    pkg_ids_1 = repair_budget.finding_ids_from_text(pkg_round1, source="chk")
+    pkg_ids_2 = repair_budget.finding_ids_from_text(pkg_round2, source="chk")
+    assert len(pkg_ids_1) == 2, "one id per problem line"
+    assert len(pkg_ids_2) == 2
+    assert set(pkg_ids_1) != set(pkg_ids_2), "different problems → different ids"
+
+    # Same problems in both rounds → stuck
+    finish.sent_back(ctx, "reloop", pkg_ids_1)
+    assert not finish.allows_round(ctx, pkg_ids_1), "same package problems = stuck"
+    # Different problems in next round → progress
+    assert finish.allows_round(ctx, pkg_ids_2), "different package problems = progress"
+
+
+def test_package_check_different_problems_each_round_is_progress():
+    """Package check with completely different problem lines each round = progress."""
+    from refactory_dsh.repair_budget import finding_ids_from_text, has_progress
+
+    round1 = ("the package check found these problems in the package, before running it:\n"
+              "- missing __init__.py\n"
+              "- no entry point defined")
+    round2 = ("the package check found these problems in the package, before running it:\n"
+              "- syntax error in main.py\n"
+              "- invalid import path")
+    ids1 = set(finding_ids_from_text(round1, source="chk"))
+    ids2 = set(finding_ids_from_text(round2, source="chk"))
+    assert has_progress(ids1, ids2), "all old problems gone = progress"
+
+
+def test_package_check_same_problems_is_stuck():
+    """Package check with the same problem lines = stuck."""
+    from refactory_dsh.repair_budget import finding_ids_from_text, has_progress
+
+    problems = ("the package check found these problems in the package, before running it:\n"
+                "- missing __init__.py\n"
+                "- no entry point defined")
+    ids = set(finding_ids_from_text(problems, source="chk"))
+    assert not has_progress(ids, ids), "same problems = stuck"
+
+
+def test_two_different_script_asserts_is_progress():
+    """Two different script assertion errors = progress (old one fixed)."""
+    from refactory_dsh.repair_budget import finding_ids_from_text, has_progress
+
+    round1 = "AssertionError: expected 5 got 3"
+    round2 = "AssertionError: list index out of range"
+    ids1 = set(finding_ids_from_text(round1, source="chk"))
+    ids2 = set(finding_ids_from_text(round2, source="chk"))
+    assert has_progress(ids1, ids2), "different assertion = progress"
+
+
+def test_timing_only_change_is_stuck():
+    """A failure that differs only in timing/duration is stuck."""
+    from refactory_dsh.repair_budget import finding_ids_from_text, has_progress
+
+    round1 = "AssertionError: expected 5 got 3\nran in 0.5s"
+    round2 = "AssertionError: expected 5 got 3\nran in 2.1s"
+    ids1 = set(finding_ids_from_text(round1, source="chk"))
+    ids2 = set(finding_ids_from_text(round2, source="chk"))
+    assert not has_progress(ids1, ids2), "timing-only change = stuck"
+
+
+def test_judge_then_check_then_same_judge_is_stuck(tmp_path):
+    """Judge round, then check round, then the same judge finding coming back = stuck."""
+    from refactory_dsh import finish, repair_budget
+    from refactory_dsh.nn.executor import RunContext
+
+    ctx = RunContext(tmp_path, facts={}, knobs={"fix_rounds": 10})
+    ctx._declared = (repair_budget.OPEN_FINDINGS_FACT, repair_budget.ROUNDS_USED_FACT,
+                     finish.ROUNDS_FACT)
+
+    jdg_ids = ["jdg:must_fix_123"]
+    chk_ids = ["chk:tests/test_a.py::test_a"]
+
+    # Round 1: judge sends back
+    finish.sent_back(ctx, "reloop", jdg_ids)
+    # Round 2: check fails (different source)
+    finish.sent_back(ctx, "reloop", chk_ids)
+    # Round 3: same judge finding returns — stuck against judge's own history
+    assert not finish.allows_round(ctx, jdg_ids), \
+        "same judge finding returning after a check round = stuck"
 
 
 def test_repair_cap_knob_is_frozen():

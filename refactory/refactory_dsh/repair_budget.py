@@ -50,10 +50,21 @@ def rounds_used(facts: dict[str, Any]) -> int:
         return 0
 
 
-def _prior_findings(facts: dict[str, Any]) -> set[str]:
+def _source_of(finding_id: str) -> str:
+    return finding_id.split(":")[0] if ":" in finding_id else ""
+
+
+def _prior_findings(facts: dict[str, Any], source: str | None = None) -> set[str]:
     raw = facts.get(OPEN_FINDINGS_FACT)
+    if isinstance(raw, dict):
+        if source is not None:
+            return {str(f) for f in raw.get(source, [])}
+        return {str(f) for ids in raw.values() for f in ids}
     if isinstance(raw, (list, tuple)):
-        return {str(f) for f in raw}
+        ids = {str(f) for f in raw}
+        if source is not None:
+            return {f for f in ids if _source_of(f) == source}
+        return ids
     return set()
 
 
@@ -69,8 +80,24 @@ def has_progress(prior: set[str], current: set[str]) -> bool:
 
 
 def record_round(ctx: Any, finding_ids: list[str]) -> None:
-    """Record a repair round: its open findings and the round count."""
-    ctx.set_fact(OPEN_FINDINGS_FACT, list(finding_ids))
+    """Record a repair round: its open findings and the round count.
+
+    Findings are stored per-source so a check round's ids only close against
+    the last check round, and a judge round only against the last judge round.
+    """
+    prior_raw = ctx.facts.get(OPEN_FINDINGS_FACT)
+    by_source: dict[str, list[str]] = {}
+    if isinstance(prior_raw, dict):
+        by_source = dict(prior_raw)
+    for fid in finding_ids:
+        src = _source_of(fid)
+        by_source.setdefault(src, [])
+        if fid not in by_source[src]:
+            by_source[src].append(fid)
+    sources_this_round = {_source_of(fid) for fid in finding_ids}
+    for src in sources_this_round:
+        by_source[src] = [fid for fid in finding_ids if _source_of(fid) == src]
+    ctx.set_fact(OPEN_FINDINGS_FACT, by_source)
     ctx.set_fact(ROUNDS_USED_FACT, rounds_used(ctx.facts) + 1)
 
 
@@ -78,17 +105,21 @@ def allows_repair(ctx: Any, current_findings: list[str], *,
                   cap: int) -> tuple[bool, str]:
     """Whether a repair round is allowed.
 
-    Returns (allowed, reason).  The caller must also check the two-strike rule
-    separately (``delta_review.is_unresolved``).
+    Returns (allowed, reason).  Progress is checked per-source: a check
+    round's ids compare only with the last check round's ids.  The caller
+    must also check the two-strike rule separately
+    (``delta_review.is_unresolved``).
     """
     used = rounds_used(ctx.facts)
     if used >= cap:
         return False, f"repair cap ({cap}) reached after {used} round(s)"
-    prior = _prior_findings(ctx.facts)
-    current = set(current_findings)
-    if prior and not has_progress(prior, current):
-        return False, (f"no progress: the same {len(current)} finding(s) remain open "
-                       f"after {used} round(s)")
+    sources = {_source_of(fid) for fid in current_findings}
+    for src in sources:
+        prior = _prior_findings(ctx.facts, source=src)
+        current = {fid for fid in current_findings if _source_of(fid) == src}
+        if prior and not has_progress(prior, current):
+            return False, (f"no progress: the same {len(current)} finding(s) remain open "
+                           f"after {used} round(s)")
     return True, ""
 
 
@@ -99,6 +130,12 @@ _HEX_ID = re.compile(r"\b0x[0-9a-fA-F]+\b")
 _TEMP_PATH = re.compile(r"(/tmp|/var/tmp|/private/tmp)[/\w._-]*")
 _LINE_NUMBER = re.compile(r"(?<=:)\d+(?=:|\b)")
 
+_BOILERPLATE = re.compile(
+    r"^(the package check found |[=-]{3,}|\d+ (failed|passed|error)|"
+    r"short test summary|FAILURES?$|={5,} )",
+    re.IGNORECASE,
+)
+
 
 def _normalize_failure_line(line: str) -> str:
     """Strip volatile parts from a failure line so repeated failures match."""
@@ -107,6 +144,10 @@ def _normalize_failure_line(line: str) -> str:
     line = _TEMP_PATH.sub("", line)
     line = _LINE_NUMBER.sub("", line)
     return " ".join(line.split()).strip()
+
+
+def _is_boilerplate(line: str) -> bool:
+    return bool(_BOILERPLATE.match(line))
 
 
 def content_id(text: str) -> str:
@@ -124,20 +165,31 @@ def finding_ids_from_text(text: str, *, source: str) -> list[str]:
     """Extract stable finding ids from a check or review failure message.
 
     For check failures, pytest node ids (``path.py::test_name``) are used
-    directly.  When there are none, the normalized first failure line
-    (durations, hex ids, temp paths and line numbers stripped) gives a
-    stable id.
+    directly.  When there are none, each distinct normalized non-boilerplate
+    line (durations, hex ids, temp paths and line numbers stripped) gives a
+    stable id — one per problem, so rounds with different problems get
+    different id sets.
+
     *source* is a short prefix (``chk``, ``rev``) so check and judge
     rounds never accidentally collide.
     """
     test_ids = sorted(set(_PYTEST_NODE.findall(text)))
     if test_ids:
         return [f"{source}:{tid}" for tid in test_ids]
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines:
+    seen: set[str] = set()
+    ids: list[str] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or _is_boilerplate(line):
+            continue
+        normalized = _normalize_failure_line(line)
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        ids.append(f"{source}:{content_id(normalized)}")
+    if not ids:
         return [f"{source}:{content_id(text)}"]
-    normalized = _normalize_failure_line(lines[0])
-    return [f"{source}:{content_id(normalized)}"]
+    return sorted(ids)
 
 
 def narrate_round(round_number: int, fixed: int, open_count: int) -> None:

@@ -114,9 +114,12 @@ def allows_round(ctx: Any, finding_ids: list[str] | None = None) -> bool:
     if spent >= fix_rounds_budget(ctx):
         return False
     if finding_ids is not None and spent > 0:
-        prior = repair_budget._prior_findings(ctx.facts)
-        if prior and not repair_budget.has_progress(prior, set(finding_ids)):
-            return False
+        sources = {repair_budget._source_of(fid) for fid in finding_ids}
+        for src in sources:
+            prior = repair_budget._prior_findings(ctx.facts, source=src)
+            current = {fid for fid in finding_ids if repair_budget._source_of(fid) == src}
+            if prior and not repair_budget.has_progress(prior, current):
+                return False
     return True
 
 
@@ -130,10 +133,13 @@ def round_spent_reason(ctx: Any, finding_ids: list[str] | None = None) -> str:
     if spent >= fix_rounds_budget(ctx):
         return FIX_ROUND_SPENT
     if finding_ids is not None and spent > 0:
-        prior = repair_budget._prior_findings(ctx.facts)
-        if prior and not repair_budget.has_progress(prior, set(finding_ids)):
-            return (f"no progress: the same {len(finding_ids)} finding(s) remain "
-                    f"open after {spent} repair round(s)")
+        sources = {repair_budget._source_of(fid) for fid in finding_ids}
+        for src in sources:
+            prior = repair_budget._prior_findings(ctx.facts, source=src)
+            current = {fid for fid in finding_ids if repair_budget._source_of(fid) == src}
+            if prior and not repair_budget.has_progress(prior, current):
+                return (f"no progress: the same {len(current)} finding(s) remain "
+                        f"open after {spent} repair round(s)")
     return FIX_ROUND_SPENT
 
 
@@ -149,7 +155,10 @@ def sent_back(ctx: Any, verdict: Any, finding_ids: list[str] | None = None) -> A
         new_round = rounds_spent(ctx.facts) + 1
         ctx.set_fact(ROUNDS_FACT, new_round)
         if finding_ids is not None:
-            prior = repair_budget._prior_findings(ctx.facts)
+            sources = {repair_budget._source_of(fid) for fid in finding_ids}
+            prior = set()
+            for src in sources:
+                prior |= repair_budget._prior_findings(ctx.facts, source=src)
             fixed = len(prior - set(finding_ids)) if prior else 0
             repair_budget.record_round(ctx, finding_ids)
             repair_budget.narrate_round(new_round, fixed, len(finding_ids))
