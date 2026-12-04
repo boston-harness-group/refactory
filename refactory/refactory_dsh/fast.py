@@ -401,12 +401,13 @@ class CreateFastMode(CreateMode):
             gate_reads=("design.md", "brief.json"),
         )
 
-        from refactory_dsh.build_loop import (BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_INTRO_FAST,
-                                              WORKSPACE_STOP)
+        from refactory_dsh.build_loop import (BUILDER_CHECKLIST, BUILDER_TIMEOUT_S, BUILDER_WORKSPACE,
+                                              WORKSPACE_INTRO_FAST, WORKSPACE_STOP)
         graph.add(Node(
             "emit", "agent", role="builder", resource_role="work",
             prompt_template=(
-                "Current stage: write the package in your workspace.\n"
+                BUILDER_CHECKLIST
+                + "Current stage: write the package in your workspace.\n"
                 + self.intent + "\nPackage name: {{name}}\nBrief: {{brief}}\n"
                 "## The design\nRead the approved design from `design.md` in the run directory.\n\n"
                 "Class of work: {{class_of_work}}\nInputs: {{requires_input}}\n"
@@ -494,12 +495,13 @@ class EditFastMode(CreateFastMode):
         graph.add(replace(full.nodes["survey"], call=f"{OPS}:survey_package", resource_role="work",
                           writes=("survey.json",),
                           notes="record only the explicitly requested reference; fast mode does not research other packages"))
-        from refactory_dsh.build_loop import (BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_INTRO_FAST,
-                                              WORKSPACE_STOP)
+        from refactory_dsh.build_loop import (BUILDER_CHECKLIST, BUILDER_TIMEOUT_S, BUILDER_WORKSPACE,
+                                              WORKSPACE_INTRO_FAST, WORKSPACE_STOP)
         graph.add(Node(
             "emit", "agent", role="builder", resource_role="work",
             prompt_template=(
-                "Current stage: write the package in your workspace.\n"
+                BUILDER_CHECKLIST
+                + "Current stage: write the package in your workspace.\n"
                 + self.intent + "\nPackage name: {{name}}\nBrief: {{brief}}\n"
                 "Class of work: {{class_of_work}}\nInputs: {{requires_input}}\n"
                 "API: {{api}}\nSelected reference: {{survey}}\nReference source: {{reference}}\n"
@@ -654,12 +656,14 @@ class DesignFastMode(DesignMode):
             gate_reads=("design.md",),
         )
 
-        from refactory_dsh.build_loop import BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, WORKSPACE_BRIEFING_FAST
+        from refactory_dsh.build_loop import (BUILDER_CHECKLIST, BUILDER_TIMEOUT_S, BUILDER_WORKSPACE,
+                                              WORKSPACE_BRIEFING_FAST)
         from refactory_dsh.create_ops import VERIFIER_RESPONSE_FILE
         graph.add(Node(
             "emit", "agent", role="builder", resource_role="work",
             prompt_template=(
-                "Current stage: make the change in your workspace.\n"
+                BUILDER_CHECKLIST
+                + "Current stage: make the change in your workspace.\n"
                 "Build artifact {{name}}. Brief: {{brief}}\n"
                 "## The design\nRead the approved design from `design.md` in the run directory.\n\n"
                 "Required check: {{check}}\n"

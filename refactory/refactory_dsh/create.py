@@ -42,7 +42,8 @@ from refactory_dsh.create_ops import (API_FILE, CREATE_RESEARCH_SCHEMA, CREATION
                                       SURVEY_FILE)
 from refactory_dsh.design import (COVER_EVERY_ASK, RESEARCH_DIRECTOR_ROLE, RESEARCH_DIRECTOR_SPAWN,
                                   RESEARCH_DIRECTOR_WRITE, STRATEGY_DIRECTOR_ROLE)
-from refactory_dsh.build_loop import (ACCEPTANCE_BASELINE, TEST_SCOPE, WORKSPACE_INTRO, WORKSPACE_STOP,
+from refactory_dsh.build_loop import (ACCEPTANCE_BASELINE, BUILDER_CHECKLIST, TEST_SCOPE,
+                                      WORKSPACE_INTRO, WORKSPACE_STOP,
                                       build_loop_knobs, wire_build_loop)
 from refactory_dsh.front_end import wire_front_end, RESEARCH, STRATEGY, DESIGN_STEP, APPROVAL
 from refactory_dsh.model import DEFAULT_TIMEOUT_S
@@ -558,7 +559,8 @@ REFERENCE_LINE = ("Read `reference.md` in the run directory first and adapt its 
                   "don't search other checkouts.\n\n")
 
 CREATE_EMIT_PROMPT = (
-    "Write the package `{{name}}` as complete, runnable Python.\n\n"
+    BUILDER_CHECKLIST
+    + "Write the package `{{name}}` as complete, runnable Python.\n\n"
     "{{intent}}\n\n"
     "Brief: {{brief}}\n\n"
     "## The class of work this harness is for\n{{class_of_work}}\n\n"

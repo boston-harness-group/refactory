@@ -186,6 +186,21 @@ TEST_REVIEW_RULES = (
 #: attempt, whose diff the runtime writes into emit.txt. design_fast's builder too.
 BUILDER_WORKSPACE = {"kind": "clone", "of": "attempt", "collect": "diff"}
 
+#: The must-do checklist every builder sees first, before the detailed rules. It names the
+#: critical rules that repeated failures show builders miss when they are buried in a long
+#: prompt. The self-check command (`refactory-self-check`) shares its code path with
+#: `prepare_check`, so a passing in-session check passes there too.
+BUILDER_CHECKLIST = (
+    "## Must-do checklist (read first)\n"
+    "1. Before you stop, run `refactory-self-check` and fix what it reports. "
+    "Repeat until it passes. It runs the same checks the build runs after you.\n"
+    "2. Use `$TMPDIR` for temporary files, never `/tmp`. Stay inside the run folder.\n"
+    "3. A crash, an import error, or a non-reproducing input is a failure — "
+    "raise an error or report it as failing; never report success.\n"
+    "4. Never edit locked or sealed cases (adversarial, authored). Fix the tool instead.\n"
+    "5. Frozen knobs stay as they are. Do not change a frozen knob's default.\n\n"
+)
+
 #: How design mode's builder is told to work in its workspace, which tests to run there,
 #: and when to stop. It runs only the test files of the code it changed and its new tests
 #: (owner, 2026-11-30): in measure11-structural the builder finished its edits in minutes

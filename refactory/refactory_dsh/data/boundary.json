@@ -219,6 +219,7 @@
     "refactory_dsh.repo_change",
     "refactory_dsh.run_flags",
     "refactory_dsh.run_inputs",
+    "refactory_dsh.self_check_command",
     "refactory_dsh.success_check",
     "refactory_dsh.target_snapshot",
     "refactory_dsh.task_check",

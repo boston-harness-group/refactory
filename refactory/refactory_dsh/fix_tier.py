@@ -162,8 +162,15 @@ def self_check_facts(lines: list[str]) -> dict[str, str]:
 
 
 def cleared() -> dict[str, str]:
-    """The facts of a full round: nothing narrowed."""
-    return {name: "" for name in FACTS}
+    """The facts of a full round: nothing narrowed, but the builder's session is resumed.
+
+    A send-back resumes the builder's last session instead of starting a fresh
+    one (C51 extended): the builder sees its prior context and what it already
+    tried, so it does not repeat the same mistake.
+    """
+    facts = {name: "" for name in FACTS}
+    facts["resume_session_of"] = BUILDER
+    return facts
 
 
 #: Which review file each reviewer writes, as an item's ``source`` may name it.

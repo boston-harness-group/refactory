@@ -2512,83 +2512,19 @@ def prepare_check(ctx: Any) -> Any:
 def _script_import_probe(ctx: Any) -> str | None:
     """Check that generated scripts import-resolve from their own directory.
 
-    When Python runs ``python path/to/script.py``, ``sys.path[0]`` is the
-    script's directory (``path/to/``), not the working directory.  A script
-    that imports a module at the repo root must add the root to ``sys.path``
-    explicitly.  This probe catches the mismatch before the self-check or
-    reviews, so the builder gets an actionable message on the first attempt.
+    Delegates to `self_check_command.probe_script_imports`, the shared function
+    that the builder's ``refactory-self-check`` command also calls, so both
+    paths check the same thing.
     """
-    import ast
-    import sys as _sys
-
     from refactory_dsh import base_check
+    from refactory_dsh.self_check_command import probe_script_imports
 
     found = worktree.recorded(ctx.workdir)
     if found is None:
         return None
     root = Path(found.path)
     changed = base_check._all_changed_files(root, found.base)
-    for rel in changed:
-        if not rel.endswith(".py"):
-            continue
-        script_dir = Path(rel).parent
-        if script_dir == Path("."):
-            continue
-        # Test files are run by pytest (which adds the repo root to sys.path),
-        # not as standalone scripts — skip them.
-        basename = Path(rel).name
-        if (basename.startswith("test_") or basename.endswith("_test.py")
-                or "tests" in script_dir.parts or "test" in script_dir.parts):
-            continue
-        script_file = root / rel
-        if not script_file.is_file():
-            continue
-        try:
-            tree = ast.parse(script_file.read_text(), rel)
-        except SyntaxError:
-            continue
-        path_fixed_at = _sys_path_modify_line(tree)
-        for node in ast.iter_child_nodes(tree):
-            if path_fixed_at is not None and node.lineno >= path_fixed_at:
-                break
-            names: list[str] = []
-            if isinstance(node, ast.Import):
-                names = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-                names = [node.module]
-            for name in names:
-                top = name.split(".")[0]
-                if top in _sys.stdlib_module_names:
-                    continue
-                at_root = (root / top).is_dir() or (root / f"{top}.py").is_file()
-                in_script_dir = ((root / script_dir / top).is_dir()
-                                 or (root / script_dir / f"{top}.py").is_file())
-                if at_root and not in_script_dir:
-                    return (
-                        f"{rel}:{node.lineno}: `import {name}` resolves from the "
-                        f"repo root but not from {script_dir}/ — when run as "
-                        f"`python {rel}`, sys.path[0] is {script_dir}/, not the "
-                        f"repo root; add the repo root to sys.path explicitly "
-                        f"(e.g. `sys.path.insert(0, os.path.dirname("
-                        f"os.path.dirname(os.path.abspath(__file__))))`)"
-                    )
-    return None
-
-
-def _sys_path_modify_line(tree: Any) -> int | None:
-    """The first line that modifies ``sys.path``, or None."""
-    import ast
-
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Attribute):
-            continue
-        if node.attr not in ("insert", "append", "extend"):
-            continue
-        val = node.value
-        if (isinstance(val, ast.Attribute) and val.attr == "path"
-                and isinstance(val.value, ast.Name) and val.value.id == "sys"):
-            return node.lineno
-    return None
+    return probe_script_imports(root, changed)
 
 
 def _prepare_attempt(ctx: Any) -> Any:

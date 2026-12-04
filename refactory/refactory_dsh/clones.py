@@ -165,15 +165,16 @@ def prepare(workdir: Path, root: Path, of: str, *, facts: dict[str, Any], comman
     """Bring the node's clone at ``root`` to this dispatch; what `workspace.prepare` needs of it.
 
     The agent also gets ``refactory-targeted-tests`` on its PATH (`targeted_tests.install`),
-    and, on a run that builds a package (``acceptance`` ``package``),
-    ``refactory-package-check`` (`package_check.install`). See `_prepare` for what is
-    returned.
+    ``refactory-self-check`` (`self_check_command.install`), and, on a run that builds a
+    package (``acceptance`` ``package``), ``refactory-package-check``
+    (`package_check.install`). See `_prepare` for what is returned.
     """
-    from refactory_dsh import package_check, targeted_tests
+    from refactory_dsh import package_check, self_check_command, targeted_tests
 
     prepared = _prepare(workdir, root, of, facts=facts, command_timeout_s=command_timeout_s,
                         budget=budget)
     targeted_tests.install(workdir, root, prepared, facts)
+    self_check_command.install(workdir, root, prepared, facts)
     if str(facts.get("acceptance") or "") == package_check.PACKAGE:
         package_check.install(workdir, root, prepared, facts)
     return prepared

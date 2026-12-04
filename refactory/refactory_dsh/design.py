@@ -33,8 +33,8 @@ from refactory_dsh.design_ops import (DESIGN_RELOOP_SCOPES, SIZER_MARK, SIZER_MI
                                      reloop_classifier_prompt)
 # The build loop's names, re-exported: tests and other modules import them from here.
 from refactory_dsh.build_loop import (  # noqa: F401
-    ACCEPTANCE_BASELINE, BESIDE_CHECK_VERIFIER_NOTE, BUILDER_RETRY, BUILDER_TIMEOUT_S,
-    BUILDER_WORKSPACE, CI_TIME_BUDGET_S, OVERWATCH_PROMPT,
+    ACCEPTANCE_BASELINE, BESIDE_CHECK_VERIFIER_NOTE, BUILDER_CHECKLIST, BUILDER_RETRY,
+    BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, CI_TIME_BUDGET_S, OVERWATCH_PROMPT,
     TEST_REVIEW_RULES, TEST_RULES, TIMEOUT_RETRY, UPDATED_TESTS_NOTE,
     WORKSPACE_BRIEFING, build_loop_knobs, builder_timeout, prepare_check_iterations,
     wire_build_loop, wire_judged_qa,
@@ -86,7 +86,8 @@ UPDATED_TESTS_COMPLETION = (
 
 #: Design mode's builder prompt (`build_loop.wire_build_loop`'s ``emit_prompt``).
 DESIGN_EMIT_PROMPT = (
-    "Write the artifact `{{name}}` so that it is complete and runnable.\n\n"
+    BUILDER_CHECKLIST
+    + "Write the artifact `{{name}}` so that it is complete and runnable.\n\n"
     "Brief: {{brief}}\n"
     "It will be checked by running: {{check}}\n\n"
     "## The design\nRead the approved design from `design.md` in the run directory"

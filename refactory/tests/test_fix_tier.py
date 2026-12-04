@@ -80,8 +80,11 @@ def test_the_narrow_facts_give_each_reviewer_only_its_own_items():
     assert "crashes" in facts["fix_for_qa_director"] and "wrong score" not in facts["fix_for_qa_director"]
     assert "fix_for_health_checker" not in facts  # C62: merged into the code reviewer
     assert all(line.startswith("- ") for line in facts["fix_items"].splitlines())
-    assert set(facts) < set(fix_tier.cleared()) and not any(fix_tier.cleared().values())
-    assert set(fix_tier.cleared()) - set(facts) == {"prior_follow_ups"}
+    cleared = fix_tier.cleared()
+    assert set(facts) < set(cleared)
+    assert cleared["resume_session_of"] == fix_tier.BUILDER
+    assert not any(v for k, v in cleared.items() if k != "resume_session_of")
+    assert set(cleared) - set(facts) == {"prior_follow_ups"}
 
 
 FULL = "Write the package `{{name}}`.\n\nBrief: {{brief}}\n\n## API\n{{api}}\n"
