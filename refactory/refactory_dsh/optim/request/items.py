@@ -48,7 +48,7 @@ def _completed(state: Mapping[str, Any], bundle: list[dict[str, Any]]
     knobs' values (which say what a prompt takes) returns it as it is."""
     from refactory_dsh.nn import core_ops
 
-    from refactory_dsh.code_edits import Refusal, apply_code_op
+    from refactory_dsh.code_edits import Refusal, example_apply
 
     bundle = [dict(edit) for edit in bundle]
     if not state.get("knobs"):
@@ -63,7 +63,7 @@ def _completed(state: Mapping[str, Any], bundle: list[dict[str, Any]]
         cur_src = src
         try:
             for edit in bundle:
-                r = apply_code_op(cur_src, cls_name, edit, package=pkg,
+                r = example_apply(cur_src, cls_name, edit, package=pkg,
                                   knob_values=run_inputs or None)
                 if isinstance(r, Refusal):
                     raise nn_edits.EditError(r.message, code=r.code)

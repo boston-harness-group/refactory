@@ -98,3 +98,29 @@ def test_a_changed_file_is_never_served_from_the_cache(tmp_path, monkeypatch):
                                          "value": "Third."}, package="standalone_pkg")
     assert not isinstance(out, Refusal), out
     assert out.state["knobs"]["draft_task"]["value"] == "Third."
+
+
+def test_edits_leave_every_kept_parse_as_a_fresh_parse_would_be(tmp_path, monkeypatch):
+    """Parses are shared (`render_mode.parse_source`), so no edit may change a tree it
+    reads: after structural and knob edits, the kept tree of every text the edits went
+    through dumps the same as a fresh parse of that text."""
+    import ast
+
+    from refactory_dsh.render_mode import parse_source
+
+    _package(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    parse_source.cache_clear()
+    texts = [BASE]
+    for op in ({"op": "loop", "step": "draft", "judge": "agent", "text": "Complete?"},
+               {"op": "set_knob", "name": "draft_task", "value": "Draft it well."},
+               {"op": "insert", "after": "draft", "kind": "agent", "text": "Polish it.",
+                "takes_over": "draft"}):
+        out = apply_code_op(texts[-1], "Base", op, package="standalone_pkg")
+        assert not isinstance(out, Refusal), (op, out)
+        texts.append(out.source)
+    hits_before = parse_source.cache_info().hits
+    for text in texts:
+        assert ast.dump(parse_source(text)) == ast.dump(ast.parse(text))
+    # The trees compared were the kept ones (the edits had parsed these texts).
+    assert parse_source.cache_info().hits > hits_before

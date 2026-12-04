@@ -54,11 +54,12 @@ _KNOB_IMPORT = "from refactory_dsh.nn.knob import Knob\n"
 
 
 
-@functools.lru_cache(maxsize=512)
+@functools.lru_cache(maxsize=64)
 def parse_source(source: str) -> ast.Module:
     """``ast.parse(source)``, kept per source text: a code edit reads the same text many
     times (each primitive finds its anchors again). The tree is shared, so callers only
-    read it, never change it (tests/test_render_mode.py checks no code here does)."""
+    read it, never change it (tests/test_code_edits_standalone.py checks the edits
+    leave every kept tree as a fresh parse would be)."""
     return ast.parse(source)
 
 

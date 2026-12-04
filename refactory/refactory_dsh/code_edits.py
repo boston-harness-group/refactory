@@ -1147,7 +1147,8 @@ def load_mode_from_source(
         # ``dont_inherit``: compiled as its own file would be, never with this
         # module's ``from __future__`` flags (lazy annotations would hide a missing name).
         # Compiled under a stable name (the module's own name is new on every load).
-        code = _compiled(source, file_path or f"<code edit: {package or class_name}>")
+        stable = source_file or source_file_ctx.get("")
+        code = _compiled(source, stable or f"<code edit: {package}.{class_name}>")
         exec(code, mod.__dict__)  # noqa: S102
         cls = getattr(mod, class_name, None)
         if cls is None:
@@ -1170,6 +1171,65 @@ def load_mode_from_source(
 
 
 # ── apply_code_op ────────────────────────────────────────────────────────
+
+#: Results of example edits a proposal request shows, kept per (code text, edit,
+#: settings): a run renders several requests for the same candidate, each trying the
+#: same examples on the same code. Request rendering only; an attempt always applies its
+#: edit afresh (`apply_code_op`).
+_EXAMPLE_RESULTS: "dict[tuple, Any]" = {}
+_EXAMPLE_RESULTS_MAX = 4096
+
+
+def _example_key(*parts: Any) -> tuple:
+    return tuple(p if isinstance(p, str) else _json.dumps(p, sort_keys=True, default=str)
+                 for p in parts)
+
+
+def _remember(key: tuple, compute: Any) -> Any:
+    import copy
+
+    if key in _EXAMPLE_RESULTS:
+        value = _EXAMPLE_RESULTS.pop(key)
+    else:
+        value = compute()
+        while len(_EXAMPLE_RESULTS) >= _EXAMPLE_RESULTS_MAX:
+            _EXAMPLE_RESULTS.pop(next(iter(_EXAMPLE_RESULTS)))
+    _EXAMPLE_RESULTS[key] = value
+    return copy.deepcopy(value)
+
+
+def example_apply(source: str, class_name: str, op: dict[str, Any], *, package: str = "",
+                  frozen: Sequence[str] = (),
+                  knob_values: dict[str, Any] | None = None) -> "CodeEdit | Refusal":
+    """`apply_code_op` for an example a request shows: the same result, kept per code
+    text and edit (an edited file is a new text, so never served stale)."""
+    key = _example_key("apply", source, class_name, op, package, list(frozen),
+                       knob_values or {})
+    return _remember(key, lambda: apply_code_op(source, class_name, op, package=package,
+                                                frozen=tuple(frozen),
+                                                knob_values=knob_values))
+
+
+def example_precheck(source: str, class_name: str, package: str, edit: dict[str, Any],
+                     state: Mapping[str, Any]) -> str | None:
+    """The operator's precheck of an example, planned on ``source`` (`simulate_with_code`),
+    kept per code text and edit. ``state`` is what that code builds."""
+    from refactory_dsh.nn import edits as nn_edits
+
+    def compute() -> str | None:
+        try:
+            with simulate_with_code(source, class_name, package=package):
+                return nn_edits.precheck(edit, dict(state))
+        except ValueError as exc:  # a plan the code cannot take is not an example
+            return str(exc) or type(exc).__name__
+
+    return _remember(_example_key("precheck", source, class_name, package, edit), compute)
+
+
+def clear_example_results() -> None:
+    """Forget every kept example result (tests that swap an operator out use this)."""
+    _EXAMPLE_RESULTS.clear()
+
 
 def apply_code_op(
     source: str,

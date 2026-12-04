@@ -129,6 +129,15 @@ def _checkout_guard_leaves_this_checkout_alone(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.fixture(autouse=True)
+def _fresh_example_results() -> None:
+    """Each test starts with no kept example results (`code_edits.example_apply`), so a
+    test that swaps an operator out never reads another test's."""
+    from refactory_dsh.code_edits import clear_example_results
+
+    clear_example_results()
+
+
+@pytest.fixture(autouse=True)
 def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """The outer loop never edits graph data: in every test, while an
     ``Optimizer.attempt`` runs, editing a state (``nn.edits.apply`` /

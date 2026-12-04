@@ -592,7 +592,7 @@ def _example_refusal(state: Mapping[str, Any], bundle: Sequence[dict[str, Any]],
                              "frozen": name in frozen}}
              for name, entry in (state.get("knobs") or {}).items()}
     state = {**state, "knobs": knobs}
-    from refactory_dsh.code_edits import Refusal, apply_code_op
+    from refactory_dsh.code_edits import Refusal, example_apply
 
     from .items import EXAMPLE_CODE
     code = EXAMPLE_CODE.get()
@@ -602,7 +602,7 @@ def _example_refusal(state: Mapping[str, Any], bundle: Sequence[dict[str, Any]],
     states, current = [], dict(state)
     try:
         for edit in bundle:
-            r = apply_code_op(src, cls_name, edit, package=pkg, frozen=tuple(frozen),
+            r = example_apply(src, cls_name, edit, package=pkg, frozen=tuple(frozen),
                               knob_values=run_inputs or None)
             if isinstance(r, Refusal):
                 return r.message
@@ -683,18 +683,14 @@ _REPLACE_HINT = "replace it with "
 def _code_precheck(edit: dict[str, Any], state: Mapping[str, Any] | None) -> str | None:
     """``nn.edits.precheck`` with the operator planning on the request's candidate code
     (``items.EXAMPLE_CODE``), never on graph data; a reason when there is no code."""
-    from refactory_dsh.code_edits import simulate_with_code
+    from refactory_dsh.code_edits import example_precheck
 
     from .items import EXAMPLE_CODE
 
     code = EXAMPLE_CODE.get()
     if code is None:
         return "the candidate has no code to plan on"
-    try:
-        with simulate_with_code(code[0], code[1], package=code[2]):
-            return nn_edits.precheck(edit, dict(state or {}))
-    except Exception as exc:  # noqa: BLE001 - not an example then
-        return str(exc) or type(exc).__name__
+    return example_precheck(code[0], code[1], code[2], edit, state or {})
 
 
 def checked_hint(reason: str, check: Callable[[dict[str, Any]], Any]) -> str:
