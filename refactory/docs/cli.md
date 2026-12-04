@@ -202,11 +202,13 @@ The package is found from the working directory: the folder whose `__init__.py` 
 `Package(name="<package>")`, or `.factory/packages/<package>` of the project you stand
 in. The search stops at the first git repository root, so in a create or edit run's
 workspace (a clone whose root is the package's root) it edits that copy, never the
-package installed in your project, and the record goes to the workspace's
-`.refactory/graph-ops.jsonl`, which the attempt's diff leaves out. Create, edit and
-their fast variants tell their builder about the command when the
-`structure_via_operators` knob is on (off by default; off, the builder's prompt is as
-it was).
+package installed in your project. There the command is on the builder's PATH as
+`refactory-graph-op` (the same command, on refactory's own interpreter), and the record
+goes to the workspace's `.refactory/graph-ops.jsonl`, which the attempt's diff leaves
+out; the install appends those entries to `graph_ops` in the installed package's
+`.origin.json`, after any an earlier create or edit recorded. Create, edit and their
+fast variants tell their builder to use the command when the `structure_via_operators`
+knob is on (off by default; off, the builder's prompt is as it was).
 
 ## Use a mode
 
