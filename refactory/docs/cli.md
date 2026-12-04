@@ -201,8 +201,8 @@ that inherits one, and rewrite a list of edges the operator rewires; every other
 stays as it was. The op (`op`, `args`, `ts`, the mode and the resulting candidate id) is
 appended to `graph_ops` in the package's `.origin.json`. A refusal prints each reason and
 exits 1; nothing is written. Two graph-ops on one package run one after the other (a lock
-on the package's folder), and one whose mode file changed while it worked refuses
-(`E-changed`). A structural step added beside one of the same kind (a second judge on a
+on the package's folder; after 60 seconds of waiting it refuses with `E-busy`), and one
+whose mode file changed while it worked refuses (`E-changed`). A structural step added beside one of the same kind (a second judge on a
 step) is said in a `note:` line, not refused. `refactory graph-op --help` lists every
 operator with its fields, read from the catalogue.
 
@@ -213,9 +213,12 @@ workspace (a clone whose root is the package's root) it edits that copy, never t
 package installed in your project. There the command is on the builder's PATH as
 `refactory-graph-op` (the same command, on refactory's own interpreter), and the record
 goes to the workspace's `.refactory/graph-ops.jsonl`, which the attempt's diff leaves
-out. An op whose change no attempt took (the workspace is reset at the next dispatch) is
-dropped from it, and the install appends the ops in the delivered code to `graph_ops` in
-the installed package's `.origin.json`, after any an earlier create or edit recorded.
+out. Each entry says what the op made: the steps and edges it added or removed, the
+settings it added, and the values it set. At install the delivered mode is loaded from the
+delivered code, and an op is carried only while everything it made is there; one whose
+structure the builder later removed, or which never reached an attempt, is not. The
+install appends those ops to `graph_ops` in the installed package's `.origin.json`, after
+any an earlier create or edit recorded (those are kept as they are).
 A package folder that is the root of your own git repository is not a workspace: its
 ops go to its `.origin.json`. Create, edit and their
 fast variants tell their builder to use the command when the `structure_via_operators`
