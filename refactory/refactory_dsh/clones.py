@@ -285,10 +285,18 @@ def _prepare(workdir: Path, root: Path, of: str, *, facts: dict[str, Any], comma
     # dispatch prepares in full again.
     state.update(deps=deps, ready=not problems)
     _write_json(state_path, state)
-    return {"path": str(repo), "base": base, "env": agent_environment(env, found.path, home),
+    # The clone, named to every backend's agent (`agent_env` keeps it), so `refactory-graph-op`
+    # edits only this copy of the package (`graph_op.BUILDER_CLONE`).
+    agent_env = {**agent_environment(env, found.path, home), BUILDER_CLONE: str(repo)}
+    return {"path": str(repo), "base": base, "env": agent_env,
             "synced": synced, "conflicts": list(conflicts), "prepared": prepared,
             "problems": list(problems), "skip": dict(state["prepared"]),
             "generate_owned": dict(state["generate_owned"])}
+
+
+#: The variable naming a node's clone to the agent working in it (`_prepare`): outside
+#: `workspace.RUN_VARIABLES`, so the workspace's shell keeps it, and kept by every backend.
+BUILDER_CLONE = "GRAPH_OP_BUILDER_CLONE"
 
 
 def is_workspace_clone(path: Path) -> bool:

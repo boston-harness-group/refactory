@@ -472,27 +472,30 @@ def apply(identifier: str, operator: str, args: dict[str, Any], *, dry_run: bool
     return outcome
 
 
-def builder_workspace() -> Path | None:
-    """The workspace clone this process runs in, when it runs in one: a node's agent has
-    its HOME at ``<clone>/.refactory/home`` (`clones._prepare`, `clones.agent_environment`);
-    None anywhere else."""
-    from refactory_dsh.clones import is_workspace_clone
-
-    home = Path(os.environ.get("HOME") or "/").absolute()
-    clone = home.parent.parent
-    if home.name == "home" and home.parent.name == ".refactory" and is_workspace_clone(clone):
-        return clone
-    return None
-
-
 def _require_own_workspace(root: Path) -> None:
-    """Inside a run's workspace, refuse a package outside that workspace's clone: a builder
-    standing in the person's project would otherwise edit the package installed there."""
-    workspace = builder_workspace()
-    if workspace is not None and Path(root).resolve() != workspace.resolve():
+    """Inside a run's workspace, edit only that workspace's clone. The runtime names the
+    clone to the agent on every backend (`clones.BUILDER_CLONE`); a package outside it (the
+    one installed in the person's project) is refused. Fail closed: a process that is in a
+    workspace (its package is a node's clone, or its HOME is a clone's
+    ``.refactory/home``) without that variable is refused too."""
+    from refactory_dsh.clones import BUILDER_CLONE, is_workspace_clone
+
+    named = os.environ.get(BUILDER_CLONE, "").strip()
+    root = Path(root).resolve()
+    if named:
+        if root != Path(named).resolve():
+            raise GraphOpError(
+                f"E-workspace: this runs in the workspace {named}, and the package found is at "
+                f"{root}, outside it; run it from the workspace, where the package's copy is")
+        return
+    home = Path(os.environ.get("HOME") or "/").absolute()
+    in_home = (home.name == "home" and home.parent.name == ".refactory"
+               and is_workspace_clone(home.parent.parent))
+    if in_home or is_workspace_clone(root):
         raise GraphOpError(
-            f"this runs inside the workspace {workspace}, and the package found is at {root}, "
-            "outside it; run it from the workspace, where the package's copy is")
+            f"E-workspace: this runs in a run's workspace, but {BUILDER_CLONE} does not name "
+            "its clone, so graph-op cannot tell which package it may change; it changes "
+            "nothing here")
 
 
 def _require_trust(root: Path) -> None:

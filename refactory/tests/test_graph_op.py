@@ -327,9 +327,20 @@ def _apply_in(clone: Path, value: int | None = None, edit: dict | None = None) -
     graph-op in its workspace; the record line."""
     from test_create_keep_files import NAME
 
+    from refactory_dsh.clones import BUILDER_CLONE
+
     edit = dict(edit) if edit is not None else {**TARGET, "value": value}
-    outcome = graph_op.apply(f"{NAME}/counter", edit.pop("op"), edit, cwd=clone / "docs"
-                             if (clone / "docs").is_dir() else clone)
+    # The builder's environment names its clone, as the runtime's does (`clones._prepare`).
+    saved = os.environ.get(BUILDER_CLONE)
+    os.environ[BUILDER_CLONE] = str(clone)
+    try:
+        outcome = graph_op.apply(f"{NAME}/counter", edit.pop("op"), edit, cwd=clone / "docs"
+                                 if (clone / "docs").is_dir() else clone)
+    finally:
+        if saved is None:
+            os.environ.pop(BUILDER_CLONE, None)
+        else:
+            os.environ[BUILDER_CLONE] = saved
     assert outcome.ok, outcome.refused
     return json.loads((clone / graph_op.WORKSPACE_RECORD).read_text().splitlines()[-1])
 
@@ -511,8 +522,9 @@ def test_the_workspace_command_is_on_the_builders_path_and_runs(tmp_path, projec
     prepared = _dispatch(ctx)
     clone = Path(prepared["path"])
     (clone / "json.py").write_text("raise SystemExit('the workspace shadowed a module')\n")
-    env = {**os.environ, "PATH": prepared["env"]["PATH"], "PYTHONPATH": str(clone),
-           "HOME": str(prepared["env"]["HOME"])}
+    # The agent's environment, as the runtime gives it (`prepared["env"]` over the run's).
+    env = {**os.environ, **{name: value for name, value in prepared["env"].items()
+                            if value is not None}, "PYTHONPATH": str(clone)}
     found = shutil.which("refactory-graph-op", path=env["PATH"])
     assert found and Path(found).parent == Path(prepared["env"]["PATH"].split(":")[0])
     done = subprocess.run(["refactory-graph-op", "--help"], cwd=clone, env=env,
@@ -953,7 +965,9 @@ def test_an_op_with_nothing_to_check_is_not_carried_and_fields_are_checked(tmp_p
 
 def test_inside_a_workspace_a_package_outside_it_is_refused(tmp_path, project, monkeypatch):
     """A builder whose shell stands in the person's project would find the package installed
-    there: inside a workspace (its HOME says so) graph-op edits only that workspace's copy."""
+    there: the runtime names the builder's clone, and graph-op edits only that copy, whatever
+    HOME says; without the name, inside a workspace, it refuses (fails closed)."""
+    from refactory_dsh.clones import BUILDER_CLONE
     from test_create_keep_files import NAME, _emit, _install_source
     from tests_support import good_files, render
 
@@ -963,9 +977,39 @@ def test_inside_a_workspace_a_package_outside_it_is_refused(tmp_path, project, m
     _emit(ctx, render(good_files(NAME)))
     prepared = _dispatch(ctx)
     clone = Path(prepared["path"])
-    monkeypatch.setenv("HOME", str(prepared["env"]["HOME"]))
-    with pytest.raises(graph_op.GraphOpError, match="inside the workspace"):
-        graph_op.apply(f"{NAME}/counter", "set_knob", {"name": "target", "value": 5}, cwd=project)
+    assert prepared["env"][BUILDER_CLONE] == str(clone)
+    knob = {"name": "target", "value": 5}
+    monkeypatch.setenv(BUILDER_CLONE, prepared["env"][BUILDER_CLONE])
+    monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))  # HOME=... changes nothing
+    with pytest.raises(graph_op.GraphOpError, match="E-workspace: this runs in the workspace"):
+        graph_op.apply(f"{NAME}/counter", "set_knob", dict(knob), cwd=project)
     assert snapshot(installed) == before
-    assert graph_op.apply(f"{NAME}/counter", "set_knob", {"name": "target", "value": 5},
-                          cwd=clone).ok
+    assert graph_op.apply(f"{NAME}/counter", "set_knob", dict(knob), cwd=clone).ok
+    # Without the name: in the clone, or with the clone's HOME anywhere, it refuses.
+    monkeypatch.delenv(BUILDER_CLONE)
+    with pytest.raises(graph_op.GraphOpError, match=f"E-workspace: .*{BUILDER_CLONE} does not"):
+        graph_op.apply(f"{NAME}/counter", "set_knob", {"name": "target", "value": 6}, cwd=clone)
+    monkeypatch.setenv("HOME", str(prepared["env"]["HOME"]))
+    with pytest.raises(graph_op.GraphOpError, match="E-workspace"):
+        graph_op.apply(f"{NAME}/counter", "set_knob", dict(knob), cwd=project)
+    assert snapshot(installed) == before
+
+
+@pytest.mark.parametrize("backend", ["dsh", "claude_code", "codex"])
+def test_every_backend_names_the_builders_clone(tmp_path, project, monkeypatch, backend):
+    """The clone's name reaches the agent on every backend (`workspace.agent_env` drops HOME
+    for the native ones), and the workspace's shell does not unset it."""
+    import fnmatch
+    from types import SimpleNamespace
+
+    from refactory_dsh import workspace
+    from refactory_dsh.clones import BUILDER_CLONE
+    from test_create_keep_files import NAME, _emit
+    from tests_support import good_files, render
+
+    ctx = _create_run(tmp_path, monkeypatch)
+    _emit(ctx, render(good_files(NAME)))
+    prepared = _dispatch(ctx)
+    env = workspace.agent_env(SimpleNamespace(env=prepared["env"]), {"worker_backend": backend})
+    assert env[BUILDER_CLONE] == prepared["path"]
+    assert not any(fnmatch.fnmatch(BUILDER_CLONE, pattern) for pattern in workspace.RUN_VARIABLES)
