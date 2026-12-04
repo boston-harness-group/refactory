@@ -814,6 +814,10 @@ def _judge_answer(prompt: str, answers: list[str]) -> str | None:
     """
     if OVERWATCH_JUDGE_MARK not in prompt:
         return None
+    # C62 removed the verifier from design/create: a leftover VERIFICATION_ANSWER
+    # sits in the queue between the reviewers and the overwatch's own verdict.
+    if answers and _is_verifier_answer(answers[0]):
+        answers.pop(0)
     following = answers[0] if answers else ""
     if isinstance(following, Scripted):
         return None
