@@ -4,6 +4,11 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 
 ## Unreleased
 
+### New
+- **Top-level authoring verbs.** `refactory design`, `refactory create`, `refactory edit` are real top-level verbs, each equivalent to `refactory ceo --mode design|create|edit` with the same flags. `refactory ceo --mode …` keeps working unchanged as the older form.
+- **`--run <dir>` for every command.** `final-eval` and `replay-verifier` now take `--run <dir>`. The positional on `final-eval` and `--run-dir` on `replay-verifier` keep working as deprecated aliases with a one-line note on stderr.
+- **Console verbs show real help.** `refactory --help` lists every verb with a one-line description, and `refactory <verb> --help` prints that verb's usage from the console's own parser.
+
 ### Removed
 - **`--preset structure` is removed.** It was never implemented (it silently meant `broad`). Naming it now fails with a clear message saying to use `--preset broad`.
 
