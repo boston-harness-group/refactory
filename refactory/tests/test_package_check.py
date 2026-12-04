@@ -830,7 +830,7 @@ def test_the_clone_gets_the_command_only_on_a_package_run(tmp_path, monkeypatch)
     installed = []
     monkeypatch.setattr(clones, "_prepare", lambda *a, **k: {"path": "p", "base": "b", "env": {}})
     monkeypatch.setattr(targeted_tests, "install", lambda *a: None)
-    monkeypatch.setattr(package_check, "install", lambda *a: installed.append(a[3]))
+    monkeypatch.setattr(package_check, "install", lambda *a, **k: installed.append(a[3]))
     clones.prepare(tmp_path, tmp_path, "attempt", facts={"check": "pytest"}, command_timeout_s=1)
     assert installed == []
     clones.prepare(tmp_path, tmp_path, "attempt", facts={"acceptance": "package"},
