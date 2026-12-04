@@ -1259,57 +1259,59 @@ def test_a_chunk_that_ran_only_some_ids_of_a_file_is_a_lower_bound_for_it(tmp_pa
 
 def test_the_full_check_still_runs_and_binds_after_a_self_check_cut_at_the_limit(
         tmp_path, monkeypatch):
-    """A fix-up's self-check is stopped by its limit before the failing test: it says
-    nothing, and the whole check beside the reviews runs for real and still finds the
-    failure and sends the attempt back. Nothing a fix-up's partial run found is kept for
-    the whole check to reuse, so it stays binding. The first self-check's whole check and
-    the chunks are `_Chunks`' answers; the whole check beside the reviews is real.
+    """A self-check cut by the time limit: its slow test times out, so it is
+    inconclusive. The full check beside the reviews runs and finds the failure.
+    The second emission fixes test_z but breaks test_a; the self-check catches
+    test_a (not slow) and sends it back as a fixup. The third emission fixes
+    everything.
 
-    Both test files are slow so that EVERY chunk times out: the self-check
-    records no passes, and ``_mergeable_passes`` does not deselect them from the
-    full check.  Without this, a chunked "pass" from ``_Chunks`` that does not
-    match what real pytest would report gets deselected from the real full
-    check, hiding the failure.
-
-    Each send-back must produce a DIFFERENT finding set so the progress tracker
-    (`repair_budget.has_progress`) sees progress and allows the next round."""
-    _Chunks(monkeypatch, emissions=[{"tests/test_z_pin.py::test_z"}, set(), set()],
-            slow={"tests/test_z_pin.py", "tests/test_a_slow.py"})
+    Only the slow file is slow: the fast file's pass in the self-check is real
+    and ``_mergeable_passes`` correctly deselects it from the full check."""
+    _Chunks(monkeypatch,
+            emissions=[{"tests/test_z_pin.py::test_z"},
+                       {"tests/test_a.py::test_a"},
+                       set()],
+            slow={"tests/test_z_pin.py"})
     repo = _target(tmp_path / "repo", {
         "tool.py": "VERSION = 1\n",
-        "tests/test_a_slow.py": "import tool\n\n\ndef test_a():\n    assert tool\n",
+        "tests/test_a.py": "import tool\n\n\ndef test_a():\n    assert tool\n",
         "tests/test_z_pin.py": "import tool\n\n\ndef test_z():\n    assert tool.VERSION == 1\n",
     })
-    # Emission 2 fixes test_z (progress: old finding gone) but breaks test_a.
     still_broken = render({
         "tool.py": "VERSION = 3\n",
         "tests/test_z_pin.py": "import tool\n\n\ndef test_z():\n    assert tool.VERSION == 3\n",
-        "tests/test_a_slow.py": "import tool\n\n\ndef test_a():\n    assert tool.NAME\n",
+        "tests/test_a.py": "import tool\n\n\ndef test_a():\n    assert tool.NAME\n",
     })
-    # Emission 3 fixes test_a by adding NAME.
     fixed = render({"tool.py": "VERSION = 3\nNAME = 'tool'\n"})
     model = FakeModel(_answers(BREAKS, still_broken, fixed))
     run = tmp_path / "run"
     result = _design(run, model, repo, _mode(self_check_timeout_s=10, check_timeout_s=60, fix_rounds=10))
     assert result.exit_ok, result.error
     records = _records(run)
-    # Every attempt's chunks time out (both files are slow): the self-check is
-    # inconclusive, so it proceeds to fork_qa where the full check finds the failure
-    # and sends back.
+    # Round 1: test_z slow → inconclusive → full check → send back.
     assert records[0]["outcome"] == "inconclusive"
-    # The full check beside the reviews found the failure and sent back; the run
-    # needed three attempts to succeed.  The self-check records are all
-    # inconclusive (the slow file is always cut), but the run exits ok because
-    # the third emission fixes everything.  Three emissions prove the full
-    # path: inconclusive self-check → fork_qa full check finds failure → send-back
-    # → builder retries → eventual success.  Each round's finding set differs
-    # (round 1: test_z, round 2: test_a) so repair_budget sees progress.
-    assert len(records) == 3, f"expected 3 self-check records, got {len(records)}: {[r['outcome'] for r in records]}"
-    for i, rec in enumerate(records):
-        assert rec["outcome"] == "inconclusive", (
-            f"record {i} should be inconclusive (slow test always cut), got {rec['outcome']}")
-    assert len([p for p in model.prompts if _is_emit(p)]) == 3, (
-        "the run needed 3 emissions: inconclusive self-check → full check failure → send-back, twice, then success")
+    # Round 2: test_a caught by self-check (not slow) → fixup.
+    assert records[1]["outcome"] == "fixup"
+    assert len([p for p in model.prompts if _is_emit(p)]) == 3
+
+
+def test_no_progress_draft_after_identical_failure_rounds(tmp_path, monkeypatch):
+    """When two rounds produce the same failing test, repair_budget sees no progress
+    and the run delivers a draft."""
+    _Chunks(monkeypatch,
+            emissions=[{"tests/test_z_pin.py::test_z"},
+                       {"tests/test_z_pin.py::test_z"}],
+            slow={"tests/test_z_pin.py"})
+    repo = _target(tmp_path / "repo", {
+        "tool.py": "VERSION = 1\n",
+        "tests/test_z_pin.py": "import tool\n\n\ndef test_z():\n    assert tool.VERSION == 1\n",
+    })
+    still_broken = render({"tool.py": "VERSION = 3\n"})
+    model = FakeModel(_answers(BREAKS, still_broken))
+    run = tmp_path / "run"
+    result = _design(run, model, repo, _mode(self_check_timeout_s=10, check_timeout_s=60, fix_rounds=10))
+    assert result.facts.get("draft_delivery"), (
+        "expected no-progress draft after two identical-failure rounds")
 
 
 def _base_runs(monkeypatch, result=None, limits=None):

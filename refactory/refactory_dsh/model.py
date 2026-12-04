@@ -64,21 +64,34 @@ def _adopt_session(client: Any) -> str:
     try:
         record = json.loads(Path(earlier).read_text())
     except (OSError, ValueError):
+        _log_adopt(client, "earlier receipt unreadable", earlier)
         return ""
     session = str(record.get("runtime_session_id") or "")
     if not session:
+        _log_adopt(client, "no session id on earlier receipt", earlier)
         return ""
     choice = getattr(client, "_dsh_sessions", None)
     source = workers.session_store(Path(earlier), choice)
     target = workers.session_store(client._worker_receipt, choice)
     if source is not None and target is not None:
         if not source.is_dir():
+            _log_adopt(client, "session store directory missing", earlier)
             return ""
         _shutil.copytree(source, target, dirs_exist_ok=True)
     receipt = json.loads(client._worker_receipt.read_text())
     receipt["resumed_session"] = {"session": session, "from": str(earlier)}
     client._worker_receipt.write_text(json.dumps(receipt, indent=2) + "\n")
     return session
+
+
+def _log_adopt(client: Any, reason: str, earlier: Any) -> None:
+    """Record on the current receipt why session adoption did not happen."""
+    try:
+        receipt = json.loads(client._worker_receipt.read_text())
+        receipt["resume_skipped"] = {"reason": reason, "from": str(earlier)}
+        client._worker_receipt.write_text(json.dumps(receipt, indent=2) + "\n")
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 class CompletionFailed(RuntimeError):

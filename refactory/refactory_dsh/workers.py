@@ -616,10 +616,27 @@ def resumable(client: Any, workdir: Path, node: str, facts: dict[str, Any]) -> A
     """``client``, set to continue ``node``'s last session when the run's facts ask for it
     (`RESUME_FACT` names ``node``) and the client can (``with_resume``); otherwise
     unchanged, and the node runs a fresh session. Both runtimes' dispatch calls it."""
-    if str(facts.get(RESUME_FACT) or "") != node or not callable(getattr(client, "with_resume", None)):
+    target = str(facts.get(RESUME_FACT) or "")
+    if target != node:
+        return client
+    if not callable(getattr(client, "with_resume", None)):
+        _log_resume(workdir, node, "client has no with_resume (non-dsh backend)")
         return client
     receipt = last_session(workdir, node)
-    return client if receipt is None else client.with_resume(receipt)
+    if receipt is None:
+        _log_resume(workdir, node, "no completed session receipt found")
+        return client
+    return client.with_resume(receipt)
+
+
+def _log_resume(workdir: Path, node: str, reason: str) -> None:
+    """Record why session resume was requested but could not happen."""
+    path = Path(workdir) / ".refactory" / "resume.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    import datetime
+    ts = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    with open(path, "a") as f:
+        f.write(f"{ts} {node}: resume skipped: {reason}\n")
 
 
 def session_store_rows(store: Path | None) -> list[dict[str, Any]]:

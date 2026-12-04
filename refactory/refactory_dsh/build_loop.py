@@ -196,9 +196,7 @@ BUILDER_CHECKLIST = (
     "Repeat until it passes. It runs the same checks the build runs after you.\n"
     "2. Use `$TMPDIR` for temporary files, never `/tmp`. Stay inside the run folder.\n"
     "3. A crash, an import error, or a non-reproducing input is a failure — "
-    "raise an error or report it as failing; never report success.\n"
-    "4. Never edit locked or sealed cases (adversarial, authored). Fix the tool instead.\n"
-    "5. Frozen knobs stay as they are. Do not change a frozen knob's default.\n\n"
+    "raise an error or report it as failing; never report success.\n\n"
 )
 
 #: How design mode's builder is told to work in its workspace, which tests to run there,

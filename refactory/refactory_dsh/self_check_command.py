@@ -1,15 +1,13 @@
 """``refactory-self-check``: the builder's in-session self-check command.
 
-Runs the same checks ``prepare_check`` runs — the script import probe and
-the targeted test prepass (design mode) or the full package check (package
-mode) — from inside the builder's session, before it finishes. The builder
-runs it, fixes what it finds, and repeats until it passes. When the builder
-stops, ``prepare_check`` confirms the result: the two share one code path
-(`run_checks`), so a passing in-session check passes there too.
+A thin wrapper around the commands ``prepare_check`` uses for each stage:
+the script import probe (`probe_script_imports`, shared with
+``design_ops._script_import_probe``), then ``refactory-package-check``
+(package mode) or ``refactory-targeted-tests`` (design mode).
 
-Sealed adversarial and authored cases stay sealed: the command reports
-pass/fail plus the one-line description ``prepare_check`` already shows,
-never the case file's content.
+The builder runs it, fixes what it finds, and repeats until it passes. When
+the builder stops, ``prepare_check`` confirms the result with the same
+underlying functions.
 
 Installed beside ``refactory-package-check`` and ``refactory-targeted-tests``
 on the builder's PATH by `clones.prepare`.
@@ -19,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shlex
 import subprocess
 import sys
@@ -31,7 +28,7 @@ COMMAND = "refactory-self-check"
 CONTEXT = "self-check.json"
 
 
-# ── shared check logic: used by both this command and prepare_check ──────────
+# ── shared: used by both this command and design_ops._script_import_probe ──
 
 
 def probe_script_imports(root: Path, changed: list[str]) -> str | None:
@@ -104,126 +101,6 @@ def _sys_path_modify_line(tree: Any) -> int | None:
     return None
 
 
-def run_checks(context: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
-    """Run the self-check: the same checks ``prepare_check`` runs.
-
-    Returns ``(passed, detail, record)`` where ``record`` holds the check's
-    metadata for the run log.
-
-    For package mode: runs `package_check.check` (structural + smoke +
-    adversarial + empty-input). Sealed cases report pass/fail and the
-    one-line description; the case file is never shown.
-
-    For design mode: runs the script import probe and the targeted test
-    selection, as `refactory-targeted-tests` does.
-    """
-    acceptance = str(context.get("acceptance") or "tests")
-    started = time.monotonic()
-
-    if acceptance == "package":
-        return _check_package(context, started)
-    return _check_tests(context, started)
-
-
-def _check_package(context: dict[str, Any], started: float) -> tuple[bool, str, dict[str, Any]]:
-    """The package self-check: structural + smoke + adversarial + empty-input."""
-    from refactory_dsh import package_check
-
-    root = Path(context["path"])
-    # Script import probe first.
-    changed = _changed_files(root, context.get("base", ""))
-    import_problem = probe_script_imports(root, changed)
-    if import_problem is not None:
-        return False, import_problem, {"stage": "import_probe", "duration_s": _elapsed(started)}
-
-    # Run the same full package check that _package_self_check runs.
-    # Build a minimal ctx for package_check.check.
-    from types import SimpleNamespace
-    workdir = Path(context.get("workdir") or ".")
-    facts = dict(context.get("facts") or {})
-    knobs = dict(context.get("knobs") or {})
-    ctx = SimpleNamespace(
-        workdir=workdir,
-        facts=facts,
-        knob=lambda name, default=None: knobs.get(name, default),
-        read_json=lambda name, default=None: _read_json(workdir / name, default),
-        read_text=lambda name: (workdir / name).read_text(),
-        write_json=lambda name, data: (workdir / name).write_text(json.dumps(data, indent=2) + "\n"),
-        write_text=lambda name, text: (workdir / name).write_text(text),
-        exists=lambda name: (workdir / name).exists(),
-        path=lambda name="": workdir / name if name else workdir,
-        set_fact=lambda name, value: facts.__setitem__(name, value),
-        append_text=lambda name, text: _append_text(workdir / name, text),
-    )
-    import uuid
-    attempt = uuid.uuid4().hex + ".self"
-    result = package_check.check(ctx, attempt=attempt)
-    elapsed = _elapsed(started)
-    record = {"stage": str((result.payload or {}).get("stage") or ""),
-              "duration_s": elapsed, "acceptance": "package"}
-
-    if result.ok:
-        return True, "package check passed", record
-
-    detail = str(result.stdout or "the package check failed")
-    # Seal adversarial case details: show only pass/fail + one-line description.
-    stage = str((result.payload or {}).get("stage") or "")
-    if stage in ("adversarial", "authored"):
-        detail = _seal_case_detail(detail)
-    return False, detail, {**record, "stage": stage}
-
-
-def _check_tests(context: dict[str, Any], started: float) -> tuple[bool, str, dict[str, Any]]:
-    """The design-mode self-check: import probe + targeted tests."""
-    root = Path(context["path"])
-    base = str(context.get("base") or "")
-    changed = _changed_files(root, base)
-    record: dict[str, Any] = {"acceptance": "tests", "duration_s": 0}
-
-    # Script import probe.
-    import_problem = probe_script_imports(root, changed)
-    if import_problem is not None:
-        record["duration_s"] = _elapsed(started)
-        return False, import_problem, {**record, "stage": "import_probe"}
-
-    # Targeted tests: delegate to refactory-targeted-tests's selection and run.
-    from refactory_dsh import targeted_tests
-    tt_context = dict(context.get("targeted_tests_context") or {})
-    if not tt_context:
-        record["duration_s"] = _elapsed(started)
-        return True, "no targeted-test context; structural checks pass", record
-
-    touched, chosen = targeted_tests.selection(tt_context)
-    check = str(tt_context.get("check") or "")
-    tests = list(chosen.tests)
-
-    if not tests:
-        record["duration_s"] = _elapsed(started)
-        return True, "nothing selected: no test depends on this change", {
-            **record, "selection": [], "ran": []}
-
-    from refactory_dsh.design_ops import targeted_command
-    line, refusal = targeted_command(check, tests, root) if tests else ("", None)
-    if refusal or not line:
-        record["duration_s"] = _elapsed(started)
-        return True, f"cannot target tests ({refusal}); the full check runs after you finish", {
-            **record, "selection": tests, "refusal": refusal}
-
-    code = subprocess.run(
-        line, shell=True, cwd=str(root),
-        capture_output=True, text=True, timeout=600,
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-    ).returncode
-    elapsed = _elapsed(started)
-    record["duration_s"] = elapsed
-    record["selection"] = tests
-    record["command"] = line
-
-    if code == 0:
-        return True, f"{len(tests)} targeted test(s) passed", record
-    return False, f"{len(tests)} targeted test(s): exit {code}", record
-
-
 def _changed_files(root: Path, base: str) -> list[str]:
     """Files changed since ``base`` in ``root``'s checkout."""
     try:
@@ -235,7 +112,6 @@ def _changed_files(root: Path, base: str) -> list[str]:
             out = subprocess.run(
                 ["git", "-C", str(root), "diff", "--name-only", "HEAD"],
                 capture_output=True, text=True, timeout=30, check=False).stdout
-        # Include staged and untracked.
         staged = subprocess.run(
             ["git", "-C", str(root), "diff", "--name-only", "--cached"],
             capture_output=True, text=True, timeout=30, check=False).stdout
@@ -247,74 +123,24 @@ def _changed_files(root: Path, base: str) -> list[str]:
         return []
 
 
-def _seal_case_detail(detail: str) -> str:
-    """Remove case file content from adversarial/authored case failures.
-
-    Shows pass/fail and the one-line description the send-back already gives,
-    never the case file itself.
-    """
-    lines = detail.splitlines()
-    sealed: list[str] = []
-    for line in lines:
-        lower = line.lower()
-        if any(word in lower for word in ("case content", "input:", "expected:", "actual output")):
-            continue
-        sealed.append(line)
-    return "\n".join(sealed) if sealed else detail
-
-
-def _elapsed(started: float) -> float:
-    return round(time.monotonic() - started, 3)
-
-
-def _read_json(path: Path, default: Any = None) -> Any:
-    try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError):
-        return default if default is not None else {}
-
-
-def _append_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a") as f:
-        f.write(text)
-
-
 # ── install and main ────────────────────────────────────────────────────────
 
 
 def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str, Any]) -> None:
     """Put `COMMAND` on the PATH of the clone that ``prepared`` describes.
 
-    Its inputs are what `run_checks` needs: the acceptance kind, the workspace
-    path, the base commit, the run directory, the check command, facts and knobs.
+    The context carries what `main` needs: the acceptance kind, the checkout
+    path (to find ``refactory-package-check``'s and ``refactory-targeted-tests``'
+    context files), and the base commit (for the import probe). The other
+    commands' contexts are written by their own install functions
+    (`clones.prepare`).
     """
     root = Path(root)
-    acceptance = str(facts.get("acceptance") or "tests")
     context: dict[str, Any] = {
-        "acceptance": acceptance,
+        "acceptance": str(facts.get("acceptance") or "tests"),
         "path": str(prepared["path"]),
         "base": str(prepared.get("base") or ""),
-        "workdir": str(workdir),
-        "facts": {k: v for k, v in facts.items()
-                  if isinstance(v, (str, int, float, bool, type(None)))},
-        "knobs": {},
     }
-    # For design mode, include the targeted-tests context.
-    if acceptance != "package":
-        from refactory_dsh.invocations import SELF_CHECK_RECORD
-        from refactory_dsh.targeted_tests import _json, _lines
-        context["targeted_tests_context"] = {
-            "check": str(facts.get("check") or ""),
-            "path": str(prepared["path"]),
-            "base": str(prepared.get("base") or ""),
-            "conflicts": list(prepared.get("conflicts") or ()),
-            "deletes": bool(prepared.get("deletes", True)),
-            "skip": dict(prepared.get("skip") or {}),
-            "generate_owned": dict(prepared.get("generate_owned") or {}),
-            "prev_record": _json(Path(workdir) / "check-record.json"),
-            "earlier": _lines(Path(workdir) / SELF_CHECK_RECORD),
-        }
     (root / CONTEXT).write_text(json.dumps(context, default=str))
     from refactory_dsh.targeted_tests import BIN
     directory = root / BIN
@@ -322,8 +148,8 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
     script = directory / COMMAND
     script.write_text(
         "#!/bin/sh\n"
-        "# Written by refactory (self_check_command.py): runs the same checks\n"
-        "# prepare_check runs, inside the builder's session.\n"
+        "# Written by refactory (self_check_command.py): runs the import probe,\n"
+        "# then delegates to refactory-package-check or refactory-targeted-tests.\n"
         f"PYTHONDONTWRITEBYTECODE=1 exec {shlex.quote(sys.executable)} -I -m "
         f"refactory_dsh.self_check_command {shlex.quote(str(root / CONTEXT))} \"$@\"\n")
     script.chmod(0o755)
@@ -334,6 +160,15 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run the import probe, then delegate to the mode's existing command.
+
+    Package mode: ``refactory-package-check`` (structural check on the
+    builder's working copy, with real knobs from its own context).
+
+    Design mode: ``refactory-targeted-tests`` (test selection, run with
+    proper output showing test names and assertions, exit 2 when
+    untargetable).
+    """
     parser = argparse.ArgumentParser(
         prog=COMMAND, description="Run the same checks prepare_check runs, "
         "inside the builder's session. Fix what it finds and run again until "
@@ -342,20 +177,49 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     context = json.loads(Path(args.context).read_text())
 
+    root = Path(context["path"])
     acceptance = str(context.get("acceptance") or "tests")
-    print(f"{COMMAND}: running {acceptance} self-check...", flush=True)
-    passed, detail, record = run_checks(context)
-    duration = record.get("duration_s", 0)
+    base = str(context.get("base") or "")
+    started = time.monotonic()
 
-    if passed:
-        print(f"{COMMAND}: PASSED ({duration:.1f}s): {detail}")
-        return 0
+    # Stage 1: the import probe, shared with design_ops._script_import_probe.
+    changed = _changed_files(root, base)
+    import_problem = probe_script_imports(root, changed)
+    if import_problem is not None:
+        elapsed = round(time.monotonic() - started, 3)
+        print(f"{COMMAND}: FAILED ({elapsed:.1f}s):")
+        print(f"  {import_problem}")
+        print(f"\n{COMMAND}: fix the above and run `{COMMAND}` again.")
+        return 1
 
-    print(f"{COMMAND}: FAILED ({duration:.1f}s):")
-    for line in detail.splitlines():
-        print(f"  {line}")
-    print(f"\n{COMMAND}: fix the above and run `{COMMAND}` again.")
-    return 1
+    # Stage 2: delegate to the existing command for this mode.
+    from refactory_dsh import package_check, targeted_tests
+
+    if acceptance == "package":
+        ctx_file = root / package_check.CONTEXT
+        sub_command = package_check.COMMAND
+    else:
+        ctx_file = root / targeted_tests.CONTEXT
+        sub_command = targeted_tests.COMMAND
+
+    if not ctx_file.exists():
+        print(f"{COMMAND}: {sub_command}'s context ({ctx_file.name}) is missing.")
+        return 2
+
+    print(f"{COMMAND}: running {acceptance} self-check "
+          f"(import probe passed; delegating to {sub_command})...", flush=True)
+
+    if acceptance == "package":
+        code = package_check.main([str(ctx_file)])
+    else:
+        code = targeted_tests.main([str(ctx_file)])
+
+    elapsed = round(time.monotonic() - started, 3)
+    if code == 0:
+        print(f"{COMMAND}: PASSED ({elapsed:.1f}s)")
+    elif code != 2:
+        print(f"\n{COMMAND}: FAILED ({elapsed:.1f}s): fix the above and run `{COMMAND}` again.")
+    return code
 
 
 if __name__ == "__main__":

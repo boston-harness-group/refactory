@@ -1,7 +1,7 @@
 """Tests for the core builder fixes: in-session self-check, session resume, prompt distillation.
 
 Part 1: the shared `probe_script_imports` function is the SAME code path for both
-         `design_ops._script_import_probe` and `self_check_command.run_checks`.
+         `design_ops._script_import_probe` and `self_check_command.main`.
 Part 2: `fix_tier.cleared()` resumes the builder's session on full send-backs;
          both runtimes call `workers.resumable()` and use the same session id.
 Part 3: every emit prompt starts with `BUILDER_CHECKLIST`.
@@ -17,7 +17,7 @@ import pytest
 from refactory_dsh import fix_tier, workers
 from refactory_dsh.build_loop import BUILDER_CHECKLIST
 from refactory_dsh.self_check_command import (
-    COMMAND, probe_script_imports, run_checks, _seal_case_detail,
+    COMMAND, probe_script_imports,
 )
 
 
@@ -25,22 +25,19 @@ from refactory_dsh.self_check_command import (
 
 
 def test_probe_script_imports_is_the_shared_function_both_paths_use(monkeypatch, tmp_path):
-    """Monkeypatch `probe_script_imports` in `self_check_command` and see both
-    `design_ops._script_import_probe` and `self_check_command.run_checks` change.
-    This kills the mutant where either path has its own copy."""
+    """Monkeypatch `probe_script_imports` in `self_check_command` and see
+    `design_ops._script_import_probe` changes. The CLI's `main` calls the same
+    function, so the monkeypatch would affect it too."""
     from refactory_dsh import base_check, design_ops, self_check_command, worktree
 
     sentinel = "MONKEYPATCHED: shared import probe fired"
-    calls: list[str] = []
 
     def fake_probe(root, changed):
-        calls.append("called")
         return sentinel
 
     monkeypatch.setattr(self_check_command, "probe_script_imports", fake_probe)
 
-    # Path A: design_ops._script_import_probe delegates to self_check_command.probe_script_imports.
-    # Set up a minimal worktree record so _script_import_probe doesn't return None.
+    # design_ops._script_import_probe delegates to self_check_command.probe_script_imports.
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / ".git").mkdir()
@@ -50,19 +47,8 @@ def test_probe_script_imports_is_the_shared_function_both_paths_use(monkeypatch,
     monkeypatch.setattr(worktree, "recorded", lambda workdir: found)
     monkeypatch.setattr(base_check, "_all_changed_files", lambda root, base: ["file.py"])
     ctx = SimpleNamespace(workdir=run)
-    result_a = design_ops._script_import_probe(ctx)
-    assert result_a == sentinel, "design_ops._script_import_probe should delegate to shared function"
-    assert len(calls) == 1
-
-    # Path B: self_check_command.run_checks calls probe_script_imports for tests mode.
-    context = {
-        "acceptance": "tests",
-        "path": str(repo),
-        "base": "",
-    }
-    passed, detail, record = run_checks(context)
-    assert not passed and detail == sentinel
-    assert len(calls) == 2, "both paths should call the same shared function"
+    result = design_ops._script_import_probe(ctx)
+    assert result == sentinel, "design_ops._script_import_probe should delegate to shared function"
 
 
 def test_probe_script_imports_finds_a_broken_import(tmp_path):
@@ -71,7 +57,6 @@ def test_probe_script_imports_finds_a_broken_import(tmp_path):
     root.mkdir()
     (root / "pkg").mkdir()
     (root / "pkg" / "__init__.py").write_text("")
-    # A script in scripts/ that imports pkg (resolves from root, not from scripts/).
     (root / "scripts").mkdir()
     (root / "scripts" / "run.py").write_text("import pkg\n")
     result = probe_script_imports(root, ["scripts/run.py"])
@@ -105,30 +90,72 @@ def test_probe_script_imports_allows_sys_path_fix(tmp_path):
     assert result is None
 
 
-# ── Part 1b: sealed cases ───────────────────────────────────────────────────
+# ── Part 1b: self-check delegates to existing commands ─────────────────────
 
 
-def test_sealed_case_detail_strips_case_content():
-    """Adversarial case content is never shown to the builder."""
-    detail = (
-        "adversarial case 'tricky' FAILED\n"
-        "case content: very secret stuff\n"
-        "input: some malicious data\n"
-        "expected: success\n"
-        "actual output: crash\n"
-        "the mode crashed on the adversarial case"
-    )
-    sealed = _seal_case_detail(detail)
-    assert "very secret stuff" not in sealed
-    assert "some malicious data" not in sealed
-    assert "adversarial case 'tricky' FAILED" in sealed
-    assert "the mode crashed" in sealed
+def test_self_check_delegates_to_package_check_in_package_mode(tmp_path, monkeypatch):
+    """In package mode, main() delegates to package_check.main(), not a second
+    implementation. Monkeypatch package_check.main to prove delegation."""
+    from refactory_dsh import package_check, self_check_command
+
+    root = tmp_path / "clone"
+    root.mkdir()
+    (root / ".git").mkdir()
+    (root / package_check.CONTEXT).write_text("{}")
+
+    context = {"acceptance": "package", "path": str(root), "base": ""}
+    (root / self_check_command.CONTEXT).write_text(json.dumps(context))
+
+    calls: list[str] = []
+    monkeypatch.setattr(package_check, "main", lambda argv: (calls.append(str(argv)), 0)[1])
+
+    code = self_check_command.main([str(root / self_check_command.CONTEXT)])
+    assert code == 0
+    assert len(calls) == 1, "should have called package_check.main exactly once"
 
 
-def test_sealed_case_detail_preserves_non_content_lines():
-    """When there's no case content, the detail is preserved."""
-    detail = "structural check failed: missing __init__.py"
-    assert _seal_case_detail(detail) == detail
+def test_self_check_delegates_to_targeted_tests_in_design_mode(tmp_path, monkeypatch):
+    """In design mode, main() delegates to targeted_tests.main(), not a second
+    implementation."""
+    from refactory_dsh import self_check_command, targeted_tests
+
+    root = tmp_path / "clone"
+    root.mkdir()
+    (root / ".git").mkdir()
+    (root / targeted_tests.CONTEXT).write_text("{}")
+
+    context = {"acceptance": "tests", "path": str(root), "base": ""}
+    (root / self_check_command.CONTEXT).write_text(json.dumps(context))
+
+    calls: list[str] = []
+    monkeypatch.setattr(targeted_tests, "main", lambda argv: (calls.append(str(argv)), 0)[1])
+
+    code = self_check_command.main([str(root / self_check_command.CONTEXT)])
+    assert code == 0
+    assert len(calls) == 1, "should have called targeted_tests.main exactly once"
+
+
+def test_self_check_import_probe_runs_before_delegation(tmp_path, monkeypatch):
+    """The import probe runs before delegating. A failing probe stops delegation."""
+    from refactory_dsh import self_check_command, targeted_tests
+
+    root = tmp_path / "clone"
+    root.mkdir()
+    (root / ".git").mkdir()
+    (root / targeted_tests.CONTEXT).write_text("{}")
+
+    context = {"acceptance": "tests", "path": str(root), "base": ""}
+    (root / self_check_command.CONTEXT).write_text(json.dumps(context))
+
+    monkeypatch.setattr(self_check_command, "probe_script_imports",
+                        lambda root, changed: "broken import")
+
+    delegated = []
+    monkeypatch.setattr(targeted_tests, "main", lambda argv: (delegated.append(1), 0)[1])
+
+    code = self_check_command.main([str(root / self_check_command.CONTEXT)])
+    assert code == 1, "should fail on import probe"
+    assert not delegated, "should not delegate after import probe failure"
 
 
 # ── Part 2: session resume on full send-backs ───────────────────────────────
@@ -241,6 +268,98 @@ def test_walker_and_spine_both_call_resumable():
         assert calls, f"{path.name} does not call resumable()"
 
 
+def test_resumable_mutation_check_gate_check(tmp_path, monkeypatch):
+    """Reverting fix_tier.cleared(resume=True) to cleared() in gate_check would
+    break resume: the builder gets a fresh session instead of continuing.
+
+    This tests the REAL code path: gate_check sets facts via fix_tier.cleared(resume=True),
+    and workers.resumable reads those facts."""
+    from refactory_dsh.model import DshModelClient
+
+    # Set up a completed session receipt.
+    run = tmp_path / "run"
+    receipt_dir = run / ".refactory" / "workers"
+    receipt_dir.mkdir(parents=True)
+    receipt = receipt_dir / "worker-sess-gate-00.json"
+    receipt.write_text(json.dumps({
+        "node_id": "emit", "state": "completed",
+        "finished": "2026-12-04T10:00:00",
+        "runtime_session_id": "sess-gate",
+    }))
+    store = workers.session_store(receipt)
+    (store / "sessions" / "--ws-emit--" / "sess-gate").mkdir(parents=True)
+    (store / "sessions" / "--ws-emit--" / "sess-gate" / "session.v4.jsonl").write_text("{}\n")
+    monkeypatch.delenv(workers.SESSIONS_ENV, raising=False)
+
+    client = DshModelClient(provider="p", model="m").for_node("emit")
+
+    # The real path: gate_check calls fix_tier.cleared(resume=True).
+    send_back_facts = fix_tier.cleared(resume=True)
+    resumed = workers.resumable(client, run, "emit", send_back_facts)
+    assert resumed is not client, (
+        "gate_check's send-back should resume the builder's session")
+
+    # Mutation: if someone reverts to cleared() (without resume=True), it breaks.
+    no_resume_facts = fix_tier.cleared()
+    not_resumed = workers.resumable(client, run, "emit", no_resume_facts)
+    assert not_resumed is client, (
+        "cleared() without resume=True must NOT resume — this proves the mutation breaks it")
+
+
+def test_resumable_mutation_check_gate_judges(tmp_path, monkeypatch):
+    """gate_judges calls fix_tier.cleared(resume=True) on a full send-back.
+    Reverting to cleared() must break resume."""
+    from refactory_dsh.model import DshModelClient
+
+    run = tmp_path / "run"
+    receipt_dir = run / ".refactory" / "workers"
+    receipt_dir.mkdir(parents=True)
+    receipt = receipt_dir / "worker-sess-judge-00.json"
+    receipt.write_text(json.dumps({
+        "node_id": "emit", "state": "completed",
+        "finished": "2026-12-04T10:00:00",
+        "runtime_session_id": "sess-judge",
+    }))
+    store = workers.session_store(receipt)
+    (store / "sessions" / "--ws-emit--" / "sess-judge").mkdir(parents=True)
+    (store / "sessions" / "--ws-emit--" / "sess-judge" / "session.v4.jsonl").write_text("{}\n")
+    monkeypatch.delenv(workers.SESSIONS_ENV, raising=False)
+
+    client = DshModelClient(provider="p", model="m").for_node("emit")
+
+    # The _fix_round path: cleared(resume=True) on a full round.
+    full_round_facts = fix_tier.cleared(resume=True)
+    resumed = workers.resumable(client, run, "emit", full_round_facts)
+    assert resumed is not client, (
+        "gate_judges full-round send-back should resume the builder's session")
+
+    # facts_for (narrow round) also resumes.
+    narrow_facts = fix_tier.facts_for(
+        [{"source": "overwatch", "where": "ops.py:5", "what": "wrong",
+          "kind": "defect", "severity": "high"}], base="abc")
+    narrow_resumed = workers.resumable(client, run, "emit", narrow_facts)
+    assert narrow_resumed is not client, "narrow fix round should also resume"
+
+
+def test_resume_logs_when_no_receipt(tmp_path, monkeypatch):
+    """When resume is requested but no session receipt exists, the reason is logged."""
+    from refactory_dsh.model import DshModelClient
+
+    run = tmp_path / "run"
+    (run / ".refactory" / "workers").mkdir(parents=True)
+    monkeypatch.delenv(workers.SESSIONS_ENV, raising=False)
+
+    client = DshModelClient(provider="p", model="m").for_node("emit")
+    facts = fix_tier.cleared(resume=True)
+
+    result = workers.resumable(client, run, "emit", facts)
+    assert result is client, "should return unchanged client"
+
+    log = run / ".refactory" / "resume.log"
+    assert log.exists(), "resume.log should be written when resume is skipped"
+    assert "no completed session receipt" in log.read_text()
+
+
 # ── Part 3: prompt distillation ──────────────────────────────────────────────
 
 
@@ -276,14 +395,38 @@ def test_builder_checklist_mentions_tmpdir():
     assert "$TMPDIR" in BUILDER_CHECKLIST or "TMPDIR" in BUILDER_CHECKLIST
 
 
-def test_builder_checklist_mentions_sealed_cases():
-    """The checklist tells the builder not to edit sealed cases."""
-    assert "sealed" in BUILDER_CHECKLIST.lower() or "adversarial" in BUILDER_CHECKLIST.lower()
+def test_builder_checklist_does_not_include_package_only_rules():
+    """Design mode builders should not get package-specific rules (sealed cases,
+    frozen knobs). Those belong in the package mode's own rules."""
+    assert "sealed" not in BUILDER_CHECKLIST.lower()
+    assert "frozen knob" not in BUILDER_CHECKLIST.lower()
+
+
+def test_package_rules_include_frozen_knobs():
+    """The frozen-knobs rule is in PACKAGE_RULES, where it applies to create/edit
+    but not design."""
+    from refactory_dsh.create import PACKAGE_RULES
+
+    assert "frozen" in PACKAGE_RULES.lower()
+
+
+def test_built_tool_rules_include_crash_semantics():
+    """The crash-semantics rule is in BUILT_TOOL_RULES."""
+    from refactory_dsh.create import BUILT_TOOL_RULES
+
+    assert "crash is never a success" in BUILT_TOOL_RULES.lower()
+
+
+def test_built_tool_rules_include_subprocess_cwd():
+    """The subprocess cwd rule is in BUILT_TOOL_RULES."""
+    from refactory_dsh.create import BUILT_TOOL_RULES
+
+    assert "subprocess" in BUILT_TOOL_RULES.lower()
+    assert "cwd" in BUILT_TOOL_RULES.lower()
 
 
 def test_prompt_sizes_are_bounded():
-    """Emit prompts stay within reasonable bounds. The checklist adds ~400 chars;
-    the total should not exceed 16000 for create or 5000 for design."""
+    """Emit prompts stay within reasonable bounds."""
     from refactory_dsh.create import CREATE_EMIT_PROMPT
     from refactory_dsh.design import DESIGN_EMIT_PROMPT
 
@@ -315,3 +458,4 @@ def test_self_check_command_is_installed_alongside_targeted_tests(tmp_path):
     context = json.loads(context_file.read_text())
     assert context["acceptance"] == "tests"
     assert context["path"] == str(root)
+    assert context["base"] == "abc123"
