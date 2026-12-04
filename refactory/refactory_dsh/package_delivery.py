@@ -189,8 +189,9 @@ def _project(ctx: Any) -> Path:
 
 def _origin(ctx: Any, shared: Path) -> dict[str, Any]:
     """The installed package's ``.origin.json``: what the package there had (an edit
-    replacing it keeps its history), the run that installed it, its smoke passed, and an
-    edit's comparison as ``revision.json`` recorded it (`create_ops._revision`). Its trust is
+    replacing it keeps its history), the run that installed it, its smoke passed, an
+    edit's comparison as ``revision.json`` recorded it (`create_ops._revision`), and the
+    ops its builder applied with ``refactory-graph-op``, appended to ``graph_ops``. Its trust is
     ``generated``, whatever the package an edit revises had: a model wrote it."""
     from refactory_dsh.create_ops import _invocation_run_id
 
@@ -205,6 +206,13 @@ def _origin(ctx: Any, shared: Path) -> dict[str, Any]:
     recorded = ctx.read_json("revision.json", None) if revision_of else None
     if isinstance(recorded, dict) and recorded.get("revision_of"):
         origin.update({key: value for key, value in recorded.items() if key != "note"})
+    # The ops the builder applied with `refactory-graph-op`, after those an earlier create
+    # or revision recorded (`graph_op.run_records`); none applied, nothing is added.
+    from refactory_dsh import graph_op
+
+    applied = graph_op.run_records(Path(ctx.workdir))
+    if applied:
+        origin[graph_op.ORIGIN_KEY] = graph_op.carried(origin.get(graph_op.ORIGIN_KEY), applied)
     origin["run_id"] = _invocation_run_id(ctx.workdir)
     origin[registry.SMOKE] = registry.SMOKE_PASSED
     # What this run installs is code a model wrote: never trusted until someone promotes

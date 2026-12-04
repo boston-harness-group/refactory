@@ -38,8 +38,16 @@ from typing import Any, Iterator
 
 from refactory_dsh import registry
 
-#: The command, as builders and people type it.
+#: The command, as people type it.
 COMMAND = "refactory graph-op"
+
+#: The same command on a package-building workspace's PATH (`install_command`), as a
+#: create or edit builder types it.
+WORKSPACE_COMMAND = "refactory-graph-op"
+
+#: The build loop's builder node, whose workspace's ops an install carries into the
+#: package's ``.origin.json`` (`run_records`).
+BUILDER_NODE = "emit"
 
 #: The key of ``.origin.json`` the applied ops are appended to (`record`).
 ORIGIN_KEY = "graph_ops"
@@ -177,7 +185,7 @@ def locate(identifier: str, *, cwd: Path | None = None) -> Located:
     root = find_package(package, Path(cwd or Path.cwd()))
     if root is None:
         raise GraphOpError(
-            f"no package named {package!r} here: run {COMMAND} from the package's folder "
+            f"no package named {package!r} here: run it from the package's folder "
             f"(a run's workspace is one), or from the project that has "
             f".factory/packages/{package}")
     return Located(package, mode, root, Path(), "", "")
@@ -278,13 +286,14 @@ def record_path(root: Path) -> Path:
 
 
 def record(outcome: Outcome, at: str) -> Path:
-    """Record the applied op (operator, args, resulting candidate id, time) beside the
-    package and return where. ``.origin.json`` keeps every key it had, ``graph_ops`` gains
-    one entry; a workspace's record gains one JSON line."""
-    entry = {"operator": outcome.edit.get("op"),
+    """Record the applied op (``op``, ``args``, ``ts``, and the ``mode`` and resulting
+    ``candidate`` id) beside the package and return where. ``.origin.json`` keeps every key
+    it had, ``graph_ops`` gains one entry; a workspace's record gains one JSON line, which
+    the install carries into the installed package's ``.origin.json`` (`run_records`)."""
+    entry = {"op": outcome.edit.get("op"),
              "args": {key: value for key, value in outcome.edit.items() if key != "op"},
-             "mode": f"{outcome.located.package}/{outcome.located.mode}",
-             "candidate": outcome.candidate, "at": at}
+             "ts": at, "mode": f"{outcome.located.package}/{outcome.located.mode}",
+             "candidate": outcome.candidate}
     path = record_path(outcome.located.root)
     if path.name == registry.ORIGIN:
         origin: dict[str, Any] = {}
@@ -334,7 +343,50 @@ def apply(identifier: str, operator: str, args: dict[str, Any], *, dry_run: bool
     return outcome
 
 
+def run_records(workdir: Path) -> list[dict[str, Any]]:
+    """The ops a run's builder applied in its workspace (`WORKSPACE_RECORD` in the
+    `BUILDER_NODE`'s clone), in the order applied; none when it applied none."""
+    from refactory_dsh.workspace import ROOT
+
+    entries: list[dict[str, Any]] = []
+    for path in sorted((Path(workdir) / ROOT / BUILDER_NODE).glob(f"*/{WORKSPACE_RECORD}")):
+        for line in path.read_text().splitlines():
+            if line.strip():
+                entries.append(json.loads(line))
+    return entries
+
+
+def carried(recorded: Any, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``graph_ops`` with ``records`` appended: what was recorded before (an earlier
+    create or revision) is kept as it is, and an entry already there is not added again
+    (an install retried)."""
+    kept = list(recorded or [])
+    return kept + [entry for entry in records if entry not in kept]
+
+
 # ── the command ───────────────────────────────────────────────────────────
+
+
+def install_command(directory: Path) -> Path:
+    """Write `WORKSPACE_COMMAND` into ``directory`` (a builder workspace's PATH entry,
+    `package_check.install`): this command on refactory's own interpreter and code,
+    isolated (``-I``), so nothing in the workspace it runs in shadows a module."""
+    import shlex
+
+    import refactory_dsh
+
+    root = str(Path(refactory_dsh.__file__).resolve().parent.parent)
+    code = (f"import sys; sys.path.insert(0, {root!r}); from refactory_dsh.graph_op import main; "
+            f"raise SystemExit(main(prog={WORKSPACE_COMMAND!r}))")
+    script = Path(directory) / WORKSPACE_COMMAND
+    script.write_text(
+        "#!/bin/sh\n"
+        "# Written by refactory (graph_op.py): one of the outer loop's operators, applied to\n"
+        "# a mode of the package in this workspace as a change to its code.\n"
+        f"PYTHONDONTWRITEBYTECODE=1 exec {shlex.quote(sys.executable)} -I -c "
+        f"{shlex.quote(code)} \"$@\"\n")
+    script.chmod(0o755)
+    return script
 
 
 def operators_help() -> str:
@@ -351,9 +403,9 @@ def operators_help() -> str:
     return "\n".join(lines)
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(prog: str = COMMAND) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog=COMMAND,
+        prog=prog,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             "Add structure to a mode with one of the outer loop's operators: a judge with a\n"
@@ -366,7 +418,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "operators (fields for --args):\n" + operators_help() + "\n\n"
             "example:\n"
-            f"  {COMMAND} my_pkg/my_mode loop --args "
+            f"  {prog} my_pkg/my_mode loop --args "
             "'{\"step\": \"draft\", \"judge\": \"agent\", \"text\": \"Is the draft complete?\"}'"),
     )
     parser.add_argument("mode", help="the mode to change, as <package>/<mode>")
@@ -378,36 +430,36 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, prog: str = COMMAND) -> int:
     """Apply one operator; 0 when applied (or a dry run passed), 1 when refused, 2 when
-    there was nothing to apply it to."""
-    args = build_parser().parse_args(argv)
+    there was nothing to apply it to. ``prog`` is the name it was called by."""
+    args = build_parser(prog).parse_args(argv)
     try:
         op_args = json.loads(args.op_args)
     except json.JSONDecodeError as exc:
-        print(f"{COMMAND}: --args is not JSON: {exc}", file=sys.stderr)
+        print(f"{prog}: --args is not JSON: {exc}", file=sys.stderr)
         return 2
     if not isinstance(op_args, dict):
-        print(f"{COMMAND}: --args must be one JSON object, got {type(op_args).__name__}",
+        print(f"{prog}: --args must be one JSON object, got {type(op_args).__name__}",
               file=sys.stderr)
         return 2
     try:
         outcome = apply(args.mode, args.operator, op_args, dry_run=args.dry_run)
     except GraphOpError as exc:
-        print(f"{COMMAND}: {exc}", file=sys.stderr)
+        print(f"{prog}: {exc}", file=sys.stderr)
         return 2
     if not outcome.ok:
-        print(f"{COMMAND}: {args.operator} on {args.mode} was refused; nothing was changed:",
+        print(f"{prog}: {args.operator} on {args.mode} was refused; nothing was changed:",
               file=sys.stderr)
         for reason in outcome.refused:
             print(f"- {reason}", file=sys.stderr)
         return 1
     file = outcome.located.source_file
     if args.dry_run:
-        print(f"{COMMAND}: {args.operator} on {args.mode} passes every check (candidate "
+        print(f"{prog}: {args.operator} on {args.mode} passes every check (candidate "
               f"{outcome.candidate}); dry run, so {file} is unchanged. The change:")
     else:
-        print(f"{COMMAND}: applied {args.operator} to {args.mode} (candidate "
+        print(f"{prog}: applied {args.operator} to {args.mode} (candidate "
               f"{outcome.candidate}); wrote {file}, recorded in {outcome.recorded_in}.")
     for note in outcome.notes:
         print(f"note: {note}")

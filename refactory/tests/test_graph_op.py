@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -21,6 +23,7 @@ import pytest
 from refactory_dsh import cli, graph_op
 from refactory_dsh.code_edits import load_mode_from_source
 from refactory_dsh.nn import edits as nn_edits
+from test_create_keep_files import project  # noqa: F401 - the fixture: a project of its own
 
 INIT = '''from refactory_dsh.nn import Package
 
@@ -148,8 +151,8 @@ def test_success_writes_code_and_records_the_op(tmp_path, monkeypatch, capsys):
     assert {key: origin[key] for key in ("run_id", "smoke", "trust")} == {
         "run_id": "r1", "smoke": "passed", "trust": "generated"}
     [entry] = origin["graph_ops"]
-    assert entry["operator"] == "loop" and entry["args"] == LOOP
-    assert entry["mode"] == "gopdemo/basic" and entry["at"]
+    assert entry["op"] == "loop" and entry["args"] == LOOP
+    assert entry["mode"] == "gopdemo/basic" and entry["ts"]
     # The recorded candidate is what the written code builds.
     from refactory_dsh.optim.types import candidate_id
     assert entry["candidate"] == candidate_id(built(root))
@@ -164,7 +167,7 @@ def test_a_second_op_appends_to_the_record(tmp_path, monkeypatch, capsys):
                         json.dumps({"name": "topic", "value": "dogs"})],
                        tmp_path / "project", monkeypatch, capsys)
     assert code == 0, err
-    ops = [entry["operator"] for entry in json.loads((root / ".origin.json").read_text())["graph_ops"]]
+    ops = [entry["op"] for entry in json.loads((root / ".origin.json").read_text())["graph_ops"]]
     assert ops == ["loop", "set_knob"]
     assert built(root)["knobs"]["topic"]["value"] == "dogs"
 
@@ -290,7 +293,7 @@ def test_in_a_workspace_the_record_stays_out_of_the_package(tmp_path, monkeypatc
     assert not (clone / ".origin.json").exists()
     record = clone / graph_op.WORKSPACE_RECORD
     [line] = record.read_text().splitlines()
-    assert json.loads(line)["operator"] == "loop"
+    assert json.loads(line)["op"] == "loop"
     assert "draft_check" in (clone / "mode.py").read_text()
     # The workspace's diff is the mode's code only (.refactory/ is git-ignored in a clone).
     (clone / ".git" / "info" / "exclude").write_text("/.refactory/\n")
@@ -406,27 +409,149 @@ def test_switch_off_leaves_the_builder_prompt_as_it_was(tmp_path, index, off):
     assert "graph-op" not in rendered
 
 
+#: The builder guidance the create-mode owner set (2026-12-04), word for word.
+OWNER_GUIDANCE = (
+    "For structure (a judge or check with a send-back, a retry loop, parallel steps, a "
+    "fallback, an extra step), apply it with `refactory-graph-op <pkg>/<mode> <operator> "
+    "--args '<json>'` (`--dry-run` first if unsure). Write only the step contents yourself: "
+    "prompts, op functions, the scorer. If it refuses, read the reason, which is the same "
+    "rule the outer loop enforces, and change the request. Don't hand-write that wiring "
+    "instead. `refactory-graph-op --help` lists the operators."
+)
+
+
 @pytest.mark.parametrize("on", [True, 1.0], ids=["walker", "spine"])
 @pytest.mark.parametrize("index", range(4), ids=["create", "edit", "create_fast", "edit_fast"])
 def test_switch_on_tells_the_builder_about_graph_op(tmp_path, index, on):
+    """On, the builder reads the owner's text, naming only its workspace's command."""
     _, rendered = _rendered(_modes()[index], tmp_path, on=on)
-    assert "## Structure through operators" in rendered
-    assert "`refactory graph-op gopdemo/<mode> loop --args" in rendered
+    assert OWNER_GUIDANCE + "\n\n" in rendered
+    assert "refactory graph-op" not in rendered and "python -m refactory_dsh.graph_op" not in rendered
 
 
-def test_the_guidance_example_is_a_working_command(tmp_path, monkeypatch, capsys):
-    """The example names a catalogue operator with the catalogue's fields, and, with its
-    placeholders filled, applies to a real package."""
-    import re
-    import shlex
+def _builder_workspace(tmp_path: Path) -> tuple[Path, dict]:
+    """A package-building workspace as `clones.prepare` makes one: a clone whose root is the
+    package's root, with the commands `package_check.install` puts on its PATH."""
+    from refactory_dsh import package_check
 
-    _, rendered = _rendered(_modes()[0], tmp_path, on=True)
-    [command] = re.findall(r"`(refactory graph-op [^`]+)`\n", rendered)
-    argv = shlex.split(command.replace("<mode>", "basic").replace("<step>", "draft"))
-    assert argv[:2] == ["refactory", "graph-op"]
-    operator, args = argv[3], json.loads(argv[5])
-    fields = {entry["op"]: entry["fields"] for entry in nn_edits.catalogue()}
-    assert operator in fields and set(args) <= set(fields[operator])
-    project_package(tmp_path)
-    code, _, err = run(argv[2:], tmp_path / "project", monkeypatch, capsys)
-    assert code == 0, err
+    clone = write_package(tmp_path / "node" / "repo")
+    _git_root(clone)
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / "brief.json").write_text(json.dumps({"task_refs": [], "data_node": False}))
+    prepared = {"path": str(clone), "base": "", "env": {"PATH": "/usr/bin:/bin"}}
+    package_check.install(workdir, tmp_path / "node", prepared,
+                          {"name": "gopdemo", "acceptance": "package"})
+    return clone, prepared
+
+
+def test_the_workspace_command_is_on_the_builders_path_and_runs(tmp_path, monkeypatch):
+    """`refactory-graph-op` is on the builder's PATH and applies an op to the workspace's
+    package, on refactory's own code: a PYTHONPATH or a module in the workspace that would
+    shadow one changes nothing."""
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    clone, prepared = _builder_workspace(tmp_path)
+    (clone / "json.py").write_text("raise SystemExit('the workspace shadowed a module')\n")
+    env = {**os.environ, "PATH": prepared["env"]["PATH"], "PYTHONPATH": str(clone)}
+    assert shutil.which("refactory-graph-op", path=env["PATH"]) == str(
+        tmp_path / "node" / "bin" / "refactory-graph-op")
+    done = subprocess.run(["refactory-graph-op", "--help"], cwd=clone, env=env,
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and done.stdout.startswith("usage: refactory-graph-op"), done.stderr
+    done = subprocess.run(["refactory-graph-op", "gopdemo/basic", "loop", "--args", json.dumps(LOOP)],
+                          cwd=clone, env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "draft_check" in (clone / "mode.py").read_text()
+    assert json.loads((clone / graph_op.WORKSPACE_RECORD).read_text())["op"] == "loop"
+    done = subprocess.run(["refactory-graph-op", "gopdemo/basic", "remove", "--args",
+                           '{"step": "finish"}'], cwd=clone, env=env, capture_output=True,
+                          text=True, timeout=120)
+    assert done.returncode == 1 and "refactory-graph-op: remove on gopdemo/basic was refused" in done.stderr
+
+
+# ── the record reaches the installed package's .origin.json ───────────────
+
+
+def _run(tmp_path: Path, monkeypatch, run: str, revision_of: str):
+    """A create (or, with ``revision_of``, an edit) run of the counter package, prepared
+    as `prepare_create` prepares one."""
+    from refactory_dsh import create_ops, nn
+    from test_create_keep_files import NAME, _prepared
+
+    monkeypatch.setattr(create_ops, "prepare", _prepared(revision_of))
+    ctx = nn.RunContext(tmp_path / run, knobs={"refusal_attempts": 3})
+    ctx.facts.update(create_ops.prepare_create(ctx))
+    assert ctx.facts["name"] == NAME
+    return ctx
+
+
+def _builder_applies(ctx, files: dict[str, str], edit: dict) -> dict:
+    """The builder, in its workspace (the emit node's clone), applies ``edit`` with
+    graph-op; its changed mode.py becomes the run's next attempt, as materialise makes one."""
+    from refactory_dsh.workspace import ROOT
+    from test_create_keep_files import NAME, _emit
+    from tests_support import render
+
+    clone = Path(ctx.workdir) / ROOT / graph_op.BUILDER_NODE / "repo"
+    for relative, content in files.items():
+        (clone / relative).parent.mkdir(parents=True, exist_ok=True)
+        (clone / relative).write_text(content)
+    if not (clone / ".git").exists():
+        _git_root(clone)
+    edit = dict(edit)
+    outcome = graph_op.apply(f"{NAME}/counter", edit.pop("op"), edit, cwd=clone)
+    assert outcome.ok, outcome.refused
+    _emit(ctx, render({"mode.py": (clone / "mode.py").read_text()}))
+    return json.loads((clone / graph_op.WORKSPACE_RECORD).read_text().splitlines()[-1])
+
+
+def test_ops_a_builder_applied_reach_the_installed_origin_and_an_edit_keeps_them(
+        tmp_path, project, monkeypatch):
+    """create: the builder's op is carried into the installed .origin.json; edit: the
+    revision's op is appended after it, every other key kept; the registry reads both."""
+    from refactory_dsh import registry
+    from test_create_keep_files import NAME, _emit, _install
+    from tests_support import good_files, render
+
+    created = _run(tmp_path, monkeypatch, "run1", "")
+    _emit(created, render(good_files(NAME)))
+    first = _builder_applies(created, good_files(NAME), {"op": "set_knob", "name": "target",
+                                                         "value": 5})
+    shared = _install(created)
+    origin = json.loads((shared / registry.ORIGIN).read_text())
+    assert origin["graph_ops"] == [first]
+    assert set(first) >= {"op", "args", "ts"} and first["op"] == "set_knob"
+    assert first["args"] == {"name": "target", "value": 5}
+    assert "target\": nn.Knob(5" in (shared / "mode.py").read_text().replace("'", "\"")
+
+    revised = _run(tmp_path, monkeypatch, "run2", f"{NAME}/counter")
+    files = {path.name: path.read_text() for path in shared.iterdir() if path.is_file()
+             and path.name != registry.ORIGIN}
+    second = _builder_applies(revised, files, {"op": "set_knob", "name": "target", "value": 7})
+    shared = _install(revised)
+    after = json.loads((shared / registry.ORIGIN).read_text())
+    assert after["graph_ops"] == [first, second]
+    assert after["run_id"] and after["run_id"] != origin["run_id"]
+    assert after["trust"] == "generated" and after[registry.SMOKE] == registry.SMOKE_PASSED
+    assert registry.provenance(NAME, project)["graph_ops"] == [first, second]
+
+
+def test_an_install_without_ops_adds_no_record(tmp_path, project, monkeypatch):
+    """No op applied (the switch off, or the builder never used the command): the
+    installed .origin.json has the keys it had before graph-op existed."""
+    from refactory_dsh import registry
+    from test_create_keep_files import NAME, _emit, _install
+    from tests_support import good_files, render
+
+    ctx = _run(tmp_path, monkeypatch, "run1", "")
+    _emit(ctx, render(good_files(NAME)))
+    origin = json.loads((_install(ctx) / registry.ORIGIN).read_text())
+    assert "graph_ops" not in origin
+
+
+def test_carried_appends_only_new_entries():
+    old = [{"op": "loop", "args": {}, "ts": "1"}]
+    new = {"op": "insert", "args": {}, "ts": "2"}
+    assert graph_op.carried(old, [old[0], new]) == [*old, new]
+    assert graph_op.carried(old, [new]) == [*old, new]
+    assert graph_op.carried(None, [new]) == [new]

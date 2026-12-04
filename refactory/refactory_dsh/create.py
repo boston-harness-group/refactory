@@ -470,27 +470,21 @@ PACKAGE_SELF_CHECK_FAST = (
 )
 
 #: The switch that has create's and edit's builders (and their fast variants') told about
-#: `refactory graph-op` (`GRAPH_OP_GUIDANCE`). Off by default until an on-vs-off comparison;
+#: `refactory-graph-op` (`GRAPH_OP_GUIDANCE`). Off by default until an on-vs-off comparison;
 #: off, the builder's prompt renders as it did before the switch existed.
 STRUCTURE_VIA_OPERATORS = "structure_via_operators"
 
-#: What a builder is told about `refactory graph-op` (`graph_op`) when
-#: `STRUCTURE_VIA_OPERATORS` is on: structure through the outer loop's operators, as a
-#: change to the mode's code, with their checks. The example's operator and fields are the
-#: catalogue's (tests/test_graph_op.py checks them).
+#: What a builder is told about ``refactory-graph-op`` (`graph_op`, on its workspace's PATH:
+#: `package_check.install`) when `STRUCTURE_VIA_OPERATORS` is on: structure through the outer
+#: loop's operators, as a change to the mode's code, with their checks.
 GRAPH_OP_GUIDANCE = (
     "{% if " + STRUCTURE_VIA_OPERATORS + " %}"
-    "## Structure through operators\n"
-    "When a mode needs structure (a judge that sends work back, a routing judge, another "
-    "step, parallel steps, a fallback, a step per list element), add it with `refactory "
-    "graph-op` from your workspace rather than writing the wiring yourself. It applies one "
-    "of the outer loop's operators as a change to the mode's `build()` and `declare()`, with "
-    "the outer loop's checks, and prints the diff; when it refuses, it says why and changes "
-    "nothing. Then write the new steps' contents. `--dry-run` shows the change first, and "
-    "`refactory graph-op --help` lists every operator and its fields "
-    "(`python -m refactory_dsh.graph_op` is the same command). For example:\n"
-    "`refactory graph-op {{name}}/<mode> loop --args "
-    "'{\"step\": \"<step>\", \"judge\": \"agent\", \"text\": \"<what the judge checks>\"}'`\n\n"
+    "For structure (a judge or check with a send-back, a retry loop, parallel steps, a "
+    "fallback, an extra step), apply it with `refactory-graph-op <pkg>/<mode> <operator> "
+    "--args '<json>'` (`--dry-run` first if unsure). Write only the step contents "
+    "yourself: prompts, op functions, the scorer. If it refuses, read the reason, which is "
+    "the same rule the outer loop enforces, and change the request. Don't hand-write that "
+    "wiring instead. `refactory-graph-op --help` lists the operators.\n\n"
     "{% endif %}"
 )
 
