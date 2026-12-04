@@ -1062,33 +1062,25 @@ def _applied(parent_state: Mapping[str, Any] | None, edits: Sequence[Any], *,
              source: str = "", class_name: str = "",
              package: str = "",
              knob_values: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """``parent_state`` with ``edits`` applied in order; ``None`` when one fails."""
-    from refactory_dsh.nn import edits as nn_edits
+    """What the parent's CODE builds with ``edits`` applied as code patches; ``None``
+    when one is refused or there is no code to patch.
 
-    if parent_state is None:
+    The parent's code is the source of truth: a state is never derived by editing
+    graph data, nor by turning graph data back into code."""
+    from refactory_dsh.code_edits import Refusal, apply_code_op
+
+    if parent_state is None or not source or not class_name:
         return None
     state: Any = parent_state
     src = source
-    if not src:
-        try:
-            from refactory_dsh.code_edits import source_for_state
-            src, class_name, package = source_for_state(dict(state))
-        except Exception:
-            src = ""
     try:
-        if src:
-            for edit in edits:
-                from refactory_dsh.code_edits import Refusal, apply_code_op
-                r = apply_code_op(src, class_name, edit, package=package,
-                                  knob_values=knob_values)
-                if isinstance(r, Refusal):
-                    return None
-                state, src = r.state, r.source
-        else:
-            from refactory_dsh.nn import edits as nn_edits
-            for edit in edits:
-                state = nn_edits.apply(edit, state)
-    except Exception:
+        for edit in edits:
+            r = apply_code_op(src, class_name, edit, package=package,
+                              knob_values=knob_values)
+            if isinstance(r, Refusal):
+                return None
+            state, src = r.state, r.source
+    except Exception:  # noqa: BLE001 - an edit the code cannot take leaves no state
         return None
     return dict(state)
 
@@ -1117,7 +1109,11 @@ def _entry_change(entry: Mapping[str, Any]) -> tuple[list[Any], dict[str, Any] |
     edits = list(raw) if isinstance(raw, (list, tuple)) else [raw]
     state = entry.get("state")
     if state is None:
-        state = _applied(entry.get("parent_state"), edits)
+        state = _applied(entry.get("parent_state"), edits,
+                         source=str(entry.get("parent_source") or ""),
+                         class_name=str(entry.get("parent_class_name") or ""),
+                         package=str(entry.get("parent_package") or ""),
+                         knob_values=entry.get("parent_run_inputs") or None)
     return edits, state
 
 
@@ -1278,6 +1274,9 @@ def proposals_from_run(run_dir: Path) -> list[dict[str, Any]]:
             policy = item["policy"] or {}
             parent = candidates.get(str(record.get("parent")))
             parent_state = given.get("parent_state") or (parent or {}).get("state")
+            # The parent's code: journaled with the record for a parent the journal does
+            # not hold, else the parent candidate's own record.
+            code = given.get("parent_code") or parent or {}
             held = candidates.get(str(record.get("candidate")))
             edits = list(given.get("edits") or ())
             base_id = f"{record.get('candidate')}@{record.get('generation')}"
@@ -1289,7 +1288,11 @@ def proposals_from_run(run_dir: Path) -> list[dict[str, Any]]:
                 "mode_name": mode, "candidate": record.get("candidate"),
                 "parent": record.get("parent"), "edits": edits,
                 "parent_state": parent_state,
-                "state": (held or {}).get("state") or _applied(parent_state, edits),
+                "state": (held or {}).get("state") or _applied(
+                    parent_state, edits, source=str(code.get("source") or ""),
+                    class_name=str(code.get("class_name") or ""),
+                    package=str(code.get("package") or ""),
+                    knob_values=code.get("run_inputs") or None),
                 "seed_state": seed_state,
                 "rationale": str(given.get("rationale") or ""),
                 "prediction": str(given.get("prediction") or ""),

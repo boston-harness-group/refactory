@@ -84,6 +84,7 @@ class _ContextMixin:
             nodes=described["nodes"],
             edges=described["edges"],
             node_states=described.get("node_states", []),
+            parent_code=described.get("code"),
             # What each node has before it, so a prompt names a fact that is there.
             available=described.get("available", {}),
             wiring_warnings=list(described.get("warnings") or ()),
@@ -1230,7 +1231,7 @@ class _ContextMixin:
         its row and journaled (``graph_facts_not_worked_out``)."""
         from refactory_dsh.optim.base import graph_facts
 
-        parent = self._edited_candidate(board) or Candidate.from_state(self.mode.state_dict())
+        parent = self._edited_candidate(board) or self.population[0]  # the seed: its code
         run = Run(_loop=self)
         catalogue = [op for op in nn_edits.catalogue(self.config.edit_preset)
                      if not self.config.allowed_ops or op["op"] in self.config.allowed_ops]
@@ -1273,15 +1274,31 @@ class _ContextMixin:
                          for name, entry in (whole.get("knobs") or {}).items()}),
                     "warnings": _wiring_warnings(whole, self._root_state())}
 
+        def code_of(candidate: Candidate | None) -> tuple[str, str, str, dict[str, Any]] | None:
+            if candidate is None or not candidate.source:
+                return None
+            return (candidate.source, candidate.class_name, candidate.package,
+                    dict(candidate.run_inputs or {}))
+
+        seed = self.population[0] if self.population else None
         if parent is None:
-            return described(self.mode), ""
+            return {**described(self.mode), "code": code_of(seed)}, ""
         try:
-            return described(self.mode_class(state=parent.state)), ""
+            # What the parent's code builds: the code is the candidate, never its graph.
+            from refactory_dsh.code_edits import load_mode_from_source
+
+            if not parent.source:
+                raise ValueError("it carries no source code")
+            mode, _ = load_mode_from_source(
+                parent.source, parent.class_name, package=parent.package,
+                source_file=parent.source_file,
+                knob_values=dict(parent.run_inputs or {}) or None)
+            return {**described(mode), "code": code_of(parent)}, ""
         except Exception as exc:
             note = (f"the parent candidate {parent.id} could not be built "
                     f"({type(exc).__name__}: {exc}); the seed's pipeline is shown instead")
             self._progress("warning", candidate=parent.id, warning=note)
-            return described(self.mode), note
+            return {**described(self.mode), "code": code_of(seed)}, note
 
     def _parent_train_records(self, board: list[Candidate]) -> list[dict[str, Any]]:
         """Train records for the parent the strategy selected for editing (see

@@ -409,7 +409,7 @@ def _walk(walk: int) -> tuple[sf.Applier, list[dict], dict]:
     rng = random.Random(f"takes_over:{walk}")
     generator = sf.EditGenerator(rng, code_nodes=False)
     applier = _applier(names[walk % len(names)])
-    current = applier._with_source(Candidate.from_state(applier.seed_state))
+    current = applier.seed_candidate()
     edits: list[dict] = []
     for step in rng.choice((("s", "t"), ("s", "s", "t"), ("t", "s"), ("s", "t", "s"))):
         edit = (_shape if step == "s" else _take_over)(generator, current.state, rng)
@@ -486,7 +486,7 @@ def _both_directions(name: str) -> tuple[sf.Applier, list[tuple[list[dict], dict
     takes (shape first); and every take over, then every fallback and loop back (take
     over first): the accepted states, with the edits that reached them."""
     applier = _applier(name)
-    seed = applier._with_source(Candidate.from_state(applier.seed_state))
+    seed = applier.seed_candidate()
     shape_first: list[tuple[list[dict], dict]] = []
     for shape in _fallbacks_and_loops(applier.seed_state):
         shaped = applier.attempt(seed, shape, {seed.id})

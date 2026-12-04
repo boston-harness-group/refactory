@@ -592,12 +592,18 @@ def _example_refusal(state: Mapping[str, Any], bundle: Sequence[dict[str, Any]],
                              "frozen": name in frozen}}
              for name, entry in (state.get("knobs") or {}).items()}
     state = {**state, "knobs": knobs}
-    from refactory_dsh.code_edits import Refusal, apply_code_op, source_for_state
-    src, cls_name, pkg = source_for_state(state)
+    from refactory_dsh.code_edits import Refusal, apply_code_op
+
+    from .items import EXAMPLE_CODE
+    code = EXAMPLE_CODE.get()
+    if code is None:
+        return "the candidate has no code to patch"
+    src, cls_name, pkg, run_inputs = code
     states, current = [], dict(state)
     try:
         for edit in bundle:
-            r = apply_code_op(src, cls_name, edit, package=pkg)
+            r = apply_code_op(src, cls_name, edit, package=pkg, frozen=tuple(frozen),
+                              knob_values=run_inputs or None)
             if isinstance(r, Refusal):
                 return r.message
             current, src = r.state, r.source

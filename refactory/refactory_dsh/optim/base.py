@@ -854,14 +854,12 @@ class Optimizer:
                             source_file=parent.source_file)
                         reports = first_reports + reports
                 else:
-                    state = nn_edits.apply(edit, state, edit_reports=reports)
-                    defaulted = (core_ops.default_item_inputs(edit, before_step, state)
-                                 if getattr(self, "new_step_tools", True) else None)
-                    if defaulted is not None:
-                        first_reports = reports
-                        edit, reports = defaulted, []
-                        state = nn_edits.apply(edit, before_step, edit_reports=reports)
-                        reports = first_reports + reports
+                    # The harness's code is its only source of truth: an edit is a code
+                    # patch, never a change to graph data. A candidate without code has
+                    # nothing to patch.
+                    return [_at("E-code-source: this candidate carries no source code, so "
+                                "the edit has nothing to patch (edits change the harness's "
+                                "code, never its graph)", index, steps)]
             except nn_edits.EditError as exc:
                 cause = _compound_cause(index, edit, steps, parent.state)
                 return [_at(f"{exc.code}: {exc}", cause, steps)]

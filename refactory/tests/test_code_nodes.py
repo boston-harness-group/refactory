@@ -22,6 +22,7 @@ from refactory_dsh.nn import RunContext
 from refactory_dsh.nn.graph import Graph, GraphError, Node
 from refactory_dsh.nn.validate import validate_state
 from refactory_dsh.optim import Candidate, Proposal
+from conftest import candidate_with_source
 from test_livemath_blocks import needs_spine
 
 needs_sandbox = pytest.mark.skipif(not snippet.available()[0],
@@ -56,7 +57,7 @@ def _propose(edits, applier=None, *, allow_code_nodes=True, secrets=()):
     applier = applier or _applier()
     applier.optimizer.allow_code_nodes = allow_code_nodes
     applier.optimizer.grader_secrets = frozenset(secrets)
-    parent = applier._with_source(Candidate.from_state(applier.seed_state))
+    parent = applier.seed_candidate()
     return applier.attempt(parent, {"edits": edits} if len(edits) > 1 else edits[0], {parent.id})
 
 
@@ -335,7 +336,7 @@ def test_e_secret_refuses_code_that_carries_a_grader_secret():
     state = _accepted([DIGEST])
     applier = _applier()
     applier.optimizer.grader_secrets = frozenset({secret})
-    parent = applier._with_source(Candidate.from_state(state))
+    parent = candidate_with_source(state)
     again = applier.attempt(parent, {"op": "set_knob", "name": "digest__code",
                                      "value": f"def main(inp):\n    return {{'x': {secret!r}}}\n"},
                             {parent.id})
@@ -660,7 +661,7 @@ def test_the_switch_compares_code_nodes_by_content_not_id():
     assert isinstance(refused, list) and refused[0].startswith("E-code-nodes"), refused
     seeded = _applier()
     seeded.seed_state = _accepted([DIGEST])  # an author's seed with a code node
-    parent = seeded._with_source(Candidate.from_state(seeded.seed_state))
+    parent = seeded.seed_candidate()
     seeded.optimizer.allow_code_nodes = False
     rewrite = seeded.attempt(parent, {"op": "set_knob", "name": "digest__code",
                                       "value": "def main(inp):\n    return {'facts': {}}\n"},

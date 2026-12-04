@@ -356,7 +356,7 @@ def test_a_proposal_entry_with_no_edit_is_a_counted_refusal_shown_back(tmp_path,
 
 def _livemath() -> tuple[sf.Applier, Candidate]:
     applier = sf.Applier(sf.seeds()["livemath_skill_graph"])
-    return applier, applier._with_source(Candidate.from_state(applier.seed_state))
+    return applier, applier.seed_candidate()
 
 
 def test_a_new_node_and_its_prompt_knob_in_one_proposal_on_livemath():

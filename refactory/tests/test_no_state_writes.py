@@ -1,69 +1,55 @@
-"""No state-path code in the loop, optim or code_edits modules.
+"""The outer loop edits a harness's code, never its graph data.
 
-The code path produces candidates from source; nothing in those modules
-(outside base.py's dual-path attempt, the old-path module) may call
-``nn_edits.apply`` or ``apply_many``.
+No module of the loop (``loop/``, ``optim/``, ``code_edits.py``) may edit a state
+(``nn.edits.apply`` / ``apply_many`` / ``configure``) or turn graph data back into
+code to edit it (``source_for_state``, ``render_build``, ``render_declare``).
+Nothing is exempt: a case the code path cannot take is a refusal with a reason.
 """
 from __future__ import annotations
 
 import ast
-import re
 from pathlib import Path
-
-import pytest
 
 _ROOT = Path(__file__).resolve().parent.parent / "refactory_dsh"
 _SCAN = [_ROOT / "loop", _ROOT / "optim", _ROOT / "code_edits.py"]
-_OLD_PATH_MODULE = _ROOT / "optim" / "base.py"
 
-_FORBIDDEN_CALLS = re.compile(r"\bnn_edits\.apply\b|\bnn_edits\.apply_many\b")
+#: (module alias or None for a bare name, attribute/function name)
+_FORBIDDEN_ATTRS = {("nn_edits", "apply"), ("nn_edits", "apply_many"),
+                    ("nn_edits", "configure"), ("edits", "apply"),
+                    ("edits", "apply_many"), ("edits", "configure")}
+_FORBIDDEN_NAMES = {"source_for_state", "render_build", "render_declare"}
 
 
-def _python_files() -> list[Path]:
+def _files() -> list[Path]:
     out: list[Path] = []
     for entry in _SCAN:
-        if entry.is_file():
-            out.append(entry)
-        elif entry.is_dir():
-            out.extend(entry.rglob("*.py"))
-    return sorted(p for p in out if p != _OLD_PATH_MODULE)
-
-
-def _string_line_ranges(source: str) -> set[int]:
-    """Line numbers that are inside a string literal (docstrings, comments)."""
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return set()
-    lines: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if node.end_lineno is not None:
-                lines.update(range(node.lineno, node.end_lineno + 1))
-    return lines
+        out.extend([entry] if entry.is_file() else entry.rglob("*.py"))
+    return sorted(out)
 
 
 def _violations(path: Path) -> list[str]:
-    text = path.read_text()
-    string_lines = _string_line_ranges(text)
-    hits: list[str] = []
-    for lineno, line in enumerate(text.splitlines(), 1):
-        if lineno in string_lines:
-            continue
-        stripped = line.lstrip()
-        if stripped.startswith("#"):
-            continue
-        if _FORBIDDEN_CALLS.search(line):
-            hits.append(f"{path.relative_to(_ROOT.parent)}:{lineno}: {stripped.rstrip()[:120]}")
+    tree = ast.parse(path.read_text())
+    hits = []
+    for node in ast.walk(tree):
+        bad = None
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if (node.value.id, node.attr) in _FORBIDDEN_ATTRS or node.attr in _FORBIDDEN_NAMES:
+                bad = f"{node.value.id}.{node.attr}"
+        elif isinstance(node, ast.Name) and node.id in _FORBIDDEN_NAMES:
+            bad = node.id
+        elif isinstance(node, ast.ImportFrom):
+            names = {a.name for a in node.names}
+            if names & _FORBIDDEN_NAMES or (
+                    (node.module or "").endswith("edits") and names & {"apply", "apply_many",
+                                                                       "configure"}):
+                bad = f"import {sorted(names)} from {node.module}"
+        elif isinstance(node, ast.FunctionDef) and node.name in _FORBIDDEN_NAMES:
+            bad = f"def {node.name}"
+        if bad:
+            hits.append(f"{path.relative_to(_ROOT.parent)}:{node.lineno}: {bad}")
     return hits
 
 
-def test_no_state_path_outside_old_path_module():
-    """No call to nn_edits.apply/apply_many in loop/, optim/ (except base.py)
-    or code_edits.py."""
-    all_violations: list[str] = []
-    for path in _python_files():
-        all_violations.extend(_violations(path))
-    if all_violations:
-        pytest.fail("State-path code found outside old-path module (optim/base.py):\n" +
-                    "\n".join(all_violations))
+def test_the_loop_never_edits_graph_data():
+    found = [hit for path in _files() for hit in _violations(path)]
+    assert not found, "graph-data editing in the outer loop:\n" + "\n".join(found)

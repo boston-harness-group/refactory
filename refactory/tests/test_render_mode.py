@@ -532,7 +532,13 @@ def test_add_knob_name_in_description_not_duplicate() -> None:
     assert "'alpha_rate'" in result
 
 
-def test_add_knob_refuses_dict_comprehension() -> None:
+def test_add_knob_and_remove_knob_around_a_dict_comprehension() -> None:
+    """A declare() that builds its dict with a comprehension (ordinary harness code) takes
+    a new knob around it, and gives one up by a filter around it: the comprehension
+    still builds the rest. (It used to be refused, which left such harnesses unsearchable
+    once edits became code.)"""
+    from refactory_dsh.render_mode import remove_knob_around_return
+
     source = textwrap.dedent("""\
         from refactory_dsh.nn.knob import Knob
         from refactory_dsh.nn.mode import Mode
@@ -544,8 +550,15 @@ def test_add_knob_refuses_dict_comprehension() -> None:
             def declare(cls) -> dict[str, Knob]:
                 return {k: Knob(0, "int") for k in ("a", "b")}
     """)
-    with pytest.raises(ValueError, match="dict comprehension"):
-        add_knob_to_declare(source, "MyMode", "new", Knob(1, "int"))
+    added = add_knob_to_declare(source, "MyMode", "new", Knob(1, "int"))
+    namespace: dict[str, Any] = {}
+    exec(compile(added, "<mode>", "exec"), namespace)  # noqa: S102 - the test's own source
+    knobs = namespace["MyMode"].declare()
+    assert sorted(knobs) == ["a", "b", "new"] and knobs["new"].default == 1
+    removed = remove_knob_around_return(source, "MyMode", "a")
+    namespace = {}
+    exec(compile(removed, "<mode>", "exec"), namespace)  # noqa: S102
+    assert sorted(namespace["MyMode"].declare()) == ["b"]
 
 
 # ── render_build output properties ───────────────────────────────────────

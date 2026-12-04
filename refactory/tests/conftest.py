@@ -130,70 +130,67 @@ def _checkout_guard_leaves_this_checkout_alone(monkeypatch: pytest.MonkeyPatch) 
 
 @pytest.fixture(autouse=True)
 def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A sourced candidate never falls back to the state path.
-
-    Guards ``Optimizer.attempt`` to require ``parent.source`` on every call
-    and ``Mode.load_state_dict`` to reject direct graph loads during
-    code-path evolution (``load_mode_from_source`` is exempt — it is the
-    code path's own loader).  Core operations that call ``nn_edits.apply``
-    or ``apply_many`` internally are legitimate on both paths and are NOT
-    guarded.
-    """
+    """The outer loop never edits graph data: in every test, while an
+    ``Optimizer.attempt`` runs, editing a state (``nn.edits.apply`` /
+    ``apply_many``) or loading a graph into a mode (``Mode.load_state_dict``
+    with a graph) raises. The code path's own loader (``load_mode_from_source``)
+    builds a mode from code, which is not a graph load. No candidate is given
+    code here: a candidate without code is refused by the loop itself."""
     import contextvars
     import functools
 
     from refactory_dsh import code_edits
+    from refactory_dsh.nn import edits as nn_edits
     from refactory_dsh.nn.mode import Mode
     from refactory_dsh.optim.base import Optimizer
 
-    _code_attempt: contextvars.ContextVar[bool] = contextvars.ContextVar(
-        "_code_attempt", default=False)
-    _loading: contextvars.ContextVar[bool] = contextvars.ContextVar(
-        "_loading", default=False)
+    in_attempt: contextvars.ContextVar[bool] = contextvars.ContextVar("in_attempt", default=False)
+    loading: contextvars.ContextVar[bool] = contextvars.ContextVar("loading", default=False)
 
-    orig_load_state_dict = Mode.load_state_dict
-    orig_load_mode = code_edits.load_mode_from_source
+    def _refuse(what: str) -> None:
+        if in_attempt.get() and not loading.get():
+            raise AssertionError(f"{what} during Optimizer.attempt: the outer loop must "
+                                 "patch code, never edit graph data")
+
+    def _wrap(owner: Any, name: str, check: Any) -> None:
+        orig = getattr(owner, name)
+
+        @functools.wraps(orig)
+        def wrapped(*args: Any, **kwargs: Any) -> Any:
+            check(*args, **kwargs)
+            return orig(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, wrapped)
+
+    _wrap(nn_edits, "apply", lambda *a, **k: _refuse("nn.edits.apply"))
+    _wrap(nn_edits, "apply_many", lambda *a, **k: _refuse("nn.edits.apply_many"))
+    _wrap(Mode, "load_state_dict",
+          lambda self, state, *a, **k: _refuse("Mode.load_state_dict with a graph")
+          if isinstance(state, dict) and state.get("graph") else None)
+
+    orig_load = code_edits.load_mode_from_source
+
+    @functools.wraps(orig_load)
+    def _loading(*args: Any, **kwargs: Any) -> Any:
+        token = loading.set(True)
+        try:
+            return orig_load(*args, **kwargs)
+        finally:
+            loading.reset(token)
+
+    monkeypatch.setattr(code_edits, "load_mode_from_source", _loading)
+
     orig_attempt = Optimizer.attempt
 
-    @functools.wraps(orig_load_state_dict)
-    def _guarded_load_state_dict(self: Any, state: Any, *args: Any, **kwargs: Any) -> Any:
-        if _code_attempt.get(False) and not _loading.get(False) and (state.get("graph") if isinstance(state, dict) else False):
-            raise AssertionError("Mode.load_state_dict with graph on code-path candidate-evolution")
-        return orig_load_state_dict(self, state, *args, **kwargs)
-
-    @functools.wraps(orig_load_mode)
-    def _loading_wrapper(*args: Any, **kwargs: Any) -> Any:
-        token = _loading.set(True)
-        try:
-            return orig_load_mode(*args, **kwargs)
-        finally:
-            _loading.reset(token)
-
-    def _ensure_source(parent: Any) -> None:
-        if getattr(parent, "source", None):
-            return
-        from refactory_dsh.code_edits import configured_knob_values, source_for_state
-        state = parent.state
-        parent.source, parent.class_name, parent.package = source_for_state(state)
-        parent.source_file = ""
-        parent.run_inputs = configured_knob_values(state)
-        for entry in (state.get("knobs") or {}).values():
-            spec = entry.get("spec")
-            if spec is not None and "default" in spec:
-                spec["default"] = entry.get("value", spec["default"])
-
     @functools.wraps(orig_attempt)
-    def _guarded_attempt(self: Any, proposal: Any, parent: Any, *args: Any, **kwargs: Any) -> Any:
-        _ensure_source(parent)
-        token = _code_attempt.set(True)
+    def _attempt(self: Any, *args: Any, **kwargs: Any) -> Any:
+        token = in_attempt.set(True)
         try:
-            return orig_attempt(self, proposal, parent, *args, **kwargs)
+            return orig_attempt(self, *args, **kwargs)
         finally:
-            _code_attempt.reset(token)
+            in_attempt.reset(token)
 
-    monkeypatch.setattr(Mode, "load_state_dict", _guarded_load_state_dict)
-    monkeypatch.setattr(code_edits, "load_mode_from_source", _loading_wrapper)
-    monkeypatch.setattr(Optimizer, "attempt", _guarded_attempt)
+    monkeypatch.setattr(Optimizer, "attempt", _attempt)
 
 
 _TESTS_DIR = Path(__file__).resolve().parent
@@ -957,19 +954,37 @@ def seed_candidate(mode: Any, mode_class: type | None = None) -> Any:
     return candidate
 
 
+def adopt_as_code(state: dict[str, Any]) -> tuple[str, str, str]:
+    """A test's hand-written graph as a mode's code: ``(source, class_name, package)``.
+
+    The same conversion `refactory adopt` makes (``render_mode``, each knob's value its
+    default). A test that starts from a graph literal makes it code once, here; from then
+    on the candidate is that code and what it builds, never the literal."""
+    from refactory_dsh.render_mode import render_build, render_declare
+
+    source = (
+        "from refactory_dsh import nn\n"
+        "from refactory_dsh.nn.graph import Graph, Node\n"
+        "from refactory_dsh.nn.knob import Knob\n\n\n"
+        "class Adopted(nn.Mode):\n"
+        '    name = "adopted"\n\n'
+        f"{render_declare(state)}\n\n"
+        f"{render_build(state)}\n"
+    )
+    return source, "Adopted", ""
+
+
 def candidate_with_source(state: dict[str, Any]) -> Any:
-    """Create a Candidate with rendered source from an inline state dict."""
-    from refactory_dsh.code_edits import source_for_state
+    """A Candidate that IS code: ``state`` adopted as code (`adopt_as_code`), and the
+    candidate's state what that code builds."""
+    from refactory_dsh.code_edits import load_mode_from_source
     from refactory_dsh.optim import Candidate
 
-    source, class_name, package = source_for_state(state)
-    candidate = Candidate.from_state(state)
+    source, class_name, package = adopt_as_code(state)
+    _, built = load_mode_from_source(source, class_name, package=package)
+    candidate = Candidate.from_state(built)
     candidate.source = source
     candidate.source_file = ""
     candidate.class_name = class_name
     candidate.package = package
-    for entry in (candidate.state.get("knobs") or {}).values():
-        spec = entry.get("spec")
-        if spec is not None and "default" in spec:
-            spec["default"] = entry.get("value", spec["default"])
     return candidate

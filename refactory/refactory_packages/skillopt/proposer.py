@@ -352,11 +352,16 @@ class SkillOptProposer:
         # candidates are never kept, so the lineage would otherwise stop at one.
         parent_reports = list(parent.edit_reports) if parent.edit_reports else [
             None for _ in parent.edits]
-        return Candidate.from_state(
+        child = Candidate.from_state(
             current.state, parent=parent.id,
             edits=[*parent.edits, *(edit for edit, _ in applied)],
             edit_reports=[*parent_reports, *(rep for _, rep in applied)],
-        ), report
+        )
+        # The child is the last in-between candidate's code: the state is what it builds.
+        child.source, child.source_file = current.source, current.source_file
+        child.class_name, child.package = current.class_name, current.package
+        child.run_inputs = dict(current.run_inputs or {})
+        return child, report
 
     def structural_proposal(self, ranked: list[dict[str, Any]], parent: Candidate) -> Proposal | None:
         """The round's one structural edit (a typed block), or ``None``.

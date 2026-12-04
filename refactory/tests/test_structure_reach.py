@@ -665,7 +665,7 @@ def test_to_an_agent_whose_prompt_is_no_knob_reslots_it_in_every_shape(seed, edi
     loop and a data pass, 'to' naming an agent whose prompt is a template gives it the new
     step's section; its id, place and outputs stay."""
     applier = sf.Applier(sf.seeds()[seed])
-    parent = applier._with_source(Candidate.from_state(applier.seed_state))
+    parent = applier.seed_candidate()
     before = Graph.from_state(applier.seed_state["graph"]).nodes[target]
     assert core_ops._task_knob(before) is None  # noqa: SLF001
     out = applier.attempt(parent, {**edit, "to": target}, {parent.id})

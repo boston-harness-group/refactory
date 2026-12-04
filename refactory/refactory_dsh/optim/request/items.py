@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextvars
+
 import itertools
 import json
 from typing import Any, Callable, Collection, Mapping, Sequence
@@ -27,6 +29,14 @@ from .context import (
 TRAJECTORY_INPUT_KEYS = ("question", "problem", "task_description", "instruction", "input", "prompt")
 
 
+#: The code of the candidate a request is written for, as ``(source, class_name, package,
+#: run_inputs)``: an example edit is tried as a patch of that code (an attempt takes it so),
+#: never on graph data. Set while a request renders (``ProposalContext.render``); ``None``
+#: when the candidate has no code, and then no example is tried or shown.
+EXAMPLE_CODE: "contextvars.ContextVar[tuple[str, str, str, dict[str, Any]] | None]" = \
+    contextvars.ContextVar("EXAMPLE_CODE", default=None)
+
+
 def _completed(state: Mapping[str, Any], bundle: list[dict[str, Any]]
                ) -> list[dict[str, Any]] | None:
     """``bundle`` as an example an attempt takes: a step it adds that nothing reads gets
@@ -38,18 +48,23 @@ def _completed(state: Mapping[str, Any], bundle: list[dict[str, Any]]
     knobs' values (which say what a prompt takes) returns it as it is."""
     from refactory_dsh.nn import core_ops
 
-    from refactory_dsh.code_edits import Refusal, apply_code_op, source_for_state
+    from refactory_dsh.code_edits import Refusal, apply_code_op
 
     bundle = [dict(edit) for edit in bundle]
     if not state.get("knobs"):
         return bundle
-    src, cls_name, pkg = source_for_state(state)
+    code = EXAMPLE_CODE.get()
+    if code is None:
+        # No candidate code to patch: the example is not tried, so not shown.
+        return None
+    src, cls_name, pkg, run_inputs = code
     for _ in range(2 * len(bundle) + 2):
         states, current = [], dict(state)
         cur_src = src
         try:
             for edit in bundle:
-                r = apply_code_op(cur_src, cls_name, edit, package=pkg)
+                r = apply_code_op(cur_src, cls_name, edit, package=pkg,
+                                  knob_values=run_inputs or None)
                 if isinstance(r, Refusal):
                     raise nn_edits.EditError(r.message, code=r.code)
                 current, cur_src = r.state, r.source

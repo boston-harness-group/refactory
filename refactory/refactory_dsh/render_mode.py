@@ -227,11 +227,12 @@ def add_knob_to_declare(source: str, class_name: str, knob_name: str,
     if _knob_exists_in_declare(method, knob_name):
         return source
     ret = _find_return_dict(method)
-    if ret is not None and isinstance(ret, ast.DictComp):
-        raise ValueError(
-            f"{class_name}.declare() uses a dict comprehension; "
-            "add_knob_to_declare cannot insert into it"
-        )
+    if ret is not None and not isinstance(ret, (ast.Dict, ast.Name)):
+        # Any other expression (a comprehension, a call, a merge): the new knob is
+        # added around it, ``{**(expr), name: Knob(...)}``, so whatever the author
+        # wrote still builds the rest.
+        return _wrap_return(source, ret, lambda expr: (
+            f"{{**({expr}), {knob_name!r}: {_render_knob(knob.spec(), knob.default)}}}"))
     source_lines = source.splitlines(keepends=True)
     start_line = method.lineno - 1
     end_line = method.end_lineno or len(source_lines)
@@ -249,30 +250,60 @@ def add_knob_to_declare(source: str, class_name: str, knob_name: str,
                 update_line = f"{leading_ws}{ret.id}[{knob_name!r}] = {rendered}\n"
                 source_lines.insert(i, update_line)
                 return "".join(source_lines)
-    # Find the closing brace of the return dict and insert before it
-    for i in range(end_line - 1, start_line - 1, -1):
-        line = source_lines[i]
-        stripped = line.rstrip()
-        if stripped.endswith("}"):
-            leading_ws = line[: len(line) - len(line.lstrip())]
-            indent = leading_ws + "    "
-            prefix_len = len(indent) + len(repr(knob_name)) + 2
-            entry_line = f"{indent}{knob_name!r}: {_render_knob(knob.spec(), knob.default, line_budget=100 - prefix_len - 1)},\n"
-            # Single-line return dict: rewrite to multi-line
-            trimmed = stripped.lstrip()
-            if trimmed.startswith("return") and "{" in trimmed:
-                inner = trimmed[trimmed.index("{") + 1 : trimmed.rindex("}")]
-                prefix = trimmed[: trimmed.index("{")]
-                parts = [f"{leading_ws}{prefix}{{\n"]
-                if inner.strip():
-                    parts.append(f"{indent}{inner.strip()},\n")
-                parts.append(entry_line)
-                parts.append(f"{leading_ws}}}\n")
-                source_lines[i] = "".join(parts)
-                return "".join(source_lines)
-            source_lines.insert(i, entry_line)
-            return "".join(source_lines)
+    if isinstance(ret, ast.Dict):
+        # Placed by the dict's own syntax tree, never by scanning text for a brace: the
+        # entry goes right after the last value (or inside an empty ``{}``), so any
+        # layout -- one line, many, a ``**`` merge, nested calls -- stays valid.
+        if ret.values:
+            last = ret.values[-1]
+            line_text = source_lines[(ret.keys[-1] or last).lineno - 1]
+            indent = line_text[: len(line_text) - len(line_text.lstrip())]
+            multi = (ret.end_lineno or ret.lineno) > ret.lineno
+            rendered = _render_knob(knob.spec(), knob.default,
+                                    line_budget=100 - len(indent) - len(repr(knob_name)) - 3)
+            entry = (f",\n{indent}{knob_name!r}: {rendered}" if multi
+                     else f", {knob_name!r}: {rendered}")
+            return _insert_at(source, last.end_lineno or last.lineno,
+                              last.end_col_offset or 0, entry)
+        rendered = _render_knob(knob.spec(), knob.default)
+        return _insert_at(source, ret.lineno, ret.col_offset + 1,
+                          f"{knob_name!r}: {rendered}")
     return source
+
+
+def _insert_at(source: str, lineno: int, col_offset: int, text: str) -> str:
+    """``source`` with ``text`` inserted at an AST position (1-based line, byte column)."""
+    lines = source.splitlines(keepends=True)
+    col = len(lines[lineno - 1].encode()[:col_offset].decode())
+    at = sum(len(lines[i]) for i in range(lineno - 1)) + col
+    return source[:at] + text + source[at:]
+
+
+def _wrap_return(source: str, ret: ast.expr, wrap: Any) -> str:
+    """``source`` with the expression ``ret`` replaced by ``wrap(its text)``."""
+    lines = source.splitlines(keepends=True)
+    encoded = [line.encode() for line in lines]
+    start = sum(len(lines[i]) for i in range(ret.lineno - 1)) + len(
+        encoded[ret.lineno - 1][: ret.col_offset].decode())
+    end_line = (ret.end_lineno or ret.lineno) - 1
+    end = sum(len(lines[i]) for i in range(end_line)) + len(
+        encoded[end_line][: ret.end_col_offset or 0].decode())
+    return source[:start] + wrap(source[start:end]) + source[end:]
+
+
+def remove_knob_around_return(source: str, class_name: str, knob_name: str) -> str | None:
+    """``source`` with ``knob_name`` filtered out of ``declare()``'s returned dict, for a
+    knob that is not one literal entry of it (made by a comprehension, a call, a ``**``
+    merge): ``{k: v for k, v in (expr).items() if k != name}``. ``None`` when declare()
+    returns a variable (the caller pops from it instead)."""
+    tree = ast.parse(source)
+    cls = _find_class(tree, class_name)
+    method = _find_method(cls, "declare") if cls is not None else None
+    ret = _find_return_dict(method) if method is not None else None
+    if ret is None or isinstance(ret, ast.Name):
+        return None
+    return _wrap_return(source, ret, lambda expr: (
+        f"{{_k: _v for _k, _v in ({expr}).items() if _k != {knob_name!r}}}"))
 
 
 # ── rendering helpers ─────────────────────────────────────────────────────

@@ -35,6 +35,7 @@ from refactory_dsh.nn.graph import Graph
 from refactory_dsh.optim import Candidate, Proposal
 from refactory_dsh.optim import base as base_mod
 from refactory_dsh.optim.edit_count import count
+from conftest import candidate_with_source
 from test_livemath_blocks import needs_spine
 
 CODE = snippet.available()[0]
@@ -43,7 +44,7 @@ needs_code = pytest.mark.skipif(not CODE, reason="no code-node sandbox on this m
 
 def _apply(seed: str, edit: Any, state: dict | None = None) -> tuple[sf.Applier, Candidate | list[str]]:
     applier = sf.Applier(sf.seeds()[seed])
-    parent = applier._with_source(Candidate.from_state(state or applier.seed_state))
+    parent = (candidate_with_source(state) if state else applier.seed_candidate())
     return applier, applier.attempt(parent, edit, {parent.id})
 
 
@@ -554,7 +555,7 @@ def test_route_chooses_among_labelled_steps_that_rejoin():
 def test_route_to_three_branches_inside_a_data_pass_runs_alike_on_both_runtimes(parallelism):
     applier = sf.Applier(sf.seeds()["fuzz_data_pass"])
     applier.seed_state = _parallel(applier.seed_state, parallelism)
-    parent = applier._with_source(Candidate.from_state(applier.seed_state))
+    parent = applier.seed_candidate()
     refused = applier.attempt(parent, ROUTE, {parent.id})
     assert isinstance(refused, list) and refused[0].startswith("E-unread"), refused
     out = Candidate.from_state(nn_edits.apply(ROUTE, applier.seed_state))
@@ -765,7 +766,7 @@ def _breaks(monkeypatch, target: str, replacement: Any, seed: str, edit: dict | 
 
     def run() -> tuple[sf.Applier, Candidate | list[str]]:
         applier = sf.Applier(sf.seeds()[seed])
-        current = applier._with_source(Candidate.from_state(applier.seed_state))
+        current = applier.seed_candidate()
         for step in edits:
             outcome = applier.attempt(current, step, {current.id})
             if isinstance(outcome, list):
@@ -877,11 +878,20 @@ LIVE_MODES = ("livemath/solver", "livemath/skill_graph")
 def test_every_operator_example_that_names_this_graphs_steps_applies_as_written(seed):
     """An operator's example names this graph's own steps only where the operator applies to
     them (else it keeps its placeholders), so a proposer copying it gets a valid edit."""
+    from refactory_dsh.optim.request.items import EXAMPLE_CODE
+
     ctx = _context(seed)
     applier = sf.Applier(sf.seeds()[seed])
-    lines = base_mod.operator_lines(ctx.catalogue, ctx.node_states, ctx.edges,
-                                    protected=applier.protected,
-                                    knob_values={k["name"]: k["value"] for k in ctx.knobs})
+    seed_code = applier.seed_candidate()
+    # The examples are tried as patches of the edited candidate's code, as a request
+    # does while it renders (`ProposalContext.render` sets this).
+    token = EXAMPLE_CODE.set((seed_code.source, seed_code.class_name, seed_code.package, {}))
+    try:
+        lines = base_mod.operator_lines(ctx.catalogue, ctx.node_states, ctx.edges,
+                                        protected=applier.protected,
+                                        knob_values={k["name"]: k["value"] for k in ctx.knobs})
+    finally:
+        EXAMPLE_CODE.reset(token)
     named = 0
     for line in (line for line in lines if line.startswith("- `")):
         example = json.loads(line.split(" E.g. ", 1)[1])
@@ -889,7 +899,7 @@ def test_every_operator_example_that_names_this_graphs_steps_applies_as_written(
         if "<" in json.dumps(ids) or "<" in json.dumps(list((example.get("to") or {}).values())):
             continue
         named += 1
-        parent = applier._with_source(Candidate.from_state(applier.seed_state))
+        parent = applier.seed_candidate()
         out = applier.attempt(parent, example, {parent.id})
         assert isinstance(out, Candidate), (seed, example, out)
     assert named >= (6 if seed == "fuzz_draft_review" else 1)

@@ -193,20 +193,23 @@ class Applier:
     def __init__(self, seed: Seed) -> None:
         import inspect
 
-        from refactory_dsh.code_edits import source_for_state
-
         self.seed = seed
         mode = seed.mode()
         self.seed_state = mode.state_dict()
+        self._code_state = mode.state_dict()
         self.invariants = mode.invariants()
         self.protected = tuple(mode.edit_protected())
         self.graders = tuple(mode.grader_nodes())
         self.optimizer = Optimizer()
         self.optimizer.step_routes = StepRoutes(ROUTE_BASE, node_routes=ROUTE_MAPS)
         self.optimizer.answered_gates = True
-        self._source, self._class_name, self._package = source_for_state(
-            self.seed_state)
-        self._source_file = ""
+        # The seed is its mode's code (the file the class is in), never the graph.
+        self._source_file = inspect.getfile(seed.mode_class)
+        with open(self._source_file) as handle:
+            self._source = handle.read()
+        self._class_name = seed.mode_class.__name__
+        module = seed.mode_class.__module__
+        self._package = module.rsplit(".", 1)[0] if "." in module else ""
 
     def attempt(self, parent: Candidate, edit: Any, seen: set[str]) -> Candidate | list[str]:
         """`Run.attempt`'s checks, then `Optimizer.attempt` with this mode's protection.
@@ -223,20 +226,21 @@ class Applier:
             graders=self.graders,
         )
 
-    def _with_source(self, candidate: Candidate) -> Candidate:
-        from refactory_dsh.code_edits import source_for_state
-        candidate.source, candidate.class_name, candidate.package = \
-            source_for_state(candidate.state)
-        candidate.source_file = ""
-        for entry in (candidate.state.get("knobs") or {}).values():
-            spec = entry.get("spec")
-            if spec is not None and "default" in spec:
-                spec["default"] = entry.get("value", spec["default"])
+    def seed_candidate(self) -> Candidate:
+        """The seed as a candidate: its mode's code and what that code builds. A test
+        that put its own seed graph in ``seed_state`` gets that graph adopted as code."""
+        if self.seed_state != self._code_state:
+            from conftest import candidate_with_source
+
+            return candidate_with_source(self.seed_state)
+        candidate = Candidate.from_state(self.seed_state)
+        candidate.source, candidate.source_file = self._source, self._source_file
+        candidate.class_name, candidate.package = self._class_name, self._package
         return candidate
 
     def replay(self, edits: list[Any]) -> tuple[list[Candidate], list[str] | None]:
         """Apply ``edits`` in order: the states accepted, and the refusal that stopped it."""
-        current = self._with_source(Candidate.from_state(self.seed_state))
+        current = self.seed_candidate()
         seen = {current.id}
         states = [current]
         for edit in edits:
@@ -2274,7 +2278,7 @@ class Fuzzer:
         rng = random.Random(f"{self.seed}:{seed.name}:{walk}")
         applier = Applier(seed)
         generator = EditGenerator(rng, code_nodes=self.code_nodes)
-        current = applier._with_source(Candidate.from_state(applier.seed_state))
+        current = applier.seed_candidate()
         seen = {current.id}
         accepted: list[Any] = []
         for _ in range(self.walk_length):
@@ -2547,7 +2551,7 @@ def violations_of(applier: Applier, edits: list[Any], *, spine: bool = False,
     ``refusal_raises`` violation.  When ``only`` includes a refusal invariant and the
     last edit is refused, that edit's refusal is checked too.
     """
-    current = applier._with_source(Candidate.from_state(applier.seed_state))
+    current = applier.seed_candidate()
     seen = {current.id}
     for index, edit in enumerate(edits):
         try:
@@ -2650,7 +2654,7 @@ def generate_record(seed: int = RECORD_SEED,
         rng = random.Random(f"{seed}:{s.name}:{walk}")
         applier = Applier(s)
         generator = EditGenerator(rng, code_nodes=CODE_NODES)
-        current = applier._with_source(Candidate.from_state(applier.seed_state))
+        current = applier.seed_candidate()
         seen = {current.id}
         for step_index in range(edits_per_walk):
             edit = generator.edit(current.state)
