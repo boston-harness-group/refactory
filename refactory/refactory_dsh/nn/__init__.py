@@ -23,6 +23,7 @@ every structural change is typed data validated before it costs anything.
 from __future__ import annotations
 
 from . import edits, resolve
+from refactory_dsh.snippet import RUN as RUN, GATE as GATE, VERDICT as VERDICT
 from .declarations import DeclarationError, Memory, Port
 from .executor import (ExecutionError, Executor, ModelClient, RunContext, Step, Verdict,
                        by_declaration, declared_files, execute, fills_facts, names_matter)
@@ -45,8 +46,11 @@ from .validate import (
 )
 
 __all__ = [
+    "GATE",
     "KINDS",
+    "RUN",
     "STATE_VERSION",
+    "VERDICT",
     "DeclarationError",
     "Edge",
     "ExecutionError",
@@ -84,6 +88,7 @@ __all__ = [
     "on_path_nodes",
     "produced_on_path",
     "rules_text",
+    "replace_in_knob_descriptions",
     "resolve",
     "split",
     "suggest_name",

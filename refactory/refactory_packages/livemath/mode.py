@@ -77,7 +77,6 @@ scored 57.6% on the plain DSH API route and 69.6% on ``claude_code``, against A'
 """
 from __future__ import annotations
 
-import copy
 from pathlib import Path
 from typing import Any, ClassVar, Mapping
 
@@ -237,15 +236,10 @@ class Solver(nn.Mode):
         # Every agent node of the graph this mode holds, so a clone
         # (``type(self)(state=...)``, which does not know the block name) caps them too.
         agent_ids = [node.id for node in self.graph().nodes.values() if node.kind == "agent"]
-        if cap > 0 and model is not None and callable(getattr(model, "for_node", None)):
-            routes = dict(getattr(model, "_node_routes", None) or {})
-            for node_id in agent_ids:
-                routes[node_id] = {
-                    **routes.get(node_id, {}),
-                    "max_completion_tokens": str(cap),
-                }
-            model = copy.copy(model)
-            model._node_routes = routes
+        if cap > 0 and model is not None and callable(getattr(model, "with_node_routes", None)):
+            overrides = {node_id: {"max_completion_tokens": str(cap)}
+                         for node_id in agent_ids}
+            model = model.with_node_routes(overrides)
         return super().run(workdir, model=model, task=task, memory=memory, **kwargs)
 
     def score(self, run: nn.RunResult) -> float:

@@ -4,6 +4,13 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 
 ## Unreleased
 
+### New
+- **Public Python API declared.** `refactory_dsh.nn` and `refactory_dsh.tasks` are the public modules, each with `__all__`. The key names are re-exported from `refactory_dsh` itself (`from refactory_dsh import Mode, Task, …`). `nn` gains `RUN`, `GATE`, `VERDICT` (the sealed-script callable references) and `replace_in_knob_descriptions`. `tasks` gains `ToolEnvironment`, `TaskError`, `register_task` and the other task-protocol types as re-exports. The API reference now starts with the public modules and marks everything else as internal. A test enforces that example packages (Banking77, Game of 24, discovery math) import only from the public API.
+- **`model.with_node_routes(routes)`** — set per-node route overrides without reaching into private attributes.
+
+### Behaviour changes
+- **`refactory_dsh.tasks._preview` → `tasks.preview`** in spreadsheetbench_v2. Code that called the private name should use `preview` instead.
+
 ### Removed
 - **`--preset structure` is removed.** It was never implemented (it silently meant `broad`). Naming it now fails with a clear message saying to use `--preset broad`.
 

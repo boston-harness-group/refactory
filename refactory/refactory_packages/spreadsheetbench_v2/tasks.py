@@ -211,7 +211,7 @@ class SpreadsheetBenchV2Task(Task):
         rel = str(metadata.get("input_rel") or "")
         if not rel:
             return {}
-        return {"spreadsheet_preview": _preview(str(self.data_root / rel))}
+        return {"spreadsheet_preview": preview(str(self.data_root / rel))}
 
     def grade(self, instance: TaskInstance, pred: Path) -> tuple[evaluation_port.Grade, str]:
         """V2's grade of ``pred`` (evaluation/README: recalculate the outputs with
@@ -400,7 +400,7 @@ def _retry_recalculation(pred: Path, dst: str, first: Exception) -> tuple[bool, 
 
 
 @functools.lru_cache(maxsize=512)
-def _preview(path: str) -> str:
+def preview(path: str) -> str:
     """The input's preview (SkillOpt's ``_preview_workbook``), ``(preview failed)`` when it
     cannot be read."""
     try:
