@@ -113,9 +113,11 @@
         }
       },
       "reason_codes": [
+        "V2",
         "V5"
       ],
       "reasons": [
+        "V2 [gate4]: node is not reachable from the start node",
         "V5 [gate4]: a gate must not have an unconditional out-edge; every edge out of a gate carries a verdict",
         "V5 [gate4]: a gate needs at least two conditioned out-edges, has 0"
       ],
@@ -175,32 +177,37 @@
       "step": 0
     },
     {
-      "decision": "accepted",
+      "decision": "refused",
       "edit": {
         "after": "load",
         "kind": "agent",
         "op": "insert",
         "takes_over": "load"
       },
+      "reason_codes": [
+        "E-precondition"
+      ],
+      "reasons": [
+        "E-precondition: edge ('load', 'clean', '') already exists"
+      ],
       "seed_name": "fuzz_dataflow",
-      "state_id": "7293bce88d8d",
       "step": 1
     },
     {
       "decision": "refused",
       "edit": {
-        "after": "summarise",
+        "after": "load",
         "kind": "agent",
         "op": "insert",
         "sees": [
-          "clean.txt"
+          "raw.txt"
         ]
       },
       "reason_codes": [
         "E-unread"
       ],
       "reasons": [
-        "E-unread: nothing reads the output of new step 'summarise_next', so it changes no result (give it 'takes_over': summarise)"
+        "E-unread: nothing reads the output of new step 'load_next', so it changes no result (name summarise in 'to' (its prompt gets a section for it))"
       ],
       "seed_name": "fuzz_dataflow",
       "step": 2
@@ -208,19 +215,20 @@
     {
       "decision": "refused",
       "edit": {
-        "condition": null,
-        "op": "remove_edge",
-        "source": "clean",
-        "target": "summarise"
+        "id": "clean",
+        "op": "remove_node"
       },
       "reason_codes": [
         "V2",
-        "V6"
+        "V6",
+        "V7"
       ],
       "reasons": [
         "V2 [emit]: node is not reachable from the start node",
         "V2 [summarise]: node is not reachable from the start node",
-        "V6 [emit]: reads 'summary.txt', which no node on a path from 'load' to a terminal produces"
+        "V6 [emit]: reads 'summary.txt', which no node on a path from 'load' to a terminal produces",
+        "V6 [summarise]: reads 'clean.txt', which no node on a path from 'load' to a terminal produces",
+        "V7 [depth]: knob is declared but no node consumes it, so moving it cannot change the run"
       ],
       "seed_name": "fuzz_dataflow",
       "step": 3
@@ -228,66 +236,93 @@
     {
       "decision": "refused",
       "edit": {
-        "kind": "code",
-        "op": "fallback",
-        "step": "load",
-        "tools": [
-          "Bash"
-        ]
-      },
-      "reason_codes": [
-        "E-precondition"
-      ],
-      "reasons": [
-        "E-precondition: 'load' runs outside any per-item pass; a fallback answers for a step that runs once per item"
-      ],
-      "seed_name": "fuzz_dataflow",
-      "step": 4
-    },
-    {
-      "decision": "refused",
-      "edit": {
-        "id": "summarise",
-        "op": "remove_node"
+        "condition": null,
+        "op": "remove_edge",
+        "source": "load",
+        "target": "clean"
       },
       "reason_codes": [
         "V2",
         "V6"
       ],
       "reasons": [
+        "V2 [clean]: node is not reachable from the start node",
         "V2 [emit]: node is not reachable from the start node",
-        "V6 [emit]: reads 'summary.txt', which no node on a path from 'load' to a terminal produces"
+        "V2 [summarise]: node is not reachable from the start node",
+        "V6 [emit]: reads 'summary.txt', which no node on a path from 'load' to a terminal produces",
+        "V6 [summarise]: reads 'clean.txt', which no node on a path from 'load' to a terminal produces"
       ],
       "seed_name": "fuzz_dataflow",
-      "step": 5
+      "step": 4
     },
     {
       "decision": "accepted",
       "edit": {
-        "after": "summarise",
-        "kind": "agent",
-        "op": "insert",
-        "takes_over": "summarise"
+        "node": {
+          "call": "refactory_dsh.snippet:run",
+          "code": "import json\ndef main(inp):\n    text = json.dumps(inp, sort_keys=True, default=str)\n    return {'facts': {'code1_fact': len(text)},\n            'files': {'code1.txt': text[:200]}}\n",
+          "id": "code1",
+          "inputs": [],
+          "kind": "op",
+          "produces": [
+            "code1_fact"
+          ],
+          "reads": [
+            "answer.txt"
+          ],
+          "writes": [
+            "code1.txt"
+          ]
+        },
+        "op": "insert_before",
+        "target": "clean"
       },
       "seed_name": "fuzz_dataflow",
-      "state_id": "6f3d0c8a77d3",
+      "state_id": "d83eac209deb",
+      "step": 5
+    },
+    {
+      "decision": "refused",
+      "edit": {
+        "after": "emit",
+        "kind": "agent",
+        "op": "insert",
+        "takes_over": "load"
+      },
+      "reason_codes": [
+        "E-precondition"
+      ],
+      "reasons": [
+        "E-precondition: edge ('load', 'code1', '') already exists"
+      ],
+      "seed_name": "fuzz_dataflow",
       "step": 6
     },
     {
       "decision": "refused",
       "edit": {
-        "condition": "reject",
-        "op": "add_edge",
-        "source": "load",
-        "target": "emit"
+        "node": {
+          "id": "pfork2",
+          "kind": "fork",
+          "targets": [
+            "emit",
+            "summarise"
+          ]
+        },
+        "op": "add_node",
+        "position": {
+          "after": "code1"
+        }
       },
       "reason_codes": [
         "V15",
-        "V4"
+        "V16"
       ],
       "reasons": [
         "V15 [emit]: declares ['summary.txt'] as required_reads, which some path to it does not write first; both runtimes refuse to run it without them (a data pass's own files stay inside its pass)",
-        "V4 [load]: a non-gate node needs at most one out-edge, has 2"
+        "V15 [summarise]: needs file 'clean.txt', {{cleaned}}, which some path to it does not produce first; an agent's inputs are required (a data pass's own files and facts stay inside its pass). A fact the runtime re-derives before each dispatch belongs in the node's feedback_keys, and an optional one goes inside {% if name %}...{% endif %}",
+        "V16 [pfork2]: a fork's one unconditional out-edge leads to its join, where its branches meet; this fork leads to 'clean', which is not a join",
+        "V16 [pfork2]: fork 'pfork2': branches declare the same produced facts"
       ],
       "seed_name": "fuzz_dataflow",
       "step": 7
@@ -352,7 +387,7 @@
         "step": "review"
       },
       "seed_name": "fuzz_draft_review",
-      "state_id": "b83d4bb50352",
+      "state_id": "1b528c4651d0",
       "step": 3
     },
     {
@@ -405,7 +440,7 @@
         "target": "finalize"
       },
       "seed_name": "fuzz_draft_review",
-      "state_id": "8e49316482d6",
+      "state_id": "0219c0338cd1",
       "step": 5
     },
     {
@@ -553,7 +588,7 @@
         "text": "Is the work complete?"
       },
       "seed_name": "fuzz_file_output",
-      "state_id": "0198f2a1ce1d",
+      "state_id": "d80ed8f825db",
       "step": 3
     },
     {
@@ -631,10 +666,10 @@
         "target": "intake"
       },
       "reason_codes": [
-        "E-edge"
+        "E-noop"
       ],
       "reasons": [
-        "E-edge: no edge 'describe_check_judge' -> 'intake' to remove"
+        "E-noop: remove_edge leaves the state identical to its parent, so it would re-evaluate a candidate already scored"
       ],
       "seed_name": "fuzz_file_output",
       "step": 7
@@ -724,7 +759,7 @@
         "takes_over": "right_a"
       },
       "seed_name": "fuzz_fork_join",
-      "state_id": "f3c9318cb32a",
+      "state_id": "1f63aca7c004",
       "step": 4
     },
     {
@@ -752,7 +787,7 @@
         "takes_over": "right_a"
       },
       "seed_name": "fuzz_fork_join",
-      "state_id": "7a94fa728477",
+      "state_id": "a54534a5a418",
       "step": 6
     },
     {
@@ -922,7 +957,7 @@
         "target": "check"
       },
       "seed_name": "fuzz_gates",
-      "state_id": "ca14b007df74",
+      "state_id": "45826d71776f",
       "step": 0
     },
     {
@@ -1012,7 +1047,7 @@
         "step": "redo"
       },
       "seed_name": "fuzz_gates",
-      "state_id": "4eb5457757d7",
+      "state_id": "b7dfb89bfb33",
       "step": 5
     },
     {
@@ -1073,7 +1108,7 @@
         "value": "You are the escalate step.\nexplain each step"
       },
       "seed_name": "fuzz_multi_terminal",
-      "state_id": "a46165e8c924",
+      "state_id": "950fe5f5f4d9",
       "step": 0
     },
     {
@@ -1116,7 +1151,7 @@
         "target": "classify"
       },
       "seed_name": "fuzz_multi_terminal",
-      "state_id": "e50e5c790d4e",
+      "state_id": "cc73ae0e1dd5",
       "step": 2
     },
     {
@@ -1161,7 +1196,7 @@
         "target": "accept"
       },
       "seed_name": "fuzz_multi_terminal",
-      "state_id": "0bb076bfcaca",
+      "state_id": "d28af86f0ea9",
       "step": 5
     },
     {
@@ -1194,7 +1229,7 @@
         "target": "classify"
       },
       "seed_name": "fuzz_multi_terminal",
-      "state_id": "1efbb7e4cd09",
+      "state_id": "b068310aaceb",
       "step": 6
     },
     {
@@ -1240,7 +1275,7 @@
         "op": "serialize"
       },
       "seed_name": "fuzz_nested_fork",
-      "state_id": "1e9c77de7a70",
+      "state_id": "b7d632ebc2da",
       "step": 1
     },
     {
@@ -1356,7 +1391,7 @@
         "takes_over": "finalize"
       },
       "seed_name": "fuzz_skip_path",
-      "state_id": "8b417d7205fb",
+      "state_id": "a4362e43eaac",
       "step": 0
     },
     {
@@ -1413,10 +1448,10 @@
         }
       },
       "reason_codes": [
-        "V15"
+        "V2"
       ],
       "reasons": [
-        "V15 [process_c3]: needs file 'brief.txt', {{brief}}, which some path to it does not produce first; an agent's inputs are required (a data pass's own files and facts stay inside its pass). A fact the runtime re-derives before each dispatch belongs in the node's feedback_keys, and an optional one goes inside {% if name %}...{% endif %}"
+        "V2 [process_c3]: node is not reachable from the start node"
       ],
       "seed_name": "fuzz_skip_path",
       "step": 2
@@ -1499,10 +1534,10 @@
         "target": "finalize"
       },
       "reason_codes": [
-        "V5"
+        "E-noop"
       ],
       "reasons": [
-        "V5 [has_case]: a gate needs at least two conditioned out-edges, has 1"
+        "E-noop: remove_edge leaves the state identical to its parent, so it would re-evaluate a candidate already scored"
       ],
       "seed_name": "fuzz_skip_path",
       "step": 7
@@ -1535,7 +1570,7 @@
         "target": "intake"
       },
       "seed_name": "fuzz_tool_step",
-      "state_id": "4cc8b8316c0f",
+      "state_id": "2f1cc79b714a",
       "step": 0
     },
     {
@@ -1568,7 +1603,7 @@
         "takes_over": "gather"
       },
       "seed_name": "fuzz_tool_step",
-      "state_id": "b74313ccda71",
+      "state_id": "e55ddbd2aee0",
       "step": 2
     },
     {
@@ -1597,10 +1632,10 @@
         "target": "reason"
       },
       "reason_codes": [
-        "E-shape"
+        "E-load"
       ],
       "reasons": [
-        "E-shape: edge ('gather_next', 'reason', '') already exists"
+        "E-load: patched source cannot be loaded: edge ('gather_next', 'reason', '') already exists"
       ],
       "seed_name": "fuzz_tool_step",
       "step": 4
@@ -1614,7 +1649,7 @@
         "takes_over": "gather_next"
       },
       "seed_name": "fuzz_tool_step",
-      "state_id": "5ea2705158ab",
+      "state_id": "2303a46310ba",
       "step": 5
     },
     {
@@ -1648,7 +1683,7 @@
         "takes_over": "gather_next_inputs"
       },
       "seed_name": "fuzz_tool_step",
-      "state_id": "6c4b8d5bdd5f",
+      "state_id": "0676f96a55d2",
       "step": 7
     },
     {
@@ -1792,7 +1827,7 @@
         "op": "branch"
       },
       "seed_name": "livemath_skill_graph",
-      "state_id": "352c65328fc0",
+      "state_id": "7faf63ec29c9",
       "step": 6
     },
     {
@@ -1804,7 +1839,7 @@
         "takes_over": "compare"
       },
       "seed_name": "livemath_skill_graph",
-      "state_id": "4301c11403c8",
+      "state_id": "341c0218b6f5",
       "step": 7
     }
   ],

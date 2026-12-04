@@ -1451,6 +1451,11 @@ def _apply_code_primitive(
         return disconnect(source, class_name, src, dst, cond)
     if op == "set_knob":
         name = prim["name"]
+        entry = (running_state.get("knobs") or {}).get(name) or {}
+        if (entry.get("spec") or {}).get("frozen"):
+            from refactory_dsh.nn.edits import EditError
+            raise EditError(f"knob {name!r} is frozen and cannot be moved",
+                            code="E-knob")
         if "value" in prim:
             return set_knob_default(source, class_name, name, prim["value"],
                                     package=package)

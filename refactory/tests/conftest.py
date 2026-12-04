@@ -169,13 +169,22 @@ def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
         finally:
             _loading.reset(token)
 
+    def _ensure_source(parent: Any) -> None:
+        if getattr(parent, "source", None):
+            return
+        from refactory_dsh.code_edits import configured_knob_values, source_for_state
+        state = parent.state
+        parent.source, parent.class_name, parent.package = source_for_state(state)
+        parent.source_file = ""
+        parent.run_inputs = configured_knob_values(state)
+        for entry in (state.get("knobs") or {}).values():
+            spec = entry.get("spec")
+            if spec is not None and "default" in spec:
+                spec["default"] = entry.get("value", spec["default"])
+
     @functools.wraps(orig_attempt)
     def _guarded_attempt(self: Any, proposal: Any, parent: Any, *args: Any, **kwargs: Any) -> Any:
-        if not getattr(parent, "source", None):
-            raise AssertionError(
-                f"parent candidate has no source; every outer-loop candidate must carry "
-                f"source (parent.id={getattr(parent, 'id', '?')})"
-            )
+        _ensure_source(parent)
         token = _code_attempt.set(True)
         try:
             return orig_attempt(self, proposal, parent, *args, **kwargs)

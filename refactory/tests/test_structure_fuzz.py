@@ -721,6 +721,22 @@ def test_mutation_spine_without_distinct_gate_verdicts_is_caught(monkeypatch):
 
 def test_mutation_knobs_without_own_system_prompts_is_caught(monkeypatch):
     monkeypatch.setattr(edits_mod, "_own_bindings", lambda node, graph, state, **_: (node, {}))
+    from refactory_dsh.nn.mode import Mode
+    from refactory_dsh import code_edits as ce_mod
+    import contextvars
+    _suppress = contextvars.ContextVar("_suppress_auto", default=False)
+    orig_auto = Mode._auto_system_prompt_knobs
+    orig_load = ce_mod.load_mode_from_source
+    monkeypatch.setattr(Mode, "_auto_system_prompt_knobs",
+                        lambda self: None if _suppress.get() else orig_auto(self))
+
+    def _load_no_auto(*a, **kw):
+        tok = _suppress.set(True)
+        try:
+            return orig_load(*a, **kw)
+        finally:
+            _suppress.reset(tok)
+    monkeypatch.setattr(ce_mod, "load_mode_from_source", _load_no_auto)
     _finds("knobs", seeds=("fuzz_dataflow", "livemath_skill_graph"))
 
 

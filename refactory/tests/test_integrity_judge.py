@@ -658,7 +658,7 @@ def test_the_loop_shows_the_judge_a_bare_knob_moves_description(tmp_path, monkey
     judge = Judge(CLEAN)
     _run(tmp_path, monkeypatch, judge, integrity_judge="flag")
     settings = _section(judge.prompts[0], "## What the settings it touches are for")
-    assert "- `level`: a level; kind int; range 0 to 9; default 5; 5 -> 3" in settings
+    assert "- `level`: a level; kind int; range 0 to 9; default 3; 5 -> 3" in settings
     assert "Rationale: (no rationale given)" in judge.prompts[0]
 
 

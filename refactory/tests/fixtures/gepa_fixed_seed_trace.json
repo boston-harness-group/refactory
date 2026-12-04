@@ -1729,10 +1729,10 @@
     }
   ],
   "one_knob": {
-    "best": "fa2a826b46dc",
+    "best": "8d36f6c933fb",
     "events": [
       {
-        "candidate": "0dc278a1f05a",
+        "candidate": "569544f49ee4",
         "epoch": 0,
         "instances": 6,
         "iteration": -1,
@@ -1758,7 +1758,7 @@
       },
       {
         "accepted": true,
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -1778,8 +1778,8 @@
         "unchanged": false
       },
       {
-        "best": "fa2a826b46dc",
-        "candidate": "fa2a826b46dc",
+        "best": "8d36f6c933fb",
+        "candidate": "8d36f6c933fb",
         "epoch": 0,
         "how": "reflective",
         "iteration": 0,
@@ -1808,7 +1808,7 @@
       },
       {
         "accepted": true,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -1828,8 +1828,8 @@
         "unchanged": false
       },
       {
-        "best": "fa2a826b46dc",
-        "candidate": "89c5b5fdf05a",
+        "best": "8d36f6c933fb",
+        "candidate": "528c303eccab",
         "epoch": 1,
         "how": "reflective",
         "iteration": 1,
@@ -1858,7 +1858,7 @@
       },
       {
         "accepted": true,
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -1878,7 +1878,7 @@
         "unchanged": false
       },
       {
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "epoch": 2,
         "how": "reflective",
         "iteration": 2,
@@ -1902,7 +1902,7 @@
       },
       {
         "accepted": true,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -1922,7 +1922,7 @@
         "unchanged": false
       },
       {
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "epoch": 3,
         "how": "reflective",
         "iteration": 3,
@@ -1946,7 +1946,7 @@
       },
       {
         "accepted": true,
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "child_sum": 3.0,
         "components": [
           "instruction"
@@ -1966,7 +1966,7 @@
         "unchanged": false
       },
       {
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "epoch": 4,
         "how": "reflective",
         "iteration": 4,
@@ -1990,7 +1990,7 @@
       },
       {
         "accepted": true,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 3.0,
         "components": [
           "instruction"
@@ -2010,7 +2010,7 @@
         "unchanged": false
       },
       {
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "epoch": 5,
         "how": "reflective",
         "iteration": 5,
@@ -2034,7 +2034,7 @@
       },
       {
         "accepted": true,
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -2054,7 +2054,7 @@
         "unchanged": false
       },
       {
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "epoch": 6,
         "how": "reflective",
         "iteration": 6,
@@ -2078,7 +2078,7 @@
       },
       {
         "accepted": true,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -2098,7 +2098,7 @@
         "unchanged": false
       },
       {
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "epoch": 7,
         "how": "reflective",
         "iteration": 7,
@@ -2122,7 +2122,7 @@
       },
       {
         "accepted": false,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -2158,7 +2158,7 @@
       },
       {
         "accepted": true,
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -2178,7 +2178,7 @@
         "unchanged": false
       },
       {
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "epoch": 9,
         "how": "reflective",
         "iteration": 9,
@@ -2202,7 +2202,7 @@
       },
       {
         "accepted": true,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -2222,7 +2222,7 @@
         "unchanged": false
       },
       {
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "epoch": 10,
         "how": "reflective",
         "iteration": 10,
@@ -2246,7 +2246,7 @@
       },
       {
         "accepted": false,
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -2294,7 +2294,7 @@
       },
       {
         "accepted": false,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -2342,7 +2342,7 @@
       },
       {
         "accepted": true,
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -2362,7 +2362,7 @@
         "unchanged": false
       },
       {
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "epoch": 15,
         "how": "reflective",
         "iteration": 15,
@@ -2386,7 +2386,7 @@
       },
       {
         "accepted": true,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -2406,7 +2406,7 @@
         "unchanged": false
       },
       {
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "epoch": 16,
         "how": "reflective",
         "iteration": 16,
@@ -2430,7 +2430,7 @@
       },
       {
         "accepted": true,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -2450,7 +2450,7 @@
         "unchanged": false
       },
       {
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "epoch": 17,
         "how": "reflective",
         "iteration": 17,
@@ -2467,9 +2467,9 @@
     ],
     "pool": {
       "candidate_ids": [
-        "0dc278a1f05a",
-        "fa2a826b46dc",
-        "89c5b5fdf05a"
+        "569544f49ee4",
+        "8d36f6c933fb",
+        "528c303eccab"
       ],
       "discovered_at": [
         0,
@@ -2527,10 +2527,10 @@
     ]
   },
   "one_knob_hashed": {
-    "best": "1621b83431a0",
+    "best": "a8df7c28fa59",
     "events": [
       {
-        "candidate": "0dc278a1f05a",
+        "candidate": "569544f49ee4",
         "epoch": 0,
         "instances": 6,
         "iteration": -1,
@@ -2556,7 +2556,7 @@
       },
       {
         "accepted": true,
-        "child": "1621b83431a0",
+        "child": "a8df7c28fa59",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -2576,8 +2576,8 @@
         "unchanged": false
       },
       {
-        "best": "1621b83431a0",
-        "candidate": "1621b83431a0",
+        "best": "a8df7c28fa59",
+        "candidate": "a8df7c28fa59",
         "epoch": 0,
         "how": "reflective",
         "iteration": 0,
@@ -2606,7 +2606,7 @@
       },
       {
         "accepted": false,
-        "child": "05287f7c2096",
+        "child": "97e34eaa16cf",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -2642,7 +2642,7 @@
       },
       {
         "accepted": false,
-        "child": "05287f7c2096",
+        "child": "97e34eaa16cf",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -2690,7 +2690,7 @@
       },
       {
         "accepted": false,
-        "child": "1621b83431a0",
+        "child": "a8df7c28fa59",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -2726,7 +2726,7 @@
       },
       {
         "accepted": true,
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "child_sum": 3.0,
         "components": [
           "instruction"
@@ -2746,8 +2746,8 @@
         "unchanged": false
       },
       {
-        "best": "1621b83431a0",
-        "candidate": "fa2a826b46dc",
+        "best": "a8df7c28fa59",
+        "candidate": "8d36f6c933fb",
         "epoch": 5,
         "how": "reflective",
         "iteration": 5,
@@ -2776,7 +2776,7 @@
       },
       {
         "accepted": false,
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -2812,7 +2812,7 @@
       },
       {
         "accepted": true,
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -2832,7 +2832,7 @@
         "unchanged": false
       },
       {
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "epoch": 7,
         "how": "reflective",
         "iteration": 7,
@@ -2856,7 +2856,7 @@
       },
       {
         "accepted": false,
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -2892,7 +2892,7 @@
       },
       {
         "accepted": false,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -2928,7 +2928,7 @@
       },
       {
         "accepted": true,
-        "child": "96760f23ca42",
+        "child": "978356185230",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -2948,8 +2948,8 @@
         "unchanged": false
       },
       {
-        "best": "1621b83431a0",
-        "candidate": "96760f23ca42",
+        "best": "a8df7c28fa59",
+        "candidate": "978356185230",
         "epoch": 10,
         "how": "reflective",
         "iteration": 10,
@@ -2978,7 +2978,7 @@
       },
       {
         "accepted": true,
-        "child": "96760f23ca42",
+        "child": "978356185230",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -2998,7 +2998,7 @@
         "unchanged": false
       },
       {
-        "child": "96760f23ca42",
+        "child": "978356185230",
         "epoch": 11,
         "how": "reflective",
         "iteration": 11,
@@ -3022,7 +3022,7 @@
       },
       {
         "accepted": false,
-        "child": "b4e95d684d80",
+        "child": "4b767d37b5b6",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -3058,7 +3058,7 @@
       },
       {
         "accepted": false,
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -3094,7 +3094,7 @@
       },
       {
         "accepted": false,
-        "child": "fe3705fc50cc",
+        "child": "8d40361323bd",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -3130,7 +3130,7 @@
       },
       {
         "accepted": false,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -3166,7 +3166,7 @@
       },
       {
         "accepted": false,
-        "child": "fe3705fc50cc",
+        "child": "8d40361323bd",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -3202,7 +3202,7 @@
       },
       {
         "accepted": false,
-        "child": "05287f7c2096",
+        "child": "97e34eaa16cf",
         "child_sum": 0.0,
         "components": [
           "instruction"
@@ -3238,7 +3238,7 @@
       },
       {
         "accepted": false,
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -3274,7 +3274,7 @@
       },
       {
         "accepted": false,
-        "child": "96760f23ca42",
+        "child": "978356185230",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -3310,7 +3310,7 @@
       },
       {
         "accepted": false,
-        "child": "96760f23ca42",
+        "child": "978356185230",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -3346,7 +3346,7 @@
       },
       {
         "accepted": true,
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -3366,7 +3366,7 @@
         "unchanged": false
       },
       {
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "epoch": 21,
         "how": "reflective",
         "iteration": 21,
@@ -3390,7 +3390,7 @@
       },
       {
         "accepted": false,
-        "child": "fe3705fc50cc",
+        "child": "8d40361323bd",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -3438,7 +3438,7 @@
       },
       {
         "accepted": false,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -3474,7 +3474,7 @@
       },
       {
         "accepted": false,
-        "child": "fe3705fc50cc",
+        "child": "8d40361323bd",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -3510,7 +3510,7 @@
       },
       {
         "accepted": true,
-        "child": "fe3705fc50cc",
+        "child": "8d40361323bd",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -3530,8 +3530,8 @@
         "unchanged": false
       },
       {
-        "best": "1621b83431a0",
-        "candidate": "fe3705fc50cc",
+        "best": "a8df7c28fa59",
+        "candidate": "8d40361323bd",
         "epoch": 26,
         "how": "reflective",
         "iteration": 26,
@@ -3560,7 +3560,7 @@
       },
       {
         "accepted": false,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -3596,7 +3596,7 @@
       },
       {
         "accepted": true,
-        "child": "fe3705fc50cc",
+        "child": "8d40361323bd",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -3616,7 +3616,7 @@
         "unchanged": false
       },
       {
-        "child": "fe3705fc50cc",
+        "child": "8d40361323bd",
         "epoch": 28,
         "how": "reflective",
         "iteration": 28,
@@ -3640,7 +3640,7 @@
       },
       {
         "accepted": false,
-        "child": "6e0b9dd5d73f",
+        "child": "f2c54257d8e3",
         "child_sum": 0.0,
         "components": [
           "instruction"
@@ -3676,7 +3676,7 @@
       },
       {
         "accepted": false,
-        "child": "b4e95d684d80",
+        "child": "4b767d37b5b6",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -3712,7 +3712,7 @@
       },
       {
         "accepted": false,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -3748,7 +3748,7 @@
       },
       {
         "accepted": false,
-        "child": "05287f7c2096",
+        "child": "97e34eaa16cf",
         "child_sum": 0.0,
         "components": [
           "instruction"
@@ -3784,7 +3784,7 @@
       },
       {
         "accepted": false,
-        "child": "6e0b9dd5d73f",
+        "child": "f2c54257d8e3",
         "child_sum": 0.0,
         "components": [
           "instruction"
@@ -3820,7 +3820,7 @@
       },
       {
         "accepted": true,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -3840,8 +3840,8 @@
         "unchanged": false
       },
       {
-        "best": "1621b83431a0",
-        "candidate": "89c5b5fdf05a",
+        "best": "a8df7c28fa59",
+        "candidate": "528c303eccab",
         "epoch": 34,
         "how": "reflective",
         "iteration": 34,
@@ -3870,7 +3870,7 @@
       },
       {
         "accepted": true,
-        "child": "fe3705fc50cc",
+        "child": "8d40361323bd",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -3890,7 +3890,7 @@
         "unchanged": false
       },
       {
-        "child": "fe3705fc50cc",
+        "child": "8d40361323bd",
         "epoch": 35,
         "how": "reflective",
         "iteration": 35,
@@ -3914,7 +3914,7 @@
       },
       {
         "accepted": false,
-        "child": "05287f7c2096",
+        "child": "97e34eaa16cf",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -3950,7 +3950,7 @@
       },
       {
         "accepted": true,
-        "child": "fe3705fc50cc",
+        "child": "8d40361323bd",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -3970,7 +3970,7 @@
         "unchanged": false
       },
       {
-        "child": "fe3705fc50cc",
+        "child": "8d40361323bd",
         "epoch": 37,
         "how": "reflective",
         "iteration": 37,
@@ -3994,7 +3994,7 @@
       },
       {
         "accepted": false,
-        "child": "96760f23ca42",
+        "child": "978356185230",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -4030,7 +4030,7 @@
       },
       {
         "accepted": false,
-        "child": "96760f23ca42",
+        "child": "978356185230",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -4066,7 +4066,7 @@
       },
       {
         "accepted": false,
-        "child": "b4e95d684d80",
+        "child": "4b767d37b5b6",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -4102,7 +4102,7 @@
       },
       {
         "accepted": false,
-        "child": "89c5b5fdf05a",
+        "child": "528c303eccab",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -4138,7 +4138,7 @@
       },
       {
         "accepted": false,
-        "child": "96760f23ca42",
+        "child": "978356185230",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -4174,7 +4174,7 @@
       },
       {
         "accepted": false,
-        "child": "fa2a826b46dc",
+        "child": "8d36f6c933fb",
         "child_sum": 2.0,
         "components": [
           "instruction"
@@ -4210,7 +4210,7 @@
       },
       {
         "accepted": false,
-        "child": "1621b83431a0",
+        "child": "a8df7c28fa59",
         "child_sum": 1.0,
         "components": [
           "instruction"
@@ -4239,12 +4239,12 @@
     ],
     "pool": {
       "candidate_ids": [
-        "0dc278a1f05a",
-        "1621b83431a0",
-        "fa2a826b46dc",
-        "96760f23ca42",
-        "fe3705fc50cc",
-        "89c5b5fdf05a"
+        "569544f49ee4",
+        "a8df7c28fa59",
+        "8d36f6c933fb",
+        "978356185230",
+        "8d40361323bd",
+        "528c303eccab"
       ],
       "discovered_at": [
         0,
@@ -4341,10 +4341,10 @@
     ]
   },
   "two_knobs_feedback_merge_train": {
-    "best": "d958ef593931",
+    "best": "958019b6fed5",
     "events": [
       {
-        "candidate": "1018ab1be9ae",
+        "candidate": "1aec483d0672",
         "epoch": 0,
         "instances": 4,
         "iteration": -1,
@@ -4370,7 +4370,7 @@
       },
       {
         "accepted": true,
-        "child": "dc9b4a199711",
+        "child": "93f1f5254ad0",
         "child_sum": 2.0,
         "components": [
           "alpha_rule"
@@ -4390,8 +4390,8 @@
         "unchanged": false
       },
       {
-        "best": "dc9b4a199711",
-        "candidate": "dc9b4a199711",
+        "best": "93f1f5254ad0",
+        "candidate": "93f1f5254ad0",
         "epoch": 0,
         "how": "reflective",
         "iteration": 0,
@@ -4426,7 +4426,7 @@
       },
       {
         "accepted": true,
-        "child": "d958ef593931",
+        "child": "958019b6fed5",
         "child_sum": 3.0,
         "components": [
           "beta_rule"
@@ -4446,8 +4446,8 @@
         "unchanged": false
       },
       {
-        "best": "d958ef593931",
-        "candidate": "d958ef593931",
+        "best": "958019b6fed5",
+        "candidate": "958019b6fed5",
         "epoch": 1,
         "how": "reflective",
         "iteration": 1,
@@ -4959,7 +4959,7 @@
       },
       {
         "accepted": true,
-        "candidate": "d958ef593931",
+        "candidate": "958019b6fed5",
         "epoch": 43,
         "iteration": 43,
         "score": 1.0,
@@ -4977,9 +4977,9 @@
     ],
     "pool": {
       "candidate_ids": [
-        "1018ab1be9ae",
-        "dc9b4a199711",
-        "d958ef593931"
+        "1aec483d0672",
+        "93f1f5254ad0",
+        "958019b6fed5"
       ],
       "discovered_at": [
         0,
@@ -5031,10 +5031,10 @@
     ]
   },
   "two_knobs_hashed_merge": {
-    "best": "c96e39c1ab9f",
+    "best": "1b8ce272114f",
     "events": [
       {
-        "candidate": "1018ab1be9ae",
+        "candidate": "1aec483d0672",
         "epoch": 0,
         "instances": 6,
         "iteration": -1,
@@ -5060,7 +5060,7 @@
       },
       {
         "accepted": true,
-        "child": "35803eeb8b8e",
+        "child": "00c53a041d44",
         "child_sum": 3.0,
         "components": [
           "alpha_rule"
@@ -5080,8 +5080,8 @@
         "unchanged": false
       },
       {
-        "best": "35803eeb8b8e",
-        "candidate": "35803eeb8b8e",
+        "best": "00c53a041d44",
+        "candidate": "00c53a041d44",
         "epoch": 0,
         "how": "reflective",
         "iteration": 0,
@@ -5116,7 +5116,7 @@
       },
       {
         "accepted": true,
-        "child": "c96e39c1ab9f",
+        "child": "1b8ce272114f",
         "child_sum": 3.0,
         "components": [
           "beta_rule"
@@ -5136,8 +5136,8 @@
         "unchanged": false
       },
       {
-        "best": "c96e39c1ab9f",
-        "candidate": "c96e39c1ab9f",
+        "best": "1b8ce272114f",
+        "candidate": "1b8ce272114f",
         "epoch": 1,
         "how": "reflective",
         "iteration": 1,
@@ -6245,9 +6245,9 @@
     ],
     "pool": {
       "candidate_ids": [
-        "1018ab1be9ae",
-        "35803eeb8b8e",
-        "c96e39c1ab9f"
+        "1aec483d0672",
+        "00c53a041d44",
+        "1b8ce272114f"
       ],
       "discovered_at": [
         0,
@@ -6305,10 +6305,10 @@
     ]
   },
   "two_knobs_merge": {
-    "best": "15726cba3beb",
+    "best": "5f9d857a6fcc",
     "events": [
       {
-        "candidate": "1018ab1be9ae",
+        "candidate": "1aec483d0672",
         "epoch": 0,
         "instances": 6,
         "iteration": -1,
@@ -6334,7 +6334,7 @@
       },
       {
         "accepted": true,
-        "child": "e7582de4767c",
+        "child": "2c9216e24776",
         "child_sum": 1.0,
         "components": [
           "alpha_rule"
@@ -6354,8 +6354,8 @@
         "unchanged": false
       },
       {
-        "best": "e7582de4767c",
-        "candidate": "e7582de4767c",
+        "best": "2c9216e24776",
+        "candidate": "2c9216e24776",
         "epoch": 0,
         "how": "reflective",
         "iteration": 0,
@@ -6390,7 +6390,7 @@
       },
       {
         "accepted": true,
-        "child": "15726cba3beb",
+        "child": "5f9d857a6fcc",
         "child_sum": 3.0,
         "components": [
           "beta_rule"
@@ -6410,8 +6410,8 @@
         "unchanged": false
       },
       {
-        "best": "15726cba3beb",
-        "candidate": "15726cba3beb",
+        "best": "5f9d857a6fcc",
+        "candidate": "5f9d857a6fcc",
         "epoch": 1,
         "how": "reflective",
         "iteration": 1,
@@ -6919,9 +6919,9 @@
     ],
     "pool": {
       "candidate_ids": [
-        "1018ab1be9ae",
-        "e7582de4767c",
-        "15726cba3beb"
+        "1aec483d0672",
+        "2c9216e24776",
+        "5f9d857a6fcc"
       ],
       "discovered_at": [
         0,
