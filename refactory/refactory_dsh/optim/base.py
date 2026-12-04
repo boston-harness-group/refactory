@@ -831,7 +831,16 @@ class Optimizer:
             # (`proposal_refusal` refuses it): the two point at different fixes.
             before_step = state
             before_source = source
-            reason = nn_edits.precheck(edit, state)
+            # The operator plans on the candidate's code (`code_edits.simulate_with_code`),
+            # never by editing graph data.
+            from refactory_dsh.code_edits import simulate_with_code
+
+            try:
+                with simulate_with_code(source, parent.class_name, package=parent.package):
+                    reason = nn_edits.precheck(edit, state)
+            except ValueError as exc:  # a plan the code cannot take (EditError, AnchorError,
+                # GraphError) is refused; any other exception is an operator bug and raises
+                reason = str(exc) or type(exc).__name__
             if reason:
                 cause = _compound_cause(index, edit, steps, parent.state)
                 return [_at(f"E-precondition: {hinted(reason)}", cause, steps)]

@@ -11,6 +11,7 @@ Each primitive returns new source; the rest of the file stays byte-identical.
 from __future__ import annotations
 
 import ast
+import contextlib
 import contextvars
 import json as _json
 import sys
@@ -56,9 +57,9 @@ class Refusal:
 class AnchorError(ValueError):
     """An anchor (node id or knob name) could not be found in the source."""
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, code: str = "E-code-anchor") -> None:
         super().__init__(message)
-        self.code = "E-code-anchor"
+        self.code = code
 
 
 # ── AST anchor helpers ────────────────────────────────────────────────────
@@ -865,12 +866,18 @@ def _remove_dict_entry(source: str, class_name: str, knob_name: str) -> str | No
         key = ret.keys[i]
         if key is not None:
             return _offset(source, key.lineno, key.col_offset)
-        value = ret.values[i]  # a ``**expr`` entry: its two stars come just before
-        return _offset(source, value.lineno, value.col_offset) - 2
+        # A ``**expr`` entry: its two stars come before, with any parentheses the
+        # expression is written in (``**(expr)``) between them.
+        at = _offset(source, ret.values[i].lineno, ret.values[i].col_offset)
+        while at > 0 and (source[at - 1].isspace() or source[at - 1] == "("):
+            at -= 1
+        return at - 2 if source[at - 2:at] == "**" else at
 
     def end_of(i: int) -> int:
-        value = ret.values[i]
-        return _offset(source, value.end_lineno or value.lineno, value.end_col_offset or 0)
+        # The entry's end, with the closing parentheses its value is written in.
+        from refactory_dsh.render_mode import value_end
+
+        return value_end(source, ret.values[i])
 
     for i, key in enumerate(ret.keys):
         name = None
@@ -911,6 +918,12 @@ def remove_knob(source: str, class_name: str, knob_name: str) -> str:
     method, _cls = _find_declare_body(source, class_name)
     ret_dict = _find_return_dict_node(method)
     if isinstance(ret_dict, ast.Name):
+        from refactory_dsh.render_mode import drop_knob_stmts
+
+        # The knob's own assignment goes; the ``pop`` stays for a knob a parent class
+        # declares. (A later add of the same knob drops the ``pop`` again.)
+        source = drop_knob_stmts(source, class_name, knob_name)
+        method, _cls = _find_declare_body(source, class_name)
         for stmt in ast.walk(method):
             if isinstance(stmt, ast.Return):
                 insert_pos = stmt.lineno - 1
@@ -1293,7 +1306,7 @@ def _apply_bare_primitive(
         new_source = _apply_code_primitive(
             source, class_name, op, current_state, package=package)
     except (AnchorError, ValueError) as exc:
-        return Refusal("E-code-anchor", str(exc))
+        return Refusal(getattr(exc, "code", None) or "E-code-anchor", str(exc))
     except Exception as exc:
         return Refusal("E-op", str(exc))
     return _load_and_check(new_source, class_name, source,
@@ -1308,6 +1321,59 @@ def _state_cache_key(state: Mapping[str, Any]) -> str:
         kv[k] = entry.get("value")
     return _json.dumps({"g": state.get("graph"), "k": kv},
                        sort_keys=True, default=str)
+
+
+@contextlib.contextmanager
+def simulate_with_code(source: str, class_name: str, *, package: str = ""):
+    """While open, an operator's planning (``core_ops._simulate``: the precheck and expand
+    of a structural op) runs each primitive as a patch of ``source`` and reads back what
+    the patched code builds, never by editing graph data. Yields the list whose last
+    item is the latest patched source. Without code (``source`` empty) planning is
+    refused (``E-code-source``) rather than done on the graph."""
+    from refactory_dsh.nn.core_ops.build import _simulate_override
+
+    if not source:
+        def refuse(state: Mapping[str, Any], steps: Sequence[dict]) -> dict[str, Any]:
+            raise AnchorError("no code to plan this edit on", code="E-code-source")
+        token = _simulate_override.set(refuse)
+        try:
+            yield [""]
+        finally:
+            _simulate_override.reset(token)
+        return
+    try:
+        _m, start_state = load_mode_from_source(source, class_name, package=package)
+    except Exception:  # noqa: BLE001 - planning then refuses, as with no code
+        start_state = None
+    cache: dict[str, str] = {}
+    if start_state is not None:
+        cache[_state_cache_key(start_state)] = source
+    latest = [source]
+
+    def code_sim(state: Mapping[str, Any], steps: Sequence[dict]) -> dict[str, Any]:
+        src = cache.get(_state_cache_key(state))
+        if src is None:
+            # Planning reached a state no code here builds: refused, never planned by
+            # patching some other code as if it built that state.
+            raise AnchorError("the operator planned on a state the candidate's code "
+                              "does not build", code="E-code-source")
+        current = dict(state)
+        for step in steps:
+            src = _apply_code_primitive(src, class_name, step, current, package=package)
+            try:
+                _m2, current = load_mode_from_source(src, class_name, package=package)
+            except Exception as exc:  # noqa: BLE001 - the patched code does not load
+                raise AnchorError(f"the patched code does not load: {exc}",
+                                  code="E-load") from exc
+        cache[_state_cache_key(current)] = src
+        latest[0] = src
+        return current
+
+    token = _simulate_override.set(code_sim)
+    try:
+        yield latest
+    finally:
+        _simulate_override.reset(token)
 
 
 def _apply_structural(
@@ -1378,8 +1444,12 @@ def _apply_structural(
         for step in steps:
             src = _apply_code_primitive(
                 src, class_name, step, current_state, package=package)
-            _m, current_state = load_mode_from_source(
-                src, class_name, package=package)
+            try:
+                _m, current_state = load_mode_from_source(
+                    src, class_name, package=package)
+            except Exception as exc:  # noqa: BLE001 - the patched code does not load
+                raise AnchorError(f"the patched code does not load: {exc}",
+                                  code="E-load") from exc
         source_cache[_state_cache_key(current_state)] = src
         final_source[0] = src
         return current_state
@@ -1391,7 +1461,9 @@ def _apply_structural(
         saved_final = final_source[0]
         try:
             reason = nn_edits.precheck(op, dict(prepared_state))
-        except Exception as exc:
+        except AnchorError:
+            raise
+        except ValueError as exc:  # a plan the code cannot take; any other error raises
             reason = str(exc)
         finally:
             source_cache.clear()
@@ -1401,7 +1473,10 @@ def _apply_structural(
             return Refusal("E-precondition", reason)
 
         primitives = spec.expand(op, dict(prepared_state))
-        if final_source[0] is new_source and primitives:
+        # The code is the plan's primitives applied to the starting code, never the
+        # last state the planner happened to simulate (it may probe alternatives).
+        final_source[0] = new_source
+        if primitives:
             _code_sim(prepared_state, primitives)
     except (AnchorError, ValueError) as exc:
         from refactory_dsh.nn.graph import GraphError
@@ -1412,8 +1487,6 @@ def _apply_structural(
                 return Refusal("E-precondition", str(exc))
             return Refusal(err.code, str(err))
         return Refusal(getattr(exc, "code", "E-code-anchor"), str(exc))
-    except Exception as exc:
-        return Refusal("E-precondition", str(exc))
     finally:
         _simulate_override.reset(token)
 
@@ -1450,7 +1523,7 @@ def _apply_code_primitive(
         source = _ensure_graph_var(source, class_name)
 
     if op == "add_node":
-        return _code_add_node(source, class_name, prim, running_state)
+        return _code_add_node(source, class_name, prim, running_state, package=package)
     if op == "remove_node":
         node_id = prim["id"]
         source = remove_node(source, class_name, node_id, package=package)
@@ -1514,13 +1587,23 @@ def _code_add_node(
     class_name: str,
     prim: dict[str, Any],
     running_state: dict[str, Any],
+    *,
+    package: str = "",
 ) -> str:
     """Apply ``add_node`` as AST edits: add graph.add, handle position edges,
     add own knobs to declare()."""
     from refactory_dsh.nn.edits import _own_bindings, _position
     from refactory_dsh.nn.graph import Edge
 
-    node_state = dict(prim.get("node") or {})
+    from refactory_dsh.nn.edits import EditError, _check_new_node_texts, _resolve_knob_pointers
+
+    node_state = prim.get("node")
+    if not isinstance(node_state, dict):
+        raise EditError("add_node needs a 'node' object")
+    # As the graph primitive does: a knob pointer becomes the knob's text, and a new
+    # node's texts carry no clip marker and no unclosed ``{{``.
+    node_state = _resolve_knob_pointers(node_state, running_state)
+    _check_new_node_texts(node_state)
     if node_state.get("kind") == "agent" and "tool_policy" not in node_state:
         node_state["tool_policy"] = "none"
     node = Node.from_state(node_state)
@@ -1596,7 +1679,7 @@ def _code_add_node(
             and k != f"{node.id}{_AUTO_SYSTEM_PROMPT_SUFFIX}"
             and k in (running_state.get("knobs") or {})]
     if auto:
-        declared = set(_declared_knob_names(source, class_name))
+        declared = set(_declared_knob_names(source, class_name, package=package))
         for k in auto:
             if k not in declared and k.removesuffix(_AUTO_SYSTEM_PROMPT_SUFFIX) in graph.nodes:
                 source = _promote_auto_knob(
@@ -1610,12 +1693,11 @@ def _code_add_node(
     return source
 
 
-def _declared_knob_names(source: str, class_name: str) -> list[str]:
-    """The knob names ``class_name.declare()`` returns, by running it."""
-    try:
-        mode_obj, _ = load_mode_from_source(source, class_name)
-    except Exception:  # noqa: BLE001 - nothing known declared
-        return []
+def _declared_knob_names(source: str, class_name: str, *, package: str = "") -> list[str]:
+    """The knob names ``class_name.declare()`` returns, by running it (in its package, so
+    its relative imports resolve). A source that does not load raises: never read as
+    "nothing declared", which would re-declare the author's own knobs."""
+    mode_obj, _ = load_mode_from_source(source, class_name, package=package)
     return list(type(mode_obj).declare())
 
 
@@ -1673,15 +1755,20 @@ def _load_and_check(
     except Exception as exc:
         return Refusal("E-load", f"patched source cannot be loaded: {exc}")
 
-    from refactory_dsh.nn.edits import protected_violation
+    from refactory_dsh.nn.edits import EditError, _graph, _refuse_baked_items, protected_violation
+    try:
+        # As every graph primitive refused it: no edit bakes its items into the harness.
+        _refuse_baked_items(_graph(state))
+    except EditError as exc:
+        return Refusal(exc.code or "E-items", str(exc))
     orig_state: dict[str, Any] = {}
     if protected or frozen or graders:
         try:
             _orig_mode, orig_state = load_mode_from_source(
                 original_source, class_name, package=package,
                 knob_values=knob_values)
-        except Exception:
-            orig_state = {}
+        except Exception as exc:  # noqa: BLE001 - never judged against an empty parent
+            return Refusal("E-load", f"the parent's source cannot be loaded: {exc}")
 
     if protected:
         violation = protected_violation(orig_state, state, protected)
@@ -1698,7 +1785,6 @@ def _load_and_check(
                                f"knob {knob_name!r} must retain its value and declaration")
 
     if graders:
-        from refactory_dsh.nn.edits import _graph
         for grader in graders:
             old_node = _graph(orig_state).nodes.get(grader)
             new_node = _graph(state).nodes.get(grader)

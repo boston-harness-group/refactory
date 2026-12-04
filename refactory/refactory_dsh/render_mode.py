@@ -224,6 +224,11 @@ def add_knob_to_declare(source: str, class_name: str, knob_name: str,
             f"        }}"
         )
         return _insert_method(source, cls, new_declare)
+    if isinstance(_find_return_dict(method), ast.Name):
+        # A ``var.pop(name)`` left by an earlier removal would undo the knob again.
+        dropped = drop_knob_stmts(source, class_name, knob_name)
+        if dropped != source:
+            return add_knob_to_declare(dropped, class_name, knob_name, knob)
     if _knob_exists_in_declare(method, knob_name):
         return source
     ret = _find_return_dict(method)
@@ -263,12 +268,73 @@ def add_knob_to_declare(source: str, class_name: str, knob_name: str,
                                     line_budget=100 - len(indent) - len(repr(knob_name)) - 3)
             entry = (f",\n{indent}{knob_name!r}: {rendered}" if multi
                      else f", {knob_name!r}: {rendered}")
-            return _insert_at(source, last.end_lineno or last.lineno,
-                              last.end_col_offset or 0, entry)
+            at = value_end(source, last)  # after any ``)`` the value is written in
+            return source[:at] + entry + source[at:]
         rendered = _render_knob(knob.spec(), knob.default)
         return _insert_at(source, ret.lineno, ret.col_offset + 1,
                           f"{knob_name!r}: {rendered}")
     return source
+
+
+
+def _knob_stmts(method: ast.FunctionDef, var: str, knob_name: str) -> list[ast.stmt]:
+    """The top-level statements of ``method`` that set ``var[knob_name] = ...`` or call
+    ``var.pop(knob_name, ...)``: the lines a later add or remove of that knob replaces."""
+    found: list[ast.stmt] = []
+    for stmt in method.body:
+        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Subscript)
+                and isinstance(stmt.targets[0].value, ast.Name)
+                and stmt.targets[0].value.id == var
+                and isinstance(stmt.targets[0].slice, ast.Constant)
+                and stmt.targets[0].slice.value == knob_name):
+            found.append(stmt)
+        elif (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+              and isinstance(stmt.value.func, ast.Attribute)
+              and stmt.value.func.attr == "pop"
+              and isinstance(stmt.value.func.value, ast.Name)
+              and stmt.value.func.value.id == var
+              and stmt.value.args and isinstance(stmt.value.args[0], ast.Constant)
+              and stmt.value.args[0].value == knob_name):
+            found.append(stmt)
+    return found
+
+
+def drop_knob_stmts(source: str, class_name: str, knob_name: str) -> str:
+    """``source`` without the whole-line ``var[knob_name] = ...`` / ``var.pop(knob_name)``
+    statements of a ``declare()`` that returns a variable, so a knob removed and then
+    added again (or added and then removed) ends as one statement, never an assignment
+    that a later ``pop`` silently undoes."""
+    tree = ast.parse(source)
+    cls = _find_class(tree, class_name)
+    method = _find_method(cls, "declare") if cls is not None else None
+    if method is None:
+        return source
+    ret = _find_return_dict(method)
+    if not isinstance(ret, ast.Name):
+        return source
+    lines = source.splitlines(keepends=True)
+    for stmt in sorted(_knob_stmts(method, ret.id, knob_name),
+                       key=lambda s: s.lineno, reverse=True):
+        del lines[stmt.lineno - 1:(stmt.end_lineno or stmt.lineno)]
+    return "".join(lines)
+
+
+
+def value_end(source: str, value: ast.expr) -> int:
+    """The character offset just past ``value`` as written, with the closing parentheses
+    it is written in (``**(expr)``, ``(2)``): between a dict value's end and the comma or
+    brace after it only whitespace and ``)`` can come."""
+    lines = source.splitlines(keepends=True)
+    line = (value.end_lineno or value.lineno) - 1
+    at = sum(len(lines[i]) for i in range(line)) + len(
+        lines[line].encode()[: value.end_col_offset or 0].decode())
+    scan = at
+    while scan < len(source) and (source[scan].isspace() or source[scan] == ")"):
+        if source[scan] == ")":
+            at = scan + 1
+        scan += 1
+    return at
 
 
 def _insert_at(source: str, lineno: int, col_offset: int, text: str) -> str:

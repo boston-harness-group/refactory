@@ -2449,7 +2449,13 @@ def _first_failing(applier: Applier, parent: Candidate, edits: list[Any]
     from refactory_dsh.nn.core_ops.placement import dead_knob_reason
     from refactory_dsh.optim import repair
 
+    from refactory_dsh.code_edits import Refusal, apply_code_op
+
     state = parent.state
+    # The candidate's code beside its state: an edit "changes nothing" when the code it
+    # makes builds what the code before it built (removing an agent's automatic
+    # system-prompt knob, which the code declares again on every build, is one).
+    code, code_state = parent.source, parent.state
     fixed: list[Any] = []
     # Knobs a protected or grading node reads hold for every edit (E-frozen), judged on
     # the parent, as the attempt path judges them.
@@ -2476,6 +2482,19 @@ def _first_failing(applier: Applier, parent: Candidate, edits: list[Any]
             return index, state, fixed
         if len(edits) > 1 and candidate_id(after) == candidate_id(state):
             return index, state, fixed  # an edit of a bundle that changes nothing
+        code_edit = edit
+        if edit.get("op") == "set_knob" and "patch" in edit:
+            # A text patch reaches the code as the text it makes (as the attempt path
+            # resolves it before patching the code).
+            code_edit = {"op": "set_knob", "name": edit.get("name"),
+                         "value": ((after.get("knobs") or {}).get(edit.get("name")) or {})
+                         .get("value")}
+        patched = apply_code_op(code, parent.class_name, code_edit, package=parent.package,
+                                knob_values=parent.run_inputs or None)
+        if not isinstance(patched, Refusal):
+            if len(edits) > 1 and candidate_id(patched.state) == candidate_id(code_state):
+                return index, state, fixed
+            code, code_state = patched.source, patched.state
         state = after
         fixed.append(edit)
     if nn_edits.protected_violation(parent.state, state, applier.protected):
@@ -2488,7 +2507,9 @@ def _first_failing(applier: Applier, parent: Candidate, edits: list[Any]
                 != (parent.state.get("knobs") or {}).get(name):
             if dead_knob_reason(name, state, parent.state) is not None:
                 return _fuzz_compound_blame(index, edit, edits, parent.state), state, fixed
-    dead = (_dead_edit(fixed, parent.state, state)
+    dead = (_dead_edit(fixed, parent.state, state, source=parent.source,
+                      class_name=parent.class_name, package=parent.package,
+                      knob_values=parent.run_inputs or None)
             if candidate_id(state) != parent.id else None)
     return dead, state, fixed
 

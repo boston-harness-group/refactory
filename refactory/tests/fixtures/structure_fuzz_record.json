@@ -113,11 +113,9 @@
         }
       },
       "reason_codes": [
-        "V2",
         "V5"
       ],
       "reasons": [
-        "V2 [gate4]: node is not reachable from the start node",
         "V5 [gate4]: a gate must not have an unconditional out-edge; every edge out of a gate carries a verdict",
         "V5 [gate4]: a gate needs at least two conditioned out-edges, has 0"
       ],
@@ -177,37 +175,32 @@
       "step": 0
     },
     {
-      "decision": "refused",
+      "decision": "accepted",
       "edit": {
         "after": "load",
         "kind": "agent",
         "op": "insert",
         "takes_over": "load"
       },
-      "reason_codes": [
-        "E-precondition"
-      ],
-      "reasons": [
-        "E-precondition: edge ('load', 'clean', '') already exists"
-      ],
       "seed_name": "fuzz_dataflow",
+      "state_id": "352786ac7a3e",
       "step": 1
     },
     {
       "decision": "refused",
       "edit": {
-        "after": "load",
+        "after": "summarise",
         "kind": "agent",
         "op": "insert",
         "sees": [
-          "raw.txt"
+          "clean.txt"
         ]
       },
       "reason_codes": [
         "E-unread"
       ],
       "reasons": [
-        "E-unread: nothing reads the output of new step 'load_next', so it changes no result (name summarise in 'to' (its prompt gets a section for it))"
+        "E-unread: nothing reads the output of new step 'summarise_next', so it changes no result (give it 'takes_over': summarise)"
       ],
       "seed_name": "fuzz_dataflow",
       "step": 2
@@ -215,20 +208,19 @@
     {
       "decision": "refused",
       "edit": {
-        "id": "clean",
-        "op": "remove_node"
+        "condition": null,
+        "op": "remove_edge",
+        "source": "clean",
+        "target": "summarise"
       },
       "reason_codes": [
         "V2",
-        "V6",
-        "V7"
+        "V6"
       ],
       "reasons": [
         "V2 [emit]: node is not reachable from the start node",
         "V2 [summarise]: node is not reachable from the start node",
-        "V6 [emit]: reads 'summary.txt', which no node on a path from 'load' to a terminal produces",
-        "V6 [summarise]: reads 'clean.txt', which no node on a path from 'load' to a terminal produces",
-        "V7 [depth]: knob is declared but no node consumes it, so moving it cannot change the run"
+        "V6 [emit]: reads 'summary.txt', which no node on a path from 'load' to a terminal produces"
       ],
       "seed_name": "fuzz_dataflow",
       "step": 3
@@ -236,93 +228,66 @@
     {
       "decision": "refused",
       "edit": {
-        "condition": null,
-        "op": "remove_edge",
-        "source": "load",
-        "target": "clean"
+        "kind": "code",
+        "op": "fallback",
+        "step": "load",
+        "tools": [
+          "Bash"
+        ]
+      },
+      "reason_codes": [
+        "E-precondition"
+      ],
+      "reasons": [
+        "E-precondition: 'load' runs outside any per-item pass; a fallback answers for a step that runs once per item"
+      ],
+      "seed_name": "fuzz_dataflow",
+      "step": 4
+    },
+    {
+      "decision": "refused",
+      "edit": {
+        "id": "summarise",
+        "op": "remove_node"
       },
       "reason_codes": [
         "V2",
         "V6"
       ],
       "reasons": [
-        "V2 [clean]: node is not reachable from the start node",
         "V2 [emit]: node is not reachable from the start node",
-        "V2 [summarise]: node is not reachable from the start node",
-        "V6 [emit]: reads 'summary.txt', which no node on a path from 'load' to a terminal produces",
-        "V6 [summarise]: reads 'clean.txt', which no node on a path from 'load' to a terminal produces"
+        "V6 [emit]: reads 'summary.txt', which no node on a path from 'load' to a terminal produces"
       ],
       "seed_name": "fuzz_dataflow",
-      "step": 4
+      "step": 5
     },
     {
       "decision": "accepted",
       "edit": {
-        "node": {
-          "call": "refactory_dsh.snippet:run",
-          "code": "import json\ndef main(inp):\n    text = json.dumps(inp, sort_keys=True, default=str)\n    return {'facts': {'code1_fact': len(text)},\n            'files': {'code1.txt': text[:200]}}\n",
-          "id": "code1",
-          "inputs": [],
-          "kind": "op",
-          "produces": [
-            "code1_fact"
-          ],
-          "reads": [
-            "answer.txt"
-          ],
-          "writes": [
-            "code1.txt"
-          ]
-        },
-        "op": "insert_before",
-        "target": "clean"
-      },
-      "seed_name": "fuzz_dataflow",
-      "state_id": "d83eac209deb",
-      "step": 5
-    },
-    {
-      "decision": "refused",
-      "edit": {
-        "after": "emit",
+        "after": "summarise",
         "kind": "agent",
         "op": "insert",
-        "takes_over": "load"
+        "takes_over": "summarise"
       },
-      "reason_codes": [
-        "E-precondition"
-      ],
-      "reasons": [
-        "E-precondition: edge ('load', 'code1', '') already exists"
-      ],
       "seed_name": "fuzz_dataflow",
+      "state_id": "11c993ca6754",
       "step": 6
     },
     {
       "decision": "refused",
       "edit": {
-        "node": {
-          "id": "pfork2",
-          "kind": "fork",
-          "targets": [
-            "emit",
-            "summarise"
-          ]
-        },
-        "op": "add_node",
-        "position": {
-          "after": "code1"
-        }
+        "condition": "reject",
+        "op": "add_edge",
+        "source": "load",
+        "target": "emit"
       },
       "reason_codes": [
         "V15",
-        "V16"
+        "V4"
       ],
       "reasons": [
         "V15 [emit]: declares ['summary.txt'] as required_reads, which some path to it does not write first; both runtimes refuse to run it without them (a data pass's own files stay inside its pass)",
-        "V15 [summarise]: needs file 'clean.txt', {{cleaned}}, which some path to it does not produce first; an agent's inputs are required (a data pass's own files and facts stay inside its pass). A fact the runtime re-derives before each dispatch belongs in the node's feedback_keys, and an optional one goes inside {% if name %}...{% endif %}",
-        "V16 [pfork2]: a fork's one unconditional out-edge leads to its join, where its branches meet; this fork leads to 'clean', which is not a join",
-        "V16 [pfork2]: fork 'pfork2': branches declare the same produced facts"
+        "V4 [load]: a non-gate node needs at most one out-edge, has 2"
       ],
       "seed_name": "fuzz_dataflow",
       "step": 7
@@ -1355,12 +1320,10 @@
         "op": "remove_knob"
       },
       "reason_codes": [
-        "V14",
-        "V7"
+        "E-noop"
       ],
       "reasons": [
-        "V14 [deep_b]: field binding references undeclared knob 'deep_b__system_prompt'",
-        "V7 [deep_b]: consumes undeclared knob 'deep_b__system_prompt'"
+        "E-noop: remove_knob leaves the state identical to its parent, so it would re-evaluate a candidate already scored"
       ],
       "seed_name": "fuzz_nested_fork",
       "step": 6
@@ -1448,10 +1411,10 @@
         }
       },
       "reason_codes": [
-        "V2"
+        "V15"
       ],
       "reasons": [
-        "V2 [process_c3]: node is not reachable from the start node"
+        "V15 [process_c3]: needs file 'brief.txt', {{brief}}, which some path to it does not produce first; an agent's inputs are required (a data pass's own files and facts stay inside its pass). A fact the runtime re-derives before each dispatch belongs in the node's feedback_keys, and an optional one goes inside {% if name %}...{% endif %}"
       ],
       "seed_name": "fuzz_skip_path",
       "step": 2

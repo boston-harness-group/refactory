@@ -634,7 +634,7 @@ def _removable_step(node_states: Sequence[dict[str, Any]], edges: Sequence[dict[
                     e.get("condition") or e.get("source") in protected
                     or kinds.get(str(e.get("source"))) == "data" for e in into):
             continue
-        if nn_edits.precheck({"op": "remove", "step": node_id}, dict(state)) is None:
+        if _code_precheck({"op": "remove", "step": node_id}, state) is None:
             return node_id
     return None
 
@@ -670,7 +670,7 @@ def _fitting_ids(name: str, ids: Mapping[str, str], node_states: Sequence[dict[s
         named = [example.get(k) for k in ("step", "steps", "after", "before", "fork")]
         if "<" in json.dumps(named) or "<" in json.dumps(list(example.get("to") or {}.values())):
             continue
-        if nn_edits.precheck(example, dict(state)) is None \
+        if _code_precheck(example, state) is None \
                 and _completed(state, [example]) == [example]:
             return option
     return placeholders
@@ -678,6 +678,23 @@ def _fitting_ids(name: str, ids: Mapping[str, str], node_states: Sequence[dict[s
 
 #: How a core operator's refusal names the edit that replaces the step (`core_ops`).
 _REPLACE_HINT = "replace it with "
+
+
+def _code_precheck(edit: dict[str, Any], state: Mapping[str, Any] | None) -> str | None:
+    """``nn.edits.precheck`` with the operator planning on the request's candidate code
+    (``items.EXAMPLE_CODE``), never on graph data; a reason when there is no code."""
+    from refactory_dsh.code_edits import simulate_with_code
+
+    from .items import EXAMPLE_CODE
+
+    code = EXAMPLE_CODE.get()
+    if code is None:
+        return "the candidate has no code to plan on"
+    try:
+        with simulate_with_code(code[0], code[1], package=code[2]):
+            return nn_edits.precheck(edit, dict(state or {}))
+    except Exception as exc:  # noqa: BLE001 - not an example then
+        return str(exc) or type(exc).__name__
 
 
 def checked_hint(reason: str, check: Callable[[dict[str, Any]], Any]) -> str:

@@ -394,8 +394,8 @@ def _grader_side_knobs(state: dict[str, Any], nodes: Sequence[str]) -> dict[str,
 
 
 def _dead_edit(steps: Sequence[dict[str, Any]], start: dict[str, Any],
-               result: dict[str, Any], *, source: str = "",
-               class_name: str = "", package: str = "",
+               result: dict[str, Any], *, source: str,
+               class_name: str, package: str = "",
                knob_values: dict[str, Any] | None = None) -> int | None:
     """The index of a compound proposal's first edit the result does not depend on: the
     other edits, applied without it, reach the same state (a later edit overwrote it or
@@ -404,6 +404,10 @@ def _dead_edit(steps: Sequence[dict[str, Any]], start: dict[str, Any],
     knobs, which already passed it."""
     if len(steps) < 2:
         return None
+    if not source or not class_name:
+        # Without code every subset would fail to apply and count as needed: never a
+        # silent "every edit counts".
+        raise ValueError("_dead_edit needs the parent's source code and class name")
     target = candidate_id(result)
     for index in range(len(steps)):
         state = start
