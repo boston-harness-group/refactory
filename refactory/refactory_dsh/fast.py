@@ -350,7 +350,7 @@ class CreateFastMode(CreateMode):
             knobs.pop(name, None)
         knobs.update({
             "repair_attempts": Knob(2, "int", lo=0, hi=10, description="base repair limit; extra rounds up to repair_cap are granted while making progress"),
-            "repair_cap": Knob(4, "int", lo=0, hi=10, description="hard cap on total repair rounds including progress-based extensions"),
+            "repair_cap": Knob(4, "int", lo=0, hi=10, frozen=True, description="hard cap on total repair rounds including progress-based extensions"),
             "check": Knob("", "str", description="explicit focused check command in the emitted package; empty means not requested"),
             "check_timeout_s": Knob(60, "int", lo=1, hi=600, description="inactivity limit for the explicit focused check (seconds of no output); the shared backstop is the absolute wall cap"),
             "check_attempt_cap": Knob(8, "int", lo=0, description="hard cap on total check attempts including convergence grants; 0 or a value at or below repair_attempts disables the extension"),
@@ -591,7 +591,7 @@ class DesignFastMode(DesignMode):
             knobs.pop(name)
         knobs["repair_attempts"] = Knob(2, "int", lo=0, hi=10, description=(
             "base repair limit; extra rounds up to repair_cap are granted while making progress"))
-        knobs["repair_cap"] = Knob(4, "int", lo=0, hi=10, description=(
+        knobs["repair_cap"] = Knob(4, "int", lo=0, hi=10, frozen=True, description=(
             "hard cap on total repair rounds including progress-based extensions"))
         knobs["check_attempt_cap"] = Knob(8, "int", lo=0, description=(
             "hard cap on total check attempts including convergence grants; "

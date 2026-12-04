@@ -59,13 +59,33 @@ def _prior_findings(facts: dict[str, Any]) -> set[str]:
 def has_progress(prior: set[str], current: set[str]) -> bool:
     """Whether the current set of open findings shows progress over the prior set.
 
-    Progress: at least one finding was fixed (removed), or the set changed
-    (a new finding replaced an old one, meaning the builder addressed something
-    even if it introduced a new issue), or the set shrank.
+    Progress is checked per source (the prefix before the first `:`).  A run is
+    stuck only when EVERY populated source is stuck; progress on any one source
+    — a check finding fixed while a review finding stays — allows the round.
+
+    Within one source, progress means the set changed: a finding was fixed
+    (removed), or a new one replaced an old one, or the set shrank.
     """
     if not prior:
         return True
-    return current != prior
+    return _any_source_progressed(prior, current)
+
+
+def _source_of(fid: str) -> str:
+    """The source prefix of a finding id (e.g. ``chk`` from ``chk:test.py::test_x``)."""
+    prefix, _, _ = fid.partition(":")
+    return prefix if _ else ""
+
+
+def _any_source_progressed(prior: set[str], current: set[str]) -> bool:
+    """Per-source progress: True when at least one source changed its finding set."""
+    sources = {_source_of(f) for f in prior | current}
+    for src in sources:
+        prior_src = {f for f in prior if _source_of(f) == src}
+        current_src = {f for f in current if _source_of(f) == src}
+        if prior_src != current_src:
+            return True
+    return False
 
 
 def record_round(ctx: Any, finding_ids: list[str]) -> None:

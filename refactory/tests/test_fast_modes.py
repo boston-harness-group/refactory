@@ -535,3 +535,59 @@ def test_progress_extension_does_not_double_count_rounds(tmp_path):
 
     rounds = repair_budget.rounds_used(ctx.facts)
     assert rounds == 2, f"expected 2 rounds, got {rounds} (double-counted?)"
+
+
+# ── headless fast-mode gate_strategy auto-proceed ──
+
+
+def test_headless_create_fast_reaches_emit_without_verdicts(tmp_path, monkeypatch):
+    """A headless create_fast run auto-proceeds at gate_strategy without explicit
+    verdicts. The CLI writes gate_strategy=proceed to the steering ledger; here
+    we do the same and verify the walker reaches the emit node."""
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    from refactory_dsh import steering
+
+    good = render(good_files("headless_create"))
+    client = FakeModel([RESEARCH, DESIGN, good, QA_PASS])
+    run = tmp_path / "run"
+    run.mkdir(parents=True, exist_ok=True)
+    steering.Ledger(run).verdict("gate_strategy", "proceed", approval=True)
+    mode = CreateFastMode()
+    state = mode.state_dict()
+    state["knobs"]["single_shot"]["value"] = True
+    mode.load_state_dict(state)
+    result = mode.run(run, model=client,
+                      task={"name": "headless_create", "brief": "a reusable counter"})
+    assert result.exit_ok, result.error
+    emits = [p for p in client.prompts if "write the package" in p.lower() or "current stage" in p.lower()]
+    assert len(emits) >= 1, "the run should reach the emit node"
+
+
+def test_headless_design_fast_reaches_emit_without_verdicts(tmp_path, monkeypatch):
+    """A headless design_fast run auto-proceeds at gate_strategy without explicit
+    verdicts, via the steering ledger."""
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    from refactory_dsh import steering
+
+    good = "===FILE: answer.py===\nassert 1 + 1 == 2\n"
+    client = FakeModel([RESEARCH, DESIGN, good, QA_PASS, VERIFICATION_ANSWER])
+    run = tmp_path / "run"
+    run.mkdir(parents=True, exist_ok=True)
+    steering.Ledger(run).verdict("gate_strategy", "proceed", approval=True)
+    result = DesignFastMode().run(run, model=client,
+                                  task={"name": "headless_design", "brief": "assert two",
+                                        "check": f"{sys.executable} answer.py"})
+    assert result.exit_ok, result.error
+
+
+def test_fast_mode_without_ledger_verdict_stops_at_gate(tmp_path, monkeypatch):
+    """Without the ledger verdict (an interactive run), the walker stops at gate_strategy."""
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+
+    good = "===FILE: answer.py===\nassert 1 + 1 == 2\n"
+    client = FakeModel([RESEARCH, DESIGN, good, QA_PASS, VERIFICATION_ANSWER])
+    run = tmp_path / "run"
+    result = DesignFastMode().run(run, model=client,
+                                  task={"name": "wait_test", "brief": "assert two",
+                                        "check": f"{sys.executable} answer.py"})
+    assert result.gate_stop, "an interactive run should stop at gate_strategy"

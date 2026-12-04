@@ -1641,3 +1641,77 @@ def test_adversarial_runtime_stop_is_still_pass():
         score=None, smoke_score=1.0, returncode=1,
     )
     assert status == "pass", f"runtime stop should be pass, got {status}: {reason}"
+
+
+def test_adversarial_killed_case_is_inconclusive():
+    """A killed (-9) adversarial case is inconclusive, not a finding or a pass."""
+    from refactory_dsh.adversarial import verdict
+
+    status, reason = verdict(
+        {"name": "killed_case", "expect": "fail"},
+        ok=False, timed_out=False, error="killed by signal 9",
+        score=None, smoke_score=1.0, returncode=-9,
+    )
+    assert status == "inconclusive", f"killed case should be inconclusive, got {status}: {reason}"
+    assert "killed" in reason
+
+
+# ── repair progress ids ──
+
+
+def test_same_where_different_text_is_progress():
+    """Two defects at the same where with different text get different content ids,
+    so the second round counts as progress."""
+    from refactory_dsh.repair_budget import content_id, has_progress
+
+    item_a = f"jdg:{content_id('tool.py:5:no test shows built is printed')}"
+    item_b = f"jdg:{content_id('tool.py:5:the greeting is never displayed')}"
+    assert item_a != item_b, "different text at the same where must give different ids"
+    assert has_progress({item_a}, {item_b})
+
+
+def test_per_source_progress_one_stuck_one_changed():
+    """A run is stuck only when NO source made progress. If chk: is the same but rev:
+    changed, the round is allowed."""
+    from refactory_dsh.repair_budget import has_progress
+
+    prior = {"chk:tests/test_a.py::test_a", "rev:abc123"}
+    current = {"chk:tests/test_a.py::test_a", "rev:def456"}
+    assert has_progress(prior, current), "rev: source made progress"
+
+
+def test_per_source_all_stuck_is_no_progress():
+    """When every source's findings are unchanged, the run is stuck."""
+    from refactory_dsh.repair_budget import has_progress
+
+    prior = {"chk:tests/test_a.py::test_a", "rev:abc123"}
+    current = {"chk:tests/test_a.py::test_a", "rev:abc123"}
+    assert not has_progress(prior, current), "no source made progress"
+
+
+def test_check_output_hash_avoids_over_correction():
+    """The combined sendback includes a chk:output: hash so that the same test failing
+    with different output (the builder changed the code) counts as progress. Without
+    this, the progress check blocked a legitimate retry when the same test name appeared
+    in consecutive rounds — the over-correction that caused the self-check test to expect
+    3 records but get only 2."""
+    from refactory_dsh.repair_budget import content_id, has_progress
+
+    test_id = "chk:tests/test_z.py::test_z"
+    round_1_output = f"chk:output:{content_id('assert tool.VERSION == 1 ... AssertionError')}"
+    round_2_output = f"chk:output:{content_id('assert tool.VERSION == 1 ... VERSION is 3')}"
+    prior = {test_id, round_1_output}
+    current = {test_id, round_2_output}
+    assert has_progress(prior, current), (
+        "same test name but different output = progress; without this, the "
+        "combined sendback's progress check blocked a second attempt even when "
+        "the builder changed the code")
+
+
+def test_repair_cap_knob_is_frozen():
+    """repair_cap is a retry limit and must be frozen."""
+    from refactory_dsh.fast import CreateFastMode, DesignFastMode
+
+    for cls in (CreateFastMode, DesignFastMode):
+        knobs = cls.declare()
+        assert knobs["repair_cap"].frozen, f"{cls.__name__}.repair_cap must be frozen"

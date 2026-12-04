@@ -1163,6 +1163,8 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
             ledger = steering.Ledger(workdir)
             for gate, value in config.verdicts.items():
                 ledger.verdict(gate, value, approval=True)
+            if config.fast and "gate_strategy" not in config.verdicts:
+                ledger.verdict("gate_strategy", "proceed", approval=True)
 
             run = mode.run(
                 workdir,

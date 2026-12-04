@@ -899,6 +899,8 @@ def main(argv: list[str] | None = None) -> int:
             ledger = steering.Ledger(workdir)
             for gate, value in verdicts.items():
                 ledger.verdict(gate, value, approval=True)
+            if args.fast and "gate_strategy" not in verdicts:
+                ledger.verdict("gate_strategy", "proceed", approval=True)
 
             if not args.fast:
                 # A gate answered up front shows nobody delivery.md, so the plan is said here (#350).

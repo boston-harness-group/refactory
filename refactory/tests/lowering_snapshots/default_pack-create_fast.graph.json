@@ -774,7 +774,7 @@
       "hi": 10,
       "enum": [],
       "values": [],
-      "frozen": false,
+      "frozen": true,
       "description": "hard cap on total repair rounds including progress-based extensions",
       "required": false
     },

@@ -435,10 +435,16 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     probe = ctx.read_json("probe.json", {}) or {}
     platform = ctx.read_json("platform-cases.json", {}) or {}
     authored = ctx.read_json("authored-cases.json", {}) or {}
+    adversarial_detail = cases.get("status") or "none declared"
+    if cases.get("status") == "inconclusive":
+        inconclusive_cases = [c for c in cases.get("cases", []) if c.get("status") == "inconclusive"]
+        if inconclusive_cases:
+            names = "; ".join(f"{c.get('name', '?')}: {c.get('reason', '?')}" for c in inconclusive_cases)
+            adversarial_detail = f"inconclusive ({names})"
     detail = (f"the package check passed: the structure is sound; the smoke of "
               f"{smoke.get('mode')} finished (score {smoke.get('score')}); the empty-input "
               f"check: {empty.get('status') or 'not run'}; the adversarial cases: "
-              f"{cases.get('status') or 'none declared'}; the input probe: "
+              f"{adversarial_detail}; the input probe: "
               f"{probe.get('status') or 'not run'}; the platform's cases: "
               f"{platform.get('status') or 'not run'}"
               + (f"; the success author's cases (advice for the person): "

@@ -11641,7 +11641,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
     "repair_cap": {
       "default": 4,
       "description": "hard cap on total repair rounds including progress-based extensions",
-      "frozen": false,
+      "frozen": true,
       "kind": "int",
       "range": [
         0,
@@ -11791,7 +11791,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-    "reviewed_schema": "a4c9e64ed31f7314574ac370a8ec7f89f898b3d1ba74d6595f440d564c187507"
+    "reviewed_schema": "be8648e9f6e359a5821cb111cc635ce05ee0fc4371ededeadcf9b4cbc05b943a"
   }
 }
 ```
@@ -13791,7 +13791,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
     "repair_cap": {
       "default": 4,
       "description": "hard cap on total repair rounds including progress-based extensions",
-      "frozen": false,
+      "frozen": true,
       "kind": "int",
       "range": [
         0,
@@ -13914,7 +13914,7 @@ Build a small artifact with one sequential strategist, coder and QA agent, as co
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small artifact with one sequential strategist, coder and QA agent, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none (`worktree=0` writes .factory/artifacts instead; `source_project` copies a directory there). The check runs in that worktree before focused QA. It has no approval gate, so it opens no pull request: the branch is left for you to push. The coder works in a prepared clone of the last attempt, whose diff becomes the attempt.",
-    "reviewed_schema": "0d60e59567f27c9158b96d114d60966c1621a6f053dd580472b2597bb962d6c7"
+    "reviewed_schema": "f250a5a135e9176a64fbefd4121a15bf515358b1e5745e5f73a12578568f59c5"
   }
 }
 ```
@@ -15779,7 +15779,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
     "repair_cap": {
       "default": 4,
       "description": "hard cap on total repair rounds including progress-based extensions",
-      "frozen": false,
+      "frozen": true,
       "kind": "int",
       "range": [
         0,
@@ -15905,7 +15905,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-    "reviewed_schema": "c4542ab377aa950e28c8a45b89150a9898af08ef531eb207cc745b83454653a6"
+    "reviewed_schema": "72b0e7b960942b8d92753535c1968b77b15f2bbab21d0a2d3ddd744ec6f21caf"
   }
 }
 ```

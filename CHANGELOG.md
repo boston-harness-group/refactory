@@ -19,11 +19,14 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 - **The walker now records the gate verdict it took** (#436, route-strategy-merged). Gate events include the actual verdict label, so nodes with multiple conditions targeting the same successor are disambiguated. The runtime-equivalence test's last strict xfail is removed.
 - **Prompt-trim review fixes.** `not_re_run` status handled correctly in evidence audit; template `{% else %}` replaces unsupported `{% if not … %}`; footprint definitions restored in sizer prompt; `knob_advice` moved to hygiene with AST-based unfrozen-speed-knob detection; duplicate `{{review_feedback}}` in judge context removed; reviewer/judge baselines restored with noncompliance lines; health-duties check #3 restored unconditionally; `RESEARCH_SCHEMA` no longer carries a placeholder footprint.
 - **Narration: `start_success_author` classified as building phase.** The success-author op no longer creates a spurious attempt-2 transition in narration, keeping the first builder round as attempt 1.
+- **Content-based finding IDs in gate_judges.** Two defects at the same file location with different descriptions now get distinct IDs (`content_id(where + ':' + what)`), so progress detection treats them separately.
+- **Per-source progress comparison.** Repair-budget progress is checked per source prefix (`chk:`, `rev:`, `jdg:`); any single source progressing keeps the round alive. Previously all sources were pooled, so a stuck check could mask review progress.
+- **Inconclusive adversarial cases in run summary.** Inconclusive adversarial cases now show individual case names and reasons in the check summary and judge prompt, instead of a bare "inconclusive" label.
 
 ### Behaviour changes
 - **Adversarial cases: package-code errors are findings.** An adversarial case whose package fails to load (ImportError, SyntaxError, ModuleNotFoundError) is now a finding, not inconclusive. Only platform failures (no model, budget exhausted, killed process) remain inconclusive. Affects create mode's self-check; packages that loaded before are unaffected.
 - **Model-calling revision comparison is advisory.** A revision of a mode that calls a model no longer refuses the edit on a one-sample score drop; both scores are recorded and the drop is reported as advice. Deterministic modes keep the hard refusal. Turn off with `allow_regression=1`.
-- **`repair_cap` knob for fast modes.** The hard cap on progress-based repair extensions is now configurable via `repair_cap` (default 4, range 0–10). Previously hard-coded to 4. Affects create_fast, design_fast and edit_fast modes; set it to 0 to disable progress extensions.
+- **`repair_cap` knob for fast modes (frozen).** The hard cap on progress-based repair extensions is a frozen knob `repair_cap` (default 4, range 0–10). Previously hard-coded to 4. Frozen: a revision that changes it is refused. Affects create_fast, design_fast and edit_fast modes.
 
 ### Changed
 - **Walker entry points are internal.** `python -m refactory_dsh.design`, `create` and `edit` are internal; the public way is the `refactory` CLI. No behaviour change.
