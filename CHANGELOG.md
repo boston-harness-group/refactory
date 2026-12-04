@@ -4,6 +4,13 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 
 ## Unreleased
 
+### Fixed
+- **Undeclared writes in the run directory are warned** (#436, gap 16). An agent that writes files outside its declared outputs into the run directory now gets a run warning on both runtimes. The warning names the files; it does not fail the step.
+- **The walker now records the gate verdict it took** (#436, route-strategy-merged). Gate events include the actual verdict label, so nodes with multiple conditions targeting the same successor are disambiguated. The runtime-equivalence test's last strict xfail is removed.
+
+### Changed
+- **Walker entry points are internal.** `python -m refactory_dsh.design`, `create` and `edit` are internal; the public way is the `refactory` CLI. No behaviour change.
+
 ### Removed
 - **`--preset structure` is removed.** It was never implemented (it silently meant `broad`). Naming it now fails with a clear message saying to use `--preset broad`.
 - **The `v1/` tree (remote-factory) is removed.** The modules the OpenShell sandbox backend needed have been moved into `refactory_dsh.contained`. Anyone who needs the v1 codebase should use the `v0.5.0` tag.
