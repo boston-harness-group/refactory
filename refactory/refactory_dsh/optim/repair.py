@@ -269,15 +269,12 @@ def wire_file_slots(parent_state: Mapping[str, Any], state: dict[str, Any], *,
             edit = {"op": "insert_before", "target": node_id,
                     "node": file_text_node(reader, matches[0], slot)}
             try:
-                if source:
-                    from refactory_dsh.code_edits import Refusal, apply_code_op
-                    r = apply_code_op(source, class_name, edit, package=package,
-                                      knob_values=knob_values)
-                    if isinstance(r, Refusal):
-                        continue
-                    state, source = r.state, r.source
-                else:
-                    state = nn_edits.apply(edit, state)
+                from refactory_dsh.code_edits import Refusal, apply_code_op
+                r = apply_code_op(source, class_name, edit, package=package,
+                                  knob_values=knob_values)
+                if isinstance(r, Refusal):
+                    continue
+                state, source = r.state, r.source
             except nn_edits.EditError:
                 continue
             added.append(edit)

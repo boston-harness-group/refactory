@@ -1071,15 +1071,12 @@ def _applied(parent_state: Mapping[str, Any] | None, edits: Sequence[Any], *,
     src = source
     try:
         for edit in edits:
-            if src:
-                from refactory_dsh.code_edits import Refusal, apply_code_op
-                r = apply_code_op(src, class_name, edit, package=package,
-                                  knob_values=knob_values)
-                if isinstance(r, Refusal):
-                    return None
-                state, src = r.state, r.source
-            else:
-                state = nn_edits.apply(edit, state)
+            from refactory_dsh.code_edits import Refusal, apply_code_op
+            r = apply_code_op(src, class_name, edit, package=package,
+                              knob_values=knob_values)
+            if isinstance(r, Refusal):
+                return None
+            state, src = r.state, r.source
     except Exception:  # an edit the current operators refuse: no state diff then
         return None
     return dict(state)

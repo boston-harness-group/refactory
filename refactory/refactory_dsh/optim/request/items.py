@@ -38,18 +38,23 @@ def _completed(state: Mapping[str, Any], bundle: list[dict[str, Any]]
     knobs' values (which say what a prompt takes) returns it as it is."""
     from refactory_dsh.nn import core_ops
 
+    from refactory_dsh.code_edits import Refusal, apply_code_op, source_for_state
+
     bundle = [dict(edit) for edit in bundle]
     if not state.get("knobs"):
         return bundle
+    src, cls_name, pkg = source_for_state(state)
     for _ in range(2 * len(bundle) + 2):
         states, current = [], dict(state)
+        cur_src = src
         try:
             for edit in bundle:
-                current = nn_edits.apply(edit, current)
+                r = apply_code_op(cur_src, cls_name, edit, package=pkg)
+                if isinstance(r, Refusal):
+                    raise nn_edits.EditError(r.message, code=r.code)
+                current, cur_src = r.state, r.source
                 states.append(current)
         except nn_edits.EditError as exc:
-            # An operator's own refusal here (a take-over that reaches nothing) is not
-            # shown; another error is this sketch state's, for the example's own check.
             return None if exc.code == "E-precondition" else bundle
         except Exception:  # noqa: BLE001 - not this check's to judge
             return bundle

@@ -200,16 +200,13 @@ def count(steps: Sequence[Any], parent_state: Mapping[str, Any] | None, *,
     states: list[Mapping[str, Any]] = [dict(parent_state or {})]
     for edit in steps:
         try:
-            if source:
-                from refactory_dsh.code_edits import Refusal, apply_code_op
-                result = apply_code_op(source, class_name, edit, package=package,
-                                      knob_values=knob_values)
-                if isinstance(result, Refusal):
-                    break
-                source = result.source
-                states.append(result.state)
-            else:
-                states.append(nn_edits.apply(edit, states[-1]))
+            from refactory_dsh.code_edits import Refusal, apply_code_op
+            result = apply_code_op(source, class_name, edit, package=package,
+                                  knob_values=knob_values)
+            if isinstance(result, Refusal):
+                break
+            source = result.source
+            states.append(result.state)
         except Exception:  # noqa: BLE001 - the refusal is another check's to say
             break
     applied = len(states) - 1

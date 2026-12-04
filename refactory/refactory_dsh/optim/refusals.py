@@ -411,15 +411,12 @@ def _dead_edit(steps: Sequence[dict[str, Any]], start: dict[str, Any],
         try:
             for other, edit in enumerate(steps):
                 if other != index:
-                    if src:
-                        from refactory_dsh.code_edits import Refusal, apply_code_op
-                        r = apply_code_op(src, class_name, edit, package=package,
-                                          knob_values=knob_values)
-                        if isinstance(r, Refusal):
-                            raise nn_edits.EditError(r.message, code=r.code)
-                        state, src = r.state, r.source
-                    else:
-                        state = nn_edits.apply(edit, state)
+                    from refactory_dsh.code_edits import Refusal, apply_code_op
+                    r = apply_code_op(src, class_name, edit, package=package,
+                                      knob_values=knob_values)
+                    if isinstance(r, Refusal):
+                        raise nn_edits.EditError(r.message, code=r.code)
+                    state, src = r.state, r.source
         except Exception:  # noqa: BLE001 - the others need this one: it counts
             continue
         if candidate_id(state) == target:
