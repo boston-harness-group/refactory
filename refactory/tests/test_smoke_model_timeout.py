@@ -109,7 +109,7 @@ def test_smoke_result_includes_sample_info(tmp_path: Path) -> None:
         pkg = types.SimpleNamespace(name="testpkg")
         return pkg, _SimpleMode
 
-    sample_info = {"item_limit": 2, "items": ["q0", "q1"], "nodes": ["data"], "per_node": {}, "warnings": []}
+    sample_info = {"item_limit": 3, "items": ["q0", "q1", "q2"], "nodes": ["data"], "per_node": {}, "warnings": []}
 
     with (
         patch.object(registry, "resolve", fake_resolve),
@@ -119,7 +119,7 @@ def test_smoke_result_includes_sample_info(tmp_path: Path) -> None:
 
     assert mock_ss.called
     assert "smoke_sample" in result
-    assert "2 items" in result["smoke_sample"]
+    assert "3 items" in result["smoke_sample"]
 
 
 def test_smoke_no_model_skips_sample(tmp_path: Path) -> None:
@@ -136,4 +136,55 @@ def test_smoke_no_model_skips_sample(tmp_path: Path) -> None:
 
     assert not mock_ss.called
     assert "smoke_sample" not in result
+
+
+def test_external_smoke_uses_mode_smoke_items_knob(tmp_path: Path) -> None:
+    """``package smoke`` reads the mode's ``smoke_items`` knob so the external
+    and internal smokes sample the same items.
+
+    Mutation: reverting ``_mode_smoke_items`` to the constant ``SMOKE_ITEMS``
+    would pass 3 instead of 5, failing the assertion on the third argument.
+    """
+    class _KnobMode(_SimpleMode):
+        def state_dict(self) -> dict[str, Any]:
+            state = super().state_dict()
+            state["knobs"]["smoke_items"] = {"value": 5, "type": "int"}
+            return state
+
+    def fake_resolve(_project: Path, _ident: str) -> tuple[Any, type]:
+        pkg = types.SimpleNamespace(name="testpkg")
+        return pkg, _KnobMode
+
+    sample_info = {"item_limit": 5, "items": ["q0", "q1", "q2", "q3", "q4"],
+                   "nodes": ["data"], "per_node": {}, "warnings": []}
+
+    with (
+        patch.object(registry, "resolve", fake_resolve),
+        patch("refactory_dsh.sandbox.smoke_sample", return_value=sample_info) as mock_ss,
+    ):
+        result = registry.smoke(tmp_path, "testpkg/fast", model=True, client=_FakeClient())
+
+    assert mock_ss.called
+    actual_items = mock_ss.call_args[0][2]
+    assert actual_items == 5, f"expected smoke_items=5 from knob, got {actual_items}"
+    assert "5 items" in result["smoke_sample"]
+
+
+def test_external_smoke_defaults_to_module_constant_without_knob(tmp_path: Path) -> None:
+    """Without a ``smoke_items`` knob the external smoke uses the module default (3)."""
+    def fake_resolve(_project: Path, _ident: str) -> tuple[Any, type]:
+        pkg = types.SimpleNamespace(name="testpkg")
+        return pkg, _SimpleMode
+
+    sample_info = {"item_limit": 3, "items": ["q0", "q1", "q2"],
+                   "nodes": ["data"], "per_node": {}, "warnings": []}
+
+    with (
+        patch.object(registry, "resolve", fake_resolve),
+        patch("refactory_dsh.sandbox.smoke_sample", return_value=sample_info) as mock_ss,
+    ):
+        registry.smoke(tmp_path, "testpkg/fast", model=True, client=_FakeClient())
+
+    actual_items = mock_ss.call_args[0][2]
+    assert actual_items == 3, f"expected default smoke_items=3, got {actual_items}"
 

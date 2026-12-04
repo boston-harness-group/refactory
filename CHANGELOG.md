@@ -24,6 +24,7 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 - **Inconclusive adversarial cases in run summary.** Inconclusive adversarial cases now show individual case names and reasons in the check summary and judge prompt, instead of a bare "inconclusive" label.
 
 ### Behaviour changes
+- **`package smoke` uses the mode's `smoke_items` knob.** External `package smoke --model` now samples the same number of items as the internal create smoke (the mode's `smoke_items` knob, default 3). Previously it used a hardcoded constant of 2, so per-item parity between internal and external smokes was not shown.
 - **Adversarial cases: package-code errors are findings.** An adversarial case whose package fails to load (ImportError, SyntaxError, ModuleNotFoundError) is now a finding, not inconclusive. Only platform failures (no model, budget exhausted, killed process) remain inconclusive. Affects create mode's self-check; packages that loaded before are unaffected.
 - **Model-calling revision comparison is advisory.** A revision of a mode that calls a model no longer refuses the edit on a one-sample score drop; both scores are recorded and the drop is reported as advice. Deterministic modes keep the hard refusal. Turn off with `allow_regression=1`.
 - **`repair_cap` knob for fast modes (frozen).** The hard cap on progress-based repair extensions is a frozen knob `repair_cap` (default 4, range 0–10). Previously hard-coded to 4. Frozen: a revision that changes it is refused. Affects create_fast, design_fast and edit_fast modes.

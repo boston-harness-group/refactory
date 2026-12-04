@@ -511,7 +511,16 @@ def render_catalogue(project: Path) -> str:
     return "\n".join(lines) + "\n" if lines else "no packages installed\n"
 
 
-SMOKE_ITEMS = 2
+SMOKE_ITEMS = 3
+
+
+def _mode_smoke_items(mode: Any) -> int:
+    """The mode's declared smoke_items knob value, or the module default."""
+    knobs = (mode.state_dict().get("knobs") or {})
+    entry = knobs.get("smoke_items")
+    if isinstance(entry, dict) and "value" in entry:
+        return int(entry["value"])
+    return SMOKE_ITEMS
 
 
 def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = None) -> dict[str, Any]:
@@ -522,8 +531,8 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
     caller already settled its route; otherwise one is built on the stored choice.
 
     When ``model`` is true, :func:`~refactory_dsh.sandbox.smoke_sample` limits each
-    data node to :data:`SMOKE_ITEMS` items so the smoke checks the package works
-    without running the whole dataset.
+    data node to the mode's ``smoke_items`` knob value so the smoke checks the
+    package works without running the whole dataset.
     """
     import sys
     import tempfile
@@ -560,7 +569,7 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
         if model:
             from refactory_dsh.sandbox import smoke_sample
 
-            sample = smoke_sample(mode, Path(tmp), SMOKE_ITEMS)
+            sample = smoke_sample(mode, Path(tmp), _mode_smoke_items(mode))
         result = mode.evaluate(Path(tmp), model=client, on_item=on_item)
     # A person who fixed a package whose run's smoke failed clears the listing's mark by
     # smoking it here; a package with nothing recorded is left as it is (dm-264).
