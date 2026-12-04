@@ -514,8 +514,23 @@ def render_catalogue(project: Path) -> str:
 SMOKE_ITEMS = 3
 
 
-def _mode_smoke_items(mode: Any) -> int:
-    """The mode's declared smoke_items knob value, or the module default."""
+def _smoke_receipt(name: str, project: Path | None = None) -> dict[str, Any]:
+    """The internal smoke's receipt from ``.origin.json``, recorded at delivery."""
+    path = _origin_file(name, project)
+    if path is None:
+        return {}
+    try:
+        origin = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return {}
+    return origin.get("smoke_receipt") or {} if isinstance(origin, dict) else {}
+
+
+def _mode_smoke_items(mode: Any, receipt: dict[str, Any] | None = None) -> int:
+    """The item count the internal smoke used, from the recorded receipt when present,
+    else the mode's declared ``smoke_items`` knob, else the module default."""
+    if receipt and receipt.get("smoke_items") is not None:
+        return int(receipt["smoke_items"])
     knobs = (mode.state_dict().get("knobs") or {})
     entry = knobs.get("smoke_items")
     if isinstance(entry, dict) and "value" in entry:
@@ -533,6 +548,10 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
     When ``model`` is true, :func:`~refactory_dsh.sandbox.smoke_sample` limits each
     data node to the mode's ``smoke_items`` knob value so the smoke checks the
     package works without running the whole dataset.
+
+    When the package's ``.origin.json`` carries a ``smoke_receipt`` (recorded at
+    delivery), the external smoke reuses the internal smoke's item count and split
+    parameters so the two exercise exactly the same items.
     """
     import sys
     import tempfile
@@ -546,8 +565,14 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
 
         client = DshModelClient()
 
+    receipt = _smoke_receipt(package.name, Path(project))
+    split = receipt.get("split") or {}
+    holdout = split.get("holdout") if split else None
+    parts_manifest = split.get("parts_manifest") if split else None
+
     on_item = None
     sample: dict[str, Any] = {}
+    item_scores: dict[str, float] = {}
     if model:
         route = client.route() if callable(getattr(client, "route", None)) else {}
         provider = route.get("provider", "")
@@ -562,21 +587,36 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
             elif event == "finish":
                 ok = kw.get("ok", True)
                 tag = "ok" if ok else "failed"
-                print(f"  item {index + 1}/{total} ({item_id}) {tag}",
+                score = kw.get("score")
+                if score is not None:
+                    item_scores[item_id] = score
+                print(f"  item {index + 1}/{total} ({item_id}) {tag}"
+                      + (f" score={score}" if score is not None else ""),
                       file=sys.stderr, flush=True)
 
+    smoke_items = _mode_smoke_items(mode, receipt)
+    no_receipt = not receipt
     with tempfile.TemporaryDirectory(prefix="refactory-smoke-") as tmp:
-        if model:
+        if model or receipt:
             from refactory_dsh.sandbox import smoke_sample
 
-            sample = smoke_sample(mode, Path(tmp), _mode_smoke_items(mode))
+            sample = smoke_sample(mode, Path(tmp), smoke_items,
+                                  holdout=holdout, parts_manifest=parts_manifest)
         result = mode.evaluate(Path(tmp), model=client, on_item=on_item)
+        if result.exit_ok and not item_scores:
+            for record in getattr(result, "item_records", None) or []:
+                if isinstance(record, dict) and record.get("id") and record.get("score") is not None:
+                    item_scores[str(record["id"])] = record["score"]
+            if not item_scores:
+                _collect_item_scores(Path(tmp), item_scores)
     # A person who fixed a package whose run's smoke failed clears the listing's mark by
     # smoking it here; a package with nothing recorded is left as it is (dm-264).
     if result.exit_ok and smoke_state(package.name, Path(project)) != SMOKE_PASSED:
         root = where(package.name, Path(project))
         if root is not None and (root / ORIGIN).is_file():
             record_smoke(root, SMOKE_PASSED)
+    sampled_ids = sorted({item_id for ids in (sample.get("per_node") or {}).values()
+                          for item_id in ids}) if sample else []
     return {
         "mode": identifier,
         "package": package.name,
@@ -589,7 +629,28 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
         "iterations": result.iterations,
         **({"smoke_sample": f"{len(sample.get('items', []))} items (limit {sample['item_limit']})"}
            if sample else {}),
+        "item_ids": sampled_ids,
+        "item_scores": item_scores if item_scores else None,
+        **({"note": "no smoke receipt on this package; using default split"}
+           if no_receipt and model else {}),
     }
+
+
+def _collect_item_scores(workdir: Path, item_scores: dict[str, float]) -> None:
+    """Read per-item scores from the run's item_records.json when the on_item callback
+    did not capture them (deterministic runs without a model client)."""
+    path = workdir / "item_records.json"
+    if not path.is_file():
+        return
+    try:
+        records = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(records, list):
+        return
+    for record in records:
+        if isinstance(record, dict) and record.get("id") and record.get("score") is not None:
+            item_scores[str(record["id"])] = record["score"]
 
 
 # ── the lifecycle ──────────────────────────────────────────────────────────

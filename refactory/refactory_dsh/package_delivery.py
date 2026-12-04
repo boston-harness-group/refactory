@@ -212,6 +212,13 @@ def _origin(ctx: Any, shared: Path) -> dict[str, Any]:
     origin["trust"] = "generated"
     origin["confined"] = True
     origin.pop("promoted_at", None)
+    smoke_receipt = ctx.read_json("smoke.json", None)
+    if isinstance(smoke_receipt, dict) and smoke_receipt.get("ok"):
+        origin["smoke_receipt"] = {
+            "smoke_items": smoke_receipt.get("item_limit"),
+            "split": smoke_receipt.get("split"),
+            "sampled_items": smoke_receipt.get("sampled_items"),
+        }
     return origin
 
 
