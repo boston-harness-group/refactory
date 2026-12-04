@@ -494,7 +494,11 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
                 "===DELETE: <relative path>=== on its own, to remove a file.\n"
                 "Prefer ===EDIT: for a file that exists: retyping a long file risks changing lines you "
                 "did not mean to. Never copy the read tool's line numbers, or a note such as "
-                "'(line truncated to 2000 chars)', into a block."
+                "'(line truncated to 2000 chars)', into a block.\n"
+                "Scripts are run as `python <path>` from the repo root, so "
+                "sys.path[0] is the script's own directory, not the repo root; "
+                "a script in a subdirectory that imports a repo-root module "
+                "must add the root to sys.path explicitly."
                 + snapshot_scope
             )}
 

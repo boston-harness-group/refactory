@@ -2509,6 +2509,82 @@ def prepare_check(ctx: Any) -> Any:
         return "draft"
 
 
+def _script_import_probe(ctx: Any) -> str | None:
+    """Check that generated scripts import-resolve from their own directory.
+
+    When Python runs ``python path/to/script.py``, ``sys.path[0]`` is the
+    script's directory (``path/to/``), not the working directory.  A script
+    that imports a module at the repo root must add the root to ``sys.path``
+    explicitly.  This probe catches the mismatch before the self-check or
+    reviews, so the builder gets an actionable message on the first attempt.
+    """
+    import ast
+    import sys as _sys
+
+    from refactory_dsh import base_check
+
+    found = worktree.recorded(ctx.workdir)
+    if found is None:
+        return None
+    root = Path(found.path)
+    changed = base_check._all_changed_files(root, found.base)
+    for rel in changed:
+        if not rel.endswith(".py"):
+            continue
+        script_dir = Path(rel).parent
+        if script_dir == Path("."):
+            continue
+        script_file = root / rel
+        if not script_file.is_file():
+            continue
+        try:
+            tree = ast.parse(script_file.read_text(), rel)
+        except SyntaxError:
+            continue
+        path_fixed_at = _sys_path_modify_line(tree)
+        for node in ast.iter_child_nodes(tree):
+            if path_fixed_at is not None and node.lineno >= path_fixed_at:
+                break
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                names = [node.module]
+            for name in names:
+                top = name.split(".")[0]
+                if top in _sys.stdlib_module_names:
+                    continue
+                at_root = (root / top).is_dir() or (root / f"{top}.py").is_file()
+                in_script_dir = ((root / script_dir / top).is_dir()
+                                 or (root / script_dir / f"{top}.py").is_file())
+                if at_root and not in_script_dir:
+                    return (
+                        f"{rel}:{node.lineno}: `import {name}` resolves from the "
+                        f"repo root but not from {script_dir}/ — when run as "
+                        f"`python {rel}`, sys.path[0] is {script_dir}/, not the "
+                        f"repo root; add the repo root to sys.path explicitly "
+                        f"(e.g. `sys.path.insert(0, os.path.dirname("
+                        f"os.path.dirname(os.path.abspath(__file__))))`)"
+                    )
+    return None
+
+
+def _sys_path_modify_line(tree: Any) -> int | None:
+    """The first line that modifies ``sys.path``, or None."""
+    import ast
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute):
+            continue
+        if node.attr not in ("insert", "append", "extend"):
+            continue
+        val = node.value
+        if (isinstance(val, ast.Attribute) and val.attr == "path"
+                and isinstance(val.value, ast.Name) and val.value.id == "sys"):
+            return node.lineno
+    return None
+
+
 def _prepare_attempt(ctx: Any) -> Any:
     """`prepare_check`'s work: prepare the attempt, then self-check it or check it whole."""
     import uuid
@@ -2578,6 +2654,30 @@ def _prepare_attempt(ctx: Any) -> Any:
             empty_prepass.digest_text = (
                 f"generate put back everything this attempt changed (empty diff); {why}")
             return _early_stop(ctx, empty_prepass, prev_record, saved_base_unavailable)
+    # Probe generated scripts for import errors under the platform's sys.path.
+    import_problem = _script_import_probe(ctx)
+    if import_problem is not None:
+        used = _fixups_used(ctx)
+        allowed = int(ctx.knob("self_check_fixups", 2))
+        run_used = int(ctx.facts.get("total_self_check_fixups_used") or 0)
+        run_cap = allowed * int(ctx.knob("check_attempts", 3))
+        if used < allowed and run_used < run_cap:
+            ctx.write_text("check.txt", import_problem + "\n")
+            ctx.set_fact("validation", import_problem)
+            ctx.set_fact("self_check_fixup_count", used + 1)
+            ctx.set_fact("total_self_check_fixups_used", run_used + 1)
+            entry = {
+                "attempt": int(ctx.facts.get("attempts_used", 0)) + 1,
+                "commit": str(ctx.facts.get("commit") or ""),
+                "fixups_before": used,
+                "selection": [], "how_selected": {"script_import_probe": True},
+                "ran": [], "cut": [], "commands": [],
+                "notes": ["script import probe"],
+                "limit_s": 0, "duration_s": 0, "timings": [],
+                "failing_ids": [], "inherited_filtered": [], "base": "",
+            }
+            _record_self_check(ctx, {**entry, "outcome": "import_error_fixup"})
+            return Verdict("reloop", import_problem)
     return _fixup_self_check(ctx, command, check_timeout, prev_record, saved_base_unavailable,
                              attempt)
 
