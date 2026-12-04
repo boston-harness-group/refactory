@@ -774,3 +774,188 @@ def test_mutation_check_break_tree_hash_match(tmp_path, monkeypatch):
     })
     reused2 = package_check._builder_reusable(ctx)
     assert reused2 is None, "mismatched tree hash must prevent reuse"
+
+
+# ── Part 5: working-copy tree hash (real git, no mocks) ─────────────────────
+
+import subprocess
+
+
+def _init_repo(path: Path) -> Path:
+    """Create a real git repo at ``path`` with an initial commit."""
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", str(path)], capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(path), "config", "user.email", "test@test"],
+                   capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(path), "config", "user.name", "test"],
+                   capture_output=True, check=True)
+    (path / "hello.py").write_text("print('hello')\n")
+    subprocess.run(["git", "-C", str(path), "add", "-A"], capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(path), "commit", "-m", "init", "--no-gpg-sign"],
+                   capture_output=True, check=True)
+    # Exclude .refactory/ as clones do.
+    exclude = path / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    with exclude.open("a") as f:
+        f.write("/.refactory/\n")
+    return path
+
+
+def _commit_tree(repo: Path) -> str:
+    """The committed tree hash (HEAD^{tree})."""
+    return subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD^{tree}"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+
+def test_uncommitted_edits_then_commit_reuses(tmp_path):
+    """Self-check on uncommitted edits, then commit those exact edits:
+    prepare_check reuses because the committed tree matches the saved key."""
+    from refactory_dsh import clones, package_check, self_check_command, worktree
+
+    repo = _init_repo(tmp_path / "repo")
+
+    # Builder edits a file (uncommitted).
+    (repo / "hello.py").write_text("print('world')\n")
+
+    # _tree_hash now returns the working-copy tree (including uncommitted edit).
+    wc_tree = self_check_command._tree_hash(repo)
+    assert wc_tree != _commit_tree(repo), "working-copy tree should differ from HEAD"
+
+    # Save a builder pass keyed on that working-copy tree.
+    receipts = {"smoke.json": {"ok": True, "score": 0.9}}
+    package_check.save_builder_pass(repo, wc_tree, "builder-wc", receipts)
+
+    # Builder commits those exact edits.
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "edit", "--no-gpg-sign"],
+                   capture_output=True, check=True)
+
+    # The committed tree should now equal the saved key.
+    committed_tree = _commit_tree(repo)
+    assert committed_tree == wc_tree, (
+        "committed tree should match the working-copy tree the self-check saved")
+
+    # _builder_reusable should find the pass.
+    run = tmp_path / "run"
+    run.mkdir()
+    found = SimpleNamespace(path=str(repo), head="ignored", base="base")
+    commit = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=True).stdout.strip()
+    ctx = SimpleNamespace(
+        workdir=run,
+        facts={"name": "pkg", "commit": commit},
+    )
+    import unittest.mock
+    with unittest.mock.patch.object(worktree, "recorded", return_value=found):
+        reused = package_check._builder_reusable(ctx)
+    assert reused is not None, "prepare_check should reuse the builder's pass"
+    assert reused["receipts"]["smoke.json"]["score"] == 0.9
+
+
+def test_uncommitted_edits_reverted_no_reuse(tmp_path):
+    """Self-check on uncommitted edits, then revert so the commit equals old HEAD:
+    NO reuse, because the saved key (working-copy with edits) differs from the
+    committed tree (old HEAD)."""
+    from refactory_dsh import clones, package_check, self_check_command, worktree
+
+    repo = _init_repo(tmp_path / "repo")
+    old_committed_tree = _commit_tree(repo)
+
+    # Builder edits a file (uncommitted).
+    (repo / "hello.py").write_text("print('reverted')\n")
+    wc_tree = self_check_command._tree_hash(repo)
+    assert wc_tree != old_committed_tree
+
+    # Save a builder pass keyed on the working-copy tree (with edits).
+    receipts = {"smoke.json": {"ok": True, "score": 0.5}}
+    package_check.save_builder_pass(repo, wc_tree, "builder-reverted", receipts)
+
+    # Builder reverts the edit — the committed tree stays the old HEAD tree.
+    (repo / "hello.py").write_text("print('hello')\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "noop", "--allow-empty", "--no-gpg-sign"],
+                   capture_output=True, check=True)
+
+    committed_tree = _commit_tree(repo)
+    assert committed_tree == old_committed_tree, "committed tree should equal old HEAD"
+    assert committed_tree != wc_tree, "committed tree should NOT equal the saved key"
+
+    # _builder_reusable should NOT find the pass.
+    run = tmp_path / "run"
+    run.mkdir()
+    found = SimpleNamespace(path=str(repo), head="ignored", base="base")
+    commit = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=True).stdout.strip()
+    ctx = SimpleNamespace(
+        workdir=run,
+        facts={"name": "pkg", "commit": commit},
+    )
+    import unittest.mock
+    with unittest.mock.patch.object(worktree, "recorded", return_value=found):
+        reused = package_check._builder_reusable(ctx)
+    assert reused is None, "reverted edits must NOT reuse the builder's pass"
+
+
+def test_untracked_file_changes_the_key(tmp_path):
+    """An untracked new file changes the working-copy tree hash."""
+    from refactory_dsh import self_check_command
+
+    repo = _init_repo(tmp_path / "repo")
+    tree_before = self_check_command._tree_hash(repo)
+
+    (repo / "new_file.py").write_text("x = 1\n")
+    tree_after = self_check_command._tree_hash(repo)
+
+    assert tree_before != tree_after, "untracked file should change the tree hash"
+
+
+def test_scratch_files_dont_change_key_or_appear_in_commit(tmp_path):
+    """The self-check's own scratch files (.refactory/self-check/…, BUILDER_PASS)
+    don't change the tree hash and don't appear in the committed tree."""
+    from refactory_dsh import package_check, self_check_command
+
+    repo = _init_repo(tmp_path / "repo")
+    tree_before = self_check_command._tree_hash(repo)
+
+    # Write scratch files the self-check creates.
+    scratch = repo / ".refactory" / "self-check" / "abc123"
+    scratch.mkdir(parents=True)
+    (scratch / "smoke.json").write_text('{"ok": true}')
+    (scratch / "brief.json").write_text('{"name": "test"}')
+    package_check.save_builder_pass(repo, "abc123", "builder-abc", {"smoke.json": {"ok": True}})
+
+    tree_after = self_check_command._tree_hash(repo)
+    assert tree_before == tree_after, (
+        ".refactory/ files must not change the tree hash")
+
+    # Also verify they won't appear in a commit.
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], capture_output=True, check=True)
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain"],
+        capture_output=True, text=True, check=True).stdout
+    assert ".refactory" not in status, ".refactory/ files should be excluded from git"
+
+
+def test_mutation_head_tree_breaks_reuse_tests(tmp_path):
+    """Mutation: if _tree_hash used HEAD^{tree} instead of the working-copy tree,
+    the first two tests (uncommitted-then-commit reuse, revert-no-reuse) would fail.
+    This test proves HEAD^{tree} gives the wrong answer for uncommitted edits."""
+    repo = _init_repo(tmp_path / "repo")
+
+    # With uncommitted edits, HEAD^{tree} stays the same but the working copy changes.
+    head_tree_before = _commit_tree(repo)
+    (repo / "hello.py").write_text("print('mutated')\n")
+    head_tree_after = _commit_tree(repo)
+
+    assert head_tree_before == head_tree_after, (
+        "HEAD^{tree} doesn't change on uncommitted edits — that's the bug")
+
+    # But the working-copy tree DOES change.
+    from refactory_dsh import self_check_command
+    wc_tree = self_check_command._tree_hash(repo)
+    assert wc_tree != head_tree_before, (
+        "working-copy tree must differ from HEAD^{tree} when files are edited")

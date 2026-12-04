@@ -129,13 +129,20 @@ def _changed_files(root: Path, base: str) -> list[str]:
 
 
 def _tree_hash(root: Path) -> str:
-    """The tree hash of HEAD in ``root``'s checkout, or empty."""
+    """The tree hash of the WORKING COPY in ``root``, uncommitted and untracked files
+    included, ``.refactory/`` and environments excluded — the same content
+    ``clones.tree_of`` and the materialise/commit step hash.
+
+    Uses a temporary index so the clone's real index and HEAD are untouched.
+    The key must reflect what the self-check actually checked (the working copy),
+    not what was last committed (``HEAD^{tree}``), so that a later commit of the
+    same content reuses receipts, and a commit of different content does not.
+    """
+    from refactory_dsh import clones
+
     try:
-        return subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "HEAD^{tree}"],
-            capture_output=True, text=True, timeout=30, check=True,
-        ).stdout.strip()
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        return clones.tree_of(root)
+    except (ValueError, OSError):
         return ""
 
 
