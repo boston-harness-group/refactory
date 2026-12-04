@@ -7,36 +7,37 @@ the loop operator's line states the cap and verdict the loop builds.
 
 from __future__ import annotations
 
-import copy
 import json
 from pathlib import Path
 
 import structure_fuzz as sf
+from conftest import seed_candidate
 from refactory_dsh import registry
 from refactory_dsh.nn import core_ops
 from refactory_dsh.nn import edits as nn_edits
-from refactory_dsh.optim import Candidate, Optimizer, Proposal
+from refactory_dsh.optim import Optimizer, Proposal
+from refactory_dsh.optim import base as base_mod
 
 MODE = "livemath/skill_graph"
 
 
-def _start_state() -> dict:
+def _seed():
+    """The mode's seed candidate: its code, and the state that code builds."""
     _package, mode = registry.resolve(Path("."), MODE)
-    return mode().state_dict()
+    return seed_candidate(mode())
 
 
-def _check(state: dict, protected=()):
-    """An attempt's verdict on the real state, as the loop's `edit_check` gives it."""
-    parent = Candidate.from_state(copy.deepcopy(state))
+def _check(parent, protected=()):
+    """An attempt's verdict on the seed candidate, as the loop's `edit_check` gives it."""
     return lambda edit: Optimizer().attempt(Proposal(edit=edit), parent, (), False, (),
                                             protected=tuple(protected), record=False)
 
 
-def _outcome(edit: dict, state: dict, protected: tuple = (), step: str = "") -> str | None:
+def _outcome(edit: dict, parent, protected: tuple = (), step: str = "") -> str | None:
     """An attempt's verdict on one edit (`Optimizer.attempt`), as the section's reason
     text: None when it is accepted."""
-    verdict = Optimizer().attempt(Proposal(edit=edit), Candidate.from_state(copy.deepcopy(state)),
-                                  (), False, (), protected=protected, record=False)
+    verdict = Optimizer().attempt(Proposal(edit=edit), parent, (), False, (),
+                                  protected=protected, record=False)
     if not isinstance(verdict, list):
         return None
     return "; ".join(str(r).removeprefix("E-precondition: ") for r in verdict)
@@ -45,14 +46,15 @@ def _outcome(edit: dict, state: dict, protected: tuple = (), step: str = "") -> 
 def test_a_replacing_hint_is_held_to_the_attempt_s_checks_not_only_the_graph_s():
     """The operators' precheck knows the graph only: for a protected step it would name a
     split an attempt refuses (E-protected). The attempt checks the hinted edit itself."""
-    state = _start_state()
+    parent = _seed()
     rewire = {"op": "rewire", "step": "decide", "sees": ["task"]}
-    assert '"op": "rewire"' in nn_edits.precheck(rewire, state).split(core_ops.OWN_TEXT_HINT)[1]
-    reason = _outcome(rewire, state, protected=("decide",))
+    assert '"op": "rewire"' in nn_edits.precheck(rewire, parent.state).split(
+        core_ops.OWN_TEXT_HINT)[1]
+    reason = _outcome(rewire, parent, protected=("decide",))
     assert "giving it its own text is refused too (E-protected" in reason, reason
     assert core_ops.OWN_TEXT_HINT not in reason
     # A code replacement refused the same way leaves no note about its default code.
-    reason = _outcome({"op": "remove", "step": "prepare"}, state, protected=("data",))
+    reason = _outcome({"op": "remove", "step": "prepare"}, parent, protected=("data",))
     assert "replacing it is refused too (E-protected: node 'data'" in reason, reason
     assert "default code" not in reason and '"op": "split"' not in reason
 
@@ -73,17 +75,21 @@ def test_the_loop_line_states_the_cap_and_verdict_the_loop_builds():
 
 
 def test_a_replacing_hint_whose_edit_fails_to_expand_says_it_is_refused(monkeypatch):
-    state = _start_state()
-    real = nn_edits.apply
+    """The operators' precheck checks the hinted edit's precondition only; applying it to
+    the candidate's code is the attempt's check (`checked_hint`), so an edit that fails to
+    expand there is said to be refused, not named."""
+    real = base_mod._apply_via_code
 
-    def apply(edit, state, *args, **kwargs):
+    def apply(edit, *args, **kwargs):
         if edit.get("op") == "split" and edit.get("step") == "prepare":
-            raise nn_edits.EditError("E-wiring: the code step would read nothing")
-        return real(edit, state, *args, **kwargs)
+            raise nn_edits.EditError("the code step would read nothing", code="E-wiring")
+        return real(edit, *args, **kwargs)
 
-    monkeypatch.setattr(nn_edits, "apply", apply)
-    reason = nn_edits.precheck({"op": "remove", "step": "prepare"}, state)
-    assert "replacing it is refused too (E-wiring: the code step would read nothing)" in reason
+    monkeypatch.setattr(base_mod, "_apply_via_code", apply)
+    reason = _outcome({"op": "remove", "step": "prepare"}, _seed())
+    assert "replacing it is refused too (E-wiring: the code step would read nothing)" in reason, \
+        reason
+    assert '"op": "split"' not in reason, reason
 
 
 def test_a_code_replacing_hint_is_checked_without_a_code_dry_run_and_says_so(monkeypatch):
@@ -101,9 +107,8 @@ def test_a_code_replacing_hint_is_checked_without_a_code_dry_run_and_says_so(mon
     monkeypatch.setattr(checks, "code_dry_run", spy)
     optimizer = Optimizer()
     optimizer.recorded_inputs = lambda candidate: {"run": "x", "passes": {}}
-    state = _start_state()
     verdict = optimizer.attempt(Proposal(edit={"op": "remove", "step": "prepare"}),
-                                Candidate.from_state(state), (), False, (), record=False)
+                                _seed(), (), False, (), record=False)
     reason = verdict[0]
     assert '"into": [{"kind": "code"}]} (not dry-run) (its default code' in reason, reason
     assert given and all(recorded is None for recorded in given), given
@@ -165,13 +170,13 @@ def test_an_unreadable_graph_gives_placeholder_examples_and_warns(caplog):
 # ── the graph's facts in the reference (`base.graph_facts`) ──────────────────
 
 
-def _facts(state: dict, protected=()) -> list[str]:
+def _facts(parent, protected=()) -> list[str]:
     from refactory_dsh.optim import base
     from refactory_dsh.optim.memory import state_view
 
-    view = state_view(state)
+    view = state_view(parent.state)
     return base.graph_facts(view.node_states, view.edges, view.knobs,
-                            nn_edits.catalogue("broad"), _check(state, protected))
+                            nn_edits.catalogue("broad"), _check(parent, protected))
 
 
 def test_the_facts_name_what_sees_task_gives_on_this_pipeline():
@@ -181,12 +186,13 @@ def test_the_facts_name_what_sees_task_gives_on_this_pipeline():
     from refactory_dsh.nn.graph import Graph
     from refactory_dsh.nn.operators import TASK_MEANING
 
-    state = _start_state()
+    parent = _seed()
+    state = parent.state
     names = sorted(name for _kind, name in core_ops._task_inputs(
         Graph.from_state(state["graph"]), state))
     assert names == ["user_prompt"]
     assert ('- `"sees": ["task"]` gives a new step user_prompt, where it is there before the '
-            f"step: {TASK_MEANING}.") in _facts(state)
+            f"step: {TASK_MEANING}.") in _facts(parent)
 
 
 def test_the_facts_say_what_a_new_branch_of_a_fork_can_see():
@@ -194,17 +200,17 @@ def test_the_facts_say_what_a_new_branch_of_a_fork_can_see():
             "compare_task), hypotheses_prompt@notes_prompts (+knob hypotheses_task), "
             "precision_prompt@notes_prompts (+knob precision_task), user_prompt@prepare, "
             "compare_notes.txt@compare, current_item.json@data; \"task\" gives user_prompt."
-            ) in _facts(_start_state())
+            ) in _facts(_seed())
 
 
 def test_the_facts_give_each_refusal_in_the_attempts_own_words():
-    facts = "\n".join(_facts(_start_state()))
+    parent = _seed()
+    facts = "\n".join(_facts(parent))
     compare = next(line for line in facts.splitlines() if line.startswith("- `compare`:"))
     assert "remove is refused (" in compare and "leaves steps without an input only it makes" \
         in compare, compare
     # Every refusal said is the attempt's own: each listed edit is refused by it.
-    state = _start_state()
-    check = _check(state)
+    check = _check(parent)
     assert isinstance(check({"op": "remove", "step": "compare"}), list)
 
 
@@ -217,11 +223,12 @@ def test_a_fact_that_cannot_be_worked_out_says_so_and_is_kept_for_the_journal():
     def broken(edit):
         raise RuntimeError("no verdict")
 
-    view = state_view(_start_state())
+    state = _seed().state
+    view = state_view(state)
     failures: list = []
     facts = base.graph_facts(view.node_states, view.edges, view.knobs,
                              nn_edits.catalogue("broad"), broken, failures)
-    steps = [n for n, s in _start_state()["graph"]["nodes"].items()
+    steps = [n for n, s in state["graph"]["nodes"].items()
              if s.get("kind") in ("agent", "op")]
     for step in steps:
         row = next(line for line in facts if line.startswith(f"- `{step}`:"))
@@ -236,9 +243,10 @@ def test_a_graph_or_task_input_that_does_not_read_back_says_so(monkeypatch):
     from refactory_dsh.optim import base
     from refactory_dsh.optim.memory import state_view
 
-    view = state_view(_start_state())
+    parent = _seed()
+    view = state_view(parent.state)
     args = (view.node_states, view.edges, view.knobs, nn_edits.catalogue("broad"),
-            _check(_start_state()))
+            _check(parent))
 
     def boom(*_a, **_k):
         raise ValueError("unreadable")
@@ -271,7 +279,7 @@ def test_the_loop_journals_a_fact_it_could_not_work_out(tmp_path, monkeypatch):
     loop = strategies.create("default", MODE, LoopConfig(
         epochs=1, batch_size=1, optimizer="random", seed=1, runs_root=tmp_path,
         edit_preset="broad"), project=Path("."))
-    seed = Candidate.from_state(loop.mode.state_dict())
+    seed = seed_candidate(loop.mode)
     loop.population.append(seed)
     ctx = loop._context()
     assert any("not worked out (RuntimeError: no verdict)" in line for line in ctx.graph_facts)

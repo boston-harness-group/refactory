@@ -850,21 +850,43 @@ def _offset(source: str, lineno: int, col_bytes: int) -> int:
             + len(lines[lineno - 1].encode()[:col_bytes].decode()))
 
 
-def _remove_dict_entry(source: str, class_name: str, knob_name: str) -> str | None:
-    """``source`` with the literal entry ``knob_name: ...`` cut from declare()'s dict by
-    its exact span (its comma with it), whatever the layout; ``None`` when the knob is
-    not one literal entry there."""
-    tree = parse_source(source)
-    try:
-        method, _cls = _find_declare_body(source, class_name)
-    except AnchorError:
-        return None
-    ret = _find_return_dict_node(method)
-    if isinstance(ret, ast.Name):
-        ret = _resolve_local_to_dict(method, ret, tree)
-    if not isinstance(ret, ast.Dict):
-        return None
+def _ordered_layers(node: ast.expr) -> list[ast.Dict]:
+    """Every dict literal that feeds declare()'s returned dict, in source order (a later
+    key wins): the dict itself, dicts merged into it with ``**{...}``, and the dict an
+    earlier patch's filter wraps (``{k: v for k, v in ({...}).items() if ...}``), never
+    a dict passed as an argument to a call (a ``Knob(...)``'s own fields)."""
+    found: list[ast.Dict] = []
 
+    def visit(n: ast.AST) -> None:
+        if isinstance(n, ast.Call):
+            for sub in (n.func, *n.args):  # the receiver of ``(...).items()`` only
+                if isinstance(n.func, ast.Attribute) and sub is n.func:
+                    visit(n.func.value)
+            return
+        if isinstance(n, ast.Dict):
+            found.append(n)
+            for key, value in zip(n.keys, n.values):
+                if key is None:
+                    visit(value)
+            return
+        for child in ast.iter_child_nodes(n):
+            visit(child)
+
+    visit(node)
+    return sorted(found, key=lambda d: (d.lineno, d.col_offset))
+
+
+def _entry_name(tree: ast.Module, key: ast.expr | None) -> str | None:
+    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+        return key.value
+    if isinstance(key, ast.Name):
+        return _resolve_constant(tree, key)
+    return None
+
+
+def _cut_entry(source: str, tree: ast.Module, ret: ast.Dict, knob_name: str) -> str | None:
+    """``source`` with the entry ``knob_name: ...`` of the dict literal ``ret`` cut by its
+    exact span (its comma with it); ``None`` when ``ret`` has no such entry."""
     def start_of(i: int) -> int:
         key = ret.keys[i]
         if key is not None:
@@ -883,12 +905,7 @@ def _remove_dict_entry(source: str, class_name: str, knob_name: str) -> str | No
         return value_end(source, ret.values[i])
 
     for i, key in enumerate(ret.keys):
-        name = None
-        if isinstance(key, ast.Constant) and isinstance(key.value, str):
-            name = key.value
-        elif isinstance(key, ast.Name):
-            name = _resolve_constant(tree, key)
-        if name != knob_name:
+        if _entry_name(tree, key) != knob_name:
             continue
         if i + 1 < len(ret.keys):
             cut = (start_of(i), start_of(i + 1))
@@ -907,6 +924,31 @@ def _remove_dict_entry(source: str, class_name: str, knob_name: str) -> str | No
                 text = text[:opening] + "{}" + text[close:]
         return text
     return None
+
+
+def _remove_dict_entry(source: str, class_name: str, knob_name: str) -> str | None:
+    """``source`` with every literal entry ``knob_name: ...`` cut from declare()'s dict,
+    including dicts merged into it with ``**{...}`` (an earlier patch writes those), by
+    exact spans, whatever the layout; ``None`` when the knob is no literal entry there."""
+    changed = False
+    while True:
+        tree = parse_source(source)
+        try:
+            method, _cls = _find_declare_body(source, class_name)
+        except AnchorError:
+            return None
+        ret = _find_return_dict_node(method)
+        if isinstance(ret, ast.Name):
+            ret = _resolve_local_to_dict(method, ret, tree)
+        if not isinstance(ret, ast.Dict):
+            return source if changed else None
+        for layer in _ordered_layers(ret):
+            cut = _cut_entry(source, tree, layer, knob_name)
+            if cut is not None:
+                source, changed = cut, True
+                break
+        else:
+            return source if changed else None
 
 
 def remove_knob(source: str, class_name: str, knob_name: str) -> str:
@@ -955,16 +997,15 @@ def set_knob_default(source: str, class_name: str, knob_name: str,
     ret_dict = _find_return_dict_node(method)
 
     if isinstance(ret_dict, ast.Dict):
-        for key_node, value_node in zip(ret_dict.keys, ret_dict.values):
-            resolved = None
-            if isinstance(key_node, ast.Constant) and isinstance(key_node.value, str):
-                resolved = key_node.value
-            elif isinstance(key_node, ast.Name):
-                resolved = _resolve_constant(tree, key_node)
-            if resolved != knob_name:
-                continue
-            return _patch_knob_default(source, tree, value_node, knob_name,
-                                       class_name, value)
+        # The entry Python keeps is the last one in evaluation order, a ``**{...}``
+        # merge's entries in their place: that one is patched, never a new duplicate.
+        winner = None
+        for layer in _ordered_layers(ret_dict):
+            for key_node, value_node in zip(layer.keys, layer.values):
+                if _entry_name(tree, key_node) == knob_name:
+                    winner = value_node if _later(value_node, winner) else winner
+        if winner is not None:
+            return _patch_knob_default(source, tree, winner, knob_name, class_name, value)
 
     if isinstance(ret_dict, ast.Name):
         resolved_dict = _resolve_local_to_dict(method, ret_dict, tree)
@@ -1011,6 +1052,13 @@ def set_knob_default(source: str, class_name: str, knob_name: str,
     raise AnchorError(
         f"knob {knob_name!r} not anchorable in {class_name}.declare()"
     )
+
+
+def _later(node: ast.expr, other: ast.expr | None) -> bool:
+    """Whether ``node`` comes after ``other`` in the source (a later dict entry wins)."""
+    if other is None:
+        return True
+    return (node.lineno, node.col_offset) > (other.lineno, other.col_offset)
 
 
 def _patch_knob_default(
@@ -1303,7 +1351,20 @@ def _apply_set_knob(
 
     if "value" not in op:
         return Refusal("E-knob", "set_knob needs a 'value'")
-    value = op["value"]
+    # The same rules the knob and its readers set as on any route: declared, not
+    # frozen, read by a node, within bounds, keeping its prompt's template slots
+    # (``E-knob``), asked of what the code builds now, before any patch.
+    from refactory_dsh.nn.edits import EditError, checked_knob_value
+
+    try:
+        _mode, current = load_mode_from_source(source, class_name, package=package,
+                                               knob_values=knob_values)
+    except Exception as exc:  # noqa: BLE001 - the parent's code does not load
+        return Refusal("E-load", f"cannot load source: {exc}")
+    try:
+        value = checked_knob_value(current, {**op, "name": name})
+    except EditError as exc:
+        return Refusal(exc.code or "E-knob", str(exc))
 
     try:
         source = _ensure_declare_override(source, class_name)

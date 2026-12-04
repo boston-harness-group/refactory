@@ -30,6 +30,7 @@ from refactory_dsh.optim import base, checks, repair
 
 import structure_fuzz as sf
 import structure_fuzz_graphs as fg
+from conftest import candidate_with_source, seed_candidate
 
 REPO = Path(__file__).resolve().parents[2]
 SPINE = shutil.which("node") is not None and (
@@ -39,17 +40,22 @@ needs_spine = pytest.mark.skipif(not SPINE, reason="the spine drain needs Node a
 sandbox = pytest.mark.skipif(not snippet.available()[0], reason="no code-node sandbox here")
 
 
-def _attempt(state: dict[str, Any], edit: Any, *, optimizer: Optimizer | None = None,
+def _attempt(parent: Candidate, edit: Any, *, optimizer: Optimizer | None = None,
              protected: tuple[str, ...] = ()) -> Candidate | list[str]:
-    """`Optimizer.attempt` on ``state``, as the outer loop calls it (nobody answers gates)."""
-    parent = Candidate.from_state(state)
+    """`Optimizer.attempt` on the candidate ``parent`` (its code), as the outer loop calls
+    it (nobody answers gates)."""
     proposal = Proposal(edit=edit, parent=parent.id)
     return (optimizer or Optimizer()).attempt(proposal, parent, (), True, (), [parent.id],
-                                              seed_state=state, protected=protected)
+                                              seed_state=parent.state, protected=protected)
 
 
 def _state(seed: str) -> dict[str, Any]:
     return sf.seeds()[seed].state()
+
+
+def _seed(seed: str) -> Candidate:
+    """The fuzz seed as a candidate: its mode's real code and what that code builds."""
+    return sf.Applier(sf.seeds()[seed]).seed_candidate()
 
 
 # ── the wiring blocks: collect and select, on both runtimes ────────────────
@@ -255,8 +261,8 @@ def test_place_output_puts_a_fact_in_the_next_model_steps_prompt_knob():
 
 
 def test_a_target_naming_a_steps_file_is_read_as_that_step():
-    state = _state("fuzz_dataflow")
-    child = _attempt(state, {"op": "insert_after", "target": "clean.txt", "node": fg.op(
+    parent = _seed("fuzz_dataflow")
+    child = _attempt(parent, {"op": "insert_after", "target": "clean.txt", "node": fg.op(
         "tidy", reads=("clean.txt",), writes=("tidy.txt",), produces=("tidied",)).to_state()})
     assert isinstance(child, Candidate), child
     assert child.own_edits()[0]["target"] == "clean"
@@ -265,14 +271,14 @@ def test_a_target_naming_a_steps_file_is_read_as_that_step():
 
 
 def test_a_taken_id_is_renamed_unless_another_edit_names_it():
-    state = _state("fuzz_dataflow")
+    parent = _seed("fuzz_dataflow")
     node = fg.op("clean", reads=("raw.txt",), writes=("extra.txt",), produces=("extra",)).to_state()
-    child = _attempt(state, {"op": "insert_after", "target": "load", "node": node})
+    child = _attempt(parent, {"op": "insert_after", "target": "load", "node": node})
     assert isinstance(child, Candidate), child
     assert child.own_edits()[0]["node"]["id"] == "clean2"
     assert any("node id 'clean' is already a step's" in r for r in child.repairs)
     # Another edit of the bundle names the id: which node it means is not clear.
-    named = _attempt(state, {"edits": [
+    named = _attempt(parent, {"edits": [
         {"op": "insert_after", "target": "load", "node": node},
         {"op": "remove_edge", "source": "clean", "target": "summarise"}]})
     assert isinstance(named, list) and named[0].startswith("E-node"), named
@@ -282,20 +288,20 @@ def test_a_taken_id_is_renamed_unless_another_edit_names_it():
 def test_a_new_node_with_the_id_of_the_step_its_edit_is_about_is_refused_not_renamed():
     """``insert_after done`` with a node called ``done`` may mean "replace done": it is
     refused with why, never turned into a second step ``done2``."""
-    state = _state("fuzz_fork_join")
+    parent = _seed("fuzz_fork_join")
     node = fg.op("done", reads=("answer.txt",), produces=("finished",)).to_state()
-    refused = _attempt(state, {"op": "insert_after", "target": "done", "node": node})
+    refused = _attempt(parent, {"op": "insert_after", "target": "done", "node": node})
     assert isinstance(refused, list) and refused[0].startswith("E-node"), refused
     assert "is the step this edit is about" in refused[0]
     # Resolved from a file name first, the target is still the step it names.
-    refused = _attempt(state, {"op": "insert_before", "target": "answer.txt", "node": fg.agent(
+    refused = _attempt(parent, {"op": "insert_before", "target": "answer.txt", "node": fg.agent(
         "decide", "Decide", writes="draft.txt").to_state()})
     assert isinstance(refused, list) and "is the step this edit is about" in refused[0], refused
 
 
 def test_a_knob_set_to_its_own_value_in_a_bundle_is_dropped_and_said():
-    state = _state("fuzz_dataflow")
-    child = _attempt(state, {"edits": [{"op": "set_knob", "name": "depth", "value": 2},
+    parent = _seed("fuzz_dataflow")
+    child = _attempt(parent, {"edits": [{"op": "set_knob", "name": "depth", "value": 2},
                                        {"op": "set_knob", "name": "depth", "value": 4}]})
     assert isinstance(child, Candidate), child
     assert child.own_edits() == [{"op": "set_knob", "name": "depth", "value": 4}]
@@ -310,7 +316,7 @@ def test_a_slot_naming_a_file_gets_the_files_whole_text_and_runs_on_both_runtime
     walker and (with the workspace installed) on the spine beside it."""
     applier = sf.Applier(sf.seeds()["fuzz_dataflow"])
     applier.optimizer.answered_gates = False
-    seed = Candidate.from_state(applier.seed_state)
+    seed = applier.seed_candidate()
     critic = fg.agent("critic", "Critique the raw notes:\n{{raw}}", writes="critic.txt").to_state()
     child = applier.attempt(seed, {"op": "insert_after", "target": "clean", "node": critic},
                             {seed.id})
@@ -335,12 +341,12 @@ def test_a_slot_repair_that_would_rewire_a_protected_step_is_not_made():
     """With ``clean`` protected, a file_text op put before ``summarise`` would rewire
     clean's out-edge (the same insert written by hand is refused E-protected): the slot is
     left for the validator to refuse (V15), not wired."""
-    state = _state("fuzz_dataflow")
-    value = state["knobs"]["summarise__system_prompt"]["value"] + "\nRaw notes: {{raw}}"
+    parent = _seed("fuzz_dataflow")
+    value = parent.state["knobs"]["summarise__system_prompt"]["value"] + "\nRaw notes: {{raw}}"
     edit = {"op": "set_knob", "name": "summarise__system_prompt", "value": value}
-    refused = _attempt(state, edit, protected=("clean",))
+    refused = _attempt(parent, edit, protected=("clean",))
     assert isinstance(refused, list) and refused[0].startswith("V15"), refused
-    child = _attempt(state, edit)
+    child = _attempt(parent, edit)
     assert isinstance(child, Candidate) and child.repairs, child
 
 
@@ -352,22 +358,23 @@ def test_fork_branches_and_join_sources_are_not_slot_wired():
     setup = graph.nodes["setup"]
     graph.nodes["setup"] = nn.Node.from_state({**setup.to_state(),
                                                "writes": ["brief.txt", "notes.txt"]})
-    state = {**state, "graph": graph.to_state()}
+    # The seed with setup also writing notes.txt, adopted as code once.
+    parent = candidate_with_source({**state, "graph": graph.to_state()})
 
     def with_notes(knob: str) -> dict[str, Any]:
         return {"op": "set_knob", "name": knob,
-                "value": state["knobs"][knob]["value"] + "\nNotes: {{notes}}"}
+                "value": parent.state["knobs"][knob]["value"] + "\nNotes: {{notes}}"}
 
-    refused = _attempt(state, with_notes("left__system_prompt"))
+    refused = _attempt(parent, with_notes("left__system_prompt"))
     assert isinstance(refused, list) and all(r.startswith("V15") for r in refused), refused
     assert not any("left_notes_text" in r for r in refused), "no step put in front of a branch"
-    child = _attempt(state, with_notes("decide__system_prompt"))
+    child = _attempt(parent, with_notes("decide__system_prompt"))
     assert isinstance(child, Candidate) and "decide_notes_text" in child.state["graph"]["nodes"]
 
 
 def test_a_file_two_steps_write_is_not_read_as_either():
-    state = _state("fuzz_gates")  # polish and rough both write polished.txt
-    refused = _attempt(state, {"op": "insert_after", "target": "polished.txt",
+    parent = _seed("fuzz_gates")  # polish and rough both write polished.txt
+    refused = _attempt(parent, {"op": "insert_after", "target": "polished.txt",
                                "node": fg.op("tidy", produces=("tidied",)).to_state()})
     assert isinstance(refused, list) and refused[0].startswith("E-precondition"), refused
 
@@ -377,27 +384,28 @@ def test_a_slot_with_two_matching_files_is_left_for_the_validator():
     graph = nn.Graph.from_state(state["graph"])
     load = graph.nodes["load"]
     graph.nodes["load"] = nn.Node.from_state({**load.to_state(), "writes": ["raw.txt", "raw.md"]})
-    state = {**state, "graph": graph.to_state()}
+    # The seed with load also writing raw.md, adopted as code once.
+    parent = candidate_with_source({**state, "graph": graph.to_state()})
     critic = fg.agent("critic", "Critique {{raw}}", writes="critic.txt").to_state()
-    refused = _attempt(state, {"op": "insert_after", "target": "clean", "node": critic})
+    refused = _attempt(parent, {"op": "insert_after", "target": "clean", "node": critic})
     assert isinstance(refused, list) and refused[0].startswith("V15"), refused
 
 
 def test_a_patch_whose_target_is_not_in_the_knob_is_refused_with_why():
-    state = _state("fuzz_dataflow")
-    child = _attempt(state, {"op": "insert_after", "target": "clean", "node": fg.agent(
+    parent = _seed("fuzz_dataflow")
+    child = _attempt(parent, {"op": "insert_after", "target": "clean", "node": fg.agent(
         "note", "Note {{cleaned}}", writes="note.txt").to_state()})
     assert isinstance(child, Candidate), child
     patch = {"op": "set_knob", "name": "note__system_prompt",
              "patch": [{"kind": "replace", "target": "not in the text", "content": "x"}]}
-    refused = _attempt(child.state, patch)
+    refused = _attempt(child, patch)
     assert isinstance(refused, list) and refused[0].startswith("E-patch"), refused
     assert "'not in the text'" in refused[0]
-    empty = _attempt(child.state, {**patch, "patch": [{"kind": "replace", "target": "",
+    empty = _attempt(child, {**patch, "patch": [{"kind": "replace", "target": "",
                                                        "content": "x"}]})
     assert isinstance(empty, list) and "has no target text" in empty[0], empty
     # A patch that says what to do with a missing target is held to what it says.
-    skipped = _attempt(child.state, {**patch, "config": {"on_missing": "skip"}})
+    skipped = _attempt(child, {**patch, "config": {"on_missing": "skip"}})
     assert isinstance(skipped, list) and skipped[0].startswith("E-noop"), skipped
 
 
@@ -408,15 +416,15 @@ def test_regression_a_split_bundle_whose_later_edit_removes_the_orphaned_knob_is
     """A split that leaves a knob read by nothing, in a bundle whose next edit removes that
     knob, is judged on the bundle's end state (it used to be refused by the split's
     precondition, before the removal ran)."""
-    state = _state("fuzz_dataflow")
+    parent = _seed("fuzz_dataflow")
     split = {"op": "split", "target": "clean", "into": [
         fg.op("trim", reads=("raw.txt",), writes=("trimmed.txt",)).to_state(),
         fg.op("shape", reads=("trimmed.txt",), writes=("clean.txt",),
               produces=("cleaned",)).to_state()]}
-    child = _attempt(state, {"edits": [split, {"op": "remove_knob", "name": "depth"}]})
+    child = _attempt(parent, {"edits": [split, {"op": "remove_knob", "name": "depth"}]})
     assert isinstance(child, Candidate), child
     assert "depth" not in child.state["knobs"] and "clean" not in child.state["graph"]["nodes"]
-    alone = _attempt(state, split)
+    alone = _attempt(parent, split)
     assert isinstance(alone, list) and alone[0].startswith("V7 [depth]"), alone
 
 
@@ -452,7 +460,7 @@ def test_a_machine_with_no_sandbox_refuses_the_code_dry_run(tmp_path, monkeypatc
     recorded = _recorded(tmp_path, {"id": "one", "parts": ["a", "b"]})
     optimizer = Optimizer()
     optimizer.recorded_inputs = lambda cid: recorded
-    refused = _attempt(_state("fuzz_data_pass"),
+    refused = _attempt(_seed("fuzz_data_pass"),
                        {"op": "insert_after", "target": "read_item", "node": _code_op(MISREAD)},
                        optimizer=optimizer, protected=("items", "check"))
     assert isinstance(refused, list) and refused[0].startswith("E-code-run"), refused
@@ -467,14 +475,14 @@ def test_regression_a_code_op_that_misreads_its_input_file_is_refused_before_sco
     recorded = _recorded(tmp_path, {"id": "one", "parts": ["a", "b"]})
     optimizer = Optimizer()
     optimizer.recorded_inputs = lambda cid: recorded
-    refused = _attempt(_state("fuzz_data_pass"),
+    refused = _attempt(_seed("fuzz_data_pass"),
                        {"op": "insert_after", "target": "read_item", "node": _code_op(MISREAD)},
                        optimizer=optimizer, protected=("items", "check"))
     assert isinstance(refused, list) and refused[0].startswith("E-code-run"), refused
     assert "AttributeError" in refused[0] and "at line 4" in refused[0]
     assert "item 'one_0'" in refused[0]
     fixed = MISREAD.replace("item['parts'].items()", "item['parts']")
-    child = _attempt(_state("fuzz_data_pass"),
+    child = _attempt(_seed("fuzz_data_pass"),
                      {"op": "insert_after", "target": "read_item", "node": _code_op(fixed)},
                      optimizer=optimizer, protected=("items", "check"))
     assert isinstance(child, Candidate) and child.notes == [], child
@@ -482,14 +490,14 @@ def test_regression_a_code_op_that_misreads_its_input_file_is_refused_before_sco
 
 @sandbox
 def test_the_code_dry_run_is_skipped_with_a_note_when_nothing_was_recorded(tmp_path):
-    child = _attempt(_state("fuzz_data_pass"),
+    child = _attempt(_seed("fuzz_data_pass"),
                      {"op": "insert_after", "target": "read_item", "node": _code_op(MISREAD)},
                      protected=("items", "check"))
     assert isinstance(child, Candidate), child
     assert child.notes and "code dry run skipped for count" in child.notes[0]
     optimizer = Optimizer()
     optimizer.recorded_inputs = lambda cid: {}
-    child = _attempt(_state("fuzz_data_pass"),
+    child = _attempt(_seed("fuzz_data_pass"),
                      {"op": "insert_after", "target": "read_item", "node": _code_op(MISREAD)},
                      optimizer=optimizer, protected=("items", "check"))
     assert isinstance(child, Candidate) and "has no recorded inputs" in child.notes[0], child
@@ -515,20 +523,22 @@ def test_the_dry_run_uses_a_real_walker_runs_item_files_and_never_its_item_facts
     directory's facts.json is the run's, copied when the pass began (the first item has
     none, the second the first's)."""
     state, recorded = _walked_parent(tmp_path)
+    parent = _seed("fuzz_data_pass")
+    assert parent.state == state, "the walked state is what the seed's code builds"
     optimizer = Optimizer()
     optimizer.recorded_inputs = lambda cid: recorded
     misread = ("import json\n"
                "def main(inp):\n"
                "    item = json.loads(inp['files']['current_item.json'])\n"
                "    return {'facts': {'part_count': len(item['question'].items())}}\n")
-    refused = _attempt(state, {"op": "insert_after", "target": "read_item",
+    refused = _attempt(parent, {"op": "insert_after", "target": "read_item",
                                "node": _code_op(misread)},
                        optimizer=optimizer, protected=("items", "check"))
     assert isinstance(refused, list) and refused[0].startswith("E-code-run"), refused
     assert "'str' object has no attribute 'items'" in refused[0] and "item 'one_0'" in refused[0]
     uses_fact = {**_code_op("def main(inp):\n    return {'facts': {'part_count': "
                             "len(inp['facts']['question'])}}\n"), "inputs": ["question"]}
-    child = _attempt(state, {"op": "insert_after", "target": "read_item", "node": uses_fact},
+    child = _attempt(parent, {"op": "insert_after", "target": "read_item", "node": uses_fact},
                      optimizer=optimizer, protected=("items", "check"))
     assert isinstance(child, Candidate), child
     assert "reads the fact(s) question" in child.notes[0], child.notes
@@ -543,7 +553,7 @@ def test_the_dry_run_refuses_a_result_its_node_cannot_use(tmp_path, returned):
     optimizer = Optimizer()
     optimizer.recorded_inputs = lambda cid: recorded
     code = f"def main(inp):\n    return {returned}\n"
-    refused = _attempt(_state("fuzz_data_pass"),
+    refused = _attempt(_seed("fuzz_data_pass"),
                        {"op": "insert_after", "target": "read_item", "node": _code_op(code)},
                        optimizer=optimizer, protected=("items", "check"))
     assert isinstance(refused, list) and refused[0].startswith("E-code-run"), refused
@@ -552,27 +562,28 @@ def test_the_dry_run_refuses_a_result_its_node_cannot_use(tmp_path, returned):
 def test_gates_the_parent_already_has_are_not_judged_for_who_answers_them():
     """The seed's own person- and agent-answered gates are the author's: an unrelated edit
     on that graph is not refused E-gate-kind."""
-    state = _state("fuzz_gates")
+    parent = _seed("fuzz_gates")
     edit = {"op": "set_knob", "name": "redo__system_prompt", "value": "Redo it carefully."}
-    assert isinstance(_attempt(state, edit), Candidate)
+    assert isinstance(_attempt(parent, edit), Candidate)
 
 
 def test_regression_a_loop_gated_by_a_gate_nobody_answers_is_refused():
     """A loop whose gate an agent answers passes every rule and then fails every item in a
     headless run; it is refused before scoring, and a verdict gate is accepted."""
-    state = _state("fuzz_dataflow")
+    parent = _seed("fuzz_dataflow")
     loop = {"op": "loop", "target": "summarise",
             "gate": {"id": "summary_check", "kind": "gate", "gate_kind": "agent",
                      "max_iterations": 2, "notes": "is the summary complete?"}}
-    refused = _attempt(state, loop)
+    refused = _attempt(parent, loop)
     assert isinstance(refused, list) and refused[0].startswith("E-gate-kind"), refused
     assert "'summary_check' is answered by 'agent'" in refused[0]
     verdict = {**loop, "gate": {"id": "summary_check", "kind": "gate",
                                 "evaluator": snippet.VERDICT, "reads": ["summary.txt"],
                                 "required_reads": ["summary.txt"], "max_iterations": 2}}
-    assert isinstance(_attempt(state, verdict), Candidate)
+    assert isinstance(_attempt(parent, verdict), Candidate)
     # The schema such a run is shown offers neither answered gate kind.
-    text = "\n".join(base._node_specs(state["graph"]["nodes"].values(), person_gates=False))
+    text = "\n".join(base._node_specs(parent.state["graph"]["nodes"].values(),
+                                      person_gates=False))
     assert "`gate (agent)`" not in text and "`gate (user)`" not in text
 
 
@@ -703,7 +714,7 @@ def test_repair_calls_are_bounded_per_proposal_and_per_epoch():
             calls.append(ctx.epoch)
             return proposal
 
-    optimizer, parent = Stubborn(), Candidate.from_state(_state("fuzz_dataflow"))
+    optimizer, parent = Stubborn(), _seed("fuzz_dataflow")
     refused = ["V15 [x]: needs {{a}}"]
     again = lambda proposal: list(refused)  # noqa: E731
     ctx = ProposalContext(epoch=1)
@@ -721,7 +732,6 @@ def test_repair_calls_are_bounded_per_proposal_and_per_epoch():
 def test_propose_valid_repairs_through_any_optimizer_that_overrides_repair():
     """The base retry loop (`Optimizer.propose_valid`) sends a refusal to ``repair`` too, and
     records the refusal as repaired into the candidate."""
-    state = _state("fuzz_dataflow")
 
     class Fixer(Optimizer):
         def propose(self, ctx, n, parents):  # type: ignore[no-untyped-def]
@@ -732,7 +742,7 @@ def test_propose_valid_repairs_through_any_optimizer_that_overrides_repair():
 
     optimizer = Fixer(k=1)
     accepted, rejections = optimizer.propose_valid(
-        ProposalContext(), 1, parents=[Candidate.from_state(state)])
+        ProposalContext(), 1, parents=[_seed("fuzz_dataflow")])
     assert len(accepted) == 1 and accepted[0].state["knobs"]["depth"]["value"] == 4
     assert rejections[0].reasons[0].startswith("E-knob") and rejections[0].repaired == accepted[0].id
 
@@ -740,7 +750,6 @@ def test_propose_valid_repairs_through_any_optimizer_that_overrides_repair():
 def test_a_fixs_refusal_about_the_idea_is_kept_with_the_proposals():
     """When a slim repair's fix is refused for its idea (here a no-op; an integrity veto is
     the same), the refusal is kept with the proposal's and reaches the next request."""
-    state = _state("fuzz_dataflow")
     seen: list[ProposalContext] = []
 
     class NoOpFix(Optimizer):
@@ -752,7 +761,7 @@ def test_a_fixs_refusal_about_the_idea_is_kept_with_the_proposals():
             return Proposal(edit={"op": "set_knob", "name": "depth", "value": 2})
 
     accepted, rejections = NoOpFix(k=2).propose_valid(
-        ProposalContext(), 1, parents=[Candidate.from_state(state)])
+        ProposalContext(), 1, parents=[_seed("fuzz_dataflow")])
     assert not accepted and rejections[0].reasons[0].startswith("E-knob")
     assert any(r.startswith("E-noop") and "as a slim repair call fixed it" in r
                for r in rejections[0].reasons), rejections[0].reasons
@@ -777,7 +786,7 @@ def test_a_repaired_proposal_is_held_to_the_rounds_edit_level(tmp_path, monkeypa
     with _patch_mode(TwoLevels):
         loop = _loop(tmp_path, epochs=1, batch_size=1, allowed_ops=())
         loop.optimizer = Structural()
-        parent = Candidate.from_state(loop.mode.state_dict())
+        parent = seed_candidate(loop.mode)
         loop._levels_wanted, loop._levels_done = ["prompt_knob"], []
         proposal = Proposal(edit=_patch("Be very careful."), parent=parent.id)
         loop.rejections.append(Rejection(1, proposal.edit, ["E-patch: no such target"]))
@@ -802,7 +811,7 @@ def test_a_repaired_fix_is_recorded_at_its_own_edit_level(tmp_path, monkeypatch)
     with _patch_mode(TwoLevels):
         loop = _loop(tmp_path, epochs=1, batch_size=1, allowed_ops=())
         loop.optimizer = Restructure()
-        parent = Candidate.from_state(loop.mode.state_dict())
+        parent = seed_candidate(loop.mode)
         loop._levels_wanted, loop._levels_done = ["prompt_knob", "pipeline"], []
         proposal = Proposal(edit=_patch("Be very careful."), parent=parent.id)
         accepted = loop.install(Run(_loop=loop), [proposal], [parent])
@@ -845,7 +854,6 @@ def test_a_repair_that_drops_text_says_which_and_keeps_the_rest_quiet():
 
 
 def test_propose_valid_records_what_a_repair_dropped_and_the_next_request_says_it():
-    state = _state("fuzz_dataflow")
     seen: list[ProposalContext] = []
     written = {"op": "set_knob", "name": "depth", "value": 9}
 
@@ -859,7 +867,7 @@ def test_propose_valid_records_what_a_repair_dropped_and_the_next_request_says_i
             return Proposal(edit={"op": "set_knob", "name": "depth", "value": 4})
 
     accepted, rejections = Dropper(k=2).propose_valid(
-        ProposalContext(), 2, parents=[Candidate.from_state(state)])
+        ProposalContext(), 2, parents=[_seed("fuzz_dataflow")])
     assert accepted and rejections[0].repaired == accepted[0].id
     assert rejections[0].dropped == f"edit 2 (set_knob) 'value' ({len(LONG_SYSTEM)} chars)"
     assert seen[1].repair_losses == [{"candidate": accepted[0].id,

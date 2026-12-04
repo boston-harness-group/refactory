@@ -38,6 +38,7 @@ from refactory_dsh.workspace import is_sealed
 from refactory_packages.spreadsheetbench import interpreter as sb_interpreter
 from refactory_packages.spreadsheetbench import mode as sb_mode
 from refactory_packages.spreadsheetbench import tasks as sb_tasks
+from conftest import seed_candidate
 from test_structure_reach import RUNTIMES, _records, _sb_attempt
 
 
@@ -46,7 +47,7 @@ def _attempt(mode, edits: list[dict], **settings):
     optimizer.sealed_tools = (True, "")
     for name, value in settings.items():
         setattr(optimizer, name, value)
-    seed = Candidate.from_state(mode.state_dict())
+    seed = seed_candidate(mode)
     return optimizer.attempt(Proposal(edits=edits), seed, mode.invariants(), True, (),
                              protected=mode.edit_protected(), record=False)
 

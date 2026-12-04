@@ -16,7 +16,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from conftest import seed_candidate
+
 from refactory_dsh.nn.graph import Graph, GraphError, Node
+from refactory_dsh.nn.mode import Mode
 
 
 # ── Policy declaration and serialization ───────────────────────────────────
@@ -969,6 +972,35 @@ def test_mutation_remove_capture_final(tmp_path):
 # ── Loop seed-anchored admission (correction 3) ────────────────────────
 
 
+class NoToolsSeed(Mode):
+    """The loop tests' seed, as code: agent ``b`` then no-tools agent ``a``. A surviving
+    ``b`` keeps the graph runnable after ``a`` is removed."""
+
+    name = "no_tools_seed"
+
+    def build(self) -> Graph:
+        graph = Graph()
+        graph.add(Node("b", "agent", prompt_template="test", role="ceo", writes=("other.txt",)))
+        graph.add(Node("a", "agent", prompt_template="test", role="ceo", writes=("out.txt",),
+                       tool_policy="none"))
+        graph.connect("b", "a")
+        return graph
+
+    def score(self, run) -> float:
+        return 0.0
+
+
+def _seed_loop(tmp_path, resume=False):
+    """A loop over `NoToolsSeed` (its code is the seed), allowed remove_node/add_node."""
+    from refactory_dsh.loop import Loop, LoopConfig
+
+    loop = Loop("fake/no_tools_seed", LoopConfig(runs_root=tmp_path, resume=resume,
+                optimizer="random", batch_size=1, allowed_ops=["remove_node", "add_node"]),
+                project=Path("."))
+    loop.invariants = ()
+    return loop
+
+
 def test_loop_resume_preserves_seed_anchor(tmp_path):
     """After resume, the seed anchor is preserved and tool-policy escalation
     is still detected. Python runtime.
@@ -976,95 +1008,64 @@ def test_loop_resume_preserves_seed_anchor(tmp_path):
     The seed has tool_policy='none' on node 'a'. After replay, a proposal that
     removes 'a' and re-adds it without the policy is detected as escalation.
     """
-    from refactory_dsh.loop import Loop, LoopConfig, JOURNAL
+    from test_loop import _patch_mode
+
+    from refactory_dsh.loop import JOURNAL
     from refactory_dsh.outerloop import Run
     from refactory_dsh.optim.base import Candidate, Proposal
-    seed = _minimal_state(tool_policy="none")
-    seed["version"] = 1
-    # Add a second node to keep the graph valid after removing 'a'
-    seed["graph"]["nodes"]["b"] = {
-        **seed["graph"]["nodes"]["a"],
-        "id": "b", "tool_policy": None, "writes": ["other.txt"],
-    }
-    seed["graph"]["start"] = "b"
-    seed["graph"]["edges"] = [{"source": "b", "target": "a", "condition": None}]
-    parent = Candidate.from_state(seed)
-    loop = Loop("circle_packing/adaptive", LoopConfig(runs_root=tmp_path, resume=True, optimizer="random",
-                batch_size=1, allowed_ops=["remove_node", "add_node"]), project=Path("."))
-    loop.mode.load_state_dict(seed)
-    loop.invariants = ()
-    loop.root.mkdir(parents=True, exist_ok=True)
-    (loop.root / JOURNAL).write_text("\n".join(json.dumps(r) for r in [
-        {"event": "original_seed", "state": seed},
-        {"event": "candidate", "state": parent.state},
-    ]) + "\n")
-    assert loop._replay_if_asked() is True
-    sourced = _sourced_parent(loop.population[0].state)
-    loop.population[0].source = sourced.source
-    loop.population[0].source_file = sourced.source_file
-    loop.population[0].class_name = sourced.class_name
-    loop.population[0].package = sourced.package
-    # First remove 'a'
-    removed = Run(loop).attempt(
-        Proposal(edit={"op": "remove_node", "id": "a"}),
-        loop.population[0],
-    )
-    assert isinstance(removed, Candidate), removed
-    # Re-add 'a' with tools — escalation
-    grant = {**seed["graph"]["nodes"]["a"], "tool_policy": None, "tools": ["Read"]}
-    result = Run(loop).attempt(
-        Proposal(edit={"op": "add_node", "node": grant, "position": {"after": "b"}}),
-        removed,
-    )
+    with _patch_mode(NoToolsSeed):
+        loop = _seed_loop(tmp_path, resume=True)
+        seed = seed_candidate(loop.mode)
+        loop.root.mkdir(parents=True, exist_ok=True)
+        (loop.root / JOURNAL).write_text("\n".join(json.dumps(r) for r in [
+            {"event": "original_seed", "state": seed.state},
+            {"event": "candidate", "state": seed.state, "source": seed.source,
+             "source_file": seed.source_file, "class_name": seed.class_name,
+             "package": seed.package},
+        ]) + "\n")
+        assert loop._replay_if_asked() is True
+        assert loop.population[0].source == seed.source, "the replayed seed is its code"
+        # First remove 'a'
+        removed = Run(loop).attempt(
+            Proposal(edit={"op": "remove_node", "id": "a"}),
+            loop.population[0],
+        )
+        assert isinstance(removed, Candidate), removed
+        # Re-add 'a' with tools — escalation
+        grant = {**seed.state["graph"]["nodes"]["a"], "tool_policy": None, "tools": ["Read"]}
+        result = Run(loop).attempt(
+            Proposal(edit={"op": "add_node", "node": grant, "position": {"after": "b"}}),
+            removed,
+        )
     assert isinstance(result, list)
     assert any("E-tool-policy-escalation" in reason for reason in result)
 
 
 
 def test_loop_delete_readd_escape_rejected(tmp_path):
-    from refactory_dsh.loop import Loop, LoopConfig
+    from test_loop import _patch_mode
+
     from refactory_dsh.outerloop import Run
     from refactory_dsh.optim.base import Candidate, Proposal
-    seed = _minimal_state(tool_policy="none")
-    # A surviving node keeps the graph runnable after removing protected a.
-    seed["version"] = 1
-    seed["graph"]["nodes"]["b"] = {**seed["graph"]["nodes"]["a"],
-        "id": "b", "tool_policy": None, "writes": ["other.txt"]}
-    seed["graph"]["start"] = "b"
-    seed["graph"]["edges"] = [{"source": "b", "target": "a"}]
-    def make(resume=False):
-        loop = Loop("circle_packing/adaptive", LoopConfig(runs_root=tmp_path,
-                    resume=resume, optimizer="random", batch_size=1,
-                    allowed_ops=["remove_node", "add_node"]), project=Path("."))
-        loop.mode.load_state_dict(seed)
-        loop.invariants = ()
-        return loop
-    loop = make()
-    loop.init()
-    _s = _sourced_parent(loop.population[0].state)
-    for _c in loop.population:
-        _c.source, _c.source_file = _s.source, _s.source_file
-        _c.class_name, _c.package = _s.class_name, _s.package
-    removed = Run(loop).attempt(Proposal(edit={"op": "remove_node", "id": "a"}), loop.population[0])
-    assert isinstance(removed, Candidate), removed
-    grant = {**seed["graph"]["nodes"]["a"], "tool_policy": None, "tools": ["Read"]}
-    before_resume = Run(loop).attempt(Proposal(edit={"op": "add_node", "node": grant,
-        "position": {"after": "b"}}), removed)
-    assert isinstance(before_resume, list), before_resume
-    assert any("E-tool-policy-escalation" in reason for reason in before_resume)
-    loop._journal_candidate(removed)
-    resumed = make(resume=True)
-    resumed.init()
-    for _c in resumed.population:
-        if _c.source:
-            continue
-        _s2 = _sourced_parent(_c.state)
-        _c.source, _c.source_file = _s2.source, _s2.source_file
-        _c.class_name, _c.package = _s2.class_name, _s2.package
-    parent = next(c for c in resumed.population if c.id == removed.id)
-    grant = {**seed["graph"]["nodes"]["a"], "tool_policy": None, "tools": ["Read"]}
-    result = Run(resumed).attempt(Proposal(edit={"op": "add_node", "node": grant,
-        "position": {"after": "b"}}), parent)
+    with _patch_mode(NoToolsSeed):
+        loop = _seed_loop(tmp_path)
+        loop.init()
+        seed = loop.population[0]
+        assert seed.source, "the loop's seed is the mode's code"
+        removed = Run(loop).attempt(Proposal(edit={"op": "remove_node", "id": "a"}), seed)
+        assert isinstance(removed, Candidate), removed
+        grant = {**seed.state["graph"]["nodes"]["a"], "tool_policy": None, "tools": ["Read"]}
+        before_resume = Run(loop).attempt(Proposal(edit={"op": "add_node", "node": grant,
+            "position": {"after": "b"}}), removed)
+        assert isinstance(before_resume, list), before_resume
+        assert any("E-tool-policy-escalation" in reason for reason in before_resume)
+        loop._journal_candidate(removed)
+        resumed = _seed_loop(tmp_path, resume=True)
+        resumed.init()
+        parent = next(c for c in resumed.population if c.id == removed.id)
+        assert parent.source, "a resumed candidate is its code"
+        result = Run(resumed).attempt(Proposal(edit={"op": "add_node", "node": grant,
+            "position": {"after": "b"}}), parent)
     assert isinstance(result, list), result
     assert any("E-tool-policy-escalation" in reason for reason in result)
 
@@ -1467,32 +1468,11 @@ def _minimal_state(tool_policy=None):
 
 
 def _sourced_parent(state):
-    """Create a Candidate with synthetic source from a state dict."""
-    import tempfile
+    """A Candidate that is code: ``state`` adopted as code once (`conftest.adopt_as_code`),
+    its state what that code builds."""
+    from conftest import candidate_with_source
 
-    from refactory_dsh.optim import Candidate
-    from refactory_dsh.render_mode import render_build, render_declare
-
-    build_src = render_build(state)
-    declare_src = render_declare(state)
-    cls_name = "_SynthMode"
-    source = (
-        "from refactory_dsh.nn import Graph, Knob, Mode, Node\n\n\n"
-        f"class {cls_name}(Mode):\n"
-        f"    name = 'synth_mode'\n\n"
-        f"{declare_src}\n\n"
-        f"{build_src}\n"
-    )
-    parent = Candidate.from_state(state)
-    parent.source = source
-    parent.class_name = cls_name
-    parent.package = "refactory_dsh"
-    fd, path = tempfile.mkstemp(suffix=".py")
-    import os
-    os.write(fd, source.encode())
-    os.close(fd)
-    parent.source_file = path
-    return parent
+    return candidate_with_source(state)
 
 
 def _make_client():

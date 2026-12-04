@@ -1416,18 +1416,21 @@ def test_negative_fraction_raises(tmp_path):
         t.parts_manifest()
 
 
+class _BadRefProbe(nn.Mode):
+    """At module level: the loop loads a mode from its own source file."""
+
+    name = "bad_ref_probe"
+
+    def build(self) -> nn.Graph:
+        return _split_probe_graph(task_ref="nonexistent_task_ref_xyz")
+
+    def score(self, run: nn.RunResult) -> float:
+        return 0.0
+
+
 def test_task_load_failure_raises_loop_error(tmp_path):
     """A task that fails to load raises LoopError, not silent None."""
     from refactory_dsh.loop import LoopError  # noqa: F811
-
-    class _BadRefProbe(nn.Mode):
-        name = "bad_ref_probe"
-
-        def build(self) -> nn.Graph:
-            return _split_probe_graph(task_ref="nonexistent_task_ref_xyz")
-
-        def score(self, run: nn.RunResult) -> float:
-            return 0.0
 
     with _patch_mode(_BadRefProbe):
         loop = Loop(
@@ -1442,40 +1445,41 @@ def test_task_load_failure_raises_loop_error(tmp_path):
 # ── Item 3: multiple data nodes with disagreeing splits ───────────────
 
 
+class _TwoDataMode(nn.Mode):
+    name = "two_data"
+
+    def build(self) -> nn.Graph:
+        graph = nn.Graph()
+        graph.add(nn.Node(
+            "data1", "data", subgraph_entry="work1", subgraph_exit="work1",
+            task_ref=SPLIT_TASK_REF, writes=("current_item.json",), produces=("item_scores",),
+        ))
+        graph.add(nn.Node(
+            "work1", "op", call="loop_ops:record_item",
+            reads=("current_item.json",), writes=("seen.json",), produces=("seen",),
+        ))
+        graph.add(nn.Node(
+            "data2", "data", subgraph_entry="work2", subgraph_exit="work2",
+            task_ref=SPLIT_TASK_REF, writes=("current_item.json",), produces=("scores2",),
+        ))
+        graph.add(nn.Node(
+            "work2", "op", call="loop_ops:record_item",
+            reads=("current_item.json",), writes=("seen.json",), produces=("seen2",),
+        ))
+        graph.add(nn.Node(
+            "finish", "op", call="loop_ops:write_best",
+            writes=("best.json",), produces=("best",),
+        ))
+        graph.connect("data1", "data2")
+        graph.connect("data2", "finish")
+        return graph
+
+    def score(self, run: nn.RunResult) -> float:
+        return 0.0
+
+
 def test_multiple_data_nodes_same_manifest_ok(tmp_path):
     """Two data nodes with the same split produce the same manifest — accepted."""
-    class _TwoDataMode(nn.Mode):
-        name = "two_data"
-
-        def build(self) -> nn.Graph:
-            graph = nn.Graph()
-            graph.add(nn.Node(
-                "data1", "data", subgraph_entry="work1", subgraph_exit="work1",
-                task_ref=SPLIT_TASK_REF, writes=("current_item.json",), produces=("item_scores",),
-            ))
-            graph.add(nn.Node(
-                "work1", "op", call="loop_ops:record_item",
-                reads=("current_item.json",), writes=("seen.json",), produces=("seen",),
-            ))
-            graph.add(nn.Node(
-                "data2", "data", subgraph_entry="work2", subgraph_exit="work2",
-                task_ref=SPLIT_TASK_REF, writes=("current_item.json",), produces=("scores2",),
-            ))
-            graph.add(nn.Node(
-                "work2", "op", call="loop_ops:record_item",
-                reads=("current_item.json",), writes=("seen.json",), produces=("seen2",),
-            ))
-            graph.add(nn.Node(
-                "finish", "op", call="loop_ops:write_best",
-                writes=("best.json",), produces=("best",),
-            ))
-            graph.connect("data1", "data2")
-            graph.connect("data2", "finish")
-            return graph
-
-        def score(self, run: nn.RunResult) -> float:
-            return 0.0
-
     with _patch_mode(_TwoDataMode):
         loop = Loop(
             MODE, LoopConfig(epochs=1, batch_size=1, optimizer="random", seed=1,
@@ -1518,41 +1522,42 @@ class _SplitNewTaskB(_NewTask):
 task_module.register_task(SPLIT_TASK_REF_B, _SplitNewTaskB)
 
 
+class _DisagreeMode(nn.Mode):
+    name = "disagree"
+
+    def build(self) -> nn.Graph:
+        graph = nn.Graph()
+        graph.add(nn.Node(
+            "data1", "data", subgraph_entry="work1", subgraph_exit="work1",
+            task_ref=SPLIT_TASK_REF, writes=("current_item.json",), produces=("item_scores",),
+        ))
+        graph.add(nn.Node(
+            "work1", "op", call="loop_ops:record_item",
+            reads=("current_item.json",), writes=("seen.json",), produces=("seen",),
+        ))
+        graph.add(nn.Node(
+            "data2", "data", subgraph_entry="work2", subgraph_exit="work2",
+            task_ref=SPLIT_TASK_REF_B, writes=("current_item.json",), produces=("scores2",),
+        ))
+        graph.add(nn.Node(
+            "work2", "op", call="loop_ops:record_item",
+            reads=("current_item.json",), writes=("seen.json",), produces=("seen2",),
+        ))
+        graph.add(nn.Node(
+            "finish", "op", call="loop_ops:write_best",
+            writes=("best.json",), produces=("best",),
+        ))
+        graph.connect("data1", "data2")
+        graph.connect("data2", "finish")
+        return graph
+
+    def score(self, run: nn.RunResult) -> float:
+        return 0.0
+
+
 def test_multiple_data_nodes_disagree_raises(tmp_path):
     """Two data nodes with different splits raise LoopError."""
     from refactory_dsh.loop import LoopError  # noqa: F811
-
-    class _DisagreeMode(nn.Mode):
-        name = "disagree"
-
-        def build(self) -> nn.Graph:
-            graph = nn.Graph()
-            graph.add(nn.Node(
-                "data1", "data", subgraph_entry="work1", subgraph_exit="work1",
-                task_ref=SPLIT_TASK_REF, writes=("current_item.json",), produces=("item_scores",),
-            ))
-            graph.add(nn.Node(
-                "work1", "op", call="loop_ops:record_item",
-                reads=("current_item.json",), writes=("seen.json",), produces=("seen",),
-            ))
-            graph.add(nn.Node(
-                "data2", "data", subgraph_entry="work2", subgraph_exit="work2",
-                task_ref=SPLIT_TASK_REF_B, writes=("current_item.json",), produces=("scores2",),
-            ))
-            graph.add(nn.Node(
-                "work2", "op", call="loop_ops:record_item",
-                reads=("current_item.json",), writes=("seen.json",), produces=("seen2",),
-            ))
-            graph.add(nn.Node(
-                "finish", "op", call="loop_ops:write_best",
-                writes=("best.json",), produces=("best",),
-            ))
-            graph.connect("data1", "data2")
-            graph.connect("data2", "finish")
-            return graph
-
-        def score(self, run: nn.RunResult) -> float:
-            return 0.0
 
     with _patch_mode(_DisagreeMode):
         loop = Loop(

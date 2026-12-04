@@ -864,6 +864,32 @@ class _OutOfRoom:
         return {"worker_backend": "dsh"}
 
 
+class Required(nn.Mode):
+    """Solve, then a step that requires its answer. At module level: the loop loads a mode
+    from its own source file."""
+
+    name = "required_probe"
+
+    def build(self) -> nn.Graph:
+        from test_parts import TASK_REF
+
+        graph = nn.Graph()
+        graph.add(nn.Node("data", "data", subgraph_entry="solve", subgraph_exit="extract",
+                          task_ref=TASK_REF, writes=(CURRENT_ITEM,), produces=("item_scores",),
+                          parallelism=2))
+        graph.add(_solver())
+        graph.add(nn.Node("extract", "op", call="crash_ops:extract", reads=("answer.txt",),
+                          required_reads=("answer.txt",), writes=("item_result.json",)))
+        graph.add(nn.Node("finish", "op", call="loop_ops:noop"))
+        graph.connect("solve", "extract")
+        graph.connect("data", "finish")
+        return graph
+
+    def score(self, run: nn.RunResult) -> float:
+        scores = [entry["score"] for entry in run.facts.get("item_scores", [])]
+        return sum(scores) / len(scores) if scores else 0.0
+
+
 def test_an_outer_loop_ranks_and_exports_a_candidate_with_a_no_answer_item(tmp_path):
     """[outer loop, walker, items at once] The seed's solve runs out of output on one train
     item, and the next step requires its answer. The evaluation succeeds with that item
@@ -873,27 +899,7 @@ def test_an_outer_loop_ranks_and_exports_a_candidate_with_a_no_answer_item(tmp_p
     from refactory_dsh.loop import Loop, LoopConfig
     from refactory_dsh.outerloop import Run
 
-    from test_parts import TASK_REF, _patch_mode
-
-    class Required(nn.Mode):
-        name = "required_probe"
-
-        def build(self) -> nn.Graph:
-            graph = nn.Graph()
-            graph.add(nn.Node("data", "data", subgraph_entry="solve", subgraph_exit="extract",
-                              task_ref=TASK_REF, writes=(CURRENT_ITEM,), produces=("item_scores",),
-                              parallelism=2))
-            graph.add(_solver())
-            graph.add(nn.Node("extract", "op", call="crash_ops:extract", reads=("answer.txt",),
-                              required_reads=("answer.txt",), writes=("item_result.json",)))
-            graph.add(nn.Node("finish", "op", call="loop_ops:noop"))
-            graph.connect("solve", "extract")
-            graph.connect("data", "finish")
-            return graph
-
-        def score(self, run: nn.RunResult) -> float:
-            scores = [entry["score"] for entry in run.facts.get("item_scores", [])]
-            return sum(scores) / len(scores) if scores else 0.0
+    from test_parts import _patch_mode
 
     manifest = tmp_path / "parts.json"
     manifest.write_text(json.dumps({"train": ["alpha", "beta", "gamma", "delta"],

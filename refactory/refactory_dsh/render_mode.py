@@ -21,7 +21,7 @@ import ast
 import functools
 from collections import deque
 from dataclasses import MISSING, fields
-from typing import Any
+from typing import Any, Iterator
 
 from refactory_dsh.nn.graph import Edge, Graph, Node
 from refactory_dsh.nn.knob import Knob
@@ -73,7 +73,7 @@ def _has_bare_name(source: str, name: str) -> bool:
     bare ``Graph``, so this returns False and the import is added.
     """
     tree = parse_source(source)
-    for node in ast.walk(tree):
+    for node in _module_level(tree.body):
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 bound = alias.asname or alias.name
@@ -85,6 +85,26 @@ def _has_bare_name(source: str, name: str) -> bool:
                 if bound == name:
                     return True
     return False
+
+
+def _module_level(body: list[ast.stmt]) -> Iterator[ast.stmt]:
+    """The statements that run when the module is imported: the module body and the
+    blocks of its top-level ``if``/``try``, never a function's or class's body (an
+    import there binds a local name only) nor an ``if TYPE_CHECKING:`` block."""
+    for stmt in body:
+        yield stmt
+        if isinstance(stmt, ast.If):
+            test = stmt.test
+            if (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+                    isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"):
+                yield from _module_level(stmt.orelse)
+                continue
+            yield from _module_level(stmt.body)
+            yield from _module_level(stmt.orelse)
+        elif isinstance(stmt, ast.Try):
+            for block in (stmt.body, stmt.orelse, stmt.finalbody,
+                          *(h.body for h in stmt.handlers)):
+                yield from _module_level(block)
 
 
 def _ensure_imports(source: str, needed: dict[str, str]) -> str:

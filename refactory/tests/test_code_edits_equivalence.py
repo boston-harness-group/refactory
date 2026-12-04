@@ -93,6 +93,10 @@ def _pick_new_value(spec: dict[str, Any], current: Any) -> Any:
             return _SEALED_SCRIPT_STUB
         if kind == "code":
             return 'import json\n\ndef main(inp):\n    return {"facts": {}, "files": {}}\n'
+        if isinstance(current, str) and "{{" in current:
+            # A prompt keeps its template slots (the knob's own rule), so the change
+            # is a value every route accepts.
+            return current + "\nTEST_VALUE_CHANGED"
         return "TEST_VALUE_CHANGED"
     if kind == "int":
         lo = spec.get("lo") or 0
@@ -313,13 +317,32 @@ def test_structural_equivalence(pkg: str, cls: str, op_name: str, edit: dict) ->
 
 
 def test_set_knob_wrong_name_refused() -> None:
-    """Setting a knob that doesn't exist is refused."""
+    """Setting a knob that doesn't exist is refused as the knob rules say (``E-knob``,
+    naming the declared knobs), before any code is patched."""
     source = _mode_source("banking77")
     result = apply_code_op(source, "Route",
                            {"op": "set_knob", "name": "nonexistent", "value": "x"},
                            package="refactory_packages.banking77")
     assert isinstance(result, Refusal)
-    assert result.code == "E-code-anchor"
+    assert result.code == "E-knob" and "no knob 'nonexistent'" in result.message
+
+
+def test_set_knob_out_of_bounds_is_a_knob_refusal() -> None:
+    """A value outside the knob's bounds is ``E-knob`` (a mechanics refusal the repair
+    step can fix), never a patched file that fails to load (``E-load``)."""
+    from refactory_dsh.code_edits import load_mode_from_source
+
+    source = _mode_source("banking77")
+    _mode, state = load_mode_from_source(source, "Route", package="refactory_packages.banking77")
+    bounded = [(n, k["spec"]) for n, k in state["knobs"].items()
+               if k["spec"].get("hi") is not None]
+    if not bounded:
+        pytest.skip("banking77 declares no bounded knob")
+    name, spec = bounded[0]
+    result = apply_code_op(source, "Route",
+                           {"op": "set_knob", "name": name, "value": spec["hi"] + 1000},
+                           package="refactory_packages.banking77")
+    assert isinstance(result, Refusal) and result.code == "E-knob", result
 
 
 def test_set_knob_frozen_refused() -> None:
