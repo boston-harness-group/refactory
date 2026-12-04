@@ -181,7 +181,7 @@ on purpose:
 
 - **`Optimizer`** — proposes. `propose()` returns `Proposal`s; the harness
   validates and evaluates them. It cannot run anything, so it cannot waste budget.
-  Seven ship: `random`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, and `autoresearch` (which asks a model).
+  Eight ship: `random`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, `pareto`, and `autoresearch` (which asks a model).
   The five that choose parents are also **parent pickers**: `parent_picker: map_elites`
   with `--optimizer autoresearch` pairs a picker (where to search) with a proposer (what
   to write) as one optimizer (`optim.compose.PickedParent`). Each step the picker
