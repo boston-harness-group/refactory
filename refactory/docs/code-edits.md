@@ -208,3 +208,29 @@ candidates, each carries its source; replay applies `apply_code_op` in sequence,
 
 **Dependency on Phase 3:** sites 3, 6, 7 use structural ops (`insert_before`, `remove`).
 They switch only after Phase 3 lands those ops in `apply_code_op`.
+
+## Structural comparison: `broad` preset
+
+`optimize circle_packing/adaptive --optimizer random --preset broad --evaluator walker --epochs 2 --batch-size 4 --max-evaluations 8 --seed 5`
+
+| | main | branch (code path) |
+|---|---|---|
+| seed score | 0.875 | 0.875 |
+| best score | 0.955 | 0.955 |
+| best edit | set_knob grid=18 | set_knob grid=18 |
+| candidates | 4 | 4 |
+| accepted ops | set_knob ×3 | set_knob ×3 |
+| structural wins | 0 | 0 |
+| nodes | 8 | 8 |
+
+Edits, scores, and structure are identical. Candidate IDs differ because this branch's
+`candidate_id` strips `spec.default` from the hash (spec defaults come from code, not
+from the edit, so two candidates that differ only in what `declare()` bakes as the default
+are the same candidate).
+
+## Structural comparison: `knob_only` preset
+
+`optimize circle_packing/adaptive --optimizer random --preset knob_only --evaluator walker --epochs 2 --batch-size 4 --max-evaluations 8 --seed 5`
+
+Same result as `broad` (the random optimizer with this seed chose only knob edits in both
+presets). Edits, scores, and structure match.
