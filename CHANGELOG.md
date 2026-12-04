@@ -6,6 +6,7 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 
 ### Removed
 - **`--preset structure` is removed.** It was never implemented (it silently meant `broad`). Naming it now fails with a clear message saying to use `--preset broad`.
+- **The `v1/` tree (remote-factory) is removed.** The modules the OpenShell sandbox backend needed have been moved into `refactory_dsh.contained`. Anyone who needs the v1 codebase should use the `v0.5.0` tag.
 
 ## v0.5.0 — 2026-12-02
 
