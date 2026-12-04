@@ -358,6 +358,31 @@ def test_a_planning_step_registered_as_output_only_is_refused_when_it_changes_th
         agent_delivery.finish(workdir, "design_doc")
 
 
+def test_undeclared_writes_in_the_run_directory_are_warned(target, tmp_path, capsys):
+    """Gap 16: an agent that writes files in the run directory outside its declared
+    outputs gets a run warning on both runtimes."""
+    workdir = tmp_path / "run"
+    target_guard.record(workdir, target)
+    agent_delivery.begin(workdir, "emit", "Write emit.txt.", ["emit.txt"])
+    (workdir / "emit.txt").write_text(render({"tool.py": "print('built')\n"}))
+    (workdir / "greet.py").write_text("print('hello')\n")
+    agent_delivery.finish(workdir, "emit")
+    err = capsys.readouterr().err
+    assert "undeclared files in the run directory" in err
+    assert "greet.py" in err
+
+
+def test_declared_writes_in_the_run_directory_are_not_warned(target, tmp_path, capsys):
+    """Declared outputs do not trigger the run-directory guard."""
+    workdir = tmp_path / "run"
+    target_guard.record(workdir, target)
+    agent_delivery.begin(workdir, "emit", "Write emit.txt.", ["emit.txt"])
+    (workdir / "emit.txt").write_text(render({"tool.py": "print('built')\n"}))
+    agent_delivery.finish(workdir, "emit")
+    err = capsys.readouterr().err
+    assert "undeclared files" not in err
+
+
 class _EditingModel(FakeModel):
     """The #319 worker: edits the checkout, then answers that it is already done."""
 

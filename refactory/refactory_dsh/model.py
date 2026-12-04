@@ -1123,6 +1123,15 @@ class DshModelClient:
             setattr(client, "_" + key, value)
         return client
 
+    def with_node_routes(self, routes: dict[str, dict[str, str]]) -> DshModelClient:
+        """A copy with extra per-node route entries merged on top of the existing ones."""
+        client = copy.copy(self)
+        merged = copy.deepcopy(self._node_routes)
+        for node_id, overrides in routes.items():
+            merged[node_id] = {**merged.get(node_id, {}), **overrides}
+        client._node_routes = merged
+        return client
+
     def with_wall(self, seconds: int) -> DshModelClient:
         """A copy whose node session ends after ``seconds``, however the route is set."""
         client = copy.copy(self)

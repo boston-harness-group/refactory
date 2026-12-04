@@ -20,8 +20,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Mapping
 
-from refactory_dsh.task import ToolEnvironment
-from refactory_dsh.tasks import Dataset, ScorerOutput, Task, Verdict
+from refactory_dsh.tasks import Dataset, ScorerOutput, Task, ToolEnvironment, Verdict
 
 from . import interpreter
 

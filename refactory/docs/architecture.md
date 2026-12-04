@@ -356,8 +356,10 @@ read the journal. That is a known gap; see §11.
 
 ## 9. The two runtimes, and the tower
 
-- The **walker** (`refactory_dsh/nn/executor.py`) is a debug runtime: it executes a
-  graph in-process.
+- The **walker** (`refactory_dsh/nn/executor/walker.py`) is an internal runtime: it
+  executes a graph in-process.  The direct entry points (`python -m
+  refactory_dsh.design`, `python -m refactory_dsh.create`, `python -m
+  refactory_dsh.edit`) are internal; the public way is the `refactory` CLI.
 - **DSH** is the runtime that ships. `refactory_dsh/lowering.py` lowers a mode
   state to the IR `refactory_dsh/ir.py` owns and writes `<mode>.graph.json` for the
   science bundle, which mounts `workflow-spine` and runs each node. The reference

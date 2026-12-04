@@ -4,8 +4,25 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 
 ## Unreleased
 
+### New
+- **Public Python API declared.** `refactory_dsh.nn` and `refactory_dsh.tasks` are the public modules, each with `__all__`. The key names are re-exported from `refactory_dsh` itself (`from refactory_dsh import Mode, Task, …`); `refactory_dsh` has its own `__all__`. `nn` gains `RUN`, `GATE`, `VERDICT` (the sealed-script callable references) and `replace_in_knob_descriptions`. `tasks` gains `ToolEnvironment`, `TaskError`, `register_task` and the other task-protocol types as re-exports. The API reference now starts with the public modules and marks everything else as internal. A test enforces that example packages (Banking77, Game of 24, discovery math) import only from the public API.
+- **Top-level authoring verbs.** `refactory design`, `refactory create`, `refactory edit` are real top-level verbs, each equivalent to `refactory ceo --mode design|create|edit` with the same flags. `refactory ceo --mode …` keeps working unchanged as the older form.
+- **`--run <dir>` for every command.** `final-eval` and `replay-verifier` now take `--run <dir>`. The positional on `final-eval` and `--run-dir` on `replay-verifier` keep working as deprecated aliases with a one-line note on stderr.
+- **Console verbs show real help.** `refactory --help` lists every verb with a one-line description, and `refactory <verb> --help` prints that verb's usage from the console's own parser.
+
+### Fixed
+- **Undeclared writes in the run directory are warned** (#436, gap 16). An agent that writes files outside its declared outputs into the run directory now gets a run warning on both runtimes. The warning names the files; it does not fail the step.
+- **The walker now records the gate verdict it took** (#436, route-strategy-merged). Gate events include the actual verdict label, so nodes with multiple conditions targeting the same successor are disambiguated. The runtime-equivalence test's last strict xfail is removed.
+
+### Changed
+- **Walker entry points are internal.** `python -m refactory_dsh.design`, `create` and `edit` are internal; the public way is the `refactory` CLI. No behaviour change.
+
+### Behaviour changes
+- **`spreadsheetbench_v2.tasks._preview` → `spreadsheetbench_v2.tasks.preview`.** Code that called the private name should use `preview` instead.
+
 ### Removed
 - **`--preset structure` is removed.** It was never implemented (it silently meant `broad`). Naming it now fails with a clear message saying to use `--preset broad`.
+- **The `v1/` tree (remote-factory) is removed.** The modules the OpenShell sandbox backend needed have been moved into `refactory_dsh.contained`. Anyone who needs the v1 codebase should use the `v0.5.0` tag.
 
 ## v0.5.0 — 2026-12-02
 

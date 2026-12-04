@@ -24,15 +24,21 @@ import types
 from pathlib import Path
 from typing import Any, Union, get_args, get_origin
 
-#: Modules a reader may import from, in the order the reference presents them.
-MODULES: tuple[str, ...] = (
+#: The public modules: what the 1.0 promise covers.
+PUBLIC_MODULES: tuple[str, ...] = (
     "refactory_dsh.nn",
+    "refactory_dsh.tasks",
+)
+
+#: All modules the reference documents, public first then internal.
+MODULES: tuple[str, ...] = PUBLIC_MODULES + (
     "refactory_dsh.nn.graph",
     "refactory_dsh.nn.knob",
     "refactory_dsh.nn.mode",
     "refactory_dsh.nn.declarations",
     "refactory_dsh.nn.edits",
     "refactory_dsh.nn.validate",
+    "refactory_dsh.task",
     "refactory_dsh.optim",
     "refactory_dsh.optim.compose",
     "refactory_dsh.optim.policies",
@@ -67,7 +73,11 @@ MODULES: tuple[str, ...] = (
 
 #: Names a reader imports from the package root, which the root module defines by
 #: re-export. Listed with the module that owns the definition.
-ROOT_RE_EXPORTS = ("Mode", "Graph", "Node", "Edge", "Knob", "Package", "Port", "Memory", "Invariant")
+ROOT_RE_EXPORTS = ("Mode", "Graph", "Node", "Edge", "Knob", "Package", "Port", "Memory", "Invariant",
+                   "RUN", "GATE", "VERDICT")
+
+#: Re-exports in ``refactory_dsh.tasks`` from ``refactory_dsh.task``.
+TASKS_RE_EXPORTS = ("TaskError", "TaskInstance", "ToolEnvironment", "VerifyResult", "register_task")
 
 # <repo>/refactory/refactory_dsh/tools/gen_api_reference.py -> <repo>/refactory/docs/api/
 OUT = Path(__file__).resolve().parents[2] / "docs" / "api" / "reference.md"
@@ -78,13 +88,19 @@ HEADER = """\
 
 # API reference
 
-Every public module, with the real signature and the first line of its docstring.
+Every module, with the real signature and the first line of its docstring.
 Generated from the code by `python -m refactory_dsh.tools.gen_api_reference`, and
 checked by `refactory/tests/test_docs_api.py` — so a signature here is a fact about
 the code, not a copy of it.
 
 Prose for a module's *purpose* lives in the [architecture overview](../architecture.md);
 this page is the index.
+
+## Public API
+
+The public API is `refactory_dsh.nn` and `refactory_dsh.tasks`. These modules
+have `__all__` and their signatures are stable within a major version. Everything
+else is internal and may change without notice.
 """
 
 class _AnnotationText:
@@ -150,7 +166,10 @@ def _entries(module_name: str) -> list[tuple[str, str, str, str]]:
         owner = getattr(obj, "__module__", "")
         # Keep a symbol only where it is defined, plus the package root's
         # deliberate re-exports, so the reference lists each thing once.
-        if owner != module_name and not (module_name == "refactory_dsh.nn" and name in ROOT_RE_EXPORTS):
+        if owner != module_name and not (
+            (module_name == "refactory_dsh.nn" and name in ROOT_RE_EXPORTS)
+            or (module_name == "refactory_dsh.tasks" and name in TASKS_RE_EXPORTS)
+        ):
             continue
         entries.append((_kind(obj), name, _signature(obj), _summary(obj)))
     return entries
@@ -159,7 +178,14 @@ def _entries(module_name: str) -> list[tuple[str, str, str, str]]:
 def render() -> str:
     """The whole reference, as markdown."""
     lines = [HEADER]
+    past_public = False
     for module_name in MODULES:
+        if not past_public and module_name not in PUBLIC_MODULES:
+            past_public = True
+            lines.append("\n---\n")
+            lines.append("## Internal modules\n")
+            lines.append("Everything below is internal. It is documented for contributors\n"
+                         "and strategy authors, not covered by the stability promise.\n")
         module = importlib.import_module(module_name)
         entries = _entries(module_name)
         if not entries:
