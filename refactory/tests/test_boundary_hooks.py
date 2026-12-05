@@ -378,7 +378,7 @@ def test_stale_install_raises():
 def test_check_required_knobs_from_knob():
     from refactory_dsh.nn.knob import Knob, check_required_knobs
 
-    knob = Knob(default="placeholder", kind="str", required=True)
+    knob = Knob("placeholder", "str", required=True)
     violations = check_required_knobs({"brief": knob}, {"brief": ""})
     assert len(violations) == 1
     assert violations[0][0] == "brief"

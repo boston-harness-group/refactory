@@ -90,6 +90,7 @@ from .build import (
     _respec,
     _shared_knobs,
     _simulate,
+    _simulate_override,
     _spec,
     _step_nodes,
 )

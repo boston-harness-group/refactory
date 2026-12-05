@@ -185,7 +185,7 @@ def test_the_prompt_refusals_include_the_invariant(tmp_path):
         project=Path("."),
     )
     loop.init()
-    parent = loop.leaderboard(1) or [Candidate.from_state(loop.mode.state_dict())]
+    parent = loop.leaderboard(1) or [loop.population[0]]  # the seed: the mode's code
     from refactory_dsh.optim import Optimizer, Proposal
 
     class Removing(Optimizer):
@@ -263,13 +263,15 @@ def test_a_design_brief_with_braces_is_the_users_text_and_an_added_slot_is_refus
     `{{name}}` renderer is the user's text: the seed is valid and an edit to another knob
     leaves it be. A slot the search adds to it is refused (V20)."""
     from refactory_dsh.design import DesignMode
-    from refactory_dsh.nn import edits as nn_edits
     from refactory_dsh.optim import Optimizer, Proposal
 
     brief = "Build a tiny mustache renderer that fills {{name}} placeholders."
-    seed = nn_edits.configure(DesignMode().state_dict(), "brief", brief)
+    seed = DesignMode(knobs={"brief": brief}).state_dict()  # the brief is a run input
     assert not [str(i) for i in nn.validate_state(seed, resolve_calls=True) if i.code == "V20"]
-    parent = Candidate.from_state(seed)
+    from conftest import seed_candidate
+
+    parent = seed_candidate(DesignMode(knobs={"brief": brief}), DesignMode)
+    parent.run_inputs = {"brief": brief}
 
     def attempt(value: str):  # type: ignore[no-untyped-def]
         return Optimizer().attempt(Proposal(edit={"op": "set_knob", "name": "brief",

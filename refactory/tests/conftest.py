@@ -128,6 +128,80 @@ def _checkout_guard_leaves_this_checkout_alone(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv(target_guard.UNWATCHED_ENV, str(REPO_ROOT))
 
 
+@pytest.fixture(autouse=True)
+def _fresh_example_results() -> None:
+    """Each test starts with no kept example results (`code_edits.example_apply`), so a
+    test that swaps an operator out never reads another test's."""
+    from refactory_dsh.code_edits import clear_example_results
+
+    clear_example_results()
+
+
+@pytest.fixture(autouse=True)
+def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The outer loop never edits graph data: in every test, while an
+    ``Optimizer.attempt`` runs, editing a state (``nn.edits.apply`` /
+    ``apply_many``) or loading a graph into a mode (``Mode.load_state_dict``
+    with a graph) raises. The code path's own loader (``load_mode_from_source``)
+    builds a mode from code, which is not a graph load. No candidate is given
+    code here: a candidate without code is refused by the loop itself."""
+    import contextvars
+    import functools
+
+    from refactory_dsh import code_edits
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.mode import Mode
+    from refactory_dsh.optim.base import Optimizer
+
+    in_attempt: contextvars.ContextVar[bool] = contextvars.ContextVar("in_attempt", default=False)
+    loading: contextvars.ContextVar[bool] = contextvars.ContextVar("loading", default=False)
+
+    def _refuse(what: str) -> None:
+        if in_attempt.get() and not loading.get():
+            raise AssertionError(f"{what} during Optimizer.attempt: the outer loop must "
+                                 "patch code, never edit graph data")
+
+    def _wrap(owner: Any, name: str, check: Any) -> None:
+        orig = getattr(owner, name)
+
+        @functools.wraps(orig)
+        def wrapped(*args: Any, **kwargs: Any) -> Any:
+            check(*args, **kwargs)
+            return orig(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, wrapped)
+
+    _wrap(nn_edits, "apply", lambda *a, **k: _refuse("nn.edits.apply"))
+    _wrap(nn_edits, "apply_many", lambda *a, **k: _refuse("nn.edits.apply_many"))
+    _wrap(Mode, "load_state_dict",
+          lambda self, state, *a, **k: _refuse("Mode.load_state_dict with a graph")
+          if isinstance(state, dict) and state.get("graph") else None)
+
+    orig_load = code_edits.load_mode_from_source
+
+    @functools.wraps(orig_load)
+    def _loading(*args: Any, **kwargs: Any) -> Any:
+        token = loading.set(True)
+        try:
+            return orig_load(*args, **kwargs)
+        finally:
+            loading.reset(token)
+
+    monkeypatch.setattr(code_edits, "load_mode_from_source", _loading)
+
+    orig_attempt = Optimizer.attempt
+
+    @functools.wraps(orig_attempt)
+    def _attempt(self: Any, *args: Any, **kwargs: Any) -> Any:
+        token = in_attempt.set(True)
+        try:
+            return orig_attempt(self, *args, **kwargs)
+        finally:
+            in_attempt.reset(token)
+
+    monkeypatch.setattr(Optimizer, "attempt", _attempt)
+
+
 _TESTS_DIR = Path(__file__).resolve().parent
 
 
@@ -869,3 +943,57 @@ def patch_in_package(monkeypatch: pytest.MonkeyPatch, package: str, name: str,
 def patch_core_op(monkeypatch: pytest.MonkeyPatch, name: str, value: Any) -> None:
     """``patch_in_package`` for ``refactory_dsh.nn.core_ops``."""
     patch_in_package(monkeypatch, "refactory_dsh.nn.core_ops", name, value)
+
+
+def seed_candidate(mode: Any, mode_class: type | None = None) -> Any:
+    """Create a Candidate with source from an anchorable mode."""
+    import inspect
+
+    from refactory_dsh.optim import Candidate
+
+    cls = mode_class or type(mode)
+    candidate = Candidate.from_state(mode.state_dict())
+    src_path = inspect.getfile(cls)
+    with open(src_path) as f:
+        candidate.source = f.read()
+    candidate.source_file = src_path
+    candidate.class_name = cls.__name__
+    mod_name = cls.__module__
+    candidate.package = mod_name.rsplit(".", 1)[0] if "." in mod_name else ""
+    return candidate
+
+
+def adopt_as_code(state: dict[str, Any]) -> tuple[str, str, str]:
+    """A test's hand-written graph as a mode's code: ``(source, class_name, package)``.
+
+    The same conversion `refactory adopt` makes (``render_mode``, each knob's value its
+    default). A test that starts from a graph literal makes it code once, here; from then
+    on the candidate is that code and what it builds, never the literal."""
+    from refactory_dsh.render_mode import render_build, render_declare
+
+    source = (
+        "from refactory_dsh import nn\n"
+        "from refactory_dsh.nn.graph import Graph, Node\n"
+        "from refactory_dsh.nn.knob import Knob\n\n\n"
+        "class Adopted(nn.Mode):\n"
+        '    name = "adopted"\n\n'
+        f"{render_declare(state)}\n\n"
+        f"{render_build(state)}\n"
+    )
+    return source, "Adopted", ""
+
+
+def candidate_with_source(state: dict[str, Any]) -> Any:
+    """A Candidate that IS code: ``state`` adopted as code (`adopt_as_code`), and the
+    candidate's state what that code builds."""
+    from refactory_dsh.code_edits import load_mode_from_source
+    from refactory_dsh.optim import Candidate
+
+    source, class_name, package = adopt_as_code(state)
+    _, built = load_mode_from_source(source, class_name, package=package)
+    candidate = Candidate.from_state(built)
+    candidate.source = source
+    candidate.source_file = ""
+    candidate.class_name = class_name
+    candidate.package = package
+    return candidate

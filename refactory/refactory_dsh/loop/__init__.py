@@ -906,6 +906,10 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
                     "edit_reports": candidate.edit_reports,
                     "step_edits": candidate.step_edits,
                     "state": candidate.state,
+                    # Its code, which is what the candidate is (the state is its build).
+                    "source": candidate.source, "source_file": candidate.source_file,
+                    "class_name": candidate.class_name, "package": candidate.package,
+                    "run_inputs": candidate.run_inputs,
                     **({"repairs": candidate.repairs} if candidate.repairs else {}),
                     **({"notes": candidate.notes} if candidate.notes else {}),
                 }
@@ -925,6 +929,11 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
                 edit_reports=record.get("edit_reports") or (),
                 step_edits=int(record.get("step_edits", 1)),
             )
+            candidate.source = str(record.get("source") or "")
+            candidate.source_file = str(record.get("source_file") or "")
+            candidate.class_name = str(record.get("class_name") or "")
+            candidate.package = str(record.get("package") or "")
+            candidate.run_inputs = dict(record.get("run_inputs") or {})
             candidate.repairs = list(record.get("repairs") or ())
             candidate.notes = list(record.get("notes") or ())
             out.append(candidate)
@@ -961,6 +970,11 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
             edit_reports=candidate.edit_reports,
             step_edits=candidate.step_edits,
             state=candidate.state,
+            **({"source": candidate.source} if candidate.source else {}),
+            **({"class_name": candidate.class_name} if candidate.class_name else {}),
+            **({"package": candidate.package} if candidate.package else {}),
+            **({"source_file": candidate.source_file} if candidate.source_file else {}),
+            **({"run_inputs": candidate.run_inputs} if candidate.run_inputs else {}),
             **({"repairs": candidate.repairs} if candidate.repairs else {}),
             **({"notes": candidate.notes} if candidate.notes else {}),
         )

@@ -759,6 +759,10 @@ def test_map_elites_separates_a_parallel_fork_from_the_same_agents_in_sequence()
     assert len(picker.cells) == 2 and weak in picker.cells.values()
 
 
+# A whole multi-round loop with a fake model: every new candidate's request tries its
+# operator examples as patches of that candidate's code (~0.5 s each the first time), so
+# the run takes ~80 s here and over the 90 s budget on CI runners. It runs nightly.
+@pytest.mark.slow
 def test_map_elites_keeps_each_structural_child_in_its_own_group_and_edits_it_again(tmp_path):
     structural = _structures()
     model = ComboModel(_structural_script(structural))
@@ -1070,9 +1074,11 @@ def test_without_the_gate_a_model_edit_lands_on_the_candidate_it_was_written_for
 
 #: The leaderboard (id, score) of the SkillOpt-matched default on this toy for seed
 #: 42, recorded on the base this change started from (origin/structural-child-knobs).
+#: Ids follow `optim.types.candidate_id`, which leaves knob spec defaults out (the code
+#: holds them); the scores and their order are the run's and did not change with it.
 DEFAULT_LEADERBOARD: list[tuple[str, float]] = [
-    ("fc7149763faa", 0.666667), ("292e9e280e7c", 0.5), ("5b64391fa673", 0.333333),
-    ("91b1706604b4", 0.166667), ("b33d1d5ff726", 0.0)]
+    ("4139ecf6b7ce", 0.666667), ("55096ec12e12", 0.5), ("a57f86f14ed6", 0.333333),
+    ("cf2136e06c73", 0.166667), ("1a638028845a", 0.0)]
 
 
 def test_the_skillopt_matched_default_leaderboard_is_unchanged(tmp_path):

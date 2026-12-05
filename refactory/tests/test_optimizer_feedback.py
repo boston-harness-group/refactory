@@ -880,8 +880,8 @@ class ParallelProbe(LevelProbe):
     def declare(cls):  # type: ignore[no-untyped-def]
         from refactory_dsh import nn
 
-        return {**LevelProbe.declare(),
-                "par": nn.Knob(default=4, kind="int", lo=1, hi=8, frozen=True,
+        return {"level": nn.Knob(5, "int", lo=0, hi=9, description="a level"),
+                "par": nn.Knob(4, "int", lo=1, hi=8, frozen=True,
                                description="items at once")}
 
     def build(self):  # type: ignore[no-untyped-def]

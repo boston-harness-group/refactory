@@ -13,11 +13,15 @@ and there is no command that turns either into something runnable. The full stat
 in `journal.jsonl` — re-running it reproduces the score exactly — but reading a
 journal by hand is not an interface.
 
-**What adopting produces.** A package whose mode is the winner's state, as code. The
-mode subclasses the one that was searched, so its ops and its `score()` are the same
-code; the graph and knob defaults are what the search found, rendered as readable
-``build()`` and ``declare()`` methods. That is what makes the comparison meaningful:
-the baseline and the adoption are the same mode at two points in the search, which is
+**What adopting produces.** A package whose mode is the winner's own code. A
+candidate is its code (outer-loop edits are code patches), so the adopted ``mode.py``
+is the winner's source, its relative imports made absolute, followed by
+``class Adopted(<the winner's class>)``: ``build()`` and ``declare()`` are the winner's
+own, byte for byte, and the values the run was launched with (``--knob``) become the
+adopted defaults. A run journaled before code edits carries no source for its
+candidates; only then are ``build()`` and ``declare()`` rendered from the winner's
+recorded state, subclassing the searched mode, and the result says so (``note``).
+Either way the adoption is the searched mode at another point in the search, which is
 exactly what D15's "so the baseline stays measurable" asks for.
 
 **What it never does.** It does not touch the source package. Ordinary adoption
@@ -216,6 +220,9 @@ def best(run_root: Path) -> dict[str, Any]:
     else:
         winner_score, winner_id, winner_state, winner_edits, _ = min(
             scored, key=lambda c: (-c[0], c[1]))
+    winner_entry = next(
+        (e for e in entries if e.get("event") == "candidate"
+         and str(e.get("id") or "") == winner_id), {})
     return {
         "run": str(run_root),
         "candidate": winner_id,
@@ -223,6 +230,10 @@ def best(run_root: Path) -> dict[str, Any]:
         **_score_basis(entries, winner_id, winner_score),
         "edits": winner_edits,
         "state": winner_state,
+        **({"source": winner_entry["source"]} if winner_entry.get("source") else {}),
+        **({"class_name": winner_entry["class_name"]} if winner_entry.get("class_name") else {}),
+        **({"package": winner_entry["package"]} if winner_entry.get("package") else {}),
+        **({"run_inputs": winner_entry["run_inputs"]} if winner_entry.get("run_inputs") else {}),
     }
 
 
@@ -307,6 +318,10 @@ def _gate_winner(run_root: Path, entries: list[dict[str, Any]]) -> dict[str, Any
                        + (_number(train) if train is not None else "none (its train run failed)")),
         "edits": list(found.get("edits") or ()),
         "state": found["state"],
+        **({"source": found["source"]} if found.get("source") else {}),
+        **({"class_name": found["class_name"]} if found.get("class_name") else {}),
+        **({"package": found["package"]} if found.get("package") else {}),
+        **({"run_inputs": found["run_inputs"]} if found.get("run_inputs") else {}),
     }
 
 
@@ -363,6 +378,10 @@ def _strategy_winner(run_root: Path, entries: list[dict[str, Any]]) -> dict[str,
         **scored,
         "edits": list(found.get("edits") or ()),
         "state": found["state"],
+        **({"source": found["source"]} if found.get("source") else {}),
+        **({"class_name": found["class_name"]} if found.get("class_name") else {}),
+        **({"package": found["package"]} if found.get("package") else {}),
+        **({"run_inputs": found["run_inputs"]} if found.get("run_inputs") else {}),
     }
 
 
@@ -384,10 +403,98 @@ def _score_basis(entries: list[dict[str, Any]], candidate_id: str, score: float)
     return {"raw_score": raw, "score_note": f"{_number(score)} raw"}
 
 
+#: What the adopt result says when a winner's code had to be rendered from its state.
+RENDERED_NOTE = ("the run's journal carries no code for the winner (a run from before "
+                 "code edits), so build() and declare() were rendered from its recorded "
+                 "state")
+
+
+def _winner_mode_source(winner: dict[str, Any], package: str, mode_name: str,
+                        run_root: Path) -> str:
+    """The adopted ``mode.py`` from the winner's own code (module docstring).
+
+    The winner's source, with each relative import resolved against the package it was
+    loaded from (the adopted module lives in another package), then ``Adopted``, a
+    subclass of the winner's class: ``build()`` and ``declare()`` are inherited
+    unchanged, and a launch value of the run (``run_inputs``) becomes that knob's
+    default.
+    """
+    import ast
+
+    source = _absolute_imports(str(winner["source"]), str(winner.get("package") or ""))
+    class_name = str(winner.get("class_name") or "")
+    tree = ast.parse(source)
+    if not any(isinstance(node, ast.ClassDef) and node.name == class_name
+               for node in tree.body):
+        raise AdoptionError(
+            f"the winner's code defines no class {class_name!r} at its top level, so "
+            "there is nothing to adopt from it")
+    inputs = dict(winner.get("run_inputs") or {})
+    lines = [
+        "",
+        "",
+        f"class Adopted({class_name}):",
+        f'    """The winner of a run of `{package}/{mode_name}`, as a mode of its own.',
+        "",
+        f"    Candidate {winner['candidate']} of the run at {run_root}. Its build() and",
+        f"    declare() are the winner's own code, {class_name}'s above. Written by",
+        "    `refactory_dsh.adopt`; edit it like any other mode.",
+        '    """',
+        "",
+        f"    name = {mode_name!r}",
+        "    adopted = True",
+    ]
+    if inputs:
+        lines += [
+            "",
+            "    #: The values the run was launched with (``--knob``): the adopted defaults.",
+            f"    LAUNCH_VALUES = {inputs!r}",
+            "",
+            "    @classmethod",
+            "    def declare(cls):",
+            "        import dataclasses",
+            "",
+            "        knobs = super().declare()",
+            "        for name, value in cls.LAUNCH_VALUES.items():",
+            "            knobs[name] = dataclasses.replace(knobs[name],",
+            "                                              default=knobs[name].coerce(value))",
+            "        return knobs",
+        ]
+    return source.rstrip("\n") + "\n" + "\n".join(lines) + "\n"
+
+
+def _absolute_imports(source: str, package: str) -> str:
+    """``source`` with every relative import resolved against ``package``."""
+    import ast
+    import importlib.util
+
+    tree = ast.parse(source)
+    found = [node for node in ast.walk(tree)
+             if isinstance(node, ast.ImportFrom) and node.level]
+    if not found:
+        return source
+    if not package:
+        raise AdoptionError(
+            "the winner's code has relative imports but its journal names no package "
+            "to resolve them against")
+    lines = source.splitlines(keepends=True)
+    for node in sorted(found, key=lambda n: (n.lineno, n.col_offset), reverse=True):
+        module = importlib.util.resolve_name("." * node.level + (node.module or ""), package)
+        text = ast.unparse(ast.ImportFrom(module=module, names=node.names, level=0))
+        start, end = node.lineno - 1, node.end_lineno - 1  # type: ignore[operator]
+        # ast's columns count UTF-8 bytes.
+        head = lines[start].encode()[:node.col_offset].decode()
+        tail = lines[end].encode()[node.end_col_offset:].decode()
+        lines[start:end + 1] = [head + text + tail]
+    return "".join(lines)
+
+
 def _mode_source(
     package: str, mode_name: str, state: dict[str, Any], project: Path
 ) -> str:
-    """The adopted package's mode as readable code: ``declare()`` and ``build()``.
+    """The adopted package's mode rendered from a recorded state: ``declare()`` and
+    ``build()``. Only for a winner whose journal carries no code (a run from before
+    code edits); a winner with code is adopted as that code (`_winner_mode_source`).
 
     The class subclasses the searched one (keeping its ops and ``score()``), with a
     rendered ``declare()`` whose defaults are the winner's knob values and a rendered
@@ -595,9 +702,14 @@ def adopt(
             f"    ops={('refactory_packages.' + package + '.ops',)!r},\n"
             ")\n"
         )
-        (destination / MODE_FILE).write_text(
-            _mode_source(package, mode_name, winner["state"], project)
-        )
+        # The searched mode must exist either way: it names the adopted mode.
+        _resolve_mode_class(package, mode_name, project)
+        if winner.get("source"):
+            (destination / MODE_FILE).write_text(
+                _winner_mode_source(winner, package, mode_name, run_root))
+        else:
+            (destination / MODE_FILE).write_text(
+                _mode_source(package, mode_name, winner["state"], project))
         (destination / ADOPTED).write_text(
             json.dumps(
                 {
@@ -630,7 +742,10 @@ def adopt(
         **{key: winner[key] for key in ("raw_score", "score_note") if key in winner},
         "edits": winner["edits"],
         "package_root": str(destination),
+        "from_code": bool(winner.get("source")),
     }
+    if not winner.get("source"):
+        result["note"] = RENDERED_NOTE
     if recovered is not None:
         result["recovered_control"] = recovered
     return result

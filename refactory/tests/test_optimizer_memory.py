@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import CancelledError
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -866,6 +865,33 @@ def test_the_loop_hands_the_analysts_records_with_their_declared_fields(tmp_path
 # ── edits counted by logical change ─────────────────────────────────────────
 
 
+def _count(edits: list[dict[str, Any]]) -> dict[str, Any]:
+    """``edit_count.count`` of ``edits`` on ``_graph()`` adopted as a mode's code (edits
+    are counted as patches of that code, from the state it builds)."""
+    from refactory_dsh.optim.edit_count import count
+
+    state, source, class_name = _ADOPT()
+    return count(edits, state, source=source, class_name=class_name)
+
+
+def _adopted() -> tuple[dict[str, Any]]:
+    """``(the state _graph()'s adopted code builds,)``."""
+    return (_ADOPT()[0],)
+
+
+def _adopted_code() -> dict[str, Any]:
+    """``proposal_refusal``'s code arguments for the adopted ``_graph()``."""
+    state, source, class_name = _ADOPT()
+    return {"parent_source": source, "parent_class_name": class_name}
+
+
+def _ADOPT() -> tuple[dict[str, Any], str, str]:
+    from conftest import candidate_with_source
+
+    candidate = candidate_with_source(_graph())
+    return candidate.state, candidate.source, candidate.class_name
+
+
 def _graph() -> dict[str, Any]:
     from refactory_dsh import nn
 
@@ -902,29 +928,28 @@ def _insert() -> list[dict[str, Any]]:
 
 
 def test_a_new_step_with_its_own_settings_and_its_readers_lines_naming_it_is_one_change():
-    from refactory_dsh.optim.edit_count import count
 
     connect = {"op": "set_knob", "name": "final__task",
                "value": "Use draft.txt.\nAlso weigh check.txt.\nAnswer."}
-    tally = count([*_insert(), connect], _graph())
+    tally = _count([*_insert(), connect])
     assert tally["logical"] == 1 and tally["raw"] == 4
     assert (tally["structural"], tally["knob"]) == (1, 3) and tally["chars"] > 0
     other = {"op": "set_knob", "name": "final__task", "value": "Use draft.txt.\nBe brief."}
-    assert count([*_insert(), other], _graph())["logical"] == 2, "a line not naming it"
+    assert _count([*_insert(), other])["logical"] == 2, "a line not naming it"
     mixed = {"op": "set_knob", "name": "final__task",
              "value": "Use draft.txt.\nAlso weigh check.txt.\nBe brief."}
-    assert count([*_insert(), mixed], _graph())["logical"] == 2, "every changed line names it"
+    assert _count([*_insert(), mixed])["logical"] == 2, "every changed line names it"
     far = {"op": "set_knob", "name": "report__task", "value": "Report.\nMention check.txt."}
-    assert count([*_insert(), far], _graph())["logical"] == 2, "two hops: no sprawl"
+    assert _count([*_insert(), far])["logical"] == 2, "two hops: no sprawl"
     two = [*_insert(), {"op": "insert_after", "target": "final",
                         "node": {**CHECK, "id": "check2", "writes": ["check2.txt"],
                                  "knobs": [], "field_bindings": []}}]
-    assert count(two, _graph())["logical"] == 2, "two structural edits are two"
+    assert _count(two)["logical"] == 2, "two structural edits are two"
     near = {"op": "add_edge", "source": "check", "target": "final"}
     removed = [*_insert(), {"op": "remove_edge", "source": "check", "target": "final"}, near]
-    assert count(removed, _graph())["logical"] == 1, "edges between it and a neighbour"
+    assert _count(removed)["logical"] == 1, "edges between it and a neighbour"
     far = [*_insert(), {"op": "add_edge", "source": "check", "target": "report"}]
-    assert count(far, _graph())["logical"] == 2, "an edge to a step two hops away"
+    assert _count(far)["logical"] == 2, "an edge to a step two hops away"
 
 
 def test_the_cap_counts_logical_changes_and_its_refusal_says_how():
@@ -932,17 +957,17 @@ def test_the_cap_counts_logical_changes_and_its_refusal_says_how():
            {"op": "set_knob", "name": "final__task", "value": "Use draft.txt.\nSee check.txt.\nAnswer."},
            {"op": "set_knob", "name": "draft__task", "value": "Draft carefully."},
            {"op": "set_knob", "name": "report__task", "value": "Report briefly."}]
-    assert proposal_refusal(Proposal(edits=tuple(six)), max_edits=4, parent_state=_graph()) == []
+    assert proposal_refusal(Proposal(edits=tuple(six)), max_edits=4, parent_state=_adopted()[0], **_adopted_code()) == []
     knobs = [{"op": "set_knob", "name": name, "value": f"{name} {n}"}
              for n, name in enumerate(["draft__task", "final__task", "report__task",
                                        "draft__task", "final__task"])]
-    refused = proposal_refusal(Proposal(edits=tuple(knobs)), max_edits=4, parent_state=_graph())
+    refused = proposal_refusal(Proposal(edits=tuple(knobs)), max_edits=4, parent_state=_adopted()[0], **_adopted_code())
     assert refused[0].startswith("E-too-many-edits: the proposal makes 5 changes (5 edits)")
     assert "count as one change" in refused[0]
     raw = proposal_refusal(Proposal(edits=tuple(six)), max_edits=4)
     assert raw[0].startswith("E-too-many-edits: the proposal bundles 6 edits"), "no state: raw"
     single = proposal_refusal(Proposal(edits=tuple(_insert()[:2])), max_edits=1,
-                              parent_state=_graph())
+                              parent_state=_adopted()[0], **_adopted_code())
     assert single[0].startswith("E-too-many-edits"), "a limit of one is single edits"
 
 
@@ -1054,7 +1079,6 @@ def test_an_answer_with_a_proposals_list_wins_over_any_array():
 
 
 def test_a_knob_another_step_binds_is_not_the_new_steps_own():
-    from refactory_dsh.optim.edit_count import count
 
     shared = {"id": "check", "kind": "agent", "prompt_template": "Check.",
               "reads": ["draft.txt"], "writes": ["check.txt"],
@@ -1062,7 +1086,7 @@ def test_a_knob_another_step_binds_is_not_the_new_steps_own():
     edits = [{"op": "insert_after", "target": "draft", "node": shared},
              *({"op": "set_knob", "name": name, "value": f"REWRITTEN {name}"}
                for name in ("final__task", "report__task", "draft__task"))]
-    tally = count(edits, _graph())
+    tally = _count(edits)
     assert (tally["logical"], tally["raw"]) == (4, 4), "three whole rewrites, each its own"
 
 

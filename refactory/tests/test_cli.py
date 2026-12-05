@@ -1001,7 +1001,7 @@ def test_knob_required_flag():
     """The ``required`` flag on Knob: construction, round-trip and refusal on non-str."""
     k = Knob("", "str", required=True)
     assert k.required is True
-    with pytest.raises(KnobError, match="only a 'str' knob may be required"):
+    with pytest.raises(KnobError, match="only a 'str' or 'code' knob may be required"):
         Knob(0, "int", required=True)
     spec = k.spec()
     assert spec["required"] is True

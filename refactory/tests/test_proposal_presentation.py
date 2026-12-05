@@ -106,7 +106,7 @@ def test_the_examples_parse_and_apply_to_a_generic_graph(seed):
     reaches nothing and is refused, E-unread.)"""
     single, bundle = _examples(_answer(_render("broad", max_edits=4)))
     applier = sf.Applier(sf.seeds()[seed])
-    parent = Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     graph = sf._graph_of(parent.state)
     passes = edits._data_pass_nodes(graph)  # noqa: SLF001
     outside = [n for n in sorted(graph.nodes) if n not in passes and graph.nodes[n].kind != "data"]
@@ -457,13 +457,49 @@ def test_sealed_code_step_description_with_different_package(monkeypatch):
     assert "spreadsheet" not in text.lower()
 
 
-def test_sealed_composition_example_when_tool_environment_available(monkeypatch):
-    """The composition example for code ops shows ``"sealed": true`` when a tool environment
-    with packages is declared, so the example matches the sealed description."""
-    import json
+def _code_op_example() -> list[dict]:
+    """The code-op composition example for a small per-item pipeline whose prompts are
+    knobs, written as code once (`conftest.candidate_with_source`) and tried as patches of
+    that code, as a request does while it renders (``items.EXAMPLE_CODE``)."""
+    from conftest import candidate_with_source
 
     from refactory_dsh import nn
     from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.optim.memory import state_view
+    from refactory_dsh.optim.request.items import EXAMPLE_CODE
+
+    prompts = {"prep": "prepare", "solve": "solve {{prep_code}}", "grade": "grade"}
+    g = nn.Graph()
+    g.add(nn.Node("items", "data", task_ref="test_task",
+                  subgraph_entry="prep", subgraph_exit="grade"))
+    g.add(nn.Node("prep", "agent", prompt_template=prompts["prep"], writes=("prep.txt",),
+                  knobs=("prep__task",), field_bindings=(("prompt_template", "prep__task"),)))
+    g.add(nn.Node("solve", "agent", prompt_template=prompts["solve"],
+                  reads=("prep.txt",), writes=("solve.txt",), knobs=("solve__task",),
+                  field_bindings=(("prompt_template", "solve__task"),)))
+    g.add(nn.Node("grade", "agent", prompt_template=prompts["grade"], reads=("solve.txt",),
+                  writes=("grade.txt",), knobs=("grade__task",),
+                  field_bindings=(("prompt_template", "grade__task"),)))
+    g.connect("items", "prep")
+    g.connect("prep", "solve")
+    g.connect("solve", "grade")
+    knobs = {f"{step}__task": {"value": text, "spec": nn.Knob(text, "str").spec()}
+             for step, text in prompts.items()}
+    code = candidate_with_source({"graph": g.to_state(), "knobs": knobs})
+    view = state_view(code.state)
+    token = EXAMPLE_CODE.set((code.source, code.class_name, code.package, {}))
+    try:
+        examples, _ = base.composition_examples(
+            nn_edits.catalogue("broad"), view.node_states, view.edges, code_nodes=True,
+            tools=False, knob_values={k["name"]: k["value"] for k in view.knobs})
+    finally:
+        EXAMPLE_CODE.reset(token)
+    return next(b for shape, b in examples if "code op" in shape)
+
+
+def test_sealed_composition_example_when_tool_environment_available(monkeypatch):
+    """The composition example for code ops shows ``"sealed": true`` when a tool environment
+    with packages is declared, so the example matches the sealed description."""
     from refactory_dsh.task import ToolEnvironment
 
     env = ToolEnvironment(summary="python3 = Python 3.12",
@@ -471,55 +507,15 @@ def test_sealed_composition_example_when_tool_environment_available(monkeypatch)
                           packages=(("numpy", "2.1.0"),))
     monkeypatch.setattr("refactory_dsh.task.task_tool_environment",
                         lambda ref: env if ref == "test_task" else None)
-    g = nn.Graph()
-    g.add(nn.Node("items", "data", task_ref="test_task",
-                  subgraph_entry="prep", subgraph_exit="grade"))
-    g.add(nn.Node("prep", "agent", prompt_template="prepare", writes=("prep.txt",)))
-    g.add(nn.Node("solve", "agent", prompt_template="solve {{prep_code}}",
-                  reads=("prep.txt",), writes=("solve.txt",)))
-    g.add(nn.Node("grade", "agent", prompt_template="grade", reads=("solve.txt",),
-                  writes=("grade.txt",)))
-    g.connect("items", "prep")
-    g.connect("prep", "solve")
-    g.connect("solve", "grade")
-    state = g.to_state()
-    nodes = list(state["nodes"].values())
-    edges = state["edges"]
-    kv = {f'{n["id"]}__task': n.get("prompt_template", "")
-          for n in nodes if n.get("kind") != "data"}
-    examples, _ = base.composition_examples(nn_edits.catalogue("broad"), nodes, edges,
-                                            code_nodes=True, tools=False, knob_values=kv)
-    code_bundle = next(b for shape, b in examples if "code op" in shape)
-    assert any(e.get("sealed") is True for e in code_bundle)
+    assert any(e.get("sealed") is True for e in _code_op_example())
 
 
 def test_unsealed_composition_example_without_tool_environment(monkeypatch):
     """Without a tool environment, the code-op composition example omits ``"sealed"``."""
-    from refactory_dsh import nn
-    from refactory_dsh.nn import edits as nn_edits
-
     monkeypatch.setattr("refactory_dsh.task.task_tool_environment",
                         lambda ref: None)
-    g = nn.Graph()
-    g.add(nn.Node("items", "data", task_ref="test_task",
-                  subgraph_entry="prep", subgraph_exit="grade"))
-    g.add(nn.Node("prep", "agent", prompt_template="prepare", writes=("prep.txt",)))
-    g.add(nn.Node("solve", "agent", prompt_template="solve {{prep_code}}",
-                  reads=("prep.txt",), writes=("solve.txt",)))
-    g.add(nn.Node("grade", "agent", prompt_template="grade", reads=("solve.txt",),
-                  writes=("grade.txt",)))
-    g.connect("items", "prep")
-    g.connect("prep", "solve")
-    g.connect("solve", "grade")
-    state = g.to_state()
-    nodes = list(state["nodes"].values())
-    edges = state["edges"]
-    kv = {f'{n["id"]}__task': n.get("prompt_template", "")
-          for n in nodes if n.get("kind") != "data"}
-    examples, _ = base.composition_examples(nn_edits.catalogue("broad"), nodes, edges,
-                                            code_nodes=True, tools=False, knob_values=kv)
-    code_bundle = next(b for shape, b in examples if "code op" in shape)
-    assert not any(e.get("sealed") for e in code_bundle)
+    code_bundle = _code_op_example()
+    assert code_bundle and not any(e.get("sealed") for e in code_bundle)
 
 
 def test_the_available_table_fits_its_limit_on_a_large_graph():

@@ -23,6 +23,7 @@ from refactory_dsh.optim import AutoresearchOptimizer, Candidate, Optimizer, Pro
 from refactory_dsh.optim.base import MAX_EDITS_PER_PROPOSAL, proposal_refusal
 from refactory_dsh.outerloop import Run
 
+from conftest import seed_candidate
 from test_skillopt import TASK_REF, _patch_mode
 from test_train_minibatch import _events
 from test_val_gate import _loop
@@ -37,9 +38,9 @@ class TwoLevels(nn.Mode):
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
-        return {"level": nn.Knob(default=5, kind="int", lo=0, hi=9, description="a level"),
-                "extra": nn.Knob(default=5, kind="int", lo=0, hi=9, description="another"),
-                "note": nn.Knob(default="Be careful.", kind="str", description="a text")}
+        return {"level": nn.Knob(5, "int", lo=0, hi=9, description="a level"),
+                "extra": nn.Knob(5, "int", lo=0, hi=9, description="another"),
+                "note": nn.Knob("Be careful.", "str", description="a text")}
 
     def build(self) -> nn.Graph:
         graph = nn.Graph()
@@ -65,7 +66,7 @@ def _knob(name: str, value: Any) -> dict[str, Any]:
 
 
 def _seed() -> Candidate:
-    return Candidate.from_state(TwoLevels().state_dict())
+    return seed_candidate(TwoLevels())
 
 
 def _attempt(proposal: Proposal, parent: Candidate | None = None, *, seen=(), max_edits=None):  # type: ignore[no-untyped-def]
@@ -355,7 +356,7 @@ def test_a_proposal_entry_with_no_edit_is_a_counted_refusal_shown_back(tmp_path,
 
 def _livemath() -> tuple[sf.Applier, Candidate]:
     applier = sf.Applier(sf.seeds()["livemath_skill_graph"])
-    return applier, Candidate.from_state(applier.seed_state)
+    return applier, applier.seed_candidate()
 
 
 def test_a_new_node_and_its_prompt_knob_in_one_proposal_on_livemath():
@@ -453,7 +454,7 @@ def test_grader_nodes_are_protected_and_grader_side_knobs_hold():
 
     mode = Graded()
     assert mode.edit_protected() == ("finish", "work")
-    seed = Candidate.from_state(mode.state_dict())
+    seed = seed_candidate(mode, TwoLevels)
 
     def attempt(*edits):  # type: ignore[no-untyped-def]
         return Optimizer().attempt(Proposal(edits=edits), seed, mode.invariants(), True, (),

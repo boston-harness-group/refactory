@@ -603,6 +603,29 @@ def test_a_note_steers_the_candidates_that_run_after_it(tmp_path):
     assert "never print the number" in seen[1], seen[1][:400]
 
 
+# At module level: the loop reads a mode's code from its file, so the class must be
+# reachable there (a class inside a test function has no code of its own).
+class NeedsInput(nn.Mode):
+    name = "needs_input"
+
+    @classmethod
+    def declare(cls):
+        return {
+            "source": nn.Knob("", "str", frozen=True, description="what to read"),
+            "step": nn.Knob(2, "int", lo=1, hi=4, description="a counter"),
+        }
+
+    def build(self):
+        graph = nn.Graph()
+        graph.add(nn.Node("only", "op", call="loop_ops:write_number",
+                          knobs=("step", "source"), writes=("number.json",),
+                          produces=("value",)))
+        return graph
+
+    def score(self, run):
+        return float(run.facts["value"])
+
+
 def test_the_search_can_be_seeded_with_the_knobs_a_mode_needs(tmp_path):
     """A mode whose inputs are frozen knobs cannot be searched without them (#see 69).
 
@@ -611,26 +634,6 @@ def test_the_search_can_be_seeded_with_the_knobs_a_mode_needs(tmp_path):
     mode runs with the declared defaults, scores the same thing, and the run reports a
     search that found nothing.
     """
-    class NeedsInput(nn.Mode):
-        name = "needs_input"
-
-        @classmethod
-        def declare(cls):
-            return {
-                "source": nn.Knob("", "str", frozen=True, description="what to read"),
-                "step": nn.Knob(2, "int", lo=1, hi=4, description="a counter"),
-            }
-
-        def build(self):
-            graph = nn.Graph()
-            graph.add(nn.Node("only", "op", call="loop_ops:write_number",
-                              knobs=("step", "source"), writes=("number.json",),
-                              produces=("value",)))
-            return graph
-
-        def score(self, run):
-            return float(run.facts["value"])
-
     with _patch_mode(NeedsInput):
         loop = Loop(
             "needs_input/only",

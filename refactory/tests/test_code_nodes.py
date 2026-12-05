@@ -22,6 +22,7 @@ from refactory_dsh.nn import RunContext
 from refactory_dsh.nn.graph import Graph, GraphError, Node
 from refactory_dsh.nn.validate import validate_state
 from refactory_dsh.optim import Candidate, Proposal
+from conftest import candidate_with_source
 from test_livemath_blocks import needs_spine
 
 needs_sandbox = pytest.mark.skipif(not snippet.available()[0],
@@ -56,7 +57,7 @@ def _propose(edits, applier=None, *, allow_code_nodes=True, secrets=()):
     applier = applier or _applier()
     applier.optimizer.allow_code_nodes = allow_code_nodes
     applier.optimizer.grader_secrets = frozenset(secrets)
-    parent = Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     return applier.attempt(parent, {"edits": edits} if len(edits) > 1 else edits[0], {parent.id})
 
 
@@ -335,7 +336,7 @@ def test_e_secret_refuses_code_that_carries_a_grader_secret():
     state = _accepted([DIGEST])
     applier = _applier()
     applier.optimizer.grader_secrets = frozenset({secret})
-    parent = Candidate.from_state(state)
+    parent = candidate_with_source(state)
     again = applier.attempt(parent, {"op": "set_knob", "name": "digest__code",
                                      "value": f"def main(inp):\n    return {{'x': {secret!r}}}\n"},
                             {parent.id})
@@ -660,7 +661,7 @@ def test_the_switch_compares_code_nodes_by_content_not_id():
     assert isinstance(refused, list) and refused[0].startswith("E-code-nodes"), refused
     seeded = _applier()
     seeded.seed_state = _accepted([DIGEST])  # an author's seed with a code node
-    parent = Candidate.from_state(seeded.seed_state)
+    parent = seeded.seed_candidate()
     seeded.optimizer.allow_code_nodes = False
     rewrite = seeded.attempt(parent, {"op": "set_knob", "name": "digest__code",
                                       "value": "def main(inp):\n    return {'facts': {}}\n"},
@@ -1565,8 +1566,16 @@ def test_the_request_describes_the_primitives_and_the_operators_give_this_graphs
         # Facts only: the operators and their examples are under the operations.
         assert "compose your own" not in text and '  {"' not in text
         assert base_mod.STRUCTURAL_LEAD not in text
-    ops = "\n".join(operation_lines(edits_mod.catalogue(), nodes, edges,
-                                    protected=applier.protected))
+    from refactory_dsh.optim.request.items import EXAMPLE_CODE
+
+    seed = applier.seed_candidate()
+    # The examples are tried as patches of the candidate's code, as a request renders them.
+    token = EXAMPLE_CODE.set((seed.source, seed.class_name, seed.package, {}))
+    try:
+        ops = "\n".join(operation_lines(edits_mod.catalogue(), nodes, edges,
+                                        protected=applier.protected))
+    finally:
+        EXAMPLE_CODE.reset(token)
     assert ops.count(base_mod.STRUCTURAL_LEAD) == 1
     assert '"step": "compare"' in ops  # its examples are built from this graph's ids
     assert snippet.RUN in on and snippet.RUN not in off and snippet.GATE not in off

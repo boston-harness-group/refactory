@@ -470,10 +470,9 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
             settings.get("strategy", "default"), settings.get("optimizer", "autoresearch"), project)
     _package, klass = registry.resolve(project, mode_id)
     mode = klass()
+    if settings["knobs"]:
+        mode._apply_knob_values(settings["knobs"])
     state = mode.state_dict()
-    for knob, value in settings["knobs"].items():
-        state = edits.configure(state, knob, value)
-    mode.load_state_dict(state)
     source = Path(inspect.getfile(klass))
     inputs = {}
     implementations = {}

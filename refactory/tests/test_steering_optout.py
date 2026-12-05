@@ -156,8 +156,8 @@ def test_omit_steering_through_walker_evaluator_path(tmp_path):
         unscored_reason = "test"
         @classmethod
         def declare(cls):
-            return {"task": Knob(default="build", kind="str"),
-                    "role": Knob(default="architect", kind="str")}
+            return {"task": Knob("build", "str"),
+                    "role": Knob("architect", "str")}
         def build(self):
             g = Graph()
             g.add(Node(id="build", kind="agent", prompt_template="do {{task}}",

@@ -28,6 +28,7 @@ MODE = "livemath/skill_graph"
 
 def _prompt(tmp_path: Path) -> str:
     loop = Loop(MODE, LoopConfig(runs_root=tmp_path / "run", optimizer="random"), project=Path("."))
+    loop.init()  # the seed is the mode's code: the request describes what that code builds
     return loop._context().render()
 
 

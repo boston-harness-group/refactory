@@ -123,7 +123,7 @@ class SkillProbe(nn.Mode):
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
         return {
-            "skill": nn.Knob(default=INITIAL_SKILL, kind="str",
+            "skill": nn.Knob(INITIAL_SKILL, "str",
                              description="The skill document"),
         }
 
@@ -4130,8 +4130,8 @@ class TwoTextProbe(nn.Mode):
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
         return {
-            "skill": nn.Knob(default=INITIAL_SKILL, kind="str", description="The skill document"),
-            "notes": nn.Knob(default=NOTES_SEED, kind="str", description="Other text"),
+            "skill": nn.Knob(INITIAL_SKILL, "str", description="The skill document"),
+            "notes": nn.Knob(NOTES_SEED, "str", description="Other text"),
         }
 
     def build(self) -> nn.Graph:

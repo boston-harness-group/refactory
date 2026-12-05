@@ -363,16 +363,26 @@ def test_with_outputs_said_full_takeover_names_all_files():
 def test_example_refusal_selective_checks_only_selected():
     """_example_refusal with [step, output, ...] checks writability of only the
     selected files, not all of the target's files."""
-    state = _steps_state()
-    edit_ok = {"op": "insert", "after": "implement", "kind": "agent",
-               "text": "Fix output.", "tools": ["Bash"],
-               "takes_over": ["implement", "output.xlsx"]}
-    assert _example_refusal(state, [edit_ok]) is None
+    from conftest import seed_candidate
+    from refactory_dsh.optim.request.items import EXAMPLE_CODE
 
-    edit_no_tools = {"op": "insert", "after": "implement", "kind": "agent",
-                     "text": "Fix output.",
-                     "takes_over": ["implement", "output.xlsx"]}
-    reason = _example_refusal(state, [edit_no_tools])
+    state = _steps_state()
+    code = seed_candidate(Steps())
+    # An example is tried as a patch of the mode's own code, as a request does while it
+    # renders (`ProposalContext.render` sets this).
+    token = EXAMPLE_CODE.set((code.source, code.class_name, code.package, {}))
+    try:
+        edit_ok = {"op": "insert", "after": "implement", "kind": "agent",
+                   "text": "Fix output.", "tools": ["Bash"],
+                   "takes_over": ["implement", "output.xlsx"]}
+        assert _example_refusal(state, [edit_ok]) is None
+
+        edit_no_tools = {"op": "insert", "after": "implement", "kind": "agent",
+                         "text": "Fix output.",
+                         "takes_over": ["implement", "output.xlsx"]}
+        reason = _example_refusal(state, [edit_no_tools])
+    finally:
+        EXAMPLE_CODE.reset(token)
     assert reason is not None
     assert "agent" in reason.lower()
 

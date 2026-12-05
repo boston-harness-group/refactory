@@ -73,7 +73,7 @@ def test_every_kind_can_be_moved():
 
 
 def test_a_str_knob_may_not_declare_values_of_another_kind():
-    with pytest.raises(nn.KnobError, match="only a 'str' knob"):
+    with pytest.raises(nn.KnobError, match="only a 'str' or 'code' knob"):
         nn.Knob(1, "int", values=("a",))
     with pytest.raises(nn.KnobError, match="must be a string"):
         nn.Knob("a", "str", values=(1,))
@@ -99,8 +99,10 @@ class _Ctx:
 
 
 def test_the_random_optimizer_can_move_a_string_knob():
+    from conftest import seed_candidate
+
     mode = PromptMode()
-    parent = Candidate.from_state(mode.state_dict())
+    parent = seed_candidate(mode)  # the mode's code: a knob move is a patch of it
     seen: set[str] = set()
     for seed in range(40):
         optimizer = RandomOptimizer(seed=seed)

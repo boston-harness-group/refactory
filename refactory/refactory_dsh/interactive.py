@@ -36,20 +36,38 @@ DEFAULT_ROOT = Path(".factory/interactive")
 #: Wall-clock ceiling is the person's, so there is none: the run waits for them.
 
 
-def with_knobs(state: dict[str, Any], overrides: list[str]) -> dict[str, Any]:
-    """One state with `NAME=VALUE` knob overrides applied.
+def _parse_knob_overrides(overrides: list[str]) -> dict[str, str]:
+    """Parse ``NAME=VALUE`` pairs from ``--knob`` into a dict."""
+    parsed: dict[str, str] = {}
+    for pair in overrides:
+        name, separator, value = str(pair).partition("=")
+        name, value = name.strip(), value.strip()
+        if not separator or not name:
+            raise ValueError(f"--knob takes NAME=VALUE, not {pair!r}")
+        parsed[name] = value
+    return parsed
 
-    The CLI's spelling for something a person changes about *this* run: which
-    package to create, what to check, how many attempts, and the inputs the mode
-    operates on. Applied through `nn.edits.configure` rather than the editor's
-    `set_knob`: a wrong name is still refused by name and an out-of-range value by
-    range, but a *frozen* knob is settable — frozen means the search may not move it,
-    not that the person running the mode may not say what it is. Refusing that made
-    every input-taking mode unusable from the CLI (`--knob source_root=…` failed with
-    "knob 'source_root' is frozen and cannot be moved").
+
+def with_knobs(mode_or_state: type | dict[str, Any], overrides: list[str]) -> dict[str, Any]:
+    """A state dict with ``NAME=VALUE`` knob overrides applied.
+
+    When passed a **Mode class** (the code-authority path), ``build()`` and
+    ``declare()`` define graph and specs; only values are set from overrides.
+
+    When passed a **state dict** (the old path, used by create/edit/design until
+    the deletion), knobs are applied through ``nn.edits.configure``.
+
+    A frozen knob is settable — frozen means the search may not move it, not
+    that the person running the mode may not say what it is.
     """
+    if isinstance(mode_or_state, type):
+        mode = mode_or_state()
+        parsed = _parse_knob_overrides(overrides)
+        if parsed:
+            mode._apply_knob_values(parsed)
+        return mode.state_dict()
     from refactory_dsh import nn
-
+    state = dict(mode_or_state)
     for pair in overrides:
         name, separator, value = str(pair).partition("=")
         name, value = name.strip(), value.strip()
@@ -168,7 +186,10 @@ def prepare(
             raise ValueError(f"{identifier!r} is not a <package>/<mode> identifier")
         Mode = registry.resolve(project, identifier)[1]
         mode = Mode()
-        state = with_knobs(mode.state_dict(), list(knobs or []))
+        overrides = _parse_knob_overrides(list(knobs or []))
+        if overrides:
+            mode._apply_knob_values(overrides)
+        state = mode.state_dict()
         # A required knob's default is only a placeholder. A headless run has nobody to
         # give the value later, so one with no value, or an empty or blank one, is refused
         # here, before ownership creates the run directory. A session a person opens may
@@ -290,7 +311,7 @@ def command(
         # Already the JSON string `--knobs` wants; see `run_on_dsh`.
         "--knobs", lowering.knob_environment(
             with_knobs(
-                registry.resolve(Path(project or project_for_nodes()), identifier)[1]().state_dict(),
+                registry.resolve(Path(project or project_for_nodes()), identifier)[1],
                 list(knobs or []),
             )
         )[lowering.KNOBS_ENV],
@@ -430,8 +451,12 @@ def run(
                                            setting_sources=setting_sources,
                                            claude_executable=claude_executable,
                                            role_routes=role_routes, node_routes=node_routes, **timeout_kwargs).context()
-        run_mode = registry.resolve(invoking_project, identifier)[1]()
-        state = with_knobs(run_mode.state_dict(), list(knobs or []))
+        RunMode = registry.resolve(invoking_project, identifier)[1]
+        run_mode = RunMode()
+        overrides = _parse_knob_overrides(list(knobs or []))
+        if overrides:
+            run_mode._apply_knob_values(overrides)
+        state = run_mode.state_dict()
         needed = not headless or calls_models(state)
         if needed:
             model_context = require_route(model_context, interactive=interactive)

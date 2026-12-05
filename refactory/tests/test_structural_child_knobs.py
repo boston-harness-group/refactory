@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import seed_candidate
 from refactory_dsh import nn, snippet
 from refactory_dsh import events as run_events
 from refactory_dsh.loop import Loop, LoopConfig
@@ -54,7 +55,7 @@ def _child_loop(tmp_path: Path, edit: dict) -> tuple[Loop, Candidate, list[str]]
     by the loop's own proposal path), with the child as the candidate being edited."""
     loop = Loop(LIVEMATH, LoopConfig(runs_root=tmp_path / "run", optimizer="random"),
                 project=Path("."))
-    seed = Candidate.from_state(loop.mode.state_dict())
+    seed = seed_candidate(loop.mode)
     loop.population.append(seed)
     child = Run(_loop=loop).attempt(Proposal(edits=(edit,), rationale="r", parent=seed.id), seed)
     assert isinstance(child, Candidate), child

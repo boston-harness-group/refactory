@@ -288,6 +288,19 @@ def test_a_manifest_without_val_has_no_holdout_rather_than_a_test_one(tmp_path):
 # ── 5. the optimizer sees the parent's graph ─────────────────────────────
 
 
+def _child_of(seed: Candidate, edit: dict[str, Any]) -> Candidate:
+    """The candidate ``edit`` makes as a patch of ``seed``'s code: that code and what it
+    builds."""
+    from refactory_dsh.code_edits import Refusal, apply_code_op
+
+    out = apply_code_op(seed.source, seed.class_name, edit, package=seed.package)
+    assert not isinstance(out, Refusal), out
+    child = Candidate.from_state(out.state, parent=seed.id, edits=(edit,))
+    child.source, child.source_file = out.source, seed.source_file
+    child.class_name, child.package = seed.class_name, seed.package
+    return child
+
+
 def test_the_proposal_context_describes_the_parent_not_the_seed(tmp_path):
     with _patch_mode(PartsProbe):
         loop = Loop(PARTS_MODE, LoopConfig(epochs=1, batch_size=1, optimizer="random", seed=1,
@@ -296,7 +309,7 @@ def test_the_proposal_context_describes_the_parent_not_the_seed(tmp_path):
         seed = loop.population[0]
         edit = {"op": "insert_after", "target": "finish",
                 "node": {"id": "extra", "kind": "op", "call": "loop_ops:noop"}}
-        child = Candidate.from_state(nn_edits.apply(edit, seed.state), parent=seed.id, edits=(edit,))
+        child = _child_of(seed, edit)
         child.evaluated, child.exit_ok, child.score = True, True, 1.0
         loop.population.append(child)
         loop._editing_parent = child.id
@@ -313,7 +326,7 @@ def _probe_loop_with_child(tmp_path: Path) -> tuple[Loop, Candidate, Candidate]:
     seed = loop.population[0]
     edit = {"op": "insert_after", "target": "finish",
             "node": {"id": "extra", "kind": "op", "call": "loop_ops:noop"}}
-    child = Candidate.from_state(nn_edits.apply(edit, seed.state), parent=seed.id, edits=(edit,))
+    child = _child_of(seed, edit)
     child.evaluated, child.exit_ok, child.score = True, True, 1.0
     loop.population.append(child)
     return loop, seed, child
@@ -336,12 +349,17 @@ def test_an_unbuildable_parent_is_named_not_passed_off_as_the_seed(tmp_path):
         loop, seed, _child = _probe_loop_with_child(tmp_path)
         broken = Candidate.from_state({**seed.state, "graph": {"nodes": "not a graph"}},
                                       parent=seed.id, edits=())
+        # Its code is the seed's with a line that fails when it loads: it cannot be built.
+        broken.source = seed.source + "\n\nraise RuntimeError('this code cannot be built')\n"
+        broken.source_file, broken.class_name = seed.source_file, seed.class_name
+        broken.package = seed.package
         broken.evaluated, broken.exit_ok, broken.score = True, True, 1.0
         loop.population.append(broken)
         loop._editing_parent = broken.id
         context = loop._context()
     assert "extra" not in {node["id"] for node in context.nodes}
     assert broken.id in context.graph_note and "could not be built" in context.graph_note
+    assert "this code cannot be built" in context.graph_note
     assert f"Note: {context.graph_note}" in context.render()
     progress = [json.loads(line) for line in
                 (tmp_path / "run" / "progress.jsonl").read_text().splitlines()]
@@ -447,8 +465,7 @@ def test_structural_wins_are_only_structural_candidates_that_beat_their_parent(t
         def child(node_id: str, score: float) -> Candidate:
             edit = {"op": "insert_after", "target": "finish",
                     "node": {"id": node_id, "kind": "op", "call": "loop_ops:noop"}}
-            made = Candidate.from_state(nn_edits.apply(edit, seed.state), parent=seed.id,
-                                        edits=(edit,))
+            made = _child_of(seed, edit)
             made.evaluated, made.exit_ok, made.score = True, True, score
             return made
 

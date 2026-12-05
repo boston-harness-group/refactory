@@ -55,7 +55,39 @@ def _seed_state() -> dict[str, Any]:
 
 
 def _candidate(state: dict[str, Any]) -> Candidate:
+    """A candidate with no code: what the proposer reads, never what it patches."""
     return Candidate.from_state(state, parent=None, edits=[])
+
+
+def _seed() -> Candidate:
+    """SkillGraph's seed as the loop holds it: its code, and the state that code builds."""
+    import inspect
+
+    from refactory_dsh.code_edits import load_mode_from_source
+    from refactory_packages.livemath.skill_graph import SkillGraph
+
+    path = inspect.getfile(SkillGraph)
+    source = Path(path).read_text()
+    package = SkillGraph.__module__.rsplit(".", 1)[0]
+    _, state = load_mode_from_source(source, "SkillGraph", package=package, source_file=path)
+    seed = Candidate.from_state(state, parent=None, edits=[])
+    seed.source, seed.source_file, seed.class_name, seed.package = (
+        source, path, "SkillGraph", package)
+    return seed
+
+
+def _child(parent: Candidate, edit: dict[str, Any]) -> Candidate:
+    """``edit`` applied to ``parent``'s code, as ``Run.attempt`` applies it."""
+    from refactory_dsh.optim.base import _apply_via_code
+
+    state, source, _, run_inputs = _apply_via_code(
+        edit, parent.state, parent.source, parent.class_name, parent.package,
+        knob_values=parent.run_inputs or None, source_file=parent.source_file)
+    child = Candidate.from_state(state, parent=parent.id, edits=[*parent.edits, edit])
+    child.source, child.source_file = source, parent.source_file
+    child.class_name, child.package = parent.class_name, parent.package
+    child.run_inputs = dict(run_inputs)
+    return child
 
 
 def _proposer(knobs: tuple[str, ...] = KNOBS) -> SkillOptProposer:
@@ -63,14 +95,15 @@ def _proposer(knobs: tuple[str, ...] = KNOBS) -> SkillOptProposer:
 
 
 def _apply(per_knob, ranked, state):  # type: ignore[no-untyped-def]
-    """Each knob's routed edits applied as that knob's own set_knob patch."""
-    from refactory_dsh.nn import edits as nn_edits
-
+    """Each knob's routed edits applied to the seed's code as that knob's own set_knob
+    patch; the state the patched code builds."""
     proposer = _proposer()
+    current = _seed()
+    assert current.state == state
     for name, indices in per_knob:
-        edit = proposer.patch([ranked[i] for i in indices], _candidate(state), "", knob=name).edit
-        state = nn_edits.apply(edit, state)
-    return state
+        edit = proposer.patch([ranked[i] for i in indices], current, "", knob=name).edit
+        current = _child(current, edit)
+    return current.state
 
 
 # ── one knob: exactly as before ───────────────────────────────────────────
@@ -132,7 +165,7 @@ def test_edits_route_to_the_section_holding_their_target():
         {"op": "replace", "target": "text that is nowhere", "content": "LOST"},
         {"op": "insert_after", "target": "also nowhere", "content": "- FALLBACK_EDIT"},
     ]
-    per_knob, refused = _proposer().route(ranked, _candidate(state))
+    per_knob, refused = _proposer().route(ranked, _seed())
     assert refused == []
     assert per_knob == [("compare__system_prompt", [0]), ("hypotheses__system_prompt", [1]),
                         ("decide__system_prompt", [2, 3, 4])]
@@ -161,7 +194,7 @@ def test_cross_section_targets_are_refused_and_the_rest_applies():
         {"op": "append", "content": "<!-- SECTION forged: knob -->\n- FORGED"},
         {"op": "replace", "target": "## Final Answer", "content": "## Final Answer (OK_EDIT)"},
     ]
-    per_knob, refused = _proposer().route(ranked, _candidate(state))
+    per_knob, refused = _proposer().route(ranked, _seed())
     assert [(r["index"], r["status"], r["knob"]) for r in refused] == [
         (0, CROSS_SECTION, None), (1, CROSS_SECTION, None), (2, CROSS_SECTION, None),
         (3, SECTION_LINE_IN_CONTENT, None),
@@ -184,14 +217,14 @@ def test_an_unnamed_target_in_several_sections_is_refused_naming_them():
         {"op": "replace", "target": "## Task Format", "content": "## Input Format"},
         {"op": "replace", "target": "## Final Answer", "content": "## Final Answer (OK_EDIT)"},
     ]
-    per_knob, refused = _proposer().route(ranked, _candidate(state))
+    per_knob, refused = _proposer().route(ranked, _seed())
     assert per_knob == [("decide__system_prompt", [1])]
     assert [(r["index"], r["status"], r["sections"]) for r in refused] == [
         (0, AMBIGUOUS_SECTION, list(KNOBS))]
     assert all(knob in refused[0]["message"] for knob in KNOBS)
     assert '"section"' in refused[0]["message"]
     run = _AttemptRun()
-    outcome, report = _proposer().attempt_patch(run, ranked, _candidate(state), "r")
+    outcome, report = _proposer().attempt_patch(run, ranked, _seed(), "r")
     assert report["outcomes"][0]["status"] == AMBIGUOUS_SECTION
     knobs = outcome.state["knobs"]
     assert "OK_EDIT" in knobs["decide__system_prompt"]["value"]
@@ -205,9 +238,9 @@ def test_a_named_section_takes_a_shared_target_alone():
     state = _seed_state()
     ranked = [{"op": "replace", "target": "## Task Format", "content": "## Input Format",
                "section": "decide__system_prompt"}]
-    per_knob, refused = _proposer().route(ranked, _candidate(state))
+    per_knob, refused = _proposer().route(ranked, _seed())
     assert refused == [] and per_knob == [("decide__system_prompt", [0])]
-    patch = _proposer().patch(ranked, _candidate(state), "", knob="decide__system_prompt").edit
+    patch = _proposer().patch(ranked, _seed(), "", knob="decide__system_prompt").edit
     assert all("section" not in item for item in patch["patch"])
     out = _apply(per_knob, ranked, state)["knobs"]
     assert "## Input Format" in out["decide__system_prompt"]["value"]
@@ -225,7 +258,7 @@ def test_a_named_section_refuses_a_target_found_only_elsewhere():
         {"op": "insert_after", "target": "# Skill sections", "content": "- Y",
          "section": "precision__system_prompt"},
     ]
-    per_knob, refused = _proposer().route(ranked, _candidate(state))
+    per_knob, refused = _proposer().route(ranked, _seed())
     assert per_knob == []
     assert [(r["index"], r["status"], r["sections"]) for r in refused] == [
         (0, TARGET_NOT_IN_SECTION, ["compare__system_prompt"]),
@@ -249,7 +282,7 @@ def test_a_named_append_or_unfound_target_lands_at_the_end_of_that_section():
          "section": "precision__system_prompt"},
         {"op": "append", "content": "- UNNAMED_APPEND"},
     ]
-    per_knob, refused = _proposer().route(ranked, _candidate(state))
+    per_knob, refused = _proposer().route(ranked, _seed())
     assert refused == []
     assert per_knob == [("precision__system_prompt", [0, 1]), ("decide__system_prompt", [2])]
     out = _apply(per_knob, ranked, state)["knobs"]
@@ -262,7 +295,7 @@ def test_a_named_append_or_unfound_target_lands_at_the_end_of_that_section():
 def test_a_section_naming_no_knob_is_refused(section):
     state = _seed_state()
     ranked = [{"op": "append", "content": "- Z", "section": section}]
-    per_knob, refused = _proposer().route(ranked, _candidate(state))
+    per_knob, refused = _proposer().route(ranked, _seed())
     assert per_knob == []
     assert [(r["status"], r["sections"]) for r in refused] == [(UNKNOWN_SECTION, list(KNOBS))]
 
@@ -300,11 +333,11 @@ def test_an_insert_after_aimed_at_the_structure_appends_to_the_last_knob():
         {"op": "insert_after", "target": "<!-- SECTION precision__system_prompt", "content": "- LINE_RULE"},
         {"op": "insert_after", "target": "step decides.\n\n\n<!-- SECTION", "content": "- X"},
     ]
-    per_knob, refused = _proposer().route(ranked, _candidate(state))
+    per_knob, refused = _proposer().route(ranked, _seed())
     assert per_knob == [("decide__system_prompt", [0, 1])]
     assert [(r["index"], r["status"]) for r in refused] == [(2, CROSS_SECTION)]
     run = _AttemptRun()
-    outcome, report = _proposer().attempt_patch(run, ranked, _candidate(state), "r")
+    outcome, report = _proposer().attempt_patch(run, ranked, _seed(), "r")
     decide = outcome.state["knobs"]["decide__system_prompt"]["value"]
     assert decide.endswith("- HEADER_RULE\n\n- LINE_RULE\n")
     assert [o["status"] for o in report["outcomes"]][:2] == [
@@ -321,7 +354,7 @@ def test_later_edits_route_against_what_earlier_edits_wrote():
         {"op": "insert_after", "target": "## Theorem-Level Precision", "content": "- NEW_RULE one."},
         {"op": "replace", "target": "- NEW_RULE one.", "content": "- NEW_RULE two."},
     ]
-    per_knob, refused = _proposer().route(ranked, _candidate(state))
+    per_knob, refused = _proposer().route(ranked, _seed())
     assert refused == [] and per_knob == [("precision__system_prompt", [0, 1])]
     assert "NEW_RULE two." in _apply(per_knob, ranked, state)["knobs"]["precision__system_prompt"]["value"]
 
@@ -337,29 +370,23 @@ class _AttemptRun:
         self.rejections: list[list[str]] = []
 
     def attempt(self, proposal, parent):  # type: ignore[no-untyped-def]
-        from refactory_dsh.nn import edits as nn_edits
-        from refactory_dsh.optim import candidate_id
-
         self.attempts.append((proposal.edit["name"], parent.id))
-        state = nn_edits.apply(proposal.edit, parent.state)
-        if candidate_id(state) == parent.id:
+        child = _child(parent, proposal.edit)
+        if child.id == parent.id:
             self.rejections.append(["E-noop: unchanged"])
             return ["E-noop: unchanged"]
-        if candidate_id(state) in self.held:
+        if child.id in self.held:
             self.rejections.append(["E-duplicate: held"])
             return ["E-duplicate: held"]
-        return Candidate.from_state(state, parent=parent.id, edits=[*parent.edits, proposal.edit])
+        return child
 
     def candidate(self, candidate_id):  # type: ignore[no-untyped-def]
         return self.held.get(candidate_id)
 
 
-def _with_guidance(state: dict[str, Any]) -> dict[str, Any]:
-    from refactory_dsh.nn import edits as nn_edits
-
-    proposer = _proposer()
-    proposal, _ = proposer.slow_update_proposal("GUIDE ME.", _candidate(state))
-    return nn_edits.apply(proposal.edit, state)
+def _with_guidance(parent: Candidate) -> Candidate:
+    proposal, _ = _proposer().slow_update_proposal("GUIDE ME.", parent)
+    return _child(parent, proposal.edit)
 
 
 def test_a_knob_whose_edits_change_nothing_is_passed_over():
@@ -368,8 +395,8 @@ def test_a_knob_whose_edits_change_nothing_is_passed_over():
     attempt (no refusal recorded): the step still yields the compare change, as a
     child of the parent, and the report shows both. Fails when an E-noop knob
     refuses the whole step or adds a refusal."""
-    state = _with_guidance(_seed_state())
-    parent = _candidate(state)
+    parent = _with_guidance(_seed())
+    state = parent.state
     ranked = [{"op": "replace", "target": "## Option Comparison", "content": "## Options (CMP)"},
               {"op": "replace", "target": "GUIDE ME.", "content": "HIJACK"}]
     run = _AttemptRun()
@@ -377,7 +404,7 @@ def test_a_knob_whose_edits_change_nothing_is_passed_over():
     assert isinstance(outcome, Candidate)
     assert [knob for knob, _ in run.attempts] == ["compare__system_prompt"]
     assert run.rejections == []
-    assert outcome.parent == parent.id and len(outcome.edits) == 1
+    assert outcome.parent == parent.id and len(outcome.edits) == len(parent.edits) + 1
     assert "(CMP)" in outcome.state["knobs"]["compare__system_prompt"]["value"]
     assert outcome.state["knobs"]["decide__system_prompt"] == state["knobs"]["decide__system_prompt"]
     assert [(o["knob"], o["status"]) for o in report["outcomes"]] == [
@@ -385,7 +412,7 @@ def test_a_knob_whose_edits_change_nothing_is_passed_over():
 
 
 def test_a_step_whose_every_edit_is_refused_is_a_noop():
-    parent = _candidate(_seed_state())
+    parent = _seed()
     ranked = [{"op": "delete", "target": "<!-- SECTION decide__system_prompt"}]
     outcome, report = _proposer().attempt_patch(_AttemptRun(), ranked, parent, "r")
     assert isinstance(outcome, list) and outcome[0].startswith("E-noop")
@@ -396,7 +423,7 @@ def test_a_step_whose_knob_patches_all_change_nothing_records_one_refusal():
     """Two knobs' patches that change nothing: the step is E-noop with exactly one
     refusal recorded, as one knob's patch records one. Fails when each knob adds
     its own refusal."""
-    parent = _candidate(_seed_state())
+    parent = _seed()
     ranked = [{"op": "replace", "target": "## Option Comparison", "content": "## Option Comparison"},
               {"op": "replace", "target": "## Final Answer", "content": "## Final Answer"}]
     run = _AttemptRun()
@@ -405,18 +432,36 @@ def test_a_step_whose_knob_patches_all_change_nothing_records_one_refusal():
     assert run.rejections == [["E-noop: unchanged"]]
 
 
+@pytest.mark.parametrize("knobs", [KNOBS, ("decide__system_prompt",)])
+def test_a_candidate_without_code_is_refused_not_planned_on_its_state(knobs):
+    """A candidate that carries no code (a run journaled before code edits) has
+    nothing to patch: routing refuses every edit and the step is refused
+    E-code-source without an attempt. Fails when the proposer plans or patches on
+    the candidate's graph data instead."""
+    from refactory_packages.skillopt.proposer import CODE_SOURCE
+
+    parent = _candidate(_seed_state())
+    ranked = [{"op": "replace", "target": "## Final Answer", "content": "## Final Answer (X)"}]
+    proposer = _proposer(knobs)
+    if proposer.multi:
+        per_knob, refused = proposer.route(ranked, parent)
+        assert per_knob == [] and [r["status"] for r in refused] == [CODE_SOURCE]
+        assert "no source code" in refused[0]["message"]
+    run = _AttemptRun()
+    outcome, report = proposer.attempt_patch(run, ranked, parent, "r")
+    assert isinstance(outcome, list) and outcome[0].startswith("E-code-source: ")
+    assert report is None and run.attempts == []
+
+
 def test_a_knob_patch_reaching_a_held_state_continues_from_it():
     """When compare's patch reaches a candidate the search holds, decide's patch is
     attempted on that candidate; when it is the step's last patch, the step is a
     duplicate, refused as with one knob. Fails when the held candidate is not
     looked up, or a duplicate result is accepted."""
-    from refactory_dsh.nn import edits as nn_edits
-
-    parent = _candidate(_seed_state())
+    parent = _seed()
     compare_edit = {"op": "replace", "target": "## Option Comparison", "content": "## Options (CMP)"}
-    held_state = nn_edits.apply(_proposer().patch([compare_edit], parent, "", knob="compare__system_prompt").edit,
-                                parent.state)
-    held = Candidate.from_state(held_state, parent=parent.id, edits=[])
+    held = _child(parent, _proposer().patch([compare_edit], parent, "",
+                                            knob="compare__system_prompt").edit)
     run = _AttemptRun((held,))
     outcome, _ = _proposer().attempt_patch(
         run, [compare_edit, {"op": "append", "content": "- END"}], parent, "r")
@@ -432,16 +477,15 @@ def test_the_slow_update_lives_at_the_end_of_the_last_knob():
     """The placeholder and the guidance are a value of the last knob alone, so the
     composite ends with SkillOpt's protected region. Fails when they go to another
     knob or rewrite the whole composite."""
-    from refactory_dsh.nn import edits as nn_edits
-
-    state = _seed_state()
     proposer = _proposer()
-    placeholder = proposer.placeholder(_candidate(state)).edit
+    seed = _seed()
+    placeholder = proposer.placeholder(seed).edit
     assert placeholder["name"] == "decide__system_prompt" and "value" in placeholder
-    state = nn_edits.apply(placeholder, state)
-    proposal, text = proposer.slow_update_proposal("GUIDE well.", _candidate(state))
+    placed = _child(seed, placeholder)
+    state = placed.state
+    proposal, text = proposer.slow_update_proposal("GUIDE well.", placed)
     assert proposal.edit["name"] == "decide__system_prompt"
-    after = nn_edits.apply(proposal.edit, state)
+    after = _child(placed, proposal.edit).state
     assert after["knobs"]["decide__system_prompt"]["value"] == prompts.replace_slow_update_field(
         state["knobs"]["decide__system_prompt"]["value"], "GUIDE well.")
     assert text == composite(after, KNOBS)

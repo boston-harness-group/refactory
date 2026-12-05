@@ -24,10 +24,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import seed_candidate
 
 from refactory_dsh import registry, strategies
 from refactory_dsh.loop import LoopConfig
-from refactory_dsh.optim import Candidate, analysts, base, evidence, feedback, memory
+from refactory_dsh.optim import analysts, base, evidence, feedback, memory
 from refactory_dsh.tools.request_sizes import measure, own_headings, repeated_share, table
 
 #: What the request tests fail on (the one table of them): repetition and disorder, never
@@ -101,7 +102,7 @@ def requests(tmp_path_factory, sealed_environment) -> dict[str, list[tuple[str, 
                 loop = strategies.create("default", mode_name, LoopConfig(
                     epochs=1, batch_size=1, optimizer="random", seed=1,
                     runs_root=tmp_path / name / "run", edit_preset="broad"), project=Path("."))
-                seed = Candidate.from_state(loop.mode.state_dict())
+                seed = seed_candidate(loop.mode)
                 seed.evaluated, seed.score = True, 0.5
                 loop.population.append(seed)
                 loop._train_item_records[seed.id] = records
@@ -279,7 +280,7 @@ def test_the_history_grows_by_a_line_per_attempt_and_its_size_is_reported(tmp_pa
     loop = strategies.create("default", "livemath/skill_graph", LoopConfig(
         epochs=1, batch_size=1, optimizer="random", seed=1, runs_root=tmp_path / "h" / "run",
         edit_preset="broad"), project=Path("."))
-    seed = Candidate.from_state(loop.mode.state_dict())
+    seed = seed_candidate(loop.mode)
     seed.evaluated, seed.score = True, 0.5
     loop.population.append(seed)
     loop._train_item_records[seed.id] = records

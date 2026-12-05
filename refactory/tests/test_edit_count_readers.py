@@ -4,10 +4,11 @@ from the graph after the proposal is applied; unrelated text tunes count one eac
 a raw-edit ceiling (`MAX_RAW_EDITS_PER_PROPOSAL`) guards against runaway bundles."""
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import structure_fuzz as sf
-from refactory_dsh.nn import edits as nn_edits
+from refactory_dsh.code_edits import Refusal, apply_code_op
 from refactory_dsh.optim.base import (MAX_EDITS_PER_PROPOSAL, MAX_RAW_EDITS_PER_PROPOSAL,
                                       Proposal, proposal_refusal)
 from refactory_dsh.optim.edit_count import count, owners, readers
@@ -18,14 +19,41 @@ INSERT = {"op": "insert", "after": "hypotheses", "kind": "agent",
           "text": "List the hypotheses each option needs."}
 
 
-def _s4() -> dict[str, Any]:
-    return sf.Applier(sf.seeds()["livemath_skill_graph"]).seed_state
+def _seed(name: str) -> Any:
+    """A fuzz seed as a candidate: its mode's code and what that code builds."""
+    return sf.Applier(sf.seeds()[name]).seed_candidate()
 
 
-def _tune(state: dict[str, Any], edit: dict[str, Any], line: str) -> dict[str, Any]:
+def _s4() -> Any:
+    return _seed("livemath_skill_graph")
+
+
+def _applied(edit: dict[str, Any], parent: Any) -> Any:
+    """``edit`` made as a patch of ``parent``'s code: the code and what it builds."""
+    out = apply_code_op(parent.source, parent.class_name, edit, package=parent.package)
+    assert not isinstance(out, Refusal), out
+    return SimpleNamespace(state=out.state, source=out.source,
+                           class_name=parent.class_name, package=parent.package)
+
+
+def _count(edits: list[dict[str, Any]], parent: Any) -> dict[str, Any]:
+    return count(edits, parent.state, source=parent.source, class_name=parent.class_name,
+                 package=parent.package)
+
+
+def _refusal(edits: list[dict[str, Any]], parent: Any) -> list[str]:
+    return proposal_refusal(Proposal(edit={"edits": edits}), max_edits=MAX_EDITS_PER_PROPOSAL,
+                            parent_state=parent.state, parent_source=parent.source,
+                            parent_class_name=parent.class_name,
+                            parent_package=parent.package)
+
+
+def _tune(parent: Any, edit: dict[str, Any], line: str) -> dict[str, Any]:
     """A set_knob of the knob of the step that reads ``edit``'s new step, found from the
-    graph after it is applied, adding ``line`` (which names no new step or output)."""
-    out = nn_edits.apply(edit, state)
+    graph its code builds after it is applied, adding ``line`` (which names no new step or
+    output)."""
+    state = parent.state
+    out = _applied(edit, parent).state
     new = set(out["graph"]["nodes"]) - set(state["graph"]["nodes"])
     reader = sorted(readers(out, new))[0]
     knob = next(name for name in out["knobs"] if reader in owners(out, name)
@@ -33,53 +61,51 @@ def _tune(state: dict[str, Any], edit: dict[str, Any], line: str) -> dict[str, A
     return {"op": "set_knob", "name": knob, "value": out["knobs"][knob]["value"] + "\n" + line}
 
 
-def _unrelated(name: str, state: dict[str, Any]) -> dict[str, Any]:
+def _unrelated(name: str, parent: Any) -> dict[str, Any]:
     return {"op": "set_knob", "name": name,
-            "value": str(state["knobs"][name]["value"]) + "\nBe precise."}
+            "value": str(parent.state["knobs"][name]["value"]) + "\nBe precise."}
 
 
 def test_a_branch_and_the_tuning_of_its_reader_are_one_change():
     """S4: a new branch, `decide_task` tuned to use it (its op reads the branch's fact),
     and one unrelated prompt tune: 2 changes."""
-    state = _s4()
-    tune = _tune(state, BRANCH, "Give the units check the most weight.")
+    parent = _s4()
+    tune = _tune(parent, BRANCH, "Give the units check the most weight.")
     assert tune["name"] == "decide_task"
-    tally = count([BRANCH, tune, _unrelated("compare_task", state)], state)
+    tally = _count([BRANCH, tune, _unrelated("compare_task", parent)], parent)
     assert tally["logical"] == 2 and tally["groups"] == [[0, 1], [2]]
 
 
 def test_two_structural_changes_with_their_readers_and_two_tunes_fit_the_cap():
-    state = _s4()
-    after_branch = nn_edits.apply(BRANCH, state)
-    edits = [BRANCH, _tune(state, BRANCH, "Weigh the units check."),
+    parent = _s4()
+    after_branch = _applied(BRANCH, parent)
+    edits = [BRANCH, _tune(parent, BRANCH, "Weigh the units check."),
              INSERT, _tune(after_branch, INSERT, "Use the hypotheses list."),
-             _unrelated("compare__system_prompt", state),
-             _unrelated("precision__system_prompt", state)]
-    assert count(edits, state)["logical"] == 4 == MAX_EDITS_PER_PROPOSAL
-    assert proposal_refusal(Proposal(edit={"edits": edits}), max_edits=MAX_EDITS_PER_PROPOSAL,
-                            parent_state=state) == []
+             _unrelated("compare__system_prompt", parent),
+             _unrelated("precision__system_prompt", parent)]
+    assert _count(edits, parent)["logical"] == 4 == MAX_EDITS_PER_PROPOSAL
+    assert _refusal(edits, parent) == []
 
 
 def test_five_unrelated_text_tunes_are_still_refused():
-    state = _s4()
+    parent = _s4()
     names = ["compare_task", "compare__system_prompt", "precision__system_prompt",
              "hypotheses__system_prompt", "decide__system_prompt"]
-    edits = [_unrelated(name, state) for name in names]
-    assert count(edits, state)["logical"] == 5
-    (refusal,) = proposal_refusal(Proposal(edit={"edits": edits}),
-                                  max_edits=MAX_EDITS_PER_PROPOSAL, parent_state=state)
+    edits = [_unrelated(name, parent) for name in names]
+    tally = _count(edits, parent)
+    assert tally["logical"] == 5 and tally["chars"] > 0, "each tune applied to the code"
+    (refusal,) = _refusal(edits, parent)
     assert refusal.startswith("E-too-many-edits: the proposal makes 5 changes")
     assert "The limit counts changes, not edits" in refusal
 
 
 def test_no_proposal_carries_more_than_the_raw_ceiling():
-    state = _s4()
-    tune = _tune(state, BRANCH, "Weigh the units check.")
+    parent = _s4()
+    tune = _tune(parent, BRANCH, "Weigh the units check.")
     edits = [BRANCH, *[{**tune, "value": tune["value"] + f"\n{n}"}
                        for n in range(MAX_RAW_EDITS_PER_PROPOSAL)]]
-    assert count(edits, state)["logical"] == 1, "every tune folds into the branch"
-    (refusal,) = proposal_refusal(Proposal(edit={"edits": edits}),
-                                  max_edits=MAX_EDITS_PER_PROPOSAL, parent_state=state)
+    assert _count(edits, parent)["logical"] == 1, "every tune folds into the branch"
+    (refusal,) = _refusal(edits, parent)
     assert f"no proposal may carry more than {MAX_RAW_EDITS_PER_PROPOSAL}" in refusal
 
 
@@ -87,13 +113,14 @@ def test_an_edit_that_adds_no_step_folds_no_downstream_tune():
     """fuzz_fork_join: a reorder (`right_b` and the join; no step added) plus "Be
     precise." on `style` and `decide__system_prompt` -- knobs of `decide`, which reads
     right_b's output -- is three changes, not one: only a new step's readers fold."""
-    state = sf.Applier(sf.seeds()["fuzz_fork_join"]).seed_state
+    parent = _seed("fuzz_fork_join")
     reorder = {"op": "reorder", "first": "right_b", "second": "merge"}
-    out = nn_edits.apply(reorder, state)
-    assert set(out["graph"]["nodes"]) == set(state["graph"]["nodes"])
+    out = _applied(reorder, parent).state
+    assert set(out["graph"]["nodes"]) == set(parent.state["graph"]["nodes"])
     assert readers(out, {"right_b"}) == {"decide"}
-    edits = [reorder, _unrelated("style", state), _unrelated("decide__system_prompt", state)]
-    assert count(edits, state)["logical"] == 3
+    edits = [reorder, _unrelated("style", parent), _unrelated("decide__system_prompt", parent)]
+    tally = _count(edits, parent)
+    assert tally["logical"] == 3 and tally["chars"] > 0, "every edit applied to the code"
 
 
 def test_a_knob_a_non_reader_binds_too_counts_on_its_own():
@@ -103,14 +130,17 @@ def test_a_knob_a_non_reader_binds_too_counts_on_its_own():
     `decide_prompt` has it, the same tune folds."""
     import copy
 
-    shared = copy.deepcopy(_s4())
-    compare = shared["graph"]["nodes"]["compare"]
+    from conftest import candidate_with_source
+
+    state = copy.deepcopy(_s4().state)
+    compare = state["graph"]["nodes"]["compare"]
     compare["knobs"] = [*compare.get("knobs", []), "decide_task"]
     compare["field_bindings"] = [*compare.get("field_bindings", []), ["notes", "decide_task"]]
-    assert owners(shared, "decide_task") == {"compare", "decide_prompt"}
+    shared = candidate_with_source(state)  # the test's graph, adopted as code once
+    assert owners(shared.state, "decide_task") == {"compare", "decide_prompt"}
     tune = _tune(_s4(), BRANCH, "Give the units check the most weight.")
-    assert count([BRANCH, tune], _s4())["logical"] == 1
-    out = nn_edits.apply(BRANCH, shared)
-    new = set(out["graph"]["nodes"]) - set(shared["graph"]["nodes"])
+    assert _count([BRANCH, tune], _s4())["logical"] == 1
+    out = _applied(BRANCH, shared).state
+    new = set(out["graph"]["nodes"]) - set(shared.state["graph"]["nodes"])
     assert readers(out, new) == {"decide_prompt"}
-    assert count([BRANCH, tune], shared)["logical"] == 2
+    assert _count([BRANCH, tune], shared)["logical"] == 2

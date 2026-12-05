@@ -454,12 +454,12 @@ def validate(
 
     #: The knob kind each bindable field takes, so both runtimes refuse a mismatch
     #: here rather than one failing at lowering and the other at run time.
-    _BINDING_KINDS = {
+    _BINDING_KINDS: dict[str, str | tuple[str, ...]] = {
         "system_prompt_template": "str",
         "prompt_template": "str",
         "max_iterations": "int",
         "parallelism": "int",
-        "code": "str",
+        "code": ("str", "code"),
         "optional": "bool",
         "route.max_completion_tokens": "int",
         "route.max_thinking_tokens": "int",
@@ -517,11 +517,13 @@ def validate(
                 )
             elif field_name in _BINDING_KINDS:
                 kind = declared_knobs[knob_name].kind
-                if kind != _BINDING_KINDS[field_name]:
+                expected = _BINDING_KINDS[field_name]
+                ok = kind in expected if isinstance(expected, tuple) else kind == expected
+                if not ok:
                     issues.append(
                         Issue(
                             "V14",
-                            f"field {field_name!r} takes a {_BINDING_KINDS[field_name]!r} "
+                            f"field {field_name!r} takes a {expected!r} "
                             f"knob, but {knob_name!r} is {kind!r}",
                             node=node_id,
                             knob=knob_name,

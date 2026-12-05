@@ -1116,6 +1116,10 @@ class _EvaluateMixin:
             # A parent the journal does not hold (a strategy's in-between candidate,
             # SkillOpt's per-knob patches): its state goes with the record.
             given["parent_state"] = parent.state
+            # And its code: the candidate is its code, and the offline replay patches it.
+            given["parent_code"] = {"source": parent.source, "class_name": parent.class_name,
+                                    "package": parent.package,
+                                    "run_inputs": dict(parent.run_inputs or {})}
         try:
             prompt = integrity.proposal_prompt(
                 edits=given["edits"], parent_state=parent.state, state=candidate.state,

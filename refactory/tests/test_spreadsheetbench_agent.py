@@ -880,7 +880,7 @@ def test_the_search_never_binds_a_route_setting_to_a_knob_of_its_own(mode_cls):
     from refactory_dsh.optim import Candidate
 
     applier = sf.Applier(sf.Seed("sb-" + mode_cls.name, mode_cls))
-    parent = Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     out = applier.attempt(parent, {"edits": [
         {"op": "add_knob", "name": "tk", "spec": {"kind": "int", "default": 100000, "lo": 1,
                                                  "hi": 10 ** 7}},
@@ -922,7 +922,7 @@ def test_a_duplicate_of_the_solve_step_keeps_its_frozen_budget():
     from refactory_dsh.optim.base import _route_binding_refusals
 
     applier = sf.Applier(sf.Seed("sb-agent", agent_mode.Agent))
-    parent = Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     out = applier.attempt(parent, {"op": "duplicate", "target": "solve", "new_id": "solve2"},
                           {parent.id})
     assert isinstance(out, Candidate), out  # the copy keeps its tools, sealed, and budget
