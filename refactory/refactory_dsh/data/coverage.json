@@ -155,7 +155,7 @@
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-      "reviewed_schema": "4621628150cdcf2b067097f9b0a72fec7679ab22b6fb9905f3c7ff6674679180"
+      "reviewed_schema": "05b5f1af0a3f73a94a62d84c2eeea190a4fe977af41b66c3dfb7fa52efbdfc23"
     },
     "default_pack/design": {
       "doc": "refactory/docs/authoring-validation.md",
@@ -275,7 +275,7 @@
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-      "reviewed_schema": "749c99d071353dc0ec0ab8bbe132f6c44d50c0f6a7f86527f3ad5493ca3eaa2f"
+      "reviewed_schema": "aae4f0564cdfe2e7f5583ae8459630c45cc76c06397b092e4671e2f395ae0b6c"
     },
     "discovery_math/c2": {
       "doc": "refactory/docs/tasks.md",

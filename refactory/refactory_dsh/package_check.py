@@ -153,6 +153,12 @@ def stage_says(ctx: Any, stage: str) -> str:
     if not receipt:
         return fallback
 
+    if receipt.get("status") == "reached_outside":
+        found = receipt.get("findings") or []
+        shown = "; ".join(found[:2])
+        more = f" (and {len(found) - 2} more)" if len(found) > 2 else ""
+        return f"the mode's agent reached outside its run folder: {shown}{more}"
+
     if stage in ("adversarial", "platform"):
         specific = _cases_says(receipt)
         if specific:

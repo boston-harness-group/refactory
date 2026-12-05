@@ -301,6 +301,39 @@
       "command_timeout_s": 3600,
       "_type": "FnNode"
     },
+    "prepare_check": {
+      "id": "prepare_check",
+      "reads": [
+        "brief.json",
+        "check-record.json"
+      ],
+      "writes": [
+        "adversarial-locks.json",
+        "adversarial.json",
+        "authored-cases.json",
+        "authored-cases/",
+        "check-prep.json",
+        "check.txt",
+        "claim-check.json",
+        "empty-input.json",
+        "input-damage.json",
+        "package-advice.md",
+        "platform-cases.json",
+        "probe.json",
+        "revision.json",
+        "self-check-record.jsonl",
+        "smoke.json"
+      ],
+      "blocking": true,
+      "resource_role": "work",
+      "evaluator_type": "fn",
+      "evaluator_role": null,
+      "evaluator_command": "python -m refactory_dsh.run refactory_dsh.fast_ops:prepare_package_check",
+      "command_timeout_s": 3600,
+      "gate_prompt": "run the package self-check with fix-ups before the focused check; a failure goes back to emit spending no attempt",
+      "max_iterations": 45,
+      "_type": "GateNode"
+    },
     "report": {
       "id": "report",
       "reads": [
@@ -435,7 +468,7 @@
     },
     {
       "source": "gate_emit",
-      "target": "focused_check",
+      "target": "prepare_check",
       "condition": "proceed"
     },
     {
@@ -484,6 +517,16 @@
       "condition": null
     },
     {
+      "source": "prepare_check",
+      "target": "emit",
+      "condition": "reloop"
+    },
+    {
+      "source": "prepare_check",
+      "target": "focused_check",
+      "condition": "proceed"
+    },
+    {
       "source": "report",
       "target": "install",
       "condition": null
@@ -510,6 +553,8 @@
     "check_timeout_s": 60.0,
     "check_attempt_cap": 8.0,
     "refusal_attempts": 3.0,
+    "self_check_fixups": 2.0,
+    "self_check_timeout_s": 300.0,
     "design_review_attempts": 0.0,
     "task_ref": "",
     "single_shot": 0.0,
@@ -568,6 +613,28 @@
       "values": [],
       "frozen": true,
       "description": "consecutive refused emissions before the run stops",
+      "required": false
+    },
+    "self_check_fixups": {
+      "default": 2,
+      "kind": "int",
+      "lo": 0,
+      "hi": 5,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "how many times the self-check may send an attempt back to emit, spending nothing, before the early stop spends it; a run gets this many times check_attempts",
+      "required": false
+    },
+    "self_check_timeout_s": {
+      "default": 300,
+      "kind": "int",
+      "lo": 10,
+      "hi": 600,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "inactivity limit for the self-check's tests (seconds of no output); never more than a third of check_timeout_s",
       "required": false
     },
     "design_review_attempts": {

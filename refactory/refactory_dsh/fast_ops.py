@@ -37,6 +37,37 @@ def prepare_package(ctx: Any) -> dict[str, Any]:
     return {**prepared, **FAST_UNREFUSED, "repair_feedback": "(initial implementation)", "repairs_used": 0}
 
 
+def prepare_package_check(ctx: Any) -> str:
+    """Gate: run the package self-check before the focused check, with fix-ups.
+
+    Full create's ``prepare_check`` for create_fast: the self-check runs the package
+    on the brief's samples, and a failure goes back to emit as a fix-up, spending no
+    attempt.  A pass lets the focused check reuse the receipt (``_reusable``).
+    """
+    import uuid
+
+    from refactory_dsh import package_check
+    from refactory_dsh.invocations import CHECK_PREP, CHECK_VERDICT
+
+    for name in (CHECK_PREP, CHECK_VERDICT):
+        ctx.path(name).unlink(missing_ok=True)
+
+    prev_record = ctx.read_json("check-record.json", {})
+    saved_base_unavailable = ctx.facts.get("base_unavailable") or ""
+    attempt = uuid.uuid4().hex
+
+    if not design_ops._fixups_used(ctx):
+        ctx.set_fact("review_feedback", str(ctx.facts.get("validation") or ""))
+
+    verdict = design_ops._package_self_check(
+        ctx, package_check.COMMAND, prev_record, saved_base_unavailable, attempt)
+
+    if str(verdict) == "proceed":
+        ctx.set_fact("package_view",
+                     package_check.open_review_window(ctx, attempt))
+    return verdict
+
+
 def adopt_design_inputs(ctx: Any) -> dict[str, Any]:
     """Adopt the short design's declared inputs and samples into brief.json.
 
@@ -801,6 +832,10 @@ def _package_focused_check(ctx: Any, output: str) -> dict[str, Any]:
     ctx.write_json("check-record.json", record)
     ctx.set_fact("validation", record.get("validation") or f"check {payload['status']}")
     ctx.write_text("check.txt", (payload.get("digest") or "(the check passed)") + "\n")
+    from refactory_dsh.failfast import record_check_history
+    record_check_history(ctx, record["check_mode"],
+                         payload.get("digest") or payload.get("stdout") or "",
+                         payload["command"])
     evidence.record(ctx, {"status": "pass" if payload["status"] == "pass" else "code_failure",
                           "focused_check": payload, "smoke": ctx.read_json("smoke.json", {}),
                           "revision": ctx.read_json("revision.json", None)})

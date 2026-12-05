@@ -318,7 +318,7 @@ class CreateFastMode(CreateMode):
         # does not declare either.  design_review_attempts stays: the short front
         # end's gate_design_review uses it (advisory only at 0).
         for name in ("design_attempts", "check_attempts", "review_attempts",
-                     "fix_rounds", "judge_rereads", "self_check_fixups", "self_check_timeout_s",
+                     "fix_rounds", "judge_rereads",
                      "builder_timeout_s", *plan_step.KNOBS):
             knobs.pop(name, None)
         knobs.update({
@@ -420,6 +420,22 @@ class CreateFastMode(CreateMode):
             produces=("repair_feedback", "repairs_used", "empty_emission_fingerprint"), max_iterations=4,
             notes="send an emission materialise could not apply back to emit, within the repair bound",
         ))
+        from refactory_dsh.build_loop import PACKAGE_CHECK_WRITES
+        from refactory_dsh.invocations import CHECK_PREP, SELF_CHECK_RECORD
+        graph.add(Node(
+            "prepare_check", "gate", evaluator=f"{OPS}:prepare_package_check",
+            resource_role="work",
+            reads=("brief.json", "check-record.json"),
+            writes=("check.txt", CHECK_PREP, SELF_CHECK_RECORD, *PACKAGE_CHECK_WRITES),
+            produces=("validation", "review_feedback",
+                      "self_check_fixup_count", "total_self_check_fixups_used",
+                      "builder_tests", "package_view",
+                      "fix_now", "resume_session_of"),
+            knobs=("self_check_fixups", "self_check_timeout_s"),
+            max_iterations=15,
+            notes="run the package self-check with fix-ups before the focused check; "
+                  "a failure goes back to emit spending no attempt",
+        ))
         _qa_nodes(graph, artifact=True, package=True)
         graph.add(Node(
             "report", "op", call=f"{OPS}:report_package", resource_role="final_validation",
@@ -439,8 +455,10 @@ class CreateFastMode(CreateMode):
                                ("materialise", "gate_emit"), ("report", "install"),
                                ("install", "install_gate")):
             graph.connect(source, target)
-        graph.connect("gate_emit", "focused_check", condition="proceed")
+        graph.connect("gate_emit", "prepare_check", condition="proceed")
         graph.connect("gate_emit", "emit", condition="reloop")
+        graph.connect("prepare_check", "focused_check", condition="proceed")
+        graph.connect("prepare_check", "emit", condition="reloop")
         graph.connect("gate_qa", "report", condition="proceed")
         graph.connect("install_gate", "done", condition="proceed")
         graph.connect("install_gate", "emit", condition="reloop")
@@ -515,6 +533,22 @@ class EditFastMode(CreateFastMode):
             produces=("repair_feedback", "repairs_used", "empty_emission_fingerprint"), max_iterations=4,
             notes="send an emission materialise could not apply back to emit, within the repair bound",
         ))
+        from refactory_dsh.build_loop import PACKAGE_CHECK_WRITES
+        from refactory_dsh.invocations import CHECK_PREP, SELF_CHECK_RECORD
+        graph.add(Node(
+            "prepare_check", "gate", evaluator=f"{OPS}:prepare_package_check",
+            resource_role="work",
+            reads=("brief.json", "check-record.json"),
+            writes=("check.txt", CHECK_PREP, SELF_CHECK_RECORD, *PACKAGE_CHECK_WRITES),
+            produces=("validation", "review_feedback",
+                      "self_check_fixup_count", "total_self_check_fixups_used",
+                      "builder_tests", "package_view",
+                      "fix_now", "resume_session_of"),
+            knobs=("self_check_fixups", "self_check_timeout_s"),
+            max_iterations=15,
+            notes="run the package self-check with fix-ups before the focused check; "
+                  "a failure goes back to emit spending no attempt",
+        ))
         _qa_nodes(graph, artifact=True, package=True)
         graph.add(Node(
             "report", "op", call=f"{OPS}:report_package", resource_role="final_validation",
@@ -532,8 +566,10 @@ class EditFastMode(CreateFastMode):
                                ("materialise", "gate_emit"), ("report", "install"),
                                ("install", "install_gate")):
             graph.connect(source, target)
-        graph.connect("gate_emit", "focused_check", condition="proceed")
+        graph.connect("gate_emit", "prepare_check", condition="proceed")
         graph.connect("gate_emit", "emit", condition="reloop")
+        graph.connect("prepare_check", "focused_check", condition="proceed")
+        graph.connect("prepare_check", "emit", condition="reloop")
         graph.connect("gate_qa", "report", condition="proceed")
         graph.connect("install_gate", "done", condition="proceed")
         graph.connect("install_gate", "emit", condition="reloop")

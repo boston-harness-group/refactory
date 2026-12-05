@@ -172,8 +172,8 @@ def test_create_fast_keeps_admission_and_canonical_smoke(tmp_path, monkeypatch):
 
 
 def test_create_fast_sends_a_failing_package_check_back_once(tmp_path, monkeypatch):
-    """The package check is create_fast's focused check: a package without its README goes
-    back to the builder with the reason, within the repair bound."""
+    """The self-check catches a missing README as a free fix-up: the builder is sent back
+    without spending a repair attempt, and the focused check reuses the receipt."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     name = "fast_counter"
     files = good_files(name)
@@ -188,8 +188,9 @@ def test_create_fast_sends_a_failing_package_check_back_once(tmp_path, monkeypat
                    task={"name": name, "brief": "a reusable counter"})
     assert run.exit_ok, run.error
     builds = [prompt for prompt in model.prompts if "Current stage: write the package" in prompt]
-    assert len(builds) == 2 and "README" in builds[1].split("Repair findings:", 1)[1]
-    assert json.loads((tmp_path / "run/fast-report.json").read_text())["repairs_used"] == 1
+    assert len(builds) == 2
+    assert "self-check fix-up" in builds[1] or "README" in builds[1]
+    assert json.loads((tmp_path / "run/fast-report.json").read_text())["repairs_used"] == 0
     assert (registry.workspace_root(tmp_path) / name / "README.md").read_text() == readme
 
 
@@ -665,3 +666,91 @@ def test_tty_fast_mode_does_not_auto_proceed_through_cli(tmp_path, monkeypatch):
     ledger = steering.Ledger(workdir)
     assert "gate_strategy" not in ledger.verdicts(), \
         "tty fast mode should NOT auto-proceed"
+
+
+# ── Issue A: create_fast and edit_fast graphs include prepare_check ──
+
+
+@pytest.mark.parametrize("cls", [CreateFastMode, EditFastMode])
+def test_create_fast_graph_has_prepare_check_between_gate_emit_and_focused_check(cls):
+    """create_fast and edit_fast wire prepare_check between gate_emit and focused_check,
+    with a reloop edge back to emit for self-check fix-ups."""
+    graph = cls().graph()
+    assert "prepare_check" in graph.nodes
+    node = graph.nodes["prepare_check"]
+    assert node.kind == "gate"
+    assert "self_check_fixups" in node.knobs
+    proceed = [e for e in graph.out_edges("gate_emit") if e.condition == "proceed"]
+    assert proceed and proceed[0].target == "prepare_check"
+    pc_proceed = [e for e in graph.out_edges("prepare_check") if e.condition == "proceed"]
+    assert pc_proceed and pc_proceed[0].target == "focused_check"
+    pc_reloop = [e for e in graph.out_edges("prepare_check") if e.condition == "reloop"]
+    assert pc_reloop and pc_reloop[0].target == "emit"
+
+
+def test_design_fast_graph_has_no_prepare_check():
+    """design_fast is an artifact mode, not a package mode: it needs no package self-check."""
+    graph = DesignFastMode().graph()
+    assert "prepare_check" not in graph.nodes
+
+
+@pytest.mark.parametrize("cls", [CreateFastMode, EditFastMode])
+def test_create_fast_declares_self_check_knobs(cls):
+    """create_fast and edit_fast declare self_check_fixups and self_check_timeout_s;
+    they must not be popped."""
+    knobs = cls.declare()
+    assert "self_check_fixups" in knobs
+    assert "self_check_timeout_s" in knobs
+
+
+def test_design_fast_still_pops_self_check_knobs():
+    knobs = DesignFastMode.declare()
+    assert "self_check_fixups" not in knobs
+    assert "self_check_timeout_s" not in knobs
+
+
+# ── Issue B: _package_focused_check records check_failures_history ──
+
+
+def test_package_focused_check_records_check_failures_history(tmp_path, monkeypatch):
+    """_package_focused_check must record check_failures_history so the convergence
+    logic in _repair_fast can grant extra rounds."""
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    name = "fast_counter"
+    mode = CreateFastMode()
+    state = mode.state_dict()
+    state["knobs"]["single_shot"]["value"] = True
+    mode.load_state_dict(state)
+    model = FakeModel([RESEARCH, DESIGN, render(good_files(name)), QA_PASS])
+    run = mode.run(tmp_path / "run", model=model,
+                   verdicts={"gate_strategy": "proceed"},
+                   task={"name": name, "brief": "a reusable counter"})
+    assert run.exit_ok, run.error
+    history = run.facts.get("check_failures_history")
+    assert history is not None, "check_failures_history must be set by _package_focused_check"
+
+
+# ── Issue C: stage_says returns compact fence-violation message ──
+
+
+def test_stage_says_fence_violation_is_one_line(tmp_path):
+    """stage_says returns a compact message for reached_outside receipts instead of
+    the full 2KB ReachedOutside str."""
+    from types import SimpleNamespace
+
+    findings = [
+        "bash cd /other/path was refused (outside the run folder)",
+        "write /tmp/file.py writes in a shared temporary folder outside the run",
+        "bash ls /another/path reaches /another/path, inside another run's folder /runs/other",
+    ]
+    ctx = SimpleNamespace(
+        read_json=lambda name, default: (
+            {"status": "reached_outside", "findings": findings, "ok": False}
+            if name == "smoke.json" else default),
+        workdir=tmp_path,
+    )
+    from refactory_dsh.package_check import stage_says
+    result = stage_says(ctx, "smoke")
+    assert "reached outside" in result
+    assert len(result) < 300
+    assert "(and 1 more)" in result

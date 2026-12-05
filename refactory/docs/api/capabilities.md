@@ -11098,7 +11098,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
     {
       "condition": "proceed",
       "source": "gate_emit",
-      "target": "focused_check"
+      "target": "prepare_check"
     },
     {
       "condition": "reloop",
@@ -11146,6 +11146,16 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "target": "survey"
     },
     {
+      "condition": "reloop",
+      "source": "prepare_check",
+      "target": "emit"
+    },
+    {
+      "condition": "proceed",
+      "source": "prepare_check",
+      "target": "focused_check"
+    },
+    {
       "condition": null,
       "source": "report",
       "target": "install"
@@ -11189,6 +11199,10 @@ Build a small reusable package with a strategist, a workspace coder and focused 
     },
     {
       "id": "install_gate",
+      "user": false
+    },
+    {
+      "id": "prepare_check",
       "user": false
     }
   ],
@@ -11362,6 +11376,18 @@ Build a small reusable package with a strategist, a workspace coder and focused 
         "holdout"
       ],
       "notes": "read the brief, open the run's worktree on its own package repository, and publish to the prompts",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.fast_ops:prepare_package_check",
+      "gate_kind": "fn",
+      "id": "prepare_check",
+      "kind": "gate",
+      "knobs": [
+        "self_check_fixups",
+        "self_check_timeout_s"
+      ],
+      "notes": "run the package self-check with fix-ups before the focused check; a failure goes back to emit spending no attempt",
       "role": "ceo"
     },
     {
@@ -11642,6 +11668,30 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "value": "",
       "values": []
     },
+    "self_check_fixups": {
+      "default": 2,
+      "description": "how many times the self-check may send an attempt back to emit, spending nothing, before the early stop spends it; a run gets this many times check_attempts",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        0,
+        5
+      ],
+      "value": 2,
+      "values": []
+    },
+    "self_check_timeout_s": {
+      "default": 300,
+      "description": "inactivity limit for the self-check's tests (seconds of no output); never more than a third of check_timeout_s",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        10,
+        600
+      ],
+      "value": 300,
+      "values": []
+    },
     "short_design__system_prompt": {
       "default": "",
       "description": "system prompt for short_design",
@@ -11759,7 +11809,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-    "reviewed_schema": "4621628150cdcf2b067097f9b0a72fec7679ab22b6fb9905f3c7ff6674679180"
+    "reviewed_schema": "05b5f1af0a3f73a94a62d84c2eeea190a4fe977af41b66c3dfb7fa52efbdfc23"
   }
 }
 ```
@@ -15140,7 +15190,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
     {
       "condition": "proceed",
       "source": "gate_emit",
-      "target": "focused_check"
+      "target": "prepare_check"
     },
     {
       "condition": "reloop",
@@ -15178,6 +15228,16 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "target": "survey"
     },
     {
+      "condition": "reloop",
+      "source": "prepare_check",
+      "target": "emit"
+    },
+    {
+      "condition": "proceed",
+      "source": "prepare_check",
+      "target": "focused_check"
+    },
+    {
       "condition": null,
       "source": "report",
       "target": "install"
@@ -15203,6 +15263,10 @@ Revise a small mode package with a workspace coder that starts from its files, t
     },
     {
       "id": "install_gate",
+      "user": false
+    },
+    {
+      "id": "prepare_check",
       "user": false
     }
   ],
@@ -15340,6 +15404,18 @@ Revise a small mode package with a workspace coder that starts from its files, t
         "holdout"
       ],
       "notes": "read the brief, open the run's worktree on its own package repository, and publish to the prompts",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.fast_ops:prepare_package_check",
+      "gate_kind": "fn",
+      "id": "prepare_check",
+      "kind": "gate",
+      "knobs": [
+        "self_check_fixups",
+        "self_check_timeout_s"
+      ],
+      "notes": "run the package self-check with fix-ups before the focused check; a failure goes back to emit spending no attempt",
       "role": "ceo"
     },
     {
@@ -15588,6 +15664,30 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "value": "",
       "values": []
     },
+    "self_check_fixups": {
+      "default": 2,
+      "description": "how many times the self-check may send an attempt back to emit, spending nothing, before the early stop spends it; a run gets this many times check_attempts",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        0,
+        5
+      ],
+      "value": 2,
+      "values": []
+    },
+    "self_check_timeout_s": {
+      "default": 300,
+      "description": "inactivity limit for the self-check's tests (seconds of no output); never more than a third of check_timeout_s",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        10,
+        600
+      ],
+      "value": 300,
+      "values": []
+    },
     "single_shot": {
       "default": false,
       "description": "build the harness for one run of one thing, with no Task binding; the explicit alternative to naming a Task, and one of the two is required",
@@ -15681,7 +15781,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-    "reviewed_schema": "749c99d071353dc0ec0ab8bbe132f6c44d50c0f6a7f86527f3ad5493ca3eaa2f"
+    "reviewed_schema": "aae4f0564cdfe2e7f5583ae8459630c45cc76c06397b092e4671e2f395ae0b6c"
   }
 }
 ```
