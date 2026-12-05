@@ -18,9 +18,7 @@ Designed to be SHARED: the outer loop's ``adopt`` and the create stack's
 from __future__ import annotations
 
 import ast
-import bisect
 import functools
-import itertools
 from collections import deque
 from dataclasses import MISSING, fields
 from typing import Any, Iterator
@@ -70,30 +68,33 @@ def parse_source(source: str) -> ast.Module:
     if tree is None:
         tree = ast.parse(source)
     if "\r" not in source and "barry_as_FLUFL" not in source:
-        _RECENT_PARSES.append((source, tree, _line_starts(source)))
+        _RECENT_PARSES.append((source, tree))
     return tree
 
 
-#: The last texts parsed, with their trees and line start offsets: the texts a new one
-#: is most likely a patch of.
-_RECENT_PARSES: "deque[tuple[str, ast.Module, list[int]]]" = deque(maxlen=8)
-
-
-def _line_starts(text: str) -> list[int]:
-    """The offset of each line of ``text``: only ``\\n`` ends a line, as for the parser
-    (``str.splitlines`` would also split at a form feed or a ``\\u2028`` in a string)."""
-    return [0, *itertools.accumulate(len(line) + 1 for line in text.split("\n")[:-1])]
+#: The last texts parsed and their trees: the texts a new one is most likely a patch of.
+_RECENT_PARSES: "deque[tuple[str, ast.Module]]" = deque(maxlen=8)
 
 
 def _common_prefix(a: str, b: str) -> int:
-    """The length of the longest common prefix of ``a`` and ``b``."""
-    lo, hi = 0, min(len(a), len(b))
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if a[:mid] == b[:mid]:
+    """The length of the longest common prefix of ``a`` and ``b``: equal blocks of
+    doubling size first, then a halving search inside the first block that differs."""
+    n = min(len(a), len(b))
+    lo, step = 0, 1024
+    while lo < n:
+        hi = min(lo + step, n)
+        if a[lo:hi] != b[lo:hi]:
+            break
+        lo, step = hi, step * 2
+    else:
+        return n
+    # a[:lo] == b[:lo] and a[:hi] != b[:hi]
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if a[lo:mid] == b[lo:mid]:
             lo = mid
         else:
-            hi = mid - 1
+            hi = mid
     return lo
 
 
@@ -111,10 +112,9 @@ def _reparse_tail(source: str) -> ast.Module | None:
     a future import that changes the grammar) parses the whole text instead."""
     if not _RECENT_PARSES or "\r" in source or "barry_as_FLUFL" in source:
         return None
-    same, base, tree, starts = max(
-        ((_common_prefix(base, source), base, tree, starts)
-         for base, tree, starts in reversed(_RECENT_PARSES)), key=lambda c: c[0])
-    cut = _tail_cut(base, tree, starts, bisect.bisect_right(starts, same))
+    same, base, tree = max(((_common_prefix(base, source), base, tree)
+                            for base, tree in reversed(_RECENT_PARSES)), key=lambda c: c[0])
+    cut = _tail_cut(base, tree, same)
     if cut is None:
         return None
     offset, line, index = cut
@@ -125,13 +125,26 @@ def _reparse_tail(source: str) -> ast.Module | None:
     return ast.Module(body=[*tree.body[:index], *tail.body], type_ignores=[])
 
 
-def _tail_cut(base: str, tree: ast.Module, starts: list[int],
-              first_changed: int) -> tuple[int, int, int] | None:
+def _tail_cut(base: str, tree: ast.Module, same: int) -> tuple[int, int, int] | None:
     """Where the part to parse again starts: ``(offset, line, statement index)`` of the
-    last top-level statement of ``tree`` that starts at or before line ``first_changed``
-    of ``base`` (``starts``: its line offsets) and can be cut at, or ``None``. Line 1 is
-    no cut (all is parsed)."""
+    last top-level statement of ``tree`` that starts at or before the line of ``base``
+    holding offset ``same`` (its first change) and can be cut at, or ``None``. Line 1 is
+    no cut (all is parsed). Only ``\\n`` ends a line, as for the parser (no ``\\r``
+    here; a form feed or ``\\u2028`` in a string is no line end)."""
+    # Line offsets, found backwards from the changed line (statements are visited last
+    # first, so the lines asked for only go back).
+    at_line = base.count("\n", 0, same) + 1
+    at = base.rfind("\n", 0, same) + 1
+
+    def offset_of(line: int) -> int:
+        nonlocal at_line, at
+        while at_line > line:
+            at = base.rfind("\n", 0, at - 1) + 1
+            at_line -= 1
+        return at
+
     body = tree.body
+    first_changed = at_line
     for index in range(len(body) - 1, 0, -1):
         stmt = body[index]
         line = min([stmt.lineno, *(d.lineno for d in getattr(stmt, "decorator_list", ()))])
@@ -140,7 +153,7 @@ def _tail_cut(base: str, tree: ast.Module, starts: list[int],
         prev_end = body[index - 1].end_lineno or body[index - 1].lineno
         if prev_end >= line:
             continue  # ``a = 1; b = 2``: two statements on one line
-        offset = starts[line - 1]
+        offset = offset_of(line)
         # The statement's first line starts it, at column 0 (a decorator's ``@``).
         head = base[offset:offset + 1]
         decorated = line != stmt.lineno
@@ -148,8 +161,7 @@ def _tail_cut(base: str, tree: ast.Module, starts: list[int],
                 stmt.col_offset != 0 or not head or head.isspace())):
             continue
         # No line between the two statements continues onto the next (``\\``).
-        if any(gap.endswith("\\")
-               for gap in base[starts[prev_end - 1]:offset].split("\n")):
+        if any(gap.endswith("\\") for gap in base[offset_of(prev_end):offset].split("\n")):
             continue
         return offset, line, index
     return None
