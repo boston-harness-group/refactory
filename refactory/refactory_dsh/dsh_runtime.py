@@ -359,7 +359,12 @@ def run_on_dsh(
             out_lines: list[str] = []
             err_lines: list[str] = []
 
-            # activity[0]: the last time DSH's output or a write under the run arrived.
+            # activity[0]: the last time real work arrived -- file-based signs
+            # when watched, DSH's output otherwise.  DSH's stdout includes
+            # narration heartbeats that print regardless of model progress;
+            # counting those as activity defeats the inactivity limit, so a
+            # watched run reads activity only from files the run's work writes
+            # (_watch_progress), not from DSH's stdout.
             _activity = [time.monotonic()]
 
             _passed_on = [0.0]
@@ -367,10 +372,9 @@ def run_on_dsh(
             def _pump(stream: Any, sink: list[str]) -> None:
                 for line in stream:
                     sink.append(line)
-                    now = _activity[0] = time.monotonic()
-                    # DSH's output is passed on to the sandbox around this run as it
-                    # comes (at most once a second), not at the watcher's next look,
-                    # which a long limit makes rare.
+                    now = time.monotonic()
+                    if not watched:
+                        _activity[0] = now
                     if activity_file is not None and now - _passed_on[0] >= 1.0:
                         _passed_on[0] = now
                         from refactory_dsh.sandbox import mark_activity

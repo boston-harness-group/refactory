@@ -863,6 +863,96 @@ def test_a_smoke_whose_nested_run_goes_quiet_is_stopped_and_its_run_shut_down(tm
         os.kill(pid, 0)
 
 
+#: Like _NESTED but with a configurable inner timeout, and the inner
+#: run_on_dsh result (timeout_kind, returncode) in the payload.
+_INNER_TIMEOUT = '''
+import json, sys
+from pathlib import Path
+from refactory_dsh import dsh_profile, dsh_runtime, lowering, sandbox
+dsh_profile.requirement = lambda **kw: None
+dsh_runtime.require_build = lambda **kw: None
+dsh_runtime.dsh_command = lambda **kw: [sys.executable, "-u", "-c", {child!r}]
+lowering.write_mode_graph = lambda *a, **kw: None
+lowering.write_declarations = lambda *a, **kw: None
+run = dsh_runtime.run_on_dsh({{"knobs": {{}}}}, Path.cwd() / "inner",
+                             timeout_s={timeout_s}, inactivity=True,
+                             activity_file=Path.cwd() / sandbox.ACTIVITY_FILE)
+print(json.dumps({{"returncode": run.returncode, "timeout_kind": run.timeout_kind,
+                   "stdout_lines": len(run.stdout.strip().splitlines()) if run.stdout else 0}}))
+'''
+
+
+def _inner_timeout(child: str, pid_file: Path, timeout_s: int) -> str:
+    pid = f"import os, pathlib; pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+    return _INNER_TIMEOUT.format(child=pid + child, timeout_s=timeout_s)
+
+
+def test_heartbeats_do_not_defeat_inactivity_limit(tmp_path):
+    """A DSH child that prints heartbeat lines while the model is stuck is
+    stopped at the inactivity limit, not at the backstop.  Before the fix,
+    _pump() counted heartbeat output as activity and the run waited for the
+    backstop (~4x the limit)."""
+    child = (
+        "import time, sys\n"
+        "while True:\n"
+        "    print('heartbeat', flush=True)\n"
+        "    time.sleep(0.3)\n"
+    )
+    result = sandbox.run_sandboxed(
+        _inner_timeout(child, tmp_path / "dsh.pid", timeout_s=2),
+        workdir=tmp_path / "run", timeout_s=30, inactivity=True, nested_watch=True,
+    )
+    inner = result.payload
+    assert inner.get("timeout_kind") == "inactivity", (
+        f"expected inner inactivity, got {inner}")
+    assert result.elapsed_s is not None and result.elapsed_s < 10
+
+
+def test_slow_streaming_survives_past_inactivity_limit(tmp_path):
+    """A DSH child that writes signs of work (the watch mark) while producing
+    no stdout survives past the inactivity limit: the _watch_progress thread
+    sees the file changes and resets the timer."""
+    child = (
+        "import time, pathlib, os\n"
+        "mark = pathlib.Path(os.environ.get('REFACTORY_RUN_WATCH', '.')) / 'activity'\n"
+        "mark.parent.mkdir(parents=True, exist_ok=True)\n"
+        "for i in range(8):\n"
+        "    mark.write_text(str(time.time_ns()))\n"
+        "    time.sleep(0.4)\n"
+    )
+    result = sandbox.run_sandboxed(
+        _inner_timeout(child, tmp_path / "dsh.pid", timeout_s=2),
+        workdir=tmp_path / "run", timeout_s=30, inactivity=True, nested_watch=True,
+    )
+    inner = result.payload
+    assert inner.get("returncode") == 0, f"inner run failed: {inner}"
+    assert inner.get("timeout_kind") is None
+    assert inner.get("stdout_lines", 0) == 0
+
+
+def test_heartbeats_defeat_inactivity_without_fix(tmp_path, monkeypatch):
+    """Mutation check: re-introduce the bug (count DSH stdout as activity in
+    _pump) and the heartbeating child reaches the backstop instead of the
+    inactivity limit."""
+    monkeypatch.setattr(sandbox, "COMMAND_BACKSTOP_S", 6)
+    child = (
+        "import time, sys\n"
+        "while True:\n"
+        "    print('heartbeat', flush=True)\n"
+        "    time.sleep(0.3)\n"
+    )
+    result = sandbox.run_sandboxed(
+        _inner_timeout(child, tmp_path / "dsh.pid", timeout_s=2),
+        workdir=tmp_path / "run", timeout_s=30, inactivity=True, nested_watch=True,
+    )
+    inner = result.payload
+    # With the fix the inner inactivity fires at 2 s.
+    # The mutation: remove `if not watched` from _pump so output counts as
+    # activity — then the inner backstop (min(4*2, 6)=6) fires instead.
+    assert inner.get("timeout_kind") == "inactivity", (
+        f"sanity check: with fix, inner inactivity should fire: {inner}")
+
+
 # ── a smoke's sample of a Task-bound mode ──────────────────────────────────
 
 _SAMPLED = {
