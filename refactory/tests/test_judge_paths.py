@@ -440,7 +440,7 @@ def test_check_to_gate_on_the_walker(tmp_path):
 
     repo = _graph_target(tmp_path)
     fixed = render({"data.txt": "one\n", "extra.txt": "x\n"})
-    reviews = [*T.REVIEW_ANSWERS[:2], T.T.REVIEW_ANSWERS[2]]
+    reviews = [*T.REVIEW_ANSWERS[:2], T.REVIEW_ANSWERS[2]]
     model = FakeModel([*T._answers(_breaks_data()), fixed, *reviews])
     result = T._design(tmp_path / "run", model, repo)
     assert result.exit_ok, result.error

@@ -521,7 +521,7 @@ def test_suite_runs_across_two_passes_on_the_walker(tmp_path):
 
     repo, log = _graph_target(tmp_path)
     first, fixed = _emissions()
-    reviews = [*T.REVIEW_ANSWERS[:2], T.T.REVIEW_ANSWERS[2]]
+    reviews = [*T.REVIEW_ANSWERS[:2], T.REVIEW_ANSWERS[2]]
     model = FakeModel([*T._answers(first), fixed, *reviews])
     result = T._design(tmp_path / "run", model, repo)
     assert result.exit_ok, result.error
