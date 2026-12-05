@@ -28,6 +28,12 @@ from refactory_packages.spreadsheetbench_v2.steps_mode import (
     Steps, reply_path, session_path, step_writes,
 )
 
+import pytest
+
+#: Applies operators to graph data as the reference the code route is checked against
+#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
+pytestmark = pytest.mark.graph_reference
+
 
 def _steps_state() -> dict:
     return Steps().state_dict()

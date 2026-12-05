@@ -40,6 +40,10 @@ from test_crashed_step_retry import (FAKE_DSH, OUTPUT_LIMIT, PASS_RETRY_TIMES, W
 from test_livemath_blocks import DRAIN_AGENT, FIXTURE_DIR, NODE, PYTHON_BIN, REPO_ROOT, _patch_task
 from test_livemath_skill_graph import LABEL_B
 
+#: Applies operators to graph data as the reference the code route is checked against
+#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
+pytestmark = pytest.mark.graph_reference
+
 ITEMS = 5  # the LiveMath fixture
 SESSIONS = 1 + PASS_RETRY_TIMES
 SIMPLE = "Answer with just the letter."

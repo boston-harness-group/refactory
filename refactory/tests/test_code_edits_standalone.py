@@ -409,3 +409,28 @@ def test_a_kept_built_state_follows_a_folder_the_mode_lists(tmp_path, monkeypatc
     os.utime(pkg / "steps", ns=(later, later))
     assert _built_state(source, "Lists", package="lists_pkg",
                         source_file=file)["knobs"]["task"]["value"] == "s_a s_b"
+
+
+def test_an_operator_never_plans_on_graph_data_outside_the_reference():
+    """With no code to plan on, an operator raises rather than editing graph data: every
+    run plans on code (`code_edits.simulate_with_code`); only the reference the tests
+    check the code route against plans on graph data (`core_ops.on_graph_data`)."""
+    import sys as _sys
+
+    import pytest as _pytest
+
+    _sys.path.insert(0, str(Path(__file__).parent))
+    import structure_fuzz as sf
+
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.core_ops import NoCodeToPlanOn, on_graph_data
+
+    parent = sf.Applier(sf.seeds()["fuzz_draft_review"]).seed_candidate()
+    loop = {"op": "loop", "step": "draft", "judge": "agent", "text": "Is it done?"}
+    with _pytest.raises(NoCodeToPlanOn):
+        nn_edits.apply(loop, parent.state)
+    with on_graph_data():
+        on_graph = nn_edits.apply(loop, parent.state)
+    by_code = apply_code_op(parent.source, parent.class_name, loop, package=parent.package)
+    assert not isinstance(by_code, Refusal), by_code
+    assert set(by_code.state["graph"]["nodes"]) == set(on_graph["graph"]["nodes"])

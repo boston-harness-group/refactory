@@ -18,6 +18,12 @@ from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.optim import Optimizer, Proposal
 from refactory_dsh.optim import base as base_mod
 
+import pytest
+
+#: Applies operators to graph data as the reference the code route is checked against
+#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
+pytestmark = pytest.mark.graph_reference
+
 MODE = "livemath/skill_graph"
 
 

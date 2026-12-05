@@ -97,6 +97,14 @@ for create/edit/design) and through the code path, and requires the graph loaded
 patched code to equal the state engine's result exactly (the knob-default distinction aside).
 The outer loop no longer has a state route.
 
+Operators plan only on code. When nothing sets the code simulator
+(`code_edits.simulate_with_code`, which `apply_code_op` uses), an operator raises
+`core_ops.NoCodeToPlanOn` instead of editing graph data. The graph engine is reached only
+inside `core_ops.on_graph_data()`: the tests marked `graph_reference` (the equivalence test,
+the structure fuzzer's checker, operator tests that build graphs) and
+`scripts/probe_guard_pattern.py`. No run enters it. `tests/test_code_edits_standalone.py`
+checks that an operator outside that context raises.
+
 ## The root: `Mode` itself (do first)
 
 **Status:** partly done. A mode's graph comes from `build()` and the loop seeds every run from

@@ -25,6 +25,10 @@ from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.optim import Candidate, Proposal
 from refactory_dsh.outerloop import Run
 
+#: Applies operators to graph data as the reference the code route is checked against
+#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
+pytestmark = pytest.mark.graph_reference
+
 #: A registered mode whose graph takes every core operator (a fork, agent steps, a chain).
 MODE = "livemath/skill_graph"
 
